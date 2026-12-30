@@ -1,8 +1,8 @@
 //! Runtime-owned compiled import loaders.
 //!
 //! Generated module metadata needs the loader before `importlib.machinery`
-//! exists. These ordinary heap classes and the built-in singleton are the
-//! authority shared by that metadata, importlib and the machinery facade.
+//! exists. These ordinary heap classes are the authority shared by that
+//! metadata, importlib and the machinery facade.
 
 use super::*;
 use crate::BuiltinExc;
@@ -15,7 +15,11 @@ use crate::intrinsics::generated::IntrinsicDefaultValue;
 use crate::intrinsics::public_objects_generated::PublicObjectId;
 use crate::intrinsics::public_objects_generated::PublicSignatureSpec;
 
-fn loader_class_module(py: &PyToken<'_>, dict_ptr: *mut u8, module: crate::NameId) -> bool {
+pub(super) fn loader_class_module(
+    py: &PyToken<'_>,
+    dict_ptr: *mut u8,
+    module: crate::NameId,
+) -> bool {
     let Some(bits) = module.owned_bits(py) else {
         return false;
     };
@@ -62,15 +66,15 @@ fn configure_compiled_loader_methods(py: &PyToken<'_>, class_bits: u64, dict_ptr
 /// static, and `load_module` is a class method that 3.15 removed.
 fn compiled_loader_derived_class(py: &PyToken<'_>, frozen: bool) -> u64 {
     let state = types_state(py);
-    // Molt has no frozen bytecode: the catalog serves CPython's frozen names
-    // through BuiltinImporter.
-    let (slot, name, identity, find_spec, create_module) = if frozen {
+    // Molt has no frozen bytecode: PathFinder serves CPython's frozen names.
+    let (slot, name, identity, find_spec, create_module, exec_module) = if frozen {
         (
             &state.compiled_loader_frozen_class,
             crate::NameId::FrozenImporter,
             PublicObjectId::ImportlibFrozenImporterType,
             fn_ref!(molt_importlib_frozen_importer_find_spec),
             fn_ref!(molt_importlib_frozen_importer_create_module),
+            fn_ref!(molt_importlib_frozen_importer_exec_module),
         )
     } else {
         (
@@ -79,6 +83,7 @@ fn compiled_loader_derived_class(py: &PyToken<'_>, frozen: bool) -> u64 {
             PublicObjectId::ImportlibBuiltinImporterType,
             fn_ref!(molt_importlib_compiled_loader_find_spec),
             fn_ref!(molt_importlib_importer_create_module),
+            fn_ref!(molt_importlib_importer_exec_module),
         )
     };
     init_cached_runtime_class_configured(
@@ -101,12 +106,12 @@ fn compiled_loader_derived_class(py: &PyToken<'_>, frozen: bool) -> u64 {
                         ),
                         NativeBody::new(
                             crate::NameId::ExecModule,
-                            fn_ref!(molt_importlib_importer_exec_module),
+                            exec_module,
                             positional(&[b"module"]),
                         ),
                         NativeBody::new(
                             crate::NameId::LoadModule,
-                            fn_ref!(molt_importlib_compiled_loader_load_module),
+                            fn_ref!(molt_importlib_importer_load_module),
                             positional(&[b"cls", b"fullname"]),
                         ),
                     ],
@@ -174,149 +179,13 @@ pub(crate) fn path_finder_class(py: &PyToken<'_>) -> u64 {
     )
 }
 
-/// `_LoaderBasics` of the pinned `_bootstrap_external`: the base of each
-/// loader that runs Python code from a file or an archive.
-fn loader_basics_class(py: &PyToken<'_>) -> u64 {
-    init_cached_runtime_class_configured(
-        py,
-        &types_state(py).loader_basics_class,
-        crate::NameId::PrivateLoaderBasics.as_str(),
-        RuntimeClassLayout::PYTHON_HEAP_DICT,
-        |_, dict_ptr| {
-            loader_class_module(py, dict_ptr, crate::NameId::FrozenImportlibExternal)
-                && publish_pinned_members(
-                    py,
-                    PublicObjectId::ImportlibLoaderBasicsType,
-                    dict_ptr,
-                    &[NativeBody::new(
-                        crate::NameId::ExecModule,
-                        fn_ref!(molt_importlib_loader_basics_exec_module),
-                        positional(&[b"self", b"module"]),
-                    )],
-                )
-        },
-    )
-}
-
-/// What `exec_module` finds for a loader of file code.
-enum LoaderCode<'a, 'py> {
-    /// The code is a file that the build compiled as this module.
-    Compiled(&'static str),
-    /// The code is a file that the build did not compile.
-    UnseenFile(crate::builtins::exceptions::ExceptionValue<'a, 'py>),
-    /// The loader makes its code itself.
-    Own,
-}
-
-/// Whether `loader.key` is the method that `class` defines, read as CPython
-/// reads it: an attribute of the instance or of a subclass wins.
-fn is_method_of(py: &PyToken<'_>, loader: u64, class: *mut u8, key: u64) -> Result<bool, u64> {
-    use crate::builtins::exceptions::ExceptionValue;
-    let none = MoltObject::none().bits();
-    let method = crate::builtins::attributes::get_attr_name(py, loader, key).map_err(|()| none)?;
-    let method = ExceptionValue::adopt(py, method);
-    let defined = unsafe { crate::builtins::attr::class_attr_lookup_raw_mro(py, class, key) }
-        .map_err(|()| none)?;
-    Ok(obj_from_bits(method.bits())
-        .as_ptr()
-        .is_some_and(|ptr| unsafe {
-            object_type_id(ptr) == crate::TYPE_ID_BOUND_METHOD
-                && crate::bound_method_self_bits(ptr) == loader
-                && Some(crate::bound_method_func_bits(ptr)) == defined
-        }))
-}
-
-/// The code of `loader`. `get_filename` checks the name as in CPython.
-fn code_of_loader<'a, 'py>(
-    py: &'a PyToken<'py>,
-    loader: u64,
-    name: u64,
-) -> Result<LoaderCode<'a, 'py>, u64> {
-    use crate::builtins::exceptions::ExceptionValue;
-    let none = MoltObject::none().bits();
-    let source = crate::builtins::platform::external_global(py, crate::NameId::SourceFileLoader)?;
-    let Some(source) = obj_from_bits(source.bits()).as_ptr() else {
-        return Ok(LoaderCode::Own);
-    };
-    for method in [
-        crate::NameId::GetCode,
-        crate::NameId::GetData,
-        crate::NameId::SourceToCode,
-    ] {
-        let key = method.bits(py);
-        if key == 0 {
-            return Err(none);
-        }
-        if !is_method_of(py, loader, source, key)? {
-            return Ok(LoaderCode::Own);
-        }
-    }
-    let key = crate::NameId::GetFilename.bits(py);
-    if key == 0 {
-        return Err(none);
-    }
-    let method = crate::builtins::attributes::get_attr_name(py, loader, key).map_err(|()| none)?;
-    let method = ExceptionValue::adopt(py, method);
-    let path = unsafe { call_callable1(py, method.bits(), name) };
-    if exception_pending(py) {
-        return Err(none);
-    }
-    let path = ExceptionValue::adopt(py, path);
-    let text = |bits| string_obj_to_owned(obj_from_bits(bits));
-    let body = match (
-        crate::builtins::module_table::module_registry(),
-        text(path.bits()),
-        text(name),
-    ) {
-        (Some(registry), Some(path), Some(name)) => registry.source_at(py, &path, &name)?,
-        _ => None,
-    };
-    Ok(body.map_or(LoaderCode::UnseenFile(path), LoaderCode::Compiled))
-}
-
-/// The one place where file code starts to run. CPython reads the source or the
-/// `.pyc` here and executes it. A compiled program has the body of every file
-/// that its build saw. Another file does not exist for this program.
-pub(crate) fn molt_importlib_loader_basics_exec_module_attached_body(
-    _py: &crate::PyToken<'_>,
-    loader: u64,
-    module: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, py, {
-        let none = MoltObject::none().bits();
-        let key = crate::NameId::DunderName.bits(py);
-        if key == 0 {
-            return none;
-        }
-        let Ok(name) = crate::builtins::attributes::get_attr_name(py, module, key) else {
-            return none;
-        };
-        let name = crate::builtins::exceptions::ExceptionValue::adopt(py, name);
-        let quoted = |bits| crate::object::ops_format::format_obj_bytes(py, obj_from_bits(bits));
-        let cause = match code_of_loader(py, loader, name.bits()) {
-            Ok(LoaderCode::Compiled(body)) => {
-                let run_name = string_obj_to_owned(obj_from_bits(name.bits())).unwrap_or_default();
-                return execute_body_in(py, body, &run_name, module);
-            }
-            Ok(LoaderCode::UnseenFile(path)) => [
-                b"the build did not compile ".as_slice(),
-                &quoted(path.bits()),
-            ]
-            .concat(),
-            Ok(LoaderCode::Own) => b"its loader makes code that the build did not compile".to_vec(),
-            Err(error) => return error,
-        };
-        let module_name = quoted(name.bits());
-        if exception_pending(py) {
-            return none;
-        }
-        let message = [b"No module named ".as_slice(), &module_name, b": ", &cause].concat();
-        crate::builtins::exceptions::raise_module_not_found(py, &message, name.bits())
-    })
-}
-
 /// Run a compiled body in the namespace of `module`. Its metadata stays.
-fn execute_body_in(py: &PyToken<'_>, body: &str, run_name: &str, module_bits: u64) -> u64 {
+pub(super) fn execute_body_in(
+    py: &PyToken<'_>,
+    body: &str,
+    run_name: &str,
+    module_bits: u64,
+) -> u64 {
     match crate::builtins::modules::execute_compiled_module(
         py,
         body,
@@ -333,33 +202,9 @@ fn execute_body_in(py: &PyToken<'_>, body: &str, run_name: &str, module_bits: u6
     }
 }
 
-pub(crate) fn compiled_loader_singleton(py: &PyToken<'_>) -> u64 {
-    let state = types_state(py);
-    init_atomic_bits(py, &state.compiled_loader_singleton, || {
-        let class_bits = compiled_loader_derived_class(py, false);
-        if class_bits == 0 {
-            return 0;
-        }
-        let bits = unsafe { call_callable0(py, class_bits) };
-        if exception_pending(py) || obj_from_bits(bits).is_none() {
-            if !obj_from_bits(bits).is_none() {
-                dec_ref_bits(py, bits);
-            }
-            if !exception_pending(py) {
-                let _ = raise_exception::<u64>(
-                    py,
-                    BuiltinExc::MemoryError,
-                    "compiled loader allocation failed",
-                );
-            }
-            return 0;
-        }
-        bits
-    })
-}
-
-/// The linked provider id lives in a private word of an exact non-subclassable
-/// loader. Public ModuleSpec.name mutations do not retarget executable linkage.
+/// The loader of a body that has no source file: a C extension, or the provider
+/// of its exports. The registry row lives in a private word of an exact
+/// non-subclassable loader. Public ModuleSpec.name mutations do not retarget executable linkage.
 fn compiled_extension_loader(py: &PyToken<'_>, requested: NamespaceRegistryRow) -> u64 {
     let class = init_cached_runtime_class_configured(
         py,
@@ -388,10 +233,20 @@ fn compiled_extension_loader(py: &PyToken<'_>, requested: NamespaceRegistryRow) 
     loader
 }
 
-pub(crate) fn extension_for_compiled_loader(
-    py: &PyToken<'_>,
-    loader: u64,
-) -> Option<crate::builtins::module_table::CompiledExtension> {
+/// The loader of row `name`, which has no source file (owned).
+#[cfg(test)]
+pub(crate) fn loader_of_row(py: &PyToken<'_>, name: &str) -> u64 {
+    let id = crate::builtins::module_table::module_registry()
+        .and_then(|registry| registry.id_of(name))
+        .expect("a test registry row");
+    compiled_extension_loader(
+        py,
+        NamespaceRegistryRow::new(id as usize).expect("row word"),
+    )
+}
+
+/// The row that a loader of `compiled_extension_loader` holds.
+fn compiled_loader_row(py: &PyToken<'_>, loader: u64) -> Option<NamespaceRegistryRow> {
     let class = types_state(py)
         .compiled_extension_loader_class
         .load(AtomicOrdering::Acquire);
@@ -399,8 +254,15 @@ pub(crate) fn extension_for_compiled_loader(
     if class == 0 || unsafe { crate::object::object_class_bits(ptr) } != class {
         return None;
     }
-    let requested = unsafe { (*ptr.cast::<CompiledExtensionLoaderPayload>()).requested };
-    crate::builtins::module_table::compiled_extension_for_row(requested)
+    Some(unsafe { (*ptr.cast::<CompiledExtensionLoaderPayload>()).requested })
+}
+
+pub(crate) fn extension_for_compiled_loader(
+    py: &PyToken<'_>,
+    loader: u64,
+) -> Option<crate::builtins::module_table::CompiledExtension> {
+    compiled_loader_row(py, loader)
+        .and_then(crate::builtins::module_table::compiled_extension_for_row)
 }
 
 pub(crate) fn is_canonical_extension_alias_create(
@@ -423,11 +285,27 @@ pub(crate) fn is_canonical_extension_alias_create(
     })
 }
 
-/// A finder over the immutable application catalog. Merely describing a
-/// compiled module neither initializes it nor publishes into sys.modules.
-/// The descriptor binds subclasses normally, but the spec keeps the existing
-/// runtime loader singleton: its create/exec methods are instance descriptors.
-/// Discovery must not instantiate a user subclass or invoke its initializer.
+/// The row of `name` in the application catalog, unless this program must not
+/// see the provider. Describing a compiled module neither initializes it nor
+/// publishes into `sys.modules`.
+fn catalog_row(
+    py: &PyToken<'_>,
+    name: &str,
+) -> Option<crate::builtins::module_table::CompiledModuleSpec> {
+    crate::builtins::module_table::module_registry()?
+        .compiled_spec(name)
+        .filter(|row| {
+            // A user source with this same name is not the Molt stdlib provider.
+            !(row.is_stdlib_provider
+                && matches!(
+                    crate::builtins::platform::known_import_absence(py, row.provider_name),
+                    Some(crate::builtins::platform::KnownImportAbsence::Provider(_))
+                ))
+        })
+}
+
+/// `BuiltinImporter.find_spec`: the modules that CPython implements in C. The
+/// descriptor binds subclasses normally, and the spec keeps this class.
 pub(crate) fn molt_importlib_compiled_loader_find_spec_attached_body(
     _py: &crate::PyToken<'_>,
     _class_bits: u64,
@@ -439,30 +317,37 @@ pub(crate) fn molt_importlib_compiled_loader_find_spec_attached_body(
         let Some(name) = string_obj_to_owned(obj_from_bits(fullname_bits)) else {
             return raise_exception::<_>(py, BuiltinExc::TypeError, "module name must be str");
         };
-        let Some(metadata) = crate::builtins::module_table::module_registry()
-            .and_then(|registry| registry.compiled_spec(&name))
-        else {
-            return MoltObject::none().bits();
-        };
-        // A user source with this same name is not the Molt stdlib provider.
-        if metadata.is_stdlib_provider
-            && matches!(
-                crate::builtins::platform::known_import_absence(py, metadata.provider_name),
-                Some(crate::builtins::platform::KnownImportAbsence::Provider(_))
-            )
-        {
+        if !catalog_row(py, &name).is_some_and(|row| row.is_builtin) {
             return MoltObject::none().bits();
         }
-        if let Some(portions) = metadata.namespace_portions {
-            return crate::builtins::platform::compiled_namespace_spec(py, fullname_bits, portions)
-                .unwrap_or_else(|error| error);
-        }
-        compiled_module_spec(py, fullname_bits, &name, metadata)
+        super::builtin_module_spec(py, fullname_bits).unwrap_or_else(|| MoltObject::none().bits())
     })
 }
 
-/// The owned spec of the module that a registry row describes. The finder and
-/// the first statement of a compiled body give the same one.
+/// What `PathFinder` finds for a module that the build compiled from a file, a
+/// namespace package or a linked extension (owned). A built-in module is not on
+/// a path.
+pub(crate) fn path_catalog_spec(
+    py: &PyToken<'_>,
+    fullname_bits: u64,
+    name: &str,
+) -> Result<Option<u64>, u64> {
+    let Some(row) = catalog_row(py, name).filter(|row| !row.is_builtin) else {
+        return Ok(None);
+    };
+    if let Some(portions) = row.namespace_portions {
+        return crate::builtins::platform::compiled_namespace_spec(py, fullname_bits, portions)
+            .map(Some);
+    }
+    let spec = compiled_module_spec(py, fullname_bits, name, row);
+    if exception_pending(py) {
+        return Err(MoltObject::none().bits());
+    }
+    Ok(Some(spec))
+}
+
+/// The owned spec of the module that a registry row describes, as the default
+/// finders give it. A body that starts without a finder walk gets the same one.
 pub(crate) fn compiled_module_spec(
     py: &PyToken<'_>,
     fullname_bits: u64,
@@ -481,15 +366,25 @@ pub(crate) fn compiled_module_spec(
             return MoltObject::none().bits();
         }
         let origin_bits = MoltObject::from_ptr(origin_ptr).bits();
-        let loader =
-            if let Some(extension) = crate::builtins::module_table::compiled_extension(name) {
-                crate::builtins::exceptions::ExceptionValue::adopt(
-                    py,
-                    compiled_extension_loader(py, extension.requested_row()),
-                )
-            } else {
-                crate::builtins::exceptions::ExceptionValue::pin(py, compiled_loader_singleton(py))
-            };
+        let loader = if metadata.has_location {
+            super::source_loader::source_file_loader(py, fullname_bits, origin_bits)
+        } else {
+            let row = crate::builtins::module_table::module_registry()
+                .and_then(|registry| NamespaceRegistryRow::new(registry.id_of(name)? as usize));
+            Ok(crate::builtins::exceptions::ExceptionValue::adopt(
+                py,
+                row.map_or(MoltObject::none().bits(), |row| {
+                    compiled_extension_loader(py, row)
+                }),
+            ))
+        };
+        let loader = match loader {
+            Ok(loader) => loader,
+            Err(error) => {
+                dec_ref_bits(py, origin_bits);
+                return error;
+            }
+        };
         if loader.bits() == 0 || obj_from_bits(loader.bits()).is_none() || exception_pending(py) {
             dec_ref_bits(py, origin_bits);
             return MoltObject::none().bits();
@@ -583,13 +478,6 @@ pub(crate) fn molt_importlib_path_finder_type_attached_body(_py: &crate::PyToken
     })
 }
 
-/// The class that the pinned `class` statement binds (owned).
-pub(crate) fn molt_importlib_loader_basics_type_attached_body(_py: &crate::PyToken<'_>) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, py, {
-        crate::state::cache::retain_cached_result(py, loader_basics_class(py))
-    })
-}
-
 pub(crate) fn molt_importlib_compiled_loader_create_module_attached_body(
     _py: &crate::PyToken<'_>,
     self_bits: u64,
@@ -626,7 +514,17 @@ pub(crate) fn molt_importlib_compiled_loader_exec_module_attached_body(
     crate::with_attached_entry_nopanic!(_py, py, {
         match extension_for_compiled_loader(py, self_bits) {
             Some(extension) => extension.exec(py, module_bits),
-            None => exec_compiled_module(py, self_bits, module_bits),
+            None => match compiled_loader_row(py, self_bits)
+                .and_then(NamespaceRegistryRow::index)
+                .zip(crate::builtins::module_table::module_registry())
+            {
+                Some((row, registry)) => exec_row(py, registry.name_of(row as u32), module_bits),
+                None => raise_exception::<_>(
+                    py,
+                    BuiltinExc::SystemError,
+                    "an extension loader has no registry row",
+                ),
+            },
         }
     })
 }
@@ -644,8 +542,6 @@ fn module_of_spec(py: &PyToken<'_>, name: u64) -> u64 {
 
 /// `BuiltinImporter.create_module`. `sys` and `builtins` cannot initialize
 /// twice, so `_imp.create_builtin` returns the module that `sys.modules` holds.
-/// This importer also finds the compiled source modules. For one of those the
-/// result is None, as from CPython's file loaders: the caller makes the module.
 pub(crate) fn molt_importlib_importer_create_module_attached_body(
     _py: &crate::PyToken<'_>,
     spec_bits: u64,
@@ -660,14 +556,10 @@ pub(crate) fn molt_importlib_importer_create_module_attached_body(
         let provided = crate::builtins::platform::builtin_module_names(
             crate::object::ops_sys::runtime_target_minor(py),
         );
-        let compiled = text.as_deref().is_some_and(|text| {
-            crate::builtins::module_table::module_registry()
-                .is_some_and(|registry| registry.compiled_spec(text).is_some())
-        });
-        let Some(text) = text.filter(|text| provided.contains(&text.as_str())) else {
-            if compiled {
-                return none;
-            }
+        let Some(text) = text.filter(|text| {
+            provided.contains(&text.as_str())
+                || catalog_row(py, text).is_some_and(|row| row.is_builtin)
+        }) else {
             let mut message = crate::format_obj(py, obj_from_bits(name.bits())).into_bytes();
             if exception_pending(py) {
                 return none;
@@ -743,13 +635,34 @@ pub(crate) fn molt_importlib_frozen_importer_create_module_attached_body(
     })
 }
 
-/// `exec_module` of the two importers. `_imp.exec_builtin` does nothing for a
-/// module that is initialized, and `sys` and `builtins` always are.
+/// The text of `module.__spec__.name`, or none for a module without one.
+fn spec_name_of(py: &PyToken<'_>, module: u64) -> Result<Option<String>, u64> {
+    let none = MoltObject::none().bits();
+    let read = || {
+        let spec = crate::builtins::attributes::get_attr_name(
+            py,
+            module,
+            crate::NameId::DunderSpec.bits(py),
+        )
+        .map_err(|()| none)?;
+        let spec = crate::builtins::exceptions::ExceptionValue::adopt(py, spec);
+        crate::builtins::module_table::spec_name(py, spec.bits())
+    };
+    match read() {
+        Ok(name) => Ok(string_obj_to_owned(obj_from_bits(name.bits()))),
+        Err(_) if crate::builtins::attr::clear_attribute_error_if_pending(py) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// `BuiltinImporter.exec_module`. As `_imp.exec_builtin`, it does nothing for a
+/// module that is not built in and for one whose body has run. `sys` and
+/// `builtins` always have.
 pub(crate) fn molt_importlib_importer_exec_module_attached_body(
     _py: &crate::PyToken<'_>,
     module_bits: u64,
 ) -> u64 {
-    use crate::builtins::module_table::{ModuleNamespaceRole, module_lookup};
+    use crate::builtins::module_table::{ModuleNamespaceRole, module_body_has_run, module_lookup};
     crate::with_attached_entry_nopanic!(_py, py, {
         for role in [ModuleNamespaceRole::Sys, ModuleNamespaceRole::Builtins] {
             match module_lookup(py, role.name().as_str()) {
@@ -763,68 +676,133 @@ pub(crate) fn molt_importlib_importer_exec_module_attached_body(
                 Err(error) => return error,
             }
         }
-        exec_compiled_module(py, compiled_loader_builtin_class(py), module_bits)
+        let name = match spec_name_of(py, module_bits) {
+            Ok(name) => name,
+            Err(error) => return error,
+        };
+        let Some(name) =
+            name.filter(|name| catalog_row(py, name).is_some_and(|row| row.is_builtin))
+        else {
+            return MoltObject::none().bits();
+        };
+        match module_body_has_run(py, &name, module_bits) {
+            Ok(true) => MoltObject::none().bits(),
+            Ok(false) => exec_row(py, &name, module_bits),
+            Err(error) => error,
+        }
     })
 }
 
-fn exec_compiled_module(py: &PyToken<'_>, loader_bits: u64, module_bits: u64) -> u64 {
-    let none = MoltObject::none().bits();
-    let name =
-        crate::molt_importlib_coerce_module_name_attached_body(py, module_bits, loader_bits, none);
-    if exception_pending(py) {
-        return none;
-    }
-    let Some(name_text) = string_obj_to_owned(obj_from_bits(name)) else {
-        dec_ref_bits(py, name);
-        return raise_exception::<_>(py, BuiltinExc::TypeError, "module name must be str");
-    };
-    let result = execute_body_in(py, &name_text, &name_text, module_bits);
-    dec_ref_bits(py, name);
+/// `FrozenImporter.exec_module`. No module of this program is frozen, so
+/// `_imp.get_frozen_object` has no answer.
+pub(crate) fn molt_importlib_frozen_importer_exec_module_attached_body(
+    _py: &crate::PyToken<'_>,
+    module_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, py, {
+        let none = MoltObject::none().bits();
+        let spec = crate::NameId::DunderSpec.bits(py);
+        let Ok(spec) = crate::builtins::attributes::get_attr_name(py, module_bits, spec) else {
+            return none;
+        };
+        let spec = crate::builtins::exceptions::ExceptionValue::adopt(py, spec);
+        let name = match crate::builtins::module_table::spec_name(py, spec.bits()) {
+            Ok(name) => name,
+            Err(error) => return error,
+        };
+        let quoted = crate::object::ops_format::format_obj_bytes(py, obj_from_bits(name.bits()));
+        if exception_pending(py) {
+            return none;
+        }
+        let message = [b"No such frozen object named ".as_slice(), &quoted].concat();
+        crate::builtins::exceptions::raise_import_error(py, &message, name.bits(), none, none)
+    })
+}
+
+/// Run the body of row `name` in the namespace of `module`.
+fn exec_row(py: &PyToken<'_>, name: &str, module: u64) -> u64 {
+    execute_body_in(py, name, name, module)
+}
+
+/// `_load_module_shim(loader, fullname)` with the spec that the loader makes.
+fn load_module_with(py: &PyToken<'_>, loader: u64, fullname: u64, spec: u64) -> u64 {
+    let result = crate::builtins::platform::molt_importlib_load_module_from_spec_attached_body(
+        py, loader, fullname, spec,
+    );
+    molt_cpython_abi::api::errors::with_preserved_error(|| dec_ref_bits(py, spec));
     result
 }
 
-pub(crate) fn molt_importlib_compiled_loader_load_module_attached_body(
+/// `load_module` of the two importers, to 3.14. The loader itself then refuses
+/// a module of another kind, as in CPython.
+pub(crate) fn molt_importlib_importer_load_module_attached_body(
     _py: &crate::PyToken<'_>,
-    _self_bits: u64,
+    class_bits: u64,
     fullname_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
         let none = MoltObject::none().bits();
-        let spec = molt_importlib_compiled_loader_find_spec_attached_body(
-            py,
-            _self_bits,
-            fullname_bits,
-            none,
-            none,
-        );
-        if exception_pending(py) {
-            return none;
+        match super::module_spec::alloc_module_spec(py, fullname_bits, class_bits, none, none) {
+            Some(spec) => load_module_with(py, class_bits, fullname_bits, spec),
+            None => none,
         }
-        if obj_from_bits(spec).is_none() {
+    })
+}
+
+/// `load_module` of an extension loader: the spec of the row that it holds.
+pub(crate) fn molt_importlib_compiled_loader_load_module_attached_body(
+    _py: &crate::PyToken<'_>,
+    self_bits: u64,
+    fullname_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, py, {
+        let none = MoltObject::none().bits();
+        let row = compiled_loader_row(py, self_bits)
+            .and_then(NamespaceRegistryRow::index)
+            .zip(crate::builtins::module_table::module_registry())
+            .and_then(|(row, registry)| {
+                let name = registry.name_of(row as u32);
+                Some((name, registry.compiled_spec(name)?))
+            });
+        let Some((name, metadata)) = row else {
             return raise_exception::<_>(
                 py,
-                BuiltinExc::ImportError,
-                "module has no compiler-emitted body in this binary",
+                BuiltinExc::SystemError,
+                "an extension loader has no registry row",
+            );
+        };
+        if string_obj_to_owned(obj_from_bits(fullname_bits)).as_deref() != Some(name) {
+            let text =
+                |bits| crate::object::ops_format::format_obj_str_bytes(py, obj_from_bits(bits));
+            let message = [
+                b"loader for ".as_slice(),
+                name.as_bytes(),
+                b" cannot handle ",
+                &text(fullname_bits),
+            ]
+            .concat();
+            if exception_pending(py) {
+                return none;
+            }
+            return crate::builtins::exceptions::raise_import_error(
+                py,
+                &message,
+                fullname_bits,
+                none,
+                none,
             );
         }
-        let Some(loader_name) = crate::NameId::Loader.owned_bits(py) else {
-            dec_ref_bits(py, spec);
+        let spec = compiled_module_spec(py, fullname_bits, name, metadata);
+        if exception_pending(py) {
             return none;
-        };
-        crate::molt_set_attr_name_attached_body(py, spec, loader_name, _self_bits);
-        dec_ref_bits(py, loader_name);
+        }
+        let key = crate::NameId::Loader.bits(py);
+        crate::molt_set_attr_name_attached_body(py, spec, key, self_bits);
         if exception_pending(py) {
             dec_ref_bits(py, spec);
             return none;
         }
-        let result = crate::builtins::platform::molt_importlib_load_module_from_spec_attached_body(
-            py,
-            _self_bits,
-            fullname_bits,
-            spec,
-        );
-        molt_cpython_abi::api::errors::with_preserved_error(|| dec_ref_bits(py, spec));
-        result
+        load_module_with(py, self_bits, fullname_bits, spec)
     })
 }
 
@@ -855,12 +833,13 @@ mod tests {
     }
 
     fn observed_name(py: &PyToken<'_>, module: u64, loader: u64) -> Option<String> {
-        let bits = crate::molt_importlib_coerce_module_name_attached_body(
+        let bits = crate::builtins::platform::importlib_coerce_module_name_bits(
             py,
             module,
             loader,
             MoltObject::none().bits(),
-        );
+        )
+        .unwrap_or_else(|error| error);
         if exception_pending(py) {
             return None;
         }
@@ -968,11 +947,8 @@ mod tests {
                 }),
                 vec![object]
             );
-            let loader =
-                crate::state::cache::retain_cached_result(py, compiled_loader_singleton(py));
-            let again =
-                crate::state::cache::retain_cached_result(py, compiled_loader_singleton(py));
-            assert_eq!(loader, again);
+            let loader = unsafe { call_callable0(py, builtin) };
+            assert!(!exception_pending(py));
             assert_eq!(type_of_bits(py, loader), builtin);
             // Public importers inherit ordinary object representation, as in
             // CPython; no loader-local dunder may replace that shared protocol.
@@ -994,18 +970,14 @@ mod tests {
             let marker = MoltObject::from_int(41).bits();
             set_attr(py, builtin, b"runtime_loader_marker", marker);
             let inherited = attr_or_none(py, loader, b"runtime_loader_marker")
-                .expect("mutable class attribute inherited by singleton");
+                .expect("mutable class attribute inherited by an instance");
             assert_eq!(inherited, marker);
             let marker_name = text(py, b"runtime_loader_marker");
             let removed = crate::molt_del_attr_name_attached_body(py, builtin, marker_name);
             assert!(obj_from_bits(removed).is_none());
             assert!(!exception_pending(py));
             dec_ref_bits(py, marker_name);
-            for bits in [again, loader] {
-                if !obj_from_bits(bits).is_none() {
-                    dec_ref_bits(py, bits);
-                }
-            }
+            dec_ref_bits(py, loader);
         });
     }
 
@@ -1048,12 +1020,13 @@ mod tests {
                 Some("from.spec")
             );
 
-            let rejected = crate::molt_importlib_coerce_module_name_attached_body(
+            let rejected = crate::builtins::platform::importlib_coerce_module_name_bits(
                 py,
                 MoltObject::none().bits(),
                 loader,
                 spec,
-            );
+            )
+            .unwrap_or_else(|error| error);
             assert!(obj_from_bits(rejected).is_none());
             assert!(exception_pending(py));
             let setter_exc = crate::molt_exception_last_pending_attached_body(py);
@@ -1109,7 +1082,7 @@ mod tests {
         crate::with_gil_entry_nopanic!(py, {
             let _sys = SysFixture::new(py);
             let loader =
-                crate::state::cache::retain_cached_result(py, compiled_loader_singleton(py));
+                crate::state::cache::retain_cached_result(py, compiled_loader_builtin_class(py));
             let modules =
                 crate::builtins::platform::importlib_runtime_modules_bits(py).expect("sys.modules");
             let modules_ptr = obj_from_bits(modules).as_ptr().expect("modules dict");
@@ -1120,7 +1093,7 @@ mod tests {
             unsafe { assert!(dict_set_in_place(py, modules_ptr, invalid_name, stale)) };
             assert!(!exception_pending(py));
             let failed =
-                molt_importlib_compiled_loader_load_module_attached_body(py, loader, invalid_name);
+                molt_importlib_importer_load_module_attached_body(py, loader, invalid_name);
             assert!(obj_from_bits(failed).is_none());
             assert!(exception_pending(py));
             let exc = crate::molt_exception_last_pending_attached_body(py);
@@ -1152,8 +1125,6 @@ mod tests {
         let _transaction = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(py, {
             let sys = SysFixture::new(py);
-            let loader =
-                crate::state::cache::retain_cached_result(py, compiled_loader_singleton(py));
             let target_name = text(py, b"compiled_loader_copy_target");
             let target = crate::molt_module_new_attached_body(py, target_name);
             assert!(!exception_pending(py));
@@ -1161,8 +1132,7 @@ mod tests {
                 crate::builtins::platform::importlib_runtime_modules_bits(py).expect("sys.modules");
             let modules_ptr = obj_from_bits(modules).as_ptr().unwrap();
             assert!(unsafe { dict_set_in_place(py, modules_ptr, target_name, sys.module) });
-            let outcome =
-                molt_importlib_compiled_loader_exec_module_attached_body(py, loader, target);
+            let outcome = exec_row(py, "compiled_loader_copy_target", target);
             assert!(obj_from_bits(outcome).is_none());
             assert!(exception_pending(py));
             assert!(pending_exception_summary(py).contains("no compiler-emitted body"));
@@ -1175,7 +1145,7 @@ mod tests {
                 "direct exec never adopts or publishes a public cached module"
             );
             assert!(unsafe { dict_del_in_place(py, modules_ptr, target_name) }.unwrap());
-            for bits in [modules, target, target_name, loader] {
+            for bits in [modules, target, target_name] {
                 if !obj_from_bits(bits).is_none() {
                     dec_ref_bits(py, bits);
                 }

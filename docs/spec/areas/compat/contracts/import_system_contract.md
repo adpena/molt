@@ -271,14 +271,12 @@ transaction. The importlib facade does not reconstruct `__path__` from `__file__
 or import filesystem machinery to repair that metadata. Describing a compiled
 provider therefore does not initialize `os` or acquire its filesystem providers.
 
-The existing runtime-owned `BuiltinImporter` is registered before
-`FrozenImporter` and `PathFinder` for Molt's compiled providers. Molt has no
-frozen bytecode, so `FrozenImporter.find_spec` returns `None`. Its read-only projection uses the admitted module
-registry and the shared compiled loader; describing a provider does not execute
-or publish it. Custom meta paths remain authoritative. This is Molt's existing
-compiled-provider classification, not a claim that compiled source modules are
-CPython builtins. Full loader-plan, namespace-refresh, concurrency and target
-qualification remain tracked in the release ledger.
+`BuiltinImporter` answers for built-in modules, and `PathFinder` for every
+module with a source file. Molt has no frozen bytecode, so
+`FrozenImporter.find_spec` returns `None`. Each finder reads the admitted
+module registry. Describing a module does not execute or publish it. Custom
+meta paths remain authoritative. Full loader-plan, namespace-refresh,
+concurrency and target qualification remain tracked in the release ledger.
 
 Gates: `tests/test_module_registry_gates.py` (G1/G3/G7, single-owner and
 chain-is-gone structural gates) and the runtime G4 state machine unit
@@ -307,6 +305,10 @@ toolchain-owned module reports its place in the compiler's `molt` package, for
 example `/__molt__/stdlib/json/__init__.py`, never the checkout or install that
 built the program
 ([build-path independence](../../core/0025_REPRODUCIBLE_AND_DETERMINISTIC_MODE.md#23-build-path-independence)).
+
+`get_source` of a compiled module reads the file as CPython does, and raises
+`ImportError` when it cannot. `linecache`, `traceback` and `inspect` read the
+file as CPython does.
 
 Modules may be:
 - compiled Molt modules,
@@ -351,15 +353,15 @@ Source initialization has one ordering across entry paths and targets: publish
 the module object, establish its lexical frame and captured builtin namespace,
 then construct loader metadata before publishing native providers or executing
 the source body. Generated metadata obtains the canonical `ModuleSpec` class
-and compiled-loader singleton directly from the runtime. It never imports the
+and the loader of the module directly from the runtime. It never imports the
 machinery facade to construct them: machinery's dependencies need metadata
 before its source body publishes these identities, and compiled modules must
-not acquire filesystem dependencies merely to describe their loader.
-Imported modules, including machinery itself and modules compiled without the
-facade, use the same class; script entry points retain `__spec__ = None`.
-Explicit and inherited builtin namespaces remain authoritative; initialization
-does not re-import `builtins` unconditionally or refill a mutated namespace.
-Generated annotation callables and module chunks run after this bootstrap.
+not acquire filesystem dependencies merely to describe their loader. Imported
+modules, including machinery itself and modules compiled without the facade,
+use the same class; script entry points retain `__spec__ = None`. Explicit and
+inherited builtin namespaces remain authoritative; initialization does not
+re-import `builtins` unconditionally or refill a mutated namespace. Generated
+annotation callables and module chunks run after this bootstrap.
 
 Lexical execution does not resolve its namespace through `sys.modules`.
 Functions retain their captured globals and builtins across public module-cache
@@ -378,35 +380,35 @@ snapshot, heap allocation or work to cached imports.
 Generated module metadata, the machinery facade and bootstrap-free extension
 initialization share one runtime-owned `ModuleSpec` class and its initializer.
 The runtime likewise owns `BuiltinImporter`, `FrozenImporter`, `PathFinder`,
-`_LoaderBasics` and the shared compiled-loader singleton. The two pinned
-bootstrap modules publish the same mutable, subclassable classes, and their
-other functions run the pinned source. Their load and execution methods use the
-canonical compiled-module import transaction, including name validation,
-exception propagation and failed-publication cleanup. This is not a claim of
-complete CPython builtin/frozen-loader API compatibility.
-Public `BuiltinImporter`, `FrozenImporter` and `ModuleSpec` expose their
+`_LoaderBasics`, `SourceLoader`, `FileLoader` and `SourceFileLoader`. The two
+pinned bootstrap modules publish the same mutable, subclassable classes, and
+their other functions run the pinned source. Their load and execution methods
+use the canonical compiled-module import transaction, including name
+validation, exception propagation and failed-publication cleanup. This is not a
+claim of complete CPython builtin/frozen-loader API compatibility. Public
+`BuiltinImporter`, `FrozenImporter` and `ModuleSpec` expose their
 `_frozen_importlib` class origin. The loader classes inherit ordinary object
 representation instead of defining loader-specific `__repr__` strings.
 `ModuleSpec.__repr__` follows CPython's optional-field selection, subclass
 name, field formatting and attribute-observation order; field errors propagate.
-Frozen bootstrap payloads publish these runtime identities without reading
-the machinery facade; internal loader classification, including reload's
-compiled-loader detection, does not change when a facade alias is rebound.
-Public source/spec loader callbacks continue to use their explicit Python
-callables and objects. The frozen-external facade still requires machinery for
-its file, source and extension loader classes.
+Frozen bootstrap payloads publish these runtime identities without reading the
+machinery facade; internal loader classification does not change when a facade
+alias is rebound. Public source/spec loader callbacks continue to use their
+explicit Python callables and objects. The frozen-external facade still
+requires machinery for its file, source and extension loader classes.
 Module-name recovery reads `ModuleSpec.name` (not `ModuleSpec.__name__`) in
 loader coercion, reload and resource lookup. Coercion propagates failure to
 publish a recovered module name; it does not clear a failed attribute write.
-`cached` and `has_location` are runtime-owned properties, following
-[CPython 3.12's ModuleSpec and cache derivation](https://github.com/python/cpython/blob/v3.12.15/Lib/importlib/_bootstrap.py).
-Location assignment coerces truth once and preserves the previous value if
-that coercion fails. Cache derivation is lazy: a non-`None` cached value is
-returned unchanged, while assigning `None` permits derivation again from the
-current origin. Source and bytecode suffix dispatch observes ordinary
-`origin.endswith` calls and the defining frozen-external namespace's mutable
-suffix policy. Machinery initially exports the same list objects; rebinding
-only its facade attribute does not replace the defining policy.
+`cached` and `has_location` are runtime-owned properties, following [CPython
+3.12's ModuleSpec and cache
+derivation](https://github.com/python/cpython/blob/v3.12.15/Lib/importlib/_bootstrap.py).
+Location assignment coerces truth once and preserves the previous value if that
+coercion fails. Cache derivation is lazy: a non-`None` cached value is returned
+unchanged, while assigning `None` permits derivation again from the current
+origin. Source and bytecode suffix dispatch observes ordinary `origin.endswith`
+calls and the defining frozen-external namespace's mutable suffix policy.
+Machinery initially exports the same list objects; rebinding only its facade
+attribute does not replace the defining policy.
 
 Before that defining source body succeeds, one runtime bootstrap dictionary
 owns the suffix lists. Payload preparation stages values; the verified body

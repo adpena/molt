@@ -5,7 +5,7 @@ fn compiled_finder_binds_defaults_on_class_instance_and_subclass() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
         let builtin = compiled_loader_builtin_class(py);
-        let instance = crate::state::cache::retain_cached_result(py, compiled_loader_singleton(py));
+        let instance = unsafe { crate::call_callable0(py, builtin) };
         let child_name =
             dynamic_attr_name_bits(py, b"CatalogFinderSubclass").expect("subclass name");
         let child = crate::molt_class_new_attached_body(py, child_name);

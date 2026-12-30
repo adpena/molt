@@ -301,9 +301,10 @@ impl ModuleRegistry {
             .into_iter()
             .chain(0..self.count)
             .filter(|&id| {
-                let row = self.row(id);
-                row.kind == RegistryKind::Source
-                    && row.module_flags.contains(RegistryFlag::HasLocation)
+                self.row(id)
+                    .module_flags
+                    .contains(RegistryFlag::HasLocation)
+                    && !self.is_builtin(id)
             });
         if let Some(id) = compiled.clone().find(|&id| self.origin_of(id) == path) {
             return Ok(Some(self.name_of(id)));
@@ -3181,6 +3182,26 @@ fn finish_import_state(py: &PyToken<'_>, table: &'static ModuleTable, id: u32) {
     }
 }
 
+/// Whether `module` is the module that the body of row `name` has completed.
+pub(crate) fn module_body_has_run(py: &PyToken<'_>, name: &str, module: u64) -> Result<bool, u64> {
+    let Some((id, table)) = module_registry()
+        .and_then(|registry| Some(registry.execution_target_id(registry.id_of(name)?)))
+        .zip(module_table(py))
+    else {
+        return Ok(false);
+    };
+    if table.initialization().states[id as usize].load(Ordering::Acquire)
+        != ModuleLifecycleState::Ready
+    {
+        return Ok(false);
+    }
+    let public = module_lookup(py, name)?;
+    if let Some(public) = public {
+        dec_ref_bits(py, public);
+    }
+    Ok(public == Some(module))
+}
+
 /// The canonical extension provider and its relocated extension thunk.
 pub(crate) struct CompiledExtension {
     registry: &'static ModuleRegistry,
@@ -3217,10 +3238,6 @@ impl CompiledExtension {
             requested,
             provider: NamespaceRegistryRow::new(provider_id as usize)?,
         })
-    }
-
-    pub(crate) fn requested_row(&self) -> NamespaceRegistryRow {
-        self.requested
     }
 
     fn provider_id(&self) -> u32 {

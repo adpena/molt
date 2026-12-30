@@ -113,6 +113,189 @@
       "This method is deprecated."
      ]
     }
+   },
+   "SourceLoader": {
+    "header": "1f120659c30578a7e7df256f732470551a3cbd95aea6cb729585ad7a05980392",
+    "members": [
+     [
+      "path_mtime",
+      "62050ea2e26e2a728188480c52bb709002ea1b5aa9aa5bfdf0cb9ce6df366d9f"
+     ],
+     [
+      "path_stats",
+      "3788c15d770b5d7200e2e1c23192697d7a40c642f313c2fcef1972c4844aad19"
+     ],
+     [
+      "_cache_bytecode",
+      "910bec613797cc7aef30428d7bc6ee7d0fdc5f6ea38414d40ba746e26a4f229c"
+     ],
+     [
+      "set_data",
+      "5e673dcb1e63cbc4d3fa7aac0a580e38270c4f6a31eef0b8341374226be08d18"
+     ],
+     [
+      "get_source",
+      "df27a38a5c7f221ffff1f964a1d2ff728154bf24d9de1f6f40dcc129bc3b2376"
+     ],
+     [
+      "source_to_code",
+      "78cd8dccc2340e387c31fbd326cd8fb08972277d0be03ea1dd4684ce1d26fbf7"
+     ],
+     [
+      "get_code",
+      "047db68ea28b12118e0752db7452ee41e4ae10635a6bf271d7269b6d5ba14498"
+     ]
+    ],
+    "constants": {
+     "__doc__": null
+    },
+    "first_line": 1007,
+    "static_attributes": [],
+    "functions": {
+     "path_mtime": [
+      "Function",
+      "Optional method that returns the modification time (an int) for the\n        specified path (a str).\n\n        Raises OSError when the path cannot be handled.\n        "
+     ],
+     "path_stats": [
+      "Function",
+      "Optional method returning a metadata dict for the specified\n        path (a str).\n\n        Possible keys:\n        - 'mtime' (mandatory) is the numeric timestamp of last source\n          code modification;\n        - 'size' (optional) is the size in bytes of the source code.\n\n        Implementing this method allows the loader to read bytecode files.\n        Raises OSError when the path cannot be handled.\n        "
+     ],
+     "_cache_bytecode": [
+      "Function",
+      "Optional method which writes data (bytes) to a file path (a str).\n\n        Implementing this method allows for the writing of bytecode files.\n\n        The source path is needed in order to correctly transfer permissions\n        "
+     ],
+     "set_data": [
+      "Function",
+      "Optional method which writes data (bytes) to a file path (a str).\n\n        Implementing this method allows for the writing of bytecode files.\n        "
+     ],
+     "get_source": [
+      "Function",
+      "Concrete implementation of InspectLoader.get_source."
+     ],
+     "source_to_code": [
+      "Function",
+      "Return the code object compiled from source.\n\n        The 'data' argument can be any object type that compile() supports.\n        "
+     ],
+     "get_code": [
+      "Function",
+      "Concrete implementation of InspectLoader.get_code.\n\n        Reading of bytecode requires path_stats to be implemented. To write\n        bytecode, set_data must also be implemented.\n\n        "
+     ]
+    }
+   },
+   "FileLoader": {
+    "header": "33904da0ae5c583e5fc3deab35926ff1fbf2e7b2e5583a0e906596c30dc2cb33",
+    "members": [
+     [
+      "__doc__",
+      "98025a67c11653eb778cde5c4ed37c8edf0ee5facd04f151e97f1d4ddf8c90e5"
+     ],
+     [
+      "__init__",
+      "8356efed8b2ccf8881ef1eb2228f62463889e8a5032758f7d56646047ab81c89"
+     ],
+     [
+      "__eq__",
+      "010eb6354a7b94f2526a5e243c1547cecedd2bc434d10f13db06090cf611a9de"
+     ],
+     [
+      "__hash__",
+      "289ea778fb87e54cb10b212d1be1dff80d9a374bbd7d633a0bebb14b9d0190f6"
+     ],
+     [
+      "load_module",
+      "e7c2ed9e663280ba02c6902b48f8f87a69a09acd395a88eafeeefb4a78af3c38"
+     ],
+     [
+      "get_filename",
+      "3ba15237f80c03971817e1400b42a1c7d3685286b9c251306f2650eabea87479"
+     ],
+     [
+      "get_data",
+      "a9553bd6729b83dde771b7c4b44d0e549849a85b3988868c2d4cbe7c9d9e897b"
+     ],
+     [
+      "get_resource_reader",
+      "96431cd5ca811cba517e4970022e5c95ed1383bd702325b8c0f03bd378cbaf92"
+     ]
+    ],
+    "constants": {
+     "__doc__": "Base file loader class which implements the loader protocol methods that\n    require file system usage."
+    },
+    "first_line": 1152,
+    "static_attributes": [
+     "name",
+     "path"
+    ],
+    "functions": {
+     "__init__": [
+      "Function",
+      "Cache the module name and the path to the file found by the\n        finder."
+     ],
+     "__eq__": [
+      "Function",
+      null
+     ],
+     "__hash__": [
+      "Function",
+      null
+     ],
+     "load_module": [
+      "Function",
+      "Load a module from a file.\n\n        This method is deprecated.  Use exec_module() instead.\n\n        "
+     ],
+     "get_filename": [
+      "Function",
+      "Return the path to the source file as found by the finder."
+     ],
+     "get_data": [
+      "Function",
+      "Return the data from path as raw bytes."
+     ],
+     "get_resource_reader": [
+      "Function",
+      null
+     ]
+    }
+   },
+   "SourceFileLoader": {
+    "header": "97edb0cd0e3a36ea2587c2b747620203a08e24214780e6b8d9e5d5cc59e61c0f",
+    "members": [
+     [
+      "__doc__",
+      "95d7e2f0799079680b84da83dcdd352034030f1688428675a306ed779cc3c861"
+     ],
+     [
+      "path_stats",
+      "5df771712f6dbf83a930eb8608bd0b13a7c2e5fbf000d349ed0d7f45ec0795ee"
+     ],
+     [
+      "_cache_bytecode",
+      "f6415a8064521e7e7e0a1e49a3bdc68b6c30b6c630ccd62a8ef1084bf6f49832"
+     ],
+     [
+      "set_data",
+      "ddf0e088a37b086ded949b663ef9e8d9ba4b7f1e0668cf18cbbe06a759eee328"
+     ]
+    ],
+    "constants": {
+     "__doc__": "Concrete implementation of SourceLoader using the file system."
+    },
+    "first_line": 1202,
+    "static_attributes": [],
+    "functions": {
+     "path_stats": [
+      "Function",
+      "Return the metadata for the path."
+     ],
+     "_cache_bytecode": [
+      "Function",
+      null
+     ],
+     "set_data": [
+      "Function",
+      "Write bytes data to a file."
+     ]
+    }
    }
   }
  },
@@ -228,6 +411,189 @@
      "load_module": [
       "Function",
       "This method is deprecated."
+     ]
+    }
+   },
+   "SourceLoader": {
+    "header": "1f120659c30578a7e7df256f732470551a3cbd95aea6cb729585ad7a05980392",
+    "members": [
+     [
+      "path_mtime",
+      "62050ea2e26e2a728188480c52bb709002ea1b5aa9aa5bfdf0cb9ce6df366d9f"
+     ],
+     [
+      "path_stats",
+      "3788c15d770b5d7200e2e1c23192697d7a40c642f313c2fcef1972c4844aad19"
+     ],
+     [
+      "_cache_bytecode",
+      "910bec613797cc7aef30428d7bc6ee7d0fdc5f6ea38414d40ba746e26a4f229c"
+     ],
+     [
+      "set_data",
+      "5e673dcb1e63cbc4d3fa7aac0a580e38270c4f6a31eef0b8341374226be08d18"
+     ],
+     [
+      "get_source",
+      "df27a38a5c7f221ffff1f964a1d2ff728154bf24d9de1f6f40dcc129bc3b2376"
+     ],
+     [
+      "source_to_code",
+      "78cd8dccc2340e387c31fbd326cd8fb08972277d0be03ea1dd4684ce1d26fbf7"
+     ],
+     [
+      "get_code",
+      "047db68ea28b12118e0752db7452ee41e4ae10635a6bf271d7269b6d5ba14498"
+     ]
+    ],
+    "constants": {
+     "__doc__": null
+    },
+    "first_line": 1035,
+    "static_attributes": [],
+    "functions": {
+     "path_mtime": [
+      "Function",
+      "Optional method that returns the modification time (an int) for the\nspecified path (a str).\n\nRaises OSError when the path cannot be handled.\n"
+     ],
+     "path_stats": [
+      "Function",
+      "Optional method returning a metadata dict for the specified\npath (a str).\n\nPossible keys:\n- 'mtime' (mandatory) is the numeric timestamp of last source\n  code modification;\n- 'size' (optional) is the size in bytes of the source code.\n\nImplementing this method allows the loader to read bytecode files.\nRaises OSError when the path cannot be handled.\n"
+     ],
+     "_cache_bytecode": [
+      "Function",
+      "Optional method which writes data (bytes) to a file path (a str).\n\nImplementing this method allows for the writing of bytecode files.\n\nThe source path is needed in order to correctly transfer permissions\n"
+     ],
+     "set_data": [
+      "Function",
+      "Optional method which writes data (bytes) to a file path (a str).\n\nImplementing this method allows for the writing of bytecode files.\n"
+     ],
+     "get_source": [
+      "Function",
+      "Concrete implementation of InspectLoader.get_source."
+     ],
+     "source_to_code": [
+      "Function",
+      "Return the code object compiled from source.\n\nThe 'data' argument can be any object type that compile() supports.\n"
+     ],
+     "get_code": [
+      "Function",
+      "Concrete implementation of InspectLoader.get_code.\n\nReading of bytecode requires path_stats to be implemented. To write\nbytecode, set_data must also be implemented.\n\n"
+     ]
+    }
+   },
+   "FileLoader": {
+    "header": "33904da0ae5c583e5fc3deab35926ff1fbf2e7b2e5583a0e906596c30dc2cb33",
+    "members": [
+     [
+      "__doc__",
+      "98025a67c11653eb778cde5c4ed37c8edf0ee5facd04f151e97f1d4ddf8c90e5"
+     ],
+     [
+      "__init__",
+      "8356efed8b2ccf8881ef1eb2228f62463889e8a5032758f7d56646047ab81c89"
+     ],
+     [
+      "__eq__",
+      "010eb6354a7b94f2526a5e243c1547cecedd2bc434d10f13db06090cf611a9de"
+     ],
+     [
+      "__hash__",
+      "289ea778fb87e54cb10b212d1be1dff80d9a374bbd7d633a0bebb14b9d0190f6"
+     ],
+     [
+      "load_module",
+      "e7c2ed9e663280ba02c6902b48f8f87a69a09acd395a88eafeeefb4a78af3c38"
+     ],
+     [
+      "get_filename",
+      "3ba15237f80c03971817e1400b42a1c7d3685286b9c251306f2650eabea87479"
+     ],
+     [
+      "get_data",
+      "a9553bd6729b83dde771b7c4b44d0e549849a85b3988868c2d4cbe7c9d9e897b"
+     ],
+     [
+      "get_resource_reader",
+      "96431cd5ca811cba517e4970022e5c95ed1383bd702325b8c0f03bd378cbaf92"
+     ]
+    ],
+    "constants": {
+     "__doc__": "Base file loader class which implements the loader protocol methods that\nrequire file system usage."
+    },
+    "first_line": 1180,
+    "static_attributes": [
+     "name",
+     "path"
+    ],
+    "functions": {
+     "__init__": [
+      "Function",
+      "Cache the module name and the path to the file found by the\nfinder."
+     ],
+     "__eq__": [
+      "Function",
+      null
+     ],
+     "__hash__": [
+      "Function",
+      null
+     ],
+     "load_module": [
+      "Function",
+      "Load a module from a file.\n\nThis method is deprecated.  Use exec_module() instead.\n\n"
+     ],
+     "get_filename": [
+      "Function",
+      "Return the path to the source file as found by the finder."
+     ],
+     "get_data": [
+      "Function",
+      "Return the data from path as raw bytes."
+     ],
+     "get_resource_reader": [
+      "Function",
+      null
+     ]
+    }
+   },
+   "SourceFileLoader": {
+    "header": "97edb0cd0e3a36ea2587c2b747620203a08e24214780e6b8d9e5d5cc59e61c0f",
+    "members": [
+     [
+      "__doc__",
+      "95d7e2f0799079680b84da83dcdd352034030f1688428675a306ed779cc3c861"
+     ],
+     [
+      "path_stats",
+      "5df771712f6dbf83a930eb8608bd0b13a7c2e5fbf000d349ed0d7f45ec0795ee"
+     ],
+     [
+      "_cache_bytecode",
+      "f6415a8064521e7e7e0a1e49a3bdc68b6c30b6c630ccd62a8ef1084bf6f49832"
+     ],
+     [
+      "set_data",
+      "ddf0e088a37b086ded949b663ef9e8d9ba4b7f1e0668cf18cbbe06a759eee328"
+     ]
+    ],
+    "constants": {
+     "__doc__": "Concrete implementation of SourceLoader using the file system."
+    },
+    "first_line": 1230,
+    "static_attributes": [],
+    "functions": {
+     "path_stats": [
+      "Function",
+      "Return the metadata for the path."
+     ],
+     "_cache_bytecode": [
+      "Function",
+      null
+     ],
+     "set_data": [
+      "Function",
+      "Write bytes data to a file."
      ]
     }
    }
@@ -347,6 +713,189 @@
       "This method is deprecated."
      ]
     }
+   },
+   "SourceLoader": {
+    "header": "1f120659c30578a7e7df256f732470551a3cbd95aea6cb729585ad7a05980392",
+    "members": [
+     [
+      "path_mtime",
+      "62050ea2e26e2a728188480c52bb709002ea1b5aa9aa5bfdf0cb9ce6df366d9f"
+     ],
+     [
+      "path_stats",
+      "3788c15d770b5d7200e2e1c23192697d7a40c642f313c2fcef1972c4844aad19"
+     ],
+     [
+      "_cache_bytecode",
+      "910bec613797cc7aef30428d7bc6ee7d0fdc5f6ea38414d40ba746e26a4f229c"
+     ],
+     [
+      "set_data",
+      "5e673dcb1e63cbc4d3fa7aac0a580e38270c4f6a31eef0b8341374226be08d18"
+     ],
+     [
+      "get_source",
+      "df27a38a5c7f221ffff1f964a1d2ff728154bf24d9de1f6f40dcc129bc3b2376"
+     ],
+     [
+      "source_to_code",
+      "78cd8dccc2340e387c31fbd326cd8fb08972277d0be03ea1dd4684ce1d26fbf7"
+     ],
+     [
+      "get_code",
+      "a5a8f528cf1d12df89d681d61f0a7471e7fbf3964ed0d4f79b99fba37f547a10"
+     ]
+    ],
+    "constants": {
+     "__doc__": null
+    },
+    "first_line": 771,
+    "static_attributes": [],
+    "functions": {
+     "path_mtime": [
+      "Function",
+      "Optional method that returns the modification time (an int) for the\nspecified path (a str).\n\nRaises OSError when the path cannot be handled.\n"
+     ],
+     "path_stats": [
+      "Function",
+      "Optional method returning a metadata dict for the specified\npath (a str).\n\nPossible keys:\n- 'mtime' (mandatory) is the numeric timestamp of last source\n  code modification;\n- 'size' (optional) is the size in bytes of the source code.\n\nImplementing this method allows the loader to read bytecode files.\nRaises OSError when the path cannot be handled.\n"
+     ],
+     "_cache_bytecode": [
+      "Function",
+      "Optional method which writes data (bytes) to a file path (a str).\n\nImplementing this method allows for the writing of bytecode files.\n\nThe source path is needed in order to correctly transfer permissions\n"
+     ],
+     "set_data": [
+      "Function",
+      "Optional method which writes data (bytes) to a file path (a str).\n\nImplementing this method allows for the writing of bytecode files.\n"
+     ],
+     "get_source": [
+      "Function",
+      "Concrete implementation of InspectLoader.get_source."
+     ],
+     "source_to_code": [
+      "Function",
+      "Return the code object compiled from source.\n\nThe 'data' argument can be any object type that compile() supports.\n"
+     ],
+     "get_code": [
+      "Function",
+      "Concrete implementation of InspectLoader.get_code.\n\nReading of bytecode requires path_stats to be implemented. To write\nbytecode, set_data must also be implemented.\n\n"
+     ]
+    }
+   },
+   "FileLoader": {
+    "header": "33904da0ae5c583e5fc3deab35926ff1fbf2e7b2e5583a0e906596c30dc2cb33",
+    "members": [
+     [
+      "__doc__",
+      "98025a67c11653eb778cde5c4ed37c8edf0ee5facd04f151e97f1d4ddf8c90e5"
+     ],
+     [
+      "__init__",
+      "8356efed8b2ccf8881ef1eb2228f62463889e8a5032758f7d56646047ab81c89"
+     ],
+     [
+      "__eq__",
+      "010eb6354a7b94f2526a5e243c1547cecedd2bc434d10f13db06090cf611a9de"
+     ],
+     [
+      "__hash__",
+      "289ea778fb87e54cb10b212d1be1dff80d9a374bbd7d633a0bebb14b9d0190f6"
+     ],
+     [
+      "load_module",
+      "e7c2ed9e663280ba02c6902b48f8f87a69a09acd395a88eafeeefb4a78af3c38"
+     ],
+     [
+      "get_filename",
+      "3ba15237f80c03971817e1400b42a1c7d3685286b9c251306f2650eabea87479"
+     ],
+     [
+      "get_data",
+      "a9553bd6729b83dde771b7c4b44d0e549849a85b3988868c2d4cbe7c9d9e897b"
+     ],
+     [
+      "get_resource_reader",
+      "96431cd5ca811cba517e4970022e5c95ed1383bd702325b8c0f03bd378cbaf92"
+     ]
+    ],
+    "constants": {
+     "__doc__": "Base file loader class which implements the loader protocol methods that\nrequire file system usage."
+    },
+    "first_line": 916,
+    "static_attributes": [
+     "name",
+     "path"
+    ],
+    "functions": {
+     "__init__": [
+      "Function",
+      "Cache the module name and the path to the file found by the\nfinder."
+     ],
+     "__eq__": [
+      "Function",
+      null
+     ],
+     "__hash__": [
+      "Function",
+      null
+     ],
+     "load_module": [
+      "Function",
+      "Load a module from a file.\n\nThis method is deprecated.  Use exec_module() instead.\n\n"
+     ],
+     "get_filename": [
+      "Function",
+      "Return the path to the source file as found by the finder."
+     ],
+     "get_data": [
+      "Function",
+      "Return the data from path as raw bytes."
+     ],
+     "get_resource_reader": [
+      "Function",
+      null
+     ]
+    }
+   },
+   "SourceFileLoader": {
+    "header": "97edb0cd0e3a36ea2587c2b747620203a08e24214780e6b8d9e5d5cc59e61c0f",
+    "members": [
+     [
+      "__doc__",
+      "95d7e2f0799079680b84da83dcdd352034030f1688428675a306ed779cc3c861"
+     ],
+     [
+      "path_stats",
+      "5df771712f6dbf83a930eb8608bd0b13a7c2e5fbf000d349ed0d7f45ec0795ee"
+     ],
+     [
+      "_cache_bytecode",
+      "f6415a8064521e7e7e0a1e49a3bdc68b6c30b6c630ccd62a8ef1084bf6f49832"
+     ],
+     [
+      "set_data",
+      "ddf0e088a37b086ded949b663ef9e8d9ba4b7f1e0668cf18cbbe06a759eee328"
+     ]
+    ],
+    "constants": {
+     "__doc__": "Concrete implementation of SourceLoader using the file system."
+    },
+    "first_line": 966,
+    "static_attributes": [],
+    "functions": {
+     "path_stats": [
+      "Function",
+      "Return the metadata for the path."
+     ],
+     "_cache_bytecode": [
+      "Function",
+      null
+     ],
+     "set_data": [
+      "Function",
+      "Write bytes data to a file."
+     ]
+    }
    }
   }
  },
@@ -462,6 +1011,181 @@
      "exec_module": [
       "Function",
       "Execute the module."
+     ]
+    }
+   },
+   "SourceLoader": {
+    "header": "1f120659c30578a7e7df256f732470551a3cbd95aea6cb729585ad7a05980392",
+    "members": [
+     [
+      "path_mtime",
+      "62050ea2e26e2a728188480c52bb709002ea1b5aa9aa5bfdf0cb9ce6df366d9f"
+     ],
+     [
+      "path_stats",
+      "3788c15d770b5d7200e2e1c23192697d7a40c642f313c2fcef1972c4844aad19"
+     ],
+     [
+      "_cache_bytecode",
+      "910bec613797cc7aef30428d7bc6ee7d0fdc5f6ea38414d40ba746e26a4f229c"
+     ],
+     [
+      "set_data",
+      "5e673dcb1e63cbc4d3fa7aac0a580e38270c4f6a31eef0b8341374226be08d18"
+     ],
+     [
+      "get_source",
+      "df27a38a5c7f221ffff1f964a1d2ff728154bf24d9de1f6f40dcc129bc3b2376"
+     ],
+     [
+      "source_to_code",
+      "0aeea659cae659fdeedaba226d759478fc6b6bd6ad465c9bf8a79c4bdd99af62"
+     ],
+     [
+      "get_code",
+      "5aa4fceeddef5c9bd3f5e4927809592e8fae52cbd76eaf6c1bb5aa1b0ef65d44"
+     ]
+    ],
+    "constants": {
+     "__doc__": null
+    },
+    "first_line": 754,
+    "static_attributes": [],
+    "functions": {
+     "path_mtime": [
+      "Function",
+      "Optional method that returns the modification time (an int) for the\nspecified path (a str).\n\nRaises OSError when the path cannot be handled.\n"
+     ],
+     "path_stats": [
+      "Function",
+      "Optional method returning a metadata dict for the specified\npath (a str).\n\nPossible keys:\n- 'mtime' (mandatory) is the numeric timestamp of last source\n  code modification;\n- 'size' (optional) is the size in bytes of the source code.\n\nImplementing this method allows the loader to read bytecode files.\nRaises OSError when the path cannot be handled.\n"
+     ],
+     "_cache_bytecode": [
+      "Function",
+      "Optional method which writes data (bytes) to a file path (a str).\n\nImplementing this method allows for the writing of bytecode files.\n\nThe source path is needed in order to correctly transfer permissions\n"
+     ],
+     "set_data": [
+      "Function",
+      "Optional method which writes data (bytes) to a file path (a str).\n\nImplementing this method allows for the writing of bytecode files.\n"
+     ],
+     "get_source": [
+      "Function",
+      "Concrete implementation of InspectLoader.get_source."
+     ],
+     "source_to_code": [
+      "Function",
+      "Return the code object compiled from source.\n\nThe 'data' argument can be any object type that compile() supports.\n"
+     ],
+     "get_code": [
+      "Function",
+      "Concrete implementation of InspectLoader.get_code.\n\nReading of bytecode requires path_stats to be implemented. To write\nbytecode, set_data must also be implemented.\n\n"
+     ]
+    }
+   },
+   "FileLoader": {
+    "header": "33904da0ae5c583e5fc3deab35926ff1fbf2e7b2e5583a0e906596c30dc2cb33",
+    "members": [
+     [
+      "__doc__",
+      "98025a67c11653eb778cde5c4ed37c8edf0ee5facd04f151e97f1d4ddf8c90e5"
+     ],
+     [
+      "__init__",
+      "8356efed8b2ccf8881ef1eb2228f62463889e8a5032758f7d56646047ab81c89"
+     ],
+     [
+      "__eq__",
+      "010eb6354a7b94f2526a5e243c1547cecedd2bc434d10f13db06090cf611a9de"
+     ],
+     [
+      "__hash__",
+      "289ea778fb87e54cb10b212d1be1dff80d9a374bbd7d633a0bebb14b9d0190f6"
+     ],
+     [
+      "get_filename",
+      "3ba15237f80c03971817e1400b42a1c7d3685286b9c251306f2650eabea87479"
+     ],
+     [
+      "get_data",
+      "a9553bd6729b83dde771b7c4b44d0e549849a85b3988868c2d4cbe7c9d9e897b"
+     ],
+     [
+      "get_resource_reader",
+      "96431cd5ca811cba517e4970022e5c95ed1383bd702325b8c0f03bd378cbaf92"
+     ]
+    ],
+    "constants": {
+     "__doc__": "Base file loader class which implements the loader protocol methods that\nrequire file system usage."
+    },
+    "first_line": 900,
+    "static_attributes": [
+     "name",
+     "path"
+    ],
+    "functions": {
+     "__init__": [
+      "Function",
+      "Cache the module name and the path to the file found by the\nfinder."
+     ],
+     "__eq__": [
+      "Function",
+      null
+     ],
+     "__hash__": [
+      "Function",
+      null
+     ],
+     "get_filename": [
+      "Function",
+      "Return the path to the source file as found by the finder."
+     ],
+     "get_data": [
+      "Function",
+      "Return the data from path as raw bytes."
+     ],
+     "get_resource_reader": [
+      "Function",
+      null
+     ]
+    }
+   },
+   "SourceFileLoader": {
+    "header": "97edb0cd0e3a36ea2587c2b747620203a08e24214780e6b8d9e5d5cc59e61c0f",
+    "members": [
+     [
+      "__doc__",
+      "95d7e2f0799079680b84da83dcdd352034030f1688428675a306ed779cc3c861"
+     ],
+     [
+      "path_stats",
+      "5df771712f6dbf83a930eb8608bd0b13a7c2e5fbf000d349ed0d7f45ec0795ee"
+     ],
+     [
+      "_cache_bytecode",
+      "f6415a8064521e7e7e0a1e49a3bdc68b6c30b6c630ccd62a8ef1084bf6f49832"
+     ],
+     [
+      "set_data",
+      "ddf0e088a37b086ded949b663ef9e8d9ba4b7f1e0668cf18cbbe06a759eee328"
+     ]
+    ],
+    "constants": {
+     "__doc__": "Concrete implementation of SourceLoader using the file system."
+    },
+    "first_line": 938,
+    "static_attributes": [],
+    "functions": {
+     "path_stats": [
+      "Function",
+      "Return the metadata for the path."
+     ],
+     "_cache_bytecode": [
+      "Function",
+      null
+     ],
+     "set_data": [
+      "Function",
+      "Write bytes data to a file."
      ]
     }
    }

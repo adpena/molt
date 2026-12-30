@@ -467,8 +467,16 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::types::module_spec::molt_importlib_module_spec_has_location_set;
     pub(crate) use crate::builtins::types::molt_importlib_bootstrap_external_function;
     pub(crate) use crate::builtins::types::molt_importlib_bootstrap_function;
+    pub(crate) use crate::builtins::types::molt_importlib_file_loader_eq;
+    pub(crate) use crate::builtins::types::molt_importlib_file_loader_get_filename;
+    pub(crate) use crate::builtins::types::molt_importlib_file_loader_hash;
+    pub(crate) use crate::builtins::types::molt_importlib_file_loader_init;
+    pub(crate) use crate::builtins::types::molt_importlib_frozen_importer_exec_module;
+    pub(crate) use crate::builtins::types::molt_importlib_importer_load_module;
+    pub(crate) use crate::builtins::types::molt_importlib_loader_basics_create_module;
     pub(crate) use crate::builtins::types::molt_importlib_loader_basics_exec_module;
     pub(crate) use crate::builtins::types::molt_importlib_module_spec_eq;
+    pub(crate) use crate::builtins::types::molt_importlib_source_loader_get_code;
     pub(crate) use crate::builtins::types::molt_types_coroutine;
     pub(crate) use crate::builtins::types::native_constructors::bytearray_init;
     pub(crate) use crate::builtins::types::native_constructors::bytearray_new;
@@ -2774,7 +2782,6 @@ macro_rules! attached_word_targets {
         ImpSetLazyAttributes(a0, a1) -> u64 = "molt_imp_set_lazy_attributes__molt_context_b975588d9db84349",
         ImportlibBootstrapPayload(a0, a1) -> u64 = "molt_importlib_bootstrap_payload__molt_context_b975588d9db84349",
         ImportlibBuiltinImporterType() -> u64 = "molt_importlib_builtin_importer_type__molt_context_b975588d9db84349",
-        ImportlibCoerceModuleName(a0, a1, a2) -> u64 = "molt_importlib_coerce_module_name__molt_context_b975588d9db84349",
         ImportlibCompiledLoaderCreateModule(a0, a1) -> u64 = "molt_importlib_compiled_loader_create_module__molt_context_b975588d9db84349",
         ImportlibCompiledLoaderExecModule(a0, a1) -> u64 = "molt_importlib_compiled_loader_exec_module__molt_context_b975588d9db84349",
         ImportlibCompiledLoaderFindSpec(a0, a1, a2, a3) -> u64 = "molt_importlib_compiled_loader_find_spec__molt_context_b975588d9db84349",
@@ -2782,6 +2789,7 @@ macro_rules! attached_word_targets {
         ImportlibExtensionLoaderCreateModule(a0, a1, a2) -> u64 = "molt_importlib_extension_loader_create_module__molt_context_b975588d9db84349",
         ImportlibExtensionLoaderExecModule(a0, a1, a2) -> u64 = "molt_importlib_extension_loader_exec_module__molt_context_b975588d9db84349",
         ImportlibExtensionLoaderPayload(a0, a1, a2) -> u64 = "molt_importlib_extension_loader_payload__molt_context_b975588d9db84349",
+        ImportlibFileLoaderType() -> u64 = "molt_importlib_file_loader_type__molt_context_b975588d9db84349",
         ImportlibFindSpec(a0, a1, a2) -> u64 = "molt_importlib_find_spec__molt_context_b975588d9db84349",
         ImportlibFrozenImporterType() -> u64 = "molt_importlib_frozen_importer_type__molt_context_b975588d9db84349",
         ImportlibImportModule(a0, a1) -> u64 = "molt_importlib_import_module__molt_context_b975588d9db84349",
@@ -2852,7 +2860,9 @@ macro_rules! attached_word_targets {
         ImportlibResourcesReaderRoots(a0) -> u64 = "molt_importlib_resources_reader_roots__molt_context_b975588d9db84349",
         ImportlibResourcesResourcePathFromPackage(a0, a1, a2, a3) -> u64 = "molt_importlib_resources_resource_path_from_package__molt_context_b975588d9db84349",
         ImportlibResourcesResourcePathFromPackageParts(a0, a1, a2, a3) -> u64 = "molt_importlib_resources_resource_path_from_package_parts__molt_context_b975588d9db84349",
+        ImportlibSourceFileLoaderType() -> u64 = "molt_importlib_source_file_loader_type__molt_context_b975588d9db84349",
         ImportlibSourceHash(a0) -> u64 = "molt_importlib_source_hash__molt_context_b975588d9db84349",
+        ImportlibSourceLoaderType() -> u64 = "molt_importlib_source_loader_type__molt_context_b975588d9db84349",
         ImportlibSourcefileloaderExecModule(a0, a1, a2) -> u64 = "molt_importlib_sourcefileloader_exec_module__molt_context_b975588d9db84349",
         ImportlibSourcelessLoaderExecModule(a0, a1, a2) -> u64 = "molt_importlib_sourceless_loader_exec_module__molt_context_b975588d9db84349",
         ImportlibValidateResourceName(a0) -> u64 = "molt_importlib_validate_resource_name__molt_context_b975588d9db84349",

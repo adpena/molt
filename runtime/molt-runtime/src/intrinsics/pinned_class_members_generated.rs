@@ -35,14 +35,18 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
             (
                 14,
                 crate::NameId::DunderDoc,
-                "Meta path import for built-in modules.\n\nAll methods are either class or static methods to avoid the need to\ninstantiate the class.\n\n",
+                Some(
+                    "Meta path import for built-in modules.\n\nAll methods are either class or static methods to avoid the need to\ninstantiate the class.\n\n",
+                ),
             ),
             (
                 1,
                 crate::NameId::DunderDoc,
-                "Meta path import for built-in modules.\n\n    All methods are either class or static methods to avoid the need to\n    instantiate the class.\n\n    ",
+                Some(
+                    "Meta path import for built-in modules.\n\n    All methods are either class or static methods to avoid the need to\n    instantiate the class.\n\n    ",
+                ),
             ),
-            (15, crate::NameId::PrivateOrigin, "built-in"),
+            (15, crate::NameId::PrivateOrigin, Some("built-in")),
         ],
         functions: &[
             PinnedFunction {
@@ -120,14 +124,18 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
             (
                 14,
                 crate::NameId::DunderDoc,
-                "Meta path import for frozen modules.\n\nAll methods are either class or static methods to avoid the need to\ninstantiate the class.\n\n",
+                Some(
+                    "Meta path import for frozen modules.\n\nAll methods are either class or static methods to avoid the need to\ninstantiate the class.\n\n",
+                ),
             ),
             (
                 1,
                 crate::NameId::DunderDoc,
-                "Meta path import for frozen modules.\n\n    All methods are either class or static methods to avoid the need to\n    instantiate the class.\n\n    ",
+                Some(
+                    "Meta path import for frozen modules.\n\n    All methods are either class or static methods to avoid the need to\n    instantiate the class.\n\n    ",
+                ),
             ),
-            (15, crate::NameId::PrivateOrigin, "frozen"),
+            (15, crate::NameId::PrivateOrigin, Some("frozen")),
         ],
         functions: &[
             PinnedFunction {
@@ -273,17 +281,23 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
             (
                 8,
                 crate::NameId::DunderDoc,
-                "The specification for a module, used for loading.\n\nA module's spec is the source for information about the module.  For\ndata associated with the module, including source, use the spec's\nloader.\n\n`name` is the absolute name of the module.  `loader` is the loader\nto use when loading the module.  `parent` is the name of the\npackage the module is in.  The parent is derived from the name.\n\n`is_package` determines if the module is considered a package or\nnot.  On modules this is reflected by the `__path__` attribute.\n\n`origin` is the specific location used by the loader from which to\nload the module, if that information is available.  When filename is\nset, origin will match.\n\n`has_location` indicates that a spec's \"origin\" reflects a location.\nWhen this is True, `__file__` attribute of the module is set.\n\n`cached` is the location of the cached bytecode file, if any.\n\n`submodule_search_locations` is the sequence of path entries to\nsearch when importing submodules.  If set, is_package should be\nTrue--and False otherwise.\n\nPackages are simply modules that (may) have submodules.  If a spec\nhas a non-None value in `submodule_search_locations`, the import\nsystem will consider modules loaded from the spec as packages.\n\nOnly finders (see importlib.abc.MetaPathFinder and\nimportlib.abc.PathEntryFinder) should modify ModuleSpec instances.\n\n",
+                Some(
+                    "The specification for a module, used for loading.\n\nA module's spec is the source for information about the module.  For\ndata associated with the module, including source, use the spec's\nloader.\n\n`name` is the absolute name of the module.  `loader` is the loader\nto use when loading the module.  `parent` is the name of the\npackage the module is in.  The parent is derived from the name.\n\n`is_package` determines if the module is considered a package or\nnot.  On modules this is reflected by the `__path__` attribute.\n\n`origin` is the specific location used by the loader from which to\nload the module, if that information is available.  When filename is\nset, origin will match.\n\n`has_location` indicates that a spec's \"origin\" reflects a location.\nWhen this is True, `__file__` attribute of the module is set.\n\n`cached` is the location of the cached bytecode file, if any.\n\n`submodule_search_locations` is the sequence of path entries to\nsearch when importing submodules.  If set, is_package should be\nTrue--and False otherwise.\n\nPackages are simply modules that (may) have submodules.  If a spec\nhas a non-None value in `submodule_search_locations`, the import\nsystem will consider modules loaded from the spec as packages.\n\nOnly finders (see importlib.abc.MetaPathFinder and\nimportlib.abc.PathEntryFinder) should modify ModuleSpec instances.\n\n",
+                ),
             ),
             (
                 6,
                 crate::NameId::DunderDoc,
-                "The specification for a module, used for loading.\n\nA module's spec is the source for information about the module.  For\ndata associated with the module, including source, use the spec's\nloader.\n\n`name` is the absolute name of the module.  `loader` is the loader\nto use when loading the module.  `parent` is the name of the\npackage the module is in.  The parent is derived from the name.\n\n`is_package` determines if the module is considered a package or\nnot.  On modules this is reflected by the `__path__` attribute.\n\n`origin` is the specific location used by the loader from which to\nload the module, if that information is available.  When filename is\nset, origin will match.\n\n`has_location` indicates that a spec's \"origin\" reflects a location.\nWhen this is True, `__file__` attribute of the module is set.\n\n`cached` is the location of the cached bytecode file, if any.  It\ncorresponds to the `__cached__` attribute.\n\n`submodule_search_locations` is the sequence of path entries to\nsearch when importing submodules.  If set, is_package should be\nTrue--and False otherwise.\n\nPackages are simply modules that (may) have submodules.  If a spec\nhas a non-None value in `submodule_search_locations`, the import\nsystem will consider modules loaded from the spec as packages.\n\nOnly finders (see importlib.abc.MetaPathFinder and\nimportlib.abc.PathEntryFinder) should modify ModuleSpec instances.\n\n",
+                Some(
+                    "The specification for a module, used for loading.\n\nA module's spec is the source for information about the module.  For\ndata associated with the module, including source, use the spec's\nloader.\n\n`name` is the absolute name of the module.  `loader` is the loader\nto use when loading the module.  `parent` is the name of the\npackage the module is in.  The parent is derived from the name.\n\n`is_package` determines if the module is considered a package or\nnot.  On modules this is reflected by the `__path__` attribute.\n\n`origin` is the specific location used by the loader from which to\nload the module, if that information is available.  When filename is\nset, origin will match.\n\n`has_location` indicates that a spec's \"origin\" reflects a location.\nWhen this is True, `__file__` attribute of the module is set.\n\n`cached` is the location of the cached bytecode file, if any.  It\ncorresponds to the `__cached__` attribute.\n\n`submodule_search_locations` is the sequence of path entries to\nsearch when importing submodules.  If set, is_package should be\nTrue--and False otherwise.\n\nPackages are simply modules that (may) have submodules.  If a spec\nhas a non-None value in `submodule_search_locations`, the import\nsystem will consider modules loaded from the spec as packages.\n\nOnly finders (see importlib.abc.MetaPathFinder and\nimportlib.abc.PathEntryFinder) should modify ModuleSpec instances.\n\n",
+                ),
             ),
             (
                 1,
                 crate::NameId::DunderDoc,
-                "The specification for a module, used for loading.\n\n    A module's spec is the source for information about the module.  For\n    data associated with the module, including source, use the spec's\n    loader.\n\n    `name` is the absolute name of the module.  `loader` is the loader\n    to use when loading the module.  `parent` is the name of the\n    package the module is in.  The parent is derived from the name.\n\n    `is_package` determines if the module is considered a package or\n    not.  On modules this is reflected by the `__path__` attribute.\n\n    `origin` is the specific location used by the loader from which to\n    load the module, if that information is available.  When filename is\n    set, origin will match.\n\n    `has_location` indicates that a spec's \"origin\" reflects a location.\n    When this is True, `__file__` attribute of the module is set.\n\n    `cached` is the location of the cached bytecode file, if any.  It\n    corresponds to the `__cached__` attribute.\n\n    `submodule_search_locations` is the sequence of path entries to\n    search when importing submodules.  If set, is_package should be\n    True--and False otherwise.\n\n    Packages are simply modules that (may) have submodules.  If a spec\n    has a non-None value in `submodule_search_locations`, the import\n    system will consider modules loaded from the spec as packages.\n\n    Only finders (see importlib.abc.MetaPathFinder and\n    importlib.abc.PathEntryFinder) should modify ModuleSpec instances.\n\n    ",
+                Some(
+                    "The specification for a module, used for loading.\n\n    A module's spec is the source for information about the module.  For\n    data associated with the module, including source, use the spec's\n    loader.\n\n    `name` is the absolute name of the module.  `loader` is the loader\n    to use when loading the module.  `parent` is the name of the\n    package the module is in.  The parent is derived from the name.\n\n    `is_package` determines if the module is considered a package or\n    not.  On modules this is reflected by the `__path__` attribute.\n\n    `origin` is the specific location used by the loader from which to\n    load the module, if that information is available.  When filename is\n    set, origin will match.\n\n    `has_location` indicates that a spec's \"origin\" reflects a location.\n    When this is True, `__file__` attribute of the module is set.\n\n    `cached` is the location of the cached bytecode file, if any.  It\n    corresponds to the `__cached__` attribute.\n\n    `submodule_search_locations` is the sequence of path entries to\n    search when importing submodules.  If set, is_package should be\n    True--and False otherwise.\n\n    Packages are simply modules that (may) have submodules.  If a spec\n    has a non-None value in `submodule_search_locations`, the import\n    system will consider modules loaded from the spec as packages.\n\n    Only finders (see importlib.abc.MetaPathFinder and\n    importlib.abc.PathEntryFinder) should modify ModuleSpec instances.\n\n    ",
+                ),
             ),
         ],
         functions: &[
@@ -361,7 +375,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
         constants: &[(
             15,
             crate::NameId::DunderDoc,
-            "Meta path finder for sys.path and package __path__ attributes.",
+            Some("Meta path finder for sys.path and package __path__ attributes."),
         )],
         functions: &[
             PinnedFunction {
@@ -490,12 +504,16 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
             (
                 14,
                 crate::NameId::DunderDoc,
-                "Base class of common code needed by both SourceLoader and\nSourcelessFileLoader.",
+                Some(
+                    "Base class of common code needed by both SourceLoader and\nSourcelessFileLoader.",
+                ),
             ),
             (
                 1,
                 crate::NameId::DunderDoc,
-                "Base class of common code needed by both SourceLoader and\n    SourcelessFileLoader.",
+                Some(
+                    "Base class of common code needed by both SourceLoader and\n    SourcelessFileLoader.",
+                ),
             ),
         ],
         functions: &[
@@ -522,7 +540,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::CreateModule,
                 kind: Function,
                 doc: Some("Use default semantics for module creation."),
-                native: false,
+                native: true,
             },
             PinnedFunction {
                 releases: 15,
@@ -536,6 +554,323 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::LoadModule,
                 kind: Function,
                 doc: Some("This method is deprecated."),
+                native: false,
+            },
+        ],
+    },
+    PinnedClassMembers {
+        class: PublicObjectId::ImportlibSourceLoaderType,
+        entry: || fn_ref!(molt_importlib_bootstrap_external_function),
+        published: crate::builtins::types::molt_importlib_source_loader_type_attached_body,
+        qualname: "SourceLoader",
+        statements: &[
+            PinnedStatement {
+                minor: 12,
+                first_line: 1007,
+                static_attributes: &[],
+            },
+            PinnedStatement {
+                minor: 13,
+                first_line: 1035,
+                static_attributes: &[],
+            },
+            PinnedStatement {
+                minor: 14,
+                first_line: 771,
+                static_attributes: &[],
+            },
+            PinnedStatement {
+                minor: 15,
+                first_line: 754,
+                static_attributes: &[],
+            },
+        ],
+        constants: &[(15, crate::NameId::DunderDoc, None)],
+        functions: &[
+            PinnedFunction {
+                releases: 14,
+                name: crate::NameId::PathMtime,
+                kind: Function,
+                doc: Some(
+                    "Optional method that returns the modification time (an int) for the\nspecified path (a str).\n\nRaises OSError when the path cannot be handled.\n",
+                ),
+                native: false,
+            },
+            PinnedFunction {
+                releases: 14,
+                name: crate::NameId::PathStats,
+                kind: Function,
+                doc: Some(
+                    "Optional method returning a metadata dict for the specified\npath (a str).\n\nPossible keys:\n- 'mtime' (mandatory) is the numeric timestamp of last source\n  code modification;\n- 'size' (optional) is the size in bytes of the source code.\n\nImplementing this method allows the loader to read bytecode files.\nRaises OSError when the path cannot be handled.\n",
+                ),
+                native: false,
+            },
+            PinnedFunction {
+                releases: 14,
+                name: crate::NameId::PrivateCacheBytecode,
+                kind: Function,
+                doc: Some(
+                    "Optional method which writes data (bytes) to a file path (a str).\n\nImplementing this method allows for the writing of bytecode files.\n\nThe source path is needed in order to correctly transfer permissions\n",
+                ),
+                native: false,
+            },
+            PinnedFunction {
+                releases: 14,
+                name: crate::NameId::SetData,
+                kind: Function,
+                doc: Some(
+                    "Optional method which writes data (bytes) to a file path (a str).\n\nImplementing this method allows for the writing of bytecode files.\n",
+                ),
+                native: false,
+            },
+            PinnedFunction {
+                releases: 1,
+                name: crate::NameId::PathMtime,
+                kind: Function,
+                doc: Some(
+                    "Optional method that returns the modification time (an int) for the\n        specified path (a str).\n\n        Raises OSError when the path cannot be handled.\n        ",
+                ),
+                native: false,
+            },
+            PinnedFunction {
+                releases: 1,
+                name: crate::NameId::PathStats,
+                kind: Function,
+                doc: Some(
+                    "Optional method returning a metadata dict for the specified\n        path (a str).\n\n        Possible keys:\n        - 'mtime' (mandatory) is the numeric timestamp of last source\n          code modification;\n        - 'size' (optional) is the size in bytes of the source code.\n\n        Implementing this method allows the loader to read bytecode files.\n        Raises OSError when the path cannot be handled.\n        ",
+                ),
+                native: false,
+            },
+            PinnedFunction {
+                releases: 1,
+                name: crate::NameId::PrivateCacheBytecode,
+                kind: Function,
+                doc: Some(
+                    "Optional method which writes data (bytes) to a file path (a str).\n\n        Implementing this method allows for the writing of bytecode files.\n\n        The source path is needed in order to correctly transfer permissions\n        ",
+                ),
+                native: false,
+            },
+            PinnedFunction {
+                releases: 1,
+                name: crate::NameId::SetData,
+                kind: Function,
+                doc: Some(
+                    "Optional method which writes data (bytes) to a file path (a str).\n\n        Implementing this method allows for the writing of bytecode files.\n        ",
+                ),
+                native: false,
+            },
+            PinnedFunction {
+                releases: 15,
+                name: crate::NameId::GetSource,
+                kind: Function,
+                doc: Some("Concrete implementation of InspectLoader.get_source."),
+                native: false,
+            },
+            PinnedFunction {
+                releases: 14,
+                name: crate::NameId::SourceToCode,
+                kind: Function,
+                doc: Some(
+                    "Return the code object compiled from source.\n\nThe 'data' argument can be any object type that compile() supports.\n",
+                ),
+                native: false,
+            },
+            PinnedFunction {
+                releases: 14,
+                name: crate::NameId::GetCode,
+                kind: Function,
+                doc: Some(
+                    "Concrete implementation of InspectLoader.get_code.\n\nReading of bytecode requires path_stats to be implemented. To write\nbytecode, set_data must also be implemented.\n\n",
+                ),
+                native: true,
+            },
+            PinnedFunction {
+                releases: 1,
+                name: crate::NameId::SourceToCode,
+                kind: Function,
+                doc: Some(
+                    "Return the code object compiled from source.\n\n        The 'data' argument can be any object type that compile() supports.\n        ",
+                ),
+                native: false,
+            },
+            PinnedFunction {
+                releases: 1,
+                name: crate::NameId::GetCode,
+                kind: Function,
+                doc: Some(
+                    "Concrete implementation of InspectLoader.get_code.\n\n        Reading of bytecode requires path_stats to be implemented. To write\n        bytecode, set_data must also be implemented.\n\n        ",
+                ),
+                native: true,
+            },
+        ],
+    },
+    PinnedClassMembers {
+        class: PublicObjectId::ImportlibFileLoaderType,
+        entry: || fn_ref!(molt_importlib_bootstrap_external_function),
+        published: crate::builtins::types::molt_importlib_file_loader_type_attached_body,
+        qualname: "FileLoader",
+        statements: &[
+            PinnedStatement {
+                minor: 12,
+                first_line: 1152,
+                static_attributes: &["name", "path"],
+            },
+            PinnedStatement {
+                minor: 13,
+                first_line: 1180,
+                static_attributes: &["name", "path"],
+            },
+            PinnedStatement {
+                minor: 14,
+                first_line: 916,
+                static_attributes: &["name", "path"],
+            },
+            PinnedStatement {
+                minor: 15,
+                first_line: 900,
+                static_attributes: &["name", "path"],
+            },
+        ],
+        constants: &[
+            (
+                14,
+                crate::NameId::DunderDoc,
+                Some(
+                    "Base file loader class which implements the loader protocol methods that\nrequire file system usage.",
+                ),
+            ),
+            (
+                1,
+                crate::NameId::DunderDoc,
+                Some(
+                    "Base file loader class which implements the loader protocol methods that\n    require file system usage.",
+                ),
+            ),
+        ],
+        functions: &[
+            PinnedFunction {
+                releases: 14,
+                name: crate::NameId::DunderInit,
+                kind: Function,
+                doc: Some("Cache the module name and the path to the file found by the\nfinder."),
+                native: true,
+            },
+            PinnedFunction {
+                releases: 1,
+                name: crate::NameId::DunderInit,
+                kind: Function,
+                doc: Some(
+                    "Cache the module name and the path to the file found by the\n        finder.",
+                ),
+                native: true,
+            },
+            PinnedFunction {
+                releases: 15,
+                name: crate::NameId::DunderEq,
+                kind: Function,
+                doc: None,
+                native: true,
+            },
+            PinnedFunction {
+                releases: 15,
+                name: crate::NameId::DunderHash,
+                kind: Function,
+                doc: None,
+                native: true,
+            },
+            PinnedFunction {
+                releases: 6,
+                name: crate::NameId::LoadModule,
+                kind: Function,
+                doc: Some(
+                    "Load a module from a file.\n\nThis method is deprecated.  Use exec_module() instead.\n\n",
+                ),
+                native: false,
+            },
+            PinnedFunction {
+                releases: 1,
+                name: crate::NameId::LoadModule,
+                kind: Function,
+                doc: Some(
+                    "Load a module from a file.\n\n        This method is deprecated.  Use exec_module() instead.\n\n        ",
+                ),
+                native: false,
+            },
+            PinnedFunction {
+                releases: 15,
+                name: crate::NameId::GetFilename,
+                kind: Function,
+                doc: Some("Return the path to the source file as found by the finder."),
+                native: true,
+            },
+            PinnedFunction {
+                releases: 15,
+                name: crate::NameId::GetData,
+                kind: Function,
+                doc: Some("Return the data from path as raw bytes."),
+                native: false,
+            },
+            PinnedFunction {
+                releases: 15,
+                name: crate::NameId::GetResourceReader,
+                kind: Function,
+                doc: None,
+                native: false,
+            },
+        ],
+    },
+    PinnedClassMembers {
+        class: PublicObjectId::ImportlibSourceFileLoaderType,
+        entry: || fn_ref!(molt_importlib_bootstrap_external_function),
+        published: crate::builtins::types::molt_importlib_source_file_loader_type_attached_body,
+        qualname: "SourceFileLoader",
+        statements: &[
+            PinnedStatement {
+                minor: 12,
+                first_line: 1202,
+                static_attributes: &[],
+            },
+            PinnedStatement {
+                minor: 13,
+                first_line: 1230,
+                static_attributes: &[],
+            },
+            PinnedStatement {
+                minor: 14,
+                first_line: 966,
+                static_attributes: &[],
+            },
+            PinnedStatement {
+                minor: 15,
+                first_line: 938,
+                static_attributes: &[],
+            },
+        ],
+        constants: &[(
+            15,
+            crate::NameId::DunderDoc,
+            Some("Concrete implementation of SourceLoader using the file system."),
+        )],
+        functions: &[
+            PinnedFunction {
+                releases: 15,
+                name: crate::NameId::PathStats,
+                kind: Function,
+                doc: Some("Return the metadata for the path."),
+                native: false,
+            },
+            PinnedFunction {
+                releases: 15,
+                name: crate::NameId::PrivateCacheBytecode,
+                kind: Function,
+                doc: None,
+                native: false,
+            },
+            PinnedFunction {
+                releases: 15,
+                name: crate::NameId::SetData,
+                kind: Function,
+                doc: Some("Write bytes data to a file."),
                 native: false,
             },
         ],

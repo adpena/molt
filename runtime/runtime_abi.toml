@@ -5771,10 +5771,6 @@ name = "importlib_bootstrap_payload"
 type = 3
 
 [[import]]
-name = "importlib_coerce_module_name"
-type = 4
-
-[[import]]
 name = "importlib_extension_loader_payload"
 type = 4
 
@@ -12595,7 +12591,7 @@ name = "molt_importlib_module_spec_parent"
 [[runtime_callable]]
 name = "molt_importlib_bootstrap_external_function"
 path = "crate::builtins::types::molt_importlib_bootstrap_external_function"
-importer = { members = "pinned", reached_by = ["sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
+importer = { members = "pinned", reached_by = ["*.__loader__", "*.__spec__", "sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
 runtime_roots = ["_frozen_importlib_external"]
 
 [[runtime_callable]]
@@ -12614,6 +12610,38 @@ name = "molt_importlib_module_spec_repr"
 [[runtime_callable]]
 name = "molt_importlib_loader_basics_exec_module"
 path = "crate::builtins::types::molt_importlib_loader_basics_exec_module"
+
+[[runtime_callable]]
+name = "molt_importlib_loader_basics_create_module"
+path = "crate::builtins::types::molt_importlib_loader_basics_create_module"
+
+[[runtime_callable]]
+name = "molt_importlib_source_loader_get_code"
+path = "crate::builtins::types::molt_importlib_source_loader_get_code"
+
+[[runtime_callable]]
+name = "molt_importlib_file_loader_init"
+path = "crate::builtins::types::molt_importlib_file_loader_init"
+
+[[runtime_callable]]
+name = "molt_importlib_file_loader_eq"
+path = "crate::builtins::types::molt_importlib_file_loader_eq"
+
+[[runtime_callable]]
+name = "molt_importlib_file_loader_hash"
+path = "crate::builtins::types::molt_importlib_file_loader_hash"
+
+[[runtime_callable]]
+name = "molt_importlib_file_loader_get_filename"
+path = "crate::builtins::types::molt_importlib_file_loader_get_filename"
+
+[[runtime_callable]]
+name = "molt_importlib_importer_load_module"
+path = "crate::builtins::types::molt_importlib_importer_load_module"
+
+[[runtime_callable]]
+name = "molt_importlib_frozen_importer_exec_module"
+path = "crate::builtins::types::molt_importlib_frozen_importer_exec_module"
 
 [[runtime_callable]]
 name = "molt_importlib_path_finder_find_spec"

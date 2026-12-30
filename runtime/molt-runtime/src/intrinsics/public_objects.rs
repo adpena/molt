@@ -14,7 +14,7 @@ pub(crate) struct PinnedClassMembers {
     pub(crate) published: fn(&PyToken<'_>) -> u64,
     pub(crate) qualname: &'static str,
     pub(crate) statements: &'static [PinnedStatement],
-    pub(crate) constants: &'static [(u8, crate::NameId, &'static str)],
+    pub(crate) constants: &'static [(u8, crate::NameId, Option<&'static str>)],
     pub(crate) functions: &'static [PinnedFunction],
 }
 

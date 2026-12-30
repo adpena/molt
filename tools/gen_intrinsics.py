@@ -1807,7 +1807,11 @@ def _pinned_class_facts(
             # The property and its docstring come from the getter.
             continue
         functions[member.name] = [kind, _compiled_doc(member, minor)]
-    if bad := [name for name, value in constants.items() if type(value) is not str]:
+    if bad := [
+        name
+        for name, value in constants.items()
+        if type(value) is not str and (name, value) != ("__doc__", None)
+    ]:
         raise ValueError(f"{qualname}: only text constants are supported, not {bad}")
     return {
         "constants": constants,
@@ -1907,8 +1911,6 @@ def _pinned_function_rows(entries: Mapping[str, str]) -> dict[str, list[str]]:
 
     rows: dict[str, set[str]] = {}
     for identity in _pinned_class_objects().values():
-        if not identity.pinned_class.issued_early:
-            continue
         receipt = json.loads(
             (PINNED_CLASS_RECEIPTS / f"{identity.pinned_class.module}.json").read_text(
                 encoding="utf-8"
@@ -1981,7 +1983,7 @@ def _render_pinned_members(registry: _Registry) -> str:
             for minor, row in zip(minors, rows, strict=True)
         )
         constants = ", ".join(
-            f"({mask}, crate::NameId::{variants[name]}, {json.dumps(value)})"
+            f"({mask}, crate::NameId::{variants[name]}, {text(value)})"
             for mask, (name, value) in _shared_rows(
                 [
                     (bit, list(row["constants"].items()))

@@ -69,7 +69,7 @@ Pending package compile probes: **26 of 26**.
 | D10 Class introspection: __annotations__, get_type_hints (no forward-ref strings) | supported | compatible | - |
 | D11 Forward-ref string annotation eval (get_type_hints on "Foo") | unsupported | incompatible-by-design | doc 24 LANE F Arc 4 (D11 forward-ref string annotation resolver, no general eval); LANE D rank 4. |
 | D12 inspect.signature / Parameter binding | supported | compatible | - |
-| D13 inspect.getsource / frame/source reflection | unsupported | incompatible-by-design | doc 24 verified-subset policy boundary (LANE A.5) — permanent exclusion, no conversion arc; AOT binary has no source object. Tracked as a documented design exclusion, not a gap. |
+| D13 inspect.getsource / frame/source reflection | unsupported | incompatible-by-design | `inspect.getsource` reads the file of the module, as in CPython, and raises `OSError` when the file is absent or when the program may not read it. HF-383 tracks the gap. The other source and frame reflection stays excluded. |
 | D14 Controlled string-exec codegen (dataclasses/namedtuple/attrs-__init__) | typed-shim | compatible-via-typed-shim | - |
 | D15 Arbitrary user exec/eval/compile | unsupported | incompatible-by-design | doc 24 LANE A.5 verified-subset policy boundary — permanent exclusion (CLAUDE.md: no exec/eval/compile). Tracked as a documented design exclusion, not a gap. |
 | D16 Module-level __getattr__ (PEP 562) — lazy top-level imports | supported | compatible | - |

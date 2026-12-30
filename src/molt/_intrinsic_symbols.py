@@ -1040,7 +1040,6 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_uuid_uuid3_bytes": ("molt_uuid_uuid3_bytes", 2),
     "molt_uuid_uuid5_bytes": ("molt_uuid_uuid5_bytes", 2),
     "molt_importlib_extension_loader_payload": ("molt_importlib_extension_loader_payload", 3),
-    "molt_importlib_coerce_module_name": ("molt_importlib_coerce_module_name", 3),
     "molt_importlib_zip_source_exec_payload": ("molt_importlib_zip_source_exec_payload", 4),
     "molt_importlib_zip_archive_path": ("molt_importlib_zip_archive_path", 1),
     "molt_importlib_zip_read_entry": ("molt_importlib_zip_read_entry", 2),
@@ -1084,6 +1083,9 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_importlib_frozen_importer_type": ("molt_importlib_frozen_importer_type", 0),
     "molt_importlib_path_finder_type": ("molt_importlib_path_finder_type", 0),
     "molt_importlib_loader_basics_type": ("molt_importlib_loader_basics_type", 0),
+    "molt_importlib_source_loader_type": ("molt_importlib_source_loader_type", 0),
+    "molt_importlib_file_loader_type": ("molt_importlib_file_loader_type", 0),
+    "molt_importlib_source_file_loader_type": ("molt_importlib_source_file_loader_type", 0),
     "molt_importlib_find_spec": ("molt_importlib_find_spec", 3),
     "molt_imp_acquire_lock": ("molt_imp_acquire_lock", 0),
     "molt_imp_release_lock": ("molt_imp_release_lock", 0),
@@ -2404,7 +2406,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_urllib_request_open": ("socketserver",),
 }
 RUNTIME_ROOTS_FINGERPRINT = 0xc92313cf88109a3d
-INTRINSIC_MANIFEST_FINGERPRINT = 0xb88e31a66cc960b0
+INTRINSIC_MANIFEST_FINGERPRINT = 0x676596523b33af74
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

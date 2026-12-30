@@ -77,7 +77,8 @@ pub(super) fn publish_pinned_members(
         if releases & release == 0 {
             continue;
         }
-        let Some(bits) = owned_text(py, value) else {
+        let Some(bits) = value.map_or(Some(MoltObject::none().bits()), |text| owned_text(py, text))
+        else {
             return false;
         };
         let published = set_class_method(py, dict_ptr, name, bits);
@@ -439,6 +440,7 @@ pub(super) fn bind_pinned_body(py: &PyToken<'_>, member: u64) -> Result<(), ()> 
     let _function = crate::PtrDropGuard::preserving(py, ptr_from_bits(function));
     inc_ref_bits(py, qualname);
     unsafe { crate::object::layout::function_take_body(py, ptr_from_bits(function), body) };
+    super::source_loader::record_body(py, function)?;
     let removed = unsafe { dict_del_in_place(py, waiting, qualname) };
     dec_ref_bits(py, qualname);
     removed.map_err(|_| ())?;

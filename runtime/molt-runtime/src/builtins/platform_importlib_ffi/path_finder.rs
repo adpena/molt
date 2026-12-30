@@ -271,12 +271,24 @@ fn path_finder_find_spec(
     path: u64,
     target: u64,
 ) -> Result<u64, u64> {
+    let get_spec = attribute(py, class, crate::NameId::PrivateGetSpec)?;
+    // The build bound each import of this program by name.
+    if unsafe {
+        crate::call::type_policy::callable_matches_runtime_symbol(
+            Some(get_spec.bits()),
+            fn_key!(molt_importlib_path_finder_get_spec),
+        )
+    } {
+        let name = string_arg_from_bits(py, fullname, "module name")?;
+        if let Some(spec) = crate::builtins::types::path_catalog_spec(py, fullname, &name)? {
+            return Ok(spec);
+        }
+    }
     let path = if is_none(path) {
         sys_member(py, crate::NameId::Path)?
     } else {
         ExceptionValue::pin(py, path)
     };
-    let get_spec = attribute(py, class, crate::NameId::PrivateGetSpec)?;
     let spec = checked(py, unsafe {
         call_callable3(py, get_spec.bits(), fullname, path.bits(), target)
     })?;
@@ -482,7 +494,13 @@ fn path_finder_invalidate_caches_with(
         let method = attribute(py, finder.bits(), crate::NameId::InvalidateCaches)?;
         checked(py, unsafe { call_callable0(py, method.bits()) })?;
     }
-    // Namespace paths recompute after this (bpo-45703).
+    // Namespace paths recompute after this (bpo-45703). Before the class exists
+    // no such path does.
+    use crate::builtins::module_table::completed_globals;
+    let root = molt_runtime_core::RuntimeRoot::PrivateFrozenImportlibExternal;
+    if completed_globals(py, root).is_none() {
+        return Ok(());
+    }
     let class = external_global(py, crate::NameId::PrivateNamespacePath)?;
     let epoch = attribute(py, class.bits(), crate::NameId::PrivateEpoch)?;
     let next = checked(

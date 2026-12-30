@@ -2,7 +2,7 @@
 // DO NOT EDIT BY HAND.
 
 pub const RUNTIME_ROOTS_FINGERPRINT: u64 = 0xc92313cf88109a3d;
-pub const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0xb88e31a66cc960b0;
+pub const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x676596523b33af74;
 
 runtime_roots! {
     PrivateFrozenImportlib => "_frozen_importlib" [molt_importlib_bootstrap_function],
@@ -56,7 +56,7 @@ runtime_completions! {
 
 runtime_importers! {
     molt_importlib_file_path_hook [] from ["sys" NameId::PathHooks, "object" NameId::DunderSubclasses, "gc" NameId::GetObjects, "gc" NameId::GetReferents, "gc" NameId::GetReferrers],
-    molt_importlib_bootstrap_external_function [NameId::PrivatePathHooks, NameId::PrivatePathImporterCache, NameId::Discover, NameId::FindDistributions] from ["sys" NameId::MetaPath, "object" NameId::DunderSubclasses, "gc" NameId::GetObjects, "gc" NameId::GetReferents, "gc" NameId::GetReferrers],
+    molt_importlib_bootstrap_external_function [NameId::PrivateCacheBytecode, NameId::PrivatePathHooks, NameId::PrivatePathImporterCache, NameId::Discover, NameId::FindDistributions, NameId::GetData, NameId::GetResourceReader, NameId::GetSource, NameId::IsPackage, NameId::LoadModule, NameId::PathMtime, NameId::PathStats, NameId::SetData, NameId::SourceToCode] from ["*" NameId::DunderLoader, "*" NameId::DunderSpec, "sys" NameId::MetaPath, "object" NameId::DunderSubclasses, "gc" NameId::GetObjects, "gc" NameId::GetReferents, "gc" NameId::GetReferrers],
     molt_importlib_bootstrap_function [NameId::PrivateFixUpModule, NameId::PrivateResolveFilename, NameId::GetCode, NameId::GetSource, NameId::IsPackage] from ["*" NameId::DunderLoader, "*" NameId::DunderSpec, "sys" NameId::MetaPath, "object" NameId::DunderSubclasses, "gc" NameId::GetObjects, "gc" NameId::GetReferents, "gc" NameId::GetReferrers],
     molt_importlib_path_finder_find_spec [NameId::FindSpec] from ["sys" NameId::MetaPath, "object" NameId::DunderSubclasses, "gc" NameId::GetObjects, "gc" NameId::GetReferents, "gc" NameId::GetReferrers],
     molt_importlib_path_finder_get_spec [NameId::PrivateGetSpec] from ["sys" NameId::MetaPath, "object" NameId::DunderSubclasses, "gc" NameId::GetObjects, "gc" NameId::GetReferents, "gc" NameId::GetReferrers],

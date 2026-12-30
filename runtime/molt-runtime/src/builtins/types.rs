@@ -45,6 +45,7 @@ mod pinned_members;
 #[cfg(test)]
 mod runtime_class_policy_tests;
 pub(crate) mod sentinel;
+mod source_loader;
 pub(crate) mod typing;
 pub use typing::{molt_typing_idfunc, molt_typing_types};
 pub(crate) mod wrappers;
@@ -72,6 +73,8 @@ pub(crate) use pinned_members::complete_pinned_function;
 pub use pinned_members::{
     molt_importlib_bootstrap_external_function, molt_importlib_bootstrap_function,
 };
+pub(crate) use source_loader::source_file_loader;
+pub use source_loader::*;
 pub use wrappers::*;
 pub use {
     module_spec::molt_importlib_module_spec_cached_get,
@@ -158,10 +161,16 @@ define_types_runtime_state! {
     module_spec_class,
     compiled_loader_builtin_class,
     compiled_loader_frozen_class,
-    compiled_loader_singleton,
     compiled_extension_loader_class,
     path_finder_class,
     loader_basics_class,
+    source_loader_class,
+    file_loader_class,
+    source_file_loader_class,
+    source_to_code,
+    source_to_code_code,
+    file_get_data,
+    file_get_data_code,
     pinned_functions,
 }
 
@@ -270,14 +279,14 @@ pub(crate) fn init_cached_runtime_class_configured(
     configure: impl FnOnce(u64, *mut u8) -> bool,
 ) -> u64 {
     let base = builtin_classes(_py).object;
-    init_cached_runtime_class_with_base(_py, slot, name, base, layout, configure)
+    init_cached_runtime_class_with_bases(_py, slot, name, &[base], layout, configure)
 }
 
-pub(crate) fn init_cached_runtime_class_with_base(
+pub(crate) fn init_cached_runtime_class_with_bases(
     _py: &PyToken<'_>,
     slot: &AtomicU64,
     name: &str,
-    base: u64,
+    bases: &[u64],
     layout: RuntimeClassLayout,
     configure: impl FnOnce(u64, *mut u8) -> bool,
 ) -> u64 {
@@ -323,10 +332,21 @@ pub(crate) fn init_cached_runtime_class_with_base(
             return runtime_class_init_failed(_py, class_bits, name);
         }
 
-        let base_result = molt_class_set_base_attached_body(_py, class_bits, base);
+        let base_result = if let [base] = *bases {
+            molt_class_set_base_attached_body(_py, class_bits, base)
+        } else {
+            let tuple = alloc_tuple(_py, bases);
+            if tuple.is_null() {
+                return runtime_class_init_failed(_py, class_bits, name);
+            }
+            let tuple = MoltObject::from_ptr(tuple).bits();
+            let result = molt_class_set_base_attached_body(_py, class_bits, tuple);
+            dec_ref_bits(_py, tuple);
+            result
+        };
         dec_ref_bits(_py, base_result);
-        let bases = class_bases_vec(unsafe { class_bases_bits(class_ptr) });
-        if exception_pending(_py) || bases.as_slice() != [base] {
+        let published = class_bases_vec(unsafe { class_bases_bits(class_ptr) });
+        if exception_pending(_py) || published.as_slice() != bases {
             return runtime_class_init_failed(_py, class_bits, name);
         }
 

@@ -1,11 +1,12 @@
 # MOLT_ENV: MOLT_CAPABILITIES=fs.read,fs.write,env.read
 """Purpose: members the runtime supplies on importlib's classes match CPython.
 
-The runtime owns these five classes before any Python body runs. Each member
+The runtime owns these classes before any Python body runs. Each member
 that `public_objects.toml` marks native is read here: its kind in the class
 namespace, then its result.
 """
 
+import importlib._bootstrap_external as external
 import importlib.machinery as machinery
 import os
 import sys
@@ -16,6 +17,7 @@ BuiltinImporter = machinery.BuiltinImporter
 FrozenImporter = machinery.FrozenImporter
 PathFinder = machinery.PathFinder
 FileFinder = machinery.FileFinder
+SourceFileLoader = machinery.SourceFileLoader
 
 NATIVE = {
     ModuleSpec: ("__eq__", "__init__", "__repr__", "cached", "parent", "has_location"),
@@ -23,6 +25,10 @@ NATIVE = {
     FrozenImporter: ("find_spec", "create_module", "exec_module", "load_module"),
     PathFinder: ("find_spec", "_get_spec", "invalidate_caches"),
     FileFinder: ("__init__", "__repr__", "find_spec", "invalidate_caches", "path_hook"),
+    external._LoaderBasics: ("create_module", "exec_module"),
+    external.SourceLoader: ("get_code",),
+    external.FileLoader: ("__init__", "__eq__", "__hash__", "get_filename"),
+    SourceFileLoader: (),
 }
 for cls, names in NATIVE.items():
     print(cls.__name__, [base.__name__ for base in cls.__bases__])
@@ -74,6 +80,24 @@ except ImportError as error:
 created = BuiltinImporter.create_module(found)
 print(type(created) is types.ModuleType, created.__name__)
 print(BuiltinImporter.exec_module(created))
+
+# A file loader is its class and its namespace.
+loader = SourceFileLoader("a.b", "/x/b.py")
+print(external.SourceLoader.__doc__, vars(loader))
+print(loader.get_filename(), loader.get_filename("a.b"), loader.create_module(None))
+twin = SourceFileLoader("a.b", "/x/b.py")
+print(loader == twin, loader in [twin], hash(loader) == hash("a.b") ^ hash("/x/b.py"))
+twin.extra = 1
+print(loader == twin, loader == 1, loader != SourceFileLoader("a", "/x/b.py"))
+for read in (loader.get_filename, loader.get_code):
+    try:
+        read("other")
+    except ImportError as error:
+        print(type(error).__name__, error.name, error)
+try:
+    loader.get_filename("a.b", 1)
+except TypeError as error:
+    print(error)
 
 print(FrozenImporter.find_spec("importlib_native_class_absent"))
 print(FrozenImporter.create_module(ModuleSpec("importlib_native_class_absent", None)))

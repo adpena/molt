@@ -1995,10 +1995,7 @@ fn explicit_private_body_self_import_reads_public_missing_present_and_none() {
             }
             let before = INIT_RUNS.load(Ordering::SeqCst);
             PRIVATE_SELF_IMPORT.store(1, Ordering::SeqCst);
-            let loader = crate::state::cache::retain_cached_result(
-                py,
-                crate::builtins::types::compiled_loader_singleton(py),
-            );
+            let loader = crate::builtins::types::loader_of_row(py, "g4_src");
             let outcome =
                 crate::builtins::types::molt_importlib_compiled_loader_exec_module_attached_body(
                     py, loader, target,
@@ -2053,10 +2050,7 @@ fn compiled_load_module_preseeds_exact_namespace_under_ordinary_owner() {
         let _self_scope = PrivateSelfScope(py);
         remove_for_test(py, "g4_src");
         let name = crate::dynamic_attr_name_bits(py, b"g4_src").unwrap();
-        let loader = crate::state::cache::retain_cached_result(
-            py,
-            crate::builtins::types::compiled_loader_singleton(py),
-        );
+        let loader = crate::builtins::types::loader_of_row(py, "g4_src");
         let before = INIT_RUNS.load(Ordering::SeqCst);
         PRIVATE_SELF_IMPORT.store(1, Ordering::SeqCst);
         let loaded =

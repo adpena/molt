@@ -242,6 +242,21 @@ PUBLIC_OBJECTS: dict[str, PublicObjectIdentity] = {
         "_LoaderBasics",
         "_frozen_importlib_external",
     ),
+    "molt_importlib_source_loader_type": PublicObjectIdentity(
+        PublicObjectKind.TYPE,
+        "SourceLoader",
+        "SourceLoader",
+        "_frozen_importlib_external",
+    ),
+    "molt_importlib_file_loader_type": PublicObjectIdentity(
+        PublicObjectKind.TYPE, "FileLoader", "FileLoader", "_frozen_importlib_external"
+    ),
+    "molt_importlib_source_file_loader_type": PublicObjectIdentity(
+        PublicObjectKind.TYPE,
+        "SourceFileLoader",
+        "SourceFileLoader",
+        "_frozen_importlib_external",
+    ),
     "molt_importlib_import_transaction": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
         "__import__",

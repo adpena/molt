@@ -80,12 +80,10 @@ impl<'t> Emitter<'t> {
         if layout.class_cells.conditional_annotations {
             return Err(BodyRefusal::ConditionalAnnotations);
         }
-        // A runtime class has its bases and its type already.
+        // A runtime class has its type already. Its bases are evaluated as in
+        // each class statement; the header digest covers them.
         if pinned.is_some()
-            && !(bases.is_empty()
-                && keywords.is_empty()
-                && decorator_list.is_empty()
-                && parameters.is_empty())
+            && !(keywords.is_empty() && decorator_list.is_empty() && parameters.is_empty())
         {
             return Err(BodyRefusal::ClassPlan);
         }

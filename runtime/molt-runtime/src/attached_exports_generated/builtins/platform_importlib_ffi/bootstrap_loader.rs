@@ -247,21 +247,6 @@ pub unsafe extern "C" fn molt_linecache_loader_get_source(
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_linecache_loader_get_source_attached_body(_py, loader_bits, module_name_bits)
 }
-#[unsafe(export_name = "molt_importlib_coerce_module_name__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_importlib_coerce_module_name(
-    __context: u64,
-    module_bits: u64,
-    loader_bits: u64,
-    spec_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_importlib_coerce_module_name,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_importlib_coerce_module_name_attached_body(_py, module_bits, loader_bits, spec_bits)
-}
 #[unsafe(export_name = "molt_importlib_package_root_from_origin__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_importlib_package_root_from_origin(

@@ -747,7 +747,7 @@ pub(crate) fn molt_linecache_loader_get_source_attached_body(
     })
 }
 
-pub(super) fn importlib_coerce_module_name_bits(
+pub(crate) fn importlib_coerce_module_name_bits(
     _py: &PyToken<'_>,
     module_bits: u64,
     loader_bits: u64,
@@ -826,20 +826,6 @@ pub(super) fn importlib_coerce_module_name_bits(
         BuiltinExc::TypeError,
         "module name must be str",
     ))
-}
-
-pub(crate) fn molt_importlib_coerce_module_name_attached_body(
-    _py: &crate::PyToken<'_>,
-    module_bits: u64,
-    loader_bits: u64,
-    spec_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        match importlib_coerce_module_name_bits(_py, module_bits, loader_bits, spec_bits) {
-            Ok(bits) => bits,
-            Err(bits) => bits,
-        }
-    })
 }
 
 pub(crate) fn molt_importlib_package_root_from_origin_attached_body(
