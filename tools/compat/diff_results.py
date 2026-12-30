@@ -21,7 +21,11 @@ _DETAIL_CHARS = 160
 
 
 def load_rows(path: Path) -> tuple[Mapping[str, Any], ...]:
-    """Every row of a result log, in write order; any malformed line fails."""
+    """The rows of a result log, in write order; any malformed line fails.
+
+    A program that ran again alone has one verdict, its second. The rows of its
+    first run stay in the file, and the second row names that first result.
+    """
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeError) as exc:
@@ -38,11 +42,18 @@ def load_rows(path: Path) -> tuple[Mapping[str, Any], ...]:
             ) from exc
         if not isinstance(row, Mapping):
             raise ValueError(f"differential result line {line_number} is not an object")
+        if row.get("record_type") == "test" and row.get("first_run") is not None:
+            rows = [earlier for earlier in rows if earlier.get("file") != row["file"]]
         rows.append(row)
     return tuple(rows)
 
 
-def _failure_reason(test: Mapping[str, Any], backends: list[Mapping[str, Any]]) -> str:
+# The failures that load alone can cause: the two runs of a program printed
+# different text, or a deadline expired.
+RERUN_REASONS = frozenset({"mismatch", "timeout"})
+
+
+def failure_reason(test: Mapping[str, Any], backends: list[Mapping[str, Any]]) -> str:
     tag = test.get("reason_tag")
     if tag == "no_oracle":
         # molt_diff gives this tag to a CPython timeout and to a CPython run
@@ -103,8 +114,8 @@ def outcomes(rows: Iterable[Mapping[str, Any]]) -> dict[str, ItemOutcome]:
         elif resolved == "skip":
             status, reason = "skipped", str(test.get("exclusion_reason") or "skip")
         elif resolved == "fail":
-            status, reason = "failed", _failure_reason(test, rows_for_test)
+            status, reason = "failed", failure_reason(test, rows_for_test)
         else:
-            status, reason = "errors", _failure_reason(test, rows_for_test)
+            status, reason = "errors", failure_reason(test, rows_for_test)
         result[path] = ItemOutcome(status, reason, detail, duration)
     return result

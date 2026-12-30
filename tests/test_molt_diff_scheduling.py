@@ -15,7 +15,7 @@ import threading
 import weakref
 import time
 from pathlib import Path
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from types import SimpleNamespace
 from typing import NoReturn
 
@@ -512,6 +512,62 @@ def test_parallel_success_replenishes_bounded_workers(suite, tmp_path):
     assert suite.calls == [str(path) for path in suite.files]
     assert summary["passed"] == len(suite.files)
     assert summary["failed"] == 0
+
+
+@pytest.mark.parametrize("alone", ("fail", "pass"))
+def test_a_mismatch_beside_other_jobs_is_decided_by_one_run_alone(
+    suite: SimpleNamespace,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    alone: str,
+) -> None:
+    """Load can change a text. A mismatch that also occurs alone must fail."""
+    reasons = ["mismatch", "build", None, None, None]
+    ran = []
+
+    def completions(
+        _executor: object, files: list[Path], *_args: object, **_kwargs: object
+    ) -> Iterator[dict[str, object]]:
+        for path, reason in zip(files, reasons, strict=True):
+            yield {
+                "path": str(path),
+                "status": "pass" if reason is None else "fail",
+                "failure_reason": reason,
+                "guard_signal": None,
+                "duration_s": 0.25,
+                "stdout": "",
+                "stderr": "",
+            }
+
+    def serial(path: str, *_args: object, **kwargs: object) -> dict[str, object]:
+        ran.append((path, kwargs["first_run"]))
+        return {
+            "path": path,
+            "status": alone,
+            "failure_reason": "mismatch" if alone == "fail" else None,
+            "guard_signal": None,
+            "duration_s": 0.5,
+            "stdout": "",
+            "stderr": "",
+        }
+
+    monkeypatch.setattr(molt_diff, "_parallel_diff_results", completions)
+    monkeypatch.setattr(molt_diff, "_diff_run_single", serial)
+    summary = molt_diff.run_diff(
+        suite.files,
+        sys.executable,
+        jobs=2,
+        failures_output=tmp_path / "failures.txt",
+    )
+    # One run, of the mismatch only: a failed build is a verdict.
+    mismatched, broken = (str(path) for path in suite.files[:2])
+    assert ran == [(mismatched, molt_diff._FirstRun("fail", "mismatch", 2))]
+    assert summary["failed_files"] == (
+        [mismatched, broken] if alone == "fail" else [broken]
+    )
+    row = summary["item_results"][0]
+    assert row["status"] == alone
+    assert row["first_run"] == {"status": "fail", "reason": "mismatch", "jobs": 2}
 
 
 @pytest.mark.parametrize("live", (False, True))

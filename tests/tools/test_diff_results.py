@@ -75,6 +75,26 @@ def test_a_retried_test_keeps_its_last_outcome() -> None:
     assert (outcome.status, outcome.duration_s) == ("passed", 2.0)
 
 
+def test_the_run_alone_replaces_the_rows_of_the_first_run(tmp_path: Path) -> None:
+    """The backend rows of a first run would make its timeout the reason of the
+    second, and a second row per program is no complete corpus."""
+    first = {"status": "fail", "reason": "timeout", "jobs": 5}
+    slow = {"record_type": "backend", "file": "a.py", "timed_out": True}
+    rows = [
+        _test("a.py", "fail", reason_tag="timeout"),
+        slow,
+        _test("b.py", "pass"),
+        _test("a.py", "fail", jobs=1, first_run=first),
+        {"record_type": "backend", "file": "a.py", "detail": "stdout differs"},
+    ]
+    log = tmp_path / "results.jsonl"
+    log.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    kept = diff_results.load_rows(log)
+    assert [row["file"] for row in kept] == ["b.py", "a.py", "a.py"]
+    outcome = diff_results.outcomes(kept)["a.py"]
+    assert (outcome.status, outcome.reason) == ("failed", "mismatch")
+
+
 def test_load_rows_refuses_a_malformed_line(tmp_path: Path) -> None:
     log = tmp_path / "results.jsonl"
     log.write_text(

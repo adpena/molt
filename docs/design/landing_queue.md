@@ -342,7 +342,7 @@ could change it in these ways:
 | A wall-time bound expires while the program waits for a CPU | a failed program | the bound runs on admitted time |
 | Two workers' result rows interleave in the one file | an unreadable row, no verdict | one write per program |
 | A lock wait reaches its bound | a compiler failure | infrastructure, no verdict |
-| A program's own wall-time bound expires under load | a different text in one of the two runs | open: no clock of the harness can see it (HF-1599) |
+| A program's own wall-time bound expires under load | a different text in one of the two runs | the program runs once more, alone, and that result decides (HF-1599) |
 | The guard stops a tree for memory | a typed resource stop | the grant holds the sum of the declared shares, and each compiler sizes its workers to its part of the memory and the CPUs |
 
 The grant is the budget pool. Its owner is the gate, and it ends with the
@@ -365,6 +365,14 @@ Admitted time does not remove two costs of sharing. Neighbours compete for
 memory bandwidth and caches while each thread runs. A job also waits for a
 shared product that another job builds, and that wait is charged to it. Alone,
 the program would build the same product inside the same bound.
+
+*One run alone (owner, 2026-12-30).* No clock of the harness can see a bound
+inside a program. So a mismatch or a timeout from a run with more than one job
+is not yet a verdict. After the parallel jobs end, the same harness runs that
+program again, once, with one job inside the same lease. The second result is
+the verdict. The result row and the summary name the first status, its reason
+and its jobs, so an intermittent defect stays visible. A pass, a failed build
+and a program that already ran alone get no second run.
 
 `--jobs 1` stays the parity authority. The registry line in
 `tools/REGISTRY.md` changes only after one host runs one program list at one
