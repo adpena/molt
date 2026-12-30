@@ -51,6 +51,12 @@ package.__path__ = []
 attempt("no path")
 package.__path__ = [os.path.dirname(path[0])]
 attempt("parent path")
+# Each spelling names the directory of the package.
+for spelling in ("", "." + os.sep, os.sep + "." + os.sep):
+    package.__path__ = [os.path.join(path[0], "") + spelling]
+    attempt("other spelling")
+    listed = [info.name for info in pkgutil.iter_modules(package.__path__)]
+    print(listed, pkgutil.get_importer(package.__path__[0]).path == package.__path__[0])
 package.__path__ = path
 sys.path_hooks.clear()
 sys.path_importer_cache.clear()

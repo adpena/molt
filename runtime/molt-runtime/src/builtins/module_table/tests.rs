@@ -4040,6 +4040,11 @@ fn image_hook_asks_the_exact_spelling() {
     assert!(names("/other").is_empty() && names("/__molt__").is_empty() && names("/").is_empty());
     assert!(registry.package_at("C:\\site\\pkg").is_some());
     crate::with_gil_entry_nopanic!(py, {
+        let windows = "C:/site\\\\pkg\\";
+        assert_eq!(
+            image_directory(py, &registry, windows, ImportRootFlavor::Windows),
+            Ok(Some(windows.to_owned()))
+        );
         for flavor in [ImportRootFlavor::Posix, ImportRootFlavor::Windows] {
             for directory in ["/__molt__/stdlib", "/__molt__/stdlib/json", "/lib"] {
                 assert_eq!(
@@ -4048,10 +4053,26 @@ fn image_hook_asks_the_exact_spelling() {
                     "{flavor:?} {directory}"
                 );
             }
-            assert_eq!(
-                image_directory(py, &registry, "/__molt__", flavor),
-                Ok(None)
-            );
+            // The finder keeps the spelling of the program.
+            for directory in [
+                "/__molt__/stdlib/",
+                "/__molt__//stdlib/./json",
+                "/lib/.",
+                "///lib",
+            ] {
+                assert_eq!(
+                    image_directory(py, &registry, directory, flavor),
+                    Ok(Some(directory.to_owned())),
+                    "{flavor:?} {directory}"
+                );
+            }
+            for directory in ["/__molt__", "/lib/ns/..", "//lib"] {
+                assert_eq!(
+                    image_directory(py, &registry, directory, flavor),
+                    Ok(None),
+                    "{flavor:?} {directory}"
+                );
+            }
         }
     });
 }

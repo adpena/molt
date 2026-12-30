@@ -564,8 +564,11 @@ fn path_finder_invalidate_caches_with(
         let item = ExceptionValue::adopt(py, item);
         let (key, finder) = unpack_pair(py, item.bits())?;
         // The logical directory of the stdlib is not absolute on Windows.
-        let of_image = crate::builtins::types::is_image_finder(py, finder.bits());
-        if is_none(finder.bits()) || !(of_image || import_root_is_absolute(py, key.bits(), flavor)?)
+        let is_logical = crate::builtins::module_table::module_registry()
+            .zip(string_obj_to_owned(obj_from_bits(key.bits())))
+            .is_some_and(|(registry, key)| registry.is_logical(&key));
+        if is_none(finder.bits())
+            || !(is_logical || import_root_is_absolute(py, key.bits(), flavor)?)
         {
             let cache = sys_member(py, crate::NameId::PathImporterCache)?;
             // The deletion protocol returns its borrowed receiver, not a new owner.

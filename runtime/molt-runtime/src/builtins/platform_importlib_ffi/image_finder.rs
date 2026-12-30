@@ -27,17 +27,61 @@ fn child_path(directory: &str, name: &str) -> String {
     }
 }
 
-/// The spelling of `path` that names a directory of the image. The exact
-/// spelling comes first: `/__molt__/stdlib` is not absolute on Windows, and an
-/// absolute form of it names no module. No question asks the disk.
+/// `path` without trailing separators, doubled ones and `.` parts. They name
+/// the same directory. A `..` part stays: a link can change its meaning.
+fn plain_spelling(path: &str, flavor: ImportRootFlavor) -> String {
+    let is_separator =
+        |unit: char| unit == '/' || flavor == ImportRootFlavor::Windows && unit == '\\';
+    let separator = if flavor == ImportRootFlavor::Windows && !path.starts_with('/') {
+        '\\'
+    } else {
+        '/'
+    };
+    let rest = path.trim_start_matches(is_separator);
+    // Two leading separators can name another root, on each system.
+    let leading = match path.len() - rest.len() {
+        0 => 0,
+        2 => 2,
+        _ => 1,
+    };
+    let mut plain = String::from(separator).repeat(leading);
+    for part in rest
+        .split(is_separator)
+        .filter(|part| !part.is_empty() && *part != ".")
+    {
+        if plain.len() > leading {
+            plain.push(separator);
+        }
+        plain.push_str(part);
+    }
+    plain
+}
+
+/// The spelling of the build for `directory`. The exact question comes first:
+/// `/__molt__/stdlib` is not absolute on Windows, and an absolute form of it
+/// names no module.
+fn spelling_of_rows(
+    registry: &ModuleRegistry,
+    directory: &str,
+    flavor: ImportRootFlavor,
+) -> Option<String> {
+    let holds = |directory: &str| registry.in_directory(directory).next().is_some();
+    if holds(directory) {
+        return Some(directory.to_owned());
+    }
+    let plain = plain_spelling(directory, flavor);
+    holds(&plain).then_some(plain)
+}
+
+/// The path of the finder for `path`, when `path` names a directory of the
+/// image. It is the path that `FileFinder` keeps. No question asks the disk.
 pub(crate) fn image_directory(
     py: &PyToken<'_>,
     registry: &ModuleRegistry,
     path: &str,
     flavor: ImportRootFlavor,
 ) -> Result<Option<String>, u64> {
-    let holds = |directory: &str| registry.in_directory(directory).next().is_some();
-    if holds(path) {
+    if spelling_of_rows(registry, path, flavor).is_some() {
         return Ok(Some(path.to_owned()));
     }
     let relative = path.is_empty() || {
@@ -59,9 +103,10 @@ pub(crate) fn image_directory(
     let absolute = if matches!(path, "" | ".") {
         current
     } else {
-        child_path(&current, path)
+        // The pinned `_path_join` drops the separators at the end.
+        child_path(&current, path.trim_end_matches(bootstrap_path_sep()))
     };
-    Ok(holds(&absolute).then_some(absolute))
+    Ok(spelling_of_rows(registry, &absolute, flavor).map(|_| absolute))
 }
 
 /// The finder of `path`, when the image has that directory (owned).
@@ -85,9 +130,13 @@ pub(super) fn image_path_hook(py: &PyToken<'_>, path: u64) -> Result<Option<u64>
     Ok(Some(finder.into_bits()))
 }
 
+/// The directory of `finder`, as the rows spell it.
 fn directory_of(py: &PyToken<'_>, finder: u64) -> Result<String, u64> {
     let path = attribute(py, finder, crate::NameId::Path)?;
-    string_arg_from_bits(py, path.bits(), "path")
+    let path = string_arg_from_bits(py, path.bits(), "path")?;
+    let rows = module_registry()
+        .and_then(|registry| spelling_of_rows(registry, &path, ImportRootFlavor::for_target()));
+    Ok(rows.unwrap_or(path))
 }
 
 /// Whether the program has the class that reads files. Without it the disk
