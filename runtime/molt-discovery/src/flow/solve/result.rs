@@ -7,7 +7,7 @@
 //! the transfers: a result with no object needs a proof from the final state.
 
 use super::{Derived, Kind, Known, Module, Operator, Solver, SourceId, package_relative_name};
-use crate::flow::extent::{FromSource, Op, Pass, Run, Site};
+use crate::flow::extent::{FromSource, Inputs, Op, Pass, ResultKind, Run, Site};
 use crate::flow::{IntSet, NONE};
 use crate::tree::NodeId;
 use crate::value::Scalar;
@@ -61,36 +61,25 @@ impl Flow {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ResultKind {
-    Object,
-    Constant,
-    Any,
-    Open,
-    Copy,
-    Global,
-    ClassName,
-    Attribute,
-    Item,
-    Contents,
-    Iterate,
-    Slot,
-    Call,
-    Import,
-    ImportFrom,
-    Binary,
-    Await,
-    Runtime,
-    Unmodelled,
-    Caught,
-}
-
 /// A reached operation that lost its result, and its place in the source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bottom {
     pub source: SourceId,
     pub node: NodeId,
     pub kind: ResultKind,
+}
+
+/// Original operands survive implicit dispatch through a callable object.
+#[derive(Clone, Copy)]
+struct CallSite<'a> {
+    module: &'a Module,
+    arguments: Run,
+}
+
+#[derive(Clone, Copy)]
+enum Keyword {
+    PositionalOnly,
+    Named(Option<u32>),
 }
 
 /// Calls of a hook of a hook. Deeper is no proof.
@@ -119,58 +108,36 @@ impl Solver<'_> {
                     continue;
                 }
                 for at in bounds[0] as usize..bounds[1] as usize {
-                    use ResultKind as K;
-                    let (kind, dst, ran) = match extent.ops[at] {
-                        Op::Object { dst, .. } => (K::Object, dst, true),
-                        Op::Constant { dst, .. } => (K::Constant, dst, true),
-                        Op::Any { dst } => (K::Any, dst, true),
-                        Op::Open { dst } => (K::Open, dst, true),
-                        Op::Caught { dst } => (K::Caught, dst, true),
-                        Op::Copy { src, dst } => (K::Copy, dst, present(src)),
-                        Op::Global { dst, .. } => (K::Global, dst, true),
-                        Op::ClassName { dst, .. } => (K::ClassName, dst, true),
-                        Op::Attribute { object, dst, .. } => (K::Attribute, dst, present(object)),
-                        Op::Item { object, key, dst } => {
-                            (K::Item, dst, present(object) && present(key))
-                        }
-                        Op::Contents { src, dst } => (K::Contents, dst, present(src)),
-                        Op::Iterate { src, dst } => (K::Iterate, dst, present(src)),
-                        Op::Slot {
-                            object,
-                            arguments,
-                            dst,
-                            ..
-                        } => (K::Slot, dst, present(object) && ready(arguments)),
-                        Op::Call {
-                            callee,
-                            arguments,
-                            dst,
-                        } => (K::Call, dst, present(callee) && ready(arguments)),
-                        Op::Import { dst, .. } => (K::Import, dst, true),
-                        Op::ImportFrom { dst, .. } => (K::ImportFrom, dst, true),
-                        Op::Binary {
-                            left, right, dst, ..
-                        } => (K::Binary, dst, present(left) && present(right)),
-                        Op::Await { src, dst } => (K::Await, dst, present(src)),
-                        Op::Runtime { arguments, dst, .. } => (K::Runtime, dst, ready(arguments)),
-                        Op::Unmodelled { arguments, dst } => (K::Unmodelled, dst, ready(arguments)),
-                        Op::SetGlobal { .. }
-                        | Op::SetClassName { .. }
-                        | Op::SetAttribute { .. }
-                        | Op::DeleteAttribute { .. }
-                        | Op::SetItem { .. }
-                        | Op::DeleteItem { .. }
-                        | Op::ImportLazy { .. }
-                        | Op::ImportStar { .. }
-                        | Op::Test { .. }
-                        | Op::Raise { .. } => continue,
+                    let Some((kind, outputs, inputs)) = extent.ops[at].result() else {
+                        continue;
                     };
-                    if !ran || present(dst) {
+                    let ran = match inputs {
+                        Inputs::None => true,
+                        Inputs::One(value) => present(value),
+                        Inputs::Pair(a, b) => present(a) && present(b),
+                        Inputs::Call(callee, arguments) => present(callee) && ready(arguments),
+                        Inputs::Arguments(arguments) => ready(arguments),
+                    };
+                    if !ran {
+                        continue;
+                    }
+                    // An empty target pattern still checks arity. Count
+                    // a failed operation once, regardless of its width.
+                    if outputs.length != 0 && outputs.range().all(|i| present(i as u32)) {
+                        continue;
+                    }
+                    // A fixed display can be waiting on a producer
+                    // that raised. Diagnose that producer at its own site.
+                    if let Op::Unpack { src, .. } = extent.ops[at]
+                        && self.all(module.value + src, |object| {
+                            self.incomplete_sequence(object)
+                        })
+                    {
                         continue;
                     }
                     if self.raises(module, extent.ops[at]) {
                         raising += 1;
-                    } else {
+                    } else if outputs.length != 0 {
                         bottom.push(Bottom {
                             source: *source,
                             node: extent.op_nodes[at],
@@ -185,6 +152,16 @@ impl Solver<'_> {
     }
 
     // ---- the proofs ---------------------------------------------------------
+
+    fn incomplete_sequence(&self, object: u32) -> bool {
+        let Some((module, initial)) = self.unpack_items(object) else {
+            return false;
+        };
+        let row = &self.modules[module];
+        initial
+            .range()
+            .any(|i| self.nothing(row.value + row.extent.elements[i]))
+    }
 
     fn nothing(&self, value: u32) -> bool {
         self.sets.is_empty(self.root(value))
@@ -203,31 +180,89 @@ impl Solver<'_> {
     fn unbound(&self, object: u32, name: u32) -> bool {
         [name, self.words.rest]
             .into_iter()
-            .all(|name| (self.cells.get(&(object, name))).is_none_or(|&cell| self.nothing(cell)))
+            .all(|name| match self.cells.get(&(object, name)) {
+                Some(&cell) => self.nothing(cell),
+                None if self.kind[object as usize] == Kind::Module => self
+                    .broadcasts
+                    .sources
+                    .get(&name)
+                    .is_none_or(|&writes| !self.stored(object) && self.nothing(writes)),
+                None => true,
+            })
     }
 
-    /// Check the final facts for every alternative. A syntactically
-    /// present spread can still contribute no argument to the call.
-    fn missing_name(&self, module: &Module, arguments: Run) -> bool {
-        let name = self.names.find(molt_codegen_abi::NameId::Name.as_str());
+    /// At settlement a spread is absent only when every alternative
+    /// proves it. An empty caller result by itself proves nothing.
+    fn missing_argument(
+        &self,
+        CallSite { module, arguments }: CallSite<'_>,
+        mut position: Option<usize>,
+        keyword: Keyword,
+    ) -> bool {
         module.extent.arguments[arguments.range()]
             .iter()
             .all(|&(pass, value)| match pass {
-                Pass::Positional | Pass::Each => false,
-                Pass::Keyword(key) => Some(key) != name,
-                Pass::Star => self.all(module.value + value, |object| self.empty(object)),
-                Pass::Mapping => self.all(module.value + value, |object| {
-                    if let Some((_, Site::Pairs(..) | Site::Kwargs(..))) = self.display(object) {
-                        self.derived
-                            .get(&Derived::UnknownEntry(object))
-                            .is_some_and(|&rest| self.nothing(rest))
-                            && name
-                                .and_then(|key| self.cells.get(&(object, key)))
-                                .is_none_or(|&cell| self.nothing(cell))
-                    } else {
-                        self.empty(object)
+                Pass::Each => false,
+                Pass::Positional => match position.as_mut() {
+                    Some(0) => false,
+                    Some(left) => {
+                        *left -= 1;
+                        true
                     }
-                }),
+                    None => true,
+                },
+                Pass::Keyword(key) => !matches!(keyword,Keyword::Named(Some(name)) if key==name),
+                Pass::Star => {
+                    position.is_none()
+                        || self.all(module.value + value, |object| self.empty(object))
+                }
+                Pass::Mapping => {
+                    let Keyword::Named(name) = keyword else {
+                        return true;
+                    };
+                    self.all(module.value + value, |object| {
+                        if let Some((_, Site::Pairs(..) | Site::Kwargs(..))) = self.display(object)
+                        {
+                            self.derived
+                                .get(&Derived::UnknownEntry(object))
+                                .is_some_and(|&rest| self.nothing(rest))
+                                && name
+                                    .and_then(|key| self.cells.get(&(object, key)))
+                                    .is_none_or(|&cell| self.nothing(cell))
+                        } else {
+                            self.empty(object)
+                        }
+                    })
+                }
+            })
+    }
+
+    fn missing_required(&self, callee: u32, site: CallSite<'_>) -> bool {
+        if self.finder(callee).is_some() {
+            let name = self.names.find(molt_codegen_abi::NameId::Name.as_str());
+            return self.missing_argument(site, Some(0), Keyword::Named(name));
+        }
+        let (function, receiver) = match self.kind[callee as usize] {
+            Kind::Function => (self.a[callee as usize], 0),
+            Kind::Bound => (self.a[self.a[callee as usize] as usize], 1),
+            _ => return false,
+        };
+        let (_, extent, local) = self.function(function);
+        let f = &extent.functions[local];
+        f.parameters
+            .iter()
+            .enumerate()
+            .any(|(at, &(name, parameter))| {
+                let positional = at < f.positional as usize;
+                if positional && at < receiver || f.defaults.iter().any(|&(p, _)| p == parameter) {
+                    return false;
+                }
+                let keyword = if at >= f.positional_only as usize {
+                    Keyword::Named(Some(name))
+                } else {
+                    Keyword::PositionalOnly
+                };
+                self.missing_argument(site, positional.then(|| at - receiver), keyword)
             })
     }
 
@@ -252,17 +287,35 @@ impl Solver<'_> {
             Op::Item { object, key, .. } => {
                 self.all(v + object, |object| self.no_item(object, v + key))
             }
+            Op::Unpack { src, plan } => {
+                self.all(v + src, |object| match self.unpack_items(object) {
+                    Some((_, initial)) => {
+                        self.incomplete_sequence(object) || !plan.accepts(initial.length)
+                    }
+                    _ => {
+                        plan.outputs.length > u32::from(plan.star.is_some())
+                            && self.no_element(object)
+                    }
+                })
+            }
             Op::Contents { src, .. } | Op::Iterate { src, .. } => {
                 self.all(v + src, |object| self.no_element(object))
             }
-            Op::Slot { object, name, .. } => {
-                self.all(v + object, |object| self.no_slot(object, name, DEPTH))
+            Op::Slot {
+                object,
+                name,
+                arguments,
+                ..
+            } => {
+                let site = CallSite { module, arguments };
+                self.all(v + object, |object| {
+                    self.no_slot_call(object, name, DEPTH, Some(site))
+                })
             }
             Op::Call {
                 callee, arguments, ..
             } => self.all(v + callee, |callee| {
-                self.no_return(callee, DEPTH)
-                    || self.finder(callee).is_some() && self.missing_name(module, arguments)
+                self.no_return(callee, DEPTH, Some(CallSite { module, arguments }))
             }),
             Op::Import { name, level, .. }
             | Op::ImportFrom {
@@ -314,16 +367,21 @@ impl Solver<'_> {
         let package = self.cells.get(&(module.object, self.words.package));
         package.is_some_and(|&package| {
             !self.nothing(package)
-                && self.all(package, |object| match self.text_of(object) {
-                    Some(package) => package_relative_name(&package, level as usize, tail)
-                        .is_none_or(|full| raises(&full)),
-                    None => {
-                        self.kind[object as usize] == Kind::Constant
-                            && !matches!(
-                                self.scalars[self.a[object as usize] as usize],
-                                Scalar::None
-                            )
+                && self.all(package, |object| {
+                    if self.kind[object as usize] == Kind::Constant
+                        && !matches!(
+                            self.literal(self.a[object as usize]),
+                            Scalar::Str(_) | Scalar::None
+                        )
+                    {
+                        return true;
                     }
+                    self.all_text(object, |text| {
+                        text.as_utf8().is_none_or(|package| {
+                            package_relative_name(package, level as usize, tail)
+                                .is_none_or(|full| raises(&full))
+                        })
+                    })
                 })
         })
     }
@@ -354,9 +412,10 @@ impl Solver<'_> {
         match self.kind[object as usize] {
             Kind::Container => self.empty(object),
             Kind::Space => self.all(key, |key| {
-                self.text_of(key).is_some_and(|text| {
-                    let name = self.names.find(&text);
-                    name.is_some_and(|name| self.unbound(self.a[object as usize], name))
+                self.all_text(key, |text| {
+                    text.as_utf8()
+                        .and_then(|text| self.names.find(text))
+                        .is_some_and(|name| self.unbound(self.a[object as usize], name))
                 })
             }),
             Kind::Instance => self.no_slot(object, self.words.getitem, DEPTH),
@@ -458,28 +517,205 @@ impl Solver<'_> {
 
     /// The type of `object` has no such slot, or no call of it returns.
     fn no_slot(&self, object: u32, name: u32, depth: u8) -> bool {
+        self.no_slot_call(object, name, depth, None)
+    }
+
+    fn no_slot_call(&self, object: u32, name: u32, depth: u8, site: Option<CallSite<'_>>) -> bool {
         if !matches!(self.kind[object as usize], Kind::Instance | Kind::Class) {
             return false;
         }
         match self.bound_lookups.get(&(object, name)) {
             Some(&found) if !self.nothing(found) => {
-                depth > 0 && self.all(found, |callee| self.no_return(callee, depth - 1))
+                depth > 0 && self.all(found, |callee| self.no_return(callee, depth - 1, site))
             }
             _ => self.no_type_defines(object, name),
         }
     }
 
-    /// No statement of the callee returns.
-    fn no_return(&self, callee: u32, depth: u8) -> bool {
+    /// Binding fails at this call or no statement of the callee returns.
+    fn no_return(&self, callee: u32, depth: u8, site: Option<CallSite<'_>>) -> bool {
+        if site.is_some_and(|site| self.missing_required(callee, site)) {
+            return true;
+        }
         let function = match self.kind[callee as usize] {
             Kind::Function => self.a[callee as usize],
             Kind::Bound => self.a[self.a[callee as usize] as usize],
-            Kind::Instance => return self.no_slot(callee, self.words.call, depth),
+            Kind::Instance => return self.no_slot_call(callee, self.words.call, depth, site),
             _ => return false,
         };
         let (module, extent, local) = self.function(function);
         let function = &extent.functions[local];
         function.generator == NONE
             && self.nothing(self.modules[module as usize].value + function.result)
+    }
+}
+
+#[test]
+fn implicit_calls_preserve_the_argument_run_but_an_open_target_prevents_refusal() {
+    use super::{STAR, SolveOptions, WorkOrder, image::tests::Program};
+    for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+        let mut sources =
+            Program("class Pick:\n    def __call__(self, name): return name\np=Pick()\np('value')");
+        let mut solver = Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+        solver.solve(&["__main__".into()]);
+        let index = solver
+            .modules
+            .iter()
+            .position(|m| solver.names.text(m.name) == "__main__")
+            .unwrap();
+        let supplied = solver.modules[index]
+            .extent
+            .ops
+            .iter()
+            .find_map(|op| match *op {
+                Op::Call { arguments, .. } if arguments.length == 1 => Some(arguments),
+                _ => None,
+            })
+            .unwrap();
+        let (&key, &lookup) = solver
+            .bound_lookups
+            .iter()
+            .find(|&(&(obj, name), _)| {
+                name == solver.words.call && solver.kind[obj as usize] == Kind::Instance
+            })
+            .unwrap();
+        // Separate the bound method from the open alternative in its
+        // lookup. The shared body already returned a value for p('value').
+        let method = solver
+            .objects(lookup)
+            .into_iter()
+            .find(|&o| solver.kind[o as usize] == Kind::Bound)
+            .unwrap();
+        let targets = solver.value();
+        solver.add(targets, method);
+        solver.bound_lookups.insert(key, targets);
+        let rejects = |s: &Solver<'_>, arguments| {
+            s.no_return(
+                key.0,
+                DEPTH,
+                Some(CallSite {
+                    module: &s.modules[index],
+                    arguments,
+                }),
+            )
+        };
+        assert!(!solver.no_return(key.0, DEPTH, None));
+        assert!(!rejects(&solver, supplied));
+        assert!(rejects(&solver, Run::default()));
+        solver.add(targets, STAR);
+        assert!(!rejects(&solver, Run::default()));
+    }
+}
+
+#[cfg(test)]
+mod broadcast_tests {
+    use super::super::{SolveOptions, Solver, WorkOrder, image::tests::Program};
+    use crate::value::Scalar;
+
+    #[test]
+    fn frame_stores_follow_held_star_projections_without_leaking_private_values() {
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            for (hold_first, cyclic) in [(false, false), (true, false), (false, true), (true, true)]
+            {
+                let mut sources = Program("");
+                let mut solver =
+                    Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+                solver.solve(&[
+                    "__main__".into(),
+                    "bisect".into(),
+                    "xml".into(),
+                    "colorsys".into(),
+                ]);
+                let module = |name: &str| {
+                    solver
+                        .modules
+                        .iter()
+                        .find(|m| solver.names.text(m.name) == name)
+                        .unwrap()
+                        .object
+                };
+                let first = module("colorsys");
+                let held = module("xml");
+                let private = module("bisect");
+                let unrelated = module("__main__");
+                let name = solver.names.id("late_frame_store");
+                let all = solver.any_frame(true);
+                // The first escaped module already represents the common sink.
+                // The next escape must still project its writes to a private importer.
+                solver.hold_cells(first);
+                assert!(!solver.stored(private) && !solver.stored(unrelated));
+                let pending = solver.value();
+                solver.write(all, name, pending);
+                solver.write(all, name, pending);
+                assert_eq!(solver.broadcasts.count, 2);
+                assert_eq!(solver.broadcasts.sources.len(), 1);
+                assert!(solver.unbound(unrelated, name));
+                let unseen = solver.scalar(Scalar::Str("unseen".into()));
+                let input = solver.only(unseen);
+                solver.store(name, input);
+                solver.settle();
+                let aggregate = solver.cells[&(solver.every_globals, name)];
+                assert!(solver.sets.contains(solver.root(aggregate), unseen));
+                assert!(!solver.cells.contains_key(&(held, name)));
+                if hold_first {
+                    solver.hold_cells(held);
+                }
+                if cyclic {
+                    solver.project_globals(private, held);
+                }
+                solver.project_globals(held, private);
+                if !hold_first {
+                    solver.hold_cells(held);
+                }
+                let common = solver.scalar(Scalar::Str("broadcast".into()));
+                let secret = solver.scalar(Scalar::Str("local".into()));
+                let hidden = solver.only(secret);
+                solver.store(name, hidden);
+                solver.add(pending, common);
+                solver.settle();
+                assert!(!solver.unbound(unrelated, name));
+                assert!(!solver.cells.contains_key(&(unrelated, name)));
+                // A demand here could accidentally establish the very projection under test.
+                let receiver = solver.cells[&(private, name)];
+                assert!(solver.sets.full(solver.root(receiver)).is_open());
+                assert!(solver.sets.contains(solver.root(receiver), secret));
+                assert!(solver.sets.contains(solver.root(receiver), common));
+                let other = solver.cell(unrelated, name);
+                solver.settle();
+                assert_eq!(solver.objects(other), vec![common]);
+                let late = solver.scalar(Scalar::Str("late".into()));
+                let late_source = solver.only(late);
+                solver.write(all, name, late_source);
+                solver.settle();
+                assert!(solver.sets.contains(solver.root(other), late));
+                assert!(!solver.sets.contains(solver.root(other), secret));
+            }
+        }
+    }
+
+    #[test]
+    fn an_escaped_namespace_cannot_prove_an_unmaterialized_global_absent() {
+        let mut sources = Program("");
+        let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
+        solver.solve(&["__main__".into(), "bisect".into()]);
+        let all = solver.any_frame(true);
+        let module = solver
+            .modules
+            .iter()
+            .find(|m| solver.names.text(m.name) == "bisect")
+            .unwrap()
+            .object;
+        let name = solver.names.id("possible_write");
+        let pending = solver.value();
+        solver.write(all, name, pending);
+        assert!(solver.unbound(module, name));
+        solver.hold_cells(solver.every_globals);
+        // Escape opens the wildcard. The named slot must stay lazy until read.
+        let rest = solver.cells[&(module, solver.words.rest)];
+        assert!(solver.sets.full(solver.root(rest)).is_open());
+        assert!(!solver.cells.contains_key(&(module, name)));
+        assert!(!solver.unbound(module, name));
+        let cell = solver.cell(module, name);
+        assert!(solver.sets.full(solver.root(cell)).is_open());
     }
 }

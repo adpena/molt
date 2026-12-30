@@ -10,7 +10,7 @@ impl Solver<'_> {
 
     /// Unseen code reads the cell `value` of `object`, and stores to it.
     pub(super) fn hold_value(&mut self, value: u32) {
-        self.open(value);
+        self.open(self.store_target(value));
         let held = self.held_values;
         self.edge(value, held, COPY);
     }
@@ -18,6 +18,9 @@ impl Solver<'_> {
     pub(super) fn hold_cells(&mut self, object: u32) {
         if std::mem::replace(&mut self.cells_held[object as usize], true) {
             return;
+        }
+        if self.kind[object as usize] == Kind::Module {
+            self.observe_held_globals(object);
         }
         self.demand_all(object);
         self.reorder(object);
@@ -63,11 +66,7 @@ impl Solver<'_> {
     /// Store `src` to `name` of each object that unseen code holds.
     pub(super) fn store(&mut self, name: u32, src: u32) {
         let store = self.memo(Derived::Store(name), |this, store| {
-            for (object, value) in this.globals_named.get(&name).cloned().unwrap_or_default() {
-                if this.cells_held[object as usize] {
-                    this.edge(store, value, STORE);
-                }
-            }
+            this.project_store(name, super::cells::GlobalStore::Unseen(store));
         });
         self.edge(src, store, STORE);
     }
@@ -89,7 +88,7 @@ impl Solver<'_> {
         let kind = self.kind[object as usize];
         if !matches!(
             kind,
-            Kind::Star | Kind::Any | Kind::Constant | Kind::Instance
+            Kind::Star | Kind::Any | Kind::Constant | Kind::Text | Kind::Instance
         ) {
             let owner = self.native_type(object);
             if self.native_dispatch.publish(OriginId(owner)) {
@@ -97,7 +96,7 @@ impl Solver<'_> {
             }
         }
         match kind {
-            Kind::Star | Kind::Any | Kind::Finder | Kind::Constant => {}
+            Kind::Star | Kind::Any | Kind::Finder | Kind::Constant | Kind::Text => {}
             Kind::Module => {
                 self.annotate(object);
                 self.hold_cells(object);
@@ -369,7 +368,7 @@ impl Solver<'_> {
         dst: u32,
         from: u32,
     ) -> bool {
-        let rows = self.arguments[arguments.range()].to_vec();
+        let rows = &self.arguments[arguments.range()];
         if let Some(&(read, member)) = self.parts.get(&native)
             && receiver != NONE
         {
@@ -382,14 +381,15 @@ impl Solver<'_> {
                 // arguments. What they reach can be in a container, so then
                 // the result of this operation can be the open one too. The
                 // container that all operations share stays closed.
-                Kind::Constant | Kind::Any => {
+                Kind::Constant | Kind::Text | Kind::Any => {
                     let made = self.unique(Kind::Container, self.words.result, native);
                     let cell = self.cell(made, self.words.rest);
                     self.add(cell, ANY);
                     self.add(dst, ANY);
                     self.add(dst, made);
                     let held = self.held_values;
-                    for (_, value) in rows {
+                    for at in arguments.range() {
+                        let (_, value) = self.arguments[at];
                         self.edge(value, held, CALL);
                         self.watch(value, Constraint::Reached { dst });
                     }
@@ -403,9 +403,10 @@ impl Solver<'_> {
                     let (Some(lookup), Some(&(_, key))) = (lookup, rows.first()) else {
                         return false;
                     };
+                    let default = rows.get(1).map(|row| row.1);
                     let table = self.only(receiver);
                     self.watch(table, Constraint::Item { key, dst, from });
-                    if let Some(&(_, default)) = rows.get(1) {
+                    if let Some(default) = default {
                         self.edge(default, dst, CALL);
                     }
                     match lookup {
@@ -417,7 +418,7 @@ impl Solver<'_> {
                             self.watch(table, Constraint::DeleteItem { key, from });
                         }
                         DictLookup::Setdefault => {
-                            if let Some(&(_, src)) = rows.get(1) {
+                            if let Some(src) = default {
                                 self.watch(table, Constraint::SetItem { key, src, from });
                             }
                         }
@@ -436,8 +437,9 @@ impl Solver<'_> {
             return self.find_native(finder, arguments, dst).reaches(dst);
         }
         if import_callable(identity).is_some() {
-            return self.import_call(identity, &rows, dst, from);
+            return self.import_call(identity, calls::Operands::new(NONE, arguments), dst, from);
         }
+        let rows = &self.arguments[arguments.range()];
         match identity {
             PythonIdentity::BUILTIN_GETATTR
             | PythonIdentity::BUILTIN_HASATTR
@@ -450,9 +452,10 @@ impl Solver<'_> {
                     (Pass::Positional, target),
                     (Pass::Positional, key),
                     rest @ ..,
-                ] = rows.as_slice()
+                ] = rows
                 {
                     use PythonIdentity as Id;
+                    let (key, target) = (*key, *target);
                     let access = match (identity, rest) {
                         (Id::BUILTIN_GETATTR, []) => MemberAccess::Read(dst),
                         (Id::BUILTIN_GETATTR, [(Pass::Positional, default)]) => {
@@ -468,9 +471,9 @@ impl Solver<'_> {
                         _ => return false,
                     };
                     self.watch(
-                        *key,
+                        key,
                         Constraint::Member {
-                            target: *target,
+                            target,
                             access,
                             from,
                         },
@@ -484,7 +487,7 @@ impl Solver<'_> {
                 self.add(dst, names);
                 true
             }
-            PythonIdentity::BUILTIN_VARS if matches!(rows.as_slice(), [(Pass::Positional, _)]) => {
+            PythonIdentity::BUILTIN_VARS if matches!(rows, [(Pass::Positional, _)]) => {
                 self.watch(
                     rows[0].1,
                     Constraint::Attribute {
@@ -548,7 +551,7 @@ impl Solver<'_> {
                 true
             }
             PythonIdentity::BUILTIN_EVAL | PythonIdentity::BUILTIN_EXEC => {
-                self.evaluated(&rows, from);
+                self.evaluated(arguments, from);
                 false
             }
             _ => false,
@@ -612,13 +615,7 @@ impl Solver<'_> {
 
     pub(super) fn show_globals(&mut self, module: usize) {
         let (object, every) = (self.modules[module].object, self.every_globals);
-        self.star_targets.entry(object).or_default().push(every);
-        for (name, value) in self.cell_values(object) {
-            self.star(value, name, every);
-        }
-        for (name, src) in self.every_writes.clone() {
-            self.write(object, name, src);
-        }
+        self.project_globals(object, every);
     }
 
     pub(super) fn show_locals(&mut self, frame: u32) {
@@ -636,7 +633,7 @@ impl Solver<'_> {
             self.local_targets.entry(name).or_default().push(location);
             for key in [name, self.words.rest] {
                 if let Some(&writes) = self.local_writes.get(&key) {
-                    self.edge(writes, location, STORE);
+                    self.edge(writes, self.store_target(location), STORE);
                 }
             }
         }
@@ -649,7 +646,8 @@ impl Solver<'_> {
 
     /// `eval` and `exec` run unseen code with the globals that the call
     /// gives, or else with the names of the caller.
-    fn evaluated(&mut self, rows: &[(Pass, u32)], from: u32) {
+    fn evaluated(&mut self, arguments: Run, from: u32) {
+        let rows = &self.arguments[arguments.range()];
         let listed = rows
             .iter()
             .all(|row| matches!(row.0, Pass::Positional | Pass::Keyword(_)));
@@ -708,7 +706,7 @@ impl Solver<'_> {
     pub(super) fn import_call(
         &mut self,
         identity: PythonIdentity,
-        rows: &[Argument],
+        mut rows: calls::Operands,
         dst: u32,
         from: u32,
     ) -> bool {
@@ -718,7 +716,7 @@ impl Solver<'_> {
         let mut bound: Vec<(ImportArgumentRole, u32)> = Vec::new();
         let mut next = Some(0usize);
         let mut expanded = false;
-        for &(pass, value) in rows {
+        while let Some((pass, value)) = rows.next(self) {
             let at = match pass {
                 Pass::Positional => {
                     let at = next;
@@ -815,7 +813,10 @@ impl Solver<'_> {
                 this.native(native, receiver, arguments, dst, from);
             } else {
                 let constant = receiver != NONE
-                    && matches!(this.kind[receiver as usize], Kind::Constant | Kind::Any);
+                    && matches!(
+                        this.kind[receiver as usize],
+                        Kind::Constant | Kind::Text | Kind::Any
+                    );
                 let receiver = if constant { ANY } else { receiver };
                 let method = this.unique(Kind::Native, native, receiver);
                 this.add(dst, method);
@@ -844,6 +845,7 @@ impl Solver<'_> {
             Kind::Super => self.words.super_,
             Kind::Any => self.words.constant,
             Kind::Container => self.a[object as usize],
+            Kind::Text => self.words.string,
             Kind::Constant => self.texts_type(self.a[object as usize]),
             Kind::Native if self.native_types.contains(&self.a[object as usize]) => {
                 self.words.type_

@@ -12,19 +12,24 @@ mod lookup;
 mod regions;
 mod report;
 mod result;
+mod returns;
+mod spellings;
 mod transfer;
 mod unseen;
 mod values;
+pub use super::extent::ResultKind;
 use image::ImportCause;
-pub use result::{Bottom, ResultKind};
+pub use result::Bottom;
 use result::{Flow, Given, Raise};
 pub mod image;
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use crate::PythonString;
 use molt_codegen_abi::{RuntimeCallable, RuntimeRoot};
 use molt_python_identity::PythonIdentity;
+use ruff_python_ast::ConversionFlag;
 
 use super::extent::{self, Argument, CompareOrder, Extent, Op, Operator, Pass, Run, Site};
 use super::sets::{self, Chunk, Sets};
@@ -210,8 +215,11 @@ pub struct SolveOptions {
 enum Kind {
     Star,
     Any,
-    /// `a`: the scalar.
+    /// `a`: the scalar. Column b holds its ScalarOrigin.
     Constant,
+    /// A nonempty set of terminal strings. Column a is the producing
+    /// field and b its private spelling row.
+    Text,
     /// `a`: the module.
     Module,
     /// The mapping that names the cells of object `a`.
@@ -265,8 +273,30 @@ enum RelativeBinding {
     Call { fromlist: u32, leaf: bool },
 }
 
+/// A source scalar permits one text-producing transformation. Computed
+/// spellings are still exact inputs to readers, including imports. Giving
+/// them a distinct tag in column b keeps joins independent of arrival order.
+#[repr(u32)]
+#[derive(Clone, Copy)]
+enum ScalarOrigin {
+    Source = NONE,
+    Terminal = 0,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum FormatUse {
+    Body(u32),
+    Projection,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Constraint {
+    Format {
+        fragments: Option<spellings::Affixes>,
+        conversion: ConversionFlag,
+        dst: u32,
+        usage: FormatUse,
+    },
     Member {
         target: u32,
         access: MemberAccess,
@@ -321,6 +351,10 @@ enum Constraint {
         rest: Run,
         dst: u32,
         pack: u32,
+    },
+    Unpack {
+        plan: extent::Unpack,
+        from: u32,
     },
     Iterate {
         dst: u32,
@@ -568,6 +602,12 @@ struct Lazy {
 /// The values that one constraint derives, by what they stand for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Derived {
+    /// Stores through exposed names, independent of call argument binding.
+    FrameStores(u32),
+    /// Caller-specific parameter or field result and its destination.
+    Returned(u32, u32),
+    /// Input of a pointwise field after any intervening frame stores.
+    ReturnOperand(u32, u32),
     /// The objects that a function is bound to. It has one `self` for all.
     Receivers(u32),
     /// What seen code stores to a name of an object that unseen code holds.
@@ -591,6 +631,10 @@ enum Derived {
     Namespace(u32),
     /// What the types of an object define for a name, not bound.
     Raw(u32, u32),
+    /// One private spelling row per field, separate from its public value.
+    Spellings(u32),
+    /// The conversion result of one replacement field, before formatting.
+    Converted(u32),
     /// What iteration of a value gives.
     Element(u32),
     /// The entries that a key meets in one frame.
@@ -806,7 +850,7 @@ const CALL: usize = 3;
 
 /// The names the operations of the language look up.
 macro_rules! words {
-    ($($field:ident = $text:literal,)+) => {
+    ($($field:ident = $text:expr,)+) => {
         struct Words { $($field: u32,)+ }
         impl Words {
             fn new(names: &mut Names) -> Self {
@@ -829,6 +873,10 @@ words! {
     iter = "__iter__", next = "__next__", bool_ = "__bool__", len = "__len__", del = "__del__",
     prepare = "__prepare__", init_subclass = "__init_subclass__", set_name = "__set_name__",
     mro = "mro", mro_entries = "__mro_entries__", delattr = "__delattr__", value = "value", metaclass = "metaclass",
+    format = molt_codegen_abi::NameId::DunderFormat.as_str(),
+    repr = molt_codegen_abi::NameId::DunderRepr.as_str(),
+    str_ = molt_codegen_abi::NameId::DunderStr.as_str(),
+    string = Scalar::Str(PythonString::new()).type_name(),
     dunder_name = "__name__", package = "__package__", aiter = "__aiter__", anext = "__anext__",
     result = "result of a constant", list = "list", set_ = "set", all = "__all__", operator = "operator on an open value",
     template = "molt_template", template_reduce = "template_reduce",
@@ -848,10 +896,9 @@ pub struct Solver<'a> {
     parent: Vec<u32>,
     queued: Vec<Pending>,
     escapes: std::collections::VecDeque<u32>,
-    edges: Vec<u32>,
+    edges: values::CopyEdges,
     watchers: Vec<u32>,
     links: Vec<Link>,
-    edge_seen: IntSet<(u32, u32)>,
     cycle_tried: IntSet<(u32, u32)>,
     cycle_search: values::CycleSearch,
     /// The registration key owns the rule. Its insertion index is the watcher
@@ -868,7 +915,6 @@ pub struct Solver<'a> {
     fed: u64,
     /// A bit for each object that binds to itself.
     plain: Vec<u64>,
-    operand: Vec<u64>,
     a: Vec<u32>,
     b: Vec<u32>,
     held: Vec<bool>,
@@ -887,10 +933,11 @@ pub struct Solver<'a> {
     singles: IntMap<u32, u32>,
     /// What one side of a merge did not see: its edges and constraints, and
     /// the members.
-    missed: Vec<(u32, [Vec<u32>; 2], Vec<sets::Chunk>)>,
+    missed: Vec<([Vec<u32>; 2], Vec<sets::Chunk>)>,
     /// The values of `singles` for a class.
     single_classes: IntSet<u32>,
-    star_targets: IntMap<u32, Vec<u32>>,
+    /// Destinations of each source module in registration order.
+    star_targets: cells::Registrations,
     /// Owning module for a live display. Its allocation site already
     /// records the shape and range of the initial operands.
     displays: IntMap<u32, u32>,
@@ -911,8 +958,10 @@ pub struct Solver<'a> {
 
     // Program.
     arguments: Vec<Argument>,
-    scalars: Vec<Scalar>,
-    literals: std::collections::HashMap<Literal, u32>,
+    /// One append-only dictionary. Its index is the scalar ID and its
+    /// value is the first constant object, of either origin.
+    literals: indexmap::IndexMap<Literal, u32>,
+    spellings: IntMap<u32, spellings::Row>,
     texts: IntMap<u32, u32>,
     modules: Vec<Module>,
     /// Inventory for reports, reach and unique installation, never admission.
@@ -931,7 +980,7 @@ pub struct Solver<'a> {
     indefinite_all: IntSet<u32>,
     classes_made: IntSet<u32>,
     /// Stores through the globals of any frame.
-    every_writes: Vec<(u32, u32)>,
+    broadcasts: cells::GlobalWrites,
     /// The slots of an object that show its annotations.
     annotation_names: [u32; 3],
     dict_name: u32,
@@ -942,7 +991,7 @@ pub struct Solver<'a> {
     every_locals: u32,
     local_targets: IntMap<u32, Vec<u32>>,
     /// The module cells of each name, by their modules.
-    globals_named: IntMap<u32, Vec<(u32, u32)>>,
+    globals_named: cells::GlobalCells,
     completion: Completion,
     local_writes: IntMap<u32, u32>,
     globals_shown: bool,
@@ -1029,6 +1078,7 @@ impl Constraint {
         match self {
             C::Attribute { dst, .. }
             | C::Item { dst, .. }
+            | C::Format { dst, .. }
             | C::Contents { dst }
             | C::Keyword { dst, .. }
             | C::First { dst, .. }
@@ -1058,6 +1108,7 @@ impl Constraint {
             C::Reflected { compare, dst, .. } => (!compare).then_some(dst),
             // `Item` gives the contents; this adds the container.
             C::Slice { .. }
+            | C::Unpack { .. }
             | C::Truth { .. }
             | C::FromList { .. }
             | C::ExportSequence { .. }
@@ -1088,16 +1139,76 @@ impl Constraint {
     }
 }
 
+/// A reader's dependency on the possible spellings of a string.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TextUse {
+    /// Dispatch on the type, move the whole group, or ignore the operand.
+    Object,
+    /// The open operand already accounts for the effect.
+    WhenClosed,
+    /// Concrete spellings remain observable alongside an open operand.
+    Always,
+}
+
 impl Constraint {
-    /// A text of the watched value can bring a module into the image.
-    fn links(self) -> bool {
-        matches!(
-            self,
-            Constraint::ImportName { .. }
-                | Constraint::FromList { .. }
-                | Constraint::Relative { .. }
-                | Constraint::Exported { .. }
-        )
+    fn text_use(self) -> TextUse {
+        use Constraint as C;
+        match self {
+            C::Member { .. } | C::DeleteKey { .. } | C::Test { .. } | C::Truth { .. } => {
+                TextUse::WhenClosed
+            }
+            C::Key { .. }
+            | C::Find { .. }
+            | C::ImportName { .. }
+            | C::Relative { .. }
+            | C::FromList { .. }
+            | C::Exported { .. } => TextUse::Always,
+            C::Attribute { .. }
+            | C::SetAttribute { .. }
+            | C::DeleteAttribute { .. }
+            | C::Item { .. }
+            | C::SetItem { .. }
+            | C::DeleteItem { .. }
+            | C::Format { .. }
+            | C::Contents { .. }
+            | C::Keyword { .. }
+            | C::First { .. }
+            | C::Resume { .. }
+            | C::Unpack { .. }
+            | C::Iterate { .. }
+            | C::Next { .. }
+            | C::Slot { .. }
+            | C::ImportArgument { .. }
+            | C::Initializer { .. }
+            | C::Call { .. }
+            | C::Left { .. }
+            | C::Reflected { .. }
+            | C::Await { .. }
+            | C::Slice { .. }
+            | C::Super { .. }
+            | C::SuperOf { .. }
+            | C::InheritAfter { .. }
+            | C::Below { .. }
+            | C::Accept { .. }
+            | C::Order { .. }
+            | C::InheritAll { .. }
+            | C::Adopt { .. }
+            | C::Submodules { .. }
+            | C::ImportStar { .. }
+            | C::Descriptor { .. }
+            | C::Level { .. }
+            | C::Bind { .. }
+            | C::Inherit { .. }
+            | C::Meta { .. }
+            | C::Base { .. }
+            | C::Construct { .. }
+            | C::Ordered { .. }
+            | C::Named { .. }
+            | C::Hold
+            | C::ExportSequence { .. }
+            | C::Reached { .. }
+            | C::Evaluated { .. } => TextUse::Object,
+        }
     }
 }
 
@@ -1164,10 +1275,9 @@ impl<'a> Solver<'a> {
             parent: Vec::new(),
             queued: Vec::new(),
             escapes: std::collections::VecDeque::new(),
-            edges: Vec::new(),
+            edges: values::CopyEdges::default(),
             watchers: Vec::new(),
             links: Vec::new(),
-            edge_seen: IntSet::default(),
             cycle_tried: IntSet::default(),
             cycle_search: values::CycleSearch::default(),
             constraints: indexmap::IndexSet::default(),
@@ -1175,7 +1285,6 @@ impl<'a> Solver<'a> {
             kind: Vec::new(),
             fed: 0,
             plain: Vec::new(),
-            operand: Vec::new(),
             a: Vec::new(),
             b: Vec::new(),
             held: Vec::new(),
@@ -1194,7 +1303,7 @@ impl<'a> Solver<'a> {
             singles: IntMap::default(),
             missed: Vec::new(),
             single_classes: IntSet::default(),
-            star_targets: IntMap::default(),
+            star_targets: cells::Registrations::default(),
             displays: IntMap::default(),
             fields: IntMap::default(),
             forwarding: IntMap::default(),
@@ -1207,8 +1316,8 @@ impl<'a> Solver<'a> {
             lazies: IntMap::default(),
             names_read: IntSet::default(),
             arguments: Vec::new(),
-            scalars: Vec::new(),
-            literals: std::collections::HashMap::new(),
+            literals: indexmap::IndexMap::new(),
+            spellings: IntMap::default(),
             texts: IntMap::default(),
             modules: Vec::new(),
             by_name: IntMap::default(),
@@ -1223,7 +1332,7 @@ impl<'a> Solver<'a> {
             identities: IntMap::default(),
             indefinite_all: IntSet::default(),
             classes_made: IntSet::default(),
-            every_writes: Vec::new(),
+            broadcasts: cells::GlobalWrites::default(),
             annotation_names,
             dict_name,
             class_name,
@@ -1232,7 +1341,7 @@ impl<'a> Solver<'a> {
             every_globals: NONE,
             every_locals: NONE,
             local_targets: IntMap::default(),
-            globals_named: IntMap::default(),
+            globals_named: cells::GlobalCells::default(),
             completion: Completion::Fresh,
             local_writes: IntMap::default(),
             globals_shown: false,
@@ -1478,7 +1587,7 @@ impl<'a> Solver<'a> {
             // These have the delta from here on, so a merge counts it as seen
             // by them. The merge links the lists anew, so read them first.
             subscribers.clear();
-            subscribers.extend(self.list(self.edges[value as usize]));
+            subscribers.extend(self.edges.targets(value).iter().rev().copied());
             let split = subscribers.len();
             subscribers.extend(self.list(self.watchers[value as usize]));
             let (edges, watchers) = subscribers.split_at(split);
@@ -1491,7 +1600,7 @@ impl<'a> Solver<'a> {
             }
             sets::members(&delta, &mut members);
             for &constraint in watchers {
-                self.feed(value, constraint, &delta, &members);
+                self.feed(constraint, &delta, &members);
             }
         }
         self.members = members;

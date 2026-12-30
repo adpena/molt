@@ -3,7 +3,7 @@
 //! nor repeat a transfer for every value of every requester.
 use super::image::{ImportCause, NameId};
 use super::{CALL, STAR};
-use super::{COPY, Constraint, Kind, NONE, Op, Run, Solver};
+use super::{COPY, Constraint, FormatUse, IntMap, Kind, NONE, Op, Run, Solver};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum NativeEffects {
@@ -12,12 +12,24 @@ enum NativeEffects {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Origin {
-    Source(u32, u32),
     Watch(u32),
     /// A computation that all requests for one value share.
     Shared(u32),
     Dispatch(u32),
+}
+
+/// A statement or the environment can receive effects, but only a
+/// computation can have readers of its own.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reader {
+    Source(u32, u32),
+    Computation(Origin),
     Environment,
+}
+
+enum Work {
+    Hold(u32, u32),
+    Propagate(Origin),
 }
 
 /// One bit per possible cause. Joins add information. An open dispatch
@@ -38,32 +50,76 @@ impl Causes {
         Self(bits)
     }
     fn members(self) -> impl Iterator<Item = ImportCause> {
-        ImportCause::ALL
-            .into_iter()
-            .filter(move |&c| self.0 & Self::bit(c) != 0)
+        let mut bits = self.0;
+        std::iter::from_fn(move || {
+            if bits == 0 {
+                return None;
+            }
+            let next = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            Some(ImportCause::ALL[next])
+        })
     }
 }
 
-/// Sources and intermediate results already have dense, solve-local IDs.
-/// Store their effect masks beside a one-based link to their first reader.
+/// Most computations have just one reader. Keep it beside the cause
+/// masks and only allocate links when the list grows beyond one.
+#[derive(Clone, Copy, Default)]
+enum Readers {
+    #[default]
+    Empty,
+    One(Reader),
+    Many(u32),
+}
+
+impl Readers {
+    /// A one-based link preserves zero as the end of the list.
+    fn prepend(links: &mut Vec<(Reader, u32)>, reader: Reader, next: u32) -> u32 {
+        links.push((reader, next));
+        u32::try_from(links.len()).expect("effect link index overflow")
+    }
+
+    /// Repeated dispatches often make the same request consecutively.
+    /// Other repeats are harmless because joins queue only new causes.
+    fn subscribe(&mut self, reader: Reader, links: &mut Vec<(Reader, u32)>) -> bool {
+        let next = match *self {
+            Self::Empty => {
+                *self = Self::One(reader);
+                return true;
+            }
+            Self::One(old) if old == reader => return false,
+            Self::One(old) => Self::prepend(links, old, 0),
+            Self::Many(first) if links[(first - 1) as usize].0 == reader => return false,
+            Self::Many(first) => first,
+        };
+        *self = Self::Many(Self::prepend(links, reader, next));
+        true
+    }
+}
+
 /// An effect propagates at most once per bit, even through a cycle.
 #[derive(Default)]
 struct Notice {
     known: Causes,
     pending: Causes,
-    held: bool,
-    first: u32,
+    readers: Readers,
+}
+
+#[derive(Default)]
+struct Notices {
+    watch: Vec<Notice>,
+    dispatch: Vec<Notice>,
+    // Only a sparse subset of solver values own shared computations.
+    shared: IntMap<u32, Notice>,
 }
 
 #[derive(Default)]
 pub(super) struct Effects {
-    source: Vec<Vec<Notice>>,
-    environment: Notice,
-    watch: Vec<Notice>,
-    shared: Vec<Notice>,
-    dispatch: Vec<Notice>,
-    links: Vec<(Origin, u32)>,
-    pending: Vec<Origin>,
+    source: Vec<Vec<Causes>>,
+    environment: Causes,
+    notices: Notices,
+    links: Vec<(Reader, u32)>,
+    pending: Vec<Work>,
 }
 
 fn slot<T: Default>(column: &mut Vec<T>, id: u32) -> &mut T {
@@ -74,84 +130,108 @@ fn slot<T: Default>(column: &mut Vec<T>, id: u32) -> &mut T {
     &mut column[at]
 }
 
-impl Effects {
-    fn notice(&mut self, origin: Origin) -> &mut Notice {
+impl Notices {
+    fn get(&mut self, origin: Origin) -> &mut Notice {
         match origin {
-            Origin::Source(module, at) => slot(slot(&mut self.source, module), at),
             Origin::Watch(id) => slot(&mut self.watch, id),
-            Origin::Shared(id) => slot(&mut self.shared, id),
+            Origin::Shared(id) => self.shared.entry(id).or_default(),
             Origin::Dispatch(id) => slot(&mut self.dispatch, id),
-            Origin::Environment => &mut self.environment,
+        }
+    }
+}
+
+impl Effects {
+    fn raise(&mut self, reader: Reader, cause: ImportCause) {
+        self.join(reader, Causes::of(cause));
+    }
+
+    fn join(&mut self, reader: Reader, causes: Causes) {
+        debug_assert_ne!(causes.0, 0);
+        match reader {
+            Reader::Source(module, at) => {
+                // A source holds its operands on the first cause. Its mask
+                // stays nonempty even after that work leaves the queue.
+                let known = slot(slot(&mut self.source, module), at);
+                if known.0 == 0 {
+                    self.pending.push(Work::Hold(module, at));
+                }
+                known.0 |= causes.0;
+            }
+            Reader::Environment => self.environment.0 |= causes.0,
+            Reader::Computation(origin) => {
+                let row = self.notices.get(origin);
+                let delta = causes.0 & !row.known.0;
+                if delta == 0 {
+                    return;
+                }
+                let queue = row.pending.0 == 0;
+                row.known.0 |= delta;
+                row.pending.0 |= delta;
+                if queue {
+                    self.pending.push(Work::Propagate(origin));
+                }
+            }
         }
     }
 
-    fn raise(&mut self, origin: Origin, cause: ImportCause) {
-        self.join(origin, Causes::of(cause));
-    }
-    fn join(&mut self, origin: Origin, causes: Causes) {
-        let row = self.notice(origin);
-        let delta = causes.0 & !row.known.0;
-        if delta == 0 {
+    fn subscribe(&mut self, on: Origin, reader: Reader) {
+        if reader == Reader::Computation(on) {
             return;
         }
-        let queue = row.pending.0 == 0;
-        row.known.0 |= delta;
-        row.pending.0 |= delta;
-        if queue {
-            self.pending.push(origin);
-        }
-    }
-
-    fn subscribe(&mut self, on: Origin, reader: Origin) {
-        if on == reader {
-            return;
-        }
-        let notice = self.notice(on);
-        let (first, known) = (notice.first, notice.known);
-        // Repeated dispatches often make the same request consecutively.
-        // Other repeats are harmless: join queues only a new cause.
-        if first != 0 && self.links[(first - 1) as usize].0 == reader {
-            return;
-        }
-        self.links.push((reader, first));
-        self.notice(on).first =
-            u32::try_from(self.links.len()).expect("effect link index overflow");
-        if known.0 != 0 {
+        let notice = self.notices.get(on);
+        if notice.readers.subscribe(reader, &mut self.links) && notice.known.0 != 0 {
+            let known = notice.known;
             self.join(reader, known);
         }
     }
+
     fn next_hold(&mut self) -> Option<(u32, u32)> {
-        while let Some(origin) = self.pending.pop() {
-            let notice = self.notice(origin);
-            let causes = std::mem::take(&mut notice.pending);
-            match origin {
-                Origin::Source(module, at) => {
-                    if !std::mem::replace(&mut notice.held, true) {
-                        return Some((module, at));
+        while let Some(work) = self.pending.pop() {
+            match work {
+                Work::Hold(module, at) => return Some((module, at)),
+                Work::Propagate(origin) => {
+                    let notice = self.notices.get(origin);
+                    let causes = std::mem::take(&mut notice.pending);
+                    let readers = notice.readers;
+                    match readers {
+                        Readers::Empty => {}
+                        Readers::One(reader) => self.join(reader, causes),
+                        Readers::Many(mut link) => {
+                            while link != 0 {
+                                let (reader, next) = self.links[(link - 1) as usize];
+                                self.join(reader, causes);
+                                link = next;
+                            }
+                        }
                     }
                 }
-                Origin::Watch(_) | Origin::Shared(_) | Origin::Dispatch(_) => {
-                    let mut link = notice.first;
-                    while link != 0 {
-                        let (reader, next) = self.links[(link - 1) as usize];
-                        self.join(reader, causes);
-                        link = next;
-                    }
-                }
-                Origin::Environment => {}
             }
         }
         None
     }
     pub(super) fn sites(&self) -> impl Iterator<Item = (Option<(u32, u32)>, ImportCause)> + '_ {
-        let sources = self.source.iter().enumerate().flat_map(|(module, rows)| {
+        self.sites_in(0..self.source.len() as u32)
+    }
+
+    /// Walk modules in the caller's order. The environment precedes every
+    /// site, and each module's operations already have increasing indices.
+    pub(super) fn sites_in(
+        &self,
+        order: impl Iterator<Item = u32>,
+    ) -> impl Iterator<Item = (Option<(u32, u32)>, ImportCause)> {
+        let sources = order.flat_map(|module| {
+            let rows = self
+                .source
+                .get(module as usize)
+                .map_or(&[][..], Vec::as_slice);
             rows.iter()
+                .copied()
                 .enumerate()
-                .filter(|(_, notice)| notice.known.0 != 0)
-                .map(move |(at, notice)| (Some((module as u32, at as u32)), notice.known))
+                .filter(|(_, causes)| causes.0 != 0)
+                .map(move |(at, causes)| (Some((module, at as u32)), causes))
         });
-        sources
-            .chain(std::iter::once((None, self.environment.known)))
+        std::iter::once((None, self.environment))
+            .chain(sources)
             .flat_map(|(site, causes)| causes.members().map(move |cause| (site, cause)))
     }
 }
@@ -199,13 +279,13 @@ impl Solver<'_> {
         }
     }
 
-    fn effect_origin(&self) -> Origin {
+    fn effect_origin(&self) -> Reader {
         if let Some(origin) = self.origin {
-            origin
+            Reader::Computation(origin)
         } else if self.site != NONE && self.now != NONE {
-            Origin::Source(self.region_module[self.now as usize], self.site)
+            Reader::Source(self.region_module[self.now as usize], self.site)
         } else {
-            Origin::Environment
+            Reader::Environment
         }
     }
     /// The enclosing transfer restores the previous scope on return.
@@ -250,7 +330,7 @@ impl Solver<'_> {
         self.effects.raise(self.effect_origin(), cause);
     }
     pub(super) fn unlistable_statement(&mut self, module: u32, at: u32, cause: ImportCause) {
-        self.effects.raise(Origin::Source(module, at), cause);
+        self.effects.raise(Reader::Source(module, at), cause);
     }
     pub(super) fn propagate_effect(&mut self) -> bool {
         let Some((module, at)) = self.effects.next_hold() else {
@@ -262,6 +342,16 @@ impl Solver<'_> {
     // An open value can stand for any callable, including a native with
     // no summary. No set of signatures observed so far bounds its effects.
     pub(super) fn transfer(&mut self, constraint: Constraint, object: u32) {
+        // The original field is the unique requester of protocol effects.
+        if matches!(
+            constraint,
+            Constraint::Format {
+                usage: FormatUse::Projection,
+                ..
+            }
+        ) {
+            return;
+        }
         match self.kind[object as usize] {
             Kind::Star => match constraint {
                 // The sink only retains values. It executes no operation on STAR.
@@ -286,8 +376,10 @@ impl Solver<'_> {
                 | Constraint::Keyword { .. }
                 | Constraint::First { .. }
                 | Constraint::Resume { .. }
+                | Constraint::Unpack { .. }
                 | Constraint::Iterate { .. }
                 | Constraint::Next { .. }
+                | Constraint::Format { .. }
                 | Constraint::Slot { .. }
                 | Constraint::Initializer { .. }
                 | Constraint::Call { .. }
@@ -332,6 +424,7 @@ impl Solver<'_> {
             | Kind::Names
             | Kind::Super
             | Kind::Constant
+            | Kind::Text
             | Kind::Any => (),
         }
     }
@@ -382,12 +475,20 @@ impl Solver<'_> {
             }
             Op::Test { src, .. }
             | Op::Raise { src }
+            | Op::Format { src, .. }
             | Op::Copy { src, .. }
             | Op::Contents { src, .. }
             | Op::Iterate { src, .. }
             | Op::Await { src, .. }
             | Op::SetGlobal { src, .. } => {
                 keep(src);
+                None
+            }
+            Op::Unpack { src, plan } => {
+                keep(src);
+                if let Some(star) = plan.star {
+                    keep(plan.outputs.start + star.position);
+                }
                 None
             }
             Op::SetClassName { class, src, .. } => {
@@ -430,28 +531,76 @@ impl Solver<'_> {
 mod tests {
     use super::*;
     #[test]
-    fn a_late_reader_in_a_cycle_gets_each_cause_and_holds_operands_once() {
-        use ImportCause::{Anchor, Native, Open, Target};
+    fn a_sparse_computation_promotes_once_and_preserves_reader_order() {
         let mut effects = Effects::default();
-        let (watch, shared, site) = (Origin::Watch(2), Origin::Shared(4), Origin::Source(8, 16));
-        effects.subscribe(watch, shared);
-        effects.subscribe(shared, watch);
-        effects.raise(watch, Target);
-        effects.raise(watch, Open);
+        let on = Origin::Shared(65535);
+        let computation = Reader::Computation(on);
+        effects.subscribe(on, computation);
+        for id in 0..3 {
+            let reader = Reader::Source(0, id);
+            effects.subscribe(on, reader);
+            effects.subscribe(on, reader);
+            assert_eq!(effects.links.len(), [0, 2, 3][id as usize]);
+        }
+        assert_eq!(effects.notices.shared.len(), 1);
+        // Propagation visits the newest reader first. The work stack
+        // reverses that order a second time when yielding the holds.
+        effects.raise(computation, ImportCause::Target);
+        for id in 0..3 {
+            assert_eq!(effects.next_hold(), Some((0, id)));
+        }
+        effects.raise(computation, ImportCause::Export);
+        assert_eq!(effects.next_hold(), None);
+        let expected = (0..3).flat_map(|id| {
+            [ImportCause::Export, ImportCause::Target].map(|cause| (Some((0, id)), cause))
+        });
+        assert_eq!(
+            effects.sites().collect::<Vec<_>>(),
+            expected.collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_late_reader_in_a_cycle_gets_each_cause_and_holds_operands_once() {
+        use ImportCause::{Anchor, Export, Native, Open, Target};
+        assert_eq!(size_of::<Causes>(), 1);
+        for (bit, cause) in ImportCause::ALL.into_iter().enumerate() {
+            assert_eq!(bit, cause as usize);
+        }
+        let mut effects = Effects::default();
+        let (watch, shared, site) = (Origin::Watch(2), Origin::Shared(4), Reader::Source(8, 16));
+        effects.subscribe(watch, Reader::Computation(shared));
+        effects.subscribe(shared, Reader::Computation(watch));
+        effects.raise(Reader::Computation(watch), Target);
+        effects.subscribe(watch, Reader::Environment);
+        effects.raise(Reader::Computation(watch), Open);
         assert_eq!(effects.next_hold(), None);
         effects.subscribe(shared, site);
         effects.subscribe(shared, site);
+        effects.raise(site, Export);
+        effects.raise(Reader::Source(2, 9), Target);
+        assert_eq!(effects.next_hold(), Some((2, 9)));
         assert_eq!(effects.next_hold(), Some((8, 16)));
-        effects.raise(shared, Anchor);
+        effects.raise(Reader::Computation(shared), Anchor);
         assert_eq!(effects.next_hold(), None);
-        let mut causes: Vec<_> = effects
-            .sites()
-            .map(|(at, cause)| {
-                assert_eq!(at, Some((8, 16)));
-                cause
-            })
-            .collect();
-        causes.sort_unstable();
-        assert_eq!(causes, [Open, Native, Target, Anchor]);
+        // Only the subscription can deliver the late Anchor to (8, 16).
+        effects.raise(Reader::Source(2, 9), Anchor);
+        assert!(effects.pending.is_empty());
+        assert_eq!(
+            effects.sites().collect::<Vec<_>>(),
+            [
+                (None, Open),
+                (None, Native),
+                (None, Target),
+                (None, Anchor),
+                (Some((2, 9)), Target),
+                (Some((2, 9)), Anchor),
+                (Some((8, 16)), Open),
+                (Some((8, 16)), Native),
+                (Some((8, 16)), Export),
+                (Some((8, 16)), Target),
+                (Some((8, 16)), Anchor),
+            ]
+        );
     }
 }
