@@ -38,11 +38,11 @@ def test_declared_features_are_runtime_cargo_features() -> None:
 
 def test_symbol_features_are_exact_not_prefix_attributed() -> None:
     # One spelling family, two facts: networking and pure helpers. The core
-    # compile() builtin needs no feature; the ast module does.
+    # compile() builtin needs no feature; the dbm module does.
     assert feature_for_symbol("molt_socket_new") == "stdlib_net"
     assert feature_for_symbol("molt_socket_htons") is None
     assert feature_for_symbol("molt_compile_builtin") is None
-    assert feature_for_symbol("molt_ast_parse") == "stdlib_ast"
+    assert feature_for_symbol("molt_dbm_dumb_open") == "stdlib_dbm"
     assert feature_for_symbol("molt_signal_default_int_handler") is None
     assert feature_for_symbol("molt_hash_builtin") is None
     for symbol in (
@@ -272,7 +272,7 @@ def test_feature_off_export_scan_detects_module_and_item_gates(tmp_path: Path) -
         encoding="utf-8",
     )
     (src / "real.rs").write_text(
-        '#[cfg(not(feature = "stdlib_ast"))]\n#[unsafe(no_mangle)]\n'
+        '#[cfg(not(feature = "stdlib_dbm"))]\n#[unsafe(no_mangle)]\n'
         'pub extern "C" fn molt_compile_builtin() -> u64 { 0 }\n'
         '#[cfg(not(target_arch = "wasm32"))]\n#[unsafe(no_mangle)]\n'
         'pub extern "C" fn molt_native_only() -> u64 { 0 }\n',

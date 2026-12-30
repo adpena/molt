@@ -3292,33 +3292,13 @@
       "context": "Attached",
       "physical_symbol": "molt_ascii_from_obj__molt_context_b975588d9db84349"
     },
-    "molt_ast_get_docstring": {
-      "context": "Attached",
-      "physical_symbol": "molt_ast_get_docstring__molt_context_b975588d9db84349"
-    },
     "molt_ast_is_abstract": {
       "context": "Attached",
       "physical_symbol": "molt_ast_is_abstract__molt_context_b975588d9db84349"
     },
-    "molt_ast_iter_child_nodes": {
-      "context": "Attached",
-      "physical_symbol": "molt_ast_iter_child_nodes__molt_context_b975588d9db84349"
-    },
-    "molt_ast_iter_fields": {
-      "context": "Attached",
-      "physical_symbol": "molt_ast_iter_fields__molt_context_b975588d9db84349"
-    },
     "molt_ast_node_types": {
       "context": "Attached",
       "physical_symbol": "molt_ast_node_types__molt_context_b975588d9db84349"
-    },
-    "molt_ast_parse": {
-      "context": "Attached",
-      "physical_symbol": "molt_ast_parse__molt_context_b975588d9db84349"
-    },
-    "molt_ast_walk": {
-      "context": "Attached",
-      "physical_symbol": "molt_ast_walk__molt_context_b975588d9db84349"
     },
     "molt_async_sleep": {
       "context": "Attached",
@@ -5563,14 +5543,6 @@
     "molt_codecs_utf_8_encode": {
       "context": "Attached",
       "physical_symbol": "molt_codecs_utf_8_encode__molt_context_b975588d9db84349"
-    },
-    "molt_codeop_compile": {
-      "context": "Attached",
-      "physical_symbol": "molt_codeop_compile__molt_context_b975588d9db84349"
-    },
-    "molt_codeop_compile_command": {
-      "context": "Attached",
-      "physical_symbol": "molt_codeop_compile_command__molt_context_b975588d9db84349"
     },
     "molt_collections_abc_runtime_types": {
       "context": "Attached",
@@ -18590,13 +18562,8 @@
     "array_tolist": "molt_array_tolist__molt_context_b975588d9db84349",
     "array_typecode": "molt_array_typecode__molt_context_b975588d9db84349",
     "ascii_from_obj": "molt_ascii_from_obj__molt_context_b975588d9db84349",
-    "ast_get_docstring": "molt_ast_get_docstring__molt_context_b975588d9db84349",
     "ast_is_abstract": "molt_ast_is_abstract__molt_context_b975588d9db84349",
-    "ast_iter_child_nodes": "molt_ast_iter_child_nodes__molt_context_b975588d9db84349",
-    "ast_iter_fields": "molt_ast_iter_fields__molt_context_b975588d9db84349",
     "ast_node_types": "molt_ast_node_types__molt_context_b975588d9db84349",
-    "ast_parse": "molt_ast_parse__molt_context_b975588d9db84349",
-    "ast_walk": "molt_ast_walk__molt_context_b975588d9db84349",
     "async_sleep": "molt_async_sleep__molt_context_b975588d9db84349",
     "async_sleep_poll": "molt_async_sleep_poll__molt_context_b975588d9db84349",
     "async_work_poll_and_exception_last_pending": "molt_async_work_poll_and_exception_last_pending__molt_context_b975588d9db84349",
@@ -18987,8 +18954,6 @@
     "codecs_utf_32_le_encode": "molt_codecs_utf_32_le_encode__molt_context_b975588d9db84349",
     "codecs_utf_7_encode": "molt_codecs_utf_7_encode__molt_context_b975588d9db84349",
     "codecs_utf_8_encode": "molt_codecs_utf_8_encode__molt_context_b975588d9db84349",
-    "codeop_compile": "molt_codeop_compile__molt_context_b975588d9db84349",
-    "codeop_compile_command": "molt_codeop_compile_command__molt_context_b975588d9db84349",
     "collections_abc_runtime_types": "molt_collections_abc_runtime_types__molt_context_b975588d9db84349",
     "collections_defaultdict_type": "molt_collections_defaultdict_type__molt_context_b975588d9db84349",
     "collections_deque_iterator_type": "molt_collections_deque_iterator_type__molt_context_b975588d9db84349",
@@ -21116,13 +21081,8 @@
     "molt_array_tolist__molt_context_b975588d9db84349": "molt_array_tolist__molt_context_b975588d9db84349",
     "molt_array_typecode__molt_context_b975588d9db84349": "molt_array_typecode__molt_context_b975588d9db84349",
     "molt_ascii_from_obj__molt_context_b975588d9db84349": "molt_ascii_from_obj__molt_context_b975588d9db84349",
-    "molt_ast_get_docstring__molt_context_b975588d9db84349": "molt_ast_get_docstring__molt_context_b975588d9db84349",
     "molt_ast_is_abstract__molt_context_b975588d9db84349": "molt_ast_is_abstract__molt_context_b975588d9db84349",
-    "molt_ast_iter_child_nodes__molt_context_b975588d9db84349": "molt_ast_iter_child_nodes__molt_context_b975588d9db84349",
-    "molt_ast_iter_fields__molt_context_b975588d9db84349": "molt_ast_iter_fields__molt_context_b975588d9db84349",
     "molt_ast_node_types__molt_context_b975588d9db84349": "molt_ast_node_types__molt_context_b975588d9db84349",
-    "molt_ast_parse__molt_context_b975588d9db84349": "molt_ast_parse__molt_context_b975588d9db84349",
-    "molt_ast_walk__molt_context_b975588d9db84349": "molt_ast_walk__molt_context_b975588d9db84349",
     "molt_async_sleep__molt_context_b975588d9db84349": "molt_async_sleep__molt_context_b975588d9db84349",
     "molt_async_sleep_poll__molt_context_b975588d9db84349": "molt_async_sleep_poll__molt_context_b975588d9db84349",
     "molt_async_work_poll_and_exception_last_pending__molt_context_b975588d9db84349": "molt_async_work_poll_and_exception_last_pending__molt_context_b975588d9db84349",
@@ -21709,8 +21669,6 @@
     "molt_codecs_utf_32_le_encode__molt_context_b975588d9db84349": "molt_codecs_utf_32_le_encode__molt_context_b975588d9db84349",
     "molt_codecs_utf_7_encode__molt_context_b975588d9db84349": "molt_codecs_utf_7_encode__molt_context_b975588d9db84349",
     "molt_codecs_utf_8_encode__molt_context_b975588d9db84349": "molt_codecs_utf_8_encode__molt_context_b975588d9db84349",
-    "molt_codeop_compile__molt_context_b975588d9db84349": "molt_codeop_compile__molt_context_b975588d9db84349",
-    "molt_codeop_compile_command__molt_context_b975588d9db84349": "molt_codeop_compile_command__molt_context_b975588d9db84349",
     "molt_collections_abc_runtime_types__molt_context_b975588d9db84349": "molt_collections_abc_runtime_types__molt_context_b975588d9db84349",
     "molt_collections_defaultdict_type__molt_context_b975588d9db84349": "molt_collections_defaultdict_type__molt_context_b975588d9db84349",
     "molt_collections_deque_iterator_type__molt_context_b975588d9db84349": "molt_collections_deque_iterator_type__molt_context_b975588d9db84349",

@@ -1264,18 +1264,8 @@ macro_rules! attached_word_targets {
         ArrayTolist(a0) -> u64 = "molt_array_tolist__molt_context_b975588d9db84349",
         ArrayTypecode(a0) -> u64 = "molt_array_typecode__molt_context_b975588d9db84349",
         AsciiFromObj(a0) -> u64 = "molt_ascii_from_obj__molt_context_b975588d9db84349",
-        #[cfg(feature = "stdlib_ast")]
-        AstGetDocstring(a0, a1) -> u64 = "molt_ast_get_docstring__molt_context_b975588d9db84349",
         AstIsAbstract(a0) -> u64 = "molt_ast_is_abstract__molt_context_b975588d9db84349",
-        #[cfg(feature = "stdlib_ast")]
-        AstIterChildNodes(a0) -> u64 = "molt_ast_iter_child_nodes__molt_context_b975588d9db84349",
-        #[cfg(feature = "stdlib_ast")]
-        AstIterFields(a0) -> u64 = "molt_ast_iter_fields__molt_context_b975588d9db84349",
         AstNodeTypes() -> u64 = "molt_ast_node_types__molt_context_b975588d9db84349",
-        #[cfg(feature = "stdlib_ast")]
-        AstParse(a0, a1, a2, a3, a4, a5) -> u64 = "molt_ast_parse__molt_context_b975588d9db84349",
-        #[cfg(feature = "stdlib_ast")]
-        AstWalk(a0) -> u64 = "molt_ast_walk__molt_context_b975588d9db84349",
         AsyncSleep(a0, a1) -> u64 = "molt_async_sleep__molt_context_b975588d9db84349",
         AsyncWorkPollAndExceptionLastPending() -> u64 = "molt_async_work_poll_and_exception_last_pending__molt_context_b975588d9db84349",
         AsyncgenAwaitableClose(a0) -> u64 = "molt_asyncgen_awaitable_close__molt_context_b975588d9db84349",
@@ -1737,8 +1727,6 @@ macro_rules! attached_word_targets {
         CodecsUtf32LeEncode(a0, a1) -> u64 = "molt_codecs_utf_32_le_encode__molt_context_b975588d9db84349",
         CodecsUtf7Encode(a0, a1) -> u64 = "molt_codecs_utf_7_encode__molt_context_b975588d9db84349",
         CodecsUtf8Encode(a0, a1) -> u64 = "molt_codecs_utf_8_encode__molt_context_b975588d9db84349",
-        CodeopCompile(a0, a1, a2, a3, a4) -> u64 = "molt_codeop_compile__molt_context_b975588d9db84349",
-        CodeopCompileCommand(a0, a1, a2, a3) -> u64 = "molt_codeop_compile_command__molt_context_b975588d9db84349",
         CollectionsAbcRuntimeTypes() -> u64 = "molt_collections_abc_runtime_types__molt_context_b975588d9db84349",
         CollectionsDefaultdictType() -> u64 = "molt_collections_defaultdict_type__molt_context_b975588d9db84349",
         CollectionsDequeIteratorType() -> u64 = "molt_collections_deque_iterator_type__molt_context_b975588d9db84349",

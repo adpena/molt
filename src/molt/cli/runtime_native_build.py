@@ -594,7 +594,6 @@ def _native_runtime_cargo_command(
             "stdlib_compression",
             "stdlib_serialization",
             "stdlib_archive",
-            "stdlib_ast",
             "stdlib_fs_extra",
             "builtin_set",
             "builtin_complex",

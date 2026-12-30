@@ -12,7 +12,6 @@ mod cancel_resolver;
 mod chan_resolver;
 mod cmath_resolver;
 mod codecs_resolver;
-mod codeop_resolver;
 mod compile_resolver;
 mod compileall_resolver;
 mod compression_resolver;
@@ -149,9 +148,6 @@ pub(crate) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         return Some(v);
     }
     if let Some(v) = codecs_resolver::resolve_symbol(symbol) {
-        return Some(v);
-    }
-    if let Some(v) = codeop_resolver::resolve_symbol(symbol) {
         return Some(v);
     }
     if let Some(v) = compile_resolver::resolve_symbol(symbol) {
@@ -456,7 +452,6 @@ pub(crate) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
     not(all(feature = "stdlib_net", not(target_os = "windows"))),
     not(feature = "molt_gpu_primitives"),
     not(feature = "stdlib_archive"),
-    not(feature = "stdlib_ast"),
     not(feature = "stdlib_asyncio"),
     not(feature = "stdlib_compression"),
     not(feature = "stdlib_dbm"),
@@ -474,16 +469,6 @@ pub(crate) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
 #[allow(non_upper_case_globals)]
 mod declared_absent {
     pub(super) struct DeclaredAbsent;
-    #[cfg(not(feature = "stdlib_ast"))]
-    pub(super) const molt_ast_get_docstring: DeclaredAbsent = DeclaredAbsent;
-    #[cfg(not(feature = "stdlib_ast"))]
-    pub(super) const molt_ast_iter_child_nodes: DeclaredAbsent = DeclaredAbsent;
-    #[cfg(not(feature = "stdlib_ast"))]
-    pub(super) const molt_ast_iter_fields: DeclaredAbsent = DeclaredAbsent;
-    #[cfg(not(feature = "stdlib_ast"))]
-    pub(super) const molt_ast_parse: DeclaredAbsent = DeclaredAbsent;
-    #[cfg(not(feature = "stdlib_ast"))]
-    pub(super) const molt_ast_walk: DeclaredAbsent = DeclaredAbsent;
     #[cfg(not(feature = "stdlib_asyncio"))]
     pub(super) const molt_asyncio_event_clear: DeclaredAbsent = DeclaredAbsent;
     #[cfg(not(feature = "stdlib_asyncio"))]
