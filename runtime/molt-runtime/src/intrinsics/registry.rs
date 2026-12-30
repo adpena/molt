@@ -766,17 +766,14 @@ pub(crate) fn is_named_python_builtin_materialization(
         return false;
     };
     // Only default-free positional dependencies are needed by the admitted
-    // bodies. All other shapes retain their ordinary Python call path. A
-    // positional-range policy binds the exact declared arity without a custom
-    // binder; the raw-call check below proves that for this object.
+    // bodies. All other shapes retain their ordinary Python call path. The
+    // raw-call check below proves that the exact declared arity needs no
+    // binder.
     if !spec.defaults.is_empty()
         || !spec.kw_defaults.is_empty()
         || !spec.kwonly_params.is_empty()
         || spec.vararg.is_some()
         || spec.varkw.is_some()
-        || spec
-            .bind_kind
-            .is_some_and(|policy| policy.requires_custom_binding())
     {
         return false;
     }

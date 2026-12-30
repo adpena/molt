@@ -3392,29 +3392,29 @@ def test_manifest_field_authority_covers_sources_and_recomputes_projections() ->
         assert actual[field] == expected[field], field
 
 
-@pytest.mark.parametrize("invalid", ["unknown", "named", "variadic", "defaults"])
-def test_builtin_positional_policy_rejects_invalid_declarations(
+@pytest.mark.parametrize("invalid", ["unknown", "keyword-only", "variadic", "defaults"])
+def test_builtin_clinic_policy_rejects_invalid_declarations(
     monkeypatch, invalid: str
 ) -> None:
     import ast
     from dataclasses import replace
     from molt.builtin_callables import BUILTIN_FUNC_SPECS, BuiltinBindingPolicy
 
-    spec = BUILTIN_FUNC_SPECS["iter"]
+    spec = BUILTIN_FUNC_SPECS["round"]
     changes = {
-        "unknown": {"bind_kind": 7},
-        "named": {"pos_or_kw_params": ("extra",)},
+        "unknown": {"bind_kind": 1},
+        "keyword-only": {"kwonly_params": ("extra",)},
         "variadic": {"vararg": "rest"},
         "defaults": {"defaults": (ast.Constant(None),) * 3},
     }[invalid]
-    assert spec.bind_kind is BuiltinBindingPolicy.POSITIONAL_RANGE
-    monkeypatch.setitem(BUILTIN_FUNC_SPECS, "iter", replace(spec, **changes))
-    with pytest.raises(ValueError, match="binding policy|fixed positional metadata"):
+    assert spec.bind_kind is BuiltinBindingPolicy.CLINIC_NAMED
+    monkeypatch.setitem(BUILTIN_FUNC_SPECS, "round", replace(spec, **changes))
+    with pytest.raises(ValueError, match="binding policy|fixed named Clinic metadata"):
         gen_wasm_abi._python_builtin_global_callables(gen_wasm_abi.load_manifest())
 
 
 def test_builtin_binding_policy_projects_typed_identity_and_hot_path() -> None:
-    from molt.builtin_callables import BUILTIN_FUNC_SPECS, BuiltinBindingPolicy
+    from molt.builtin_callables import BuiltinBindingPolicy
 
     data = gen_wasm_abi.load_manifest()
     rendered = gen_wasm_abi.render_runtime_callables_rs(data)
@@ -3423,7 +3423,6 @@ def test_builtin_binding_policy_projects_typed_identity_and_hot_path() -> None:
         not in gen_wasm_abi.render_python_builtin_callables_rs(data)
     )
     assert "molt_ir::" not in rendered
-    assert "bind_kind: Option<BuiltinBindingPolicy>" in rendered
     for policy in BuiltinBindingPolicy:
         variant = policy.name.title().replace("_", "")
         assert f"{variant} = {int(policy)}" in rendered
@@ -3434,25 +3433,6 @@ def test_builtin_binding_policy_projects_typed_identity_and_hot_path() -> None:
         )
     assert BuiltinBindingPolicy.CLINIC_NAMED.requires_custom_binding
     assert not BuiltinBindingPolicy.POSITIONAL_RANGE.requires_custom_binding
-    assert {
-        name
-        for name, spec in BUILTIN_FUNC_SPECS.items()
-        if spec.bind_kind is BuiltinBindingPolicy.POSITIONAL_RANGE
-    } == {
-        "iter",
-        "next",
-        "getattr",
-        "dir",
-        "vars",
-        "format",
-        "divmod",
-        "hasattr",
-        "setattr",
-        "delattr",
-        "anext",
-        "isinstance",
-        "issubclass",
-    }
 
 
 def test_native_resolver_alias_preference_is_explicit_and_order_independent() -> None:

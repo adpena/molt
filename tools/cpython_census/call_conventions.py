@@ -13,6 +13,7 @@ that CPython does not have.
 from __future__ import annotations
 
 import argparse
+import ast
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -61,6 +62,7 @@ class CallConvention(StrEnum):
     UNPACK_TUPLE = "unpack_tuple"  # METH_VARARGS, PyArg_UnpackTuple
     PARSE_STACK = "parse_stack"  # _PyArg_ParseStack
     KEYWORDS = "keywords"  # _PyArg_UnpackKeywords
+    KEYWORDS_VARIADIC = "keywords_variadic"  # the same parser with *args
     VARIADIC = "variadic"  # METH_FASTCALL without a parser
     OWN_TEXT = "own_text"  # the C function writes its own error text
 
@@ -80,6 +82,8 @@ class CallShape:
         required = fixed - len(signature.defaults)
         named = signature.positional or signature.kwonly
         starred = signature.vararg or signature.varkw
+        names = ("",) * len(signature.posonly)
+        names += signature.positional + signature.kwonly
         match self.convention:
             case CallConvention.NO_ARGUMENTS:
                 return signature.arity == 0
@@ -92,13 +96,13 @@ class CallShape:
                 )
             case CallConvention.PARSE_STACK:
                 return not (named or starred)
-            case CallConvention.KEYWORDS:
-                names = ("",) * len(signature.posonly)
-                names += signature.positional + signature.kwonly
-                return not starred and (required, fixed, names) == (
-                    self.minimum,
-                    self.maximum,
-                    self.keywords,
+            case CallConvention.KEYWORDS | CallConvention.KEYWORDS_VARIADIC:
+                variadic = self.convention is CallConvention.KEYWORDS_VARIADIC
+                return (
+                    signature.varkw is None
+                    and (signature.vararg is not None) == variadic
+                    and (required, fixed, names)
+                    == (self.minimum, self.maximum, self.keywords)
                 )
             case CallConvention.VARIADIC:
                 return signature.vararg is not None and signature.arity == 1
@@ -112,9 +116,46 @@ def signature_at(identity: PublicObjectIdentity, minor: int) -> PublicSignature 
     return identity.call
 
 
+def _builtin_rows(minor: int) -> dict[str, tuple[str, str, PublicSignature]]:
+    """`public_rows` of the functions that the compiler declares itself."""
+    from molt.builtin_callables import BUILTIN_FUNC_SPECS
+
+    identities = load_public_objects()
+    types = set(load_builtin_type_names().values())
+    rows = {}
+    for name, spec in BUILTIN_FUNC_SPECS.items():
+        identity = identities[spec.runtime]
+        if name in types or identity.min_python_minor > minor:
+            continue
+        named = spec.pos_or_kw_params
+        fixed = spec.params
+        if minor < 13 and spec.text_signature_312 is not None:
+            fixed, named = fixed + named, ()
+        added = spec.added_keyword
+        kwonly = tuple(
+            keyword
+            for keyword in spec.kwonly_params
+            if added is None or keyword != added.name or minor >= added.since_minor
+        )
+        rows[spec.runtime] = (
+            identity.module,
+            name,
+            PublicSignature(
+                posonly=fixed,
+                positional=named,
+                defaults=tuple(map(ast.unparse, spec.defaults)),
+                kwonly=kwonly,
+                kwdefaults=(),
+                vararg=spec.vararg,
+                varkw=spec.varkw,
+            ),
+        )
+    return rows
+
+
 def public_rows(minor: int) -> dict[str, tuple[str, str, PublicSignature]]:
     """Runtime name to (C module, attribute, declared signature)."""
-    rows = {}
+    rows = _builtin_rows(minor)
     for runtime, identity in load_public_objects().items():
         signature = signature_at(identity, minor)
         if signature is None or identity.min_python_minor > minor:
@@ -181,9 +222,15 @@ def _preprocessed(text: str) -> list[str]:
 
 
 def _module_methods(text: str) -> dict[str, str | None]:
-    """Module name to the name of its method table; None for no table."""
+    """Module name to the name of its method table; None for no table.
+
+    `m_name` can differ from the name that an import uses: `_io` says "io".
+    The init function of a file with one module gives the second one.
+    """
     found: dict[str, str | None] = {}
-    for match in re.finditer(r"\bPyModuleDef\s+\w+\s*=\s*\{", text):
+    definitions = list(re.finditer(r"\bPyModuleDef\s+\w+\s*=\s*\{", text))
+    imported = re.findall(r"^(?:PyMODINIT_FUNC\s+)?PyInit_(\w+)\(void\)", text, re.M)
+    for match in definitions:
         body = _braced(text, match.start())
         name = re.search(r"\.m_name\s*=\s*(\"[\w.]+\"|\w+)", body)
         table = re.search(r"\.m_methods\s*=\s*(\w+)", body)
@@ -201,7 +248,7 @@ def _module_methods(text: str) -> dict[str, str | None]:
                     rf'^#\s*define\s+{re.escape(token)}\s+"([\w.]+)"', text, re.M
                 )
             )
-        for value in names:
+        for value in [*names, *(imported if len(definitions) == 1 else ())]:
             found[value] = None if methods in ("0", "NULL") else methods
     return found
 
@@ -250,13 +297,17 @@ def _type_table(body: str) -> tuple[str, str | None]:
 def _type_methods(text: str) -> dict[str, str | None]:
     """C type name to the name of its method table; None for no table."""
     found: dict[str, str | None] = {}
+    tables = set(re.findall(r"\bPyMethodDef\s+(\w+)\s*\[\]", text))
     for match in re.finditer(r"\bPyTypeObject\s+\w+\s*=\s*\{", text):
-        variants = {
-            _type_table(body) for body in _preprocessed(_braced(text, match.start()))
-        }
+        initializer = _braced(text, match.start())
+        variants = {_type_table(body) for body in _preprocessed(initializer)}
         if len(variants) != 1:
             raise ValueError(f"one C type with two method tables: {sorted(variants)}")
         ((name, table),) = variants
+        # C zeroes the fields that a short initializer leaves out. "No table" is
+        # a stated absence, so prove it apart from the field position.
+        if table is None and (named := tables & set(re.findall(r"\w+", initializer))):
+            raise ValueError(f"no method table was read for {name}, but {named}")
         found[name] = table
     return found
 
@@ -310,14 +361,21 @@ def _shape(body: str, flags: str) -> CallShape:
         return CallShape(CallConvention.ONE_OBJECT)
     if "METH_KEYWORDS" in flags:
         call = re.search(
-            r"_PyArg_UnpackKeywords\(.*?&_parser,\s*(\d+),\s*(\d+),\s*\d+", body, re.S
+            r"_PyArg_UnpackKeywords(WithVararg)?\(.*?&_parser,"
+            r"\s*(\d+),\s*(\d+),\s*\d+(?:,\s*(\d+))?",
+            body,
+            re.S,
         )
         names = re.search(r"\b_keywords\[\]\s*=\s*\{(.*?)\}", body, re.S)
         if call is not None and names is not None:
+            # 3.12 has its own function for *args; later releases pass `varpos`.
+            variadic = call[1] is not None or call[4] == "1"
             return CallShape(
-                CallConvention.KEYWORDS,
-                int(call[1]),
+                CallConvention.KEYWORDS_VARIADIC
+                if variadic
+                else CallConvention.KEYWORDS,
                 int(call[2]),
+                int(call[3]),
                 tuple(re.findall(r'"(\w*)"', names[1])),
             )
         return CallShape(CallConvention.OWN_TEXT)
@@ -380,7 +438,7 @@ def _capture_release(root: Path, revision: str, wanted: set[str]) -> dict[str, d
         raise ValueError(f"{root} is at {head}, not at the pin {revision}")
     modules: dict[str, dict] = {}
     for directory in ("Modules", "Python"):
-        for path in sorted((root / directory).glob("*.c")):
+        for path in sorted((root / directory).rglob("*.c")):
             text = path.read_text(encoding="utf-8")
             if "PyModuleDef" not in text:
                 continue
@@ -427,6 +485,15 @@ def _capture_release(root: Path, revision: str, wanted: set[str]) -> dict[str, d
                 "blobs": blobs,
                 "functions": _functions(source, table),
             }
+    # A null release states an absence, so prove it apart from the reader.
+    for name in sorted(wanted - modules.keys()):
+        literal = f'"{name.removeprefix(type_receipt(""))}"'
+        for directory in ("Modules", "Objects", "Python"):
+            for path in sorted((root / directory).rglob("*.c")):
+                if literal in _without_comments(path.read_text(encoding="utf-8")):
+                    raise ValueError(
+                        f"{path} names {literal}, but no definition was read"
+                    )
     return modules
 
 
@@ -579,8 +646,9 @@ def _with_releases_between[Shape](
 def load_conventions() -> dict[str, dict[str, CallConvention]]:
     """Runtime name to release to convention.
 
-    A release without a captured C source has an entry only when the releases
-    around it agree (`_with_releases_between`).
+    A release without a captured C source takes the fact of the releases around
+    it (`_with_releases_between`). Where these differ, the signature declared
+    for that release decides, if it fits the parser of one side only.
     """
     result: dict[str, dict[str, CallConvention]] = {}
     signatures: dict[str, dict[str, PublicSignature]] = {}
@@ -619,6 +687,16 @@ def load_conventions() -> dict[str, dict[str, CallConvention]]:
                 continue
             if any(shape.admits(signature) for shape in shapes):
                 result.setdefault(runtime, {})[release] = shapes[0].convention
+        for release, signature in signatures[runtime].items():
+            if release in result.get(runtime, {}) or release in receipts:
+                continue
+            sides = {
+                shapes[0].convention
+                for shapes in captured.values()
+                if any(shape.admits(signature) for shape in shapes)
+            }
+            if len(sides) == 1 and len(captured) > 1:
+                result.setdefault(runtime, {})[release] = sides.pop()
     return result
 
 

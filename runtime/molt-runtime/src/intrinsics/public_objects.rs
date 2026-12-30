@@ -158,7 +158,7 @@ pub(crate) fn configure_keyword_only(
 /// The binder tag whose error text the pinned C function produces. None keeps
 /// the Python function text: the release has no captured source, or the C
 /// function writes its own text (HF-1401).
-pub(super) fn convention_bind_kind(py: &PyToken<'_>, public: PublicObjectId) -> Option<i64> {
+pub(crate) fn convention_bind_kind(py: &PyToken<'_>, public: PublicObjectId) -> Option<i64> {
     use crate::builtins::functions::BuiltinBindingPolicy;
     let convention = public.call_convention(crate::object::ops_sys::runtime_target_minor(py))?;
     Some(match convention {

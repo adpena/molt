@@ -2208,7 +2208,8 @@ def _render_public_constructors(objects) -> str:
         *(
             f"    {convention.name.title().replace('_', '')},\n"
             for convention in CallConvention
-            if convention is not CallConvention.OWN_TEXT
+            if convention
+            not in (CallConvention.OWN_TEXT, CallConvention.KEYWORDS_VARIADIC)
         ),
         "}\n",
         "#[derive(Clone, Copy)]\npub(crate) struct PublicConstructorSpec {\n",
@@ -2266,13 +2267,17 @@ def _render_call_conventions() -> list[str]:
     minors: dict[tuple[str, CallConvention], list[str]] = {}
     for runtime, releases in load_conventions().items():
         for release, convention in sorted(releases.items()):
-            if convention is not CallConvention.OWN_TEXT:
+            if convention not in (
+                CallConvention.OWN_TEXT,
+                CallConvention.KEYWORDS_VARIADIC,
+            ):
                 minors.setdefault((runtime, convention), []).append(
                     release.partition(".")[2]
                 )
     return [
-        "    /// None: a C function that writes its own error text, or a release\n",
-        "    /// without a captured C source between two that differ.\n",
+        "    /// None: a C function that writes its own error text or takes `*args`\n",
+        "    /// with keywords, or a release without a captured C source between two\n",
+        "    /// that differ.\n",
         "    pub(crate) const fn call_convention(self, python_minor: i64) -> Option<CallConvention> {\n",
         "        match (self, python_minor) {\n",
         *(

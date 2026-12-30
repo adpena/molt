@@ -807,13 +807,7 @@ unsafe fn bind_python_frame<'a, 'py>(
         // Expansion and argument evaluation already completed. A native
         // function without a keyword parameter refuses keywords before it
         // looks at the number of arguments.
-        if native
-            && posonly == arg_names.len()
-            && !has_varkw
-            && kwonly_names
-                .iter()
-                .all(|&name| obj_from_bits(name).is_none())
-        {
+        if native && posonly == arg_names.len() && !has_varkw && kwonly_names.is_empty() {
             crate::builtins::functions::native_callable::raise_native_keywords(
                 _py,
                 func_ptr,
@@ -893,8 +887,6 @@ unsafe fn bind_python_frame<'a, 'py>(
                     .iter()
                     .copied()
                     .enumerate()
-                    // None marks a keyword that the target version lacks.
-                    .filter(|&(_, name)| !obj_from_bits(name).is_none())
                     .map(|(i, name)| (layout.keyword_only_slot(i), name)),
             );
             let mut matched = parameters
@@ -979,7 +971,6 @@ unsafe fn bind_python_frame<'a, 'py>(
                     .skip(posonly)
                     .chain(kwonly_names)
                     .copied()
-                    .filter(|&name| !obj_from_bits(name).is_none())
                     .collect();
                 let function = native_parser_name(_py, func_ptr);
                 let _: Option<()> = crate::builtins::native_arguments::unexpected_keyword(

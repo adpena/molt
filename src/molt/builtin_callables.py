@@ -65,6 +65,8 @@ class BuiltinFuncSpec:
     pos_or_kw_params: tuple[str, ...] = ()
     kwonly_params: tuple[str, ...] = ()
     kw_defaults: tuple[ast.expr | None, ...] = ()
+    # The front end sends a call of a CLINIC_NAMED builtin to the binder. The
+    # runtime takes its parser from config/pinned_call_conventions.
     bind_kind: BuiltinBindingPolicy | None = None
     text_signature: str | None = None
     # Set when every positional parameter is positional-only before 3.13.
@@ -86,13 +88,11 @@ _BUILTIN_FUNC_SIGNATURES: tuple[BuiltinFuncSpec, ...] = (
         "molt_isinstance",
         ("obj", "classinfo"),
         text_signature="($module, obj, class_or_tuple, /)",
-        bind_kind=BuiltinBindingPolicy.POSITIONAL_RANGE,
     ),
     BuiltinFuncSpec(
         "molt_issubclass",
         ("sub", "classinfo"),
         text_signature="($module, cls, class_or_tuple, /)",
-        bind_kind=BuiltinBindingPolicy.POSITIONAL_RANGE,
     ),
     BuiltinFuncSpec("molt_len", ("obj",), text_signature="($module, obj, /)"),
     BuiltinFuncSpec("molt_hash_builtin", ("obj",), text_signature="($module, obj, /)"),
@@ -115,7 +115,6 @@ _BUILTIN_FUNC_SIGNATURES: tuple[BuiltinFuncSpec, ...] = (
         "molt_divmod_builtin",
         ("a", "b"),
         text_signature="($module, x, y, /)",
-        bind_kind=BuiltinBindingPolicy.POSITIONAL_RANGE,
     ),
     BuiltinFuncSpec("molt_repr_builtin", ("obj",), text_signature="($module, obj, /)"),
     BuiltinFuncSpec(
@@ -123,7 +122,6 @@ _BUILTIN_FUNC_SIGNATURES: tuple[BuiltinFuncSpec, ...] = (
         ("value", "format_spec"),
         (ast.Constant(""),),
         text_signature="($module, value, format_spec='', /)",
-        bind_kind=BuiltinBindingPolicy.POSITIONAL_RANGE,
     ),
     BuiltinFuncSpec(
         "molt_callable_builtin", ("obj",), text_signature="($module, obj, /)"
@@ -156,7 +154,6 @@ _BUILTIN_FUNC_SIGNATURES: tuple[BuiltinFuncSpec, ...] = (
         "molt_iter_builtin",
         ("obj", "sentinel"),
         (_MOLT_MISSING,),
-        bind_kind=BuiltinBindingPolicy.POSITIONAL_RANGE,
     ),
     BuiltinFuncSpec("molt_map_builtin", ("func",), vararg="iterables"),
     BuiltinFuncSpec("molt_filter_builtin", ("func", "iterable")),
@@ -210,7 +207,6 @@ _BUILTIN_FUNC_SIGNATURES: tuple[BuiltinFuncSpec, ...] = (
         "molt_dir_builtin",
         ("obj",),
         (_MOLT_MISSING,),
-        bind_kind=BuiltinBindingPolicy.POSITIONAL_RANGE,
     ),
     BuiltinFuncSpec(
         "molt_open_builtin",
@@ -241,7 +237,6 @@ _BUILTIN_FUNC_SIGNATURES: tuple[BuiltinFuncSpec, ...] = (
         "molt_next_builtin",
         ("iterator", "default"),
         (_MOLT_MISSING,),
-        bind_kind=BuiltinBindingPolicy.POSITIONAL_RANGE,
     ),
     BuiltinFuncSpec(
         "molt_aiter", ("obj",), text_signature="($module, async_iterable, /)"
@@ -251,31 +246,26 @@ _BUILTIN_FUNC_SIGNATURES: tuple[BuiltinFuncSpec, ...] = (
         ("aiter", "default"),
         (_MOLT_MISSING,),
         text_signature="($module, aiterator, default=<unrepresentable>, /)",
-        bind_kind=BuiltinBindingPolicy.POSITIONAL_RANGE,
     ),
     BuiltinFuncSpec(
         "molt_getattr_builtin",
         ("obj", "name", "default"),
         (_MOLT_MISSING,),
-        bind_kind=BuiltinBindingPolicy.POSITIONAL_RANGE,
     ),
     BuiltinFuncSpec(
         "molt_set_attr_name",
         ("obj", "name", "value"),
         text_signature="($module, obj, name, value, /)",
-        bind_kind=BuiltinBindingPolicy.POSITIONAL_RANGE,
     ),
     BuiltinFuncSpec(
         "molt_del_attr_name",
         ("obj", "name"),
         text_signature="($module, obj, name, /)",
-        bind_kind=BuiltinBindingPolicy.POSITIONAL_RANGE,
     ),
     BuiltinFuncSpec(
         "molt_has_attr_name",
         ("obj", "name"),
         text_signature="($module, obj, name, /)",
-        bind_kind=BuiltinBindingPolicy.POSITIONAL_RANGE,
     ),
     BuiltinFuncSpec(
         "molt_compile_builtin",
@@ -336,7 +326,6 @@ _BUILTIN_FUNC_SIGNATURES: tuple[BuiltinFuncSpec, ...] = (
         "molt_vars_builtin",
         ("obj",),
         (_MOLT_MISSING,),
-        bind_kind=BuiltinBindingPolicy.POSITIONAL_RANGE,
     ),
     BuiltinFuncSpec("molt_globals_builtin", (), text_signature="($module, /)"),
     BuiltinFuncSpec("molt_locals_builtin", (), text_signature="($module, /)"),

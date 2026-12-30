@@ -5025,7 +5025,6 @@ pub(crate) struct PythonBuiltinFunctionInfo {
     pub(crate) varkw: Option<&'static str>,
     pub(crate) defaults: &'static [GeneratedBuiltinDefaultValue],
     pub(crate) kw_defaults: &'static [(&'static str, GeneratedBuiltinDefaultValue)],
-    pub(crate) bind_kind: Option<BuiltinBindingPolicy>,
 }
 
 #[rustfmt::skip]
@@ -5047,7 +5046,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: Some("kwargs"),
             defaults: &[],
             kw_defaults: &[],
-            bind_kind: None,
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::ImportlibImportTransaction,
@@ -5066,7 +5064,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[GeneratedBuiltinDefaultValue::Missing, GeneratedBuiltinDefaultValue::None, GeneratedBuiltinDefaultValue::EmptyTuple, GeneratedBuiltinDefaultValue::Int(0)],
             kw_defaults: &[],
-            bind_kind: Some(BuiltinBindingPolicy::ClinicNamed),
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::ImportlibLazyImport,
@@ -5085,7 +5082,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[GeneratedBuiltinDefaultValue::Missing, GeneratedBuiltinDefaultValue::Missing, GeneratedBuiltinDefaultValue::Missing, GeneratedBuiltinDefaultValue::Int(0)],
             kw_defaults: &[],
-            bind_kind: Some(BuiltinBindingPolicy::ClinicNamed),
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::AbsBuiltin,
@@ -5104,7 +5100,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[],
             kw_defaults: &[],
-            bind_kind: None,
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::Aiter,
@@ -5123,7 +5118,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[],
             kw_defaults: &[],
-            bind_kind: None,
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::AllBuiltin,
@@ -5142,7 +5136,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[],
             kw_defaults: &[],
-            bind_kind: None,
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::AnextBuiltin,
@@ -5161,7 +5154,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[GeneratedBuiltinDefaultValue::Missing],
             kw_defaults: &[],
-            bind_kind: Some(BuiltinBindingPolicy::PositionalRange),
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::AnyBuiltin,
@@ -5180,7 +5172,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[],
             kw_defaults: &[],
-            bind_kind: None,
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::AsciiFromObj,
@@ -5199,7 +5190,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[],
             kw_defaults: &[],
-            bind_kind: None,
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::BinBuiltin,
@@ -5218,7 +5208,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[],
             kw_defaults: &[],
-            bind_kind: None,
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::CallableBuiltin,
@@ -5237,7 +5226,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[],
             kw_defaults: &[],
-            bind_kind: None,
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::Chr,
@@ -5256,7 +5244,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[],
             kw_defaults: &[],
-            bind_kind: None,
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::CompileBuiltin,
@@ -5275,7 +5262,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[GeneratedBuiltinDefaultValue::Int(0), GeneratedBuiltinDefaultValue::Bool(false), GeneratedBuiltinDefaultValue::Int(-1)],
             kw_defaults: &[("module", GeneratedBuiltinDefaultValue::None), ("_feature_version", GeneratedBuiltinDefaultValue::Int(-1))],
-            bind_kind: None,
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::DelAttrName,
@@ -5294,7 +5280,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[],
             kw_defaults: &[],
-            bind_kind: Some(BuiltinBindingPolicy::PositionalRange),
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::DirBuiltin,
@@ -5313,7 +5298,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[GeneratedBuiltinDefaultValue::Missing],
             kw_defaults: &[],
-            bind_kind: Some(BuiltinBindingPolicy::PositionalRange),
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::DivmodBuiltin,
@@ -5332,7 +5316,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[],
             kw_defaults: &[],
-            bind_kind: Some(BuiltinBindingPolicy::PositionalRange),
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::EnumerateBuiltin,
@@ -5351,7 +5334,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[GeneratedBuiltinDefaultValue::Missing],
             kw_defaults: &[],
-            bind_kind: None,
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::EvalBuiltin,
@@ -5370,7 +5352,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[GeneratedBuiltinDefaultValue::None, GeneratedBuiltinDefaultValue::None],
             kw_defaults: &[],
-            bind_kind: Some(BuiltinBindingPolicy::ClinicNamed),
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::ExecBuiltin,
@@ -5389,7 +5370,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[GeneratedBuiltinDefaultValue::None, GeneratedBuiltinDefaultValue::None],
             kw_defaults: &[("closure", GeneratedBuiltinDefaultValue::None)],
-            bind_kind: None,
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::FilterBuiltin,
@@ -5408,7 +5388,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[],
             kw_defaults: &[],
-            bind_kind: None,
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::FormatBuiltin,
@@ -5427,7 +5406,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[GeneratedBuiltinDefaultValue::Str("")],
             kw_defaults: &[],
-            bind_kind: Some(BuiltinBindingPolicy::PositionalRange),
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::GetattrBuiltin,
@@ -5446,7 +5424,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[GeneratedBuiltinDefaultValue::Missing],
             kw_defaults: &[],
-            bind_kind: Some(BuiltinBindingPolicy::PositionalRange),
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::GlobalsBuiltin,
@@ -5465,7 +5442,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[],
             kw_defaults: &[],
-            bind_kind: None,
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::HasAttrName,
@@ -5484,7 +5460,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[],
             kw_defaults: &[],
-            bind_kind: Some(BuiltinBindingPolicy::PositionalRange),
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::HashBuiltin,
@@ -5503,7 +5478,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[],
             kw_defaults: &[],
-            bind_kind: None,
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::HexBuiltin,
@@ -5522,7 +5496,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[],
             kw_defaults: &[],
-            bind_kind: None,
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::Id,
@@ -5541,7 +5514,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[],
             kw_defaults: &[],
-            bind_kind: None,
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::Isinstance,
@@ -5560,7 +5532,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[],
             kw_defaults: &[],
-            bind_kind: Some(BuiltinBindingPolicy::PositionalRange),
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::Issubclass,
@@ -5579,7 +5550,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[],
             kw_defaults: &[],
-            bind_kind: Some(BuiltinBindingPolicy::PositionalRange),
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::IterBuiltin,
@@ -5598,7 +5568,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[GeneratedBuiltinDefaultValue::Missing],
             kw_defaults: &[],
-            bind_kind: Some(BuiltinBindingPolicy::PositionalRange),
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::Len,
@@ -5617,7 +5586,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[],
             kw_defaults: &[],
-            bind_kind: None,
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::LocalsBuiltin,
@@ -5636,7 +5604,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[],
             kw_defaults: &[],
-            bind_kind: None,
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::MapBuiltin,
@@ -5655,7 +5622,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[],
             kw_defaults: &[],
-            bind_kind: None,
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::MaxBuiltin,
@@ -5674,7 +5640,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[],
             kw_defaults: &[("key", GeneratedBuiltinDefaultValue::None), ("default", GeneratedBuiltinDefaultValue::Missing)],
-            bind_kind: None,
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::MinBuiltin,
@@ -5693,7 +5658,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[],
             kw_defaults: &[("key", GeneratedBuiltinDefaultValue::None), ("default", GeneratedBuiltinDefaultValue::Missing)],
-            bind_kind: None,
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::NextBuiltin,
@@ -5712,7 +5676,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[GeneratedBuiltinDefaultValue::Missing],
             kw_defaults: &[],
-            bind_kind: Some(BuiltinBindingPolicy::PositionalRange),
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::OctBuiltin,
@@ -5731,7 +5694,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[],
             kw_defaults: &[],
-            bind_kind: None,
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::OpenBuiltin,
@@ -5750,7 +5712,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[GeneratedBuiltinDefaultValue::Str("r"), GeneratedBuiltinDefaultValue::Int(-1), GeneratedBuiltinDefaultValue::None, GeneratedBuiltinDefaultValue::None, GeneratedBuiltinDefaultValue::None, GeneratedBuiltinDefaultValue::Bool(true), GeneratedBuiltinDefaultValue::None],
             kw_defaults: &[],
-            bind_kind: Some(BuiltinBindingPolicy::ClinicNamed),
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::Ord,
@@ -5769,7 +5730,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[],
             kw_defaults: &[],
-            bind_kind: None,
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::PowMod,
@@ -5788,7 +5748,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[GeneratedBuiltinDefaultValue::None],
             kw_defaults: &[],
-            bind_kind: Some(BuiltinBindingPolicy::ClinicNamed),
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::PrintBuiltin,
@@ -5807,7 +5766,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[],
             kw_defaults: &[("sep", GeneratedBuiltinDefaultValue::Str(" ")), ("end", GeneratedBuiltinDefaultValue::Str("\n")), ("file", GeneratedBuiltinDefaultValue::None), ("flush", GeneratedBuiltinDefaultValue::Bool(false))],
-            bind_kind: None,
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::ReprBuiltin,
@@ -5826,7 +5784,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[],
             kw_defaults: &[],
-            bind_kind: None,
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::ReversedBuiltin,
@@ -5845,7 +5802,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[],
             kw_defaults: &[],
-            bind_kind: None,
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::RoundBuiltin,
@@ -5864,7 +5820,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[GeneratedBuiltinDefaultValue::Missing],
             kw_defaults: &[],
-            bind_kind: Some(BuiltinBindingPolicy::ClinicNamed),
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::SetAttrName,
@@ -5883,7 +5838,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[],
             kw_defaults: &[],
-            bind_kind: Some(BuiltinBindingPolicy::PositionalRange),
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::SortedBuiltin,
@@ -5902,7 +5856,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[],
             kw_defaults: &[("key", GeneratedBuiltinDefaultValue::None), ("reverse", GeneratedBuiltinDefaultValue::Bool(false))],
-            bind_kind: None,
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::SumBuiltin,
@@ -5921,7 +5874,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[GeneratedBuiltinDefaultValue::Int(0)],
             kw_defaults: &[],
-            bind_kind: None,
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::VarsBuiltin,
@@ -5940,7 +5892,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[GeneratedBuiltinDefaultValue::Missing],
             kw_defaults: &[],
-            bind_kind: Some(BuiltinBindingPolicy::PositionalRange),
         },
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::ZipBuiltin,
@@ -5959,7 +5910,6 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             varkw: None,
             defaults: &[],
             kw_defaults: &[("strict", GeneratedBuiltinDefaultValue::Bool(false))],
-            bind_kind: None,
         },
 ];
 

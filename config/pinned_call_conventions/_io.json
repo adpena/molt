@@ -1,0 +1,24 @@
+{
+ "schema": "molt.pinned-call-conventions.v1",
+ "module": "_io",
+ "releases": {
+  "3.12": {
+   "revision": "2c2462afc5d978d31f3d073001fc202d269917ff",
+   "blobs": {"Modules/_io/_iomodule.c": "7b06c1bee5a83287662f9bca5e3e261db564bf86", "Modules/_io/clinic/_iomodule.c.h": "4d76e333b0f29344cb4473742759ba05bf3de86b"},
+   "functions": {
+    "open": [{"convention": "keywords", "minimum": 1, "maximum": 8, "keywords": ["file", "mode", "buffering", "encoding", "errors", "newline", "closefd", "opener"]}],
+    "open_code": [{"convention": "keywords", "minimum": 1, "maximum": 1, "keywords": ["path"]}],
+    "text_encoding": [{"convention": "positional", "minimum": 1, "maximum": 2}]
+   }
+  },
+  "3.15": {
+   "revision": "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
+   "blobs": {"Modules/_io/_iomodule.c": "03e6fbe08889d47c699499cce839b6ffc7da914c", "Modules/_io/clinic/_iomodule.c.h": "f03638064385e282cff3e9f3791c03c7e1125bda"},
+   "functions": {
+    "open": [{"convention": "keywords", "minimum": 1, "maximum": 8, "keywords": ["file", "mode", "buffering", "encoding", "errors", "newline", "closefd", "opener"]}],
+    "open_code": [{"convention": "keywords", "minimum": 1, "maximum": 1, "keywords": ["path"]}],
+    "text_encoding": [{"convention": "positional", "minimum": 1, "maximum": 2}]
+   }
+  }
+ }
+}

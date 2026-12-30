@@ -879,7 +879,6 @@ unsafe fn bind_builtin_named<'guard>(
                 "named builtin argument allocation failed",
             );
         }
-        slots.resize(count, None);
         parameters.extend(
             names
                 .iter()
@@ -893,7 +892,14 @@ unsafe fn bind_builtin_named<'guard>(
                     }
                 }),
         );
-        parameters.extend_from_slice(kwonly);
+        // None marks a keyword that the target version lacks. The C parser of
+        // that version neither names nor counts it.
+        parameters.extend(
+            kwonly
+                .iter()
+                .filter(|&&name| !obj_from_bits(name).is_none()),
+        );
+        slots.resize(parameters.len(), None);
         let bound = bind_named_slots(
             py,
             &name,
@@ -905,13 +911,15 @@ unsafe fn bind_builtin_named<'guard>(
             slots,
         )?;
         out.extend_from_slice(&args.pos[..receiver]);
-        let slots = storage.keep(py, bound)?;
-        for (index, value) in slots.into_iter().enumerate() {
-            let index = receiver + index;
-            out.push(match value {
-                Some(bits) => bits,
-                None if index < names.len() => defaults[index - required],
-                None => keyword_only_default(py, func_ptr, kwonly[index - names.len()])?,
+        let mut slots = storage.keep(py, bound)?.into_iter();
+        for index in receiver..names.len() + kwonly.len() {
+            let keyword = index.checked_sub(names.len()).map(|index| kwonly[index]);
+            let absent = keyword.is_some_and(|name| obj_from_bits(name).is_none());
+            let value = if absent { None } else { slots.next().flatten() };
+            out.push(match (value, keyword) {
+                (Some(bits), _) => bits,
+                (None, None) => defaults[index - required],
+                (None, Some(name)) => keyword_only_default(py, func_ptr, name)?,
             });
         }
         Some(out)
