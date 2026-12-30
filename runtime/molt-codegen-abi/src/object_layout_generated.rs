@@ -1683,6 +1683,38 @@ pub struct OperatorMethodCallerPayload {
 const _: () = assert!(::core::mem::size_of::<OperatorMethodCallerPayload>() == 24);
 
 #[repr(C)]
+pub struct TypingParameterPayload {
+    pub name: u64,
+    pub covariant: u64,
+    pub contravariant: u64,
+    pub infer_variance: u64,
+    pub bound: u64,
+    pub constraints: u64,
+    pub default_value: u64,
+    pub evaluate_bound: u64,
+    pub evaluate_constraints: u64,
+    pub evaluate_default: u64,
+}
+const _: () = assert!(::core::mem::size_of::<TypingParameterPayload>() == 80);
+
+#[repr(C)]
+pub struct TypingAliasPayload {
+    pub name: u64,
+    pub module: u64,
+    pub qualname: u64,
+    pub type_params: u64,
+    pub value: u64,
+    pub evaluate_value: u64,
+}
+const _: () = assert!(::core::mem::size_of::<TypingAliasPayload>() == 48);
+
+#[repr(C)]
+pub struct TypingSinglePayload {
+    pub value: u64,
+}
+const _: () = assert!(::core::mem::size_of::<TypingSinglePayload>() == 8);
+
+#[repr(C)]
 pub struct FunctoolsPartialPayload {
     pub func: u64,
     pub args: u64,
@@ -1829,6 +1861,87 @@ impl FunctoolsCmpKeyPayload {
     }
 }
 
+impl TypingParameterPayload {
+    pub const INSTANCE_BYTES: usize =
+        ::core::mem::size_of::<Self>() + ::core::mem::size_of::<InstanceDictTail>();
+
+    #[inline]
+    pub fn owned_values(&self) -> [u64; 10] {
+        [
+            self.name,
+            self.covariant,
+            self.contravariant,
+            self.infer_variance,
+            self.bound,
+            self.constraints,
+            self.default_value,
+            self.evaluate_bound,
+            self.evaluate_constraints,
+            self.evaluate_default,
+        ]
+    }
+
+    #[inline]
+    pub fn owned_slots(&mut self) -> [&mut u64; 10] {
+        [
+            &mut self.name,
+            &mut self.covariant,
+            &mut self.contravariant,
+            &mut self.infer_variance,
+            &mut self.bound,
+            &mut self.constraints,
+            &mut self.default_value,
+            &mut self.evaluate_bound,
+            &mut self.evaluate_constraints,
+            &mut self.evaluate_default,
+        ]
+    }
+}
+
+impl TypingAliasPayload {
+    pub const INSTANCE_BYTES: usize =
+        ::core::mem::size_of::<Self>() + ::core::mem::size_of::<InstanceDictTail>();
+
+    #[inline]
+    pub fn owned_values(&self) -> [u64; 6] {
+        [
+            self.name,
+            self.module,
+            self.qualname,
+            self.type_params,
+            self.value,
+            self.evaluate_value,
+        ]
+    }
+
+    #[inline]
+    pub fn owned_slots(&mut self) -> [&mut u64; 6] {
+        [
+            &mut self.name,
+            &mut self.module,
+            &mut self.qualname,
+            &mut self.type_params,
+            &mut self.value,
+            &mut self.evaluate_value,
+        ]
+    }
+}
+
+impl TypingSinglePayload {
+    pub const INSTANCE_BYTES: usize =
+        ::core::mem::size_of::<Self>() + ::core::mem::size_of::<InstanceDictTail>();
+
+    #[inline]
+    pub fn owned_values(&self) -> [u64; 1] {
+        [self.value]
+    }
+
+    #[inline]
+    pub fn owned_slots(&mut self) -> [&mut u64; 1] {
+        [&mut self.value]
+    }
+}
+
 #[repr(C, align(8))]
 pub struct FunctoolsLruOrderWord<Order>(pub *mut Order);
 
@@ -1956,6 +2069,26 @@ pub const CLASS_SHAPED_STORAGE_ABI: u64 = crate::fingerprint_words([
     ::core::mem::offset_of!(OperatorMethodCallerPayload, args) as u64,
     ::core::mem::offset_of!(OperatorMethodCallerPayload, kwargs) as u64,
     ::core::mem::offset_of!(OperatorMethodCallerPayload, name) as u64,
+    ::core::mem::size_of::<TypingParameterPayload>() as u64,
+    ::core::mem::offset_of!(TypingParameterPayload, bound) as u64,
+    ::core::mem::offset_of!(TypingParameterPayload, constraints) as u64,
+    ::core::mem::offset_of!(TypingParameterPayload, contravariant) as u64,
+    ::core::mem::offset_of!(TypingParameterPayload, covariant) as u64,
+    ::core::mem::offset_of!(TypingParameterPayload, default_value) as u64,
+    ::core::mem::offset_of!(TypingParameterPayload, evaluate_bound) as u64,
+    ::core::mem::offset_of!(TypingParameterPayload, evaluate_constraints) as u64,
+    ::core::mem::offset_of!(TypingParameterPayload, evaluate_default) as u64,
+    ::core::mem::offset_of!(TypingParameterPayload, infer_variance) as u64,
+    ::core::mem::offset_of!(TypingParameterPayload, name) as u64,
+    ::core::mem::size_of::<TypingAliasPayload>() as u64,
+    ::core::mem::offset_of!(TypingAliasPayload, evaluate_value) as u64,
+    ::core::mem::offset_of!(TypingAliasPayload, module) as u64,
+    ::core::mem::offset_of!(TypingAliasPayload, name) as u64,
+    ::core::mem::offset_of!(TypingAliasPayload, qualname) as u64,
+    ::core::mem::offset_of!(TypingAliasPayload, type_params) as u64,
+    ::core::mem::offset_of!(TypingAliasPayload, value) as u64,
+    ::core::mem::size_of::<TypingSinglePayload>() as u64,
+    ::core::mem::offset_of!(TypingSinglePayload, value) as u64,
     ::core::mem::size_of::<FunctoolsPartialPayload>() as u64,
     ::core::mem::offset_of!(FunctoolsPartialPayload, args) as u64,
     ::core::mem::offset_of!(FunctoolsPartialPayload, func) as u64,
@@ -1970,6 +2103,9 @@ pub const CLASS_SHAPED_STORAGE_ABI: u64 = crate::fingerprint_words([
     OperatorMethodCallerPayload::INSTANCE_BYTES as u64,
     FunctoolsPartialPayload::INSTANCE_BYTES as u64,
     FunctoolsCmpKeyPayload::INSTANCE_BYTES as u64,
+    TypingParameterPayload::INSTANCE_BYTES as u64,
+    TypingAliasPayload::INSTANCE_BYTES as u64,
+    TypingSinglePayload::INSTANCE_BYTES as u64,
     CompiledExtensionLoaderPayload::INSTANCE_BYTES as u64,
     ::core::mem::offset_of!(CompiledExtensionLoaderPayload, requested) as u64,
     FunctoolsLruPayload::<()>::INSTANCE_BYTES as u64,
@@ -2368,6 +2504,7 @@ pub enum NativeDescriptorFamily {
     Partial = 8,
     Sentinel = 9,
     Context = 10,
+    Typing = 11,
 }
 impl NativeDescriptorFamily {
     const fn from_raw(raw: u64) -> Option<Self> {
@@ -2383,6 +2520,7 @@ impl NativeDescriptorFamily {
             8 => Some(Self::Partial),
             9 => Some(Self::Sentinel),
             10 => Some(Self::Context),
+            11 => Some(Self::Typing),
             _ => None,
         }
     }
@@ -2471,6 +2609,56 @@ impl PartialMember {
             1 => Some(Self::Arguments),
             2 => Some(Self::Keywords),
             3 => Some(Self::Dictionary),
+            _ => None,
+        }
+    }
+}
+
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TypingMember {
+    Name = 0,
+    Module = 1,
+    Bound = 2,
+    Constraints = 3,
+    Default = 4,
+    Covariant = 5,
+    Contravariant = 6,
+    InferVariance = 7,
+    EvaluateBound = 8,
+    EvaluateConstraints = 9,
+    EvaluateDefault = 10,
+    Args = 11,
+    Kwargs = 12,
+    Origin = 13,
+    Qualname = 14,
+    TypeParams = 15,
+    Parameters = 16,
+    Value = 17,
+    EvaluateValue = 18,
+}
+impl TypingMember {
+    pub const fn from_abi(value: u32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Name),
+            1 => Some(Self::Module),
+            2 => Some(Self::Bound),
+            3 => Some(Self::Constraints),
+            4 => Some(Self::Default),
+            5 => Some(Self::Covariant),
+            6 => Some(Self::Contravariant),
+            7 => Some(Self::InferVariance),
+            8 => Some(Self::EvaluateBound),
+            9 => Some(Self::EvaluateConstraints),
+            10 => Some(Self::EvaluateDefault),
+            11 => Some(Self::Args),
+            12 => Some(Self::Kwargs),
+            13 => Some(Self::Origin),
+            14 => Some(Self::Qualname),
+            15 => Some(Self::TypeParams),
+            16 => Some(Self::Parameters),
+            17 => Some(Self::Value),
+            18 => Some(Self::EvaluateValue),
             _ => None,
         }
     }
@@ -2622,6 +2810,7 @@ pub const NATIVE_DESCRIPTOR_STORAGE_ABI: u64 = crate::fingerprint_words([
     NativeDescriptorFamily::RootMetadata as u64,
     NativeDescriptorFamily::Sentinel as u64,
     NativeDescriptorFamily::StructSequence as u64,
+    NativeDescriptorFamily::Typing as u64,
     NativeDescriptorFamily::Wrapper as u64,
     NumericMember::ComplexImag as u64,
     NumericMember::ComplexReal as u64,
@@ -2646,6 +2835,25 @@ pub const NATIVE_DESCRIPTOR_STORAGE_ABI: u64 = crate::fingerprint_words([
     PartialMember::Dictionary as u64,
     PartialMember::Function as u64,
     PartialMember::Keywords as u64,
+    TypingMember::Args as u64,
+    TypingMember::Bound as u64,
+    TypingMember::Constraints as u64,
+    TypingMember::Contravariant as u64,
+    TypingMember::Covariant as u64,
+    TypingMember::Default as u64,
+    TypingMember::EvaluateBound as u64,
+    TypingMember::EvaluateConstraints as u64,
+    TypingMember::EvaluateDefault as u64,
+    TypingMember::EvaluateValue as u64,
+    TypingMember::InferVariance as u64,
+    TypingMember::Kwargs as u64,
+    TypingMember::Module as u64,
+    TypingMember::Name as u64,
+    TypingMember::Origin as u64,
+    TypingMember::Parameters as u64,
+    TypingMember::Qualname as u64,
+    TypingMember::TypeParams as u64,
+    TypingMember::Value as u64,
     SentinelMember::Module as u64,
     SentinelMember::Name as u64,
     WrapperMemberSelector::Abstract as u64,
@@ -3303,6 +3511,8 @@ pub const CLASS_PAYLOAD_ABI: u64 = crate::fingerprint_words([
     11,
     12,
     24,
+    25,
+    26,
     63,
     62,
     48,
@@ -3368,6 +3578,8 @@ macro_rules! define_class_declarations {
             BuiltinException = 1 << 11,
             SemanticPolicySealed = 1 << 12,
             StructSequence = 1 << 24,
+            DisallowInstantiation = 1 << 25,
+            AbstractSyntaxNode = 1 << 26,
         }
     };
 }
@@ -7435,12 +7647,12 @@ const _: () = {
     );
 };
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x300d7f0770c994fe;
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x8d212906be2f83a9;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_300d7f0770c994fe_", $mode)
+        concat!("molt_generated_object_abi_8d212906be2f83a9_", $mode)
     };
 }

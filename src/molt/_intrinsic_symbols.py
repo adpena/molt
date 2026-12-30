@@ -1246,13 +1246,6 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_function_defaults_version": ("molt_function_defaults_version", 1),
     "molt_builtin_class_lookup": ("molt_builtin_class_lookup", 1),
     "molt_class_new": ("molt_class_new", 1),
-    "molt_dataclasses_make_dataclass": ("molt_dataclasses_make_dataclass", 7),
-    "molt_dataclasses_is_dataclass": ("molt_dataclasses_is_dataclass", 1),
-    "molt_dataclasses_fields": ("molt_dataclasses_fields", 2),
-    "molt_dataclasses_asdict": ("molt_dataclasses_asdict", 3),
-    "molt_dataclasses_astuple": ("molt_dataclasses_astuple", 3),
-    "molt_dataclasses_replace": ("molt_dataclasses_replace", 5),
-    "molt_dataclasses_set_field_metadata": ("molt_dataclasses_set_field_metadata", 2),
     "molt_class_set_base": ("molt_class_set_base", 2),
     "molt_class_apply_set_name": ("molt_class_apply_set_name", 1),
     "molt_classmethod_new": ("molt_classmethod_new", 1),
@@ -1293,7 +1286,10 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_memoryview_toreadonly": ("molt_memoryview_toreadonly", 1),
     "molt_generic_alias_new": ("molt_generic_alias_new", 2),
     "molt_typing_type_param": ("molt_typing_type_param", 2),
-    "molt_typing_private_payload": ("molt_typing_private_payload", 1),
+    "molt_typing_types": ("molt_typing_types", 0),
+    "molt_ast_node_types": ("molt_ast_node_types", 0),
+    "molt_ast_is_abstract": ("molt_ast_is_abstract", 1),
+    "molt_typing_idfunc": ("molt_typing_idfunc", 1),
     "molt_importlib_metadata_types_payload": ("molt_importlib_metadata_types_payload", 4),
     "molt_sys_set_version_info": ("molt_sys_set_version_info", 5),
     "molt_sys_version_info": ("molt_sys_version_info", 0),
@@ -1367,6 +1363,7 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_operator_setitem": ("molt_operator_setitem", 3),
     "molt_operator_delitem": ("molt_operator_delitem", 2),
     "molt_operator_countof": ("molt_operator_countof", 2),
+    "molt_operator_indexof": ("molt_operator_indexof", 2),
     "molt_operator_length_hint": ("molt_operator_length_hint", 2),
     "molt_operator_concat": ("molt_operator_concat", 2),
     "molt_operator_iconcat": ("molt_operator_iconcat", 2),
@@ -2219,9 +2216,6 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_ast_iter_child_nodes": ("molt_ast_iter_child_nodes", 1),
     "molt_linecache_detect_encoding": ("molt_linecache_detect_encoding", 2),
     "molt_csv_normalize_row": ("molt_csv_normalize_row", 1),
-    "molt_dataclasses_eq": ("molt_dataclasses_eq", 3),
-    "molt_dataclasses_hash_fn": ("molt_dataclasses_hash_fn", 1),
-    "molt_dataclasses_repr": ("molt_dataclasses_repr", 1),
     "molt_datetime_as_int": ("molt_datetime_as_int", 1),
     "molt_datetime_date_repr": ("molt_datetime_date_repr", 3),
     "molt_datetime_format_time": ("molt_datetime_format_time", 5),
@@ -2382,7 +2376,7 @@ INTRINSICS_WITH_ARGUMENT_BINDERS = frozenset({
 
 
 # The runtime roots in RuntimeRoot order (runtime ABI `runtime_roots`).
-RUNTIME_ROOTS: tuple[str, ...] = ("_frozen_importlib", "_frozen_importlib_external", "_imp", "_thread", "_warnings", "_weakref", "asyncio.futures", "copyreg", "datetime", "importlib.util", "molt.gpu.tensor", "select", "socketserver", "sys", "zipimport")
+RUNTIME_ROOTS: tuple[str, ...] = ("_frozen_importlib", "_frozen_importlib_external", "_imp", "_thread", "_warnings", "_weakref", "asyncio.futures", "copyreg", "datetime", "importlib.util", "molt.gpu.tensor", "select", "socketserver", "sys", "typing", "zipimport")
 # The roots each declaring runtime entry's Rust body imports.
 INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_await_iterator_poll": ("asyncio.futures",),
@@ -2406,10 +2400,11 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_select_devpoll": ("select",),
     "molt_select_epoll": ("select",),
     "molt_select_poll": ("select",),
+    "molt_typing_types": ("typing",),
     "molt_urllib_request_open": ("socketserver",),
 }
-RUNTIME_ROOTS_FINGERPRINT = 0x1bd6e320e3892eae
-INTRINSIC_MANIFEST_FINGERPRINT = 0xe9265697424bd5f4
+RUNTIME_ROOTS_FINGERPRINT = 0xc92313cf88109a3d
+INTRINSIC_MANIFEST_FINGERPRINT = 0xb88e31a66cc960b0
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

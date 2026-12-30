@@ -64,9 +64,10 @@ control for an optimization opportunity. It leaves the compiler and benchmark
 unchanged.
 
 Start with the existing SSA split-field deforestation, call binding, and
-runtime effect and release-observer facts. The current field-bounds sequence
-scans the same split three times to publish start, end and ASCII status. Test
-one checked scan feeding a bounded parse and reduction region. Preserve live
+runtime effect and release-observer facts. The [span producer](../../runtime/molt-runtime/src/object/ops_string_split.rs)
+already returns start, end and character count together. Each field search
+starts at the beginning. Check which searches reach the hot loop before
+sharing a scan across increasing indices. Preserve live
 inputs, exception order, callbacks, and observable releases. Use the existing
 runtime call census in an instrumented build and measure uninstrumented native
 and linked Wasm products separately. Keep the pinned CPython result and an
@@ -114,6 +115,28 @@ then use CPython 3.15 standard-library coverage as the next delivery boundary.
    partial publication, worker loss and rollback. Require rejected stale
    generations, intact usable outputs and fresh-build equivalence after recovery.
    Bind semantic proof and measurement receipts to the producer images that ran.
+
+Before timing the installed products, check each measurement against a known
+failure mode.
+
+- **Edits.** The [HF-908 archive test](../../runtime/molt-backend/src/backend_process/shared_stdlib_cache/prepare/addressed/tests.rs)
+  sends only a new caller. Its unchanged callee moves to another row. Match
+  the callee's contract to fresh preparation and reopen it on a split-limit
+  change. This case runs in the `molt-backend` binary tests. Report
+  [unopened sources](discovery_value_flow.md#reuse-before-body-decoding),
+  missing providers refused before the function header, verified TIR
+  restores, terminal bodies retained without decoding, fresh buffers
+  forwarded to the archive and emission jobs separately. Require identical worker
+  input on a fresh build and an edit, including under wire budget pressure.
+- **Call cost.** Check [linked call identity](optimization_evidence_registry.md#linked-call-identity)
+  with recursive samples and a branch into a register call. Count executed
+  transitions per iteration independently of static sites and sample weight.
+  Resolve the HF-1336 import failure before timing ETL.
+- **Recovery.** The [HF-250 reader test](../../runtime/molt-build-record/src/reader.rs)
+  stages a publication beside a secondary product during validation. Check
+  refusal without renewing the record and recovery once the journal clears.
+  Invalidate prior attribution when a stub changes even if the calling
+  instruction stays byte-identical.
 
 These outcomes use the existing HF-847, HF-938, HF-981, HF-982, HF-908 and V1-07
 acceptance authorities. The ledger still coordinates their existing dependencies.

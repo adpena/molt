@@ -329,7 +329,10 @@ the fast landing's checkout advances before retirement.
 When a Linux farm run has an attached collector, `trunk_loop.py cancel --record
 RUN --reason TEXT` publishes a request for that collector. A successful
 request confirms publication. The run record confirms closure after the
-collector stops the owned service.
+collector stops the owned service. Once the collector releases its
+lease and the run reaches a closed state, the next landing can start
+postsubmit again. Use `queue postsubmit` to resume without another landing.
+The runner rechecks closure under its writer lock before clearing the hold.
 
 | Subcommand | Purpose |
 |---|---|
@@ -454,6 +457,15 @@ cap are owned by
   keep their slot numbers reserved. An active caller is not switched; ordinary
   slot selection applies. The default family is `<root>/worktrees` beside
   `<root>/molt-src`; a symlink spelling of `--repo` denotes its resolved checkout.
+  In this layout, start and adoption require the resolved pool to stay inside
+  that directory. Use a nested pool for isolation. Scratch retention can erase
+  a checkout while its branch and index remain registered.
+  A missing lane still counts against capacity. Drift harvest leaves broken
+  registrations intact. Preserve any surviving files, index and coordination
+  record, check ownership and compare with the recorded tip. For a lost Git
+  pointer use `git worktree repair` after inspection. Move a recovered clean
+  checkout with `git worktree move` into the family, then re-admit the same
+  branch through `lane dispatch --adopt`. Escalate missing edits to the owner.
   This preference retains the checkout's artifact namespace, not a promise of
   cache validity: provisioning and each build still validate their inputs.
   Activating a released slot consumes one active WIP position even though it

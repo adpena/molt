@@ -498,11 +498,11 @@ fn immutable_heap_evaluator_and_cache_follow_target_annotation_semantics() {
     let _transaction = RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
         let state = runtime_state(py);
-        let saved = *state.sys_version_info.lock().unwrap();
+        let saved = state.sys_version_info.get();
         let mut info = crate::object::ops_sys::runtime_target_python_info(state);
         for minor in [12, 13, 14] {
             info.minor = minor;
-            *state.sys_version_info.lock().unwrap() = Some(info);
+            state.sys_version_info.replace(Some(info));
             ANNOTATION_EVALUATIONS.store(0, AtomicOrdering::Relaxed);
             let slot = AtomicU64::new(0);
             let class = init_cached_runtime_class_configured(
@@ -558,7 +558,7 @@ fn immutable_heap_evaluator_and_cache_follow_target_annotation_semantics() {
             dec_ref_bits(py, annotations);
             clear_atomic_slots(py, &[&slot]);
         }
-        *state.sys_version_info.lock().unwrap() = saved;
+        state.sys_version_info.replace(saved);
     });
 }
 

@@ -60,6 +60,18 @@ pub unsafe extern "C" fn molt_operator_countof(
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_operator_countof_attached_body(_py, container_bits, value_bits)
 }
+#[unsafe(export_name = "molt_operator_indexof__molt_context_b975588d9db84349")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_operator_indexof(
+    __context: u64,
+    container_bits: u64,
+    value_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_operator_indexof);
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_operator_indexof_attached_body(_py, container_bits, value_bits)
+}
 #[unsafe(export_name = "molt_operator_length_hint__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_operator_length_hint(

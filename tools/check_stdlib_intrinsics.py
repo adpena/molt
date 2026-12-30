@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from operator import attrgetter
 from pathlib import Path
+from typing import NamedTuple
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
@@ -25,13 +26,17 @@ SRC_ROOT = ROOT / "src"
 
 
 from tools import finding_status  # noqa: E402
-from molt.compiler_analysis.python_import_scan import (  # noqa: E402
-    module_init_import_candidates,
-)
+from molt.cli.module_source import PythonSourceSnapshot  # noqa: E402
+from molt.python_module_names import module_prefixes  # noqa: E402
+from molt.backend_protocol_generated import InitializationImports  # noqa: E402
+from molt.cli.syntax_facts import default_syntax_facts_table  # noqa: E402
 from molt.compiler_analysis.python_imports import (  # noqa: E402
     UnresolvedStaticImportError,
 )
-from molt._stdlib_members_generated import STDLIB_INDEX, UNPROVIDED  # noqa: E402
+from molt.compiler_analysis.python_namespace_graph import (  # noqa: E402
+    python_namespace_stability_reason,
+)
+from molt._stdlib_members_generated import STDLIB_INDEX  # noqa: E402
 from molt.stdlib_intrinsic_policy import (  # noqa: E402
     INTRINSIC_CALL_NAMES,
     STATUS_INTRINSIC,
@@ -42,6 +47,7 @@ from molt.stdlib_intrinsic_policy import (  # noqa: E402
     STATUS_STUB,
     classify_stdlib_module_statuses,
     intrinsic_names_from_nodes,
+    stdlib_member_reads,
     stdlib_namespace_inventory,
 )
 from molt.stdlib_intrinsic_policy import StdlibIntrinsicClassification  # noqa: E402
@@ -49,7 +55,6 @@ from molt.target_python_policy import SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS  # 
 from molt.target_python import (  # noqa: E402
     _DEFAULT_TARGET_PYTHON_VERSION,
     TargetPythonVersion,
-    _parse_source_for_target,
     _parse_target_python_version,
 )
 
@@ -66,7 +71,12 @@ AUDIT_DOC = (
     / "stdlib"
     / "stdlib_intrinsics_audit.generated.md"
 )
-STDLIB_UNION_BASELINE = ROOT / "tools" / "stdlib_module_union.py"
+UNPROVIDED = frozenset(
+    name
+    for short in SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS
+    for name in STDLIB_INDEX[short].missing
+)
+STDLIB_UNION_BASELINE = ROOT / "tools" / "stdlib_module_union.json"
 INTRINSIC_PARTIAL_RATCHET = ROOT / "tools" / "stdlib_intrinsics_ratchet.json"
 FINDINGS_LEDGER = ROOT / finding_status.LEDGER_PATH
 STDLIB_FULL_COVERAGE_MANIFEST = ROOT / "tools" / "stdlib_full_coverage_manifest.py"
@@ -209,48 +219,51 @@ def _run_manifest(path: Path, label: str) -> dict[str, object]:
         ) from exc
 
 
-def _load_required_top_level_stdlib() -> tuple[frozenset[str], frozenset[str]]:
-    if not STDLIB_UNION_BASELINE.exists():
-        raise RuntimeError(
-            f"stdlib module baseline missing: {_display_path(STDLIB_UNION_BASELINE)}"
-        )
-    namespace = _run_manifest(STDLIB_UNION_BASELINE, "stdlib module baseline")
-    raw_union = namespace.get("STDLIB_MODULE_UNION")
-    raw_packages = namespace.get("STDLIB_PACKAGE_UNION")
-    if not isinstance(raw_union, tuple):
-        raise RuntimeError(
-            "stdlib module baseline is invalid: STDLIB_MODULE_UNION tuple missing"
-        )
-    if not isinstance(raw_packages, tuple):
-        raise RuntimeError(
-            "stdlib module baseline is invalid: STDLIB_PACKAGE_UNION tuple missing"
-        )
-    union = frozenset(name for name in raw_union if isinstance(name, str))
-    packages = frozenset(name for name in raw_packages if isinstance(name, str))
-    if not union:
-        raise RuntimeError("stdlib module baseline is invalid: union is empty")
-    return union, packages
+class _RequiredStdlib(NamedTuple):
+    modules: frozenset[str]
+    packages: frozenset[str]
+    submodules: frozenset[str]
+    subpackages: frozenset[str]
 
 
-def _load_required_stdlib_submodules() -> tuple[frozenset[str], frozenset[str]]:
-    if not STDLIB_UNION_BASELINE.exists():
-        raise RuntimeError(
-            f"stdlib module baseline missing: {_display_path(STDLIB_UNION_BASELINE)}"
+def _load_required_stdlib() -> _RequiredStdlib:
+    """Compare providers against an independent projection of the admitted pins."""
+    try:
+        data = json.loads(STDLIB_UNION_BASELINE.read_bytes())
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"cannot read stdlib module baseline: {exc}") from exc
+    if not isinstance(data, dict) or data.get("versions") != list(
+        SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS
+    ):
+        raise RuntimeError("stdlib module baseline does not cover the admitted targets")
+
+    def names(field: str) -> frozenset[str]:
+        values = data.get(field)
+        if not isinstance(values, list) or not all(
+            isinstance(name, str) and name for name in values
+        ):
+            raise RuntimeError(f"invalid stdlib module baseline field: {field}")
+        result = frozenset(values)
+        if not result or len(result) != len(values):
+            raise RuntimeError(
+                f"empty or duplicate entries in stdlib module baseline: {field}"
+            )
+        return result
+
+    required = _RequiredStdlib(
+        names("modules"), names("packages"), names("submodules"), names("subpackages")
+    )
+    if (
+        not required.packages <= required.modules
+        or not required.subpackages <= required.submodules
+        or any("." in name for name in required.modules)
+        or any(
+            "." not in name or name.partition(".")[0] not in required.modules
+            for name in required.submodules
         )
-    namespace = _run_manifest(STDLIB_UNION_BASELINE, "stdlib module baseline")
-    raw_union = namespace.get("STDLIB_PY_SUBMODULE_UNION")
-    raw_packages = namespace.get("STDLIB_PY_SUBPACKAGE_UNION")
-    if not isinstance(raw_union, tuple):
-        raise RuntimeError(
-            "stdlib module baseline is invalid: STDLIB_PY_SUBMODULE_UNION tuple missing"
-        )
-    if not isinstance(raw_packages, tuple):
-        raise RuntimeError(
-            "stdlib module baseline is invalid: STDLIB_PY_SUBPACKAGE_UNION tuple missing"
-        )
-    union = frozenset(name for name in raw_union if isinstance(name, str))
-    packages = frozenset(name for name in raw_packages if isinstance(name, str))
-    return union, packages
+    ):
+        raise RuntimeError("inconsistent stdlib module baseline")
+    return required
 
 
 def _top_level_entry(path: Path) -> tuple[str, str] | None:
@@ -646,17 +659,17 @@ def _build_audit_doc(audits: list[ModuleAudit]) -> str:
             "- Coverage and shared provider reads span the verified Python sources of all supported releases.",
             "- E4 requires an unmapped C module to report its exact name in a ModuleNotFoundError in every declaring release. These refusals remain open provider gaps.",
             f"- Global rule: account for every top-level CPython stdlib entry in the {'/'.join(SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS)} union baseline.",
-            "- Exception: `molt._stdlib_members_generated.UNPROVIDED` names union members Molt does not provide (no stub); the gate refuses an entry Molt provides or the union omits.",
+            "- For admitted targets, `STDLIB_INDEX[version].missing` records unavailable members. The gate rejects entries Molt provides or the baseline omits.",
             "- Global rule: required package names must be implemented as packages (not single-file modules).",
             "- Global rule: do not provide both `name.py` and `name/__init__.py` for the same top-level entry.",
-            "- Baseline source: `tools/stdlib_module_union.py` (regenerate with `python3 tools/gen_stdlib_module_union.py --write`).",
+            "- Baseline source: `tools/stdlib_module_union.json` (regenerate with `python3 tools/gen_stdlib_module_union.py --write`).",
             "- Enforced by: `python3 tools/check_stdlib_intrinsics.py` (default mode).",
             "",
             "## CPython Submodule Union Gate",
             f"- Global rule: Molt must expose one stdlib submodule/subpackage for every CPython stdlib `.py` module in the {'/'.join(SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS)} union baseline.",
             "- Global rule: required subpackage names must be implemented as packages (`pkg/subpkg/__init__.py`), not single-file modules.",
             "- Global rule: do not provide both `pkg/name.py` and `pkg/name/__init__.py` for the same submodule entry.",
-            "- Baseline source: `tools/stdlib_module_union.py` (regenerate with `python3 tools/gen_stdlib_module_union.py --write`).",
+            "- Baseline source: `tools/stdlib_module_union.json` (regenerate with `python3 tools/gen_stdlib_module_union.py --write`).",
             "- Enforced by: `python3 tools/check_stdlib_intrinsics.py` (default mode).",
             "",
             "## Backlog Focus",
@@ -842,20 +855,6 @@ class _ProviderCycle:
         )
 
 
-def _import_line(tree: ast.Module, module: str) -> int | None:
-    """The first absolute import statement that loads ``module``."""
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            loaded = [alias.name for alias in node.names]
-        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
-            loaded = [f"{node.module}.{alias.name}" for alias in node.names]
-        else:
-            continue
-        if any(name == module or name.startswith(f"{module}.") for name in loaded):
-            return node.lineno
-    return None
-
-
 def _import_site(path: Path, line: int | None) -> str:
     # A resolved import call has no statement line.
     shown = _display_path(path)
@@ -872,67 +871,128 @@ def _provider_cycles(
     it. Also return the pinned modules in a closure whose grammar this frontend
     cannot read.
     """
-    trees: dict[str, ast.Module | None] = {}
-    edges: dict[str, tuple[str, ...]] = {}
-
-    def tree(module: str) -> ast.Module | None:
-        if module not in trees:
-            path = paths[module]
-            try:
-                trees[module] = _parse_source_for_target(
-                    path.read_bytes(), filename=str(path), target_python=target
-                )
-            except SyntaxError:
-                # The boundary scan reports Molt's own unreadable files.
-                trees[module] = None
-        return trees[module]
-
-    def initializes(module: str) -> tuple[str, ...]:
-        if module not in edges:
-            source = tree(module)
-            loaded: set[str] = set()
-            for name in (
-                ()
-                if source is None
-                else module_init_import_candidates(
-                    source,
-                    module_name=module,
-                    is_package=paths[module].name == "__init__.py",
-                    target_python=target,
-                )
-            ):
-                while name:
-                    loaded.add(name)
-                    name = name.rpartition(".")[0]
-            edges[module] = tuple(sorted(loaded & paths.keys()))
-        return edges[module]
-
+    table = default_syntax_facts_table()
     pinned = _compiled_from_source(paths)
-    cycles: dict[str, _ProviderCycle] = {}
-    for provider in sorted(paths.keys() - pinned):
-        # Breadth first, each module with the provider's import that reached it.
-        reached = {name: name for name in initializes(provider) if name != provider}
-        queue = list(reached)
-        for module in queue:
-            client = tree(module) if module in pinned else None
-            line = None if client is None else _import_line(client, provider)
-            if line is not None:
-                source = tree(provider)
-                assert source is not None
-                first = reached[module]
-                cycles[provider] = _ProviderCycle(
-                    provider,
-                    _import_site(paths[provider], _import_line(source, first)),
-                    first,
-                    module,
-                    _import_site(paths[module], line),
+    providers = paths.keys() - pinned
+    edges: dict[str, tuple[str, ...]] = {}
+    lines: dict[str, dict[str, int]] = {}
+    unread: set[str] = set()
+
+    held: dict[str, InitializationImports] = {}
+    captured: dict[Path, PythonSourceSnapshot] = {}
+    demanded: dict[str, str] = {}
+
+    def load(modules: set[str]) -> None:
+        wave: list[tuple[str, Path, str, None]] = []
+        for name in sorted(modules - held.keys() - unread):
+            path = paths[name]
+            try:
+                if path not in captured:
+                    captured[path] = PythonSourceSnapshot.capture(path)
+                wave.append((name, path, captured[path].text, None))
+            except (SyntaxError, UnicodeDecodeError):
+                unread.add(name)
+                edges[name], lines[name] = (), {}
+        answers = table.initialization_imports(target, tuple(wave), declarations=True)
+        for (module, *_), inventory in zip(wave, answers, strict=True):
+            if inventory is None:
+                unread.add(module)
+                edges[module], lines[module] = (), {}
+                continue
+            # A dormant absolute statement can identify a client, but it
+            # must never create an initialization edge in the other direction.
+            locations: dict[str, int] = {}
+            assert inventory.declarations is not None
+            for declaration in inventory.declarations:
+                for name in module_prefixes(declaration.name):
+                    locations.setdefault(name, declaration.line)
+            lines[module] = locations
+            held[module] = inventory
+
+    def admit(modules: set[str]) -> None:
+        load(modules)
+        current = modules - edges.keys()
+        # Resolve exports at the request, without moving the children one
+        # level farther away in the shortest provider-to-client path.
+        stars = {
+            m: {s.owner for s in held[m].stars if not s.deferred and s.owner in paths}
+            for m in sorted(current)
+        }
+        load({owner for owners in stars.values() for owner in owners})
+        for module, owners in stars.items():
+            imports = set(held[module].immediate)
+            for owner in sorted(owners):
+                children = None if owner in unread else held[owner].star_children
+                if children is None:
+                    raise UnresolvedStaticImportError(
+                        f"{module}: cannot verify provider cycles through {owner!r} with unknown star exports"
+                    )
+                if paths[owner].name == "__init__.py":
+                    demanded.setdefault(owner, module)
+                imports.update(children)
+            edges[module] = tuple(
+                sorted(
+                    {
+                        name
+                        for loaded in imports
+                        for name in module_prefixes(loaded)
+                        if name in paths
+                    }
                 )
-                break
-            for name in initializes(module):
-                if name != provider and name not in reached:
-                    reached[name] = reached[module]
-                    queue.append(name)
-    return cycles, frozenset(name for name in pinned if trees.get(name, ...) is None)
+            )
+
+    # Advance all open searches by one distance together. Each source has
+    # one owner even when many providers reach it in the same wave.
+    admit(providers)
+    cycles: dict[str, _ProviderCycle] = {}
+    reached = {
+        provider: {name: name for name in edges[provider] if name != provider}
+        for provider in sorted(providers)
+    }
+    frontier = {provider: list(names) for provider, names in reached.items() if names}
+    while frontier:
+        admit({name for names in frontier.values() for name in names})
+        following: dict[str, list[str]] = {}
+        for provider, names in frontier.items():
+            seen = reached[provider]
+            pending: list[str] = []
+            for module in names:
+                line = lines[module].get(provider) if module in pinned else None
+                if line is not None:
+                    first = seen[module]
+                    cycles[provider] = _ProviderCycle(
+                        provider,
+                        _import_site(paths[provider], lines[provider].get(first)),
+                        first,
+                        module,
+                        _import_site(paths[module], line),
+                    )
+                    break
+                for name in edges[module]:
+                    if name != provider and name not in seen:
+                        seen[name] = seen[module]
+                        pending.append(name)
+            else:
+                if pending:
+                    following[provider] = pending
+        frontier = following
+    # The initializer supplies candidates. Only a demanded package needs
+    # the writer proof over the same reached source revisions.
+    if demanded:
+        graph = stdlib_namespace_inventory(
+            {name: paths[name] for name in held},
+            target_python=target,
+            captured=captured,
+        )
+        for owner, module in demanded.items():
+            reason = python_namespace_stability_reason(
+                graph.summaries[owner].own_names, graph.premises[owner], "__all__"
+            )
+            if reason:
+                raise UnresolvedStaticImportError(
+                    f"{module}: cannot verify provider cycles through {owner!r}: {reason}"
+                )
+    return cycles, frozenset(unread & pinned)
 
 
 def _all_provider_cycles() -> tuple[dict[str, _ProviderCycle], dict[str, list[str]]]:
@@ -973,9 +1033,7 @@ def _shared_providers(target: TargetPythonVersion) -> _SharedProviders:
         packages.update(
             name for name, path in paths.items() if path.name == "__init__.py"
         )
-        reads.update(
-            stdlib_namespace_inventory(paths, target_python=other).member_reads
-        )
+        reads.update(stdlib_member_reads(paths, target_python=other))
     return _SharedProviders(frozenset(names), frozenset(packages), frozenset(reads))
 
 
@@ -994,7 +1052,7 @@ def _missing_c_providers(gaps: frozenset[str]) -> dict[str, tuple[str, ...]]:
             target,
             names,
             [("stdlib", STDLIB_ROOT), ("upstream", _upstream_lib(target).lib)],
-        )
+        ).filesystem
         if result is None or len(result.entries) != len(names):
             raise RuntimeError(f"provider resolution incomplete for CPython {short}")
         for name, entry in zip(names, result.entries, strict=True):
@@ -1054,8 +1112,7 @@ def stdlib_module_statuses(
 def _run_audit(args: argparse.Namespace) -> int:
     if not STDLIB_ROOT.is_dir():
         raise RuntimeError(f"stdlib root missing: {STDLIB_ROOT}")
-    required_top_level, required_top_level_packages = _load_required_top_level_stdlib()
-    required_submodules, required_subpackages = _load_required_stdlib_submodules()
+    baseline = _load_required_stdlib()
     budgets = _load_ratchet(args.intrinsic_partial_ratchet_file)
     fully_covered_modules = _load_fully_covered_stdlib_modules(
         args.full_coverage_manifest
@@ -1265,13 +1322,13 @@ def _run_audit(args: argparse.Namespace) -> int:
     )
     present_top_level = set(top_level_files) | set(top_level_packages)
     present_top_level.update(name for name in shared.names if "." not in name)
-    gaps = required_top_level - present_top_level - UNPROVIDED
+    gaps = baseline.modules - present_top_level - UNPROVIDED
     refused = _missing_c_providers(gaps)
     missing_top_level = tuple(sorted(gaps.difference(*refused.values())))
     package_kind_mismatches = tuple(
         sorted(
             name
-            for name in required_top_level_packages
+            for name in baseline.packages
             if name in present_top_level
             and name not in top_level_packages
             and name not in shared.packages
@@ -1286,7 +1343,7 @@ def _run_audit(args: argparse.Namespace) -> int:
         name for name in shared.names if "." in name and name != "molt.stdlib"
     )
     missing_submodules = tuple(
-        sorted(required_submodules - present_submodules - UNPROVIDED)
+        sorted(baseline.submodules - present_submodules - UNPROVIDED)
     )
     # A declared-unavailable module must be a union member Molt still lacks.
     stale_unavailable = tuple(
@@ -1295,13 +1352,13 @@ def _run_audit(args: argparse.Namespace) -> int:
             for name in UNPROVIDED
             if name in present_top_level
             or name in present_submodules
-            or name not in required_top_level | required_submodules
+            or (name not in baseline.modules and name not in baseline.submodules)
         )
     )
     subpackage_kind_mismatches = tuple(
         sorted(
             name
-            for name in required_subpackages
+            for name in baseline.subpackages
             if name in present_submodules
             and name not in module_packages
             and name not in shared.packages
@@ -1638,14 +1695,14 @@ def _run_audit(args: argparse.Namespace) -> int:
             {"module": module, "status": status}
             for module, status in bootstrap_root_status_violations
         ],
-        "required_top_level_modules": sorted(required_top_level),
-        "required_top_level_packages": sorted(required_top_level_packages),
+        "required_top_level_modules": sorted(baseline.modules),
+        "required_top_level_packages": sorted(baseline.packages),
         "refused_c_providers": refused,
         "missing_top_level_modules": list(missing_top_level),
         "top_level_package_kind_mismatches": list(package_kind_mismatches),
         "top_level_collisions": list(top_level_collisions),
-        "required_submodules": sorted(required_submodules),
-        "required_subpackages": sorted(required_subpackages),
+        "required_submodules": sorted(baseline.submodules),
+        "required_subpackages": sorted(baseline.subpackages),
         "missing_submodules": list(missing_submodules),
         "unavailable_modules": sorted(UNPROVIDED),
         "stale_unavailable_modules": list(stale_unavailable),

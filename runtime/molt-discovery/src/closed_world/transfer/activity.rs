@@ -147,11 +147,7 @@ impl<'a> Evaluator<'a> {
                 let star = names.iter().any(|&alias| {
                     matches!(self.tree.node(alias), Node::Alias { name, .. } if &**name == "*")
                 });
-                if *level == 0
-                    && let Some(module) = module
-                    && is_compiler_intrinsics_module(module)
-                    && !star
-                {
+                if !star && CompilerImport::of(self.tree.node(node)).is_some() {
                     return false;
                 }
                 let Some(module) = module.as_deref().filter(|_| *level == 0) else {

@@ -147,7 +147,7 @@ impl SourceDemands {
         by_name: &HashMap<Symbol, ModuleId>,
         fresh: &Batches,
     ) {
-        for root in RuntimeRoot::COMPLETED {
+        for &root in RuntimeRoot::COMPLETED {
             let name = self.names.intern(root.name());
             if let Some(&id) = by_name.get(&name)
                 && fresh.contains_key(&id)

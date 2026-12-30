@@ -95,6 +95,9 @@ class RunState(StrEnum):
     CANCELLED = "cancelled"  # its owner stopped it; the worker tree was stopped
 
 
+CLOSED_WORKER_STATES: Final = frozenset(
+    {RunState.COLLECTED, RunState.VANISHED, RunState.CANCELLED}
+)
 # PREPARING -> COLLECTED: the launch acknowledgement was lost, yet the worker
 # ran and published its terminal receipt. Terminal states have no exits.
 RUN_TRANSITIONS: Final[Mapping[RunState, frozenset[RunState]]] = MappingProxyType(
@@ -107,9 +110,7 @@ RUN_TRANSITIONS: Final[Mapping[RunState, frozenset[RunState]]] = MappingProxyTyp
                 RunState.VANISHED,
             }
         ),
-        RunState.LAUNCHED: frozenset(
-            {RunState.COLLECTED, RunState.VANISHED, RunState.CANCELLED}
-        ),
+        RunState.LAUNCHED: CLOSED_WORKER_STATES,
         RunState.COLLECTED: frozenset(),
         RunState.VANISHED: frozenset(),
         RunState.ABANDONED: frozenset(),
@@ -2357,7 +2358,8 @@ def lease_state(record_path: Path, *, lease: str = COLLECTOR_LEASE) -> LeaseStat
     path = record_path.parent / lease
     if not path.exists():
         return LeaseState.UNOBSERVED
-    handle = _try_acquire_file_lock(path, create=False)
+    # Concurrent observers must not impersonate the exclusive collector.
+    handle = _try_acquire_file_lock(path, create=False, shared=True)
     if handle is None:
         return LeaseState.HELD
     _release_file_lock(handle)
@@ -2412,7 +2414,7 @@ def cancel(record_path: Path, *, reason: str) -> RunState | None:
             _release_file_lock(handle)
     record = read_run(record_path)
     state = record["state"]
-    if state in {RunState.CANCELLED, RunState.COLLECTED, RunState.VANISHED}:
+    if state in CLOSED_WORKER_STATES:
         return state
     if state is not RunState.LAUNCHED:
         raise InvalidRunTransition(f"{record_path}: cannot cancel a run in {state}")
@@ -2461,7 +2463,7 @@ def _stop_leased(
 def _cancel_leased(record_path: Path, *, reason: str) -> RunState:
     record = read_run(record_path)
     state = record["state"]
-    if state in {RunState.CANCELLED, RunState.COLLECTED, RunState.VANISHED}:
+    if state in CLOSED_WORKER_STATES:
         return state
     if state is not RunState.LAUNCHED:
         raise InvalidRunTransition(
@@ -3250,9 +3252,7 @@ class RemoteRetirement(StrEnum):
     FAILED = "failed"  # an allocation refused removal; retried by explicit recovery
 
 
-_TERMINAL_RUN_STATES: Final = frozenset(
-    {RunState.COLLECTED, RunState.VANISHED, RunState.ABANDONED, RunState.CANCELLED}
-)
+_TERMINAL_RUN_STATES: Final = CLOSED_WORKER_STATES | {RunState.ABANDONED}
 _RETIREMENT_TIMEOUT_S: Final = 300.0
 
 

@@ -837,7 +837,7 @@ pub(crate) fn rich_compare_method_value(
             class,
             Some(receiver.bits()),
             other.bits(),
-            crate::builtins::attr::DescriptorCallPolicy::RichComparison,
+            crate::builtins::attr::DescriptorCallPolicy::OptionalCleared,
         ) {
             Ok(Some(result)) => result,
             Ok(None) => return CompareValueOutcome::NotComparable,

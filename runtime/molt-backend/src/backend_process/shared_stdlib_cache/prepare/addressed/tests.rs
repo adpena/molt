@@ -529,3 +529,93 @@ fn prepared_generation_keeps_one_charged_plan_through_wire_cache_pressure() {
     assert!(cache.lease_stdlib(authority).is_none());
     assert!(weak.upgrade().is_none());
 }
+
+#[test]
+fn archive_keeps_an_indivisible_source_closed_across_a_sibling_edit() {
+    let resources = crate::backend_process::BackendResources::default();
+    let resident = DaemonCache::new(Some(1 << 20));
+    let partition = RetainedStdlibPartition::fixture([3; 32]);
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("program.a");
+    let service = BackendEnvironment::from_process_settings([(
+        "MOLT_CACHE".into(),
+        dir.path().as_os_str().to_owned(),
+    )])
+    .unwrap();
+    let manifest = serde_json::json!({
+        "schema": "stdlib-manifest-v2-archive",
+        "artifact_kind": "archive",
+        "cache_key": "program",
+        "target_triple": null,
+        "cache_variant": "test-profile",
+        "compiler_fingerprint": "test-compiler",
+    })
+    .to_string();
+    let prepare = |mut wire: &[u8], limit: usize, cache: &DaemonCache| {
+        let environment = Arc::new(
+            service
+                .from_request(
+                    serde_json::json!({"MOLT_MAX_FUNCTION_OPS":limit.to_string()})
+                        .as_object()
+                        .unwrap(),
+                )
+                .unwrap(),
+        );
+        let mut request = native_request(&resources);
+        request.environment = &environment;
+        request.native_output_kind = NativeArtifactKind::Archive;
+        request.stdlib_archive_path = archive.to_str();
+        let objects = NativeObjectCache::for_archive(
+            &environment,
+            &resources,
+            &archive,
+            Some("program"),
+            Some(&manifest),
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        let program = AddressedProgram::from_msgpack_reader_keeping_wire(&mut wire).unwrap();
+        let (pinned, _) = cache.admit_program(&program, |_| false).unwrap();
+        let mut bodies = pinned.into_iter();
+        let resolved = program.resolve(|_, _| bodies.next()).unwrap();
+        let selection = Selection::build(&resolved, &request);
+        let (ir, options) =
+            prepare_application(resolved, request, selection, &partition, objects, cache).unwrap();
+        let index = ir
+            .functions
+            .iter()
+            .position(|row| row.name == "entry")
+            .unwrap();
+        let facts = &options.source_facts.as_ref().unwrap()[index];
+        assert!(facts.split_refused_for(limit, None));
+        assert!(!facts.split_refused_for(limit, Some(CompiledExecutionEntry::MoltIsolateImport)));
+        (ir.functions[index].ops.len(), facts.contract.unwrap())
+    };
+
+    // Two calls and the return form one statement with no legal split.
+    let mut document = program(false);
+    let cold = prepare(&encode_complete_lease(&document).unwrap(), 2, &resident);
+    // With no compiled entry, reachability starts at row zero. Keep the
+    // old root reachable through the new caller when its dense ID shifts.
+    document.ir.functions.insert(
+        0,
+        function("sibling", "app", vec![call(OpKind::CallInternal, "entry")]),
+    );
+    let delta = encode_lease(&document, |position| position == 0).unwrap();
+    let edited = prepare(&delta, 2, &resident);
+    let fresh = prepare(
+        &encode_complete_lease(&document).unwrap(),
+        2,
+        &DaemonCache::new(Some(1 << 20)),
+    );
+    assert_eq!(cold.0, 3);
+    assert_eq!(fresh.0, 3);
+    assert_eq!(edited.0, 0, "the retained row should still be a header");
+    assert_eq!(edited.1, fresh.1);
+    assert_eq!(
+        prepare(&delta, 1, &resident).0,
+        3,
+        "changed split policy must reopen"
+    );
+}

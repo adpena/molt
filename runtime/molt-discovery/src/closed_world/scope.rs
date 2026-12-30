@@ -81,6 +81,11 @@ pub struct ScopeTree {
     /// Global slots that an explicit declaration may populate with a deferred
     /// import. Shared by the module and all scopes that read its namespace.
     pub(super) deferred_globals: BTreeSet<Box<str>>,
+    /// Only these class definitions need an incoming package environment.
+    pub(super) package_captures: BTreeSet<NodeId>,
+    /// Global slots that can be written by the eager body, including nested
+    /// classes. A declaration in a deferred function belongs to its activation.
+    pub(super) class_globals: HashMap<NodeId, BTreeSet<Box<str>>>,
     by_node: HashMap<NodeId, ScopeId>,
     annotations: HashMap<NodeId, ScopeId>,
     pub annotation_execution: AnnotationExecution,
@@ -98,9 +103,9 @@ impl ScopeTree {
         symbols: std::sync::Arc<SymbolTable>,
         annotation_execution: AnnotationExecution,
     ) -> Self {
-        let module_body = match tree.node(Tree::ROOT) {
-            Node::Module { body } => body.clone(),
-            _ => Vec::new(),
+        let module_body: &[NodeId] = match tree.node(Tree::ROOT) {
+            Node::Module { body } => body,
+            _ => &[],
         };
         let declarations = symbols.entry(SymbolTable::TOP).declarations.clone();
         let mut built = ScopeTree {
@@ -116,11 +121,13 @@ impl ScopeTree {
                 subtree_end: 1,
             }],
             deferred_globals: BTreeSet::new(),
+            package_captures: BTreeSet::new(),
+            class_globals: HashMap::new(),
             by_node: HashMap::from([(Tree::ROOT, ScopeId::MODULE)]),
             annotations: HashMap::new(),
             annotation_execution,
         };
-        for statement in module_body {
+        for &statement in module_body {
             built.collect(tree, statement, ScopeId::MODULE);
         }
         built.finish_scope(ScopeId::MODULE);
@@ -130,7 +137,7 @@ impl ScopeTree {
                 .block_for(scope.node, scope.kind == ScopeKind::Annotation)
             {
                 built.owners.insert(entry, ScopeId(idx as u32));
-                scope.cells = built.symbols.entry(entry).cells();
+                scope.cells = built.symbols.cells(entry);
             }
         }
         built
@@ -201,6 +208,26 @@ impl ScopeTree {
     }
 
     fn collect(&mut self, tree: &Tree, node: NodeId, parent: ScopeId) {
+        if let Node::Global { names } = tree.node(node) {
+            let mut enclosing = parent;
+            while self.scope(enclosing).kind == ScopeKind::Class {
+                let definition = self.scope(enclosing).node;
+                self.class_globals
+                    .entry(definition)
+                    .or_default()
+                    .extend(names.iter().cloned());
+                enclosing = self.scope(enclosing).parent.expect("a class has a definer");
+            }
+        }
+        if super::cfg::reads_import_metadata(tree, node) {
+            let mut enclosing = self.inline_chain(parent).last().unwrap_or(parent);
+            while self.scope(enclosing).kind == ScopeKind::Class {
+                if !self.package_captures.insert(self.scope(enclosing).node) {
+                    break;
+                }
+                enclosing = self.scope(enclosing).parent.expect("a class has a definer");
+            }
+        }
         let kind = match tree.node(node) {
             Node::Import {
                 names,
@@ -306,7 +333,10 @@ impl ScopeTree {
         self.owners.get(&entry).copied()
     }
 
-    pub(super) fn uses(&self, scope: ScopeId) -> impl Iterator<Item = (&str, Storage)> {
+    pub(super) fn uses(
+        &self,
+        scope: ScopeId,
+    ) -> impl Iterator<Item = (crate::symtable::LexicalName, Storage)> {
         let block = self.scope(scope);
         self.symbols
             .block_for(block.node, block.kind == ScopeKind::Annotation)
@@ -319,7 +349,7 @@ impl ScopeTree {
         self.project(self.symbols.resolve(node).storage)
     }
 
-    fn project(&self, binding: crate::symtable::Storage<usize>) -> Storage {
+    pub(super) fn project(&self, binding: crate::symtable::Storage<usize>) -> Storage {
         use crate::symtable::Storage as Place;
         match binding {
             Place::Cell(owner) => self
@@ -337,25 +367,19 @@ impl ScopeTree {
     /// directly: the inline comprehensions enclosing it and their host, the
     /// first enclosing scope that is not an inline comprehension. Empty for
     /// any other scope.
-    pub(super) fn inline_chain(&self, scope: ScopeId) -> Vec<ScopeId> {
+    pub(super) fn inline_chain(&self, scope: ScopeId) -> impl Iterator<Item = ScopeId> + '_ {
         // A deferred evaluator and its root expression can share a node.
         // Only the actual comprehension is inlined into that evaluator.
-        let inline = |id: ScopeId| {
+        std::iter::successors(Some(scope), |&id| {
             let scope = self.scope(id);
-            scope.kind == ScopeKind::Comprehension && self.symbols.inline_comprehension(scope.node)
-        };
-        let mut chain = Vec::new();
-        if !inline(scope) {
-            return chain;
-        }
-        let mut current = self.scope(scope).parent;
-        while let Some(id) = current {
-            chain.push(id);
-            if !inline(id) {
-                break;
+            if scope.kind == ScopeKind::Comprehension
+                && self.symbols.inline_comprehension(scope.node)
+            {
+                scope.parent
+            } else {
+                None
             }
-            current = self.scope(id).parent;
-        }
-        chain
+        })
+        .skip(1)
     }
 }

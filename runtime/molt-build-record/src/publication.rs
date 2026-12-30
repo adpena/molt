@@ -20,14 +20,17 @@ fn hex32(bytes: &[u8]) -> Option<&[u8]> {
 /// Whether `name` (casefolded) is a publication journal or journal stage:
 /// `<prefix>[v3-]<32 hex>.json` or that followed by `.stage-<32 hex>.tmp`.
 pub fn is_residue_name(name: &[u8]) -> bool {
-    let name = name.to_ascii_lowercase();
-    let Some(rest) = name.strip_prefix(PUBLICATION_JOURNAL_PREFIX.as_bytes()) else {
+    let Some((prefix, rest)) = name.split_at_checked(PUBLICATION_JOURNAL_PREFIX.len()) else {
         return false;
     };
+    if !prefix.eq_ignore_ascii_case(PUBLICATION_JOURNAL_PREFIX.as_bytes()) {
+        return false;
+    }
+    let rest = rest.to_ascii_lowercase();
     let rest = rest
         .strip_prefix(PUBLICATION_JOURNAL_VERSION.as_bytes())
         .filter(|versioned| hex32(versioned).is_some())
-        .unwrap_or(rest);
+        .unwrap_or(&rest);
     let Some(rest) =
         hex32(rest).and_then(|tail| tail.strip_prefix(PUBLICATION_JOURNAL_SUFFIX.as_bytes()))
     else {

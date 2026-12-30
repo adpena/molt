@@ -891,7 +891,9 @@ fn capi_borrowed_spans_keep_caller_ownership_and_promote_only_receiver_span() {
                 assert_eq!(view.pos.as_ptr(), positional.as_ptr());
                 assert_eq!(view.kw_names.as_ptr(), names.as_ptr());
                 assert_eq!(view.kw_values.as_ptr(), values.as_ptr());
-                arguments.prepend_positional(item_bits).unwrap();
+                arguments
+                    .prepend_positional(item_bits, ReceiverOrigin::Bound)
+                    .unwrap();
                 assert_eq!(arguments.positional(), &[item_bits, item_bits]);
                 assert_eq!(count(item), before[0] + 2);
                 assert_eq!([count(value), count(name)], [before[1], before[2]]);

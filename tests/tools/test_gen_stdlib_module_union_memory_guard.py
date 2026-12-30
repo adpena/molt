@@ -224,7 +224,7 @@ def fixture_authority(monkeypatch, tmp_path: Path) -> Path:
     monkeypatch.setattr(gen, "PINS_PATH", pins)
     monkeypatch.setattr(gen, "SNAPSHOT_PATH", snapshot)
     monkeypatch.setattr(gen, "DEFAULT_PYTHONS", ("3.12",))
-    monkeypatch.setattr(gen, "OUT_PATH", tmp_path / "stdlib_module_union.py")
+    monkeypatch.setattr(gen, "OUT_PATH", tmp_path / "stdlib_module_union.json")
     monkeypatch.setattr(
         gen, "OUT_RELEASE_PATH", tmp_path / "_python_release_generated.py"
     )
@@ -723,62 +723,6 @@ def test_fetch_reads_a_pinned_tag_without_blobs(
 # --- Rendering -------------------------------------------------------------
 
 
-def _version_data(modules, packages, py_modules, py_packages) -> gen.VersionData:
-    return gen.VersionData(
-        modules=modules,
-        packages=packages,
-        py_modules=py_modules,
-        py_packages=py_packages,
-    )
-
-
-def test_render_outputs_split_version_data_and_preserve_facade(tmp_path: Path) -> None:
-    output = tmp_path / "stdlib_module_union.py"
-    rendered = gen.render_outputs(
-        output=output,
-        versions=("3.12", "3.13"),
-        data={
-            "3.12": _version_data(
-                ("abc", "sys"),
-                ("asyncio",),
-                ("abc", "asyncio.base_events"),
-                ("asyncio",),
-            ),
-            "3.13": _version_data(
-                ("abc", "annotationlib"),
-                ("asyncio", "pathlib"),
-                ("abc", "pathlib._local"),
-                ("asyncio", "pathlib"),
-            ),
-        },
-    )
-
-    for path, text in rendered.items():
-        path.write_text(text, encoding="utf-8")
-
-    namespace = runpy.run_path(str(output))
-
-    assert namespace["BASELINE_PYTHON_VERSIONS"] == ("3.12", "3.13")
-    assert namespace["STDLIB_MODULES_BY_VERSION"] == {
-        "3.12": ("abc", "sys"),
-        "3.13": ("abc", "annotationlib"),
-    }
-    assert namespace["STDLIB_MODULE_UNION"] == ("abc", "annotationlib", "sys")
-    assert namespace["STDLIB_PACKAGE_UNION"] == ("asyncio", "pathlib")
-    assert namespace["STDLIB_PY_SUBMODULE_UNION"] == (
-        "asyncio.base_events",
-        "pathlib._local",
-    )
-    version_module = (tmp_path / "stdlib_module_union_3_12.py").read_text(
-        encoding="utf-8"
-    )
-    assert "Source receipts: config/cpython_stdlib_snapshot.json" in version_module
-    assert (tmp_path / "stdlib_module_union_3_13.py").exists()
-    facade = output.read_text(encoding="utf-8")
-    assert "_load_version_data" in facade
-    assert "STDLIB_MODULES = (" not in facade
-
-
 def test_projection_tracks_membership_without_repeating_source_provenance(
     fixture_authority: Path, monkeypatch
 ) -> None:
@@ -801,7 +745,7 @@ def test_projection_tracks_membership_without_repeating_source_provenance(
             path: text for path, text in outputs.items() if path not in release_facts
         }
 
-    # Membership modules repeat no tag or revision; the release facts follow
+    # Membership data repeats no tag or revision; the release facts follow
     # the patch the new pin's patchlevel.h names.
     assert membership(moved) == membership(before)
     assert fixture_authority / ".python-version" not in moved
@@ -819,9 +763,9 @@ def test_projection_tracks_membership_without_repeating_source_provenance(
     assert rendered != before
     for path, text in rendered.items():
         path.write_text(text, encoding="utf-8")
-    namespace = runpy.run_path(str(gen.OUT_PATH))
-    assert namespace["STDLIB_PY_MODULE_UNION"] == tuple(
-        sorted((*EXPECTED_PY_MODULES, "email.added"))
+    baseline = json.loads(rendered[gen.OUT_PATH])
+    assert baseline["submodules"] == sorted(
+        name for name in (*EXPECTED_PY_MODULES, "email.added") if "." in name
     )
 
 
@@ -830,10 +774,9 @@ def test_generated_outputs_derive_every_supported_version(
 ) -> None:
     rendered = gen.generated_outputs()
 
-    output = fixture_authority / "stdlib_module_union.py"
+    output = fixture_authority / "stdlib_module_union.json"
     assert set(rendered) == {
         output,
-        fixture_authority / "stdlib_module_union_3_12.py",
         gen.OUT_RELEASE_PATH,
         gen.OUT_PYC_MAGIC_PATH,
         gen.OUT_PYC_MAGIC_C_PATH,
@@ -842,11 +785,13 @@ def test_generated_outputs_derive_every_supported_version(
     assert not any(path.exists() for path in rendered)
     for path, text in rendered.items():
         path.write_text(text, encoding="utf-8")
-    namespace = runpy.run_path(str(output))
-    assert namespace["STDLIB_MODULE_UNION"] == FIXTURE_NAMES
-    assert namespace["STDLIB_PACKAGE_UNION"] == EXPECTED_PACKAGES
-    assert namespace["STDLIB_PY_MODULE_UNION"] == EXPECTED_PY_MODULES
-    assert namespace["STDLIB_PY_PACKAGE_UNION"] == EXPECTED_PY_PACKAGES
+    assert json.loads(output.read_bytes()) == {
+        "versions": ["3.12"],
+        "modules": list(FIXTURE_NAMES),
+        "packages": list(EXPECTED_PACKAGES),
+        "submodules": [name for name in EXPECTED_PY_MODULES if "." in name],
+        "subpackages": [name for name in EXPECTED_PY_PACKAGES if "." in name],
+    }
     installed = runpy.run_path(str(gen.OUT_RELEASE_PATH))
     assert installed["STDLIB_PREPATH_BY_TARGET"]["3.12"] == {
         "abc",
@@ -859,34 +804,23 @@ def test_generated_outputs_derive_every_supported_version(
         releases["3.12"] = (3, 12, 0, "final", 0)
 
 
-def test_generated_outputs_fail_closed_on_a_retired_version_module(
-    monkeypatch, tmp_path: Path
-) -> None:
-    output = tmp_path / "stdlib_module_union.py"
-    monkeypatch.setattr(gen, "OUT_PATH", output)
-    retired = tmp_path / "stdlib_module_union_3_11.py"
-    retired.write_text(f'"""\n{gen.GENERATED_DATA_MARKER}\n"""\n', encoding="utf-8")
-    hand_written = tmp_path / "stdlib_module_union_notes.py"
-    hand_written.write_text("# not generated\n", encoding="utf-8")
-
-    def unreachable(versions):
-        raise AssertionError("retired outputs must fail before reading sources")
-
-    monkeypatch.setattr(gen, "pinned_snapshots", unreachable)
-
-    with pytest.raises(RuntimeError, match="no longer renders") as raised:
-        gen.generated_outputs()
-
-    assert str(retired) in str(raised.value)
-    assert str(hand_written) not in str(raised.value)
-    assert retired.exists()
-
-
-def test_pending_source_capture_does_not_admit_or_generate_target(
-    fixture_authority, monkeypatch
-):
+@pytest.fixture
+def two_pins(fixture_authority: Path) -> None:
     current = _snapshot()
-    pending = _snapshot(python="3.15", tag="v3.15.0", revision="c" * 40)
+    pending = _snapshot(
+        python="3.15",
+        tag="v3.15.0",
+        revision="c" * 40,
+        header=tuple(line.replace('"email"', '"mailbox"') for line in FIXTURE_HEADER),
+        entries=(
+            "abc.py",
+            "mailbox/",
+            "mailbox/__init__.py",
+            "mailbox/added.py",
+            "mailbox/parts/",
+            "mailbox/parts/__init__.py",
+        ),
+    )
     _write_pins(
         gen.PINS_PATH,
         {
@@ -894,18 +828,63 @@ def test_pending_source_capture_does_not_admit_or_generate_target(
             "3.15": (pending.tag, pending.revision),
         },
     )
-    calls = []
+    calls: list[str] = []
 
-    def fetch(pin):
+    def fetch(pin: gen.CPythonSource) -> gen.SourceSnapshot:
         calls.append(pin.python)
         return {"3.12": current, "3.15": pending}[pin.python]
 
     assert gen.refresh_sources(fetch=fetch) == 0
     assert calls == ["3.12", "3.15"]
     assert tuple(gen.load_snapshot(gen.SNAPSHOT_PATH)) == ("3.12", "3.15")
+
+
+def test_admitted_union_uses_every_target_once(
+    two_pins: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gen, "DEFAULT_PYTHONS", ("3.12", "3.15"))
+    both = json.loads(gen.generated_outputs()[gen.OUT_PATH])
+    assert both == {
+        "versions": ["3.12", "3.15"],
+        "modules": sorted([*FIXTURE_NAMES, "mailbox"]),
+        "packages": sorted([*EXPECTED_PACKAGES, "mailbox"]),
+        "submodules": [
+            "asyncio.events",
+            "email.data.helper",
+            "email.mime",
+            "email.mime.text",
+            "mailbox.added",
+            "mailbox.parts",
+            "nsdir.mod",
+        ],
+        "subpackages": ["email.mime", "mailbox.parts"],
+    }
+
+
+def test_withdrawn_version_members_fail_offline_check(
+    two_pins: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with monkeypatch.context() as admitted:
+        admitted.setattr(gen, "DEFAULT_PYTHONS", ("3.12", "3.15"))
+        assert gen.main(["--write"]) == 0
+    stale = gen.OUT_PATH.read_bytes()
+    assert "mailbox.added" in json.loads(stale)["submodules"]
+    assert gen.main(["--check"]) == 1
+    assert f"stale: {gen.OUT_PATH}" in capsys.readouterr().err
+    assert gen.OUT_PATH.read_bytes() == stale
+    assert gen.main(["--write"]) == 0
+    assert "mailbox.added" not in json.loads(gen.OUT_PATH.read_bytes())["submodules"]
+    assert gen.main(["--check"]) == 0
+
+
+def test_pending_source_capture_does_not_admit_or_generate_target(
+    two_pins: None,
+) -> None:
     assert tuple(gen.pinned_snapshots(gen.DEFAULT_PYTHONS)) == ("3.12",)
     outputs = gen.generated_outputs()
-    assert not any("3_15" in path.name for path in outputs)
+    baseline = json.loads(outputs[gen.OUT_PATH])
+    assert baseline["versions"] == ["3.12"]
+    assert "mailbox.added" not in baseline["submodules"]
     assert gen.DEFAULT_PYTHONS == ("3.12",)
     gen.OUT_RELEASE_PATH.write_text(outputs[gen.OUT_RELEASE_PATH], encoding="utf-8")
     namespace = runpy.run_path(str(gen.OUT_RELEASE_PATH))
@@ -1053,7 +1032,7 @@ from tools import gen_stdlib_module_union as gen
 root = Path(sys.argv[2])
 gen.PINS_PATH = root / "pins.toml"
 gen.SNAPSHOT_PATH = root / "snapshot.json"
-gen.OUT_PATH = root / "stdlib_module_union.py"
+gen.OUT_PATH = root / "stdlib_module_union.json"
 gen.OUT_RELEASE_PATH = root / "_python_release_generated.py"
 gen.OUT_PYC_MAGIC_PATH = root / "pyc_magic_generated.rs"
 gen.OUT_PYC_MAGIC_C_PATH = root / "_molt_pyc_magic.h"

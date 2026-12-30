@@ -290,9 +290,6 @@ def _member_tables(snapshots: Mapping[str, SourceSnapshot]) -> tuple[str, str, s
     if pins:
         raise ValueError(f"unrecognized CPython releases: {sorted(pins)}")
     python.append("})")
-    python.append(
-        "UNPROVIDED = frozenset().union(*(row.missing for row in STDLIB_INDEX.values()))"
-    )
     rust.extend(["        _ => None,", "    }", "}"])
     rust.extend(
         [

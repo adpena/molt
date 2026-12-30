@@ -57,7 +57,7 @@ fn direct_symbol(op: &TirOp) -> Option<(molt_ir::tir::names::TirNameId, NativeCa
 /// Rewrite direct-symbol calls in `func`.
 pub fn run(func: &mut TirFunction) -> PassStats {
     let mut stats = PassStats::default();
-    let blocks: Vec<_> = func.block_ids().collect();
+    let blocks = func.ordered_block_ids();
     for block in blocks {
         if !func
             .block(block)
@@ -141,6 +141,7 @@ pub fn lower_positional_runtime_calls(func: &mut TirFunction) -> bool {
         }
     }
     // Only a discarded owning return needs a new definition for drop insertion.
+    discarded.sort_unstable();
     for (block, index) in discarded {
         let result = func.fresh_value();
         func.value_types.insert(result, TirType::DynBox);

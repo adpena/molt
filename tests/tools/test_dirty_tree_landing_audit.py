@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -255,9 +254,7 @@ def test_filters_use_native_patterns_without_rewriting_paths(
     assert report.landed_range_paths == ()
 
 
-@pytest.mark.skipif(
-    os.name == "nt", reason="Windows filenames exclude these POSIX characters"
-)
+@pytest.mark.host("non_windows", "Windows filenames exclude these POSIX characters")
 def test_real_git_and_reports_preserve_literal_path_identities(tmp_path, capsys):
     tool = dirty_tree_landing_audit
     source = tmp_path / "source"
@@ -307,9 +304,7 @@ def test_real_git_and_reports_preserve_literal_path_identities(tmp_path, capsys)
     assert tool.landed_range_paths(source, base, head) == expected
 
 
-@pytest.mark.skipif(
-    os.name == "nt", reason="Windows filenames exclude these POSIX characters"
-)
+@pytest.mark.host("non_windows", "Windows filenames exclude these POSIX characters")
 @pytest.mark.parametrize(
     ("missing", "different"),
     [
@@ -353,9 +348,7 @@ def test_real_git_rejects_landing_a_different_colliding_path(
     assert report.landed_range_paths == tuple(sorted((missing, different)))
 
 
-@pytest.mark.skipif(
-    os.name == "nt", reason="POSIX Git paths can contain non-UTF-8 bytes"
-)
+@pytest.mark.host("non_windows", "POSIX Git paths can contain non-UTF-8 bytes")
 def test_real_git_index_path_bytes_round_trip_through_json(tmp_path):
     tool = dirty_tree_landing_audit
     root = tmp_path / "repo"

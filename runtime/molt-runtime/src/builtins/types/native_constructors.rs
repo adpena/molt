@@ -42,7 +42,6 @@ unsafe fn owner(py: &PyToken<'_>, call: &Arguments<'_, '_>, base: u64) -> Option
             py,
             base,
             call.positional.first().copied(),
-            &class_name_for_error(base),
         )?;
         crate::object::class_finish_definition(py, ptr).ok()?;
         Some((class, ptr))

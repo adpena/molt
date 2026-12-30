@@ -1340,6 +1340,9 @@ pub(crate) unsafe fn object_setattr_raw(
             return Err(());
         }
         let class_bits = type_of_bits(_py, MoltObject::from_ptr(obj_ptr).bits());
+        // The hash of the name and the equality of a stored key are user code.
+        // Either can drop the class while this still reads it.
+        let _class = molt_runtime_core::ProtectedRuntimeValue::retain(_py.core_token(), class_bits);
         let class_ptr = obj_from_bits(class_bits)
             .as_ptr()
             .filter(|class| object_type_id(*class) == TYPE_ID_TYPE);
@@ -1435,6 +1438,9 @@ unsafe fn object_delattr_raw(
             return Err(());
         }
         let class_bits = type_of_bits(_py, MoltObject::from_ptr(obj_ptr).bits());
+        // The hash of the name and the equality of a stored key are user code.
+        // Either can drop the class while this still reads it.
+        let _class = molt_runtime_core::ProtectedRuntimeValue::retain(_py.core_token(), class_bits);
         let class_attribute = match obj_from_bits(class_bits)
             .as_ptr()
             .filter(|class| object_type_id(*class) == TYPE_ID_TYPE)

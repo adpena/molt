@@ -9,27 +9,26 @@ use molt_obj_model::MoltObject;
 
 use crate::state::{RuntimeState, cache::clear_atomic_slots};
 use crate::{
-    ClassEdgeOwnership, PyToken, TYPE_ID_BYTES, TYPE_ID_COMPLEX, TYPE_ID_DICT, TYPE_ID_ELLIPSIS,
-    TYPE_ID_GENERIC_ALIAS, TYPE_ID_LIST, TYPE_ID_NOT_IMPLEMENTED, TYPE_ID_RANGE, TYPE_ID_STRING,
+    ClassEdgeOwnership, PyToken, TYPE_ID_DICT, TYPE_ID_GENERIC_ALIAS, TYPE_ID_STRING,
     TYPE_ID_TUPLE, TYPE_ID_TYPE, alloc_class_obj, alloc_dict_with_pairs, alloc_generic_alias,
     alloc_instance_for_class, alloc_list, alloc_property_obj, alloc_string, alloc_super_obj,
     alloc_tuple, builtin_classes, builtin_type_bits, call_callable0, call_callable1,
     call_callable2, class_bases_bits, class_bases_vec, class_bump_layout_version, class_dict_bits,
     class_layout_version_bits, class_mro_vec, class_name_for_error, class_set_qualname_bits,
     clear_exception, dec_ref_bits, dict_del_in_place, dict_get_in_place, dict_set_in_place,
-    dict_update_apply, dynamic_attr_name_bits, exception_pending, generic_alias_origin_bits,
-    inc_ref_bits, init_atomic_bits, instance_dict_bits, is_truthy, isinstance_runtime,
-    issubclass_bits, issubclass_runtime, missing_bits, molt_call_bind_attached_body,
+    dict_update_apply, exception_pending, generic_alias_origin_bits, inc_ref_bits,
+    init_atomic_bits, instance_dict_bits, is_truthy, isinstance_runtime, issubclass_bits,
+    issubclass_runtime, missing_bits, molt_call_bind_attached_body,
     molt_callargs_new_attached_body, molt_callargs_push_pos_attached_body,
-    molt_contains_attached_body, molt_dict_from_obj_attached_body, molt_dict_get_attached_body,
-    molt_eq_attached_body, molt_getattr_builtin_attached_body, molt_hash_builtin_attached_body,
-    molt_index_attached_body, molt_iter_attached_body, molt_len_attached_body,
-    molt_repr_from_obj_attached_body, molt_set_attr_name_attached_body,
-    molt_setitem_method_attached_body, molt_str_from_obj_attached_body,
-    molt_string_isidentifier_attached_body, obj_from_bits, object_class_bits, object_type_id,
+    molt_contains_attached_body, molt_dict_get_attached_body, molt_eq_attached_body,
+    molt_getattr_builtin_attached_body, molt_index_attached_body, molt_iter_attached_body,
+    molt_len_attached_body, molt_repr_from_obj_attached_body, molt_set_attr_name_attached_body,
+    molt_setitem_method_attached_body, obj_from_bits, object_class_bits, object_type_id,
     property_del_bits, property_get_bits, property_set_bits, raise_exception, raise_not_iterable,
     runtime_state, string_obj_to_owned, to_i64, tuple_from_iter_bits, type_name, type_of_bits,
 };
+#[cfg(test)]
+use crate::{dynamic_attr_name_bits, molt_hash_builtin_attached_body};
 
 pub(crate) mod class_construction;
 pub(crate) mod class_model;
@@ -46,6 +45,8 @@ mod pinned_members;
 #[cfg(test)]
 mod runtime_class_policy_tests;
 pub(crate) mod sentinel;
+pub(crate) mod typing;
+pub use typing::{molt_typing_idfunc, molt_typing_types};
 pub(crate) mod wrappers;
 
 pub use class_construction::*;
@@ -63,7 +64,6 @@ pub use descriptor_objects::*;
 pub(crate) use dynamic_class_attr::dynamic_class_attribute_class;
 pub use dynamic_class_attr::*;
 pub use keyword_metadata::*;
-pub(crate) use keyword_metadata::{HARD_KEYWORDS, keyword_contains};
 pub(crate) use module_spec::module_spec_suffix_value;
 pub(crate) use module_spec::molt_importlib_module_spec_type_attached_body;
 pub(crate) use module_spec::{alloc_module_spec, builtin_module_spec};
@@ -125,6 +125,20 @@ define_types_runtime_state! {
     mappingproxy_class,
     simplenamespace_class,
     sentinel_class,
+    ast_base,
+    ast_load,
+    ast_node_types,
+    typing_typevar,
+    typing_paramspec,
+    typing_typevartuple,
+    typing_args,
+    typing_kwargs,
+    typing_alias,
+    typing_generic,
+    typing_no_default_type,
+    typing_no_default,
+    typing_constevaluator,
+
     stat_result_class,
     capsule_class,
     cell_class,
@@ -151,7 +165,7 @@ define_types_runtime_state! {
     pinned_functions,
 }
 
-fn types_state(_py: &PyToken<'_>) -> &'static TypesRuntimeState {
+pub(crate) fn types_state(_py: &PyToken<'_>) -> &'static TypesRuntimeState {
     &runtime_state(_py).types
 }
 
@@ -333,7 +347,9 @@ pub(crate) fn init_cached_runtime_class_with_base(
         {
             return runtime_class_init_failed(_py, class_bits, name);
         }
-        if let Some(module) = native_module {
+        let static_module = native_module
+            .filter(|_| semantics.origin() == crate::object::class_storage::ClassOrigin::Static);
+        if let Some(module) = native_module.filter(|_| static_module.is_none()) {
             let key = crate::NameId::DunderModule.owned_bits(_py);
             let value = crate::dynamic_attr_name_bits(_py, module.as_bytes());
             let (Some(key), Some(value)) = (key, value) else {
@@ -358,7 +374,7 @@ pub(crate) fn init_cached_runtime_class_with_base(
             }
         }
         if unsafe { crate::object::class_finish_definition(_py, class_ptr) }.is_err()
-            || !unsafe { semantics.apply(_py, class_ptr) }
+            || !unsafe { semantics.apply_with_static_module(_py, class_ptr, static_module) }
         {
             return runtime_class_init_failed(_py, class_bits, name);
         }

@@ -191,6 +191,20 @@ def run_workspace(env: Mapping[str, str] | None = None) -> Path | None:
     return path if path.is_relative_to(Path(owner).resolve()) else None
 
 
+def run_private_root(cache: Path) -> Path | None:
+    """The run's workspace, when ``cache`` outlives the run.
+
+    Bytes that no later build reads go there. The artifact root has no say: a
+    test session binds its own root, yet keeps the host's cache for objects. A
+    cache inside the workspace already ends with the run.
+    """
+    declared = os.environ.get("MOLT_RUN_WORKSPACE")
+    if not declared:
+        return None
+    workspace = Path(declared).resolve()
+    return None if cache.resolve().is_relative_to(workspace) else workspace
+
+
 @functools.lru_cache(maxsize=1)
 def _compiler_checkout() -> tuple[Path, ...]:
     """The checkout this compiler runs from, or none for an installed compiler."""
@@ -373,8 +387,7 @@ CACHE_MAINTENANCE_INTERVAL_SECONDS = 300.0
 # interactive build loop must not pay it every few minutes.
 CLI_CACHE_RETENTION_INTERVAL_SECONDS = 24 * 3600.0
 SHARED_SOURCE_RECORDS_DIRECTORY = "toolchain_source_records"
-# Immutable content-addressed frontend records
-# (molt.cli.frontend_record_files).
+# Retired frontend record files remain individually evictable.
 FRONTEND_RECORD_FILES_DIRECTORY = "frontend_records"
 TOOLCHAIN_SYMBOL_FACTS_CACHE_DIRECTORY = "toolchain_symbol_facts"
 TOOLCHAIN_SYMBOL_FACTS_CACHE_SCHEMA_VERSION = 6
@@ -563,7 +576,7 @@ FRONTEND_RECORD_PACK_INDEX_SUFFIX = ".idx2"
 
 
 def frontend_record_files_root(cache_root: Path) -> Path:
-    """The record files' root, below the hot-state root when bound (HF-942)."""
+    """Physical v1 root for eviction of legacy frontend records."""
     return hot_path(
         cache_root.parent,
         cache_root.name,

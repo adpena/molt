@@ -10,7 +10,7 @@ import msgspec
 
 # The SHA-256 of the schema and pass-registry TOML; a record and its key bind it.
 SCHEMA_DIGEST: Final = bytes.fromhex(
-    "64c7aff93010e2c9b721a7779f6b5f5dbb709dc3244d353befb02ed39a464acb"
+    "32e13d514f187278280a55284fc4c012f2c244184d392049d9726edd13254988"
 )
 # The path field value that names no path.
 NO_PATH: Final = 0xFFFFFFFF
@@ -65,11 +65,13 @@ class LaunchMode(enum.IntEnum):
 
 
 class ProbeKind(enum.IntEnum):
-    """What one strict lookup (`realpath(strict=True)` and `stat`) found."""
+    """Strict path lookup. Entry probes also require exact directory spelling, even on case-insensitive volumes."""
 
     ABSENT = 0
     FAILED = 1
     RESOLVED = 2
+    ENTRY_ABSENT = 3
+    ENTRY_RESOLVED = 4
 
 
 class EntryKind(enum.IntEnum):
@@ -205,7 +207,7 @@ class ProbeRow(
     array_like=True,
     forbid_unknown_fields=True,
 ):
-    """A lookup the build made, with its outcome."""
+    """A lookup the build made, including passed-over import providers, with its observed outcome."""
 
     path: U32
     kind: ProbeKind

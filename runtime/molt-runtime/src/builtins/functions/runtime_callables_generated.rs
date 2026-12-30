@@ -55,6 +55,11 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::abc::molt_abc_reset_registry;
     pub(crate) use crate::builtins::abc::molt_abc_subclasscheck;
     pub(crate) use crate::builtins::abc::molt_abc_update_abstractmethods;
+    pub(crate) use crate::builtins::ast_nodes::ast_init;
+    pub(crate) use crate::builtins::ast_nodes::ast_new;
+    pub(crate) use crate::builtins::ast_nodes::ast_reduce;
+    pub(crate) use crate::builtins::ast_nodes::ast_replace;
+    pub(crate) use crate::builtins::ast_nodes::ast_repr;
     pub(crate) use crate::builtins::attributes::molt_code_positions;
     pub(crate) use crate::builtins::attributes::scalar_attrs::numeric_member_get;
     pub(crate) use crate::builtins::collections::default_dict::defaultdict_copy;
@@ -499,6 +504,30 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::types::sentinel::sentinel_repr;
     pub(crate) use crate::builtins::types::sentinel::sentinel_ror;
     pub(crate) use crate::builtins::types::sentinel::sentinel_set;
+    pub(crate) use crate::builtins::types::typing::typing_alias_subscript;
+    pub(crate) use crate::builtins::types::typing::typing_delete;
+    pub(crate) use crate::builtins::types::typing::typing_eq;
+    pub(crate) use crate::builtins::types::typing::typing_evaluate;
+    pub(crate) use crate::builtins::types::typing::typing_generic_getitem;
+    pub(crate) use crate::builtins::types::typing::typing_generic_init;
+    pub(crate) use crate::builtins::types::typing::typing_get;
+    pub(crate) use crate::builtins::types::typing::typing_has_default;
+    pub(crate) use crate::builtins::types::typing::typing_iter;
+    pub(crate) use crate::builtins::types::typing::typing_mro_entries;
+    pub(crate) use crate::builtins::types::typing::typing_ne;
+    pub(crate) use crate::builtins::types::typing::typing_new;
+    pub(crate) use crate::builtins::types::typing::typing_or;
+    pub(crate) use crate::builtins::types::typing::typing_order;
+    pub(crate) use crate::builtins::types::typing::typing_prepare;
+    pub(crate) use crate::builtins::types::typing::typing_reduce;
+    pub(crate) use crate::builtins::types::typing::typing_repr;
+    pub(crate) use crate::builtins::types::typing::typing_ror;
+    pub(crate) use crate::builtins::types::typing::typing_set;
+    pub(crate) use crate::builtins::types::typing::typing_specialize;
+    pub(crate) use crate::builtins::types::typing::typing_subst;
+    pub(crate) use crate::builtins::types::typing::typing_union_getitem;
+    pub(crate) use crate::builtins::types::typing::typing_union_mro_entries;
+    pub(crate) use crate::builtins::types::typing::typing_union_new;
     pub(crate) use crate::builtins::weakproxy::weakproxy_abs;
     pub(crate) use crate::builtins::weakproxy::weakproxy_add;
     pub(crate) use crate::builtins::weakproxy::weakproxy_and;
@@ -1225,10 +1254,12 @@ macro_rules! attached_word_targets {
         AsciiFromObj(a0) -> u64 = "molt_ascii_from_obj__molt_context_b975588d9db84349",
         #[cfg(feature = "stdlib_ast")]
         AstGetDocstring(a0, a1) -> u64 = "molt_ast_get_docstring__molt_context_b975588d9db84349",
+        AstIsAbstract(a0) -> u64 = "molt_ast_is_abstract__molt_context_b975588d9db84349",
         #[cfg(feature = "stdlib_ast")]
         AstIterChildNodes(a0) -> u64 = "molt_ast_iter_child_nodes__molt_context_b975588d9db84349",
         #[cfg(feature = "stdlib_ast")]
         AstIterFields(a0) -> u64 = "molt_ast_iter_fields__molt_context_b975588d9db84349",
+        AstNodeTypes() -> u64 = "molt_ast_node_types__molt_context_b975588d9db84349",
         #[cfg(feature = "stdlib_ast")]
         AstParse(a0, a1, a2, a3, a4, a5) -> u64 = "molt_ast_parse__molt_context_b975588d9db84349",
         #[cfg(feature = "stdlib_ast")]
@@ -1912,18 +1943,8 @@ macro_rules! attached_word_targets {
         CtypesRequireFfi() -> u64 = "molt_ctypes_require_ffi__molt_context_b975588d9db84349",
         #[cfg(feature = "stdlib_http")]
         CtypesSizeof(a0) -> u64 = "molt_ctypes_sizeof__molt_context_b975588d9db84349",
-        DataclassesAsdict(a0, a1, a2) -> u64 = "molt_dataclasses_asdict__molt_context_b975588d9db84349",
-        DataclassesAstuple(a0, a1, a2) -> u64 = "molt_dataclasses_astuple__molt_context_b975588d9db84349",
-        DataclassesEq(a0, a1, a2) -> u64 = "molt_dataclasses_eq__molt_context_b975588d9db84349",
-        DataclassesFields(a0, a1) -> u64 = "molt_dataclasses_fields__molt_context_b975588d9db84349",
-        DataclassesHashFn(a0) -> u64 = "molt_dataclasses_hash_fn__molt_context_b975588d9db84349",
         DataclassesInit(a0, a1, a2) -> u64 = "molt_dataclasses_init__molt_context_b975588d9db84349",
         DataclassesInitGlobals(a0) -> u64 = "molt_dataclasses_init_globals__molt_context_b975588d9db84349",
-        DataclassesIsDataclass(a0) -> u64 = "molt_dataclasses_is_dataclass__molt_context_b975588d9db84349",
-        DataclassesMakeDataclass(a0, a1, a2, a3, a4, a5, a6) -> u64 = "molt_dataclasses_make_dataclass__molt_context_b975588d9db84349",
-        DataclassesReplace(a0, a1, a2, a3, a4) -> u64 = "molt_dataclasses_replace__molt_context_b975588d9db84349",
-        DataclassesRepr(a0) -> u64 = "molt_dataclasses_repr__molt_context_b975588d9db84349",
-        DataclassesSetFieldMetadata(a0, a1) -> u64 = "molt_dataclasses_set_field_metadata__molt_context_b975588d9db84349",
         DataclassesSetInitTemplate(a0, a1, a2) -> u64 = "molt_dataclasses_set_init_template__molt_context_b975588d9db84349",
         #[cfg(feature = "stdlib_serial")]
         DateFromisocalendar(a0, a1, a2) -> u64 = "molt_date_fromisocalendar__molt_context_b975588d9db84349",
@@ -3355,6 +3376,7 @@ macro_rules! attached_word_targets {
         OperatorImod(a0, a1) -> u64 = "molt_operator_imod__molt_context_b975588d9db84349",
         OperatorImul(a0, a1) -> u64 = "molt_operator_imul__molt_context_b975588d9db84349",
         OperatorIndex(a0) -> u64 = "molt_operator_index__molt_context_b975588d9db84349",
+        OperatorIndexof(a0, a1) -> u64 = "molt_operator_indexof__molt_context_b975588d9db84349",
         OperatorInvert(a0) -> u64 = "molt_operator_invert__molt_context_b975588d9db84349",
         OperatorIor(a0, a1) -> u64 = "molt_operator_ior__molt_context_b975588d9db84349",
         OperatorIpow(a0, a1) -> u64 = "molt_operator_ipow__molt_context_b975588d9db84349",
@@ -4517,8 +4539,9 @@ macro_rules! attached_word_targets {
         TypingCast(a0, a1) -> u64 = "molt_typing_cast__molt_context_b975588d9db84349",
         TypingGetArgs(a0) -> u64 = "molt_typing_get_args__molt_context_b975588d9db84349",
         TypingGetOrigin(a0) -> u64 = "molt_typing_get_origin__molt_context_b975588d9db84349",
-        TypingPrivatePayload(a0) -> u64 = "molt_typing_private_payload__molt_context_b975588d9db84349",
+        TypingIdfunc(a0) -> u64 = "molt_typing_idfunc__molt_context_b975588d9db84349",
         TypingTypeParam(a0, a1) -> u64 = "molt_typing_type_param__molt_context_b975588d9db84349",
+        TypingTypes() -> u64 = "molt_typing_types__molt_context_b975588d9db84349",
         #[cfg(feature = "stdlib_text")]
         UnicodedataBidirectional(a0) -> u64 = "molt_unicodedata_bidirectional__molt_context_b975588d9db84349",
         #[cfg(feature = "stdlib_text")]

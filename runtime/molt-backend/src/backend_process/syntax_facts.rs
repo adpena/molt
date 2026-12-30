@@ -39,6 +39,40 @@ use super::protocol::schema_generated::{
     UnicodeEncodeErrorArgs,
 };
 
+impl From<&molt_discovery::ParseRefusal> for SyntaxRefusal {
+    fn from(error: &molt_discovery::ParseRefusal) -> Self {
+        Self {
+            kind: SyntaxRefusalKind::Parse,
+            message: format!("{error:?}"),
+            lineno: 0,
+            col_offset: 0,
+            end_lineno: 0,
+            end_col_offset: 0,
+            encoding_error: None,
+        }
+    }
+}
+
+impl From<&molt_discovery::symtable::SymtableError> for SyntaxRefusal {
+    fn from(error: &molt_discovery::symtable::SymtableError) -> Self {
+        let (kind, col_offset) = match error.kind {
+            SymtableErrorKind::Syntax => (SyntaxRefusalKind::SymbolTable, 0),
+            SymtableErrorKind::ModuleScopeNonlocal { column } => {
+                (SyntaxRefusalKind::ModuleScopeNonlocal, column)
+            }
+        };
+        Self {
+            kind,
+            message: error.message.clone(),
+            lineno: error.line,
+            col_offset,
+            end_lineno: 0,
+            end_col_offset: 0,
+            encoding_error: None,
+        }
+    }
+}
+
 impl From<&CodegenRefusal> for SyntaxRefusal {
     fn from(refusal: &CodegenRefusal) -> Self {
         let (kind, position, message, encoding_error) = match refusal {
@@ -93,6 +127,44 @@ impl PendingRecords {
     }
 }
 
+/// Independent work on held sources. The common single-source request
+/// stays inline. A worker claims only an index, never the session, and the
+/// caller publishes results in request order after all readers have exited.
+pub(super) fn source_wave<I: Sync, O: Send>(
+    owners: &mut OwnerSession,
+    inputs: &[I],
+    project: impl Fn(&I) -> O + Sync,
+) -> Vec<O> {
+    if inputs.len() <= 1 || owners.syntax_parallelism() == 1 {
+        return inputs.iter().map(project).collect();
+    }
+    let workers = owners.syntax_parallelism().min(inputs.len());
+    let slots: Vec<_> = inputs.iter().map(|_| Mutex::new(None)).collect();
+    let next = AtomicUsize::new(0);
+    let run = || loop {
+        let index = next.fetch_add(1, Ordering::Relaxed);
+        let Some(input) = inputs.get(index) else {
+            break;
+        };
+        let answer = project(input);
+        *slots[index].lock().expect("result slot") = Some(answer);
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..workers {
+            scope.spawn(run);
+        }
+        run();
+    });
+    slots
+        .into_iter()
+        .map(|slot| {
+            slot.into_inner()
+                .expect("result slot")
+                .expect("every source is described")
+        })
+        .collect()
+}
+
 /// Answer one wave, or refuse a malformed request.
 pub(crate) fn serve_syntax_facts(
     request: &SyntaxFactsRequest,
@@ -123,37 +195,9 @@ pub(crate) fn serve_syntax_facts(
             .join(super::SOURCE_PUBLICATION_PRODUCER)
             .join(format!("py3{}", target.minor()))
     });
-    let described: Vec<Described> = if request.sources.len() == 1 {
-        // A one-source wave is most waves: no thread to wake.
-        vec![describe(&request.sources[0], target, store.as_deref())]
-    } else {
-        let slots: Vec<Mutex<Option<Described>>> =
-            request.sources.iter().map(|_| Mutex::new(None)).collect();
-        let next = AtomicUsize::new(0);
-        let workers = owners.syntax_parallelism().min(request.sources.len());
-        std::thread::scope(|scope| {
-            for _ in 0..workers {
-                scope.spawn(|| {
-                    loop {
-                        let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(source) = request.sources.get(index) else {
-                            break;
-                        };
-                        let result = describe(source, target, store.as_deref());
-                        *slots[index].lock().expect("result slot") = Some(result);
-                    }
-                });
-            }
-        });
-        slots
-            .into_iter()
-            .map(|slot| {
-                slot.into_inner()
-                    .expect("result slot")
-                    .expect("every source is described")
-            })
-            .collect()
-    };
+    let described = source_wave(owners, &request.sources, |source| {
+        describe(source, target, store.as_deref())
+    });
     if let Some(operation) = request.operation {
         owners.begin(operation);
     }
@@ -365,14 +409,44 @@ fn select_declarations(
             .iter()
             .map(|root| root.as_str().into())
             .collect();
-        let functions = syntax
-            .select_support(&roots)
-            .map_err(ProgramSourceRefusal::UnknownSupportRoots)?;
-        if let (Some(names), Some(functions)) = (names, functions) {
-            names.functions = function_facts(functions);
+        if let Some(names) = names {
+            if let Some(functions) = syntax
+                .select_support(&roots)
+                .map_err(ProgramSourceRefusal::UnknownSupportRoots)?
+            {
+                names.functions = function_facts(functions);
+            }
+        } else {
+            syntax
+                .prune_support(&roots)
+                .map_err(ProgramSourceRefusal::UnknownSupportRoots)?;
         }
     }
     Ok(())
+}
+
+/// The image solver consumes the canonical executable source directly.
+/// Check the original lexical result before pruning can report a root error.
+#[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
+pub(super) fn bind_image_source(
+    syntax: ProgramSyntax,
+    support_roots: &[String],
+) -> Result<ProgramSource, ProgramSourceRefusal> {
+    syntax
+        .symbol_table()
+        .map_err(|error| ProgramSourceRefusal::SymbolTable(error.clone()))?;
+    executable_source(syntax.into_canonical(), support_roots, None)
+}
+
+fn executable_source(
+    mut syntax: CanonicalProgramSyntax,
+    support_roots: &[String],
+    names: Option<&mut ModuleNamesFacts>,
+) -> Result<ProgramSource, ProgramSourceRefusal> {
+    select_declarations(&mut syntax, support_roots, names)?;
+    syntax
+        .into_program()
+        .map_err(|e| ProgramSourceRefusal::SymbolTable(e.1))
 }
 
 pub(super) fn bind_declared_source(
@@ -382,12 +456,9 @@ pub(super) fn bind_declared_source(
     let names = syntax
         .declarations()
         .map_err(|error| ProgramSourceRefusal::SymbolTable(error.clone()))?;
-    let mut syntax = syntax.into_canonical();
+    let syntax = syntax.into_canonical();
     let mut names = canonical_declarations(&syntax, names);
-    select_declarations(&mut syntax, support_roots, Some(&mut names))?;
-    let program = syntax
-        .into_program()
-        .map_err(|e| ProgramSourceRefusal::SymbolTable(e.1))?;
+    let program = executable_source(syntax, support_roots, Some(&mut names))?;
     Ok((program, names))
 }
 
@@ -408,15 +479,7 @@ fn compute(
     let syntax = match ProgramSyntax::parse(text, target) {
         Ok(syntax) => syntax,
         Err(error) => {
-            let refusal = SyntaxRefusal {
-                kind: SyntaxRefusalKind::Parse,
-                message: format!("{error:?}"),
-                lineno: 0,
-                col_offset: 0,
-                end_lineno: 0,
-                end_col_offset: 0,
-                encoding_error: None,
-            };
+            let refusal = SyntaxRefusal::from(&error);
             return (record(None, None, Some(refusal), None), None);
         }
     };
@@ -433,21 +496,7 @@ fn compute(
             }
         }
         Err(error) => {
-            let (kind, col_offset) = match error.kind {
-                SymtableErrorKind::Syntax => (SyntaxRefusalKind::SymbolTable, 0),
-                SymtableErrorKind::ModuleScopeNonlocal { column } => {
-                    (SyntaxRefusalKind::ModuleScopeNonlocal, column)
-                }
-            };
-            let refusal = SyntaxRefusal {
-                kind,
-                message: error.message.clone(),
-                lineno: error.line,
-                col_offset,
-                end_lineno: 0,
-                end_col_offset: 0,
-                encoding_error: None,
-            };
+            let refusal = SyntaxRefusal::from(error);
             (None, Some(refusal), None)
         }
     };
@@ -598,7 +647,6 @@ fn function_facts(functions: Vec<ModuleFunction>) -> Vec<ModuleFunctionFacts> {
 fn names_facts(names: ModuleNames, publications: ModulePublications) -> ModuleNamesFacts {
     ModuleNamesFacts {
         functions: function_facts(names.functions),
-        transfer_owners: names.transfer_owners.into_iter().map(source_key).collect(),
         universe: names.universe.into_iter().map(String::from).collect(),
         initializer_bindings: names
             .initializer_bindings
@@ -666,13 +714,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn retain_callable_source_even_without_discovery_transfers() {
+    fn retain_callable_source_with_the_declared_names() {
         let request =
             inline_test_request("def choose(x):\n    if x: return transform(x)\n    return x\n");
         let store = tempfile::tempdir().unwrap();
         let described = describe(&request.sources[0], TargetMinor::Py315, Some(store.path()));
         let facts = described.result.facts.unwrap();
-        assert!(facts.names.unwrap().transfer_owners.is_empty());
+        assert!(facts.names.is_some());
         assert!(described.program.is_some());
     }
 

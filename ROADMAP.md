@@ -52,16 +52,81 @@ owns the current work and evidence.
   allocation can execute directly and unreachable code can leave the image.
   Use independent CPython controls for mutation, exceptions, identity, lifetime
   and extension boundaries. Measure emitted code against the C reference.
+  Carry the [same provider and argument facts](docs/design/discovery_value_flow.md#call-operands-and-provider-demand-hf-981-2026-12-27)
+  through import discovery, binding and emission. Check forwarded calls,
+  callbacks and edits against the linked program before removing a dependency.
   See [whole-program type flow](docs/design/foundation/78_whole_program_type_flow.md)
   and [call anatomy](docs/design/foundation/call_anatomy.md).
+- **Switch the frontend once.** The [Rust pipeline](docs/design/rust_compiler_pipeline.md#the-switch-adopted-2026-12-23)
+  must carry hello and the flagship workloads through whole-image binding,
+  sealing and judgment. Require the same reachable modules, bodies,
+  [native calls](docs/design/discovery_value_flow.md#native-calls-through-open-values-hf-1445)
+  and refusals under different work orders. Compare [computed module names](docs/design/discovery_value_flow.md#computed-module-names-hf-1445)
+  with CPython requests. Both Rust orders can miss the same provider.
+  The isolated one-field import reaches all eight Spark providers.
+  Require the unchanged SQLGlot driver to reach them through splitting,
+  unpacking and stripping. [Demand for formatted strings](docs/design/discovery_value_flow.md#demand-for-formatted-strings-hf-1445)
+  now controls when the solver assembles exact names.
+  [Caller-specific results](docs/design/discovery_value_flow.md#caller-specific-results-hf-1445)
+  preserve the selected provider through copies and one-field formats.
+  [Copy cycle discovery](docs/design/discovery_value_flow.md#copy-cycles-in-a-region-hf-1445)
+  now checks endpoint order before building a region graph. Measure
+  the cost through the product entry point when it consumes these facts.
+  [Ordered tuple assignment](docs/design/discovery_value_flow.md#ordered-tuple-assignment-hf-1445)
+  preserves immutable positions and starred middles.
+  [Ordered operands](docs/design/discovery_value_flow.md#ordered-operands-in-sequence-displays-hf-1445)
+  now preserve positions through literal spreads and immediate list
+  unpacking. All 48 reads through list names or aliases in the display
+  matrix still included extra providers. Prove which
+  [mutable writes](docs/design/discovery_value_flow.md#mutable-reads-between-writes-hf-1445)
+  reach each read. Unpacking between stores can miss the prior value
+  in both work orders. Extend caller results through helpers and captures.
+  Reject extra providers while retaining imports and other effects
+  from calls whose results go unused.
+  [Indexed global writes](docs/design/discovery_value_flow.md#indexed-global-writes-hf-1445)
+  now share one source per name. [Sharing repeated set deliveries](docs/design/discovery_value_flow.md#sharing-repeated-set-deliveries-hf-1445)
+  reduced set capacity from 2.49 GB to 1.70 GB at matched work on
+  Flask. [Ranked insertion](docs/design/discovery_value_flow.md#ranked-insertion-in-sparse-sets-hf-1445)
+  then cut word movement by 31% on the same unfinished prefix.
+  [Ordered copy destinations](docs/design/discovery_value_flow.md#ordered-copy-destinations-hf-1445)
+  cut peak allocations during binding by 19.6–26.3 MB on functools
+  and SQLGlot. In twelve optimized SQLGlot backend pairs, median
+  wall time fell 7.75%, CPU time 7.64% and peak memory 5.23%.
+  The development build was slower. Both builds refused the image.
+  Writes through arbitrary frames' locals accounted for
+  62% of word movement on that unfinished Flask prefix.
+  [Independent delivery histories](docs/design/discovery_value_flow.md#independent-delivery-histories-hf-1445)
+  then cut set capacity from 1.70 GB to 1.15 GB and word movement
+  by 10.1% at the same checkpoint. SQLGlot timing was mixed.
+  Preserve later writes and the order in which readers see them.
+  Finish Flask within budget and check product time and peak memory
+  on both schedules before switching frontends.
+  Check [direct and retained binding](docs/design/discovery_value_flow.md#binding-a-complete-image-in-place)
+  against the same facts after a provider changes, disappears or returns.
+  Keep [Rust initializer ownership and whole-image admission](docs/design/rust_compiler_pipeline.md#rust-initializer-ownership-and-image-admission-hf-981-hf-1487-2026-12-27)
+  separate in qualification. Check owners against the admitted plan and
+  per-module work against the bodies delivered to assembly. Reject a return
+  to Python lowering on the Rust workloads. For relative imports, distinguish
+  a known package write from proof that no other writer can change the
+  target. Require the linked guest to follow CPython when a write
+  to `__package__` changes the target and when that edit is reversed.
+  Keep [source-located refusals](docs/design/discovery_value_flow.md#import-cause-storage-and-order)
+  for unknown writers. Require zero root refusals and successful publication
+  on hello and the flagships before retiring Python lowering.
 - **Reuse the work that survives an edit.** Keep the dependencies of a semantic
   summary, optimized body, target object and linked product explicit. Changing a
   callee's body invalidates callers that inline it. A caller that reads only an
   unchanged return or effect summary keeps that analysis. Carry these identities
   through installed builds, worktrees and CI. Measure cold builds, representative
   leaf edits and the immediate unchanged rebuild independently of the runtime
-  performance of the resulting programs.
-  See [build early cutoff](docs/design/build_early_cutoff.md) and
+  performance of the resulting programs. Count [early refusals, decoded
+  bodies and unopened hits](docs/design/discovery_value_flow.md#reuse-before-body-decoding)
+  separately. Verify when the backend reuses an
+  object, compare its bytes with a fresh build and require an observable edit
+  to change the linked result. Track peak memory, working set and encoded
+  size separately from elapsed time. See the [compiler throughput milestones](docs/design/rust_compiler_pipeline.md#throughput-milestones),
+  [build early cutoff](docs/design/build_early_cutoff.md),
+  [Rust edit feedback experiment](docs/design/build_early_cutoff.md#carnage-and-local-rust-edit-feedback) and
   [performance measurement](tools/PERF_AUTHORITY.md#finding-the-limiter).
 - **Qualify [disposable builders](docs/design/storage_authority.md#disposable-builders-no-resident-state-on-a-farm-host-2026-12-11).**
   Compare restored, warm and cold runs for heavy compiler builds and a full
@@ -92,6 +157,11 @@ for missing semantics, performance and extension interoperability. Qualify
 those workloads through the installed product as their dependencies close.
 See the [application coverage and template boundary](docs/design/foundation/69_benchmark_corpus_union_and_dynamic_calibration.md#p0-delivery-workloads)
 and the [generated-code quality protocol](docs/spec/areas/perf/0008-benchmarking.md#4-generated-code-quality).
+
+Use the same typed assumptions to [avoid reopening unchanged bodies](docs/design/discovery_value_flow.md#reuse-before-body-decoding)
+and explain the code left in a hot path. Check [linked code identity](docs/design/optimization_evidence_registry.md#zerolang-as-an-independent-reader)
+on the first measured regression before adding profiling infrastructure.
+Keep external readers optional and off the build path.
 
 ### Typed identity comes first
 

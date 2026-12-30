@@ -124,6 +124,70 @@ fn repeated_source_admission_requires_the_same_view_and_analysis() {
 }
 
 #[test]
+fn image_admits_sources_without_graph_revisions() {
+    use image::ImageSearch;
+    use molt_discovery::flow::solve::{Load, Sources, Use};
+
+    let scratch = tempfile::tempdir().unwrap();
+    let cwd = fs::canonicalize(scratch.path()).unwrap();
+    let entry = cwd.join("app.py");
+    fs::write(&entry, "import dep\n").unwrap();
+    fs::write(cwd.join("dep.py"), "def f():\n    return 42\n").unwrap();
+    let plan = SearchPlan::new(vec![cwd.clone()]);
+    let target = TargetMinor::Py315;
+    let mut resolver = FilesystemResolver::new(&cwd, target).unwrap();
+    let mut session = OwnerSession::default();
+    with_sources(
+        &mut session,
+        &mut resolver,
+        DiscoveryRequest {
+            plan: &plan,
+            entries: vec![DiscoveryEntry::File(entry)],
+            support: SupportRoots::default(),
+            target,
+            platform: None,
+            prior: None,
+            fixed: &BTreeMap::new(),
+            admission: &SourceAdmissionPolicy::default(),
+            sdk_sources: SdkSources::Checkout(None),
+            plan_lowering: true,
+            diagnostic_authority: [0; 32],
+        },
+        |name, _, _| Ok(Some(unsealed(name))),
+        |_| panic!("valid sources"),
+        |mut search: SourceSearch<'_, _, image::ImageInput>, roots| {
+            let Load::Source(app) = search.load(&roots.entry_names[0], Use::Root) else {
+                panic!("missing entry");
+            };
+            let Load::Source(dep) = search.load("dep", Use::Import(app.id)) else {
+                panic!("missing import");
+            };
+            let Load::Source(again) = search.load("dep", Use::Import(app.id)) else {
+                panic!("lost import");
+            };
+            assert_ne!(app.id, dep.id);
+            assert_eq!(dep.id, again.id);
+            assert!(Arc::ptr_eq(&dep.source, &again.source));
+            assert!(search.stage.work.is_empty());
+            assert!(matches!(
+                search.load("late", Use::Import(app.id)),
+                Load::Absent
+            ));
+            search.unchanged()?;
+            fs::write(cwd.join("late.py"), "pass\n").unwrap();
+            assert_eq!(
+                search.unchanged().unwrap_err(),
+                "filesystem provider changed during build: late"
+            );
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(session.revisions.parses, 2);
+    assert!(session.revisions.slots.is_empty());
+}
+
+#[test]
 fn excluded_sources_stay_unopened_and_keep_their_provider_fence() {
     let scratch = tempfile::tempdir().unwrap();
     let cwd = fs::canonicalize(scratch.path()).unwrap();
@@ -195,9 +259,9 @@ fn profile_roots_and_reached_spawn_share_the_execution_graph() {
         fs::write(cwd.join(package).join("__init__.py"), "pass\n").unwrap();
     }
     for (path, source) in [
-        ("included/child.py", "pass\n"),
+        ("included/child.py", "import foundation\n"),
         ("foundation.py", "import core_dependency\n"),
-        ("core_dependency.py", "pass\n"),
+        ("core_dependency.py", "import foundation\n"),
         ("multiprocessing_extra.py", "pass\n"),
         ("multiprocessing/spawn.py", "import spawn_dependency\n"),
         ("spawn_dependency.py", "pass\n"),
@@ -290,7 +354,32 @@ fn profile_roots_and_reached_spawn_share_the_execution_graph() {
     assert!(!cold.sources["foundation"].input.premise.namespace_reflected);
     assert!(!names.contains("multiprocessing"));
     assert!(!cold.support_roots.contains_key(&SupportRole::Spawn));
-    assert!(cold.lowering_projection().is_some());
+    let projected = cold.lowering_projection().unwrap();
+    let names_at = |slots: &[u32]| {
+        slots
+            .iter()
+            .map(|&slot| projected.closure_names[slot as usize].as_str())
+            .collect::<BTreeSet<_>>()
+    };
+    let reason = |role| {
+        projected
+            .reachability
+            .iter()
+            .find(|row| row.role == role)
+            .unwrap()
+    };
+    let core_reason = reason(wire::ProgramRootRole::Core);
+    assert_eq!(names_at(&core_reason.roots), BTreeSet::from(["foundation"]));
+    assert_eq!(
+        names_at(&core_reason.reached),
+        BTreeSet::from(["core_dependency"])
+    );
+    let explicit_reached = names_at(&reason(wire::ProgramRootRole::Explicit).reached);
+    assert!(explicit_reached.contains("foundation"));
+    assert!(explicit_reached.contains("core_dependency"));
+    assert!(!explicit_reached.contains("multiprocessing_extra"));
+    assert!(!names_at(&projected.requests).contains("app"));
+    assert!(names_at(&projected.requests).contains("included.child"));
 
     fs::write(&path, format!("{dormant}invoke()\n")).unwrap();
     resolver.synchronize(std::slice::from_ref(&path)).unwrap();
@@ -474,8 +563,13 @@ fn assert_refused_package_blocks_child(entry_text: &str, plan_lowering: bool) {
         };
         assert_eq!(module.name, "app");
         assert_eq!(module.source.key, first.sources["app"].input.key);
-        assert_eq!(module.dependencies, ["broken"]);
-        assert!(module.provider_queries.is_empty());
+        assert_eq!(projection.dependency_edges, 1);
+        assert_eq!(module.cost, entry_text.len() as u64 + 512);
+        let [refusal] = projection.requests[..] else {
+            panic!("one refused provider")
+        };
+        assert_eq!(projection.closure_names[refusal as usize], "broken");
+        assert_eq!(projection.reachability[0].reached, [refusal]);
     }
 
     let unchanged = run(
@@ -545,9 +639,14 @@ fn assert_refused_package_blocks_child(entry_text: &str, plan_lowering: bool) {
         assert_eq!(lowering.dependencies[&app], BTreeSet::from([parent, child]));
         assert_eq!(repaired.program.demand().modules.len(), 1);
         let projection = repaired.lowering_projection().unwrap();
+        assert_eq!(projection.modules[0].cost, entry_text.len() as u64 + 1024);
         assert_eq!(
-            projection.modules[0].dependencies,
-            ["broken", "broken.child"]
+            projection
+                .requests
+                .iter()
+                .map(|&slot| projection.closure_names[slot as usize].as_str())
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from(["broken", "broken.child"])
         );
     }
 }
@@ -1496,45 +1595,64 @@ fn selected_sdk_package_keeps_one_root_and_validates_only_that_scope() {
             "process_bridge".into(),
             FixedProvider::NativeArtifact {
                 digest: Some([1; 32]),
-                support: Arc::default(),
                 runtime_imports: Arc::from([module_name("process_support").unwrap()]),
             },
         ),
         ("frozen_helper".into(), FixedProvider::RuntimeOnly),
         ("target_refused".into(), FixedProvider::PolicyExcluded),
     ]);
-    let run = |session: &mut OwnerSession, resolver: &mut FilesystemResolver, prior, expected| {
-        let members = BTreeMap::from([
-            (
-                PathBuf::from("sealed/__init__.py"),
-                Sha256::digest(b"pass\n").into(),
-            ),
-            (PathBuf::from("sealed/available.py"), expected),
-        ]);
-        discover(
-            session,
-            resolver,
-            DiscoveryRequest {
-                support: SupportRoots::default(),
-                plan: &plan,
-                entries: vec![DiscoveryEntry::File(entry.clone())],
-                target,
-                platform: None,
-                prior,
-                fixed: &fixed,
-                admission: &SourceAdmissionPolicy::default(),
-                sdk_sources: SdkSources::Installed {
-                    root: &sdk,
-                    members: &members,
+    let with_pin =
+        |session: &mut OwnerSession, resolver: &mut FilesystemResolver, prior, expected, pin| {
+            let members = BTreeMap::from([
+                (
+                    PathBuf::from("sealed/__init__.py"),
+                    Sha256::digest(b"pass\n").into(),
+                ),
+                (PathBuf::from("sealed/available.py"), expected),
+            ]);
+            discover(
+                session,
+                resolver,
+                DiscoveryRequest {
+                    support: SupportRoots::default(),
+                    plan: &plan,
+                    entries: vec![DiscoveryEntry::File(entry.clone())],
+                    target,
+                    platform: None,
+                    prior,
+                    fixed: &fixed,
+                    admission: &SourceAdmissionPolicy::default(),
+                    sdk_sources: SdkSources::Installed {
+                        root: &sdk,
+                        members: &members,
+                    },
+                    plan_lowering: true,
+                    diagnostic_authority: [0; 32],
                 },
-                plan_lowering: true,
-                diagnostic_authority: [0; 32],
-            },
-            |name, _, _| Ok(Some(unsealed(name))),
-            |_| panic!("valid sources must never need a diagnostic"),
-        )
+                |name, _, _| {
+                    let mut policy = unsealed(name);
+                    if name == "sealed.available" {
+                        policy.pinned = pin;
+                    }
+                    Ok(Some(policy))
+                },
+                |_| panic!("valid sources must never need a diagnostic"),
+            )
+        };
+    let run = |session: &mut OwnerSession, resolver: &mut FilesystemResolver, prior, expected| {
+        with_pin(session, resolver, prior, expected, None)
     };
-    let answer = run(&mut session, &mut resolver, None, expected).unwrap();
+    let answer = with_pin(&mut session, &mut resolver, None, expected, Some(expected)).unwrap();
+    for prior in [None, Some(&answer)] {
+        assert_eq!(
+            with_pin(&mut session, &mut resolver, prior, expected, Some([0; 32])).err(),
+            Some(DiscoveryError::Input(format!(
+                "conflicting source digests for sealed.available at {}",
+                available.display()
+            )))
+        );
+    }
+
     let root = answer.sources["app"].input.id;
     assert_eq!(
         answer.sources["ordinary"].capture.path(),

@@ -11,6 +11,16 @@ from collections.abc import Sequence
 _DOTTED_MODULE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
 
 
+def module_prefixes(name: str) -> tuple[str, ...]:
+    """A dotted import visits its parents in order, then the named module."""
+    end = name.find(".")
+    parents: list[str] = []
+    while end != -1:
+        parents.append(name[:end])
+        end = name.find(".", end + 1)
+    return (*parents, name)
+
+
 def included_module_name(value: object, *, source: str) -> str:
     """Validate a dynamic build root under the CLI's ASCII dotted grammar."""
     if not isinstance(value, str) or not _DOTTED_MODULE_NAME.fullmatch(value):

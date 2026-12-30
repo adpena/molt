@@ -163,7 +163,12 @@ fn hex_digest_lists_round_trip_and_refuse_malformed_text() {
 #[test]
 fn a_complete_lease_reproduces_the_program_in_order() {
     let source = three_functions();
-    let lease = encode_complete_lease(&source).unwrap();
+    let mut lease = Vec::new();
+    write_complete_lease(&source, &mut lease).unwrap();
+    // The buffer can accept all bytes and fail only on the final flush.
+    let mut short = vec![0; lease.len() - 1];
+    assert!(write_complete_lease(&source, &mut short.as_mut_slice()).is_err());
+    assert_eq!(short, lease[..short.len()]);
     let program = decode(&lease).unwrap();
     assert_eq!(
         program.digests(),
@@ -239,6 +244,42 @@ fn a_resolved_call_has_one_wire_identity_across_program_orders() {
         assert!(message.contains("molt_main"), "{message}");
         assert!(message.contains("a document-local callee"), "{message}");
     }
+}
+
+#[test]
+fn complete_compiler_program_binds_in_place_like_a_lease() {
+    let mut source = three_functions();
+    let mut call = op(crate::OpKind::Call);
+    call.s_value = Some("helper_a".to_owned());
+    source.ir.functions[0].ops.insert(0, call);
+    for target in [1, 2] {
+        let input = source.clone();
+        let operations = input.ir.functions[0].ops.as_ptr();
+        let leased = decode(&encode_complete_lease(&input).unwrap())
+            .unwrap()
+            .into_complete_document()
+            .unwrap();
+        let direct = resolve_compiler_document(input).unwrap();
+        let caller = &direct.ir.functions[0];
+        assert_eq!(caller.ops.as_ptr(), operations);
+        assert_eq!(caller.ops[0].callee, Some(crate::FunctionId(target)));
+        assert_eq!(
+            encode_complete_lease(&direct).unwrap(),
+            encode_complete_lease(&leased).unwrap()
+        );
+        assert!(
+            resolve_compiler_document(direct)
+                .unwrap_err()
+                .contains("document-local callee")
+        );
+        source.ir.functions.swap(1, 2);
+    }
+    source.ir.functions[2] = source.ir.functions[1].clone();
+    assert!(
+        resolve_compiler_document(source)
+            .unwrap_err()
+            .contains("multiple owners")
+    );
 }
 
 #[test]
@@ -326,7 +367,22 @@ fn mixed_program_refuses_distinct_bodies_claiming_the_same_symbol() {
 #[test]
 fn a_partial_lease_names_exactly_the_positions_it_cannot_fill() {
     let source = three_functions();
-    let lease = encode_lease(&source, |position| position == 1).unwrap();
+    let next = std::cell::Cell::new(0);
+    let lease = encode_lease(&source, |position| {
+        assert_eq!(position, next.replace(position + 1));
+        position == 1
+    })
+    .unwrap();
+    assert_eq!(next.get(), source.ir.functions.len());
+    let missing = encode_lease(&source, |_| false).unwrap();
+    let missing = decode(&missing).unwrap();
+    assert_eq!(missing.digests(), lease_function_digests(&source).unwrap());
+    assert!(
+        missing
+            .digests()
+            .iter()
+            .all(|digest| !missing.ships(digest))
+    );
     let program = decode(&lease).unwrap();
     let digests = program.digests().to_vec();
     assert!(!program.ships(&digests[0]) && program.ships(&digests[1]));
@@ -542,10 +598,11 @@ fn bodies_pass_their_own_contract_on_admission_and_programs_on_assembly() {
         function("callee", vec![op(crate::OpKind::RetVoid)]),
     ]);
     let program = decode(&encode_complete_lease(&source).unwrap()).unwrap();
+    let direct = resolve_compiler_document(source).unwrap_err();
     match program.assemble(|_, _| None) {
         Err(ProgramAssemblyError::Invalid(reason)) => {
             assert!(
-                reason.contains("targets non-inherited function `callee`"),
+                reason == direct && reason.contains("targets non-inherited function `callee`"),
                 "{reason}"
             )
         }
@@ -560,6 +617,11 @@ fn bodies_pass_their_own_contract_on_admission_and_programs_on_assembly() {
             ..crate::OpIR::new(crate::OpKind::Ret)
         }],
     )]);
+    assert!(
+        resolve_compiler_document(void_with_value.clone())
+            .unwrap_err()
+            .contains("invalid SimpleIR contract")
+    );
     let error = decode(&encode_complete_lease(&void_with_value).unwrap())
         .err()
         .unwrap();

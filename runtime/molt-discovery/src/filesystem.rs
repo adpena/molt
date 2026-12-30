@@ -1,23 +1,22 @@
 //! Runtime filesystem providers from Astral's retained module resolver.
 //!
-//! Molt selects the target and ordered roots. Astral resolves Python source,
-//! package initializers and the ordered portions of namespace packages.
+//! ty validates search roots and names. Both import syntax and dynamic
+//! strings walk the same Ruff directory inputs in runtime precedence order.
 
 use std::borrow::Cow;
-use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use ruff_db::files::{File, FileError, Files, system_path_to_directory, system_path_to_file};
+use ruff_db::files::{
+    File, FileError, Files, directory_listing, system_path_to_directory, system_path_to_file,
+};
+use ruff_db::system::FileType;
 use ruff_db::system::{OsSystem, System, SystemPath, SystemPathBuf};
 use ruff_db::vendored::VendoredFileSystem;
-use ruff_python_ast::PythonVersion;
 pub use ty_module_resolver::ModuleName;
-use ty_module_resolver::{
-    FallibleStrategy, ModuleResolveMode, ResolverEnvironment, SearchPathSettings,
-    SearchPathSettingsError, SearchPaths, resolve_real_module_confident,
-};
+use ty_module_resolver::{FallibleStrategy, SearchPathSettings, SearchPathSettingsError};
 
 use crate::TargetMinor;
 
@@ -80,7 +79,6 @@ pub enum LookupError {
     InvalidPackageRule(String),
     InvalidPackageAlias(String),
     NonUtf8Path(PathBuf),
-    UnavailableRuntimeLocation,
     EntryFile {
         path: PathBuf,
         error: std::io::Error,
@@ -94,9 +92,6 @@ impl fmt::Display for LookupError {
             Self::InvalidPackageRule(name) => write!(out, "invalid lookup package root {name:?}"),
             Self::InvalidPackageAlias(name) => write!(out, "invalid lookup package alias {name:?}"),
             Self::NonUtf8Path(path) => write!(out, "non-UTF-8 resolver path {}", path.display()),
-            Self::UnavailableRuntimeLocation => {
-                out.write_str("resolved provider has no runtime filesystem location")
-            }
             Self::EntryFile { path, error } => {
                 write!(out, "cannot select entry file {}: {error}", path.display())
             }
@@ -184,6 +179,7 @@ impl SearchPlan {
         cwd: &Path,
         selector: &Path,
         stdlib_root: Option<&Path>,
+        lookups: Option<&ProviderLookups>,
     ) -> Result<FileEntry, LookupError> {
         let path = cwd.join(selector);
         let file = path
@@ -257,7 +253,7 @@ impl SearchPlan {
         } else {
             utf8_component(&file, file.file_stem())?.to_owned()
         };
-        let package_root = script_package_root(&file)?
+        let package_root = script_package_root(&file, lookups)?
             .or_else(|| dotted_entry_package_root(&file, &name, is_package));
         Ok(FileEntry {
             name,
@@ -328,19 +324,47 @@ fn dotted_entry_package_root(file: &Path, name: &str, is_package: bool) -> Optio
     Some(directory.to_owned())
 }
 
-fn script_package_root(file: &Path) -> Result<Option<PathBuf>, LookupError> {
+fn script_package_root(
+    file: &Path,
+    lookups: Option<&ProviderLookups>,
+) -> Result<Option<PathBuf>, LookupError> {
     let mut root = None;
     for directory in file.ancestors().skip(1) {
         let initializer = directory.join("__init__.py");
         match initializer.metadata() {
-            Ok(metadata) if metadata.is_file() => root = Some(directory.to_owned()),
-            Ok(_) => break,
+            Ok(metadata) if metadata.is_file() => {
+                if let Some(lookups) = lookups {
+                    lookups.record(
+                        &initializer,
+                        ProviderCheck::Metadata,
+                        ProviderPathKind::File,
+                    );
+                }
+                root = Some(directory.to_owned());
+            }
+            Ok(_) => {
+                if let Some(lookups) = lookups {
+                    lookups.record(
+                        &initializer,
+                        ProviderCheck::Metadata,
+                        ProviderPathKind::Directory,
+                    );
+                }
+                break;
+            }
             Err(error)
                 if matches!(
                     error.kind(),
                     std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
                 ) =>
             {
+                if let Some(lookups) = lookups {
+                    lookups.record(
+                        &initializer,
+                        ProviderCheck::Metadata,
+                        ProviderPathKind::Absent,
+                    );
+                }
                 break;
             }
             Err(error) => {
@@ -365,10 +389,53 @@ fn utf8_component<'a>(
     })
 }
 
+/// Path premises observed while validating one graph. Do not attach these
+/// to the retained database: another request may use different search roots.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum ProviderPathKind {
+    /// Ruff could not enumerate a directory whose entries we needed. The
+    /// answer can be used for this build, but cannot certify a later one.
+    Unlisted,
+    Absent,
+    Directory,
+    File,
+}
+
+impl ProviderPathKind {
+    fn at(db: &ResolverDb, path: &SystemPath) -> Self {
+        match system_path_to_file(db, path) {
+            Ok(_) => Self::File,
+            Err(FileError::IsADirectory) => Self::Directory,
+            Err(FileError::NotFound) => Self::Absent,
+        }
+    }
+}
+
+/// CPython's FileFinder matches the package or module name exactly, but
+/// tests the initializer path with stat, even in an execute-only package.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum ProviderCheck {
+    Entry,
+    Metadata,
+}
+
+#[derive(Default)]
+pub struct ProviderLookups(RefCell<BTreeSet<(PathBuf, ProviderCheck, ProviderPathKind)>>);
+
+impl ProviderLookups {
+    pub fn into_paths(self) -> impl Iterator<Item = (PathBuf, ProviderCheck, ProviderPathKind)> {
+        self.0.into_inner().into_iter()
+    }
+
+    fn record(&self, path: &Path, check: ProviderCheck, kind: ProviderPathKind) {
+        self.0.borrow_mut().insert((path.to_owned(), check, kind));
+    }
+}
+
 pub struct FilesystemResolver {
     db: ResolverDb,
-    target: PythonVersion,
-    contexts: RefCell<HashMap<Vec<PathBuf>, SearchPaths>>,
+    target: TargetMinor,
+    contexts: RefCell<BTreeSet<Vec<PathBuf>>>,
 }
 
 impl FilesystemResolver {
@@ -380,10 +447,7 @@ impl FilesystemResolver {
                 files: Files::default(),
                 system: OsSystem::new(&cwd),
             },
-            target: PythonVersion {
-                major: 3,
-                minor: target.minor(),
-            },
+            target,
             contexts: RefCell::default(),
         })
     }
@@ -419,7 +483,7 @@ impl FilesystemResolver {
         // file input for the root itself.
         (self.db.files.try_system(&self.db, path).is_some()
             && system_path_to_directory(&self.db, path).is_ok())
-            || self.contexts.borrow().keys().flatten().any(|root| {
+            || self.contexts.borrow().iter().flatten().any(|root| {
                 if root.is_absolute() {
                     root.starts_with(path.as_std_path())
                 } else {
@@ -433,34 +497,27 @@ impl FilesystemResolver {
     }
 
     pub fn target(&self) -> TargetMinor {
-        TargetMinor::from_minor(self.target.minor).expect("admitted resolver target")
+        self.target
     }
 
-    fn environment(&self, scope: Vec<PathBuf>) -> Result<ResolverEnvironment<'_>, LookupError> {
-        use std::collections::hash_map::Entry;
-
+    fn register_roots(&self, scope: &[PathBuf]) -> Result<(), LookupError> {
         let mut contexts = self.contexts.borrow_mut();
-        let paths: &SearchPaths = match contexts.entry(scope) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
-                let paths = SearchPathSettings::new(
-                    entry
-                        .key()
-                        .iter()
-                        .map(|path| system_path(path))
-                        .collect::<Result<_, _>>()?,
-                )
+        if !contexts.contains(scope) {
+            let roots = scope
+                .iter()
+                .map(|path| system_path(path))
+                .collect::<Result<_, _>>()?;
+            SearchPathSettings::new(roots)
                 .to_search_paths(
                     &self.db.system,
                     ty_vendored::file_system(),
                     &FallibleStrategy,
                 )
-                .map_err(LookupError::SearchPaths)?;
-                paths.try_register_static_roots(&self.db);
-                entry.insert(paths)
-            }
-        };
-        Ok(ResolverEnvironment::new(&self.db, self.target, paths))
+                .map_err(LookupError::SearchPaths)?
+                .try_register_static_roots(&self.db);
+            contexts.insert(scope.to_vec());
+        }
+        Ok(())
     }
 
     /// All scopes borrow one revision. A scope registers its filesystem roots
@@ -481,7 +538,8 @@ impl FilesystemResolver {
                     let search = FilesystemSearch {
                         resolver: self,
                         roots: Cow::Owned(vec![self.cwd().join(root)]),
-                        environment: OnceCell::new(),
+                        registered: Cell::new(false),
+                        lookups: None,
                     };
                     (name.as_str(), search)
                 })
@@ -494,7 +552,8 @@ impl FilesystemResolver {
         FilesystemSearch {
             resolver: self,
             roots: Cow::Borrowed(roots),
-            environment: OnceCell::new(),
+            registered: Cell::new(false),
+            lookups: None,
         }
     }
 }
@@ -507,7 +566,15 @@ pub struct PlannedSearch<'db> {
     withheld: BTreeSet<&'db str>,
 }
 
-impl PlannedSearch<'_> {
+impl<'db> PlannedSearch<'db> {
+    pub fn observing(mut self, lookups: Option<&'db ProviderLookups>) -> Self {
+        self.default.lookups = lookups;
+        for search in self.orders.iter_mut().chain(self.aliases.values_mut()) {
+            search.lookups = lookups;
+        }
+        self
+    }
+
     /// Select the source entry for an explicit module request. Packages can
     /// supply a dedicated `__main__`; the ordinary source is the second choice.
     pub fn module_entry(&self, name: &ModuleName) -> Result<Option<ModuleEntry>, LookupError> {
@@ -569,7 +636,7 @@ impl PlannedSearch<'_> {
     fn resolve_alias(&self, name: &str) -> Result<FilesystemProvider, LookupError> {
         for prefix in package_prefixes(name) {
             if let Some(search) = self.aliases.get(prefix) {
-                let provider = search.root_provider(&search.roots[0])?;
+                let provider = search.root_provider(&search.roots[0], ProviderCheck::Metadata)?;
                 // A module file is no search root and has no submodule.
                 // Only a package directory has an environment.
                 if matches!(
@@ -586,7 +653,7 @@ impl PlannedSearch<'_> {
                     });
                 }
                 return if prefix == name {
-                    search.environment()?;
+                    search.register_roots()?;
                     Ok(provider)
                 } else {
                     search.resolve(&name[prefix.len() + 1..])
@@ -606,51 +673,90 @@ fn package_prefixes(name: &str) -> impl Iterator<Item = &str> {
 struct FilesystemSearch<'db> {
     resolver: &'db FilesystemResolver,
     roots: Cow<'db, [PathBuf]>,
-    environment: OnceCell<ResolverEnvironment<'db>>,
+    registered: Cell<bool>,
+    lookups: Option<&'db ProviderLookups>,
 }
 
-impl<'db> FilesystemSearch<'db> {
-    fn environment(&self) -> Result<ResolverEnvironment<'db>, LookupError> {
-        if let Some(environment) = self.environment.get() {
-            return Ok(*environment);
+impl FilesystemSearch<'_> {
+    fn register_roots(&self) -> Result<(), LookupError> {
+        if !self.registered.get() {
+            self.resolver.register_roots(&self.roots)?;
+            self.registered.set(true);
         }
-        let environment = self.resolver.environment(self.roots.to_vec())?;
-        Ok(*self.environment.get_or_init(|| environment))
+        Ok(())
     }
 
-    fn root_provider(&self, root: &Path) -> Result<FilesystemProvider, LookupError> {
+    /// Consult the exact entry like PathFinder, including on case-insensitive
+    /// hosts. A directory enumeration is shared across names and revisions.
+    /// Only an encountered symlink needs a separate target lookup.
+    fn path_kind(
+        &self,
+        path: &Path,
+        check: ProviderCheck,
+    ) -> Result<ProviderPathKind, LookupError> {
         let db = &self.resolver.db;
-        let package = root.join("__init__.py");
-        if system_path_to_file(db, system_path(&package)?).is_ok() {
-            return Ok(FilesystemProvider::Source {
-                file: package,
-                is_package: true,
-            });
+        let system = SystemPath::from_std_path(path)
+            .ok_or_else(|| LookupError::NonUtf8Path(path.to_owned()))?;
+        let kind = if check == ProviderCheck::Entry
+            && let Some((parent, name)) = system.parent().zip(system.file_name())
+        {
+            match directory_listing(db, parent) {
+                Ok(entries) => match entries.file_type(name) {
+                    Some(FileType::File) => ProviderPathKind::File,
+                    Some(FileType::Directory) => ProviderPathKind::Directory,
+                    Some(FileType::Symlink) => ProviderPathKind::at(db, system),
+                    None => ProviderPathKind::Absent,
+                },
+                Err(_) => {
+                    if let Some(lookups) = self.lookups
+                        && ProviderPathKind::at(db, parent) == ProviderPathKind::Directory
+                    {
+                        lookups.record(parent.as_std_path(), check, ProviderPathKind::Unlisted);
+                    }
+                    ProviderPathKind::Absent
+                }
+            }
+        } else {
+            ProviderPathKind::at(db, system)
+        };
+        if let Some(lookups) = self.lookups {
+            lookups.record(path, check, kind);
+        }
+        Ok(kind)
+    }
+
+    fn root_provider(
+        &self,
+        root: &Path,
+        check: ProviderCheck,
+    ) -> Result<FilesystemProvider, LookupError> {
+        let directory = self.path_kind(root, check)? == ProviderPathKind::Directory;
+        if directory {
+            let package = root.join("__init__.py");
+            if self.path_kind(&package, ProviderCheck::Metadata)? == ProviderPathKind::File {
+                return Ok(FilesystemProvider::Source {
+                    file: package,
+                    is_package: true,
+                });
+            }
         }
         let source = root.with_extension("py");
-        if system_path_to_file(db, system_path(&source)?).is_ok() {
+        if self.path_kind(&source, check)? == ProviderPathKind::File {
             return Ok(FilesystemProvider::Source {
                 file: source,
                 is_package: false,
             });
         }
-        if system_path_to_file(db, system_path(root)?) == Err(FileError::IsADirectory) {
+        if directory {
             return Ok(FilesystemProvider::Namespace(vec![root.to_owned()]));
         }
         Ok(FilesystemProvider::Absent)
     }
 
     fn resolve(&self, name: &str) -> Result<FilesystemProvider, LookupError> {
-        let environment = self.environment()?;
-        // ty resolves the complete parent context for import syntax. A
-        // string import can also name a keyword or a non-identifier file.
-        // Resolve those components through the same source/package probes
-        // as top-level names, keeping only the selected parent's locations.
-        if name.contains('.')
-            && let Some(module) = ModuleName::new(name)
-        {
-            return self.resolve_at(environment, &module);
-        }
+        self.register_roots()?;
+        // Only the selected package or namespace portions can supply a
+        // child. A typing marker such as py.typed cannot extend __path__.
         let mut roots = Cow::Borrowed(self.roots.as_ref());
         let mut components = name.split('.').peekable();
         while let Some(component) = components.next() {
@@ -677,7 +783,7 @@ impl<'db> FilesystemSearch<'db> {
         let mut portions = Vec::new();
         for root in roots {
             let path = self.resolver.cwd().join(root).join(name);
-            match self.root_provider(&path)? {
+            match self.root_provider(&path, ProviderCheck::Entry)? {
                 source @ FilesystemProvider::Source { .. } => return Ok(source),
                 FilesystemProvider::Namespace(paths) => portions.extend(paths),
                 FilesystemProvider::Absent => {}
@@ -688,36 +794,6 @@ impl<'db> FilesystemSearch<'db> {
         } else {
             FilesystemProvider::Namespace(portions)
         })
-    }
-
-    fn resolve_at(
-        &self,
-        environment: ResolverEnvironment<'db>,
-        name: &ModuleName,
-    ) -> Result<FilesystemProvider, LookupError> {
-        let db = &self.resolver.db;
-        let Some(module) = resolve_real_module_confident(db, environment, name) else {
-            return Ok(FilesystemProvider::Absent);
-        };
-        if let Some(file) = module.file(db) {
-            let path = file
-                .path(db)
-                .as_system_path()
-                .ok_or(LookupError::UnavailableRuntimeLocation)?;
-            return Ok(FilesystemProvider::Source {
-                file: path.as_std_path().to_path_buf(),
-                is_package: module.kind(db).is_package(),
-            });
-        }
-        let directories = module
-            .package_directories(db, ModuleResolveMode::Runtime)
-            .ok_or(LookupError::UnavailableRuntimeLocation)?;
-        Ok(FilesystemProvider::Namespace(
-            directories
-                .into_iter()
-                .map(|path| path.into_std_path_buf())
-                .collect(),
-        ))
     }
 }
 
@@ -770,7 +846,8 @@ mod tests {
             let file = cwd.join(path);
             fs::write(&file, "pass\n").unwrap();
             assert_eq!(
-                plan.file_entry(&cwd, Path::new(path), Some(&sdk)).unwrap(),
+                plan.file_entry(&cwd, Path::new(path), Some(&sdk), None)
+                    .unwrap(),
                 FileEntry {
                     name: name.into(),
                     file,
@@ -902,11 +979,14 @@ mod tests {
         let implementation = second_part.join("controls.py");
         fs::write(&implementation, "x = 2\n").unwrap();
 
-        let resolver = FilesystemResolver::new(&cwd, TargetMinor::from_minor(15).unwrap()).unwrap();
-        let search = resolver.search(&roots);
+        let mut resolver =
+            FilesystemResolver::new(&cwd, TargetMinor::from_minor(15).unwrap()).unwrap();
+        let plan = SearchPlan::new(roots.to_vec());
+        let lookups = ProviderLookups::default();
+        let search = resolver.search_plan(&plan).observing(Some(&lookups));
         assert_eq!(
             search.resolve("widgets").unwrap(),
-            FilesystemProvider::Namespace(vec![first_part, second_part,]),
+            FilesystemProvider::Namespace(vec![first_part.clone(), second_part,]),
         );
         assert_eq!(
             search.resolve("widgets.controls").unwrap(),
@@ -914,6 +994,88 @@ mod tests {
                 file: implementation,
                 is_package: false
             },
+        );
+        let paths = lookups
+            .into_paths()
+            .map(|(path, check, kind)| (path, (check, kind)))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(
+            paths[&first_part.join("controls.py")],
+            (ProviderCheck::Entry, ProviderPathKind::Absent)
+        );
+        assert_eq!(
+            paths[&first_part.join("__init__.py")],
+            (ProviderCheck::Metadata, ProviderPathKind::Absent)
+        );
+        assert_eq!(
+            paths[&first_part],
+            (ProviderCheck::Entry, ProviderPathKind::Directory)
+        );
+        assert!(!paths.contains_key(&first_part.join("controls.pyi")));
+    }
+
+    #[test]
+    fn a_typing_marker_cannot_extend_a_runtime_package() {
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = fs::canonicalize(workspace.path()).unwrap();
+        let early = cwd.join("early");
+        let late = cwd.join("late");
+        for parent in [&early, &late] {
+            fs::create_dir_all(parent.join("pkg")).unwrap();
+            fs::write(parent.join("pkg/__init__.py"), "").unwrap();
+        }
+        fs::write(early.join("pkg/py.typed"), "partial\n").unwrap();
+        fs::write(late.join("pkg/child.py"), "").unwrap();
+        let mut resolver = FilesystemResolver::new(&cwd, TargetMinor::Py315).unwrap();
+        let plan = SearchPlan::new(vec![early.clone(), late.clone()]);
+        // Populate both roots before observing this request. Only the
+        // winning regular package can supply a child (CPython PathFinder).
+        resolver.search_plan(&plan).resolve("unrelated").unwrap();
+        let lookups = ProviderLookups::default();
+        let search = resolver.search_plan(&plan).observing(Some(&lookups));
+        assert_eq!(
+            search.resolve("pkg.child").unwrap(),
+            FilesystemProvider::Absent
+        );
+        let paths = lookups
+            .into_paths()
+            .map(|(path, check, kind)| (path, (check, kind)))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(
+            paths[&early.join("pkg/child.py")],
+            (ProviderCheck::Entry, ProviderPathKind::Absent)
+        );
+        assert!(!paths.keys().any(|path| path.starts_with(&late)));
+        assert_eq!(
+            paths[&early.join("pkg/__init__.py")],
+            (ProviderCheck::Metadata, ProviderPathKind::File)
+        );
+        assert!(!paths.contains_key(&early.join("pkg/py.typed")));
+    }
+
+    #[test]
+    fn losing_a_directory_between_admission_and_enumeration_prevents_reuse() {
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = fs::canonicalize(workspace.path()).unwrap();
+        let portion = cwd.join("pkg");
+        fs::create_dir(&portion).unwrap();
+        let mut resolver = FilesystemResolver::new(&cwd, TargetMinor::Py315).unwrap();
+        let plan = SearchPlan::new(vec![cwd.clone()]);
+        // Reproduce a failed listing even when the test runs as root.
+        let directory = system_path(&portion).unwrap();
+        system_path_to_directory(&resolver.db, &directory).unwrap();
+        directory_listing(&resolver.db, &system_path(&cwd).unwrap()).unwrap();
+        fs::remove_dir(&portion).unwrap();
+        let lookups = ProviderLookups::default();
+        let search = resolver.search_plan(&plan).observing(Some(&lookups));
+        assert_eq!(
+            search.resolve("pkg.child").unwrap(),
+            FilesystemProvider::Absent
+        );
+        assert!(
+            lookups
+                .into_paths()
+                .any(|(path, _, kind)| path == portion && kind == ProviderPathKind::Unlisted)
         );
     }
 

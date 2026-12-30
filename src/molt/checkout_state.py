@@ -1505,10 +1505,9 @@ def record_checkout_target_use(target: Path, *, checkout: Path) -> None:
         and enclosing.name == checkout_component(checkout)
         else None
     )
-    now = time.time()
     if lease is not None:
-        record_artifact(enclosing, root=root, lease=lease, used_at=now)
-    touch_artifact(enclosing, root=root, at=now)
+        record_artifact(enclosing, root=root, lease=lease, used_at=time.time())
+    touch_artifact(enclosing, root=root)
 
 
 def bound_project_build_state_root(

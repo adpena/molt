@@ -63,6 +63,7 @@ from molt.browser_asset_closure import (
     wasm_loader_asset_payloads,
 )
 from molt.cli import link_fingerprints
+from molt.cli.static_archive_identity import capture_archive_artifact_identity
 from molt.cli.wasm_final_link_cache import (
     final_link_cache_entry,
     final_link_cache_key,
@@ -138,6 +139,7 @@ from molt.native_callable_abi import (
 from molt.toolchain_identity import (
     stable_executable_probe,
     StableRegularFileObservation,
+    open_stable_regular_file,
     capture_stable_regular_file,
     stable_regular_file_identity,
     verify_stable_regular_file_identity,
@@ -887,81 +889,6 @@ def _prepare_non_native_build_result(
     stdlib_archive: Path | None = None,
     validate_inputs: Callable[[], None],
 ) -> tuple[_PreparedNonNativeResult | None, _CliFailure | None]:
-    with contextlib.ExitStack() as generation_custody:
-        return _prepare_non_native_build_result_in_generation(
-            generation_custody=generation_custody,
-            is_wasm=is_wasm,
-            is_wasm_freestanding=is_wasm_freestanding,
-            wasm_opt_level=wasm_opt_level,
-            linked=linked,
-            require_linked=require_linked,
-            capture_link_inputs=capture_link_inputs,
-            emission_origin=emission_origin,
-            output_validation=output_validation,
-            wasm_linker=wasm_linker,
-            compiler_cache_path=compiler_cache_path,
-            linked_output_path=linked_output_path,
-            output_artifact=output_artifact,
-            json_output=json_output,
-            resolved_capability_policy=resolved_capability_policy,
-            runtime_state=runtime_state,
-            ensure_runtime_wasm_both=ensure_runtime_wasm_both,
-            runtime_cargo_profile=runtime_cargo_profile,
-            molt_root=molt_root,
-            split_runtime=split_runtime,
-            precompile=precompile,
-            project_root=project_root,
-            profile=profile,
-            warnings=warnings,
-            native_artifact_plan=native_artifact_plan,
-            artifacts_root=artifacts_root,
-            stage_timings_ms=stage_timings_ms,
-            phase_starts=phase_starts,
-            wasm_facts_scanner=wasm_facts_scanner,
-            app_export_contract_path=app_export_contract_path,
-            stdlib_archive=stdlib_archive,
-            validate_inputs=validate_inputs,
-        )
-
-
-def _prepare_non_native_build_result_in_generation(
-    *,
-    generation_custody: contextlib.ExitStack,
-    is_wasm: bool,
-    is_wasm_freestanding: bool = False,
-    wasm_opt_level: str | None = "Oz",
-    linked: bool,
-    require_linked: bool,
-    capture_link_inputs: bool = False,
-    emission_origin: BackendEmissionOrigin | None = None,
-    output_validation: BackendArtifactValidation | None = None,
-    wasm_linker: tuple[wasm_toolchain.WasmLinkerIdentity, StableRegularFileObservation]
-    | None = None,
-    compiler_cache_path: Path | None = None,
-    linked_output_path: Path | None,
-    output_artifact: Path,
-    json_output: bool,
-    resolved_capability_policy: ResolvedRuntimePolicy,
-    runtime_state: _RuntimeArtifactState,
-    ensure_runtime_wasm_both: (
-        Callable[[set[str] | frozenset[str] | None], bool] | None
-    ) = None,
-    runtime_cargo_profile: str,
-    molt_root: Path,
-    split_runtime: bool = False,
-    precompile: bool = False,
-    project_root: Path | None = None,
-    profile: BuildProfile = "dev",
-    warnings: list[str] | None = None,
-    native_artifact_plan: _ExternalPackageNativeArtifactPlan | None = None,
-    artifacts_root: Path | None = None,
-    stage_timings_ms: dict[str, float] | None = None,
-    phase_starts: dict[str, float] | None = None,
-    wasm_facts_scanner: Path | None,
-    app_export_contract_path: Path | None = None,
-    stdlib_archive: Path | None = None,
-    validate_inputs: Callable[[], None],
-) -> tuple[_PreparedNonNativeResult | None, _CliFailure | None]:
     if capture_link_inputs:
         # Only the native link records and replays its inputs; the LLVM
         # wasm32 link has no input observation.
@@ -970,7 +897,18 @@ def _prepare_non_native_build_result_in_generation(
             json_output,
             command="build",
         )
-    if is_wasm:
+    if not is_wasm:
+        return _PreparedNonNativeResult(
+            primary_output=output_artifact,
+            consumer_output=output_artifact,
+            bundle_root=None,
+            linked_output_path=linked_output_path,
+            success_messages=[f"Successfully built {output_artifact}"],
+            extra_fields={},
+            artifacts={"object": str(output_artifact)},
+        ), None
+
+    with contextlib.ExitStack() as generation_custody:
         output_wasm = output_artifact
         deployment: WasmDeploymentGeneration | None = None
         deployment_plan: WasmDeploymentPlan | None = None
@@ -1212,6 +1150,7 @@ def _prepare_non_native_build_result_in_generation(
                 resolved_linked_output = output_wasm.with_name("output_linked.wasm")
             linked_opt_level = wasm_opt_level if linked else None
             try:
+                stdlib_inputs = (stdlib_archive,) if stdlib_archive is not None else ()
                 side_sdk_capture_ns = time.time_ns()
                 side_sdk_archives = (
                     wasm_link_inputs.wasm_side_module_sdk_archives()
@@ -1226,7 +1165,7 @@ def _prepare_non_native_build_result_in_generation(
                     split_output_dir=output_wasm.parent if _split_runtime else None,
                     inputs=(
                         output_wasm,
-                        *((stdlib_archive,) if stdlib_archive is not None else ()),
+                        *stdlib_inputs,
                         runtime_reloc_wasm,
                         *reserved_shared,
                         runtime_receipt.path,
@@ -1265,10 +1204,6 @@ def _prepare_non_native_build_result_in_generation(
             if resolved_linked_output is not None:
                 link_args.extend(["--output", str(resolved_linked_output)])
             link_args.extend(["--app-export-contract", str(app_export_contract_path)])
-            if stdlib_archive is not None:
-                # The shared stdlib archive the wasm32 application object was
-                # partitioned from; the link loads every member.
-                link_args.extend(["--stdlib-archive", str(stdlib_archive)])
             native_link_plan_bytes = canonical_json_bytes(
                 {
                     "link_requirements": wasm_link_requirements.manifest_payload(),
@@ -1309,62 +1244,71 @@ def _prepare_non_native_build_result_in_generation(
                 # producer-bound input it keys the final link and the build
                 # record, and the tool verifies its bytes before linking.
                 link_allowlist = tool.with_name("wasm_allowed_imports.txt")
-                link_observations = (
-                    tuple(
-                        StableRegularFileObservation(identity, side_sdk_capture_ns)
-                        for identity in side_sdk_archives
+                observed_link_inputs = {
+                    str(identity.path): StableRegularFileObservation(
+                        identity, side_sdk_capture_ns
                     )
-                    + (application_observation, linker_observation)
-                    + tuple(
-                        StableRegularFileObservation.capture(
-                            path.resolve(), label="WASM link input"
-                        )
-                        for path in dict.fromkeys(
-                            (
-                                *(
-                                    (stdlib_archive,)
-                                    if stdlib_archive is not None
-                                    else ()
-                                ),
-                                app_export_contract_path,
-                                wasm_facts_scanner,
-                                link_allowlist,
-                                *external_native_fingerprint_inputs,
+                    for identity in side_sdk_archives
+                }
+                for observation in (application_observation, linker_observation):
+                    observed_link_inputs[str(observation.identity.path)] = observation
+                for path in (
+                    app_export_contract_path,
+                    wasm_facts_scanner,
+                    link_allowlist,
+                    *external_native_fingerprint_inputs,
+                ):
+                    resolved = path.resolve()
+                    if str(resolved) not in observed_link_inputs:
+                        observed_link_inputs[str(resolved)] = (
+                            StableRegularFileObservation.capture(
+                                resolved, label="WASM link input"
                             )
                         )
-                        if path.resolve()
-                        not in (
-                            *side_sdk_paths,
-                            application_observation.identity.path,
-                            link_executable.path,
-                        )
+                for item in observed_link_inputs.values():
+                    member = item.identity
+                    link_args.extend(
+                        ("--expected-input", str(member.path), member.sha256)
                     )
-                )
+
+                # Only the linker needs the temporary stdlib projection's path.
+                # Validate members and capture its exact bytes in one traversal.
+                stdlib_args: list[str] = []
+                stdlib_facts: tuple[dict[str, object], ...] = ()
+                if stdlib_archive is not None:
+                    acquired = time.time_ns()
+                    with open_stable_regular_file(
+                        stdlib_archive.parent.resolve(strict=True)
+                        / stdlib_archive.name,
+                        label="WASM stdlib archive",
+                    ) as archive:
+                        identity, content = capture_archive_artifact_identity(archive)
+                    location = str(identity.path)
+                    stdlib_args = ["--stdlib-archive", location]
+                    observed = StableRegularFileObservation(identity, acquired)
+                    prior = observed_link_inputs.setdefault(location, observed)
+                    if prior is observed:
+                        stdlib_args.extend(
+                            ("--expected-input", location, identity.sha256)
+                        )
+                    elif prior.identity != identity:
+                        raise ValueError("WASM stdlib archive changed during admission")
+                    stdlib_facts = (
+                        {
+                            "role": "wasm-stdlib-archive",
+                            "sha256": identity.sha256,
+                            "content": content,
+                        },
+                    )
                 admitted_link_inputs = tuple(
-                    item.identity for item in link_observations
+                    item.identity for item in observed_link_inputs.values()
                 )
-                observed_link_inputs = {
-                    str(item.identity.path): item for item in link_observations
-                }
-                observed_link_inputs.update(
-                    (
-                        str(member.path),
+                for member in runtime_link_members:
+                    observed_link_inputs[str(member.path)] = (
                         StableRegularFileObservation(
                             member, runtime_admission_started_ns
-                        ),
+                        )
                     )
-                    for member in runtime_link_members
-                )
-                expected_input_args = [
-                    argument
-                    for identity in admitted_link_inputs
-                    for argument in (
-                        "--expected-input",
-                        str(identity.path),
-                        identity.sha256,
-                    )
-                ]
-                link_args.extend(expected_input_args)
                 if linked_opt_level is not None:
                     optimizer_cache_fact = wasm_optimizer_cache_fact()
                 deploy_asset_root = molt_root / "wasm"
@@ -1431,7 +1375,7 @@ def _prepare_non_native_build_result_in_generation(
                     deployment_plan.outputs,
                     inputs=(
                         output_wasm,
-                        *((stdlib_archive,) if stdlib_archive is not None else ()),
+                        *stdlib_inputs,
                         runtime_reloc_wasm,
                         *reserved_shared,
                         runtime_receipt.path,
@@ -1462,6 +1406,18 @@ def _prepare_non_native_build_result_in_generation(
                     "content_digest": link_source_identity,
                     "imports": "isolated-source",
                 }
+                link_tool_facts = tuple(
+                    fact
+                    for fact in (
+                        link_source_fact,
+                        optimizer_cache_fact,
+                        selection_policy,
+                    )
+                    if fact is not None
+                )
+                native_link_plan_digest = hashlib.sha256(
+                    native_link_plan_bytes
+                ).hexdigest()
                 if input_report.active():
                     input_report.report_probe(linker.path)
                     # Warm final-link reuse can skip the reads these authorities
@@ -1473,8 +1429,7 @@ def _prepare_non_native_build_result_in_generation(
                     # The backend's stdlib archive is derived from the same
                     # recorded compiler and program inputs as the app object.
                     # Its exact bytes still key and fence the final link.
-                    if stdlib_archive is not None:
-                        internal_inputs.add(stdlib_archive.resolve())
+                    internal_inputs.update(path.resolve() for path in stdlib_inputs)
                     for identity in (*admitted_link_inputs, *runtime_link_members):
                         if identity.path not in internal_inputs:
                             input_report.report_captured_file(
@@ -1492,7 +1447,6 @@ def _prepare_non_native_build_result_in_generation(
                 project_root=link_project_root,
                 inputs=[
                     output_wasm,
-                    *((stdlib_archive,) if stdlib_archive is not None else ()),
                     *runtime_link_paths,
                     *browser_deploy_sources,
                     *external_native_fingerprint_inputs,
@@ -1503,18 +1457,11 @@ def _prepare_non_native_build_result_in_generation(
                 link_cmd=link_args,
                 observed_inputs=observed_link_inputs,
                 tool_facts=(
-                    *(
-                        (optimizer_cache_fact,)
-                        if optimizer_cache_fact is not None
-                        else ()
-                    ),
-                    *((selection_policy,) if selection_policy is not None else ()),
-                    link_source_fact,
+                    *link_tool_facts,
+                    *stdlib_facts,
                     {
                         "role": "wasm-native-link-plan",
-                        "content_digest": hashlib.sha256(
-                            native_link_plan_bytes
-                        ).hexdigest(),
+                        "content_digest": native_link_plan_digest,
                     },
                     {
                         "role": "wasm-deployment",
@@ -1606,15 +1553,13 @@ def _prepare_non_native_build_result_in_generation(
             else:
                 native_link_plan_path: Path | None = None
                 link_timings_path: Path | None = None
-                link_run_args = link_args.copy()
-                # Rejected bytes outlive both linker scratch and the private
-                # deployment generation, even when final publication fails.
-                link_run_args.extend(
-                    [
-                        "--failure-evidence-dir",
-                        str(deployment_plan.root / "wasm-link-evidence"),
-                    ]
-                )
+                # Keep rejected bytes outside linker scratch and generation custody.
+                link_run_args = [
+                    *link_args,
+                    *stdlib_args,
+                    "--failure-evidence-dir",
+                    str(deployment_plan.root / "wasm-link-evidence"),
+                ]
                 # The linker and post-link optimizer are separate from input
                 # admission and cache lookup in wasm_link_prepare.
                 if phase_starts is not None and "wasm_link" not in phase_starts:
@@ -1645,7 +1590,7 @@ def _prepare_non_native_build_result_in_generation(
                         [
                             "--expected-input",
                             str(native_link_plan_path.resolve()),
-                            hashlib.sha256(native_link_plan_bytes).hexdigest(),
+                            native_link_plan_digest,
                         ]
                     )
                     if stage_timings_ms is not None:
@@ -1667,19 +1612,7 @@ def _prepare_non_native_build_result_in_generation(
                             link_run_args,
                             cwd=molt_root,
                             observed_inputs=observed_link_inputs,
-                            tool_facts=(
-                                link_source_fact,
-                                *(
-                                    (optimizer_cache_fact,)
-                                    if optimizer_cache_fact is not None
-                                    else ()
-                                ),
-                                *(
-                                    (selection_policy,)
-                                    if selection_policy is not None
-                                    else ()
-                                ),
-                            ),
+                            tool_facts=link_tool_facts,
                         )
                     )
 
@@ -2323,12 +2256,3 @@ def _prepare_non_native_build_result_in_generation(
         if observe_publication is not None and publication_tokens is None:
             input_report.refuse("WASM build has no observed publication generation")
         return replace(prepared, publication_tokens=publication_tokens), None
-    return _PreparedNonNativeResult(
-        primary_output=output_artifact,
-        consumer_output=output_artifact,
-        bundle_root=None,
-        linked_output_path=linked_output_path,
-        success_messages=[f"Successfully built {output_artifact}"],
-        extra_fields={},
-        artifacts={"object": str(output_artifact)},
-    ), None

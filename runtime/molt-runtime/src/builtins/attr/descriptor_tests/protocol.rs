@@ -1244,7 +1244,7 @@ fn descriptor_call_policies_are_versioned_only_for_binding_errors() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(_py, {
         let state = crate::runtime_state(_py);
-        let version_snapshot = *state.sys_version_info.lock().unwrap();
+        let version_snapshot = state.sys_version_info.get();
         let owner_ptr = obj_from_bits(builtin_classes(_py).object)
             .as_ptr()
             .expect("object class");
@@ -1252,14 +1252,15 @@ fn descriptor_call_policies_are_versioned_only_for_binding_errors() {
         let argument_bits = MoltObject::from_int(42).bits();
 
         for minor in [12, 13, 14] {
-            *state.sys_version_info.lock().unwrap() =
-                Some(molt_obj_model::python_version::PythonVersionInfo {
+            state.sys_version_info.replace(Some(
+                molt_obj_model::python_version::PythonVersionInfo {
                     major: 3,
                     minor,
                     micro: 0,
                     releaselevel: molt_obj_model::python_version::PythonReleaseLevel::Final,
                     serial: 0,
-                });
+                },
+            ));
 
             for (kind, binding_target, body_target) in [
                 (
@@ -1290,7 +1291,7 @@ fn descriptor_call_policies_are_versioned_only_for_binding_errors() {
                         minor < 14 || kind == crate::BuiltinExc::RuntimeError,
                     ),
                     (
-                        DescriptorCallPolicy::RichComparison,
+                        DescriptorCallPolicy::OptionalCleared,
                         minor >= 14 && kind == crate::BuiltinExc::RuntimeError,
                     ),
                 ] {
@@ -1333,7 +1334,7 @@ fn descriptor_call_policies_are_versioned_only_for_binding_errors() {
             }
         }
 
-        *state.sys_version_info.lock().unwrap() = version_snapshot;
+        state.sys_version_info.replace(version_snapshot);
     });
 }
 

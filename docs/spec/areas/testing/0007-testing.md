@@ -96,7 +96,8 @@ exercise a hit and an invalidation with effects on both sides of the guard.
 
 ### Verified-Subset Scope Policy For Too-Dynamic Cases
 
-No `exec`/`eval`. The [dynamic execution contract](../compat/contracts/dynamic_execution_policy_contract.md)
+No `eval`/`exec` of a text that the build did not compile. The
+[dynamic execution contract](../compat/contracts/dynamic_execution_policy_contract.md)
 and [verified subset](../compat/contracts/verified_subset_contract.md) decide
 scope. Cost, missing lowering or a failing run cannot narrow it.
 `tools/compat/test_policy.py` projects the existing source declarations.
@@ -152,6 +153,30 @@ The design follows the small trusted base and contract approach of
 [Anneal](https://github.com/google/anneal) for the bounded Rust-to-Lean
 trial. Both are Apache-2.0 projects. A trial on one primitive has that
 primitive's scope. Whole-compiler verification remains open.
+
+### Judging a sealed compiler image
+
+Give the Unix [boxed interpreter](../../../../runtime/molt-runtime/src/tir_reference.rs)
+the exact file from the producer. The first field of a replay request is
+`{"rows": path}` for the complete addressed image from `--image`, or
+`{"document": path}` for diagnostic JSON from `--emit-ir`. The differential
+adapter still requests the latter. The producer chooses the format. Never
+translate a program through JSON to judge it. A missing body, trailing bytes
+or a format mismatch refuses that observation. The next request in the
+stream must still run.
+
+For a three-way comparison, feed the same rows to the native backend with
+`--ir-file`, link the object, and supply both the pinned CPython observation
+and the guest's exit code and raw streams to final replay. Require a positive
+observation count, the expected output fingerprint, no difference, refusal
+or limit, and a matching compiled result. Change each expected stream
+independently to check that the judge distinguishes a compiler disagreement
+from a bad oracle. TIR agreement alone can coexist with a wrong native result.
+
+The judge takes the legal miss of `SequenceIterStep`. The runtime step on the
+miss edge must advance the iterator exactly once and observe exhaustion.
+Include a loop that appends during iteration. The inline hit needs its own
+code generation evidence.
 
 Quint is frozen. Delete apparatus models and their trace generator.
 Leave product models unchanged until their owning areas migrate to Lean.

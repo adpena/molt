@@ -1023,7 +1023,7 @@ pub(crate) fn hash_bits_signed(_py: &PyToken<'_>, bits: u64) -> i64 {
             if type_id != TYPE_ID_FOREIGN {
                 match hash_declaration(_py, bits) {
                     Ok(HashDeclaration::Custom) => {
-                        return hash_from_dunder(_py, obj, ptr).unwrap_or(-1);
+                        return hash_from_dunder(_py, obj).unwrap_or(-1);
                     }
                     Ok(HashDeclaration::Disabled) => return hash_unhashable(_py, obj),
                     Ok(HashDeclaration::Builtin) => {}
@@ -1104,7 +1104,7 @@ pub(crate) fn hash_bits_signed(_py: &PyToken<'_>, bits: u64) -> i64 {
                     hash_int(hash)
                 };
             }
-            if let Some(hash) = hash_from_dunder(_py, obj, ptr) {
+            if let Some(hash) = hash_from_dunder(_py, obj) {
                 return hash;
             }
         }
@@ -1113,7 +1113,8 @@ pub(crate) fn hash_bits_signed(_py: &PyToken<'_>, bits: u64) -> i64 {
     hash_pointer(bits)
 }
 
-unsafe fn hash_from_dunder(_py: &PyToken<'_>, obj: MoltObject, obj_ptr: *mut u8) -> Option<i64> {
+unsafe fn hash_from_dunder(_py: &PyToken<'_>, obj: MoltObject) -> Option<i64> {
+    use crate::builtins::attr::{DescriptorCallPolicy, SlotMethod, lookup_slot_method};
     unsafe {
         let hash_name_bits = crate::NameId::DunderHash.bits(_py);
         let class_bits = type_of_bits(_py, obj.bits());
@@ -1126,15 +1127,14 @@ unsafe fn hash_from_dunder(_py: &PyToken<'_>, obj: MoltObject, obj_ptr: *mut u8)
             Ok(_) => {}
             Err(()) => return Some(-1),
         }
-        let class_ptr = obj_from_bits(class_bits).as_ptr()?;
-        let call_bits =
-            match class_attr_lookup(_py, class_ptr, class_ptr, Some(obj_ptr), hash_name_bits)
-                .into_result()
-            {
-                Ok(Some(bits)) => bits,
-                Ok(None) => return None,
-                Err(()) => return Some(-1),
-            };
+        let name = crate::NameId::DunderHash;
+        let policy = DescriptorCallPolicy::of_slot(name);
+        let call_bits = match lookup_slot_method(_py, obj.bits(), name, policy) {
+            Ok(SlotMethod::Found(bits)) => bits,
+            Ok(SlotMethod::Undeclared) => return None,
+            Ok(SlotMethod::Absent) => return Some(hash_unhashable(_py, obj)),
+            Err(()) => return Some(-1),
+        };
         if obj_from_bits(call_bits).is_none() {
             dec_ref_bits(_py, call_bits);
             if default_type_hashable {

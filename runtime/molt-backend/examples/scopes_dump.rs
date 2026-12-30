@@ -52,13 +52,13 @@ fn frame(out: &mut impl Write, source: &ProgramSource, id: usize) -> io::Result<
                 .collect(),
         )
     } else {
-        implicit = entry.closure_names();
+        implicit = table.closure_names(id);
         (
             implicit.0.iter().map(AsRef::as_ref).collect(),
             implicit.1.iter().map(AsRef::as_ref).collect(),
             {
-                let mut variables: Vec<_> = entry
-                    .symbol_scopes()
+                let mut variables: Vec<_> = table
+                    .symbol_scopes(id)
                     .filter_map(|(name, scope)| (scope == Some(Scope::Local)).then_some(name))
                     .collect();
                 // The class helper constructs the implicit Generic base

@@ -57,6 +57,12 @@ impl ClassSemanticPolicy {
         }
     }
 
+    /// `Py_TPFLAGS_DISALLOW_INSTANTIATION`: the type has no `__new__`.
+    pub(crate) const fn without_instances(mut self) -> Self {
+        self.disallow_instantiation = true;
+        self
+    }
+
     pub(crate) const fn static_type(basetype: bool) -> Self {
         Self {
             origin: ClassOrigin::Static,
@@ -80,6 +86,18 @@ impl ClassSemanticPolicy {
     /// Apply only to the unpublished constructor's class, never a subclass or
     /// a type selected from mutable metadata. Static module storage is sealed here.
     pub(crate) unsafe fn apply(self, py: &PyToken<'_>, class: *mut u8) -> bool {
+        unsafe { self.apply_with_static_module(py, class, None) }
+    }
+
+    /// A static type's module can coexist with an instance __module__
+    /// descriptor. In that case the class factory supplies the declaration
+    /// directly, without ever replacing the descriptor in its namespace.
+    pub(crate) unsafe fn apply_with_static_module(
+        self,
+        py: &PyToken<'_>,
+        class: *mut u8,
+        module: Option<&str>,
+    ) -> bool {
         unsafe {
             if class.is_null() || crate::object_type_id(class) != crate::TYPE_ID_TYPE {
                 return false;
@@ -107,7 +125,14 @@ impl ClassSemanticPolicy {
                     }
                 }
             }
-            let retired_module = if self.origin == ClassOrigin::Static {
+            let retired_module = if let Some(module) = module {
+                assert_eq!(self.origin, ClassOrigin::Static);
+                let Some(bits) = crate::dynamic_attr_name_bits(py, module.as_bytes()) else {
+                    return false;
+                };
+                ClassReferenceSlot::NativeModule.initialize_owned(class, bits);
+                None
+            } else if self.origin == ClassOrigin::Static {
                 match class_capture_native_module(py, class, true) {
                     Ok(retired) => retired,
                     Err(()) => return false,
@@ -119,6 +144,10 @@ impl ClassSemanticPolicy {
             // this admitted type. Retired namespace owners see the sealed class.
             if self.origin == ClassOrigin::Static {
                 class_declare(class, ClassDeclaration::StaticType);
+            }
+            if self.disallow_instantiation {
+                class_declare(class, ClassDeclaration::DisallowInstantiation);
+                super::lifecycle_plan::refresh(class);
             }
             if (!self.immutable || super::class_set_immutable(py, class))
                 && (self.basetype || super::class_set_not_base(py, class))
@@ -144,8 +173,9 @@ impl ClassSemanticPolicy {
                 immutable: super::class_is_immutable(py, class),
                 basetype: !super::class_is_not_base(py, class),
                 abstract_type: class_is_abstract(class),
-                disallow_instantiation: crate::builtins::structseq::disallows_instantiation(
-                    py, class,
+                disallow_instantiation: class_declares(
+                    class,
+                    ClassDeclaration::DisallowInstantiation,
                 ),
             }
         }
@@ -490,6 +520,67 @@ pub(crate) unsafe fn class_declares(ptr: *mut u8, declaration: ClassDeclaration)
             && (*ClassScalarStorage::declarations(ptr)).load(super::AtomicOrdering::Acquire)
                 & declaration as u64
                 != 0
+    }
+}
+
+/// Raise the TypeError of a call to a type that has no `__new__`.
+pub(crate) unsafe fn refuse_instantiation(py: &PyToken<'_>, class: *mut u8) -> bool {
+    unsafe {
+        if !class_declares(class, ClassDeclaration::DisallowInstantiation) {
+            return false;
+        }
+        let name = uninstantiable_name(py, class);
+        crate::raise_exception::<u64>(
+            py,
+            crate::BuiltinExc::TypeError,
+            &format!("cannot create '{name}' instances"),
+        );
+        true
+    }
+}
+
+unsafe fn uninstantiable_name(py: &PyToken<'_>, class: *mut u8) -> String {
+    unsafe {
+        let bits = MoltObject::from_ptr(class).bits();
+        if class_declares(class, ClassDeclaration::StructSequence) {
+            crate::builtins::structseq::native_name(py, bits)
+        } else {
+            String::from_utf8_lossy(&crate::builtins::classes::class_fully_qualified_name(
+                py, bits,
+            ))
+            .into_owned()
+        }
+    }
+}
+
+/// Refuse `declaring.__new__(class)` for a class that `declaring` cannot make:
+/// a type that has no `__new__`, or a structure sequence reached through its
+/// base. The text for the first is the text of a call since 3.13 (gh-78465),
+/// and the unsafe-base text on 3.12.
+pub(crate) unsafe fn refuse_inherited_new(
+    py: &PyToken<'_>,
+    declaring: u64,
+    class: *mut u8,
+) -> bool {
+    unsafe {
+        let refused = class_declares(class, ClassDeclaration::DisallowInstantiation);
+        if refused && crate::object::ops_sys::runtime_target_at_least(py, 3, 13) {
+            return refuse_instantiation(py, class);
+        }
+        if !refused
+            && (!class_declares(class, ClassDeclaration::StructSequence)
+                || declaring == MoltObject::from_ptr(class).bits())
+        {
+            return false;
+        }
+        let base = crate::builtins::classes::class_tp_name_text(py, declaring);
+        let name = uninstantiable_name(py, class);
+        crate::raise_exception::<u64>(
+            py,
+            crate::BuiltinExc::TypeError,
+            &format!("{base}.__new__({name}) is not safe, use {name}.__new__()"),
+        );
+        true
     }
 }
 

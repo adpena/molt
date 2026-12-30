@@ -140,12 +140,21 @@ pub(crate) fn env_setting(
 pub(crate) fn native_codegen_portable(
     environment: &backend_environment::BackendEnvironment,
 ) -> bool {
+    try_native_codegen_portable(environment).unwrap_or_else(|error| panic!("{error}"))
+}
+
+#[cfg(any(feature = "native-backend", feature = "llvm"))]
+pub(crate) fn try_native_codegen_portable(
+    environment: &backend_environment::BackendEnvironment,
+) -> Result<bool, String> {
     let setting = env_setting(environment, backend_environment::BackendEnv::MOLT_PORTABLE)
         .map(|value| value.to_ascii_lowercase());
     match setting.as_deref() {
-        None | Some("1") | Some("true") => true,
-        Some("0") | Some("false") => false,
-        Some(value) => panic!("invalid MOLT_PORTABLE={value:?}; expected 0/1 or false/true"),
+        None | Some("1") | Some("true") => Ok(true),
+        Some("0") | Some("false") => Ok(false),
+        Some(value) => Err(format!(
+            "invalid MOLT_PORTABLE={value:?}; expected 0/1 or false/true"
+        )),
     }
 }
 

@@ -56,7 +56,7 @@ fn daemon_response_payload_omits_false_optional_fields() {
         error: None,
         health: None,
         syntax_facts: None,
-        owner_scans: None,
+        import_inventory: None,
         program_revision: None,
         image: None,
         link_prepare: None,

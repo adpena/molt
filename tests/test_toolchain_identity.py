@@ -121,7 +121,7 @@ def test_capture_bytes_and_identity_share_one_stable_read(tmp_path, monkeypatch)
     assert read_sizes == [len(data) + 1]
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows mandatory file sharing")
+@pytest.mark.host("windows", "Windows mandatory file sharing")
 @pytest.mark.parametrize("operation", ["overwrite", "delete"])
 def test_stable_read_excludes_windows_writes_and_delete(tmp_path, operation):
     path = tmp_path / "payload"
@@ -139,7 +139,7 @@ def test_stable_read_excludes_windows_writes_and_delete(tmp_path, operation):
     assert path.read_bytes() == b"released"
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows mandatory file sharing")
+@pytest.mark.host("windows", "Windows mandatory file sharing")
 def test_stable_read_refuses_an_existing_windows_writer(tmp_path):
     path = tmp_path / "payload"
     path.write_bytes(b"original")
@@ -159,7 +159,7 @@ def test_stable_read_allows_concurrent_readers(tmp_path):
             assert first.stream.read() == second.stream.read() == b"original"
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows mandatory file sharing")
+@pytest.mark.host("windows", "Windows mandatory file sharing")
 @pytest.mark.parametrize("operation", ["overwrite", "delete"])
 def test_stable_read_preserves_conflict_on_another_file(tmp_path, operation):
     source = tmp_path / "source"
@@ -380,7 +380,7 @@ def test_default_user_path_expansion_matches_pathlib(tmp_path, monkeypatch):
     assert default_paths.expand_user_path("~/bin") == Path("~/bin").expanduser()
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows captured home contract")
+@pytest.mark.host("windows", "Windows captured home contract")
 def test_captured_windows_home_precedence_and_named_user(tmp_path, monkeypatch):
     parent = tmp_path / "Users"
     selected = parent / "selected"
@@ -418,7 +418,7 @@ def test_captured_windows_home_precedence_and_named_user(tmp_path, monkeypatch):
         default_paths.expand_user_path("~/bin", environment={})
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX account database contract")
+@pytest.mark.host("non_windows", "POSIX account database contract")
 def test_captured_posix_home_and_named_account_have_separate_authorities(
     tmp_path, monkeypatch
 ):
@@ -539,7 +539,7 @@ def test_executable_operation_cwd_follows_the_host_parent_rule(tmp_path):
     assert selected.samefile(expected / "bin" / "compiler.exe")
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows executable name contract")
+@pytest.mark.host("windows", "Windows executable name contract")
 @pytest.mark.parametrize("consumer", ["search", "explicit", "identity"])
 def test_executable_entrypoint_spelling_is_canonical_across_selectors(
     tmp_path, consumer
@@ -1099,7 +1099,7 @@ def test_explicit_tool_literal_path_preserves_leading_filename_whitespace(tmp_pa
     ) == (str(tool),)
 
 
-@pytest.mark.skipif(os.name != "nt", reason="actual native Windows quoting")
+@pytest.mark.host("windows", "actual native Windows quoting")
 def test_native_command_quotes_preserve_backslashes_empty_and_embedded_quotes():
     assert identity.split_native_command(
         r'"C:\selected tools\clang.exe" --sysroot="C:\SDK root\sysroot" "" --name=a\"b'
@@ -1466,7 +1466,7 @@ def test_digest_cache_windows_never_looks_up_or_records_content(tmp_path, monkey
     assert not cache.store.exists()
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX metadata has kernel ctime")
+@pytest.mark.host("non_windows", "POSIX metadata has kernel ctime")
 def test_metadata_fence_uses_no_open_and_preserves_inventory_snapshot(
     tmp_path, monkeypatch
 ):
@@ -1490,7 +1490,7 @@ def test_metadata_fence_uses_no_open_and_preserves_inventory_snapshot(
         )
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Windows never consults the cache")
+@pytest.mark.host("non_windows", "Windows never consults the cache")
 def test_digest_cache_reuses_a_recorded_digest_across_processes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1511,7 +1511,7 @@ def test_digest_cache_reuses_a_recorded_digest_across_processes(
     assert reused == recorded
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Windows never consults the cache")
+@pytest.mark.host("non_windows", "Windows never consults the cache")
 def test_digest_cache_reuses_a_reader_across_threads(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1536,7 +1536,7 @@ def test_digest_cache_reuses_a_reader_across_threads(
     assert result == expected
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Windows never consults the cache")
+@pytest.mark.host("non_windows", "Windows never consults the cache")
 def test_digest_lookup_work_is_bounded_by_requested_files(tmp_path, monkeypatch):
     import sqlite3
 
@@ -1577,7 +1577,7 @@ def test_digest_lookup_work_is_bounded_by_requested_files(tmp_path, monkeypatch)
     assert steps <= 2_000
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Windows never consults the cache")
+@pytest.mark.host("non_windows", "Windows never consults the cache")
 def test_digest_inventory_reads_through_one_connection_per_process(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1616,7 +1616,7 @@ def test_digest_inventory_reads_through_one_connection_per_process(
     assert len(connections) == 2
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Windows never consults the cache")
+@pytest.mark.host("non_windows", "Windows never consults the cache")
 def test_digest_page_does_not_bind_a_later_hardlink_to_a_missing_key(
     tmp_path, monkeypatch
 ):
@@ -1634,7 +1634,7 @@ def test_digest_page_does_not_bind_a_later_hardlink_to_a_missing_key(
     assert cache.identity(target, label="target") == recorded
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Windows never consults the cache")
+@pytest.mark.host("non_windows", "Windows never consults the cache")
 def test_digest_cache_misses_a_same_size_rewrite_with_restored_mtime(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1656,7 +1656,7 @@ def test_digest_cache_misses_a_same_size_rewrite_with_restored_mtime(
     assert current.sha256 == hashlib.sha256(b"version two").hexdigest()
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Windows never consults the cache")
+@pytest.mark.host("non_windows", "Windows never consults the cache")
 def test_digest_cache_never_records_a_racy_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1687,7 +1687,7 @@ def test_digest_cache_never_records_a_racy_file(
     assert hashed == [header]
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Windows never consults the cache")
+@pytest.mark.host("non_windows", "Windows never consults the cache")
 def test_digest_cache_prunes_rows_past_the_age_budget(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1764,7 +1764,7 @@ def test_searchable_executable_has_narrow_error_classification(denial):
         assert identity.is_searchable_executable(candidate) is False
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Windows never reuses detached digests")
+@pytest.mark.host("non_windows", "Windows never reuses detached digests")
 @pytest.mark.parametrize("renumbered", [False, True])
 def test_new_digest_database_starts_cold_without_reading_legacy_rows(
     tmp_path, monkeypatch, renumbered
@@ -1814,7 +1814,7 @@ def test_new_digest_database_starts_cold_without_reading_legacy_rows(
         )
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Windows never reuses detached digests")
+@pytest.mark.host("non_windows", "Windows never reuses detached digests")
 def test_digest_reuse_survives_device_renumbering(tmp_path, monkeypatch):
     from tests.test_dx_run_context import _renumber_stat_devices
 
@@ -1862,7 +1862,7 @@ def _sqlite_error(
     return error
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Windows never consults the cache")
+@pytest.mark.host("non_windows", "Windows never consults the cache")
 def test_digest_cache_contention_is_a_miss_not_a_build_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1896,7 +1896,7 @@ def test_digest_cache_contention_is_a_miss_not_a_build_failure(
     assert capsys.readouterr().err.count("[molt digest-cache]") == 1
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Windows never consults the cache")
+@pytest.mark.host("non_windows", "Windows never consults the cache")
 @pytest.mark.parametrize(
     ("message", "result_code"),
     [
@@ -1925,7 +1925,7 @@ def test_digest_cache_contention_at_flush_keeps_the_hashes(
     )
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Windows never consults the cache")
+@pytest.mark.host("non_windows", "Windows never consults the cache")
 def test_digest_cache_statement_defects_stay_loud(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1946,7 +1946,7 @@ def test_digest_cache_statement_defects_stay_loud(
         cache.identity(header, label="header")
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Windows never consults the cache")
+@pytest.mark.host("non_windows", "Windows never consults the cache")
 def test_digest_cache_corruption_stays_loud(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1584,7 +1584,9 @@ def test_landings_and_postsubmit_run_apart_and_each_repins_to_newest_main(
     runners = {"run": queue.cmd_queue_run, "postsubmit": queue.cmd_queue_postsubmit}
 
     def repin(args, argv):
-        assert queue._runner_lock_free(paths), "controller handoff retained runner lock"
+        assert queue._runner_lock_free(paths.runner_lock), (
+            "controller handoff retained runner lock"
+        )
         events.append(f"repin-{argv[1]}-{published}")
         return runners[argv[1]](
             argparse.Namespace(
@@ -7449,7 +7451,7 @@ def test_integrate_nothing_to_do_is_green(drv, origin_and_clone):
         "primary with spaces",
         pytest.param(
             "primary\rwith control character",
-            marks=pytest.mark.skipif(os.name == "nt", reason="invalid Windows path"),
+            marks=pytest.mark.host("non_windows", "invalid Windows path"),
         ),
     ],
 )
@@ -7759,6 +7761,10 @@ def test_lane_start_and_retire_run_through_mains_controller_by_default(
     env = dict(os.environ)
     env.pop("MOLT_RUST_COMPILER_CACHE", None)
     env["MOLT_AGENT_ID"] = "controller-test"  # every lane has an owner
+    hook = work / ".git/hooks/reference-transaction"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_bytes((REPO_ROOT / ".githooks/reference-transaction").read_bytes())
+    hook.chmod(0o755)
 
     def lane(*argv: str):
         result = run_guarded_test_process(
@@ -7800,6 +7806,59 @@ def test_lane_start_and_retire_run_through_mains_controller_by_default(
     assert record["status"] == "running", output
     worktree = Path(record["lane"]["worktree"])
     assert worktree.is_dir()
+    assert not list((work / ".git/molt/lane-start").glob("*.creating"))
+    # A suffix-matching tag must not count as an existing local branch.
+    _git(work, "tag", "refs/heads/lane/unclaimed", "HEAD")
+    for checkout in (work, worktree):
+        denied = _git(checkout, "branch", "lane/unclaimed", check=False)
+        assert denied.returncode and "no matching creation claim" in denied.stderr
+    _git(work, "update-ref", "refs/heads/lane/handoff", "HEAD")
+    assert not _git(work, "branch", "--list", "lane/unclaimed").stdout
+    assert _git(work, "switch", "-c", "manual", check=False).returncode
+    claims = work / ".git/molt/lane-start"
+    events = (claims / "creation.log").read_text(encoding="utf-8")
+    assert " admitted " in events and " refused " in events
+    # Stop between the Git transaction and publication of the record.
+    base = record["lane"]["base_commit"]
+    pending = claims / "lost.creating"
+    pending.write_text(
+        f"token {base} refs/heads/lane/lost\n"
+        + json.dumps(
+            {
+                "agent": record["agent"],
+                "lane": {
+                    "creation_id": "token",
+                    "branch": "lane/lost",
+                    "worktree": str(worktree.parent / "slot-02"),
+                    "base_commit": base,
+                },
+                "status": "blocked",
+                "dispatch": record["dispatch"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    code, refusal = lane(
+        "start",
+        "third",
+        "--separate",
+        "--root",
+        str(worktree.parent),
+        "--dispatch-reason",
+        "integrator_ledger",
+        "--reason",
+        "same worker",
+    )
+    assert code and "holds 2 open lanes" in refusal and "lane/lost" in refusal, refusal
+    assert pending.exists() and not _git(work, "branch", "--list", "lane/third").stdout
+    damaged = json.loads(pending.read_text(encoding="utf-8").split("\n", 1)[1])
+    damaged["dispatch"] = {}
+    pending.write_text(
+        f"token {base} refs/heads/lane/lost\n" + json.dumps(damaged), encoding="utf-8"
+    )
+    code, refusal = lane("dispatch", "--plan")
+    assert code and "cannot read interrupted" in refusal, refusal
+    pending.unlink()
 
     returncode, output = lane("retire", "handoff")
     assert returncode == EXIT_OK, output
@@ -7815,7 +7874,89 @@ def test_lane_start_and_retire_run_through_mains_controller_by_default(
     assert record["status"] == "landed"
 
 
-def test_main_without_a_controller_refuses_before_any_gate(origin_and_clone, tmp_path):
+def test_lane_refuses_a_scratch_holder_before_fetch(
+    origin_and_clone: tuple[Path, Path], tmp_path: Path
+) -> None:
+    from tools import molt_dev_lanes as lanes
+
+    _, work = origin_and_clone
+    main = work.rename(tmp_path / "molt-src")
+    pool, scratch = tmp_path / "worktrees", tmp_path / "scratch"
+    pool.mkdir()
+    _git(main, "worktree", "add", "-b", "lane/draft", str(scratch))
+    (pool / "escape").symlink_to(scratch, target_is_directory=True)
+    for command in (
+        [
+            "start",
+            "draft2",
+            "--root",
+            str(pool / "escape"),
+            "--owner",
+            "test",
+            "--candidate-controller",
+        ],
+        ["dispatch", "draft", "--adopt", "test"],
+    ):
+        args = molt_dev.build_parser().parse_args(
+            ["lane", *command, "--repo", str(main), "--remote", "absent"]
+        )
+        with pytest.raises(lanes.DriverError, match="outside.*worktrees"):
+            args.func(args)
+    assert not _git(main, "branch", "--list", "lane/draft2").stdout
+    holder = pool / "nested" / "recovered"
+    holder.parent.mkdir()
+    _git(main, "worktree", "move", str(scratch), str(holder))
+    assert (
+        lanes._adoption_holder(molt_dev.Git(main), main, "lane/draft").path
+        == holder.resolve()
+    )
+
+
+def test_published_lane_survives_failure_reporting_progress(
+    driver_origin_and_clone: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tools import agent_coordination, molt_dev_lanes
+
+    _, work = driver_origin_and_clone
+    publish = agent_coordination.write_json
+
+    def fail_after_publication(path: Path, payload: dict[str, object]) -> None:
+        publish(path, payload)
+        if path.name == "coordination.json":
+            raise OSError("progress unavailable")
+
+    monkeypatch.setattr(agent_coordination, "write_json", fail_after_publication)
+    args = molt_dev.build_parser().parse_args(
+        [
+            "lane",
+            "start",
+            "published",
+            "--repo",
+            str(work),
+            "--candidate-controller",
+            "--owner",
+            "writer",
+            "--root",
+            str(work.parent / "lanes"),
+            "--dispatch-reason",
+            "integrator_ledger",
+            "--reason",
+            "test publication",
+        ]
+    )
+    with pytest.raises(molt_dev_lanes.DriverError, match="coordination changed"):
+        molt_dev_lanes.cmd_lane_start(args)
+    record = json.loads(
+        (work / "logs/agents/lane-published/coordination.json").read_bytes()
+    )
+    cwd = Path(record["lane"]["worktree"])
+    assert _git(cwd, "branch", "--show-current").stdout.strip() == "lane/published"
+    assert not (work / ".git/molt/lane-start/published.creating").exists()
+
+
+def test_main_without_a_controller_refuses_before_any_gate(
+    origin_and_clone: tuple[Path, Path],
+) -> None:
     _, work = origin_and_clone
     env = dict(os.environ)
     result = run_guarded_test_process(
@@ -8101,9 +8242,7 @@ def test_pinned_controller_tree_imports_the_landing_receipt_closure(
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-@pytest.mark.skipif(
-    os.name != "posix", reason="POSIX controller uses process-preserving exec"
-)
+@pytest.mark.host("posix", "POSIX controller uses process-preserving exec")
 def test_controller_exec_retains_source_without_an_extra_process(tmp_path):
     from tools import controller_source
     from tests.process_guard_common import run_custody_subject_process
@@ -8382,11 +8521,11 @@ def test_queue_sandbox_excludes_dirty_primary_cargo_configuration(
         "primary Ω with spaces",
         pytest.param(
             "primary Ω\nwith newline ",
-            marks=pytest.mark.skipif(os.name == "nt", reason="POSIX filename newline"),
+            marks=pytest.mark.host("non_windows", "POSIX filename newline"),
         ),
         pytest.param(
             "primary\rwith\r\ncarriage return ",
-            marks=pytest.mark.skipif(os.name == "nt", reason="POSIX filename CR"),
+            marks=pytest.mark.host("non_windows", "POSIX filename CR"),
         ),
         pytest.param(
             os.fsdecode(b"primary-\xff"),
@@ -8536,7 +8675,7 @@ def test_queue_lands_ready_lanes_in_one_batch_with_one_gate_run(
     assert queue.pending(paths) == [] and not paths.plan.exists()
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX Git hook")
+@pytest.mark.host("non_windows", "POSIX Git hook")
 def test_queue_reuses_exact_batch_after_publication_is_rejected(
     drv: ModuleType, origin_and_clone: tuple[Path, Path], tmp_path: Path
 ) -> None:
@@ -10029,14 +10168,16 @@ def test_land_static_only_runs_static_gates_and_skips_the_try_run(
 def _postsubmit_starts(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
     """Every landing starts the postsubmit runner (HF-937); a test records it
     instead of spawning a runner against its scratch remote."""
-    from tools import molt_dev_queue
-
     started: list[Path] = []
-    monkeypatch.setattr(
-        molt_dev_queue,
-        "_start_postsubmit",
-        lambda _paths, repo, _args: started.append(repo),
-    )
+    detach = molt_dev.cmd_detached_run
+
+    def launch(args: argparse.Namespace) -> int:
+        if args.name.startswith("postsubmit-"):
+            started.append(Path(args.cwd))
+            return EXIT_OK
+        return detach(args)
+
+    monkeypatch.setattr(molt_dev, "cmd_detached_run", launch)
     return started
 
 
@@ -10672,10 +10813,12 @@ def test_comparison_cache_requires_the_closed_pass_on_its_own_commit(
 ) -> None:
     from dataclasses import replace
     from tools import landing_verdicts, molt_dev_gates as gates
-    from tools.molt_dev_policy import LandingMode, red_test_gate
+    from tools.molt_dev_policy import LandingMode, red_test_gates
 
     node = "tests/test_example.py::test_value"
-    gate = red_test_gate([node], GateConfig.load(REPO_ROOT / "tools/proof_plan.toml"))
+    (gate,) = red_test_gates(
+        [node], GateConfig.load(REPO_ROOT / "tools/proof_plan.toml")
+    )
     runtime = replace(
         _heavy_runtime(gates, tmp_path, [gate], None),
         result_cache=tmp_path / "cache",
@@ -10723,11 +10866,11 @@ def test_exact_base_cache_replays_only_closed_observations(
 ) -> None:
     from dataclasses import replace
     from tools import landing_verdicts, molt_dev_gates as gates
-    from tools.molt_dev_policy import red_test_gate
+    from tools.molt_dev_policy import red_test_gates
 
     node = "tests/test_example.py::test_value"
     (gate,) = landing_verdicts._base_parts(
-        red_test_gate([node], GateConfig.load(REPO_ROOT / "tools/proof_plan.toml")),
+        *red_test_gates([node], GateConfig.load(REPO_ROOT / "tools/proof_plan.toml")),
         tmp_path,
         1,
     )
@@ -10884,10 +11027,10 @@ def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
     from dataclasses import replace
 
     from tools import landing_verdicts as admission, molt_dev_queue as queue
-    from tools.molt_dev_policy import LandingMode, main_failures, red_test_gate
+    from tools.molt_dev_policy import LandingMode, main_failures, red_test_gates
 
     one, two = "tests/test_x.py::test_one", "tests/test_x.py::test_two"
-    gate = red_test_gate(
+    (gate,) = red_test_gates(
         [one, two], GateConfig.load(REPO_ROOT / "tools/proof_plan.toml")
     )
     failures = main_failures((one, two), (), runs_pytest=lambda g: g.pytest)
@@ -11536,7 +11679,7 @@ def test_land_fast_retests_when_main_moves_before_publication(
     assert _git(work, "merge-base", "--is-ancestor", moved, landed).returncode == 0
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX shell quoting for the gate")
+@pytest.mark.host("non_windows", "POSIX shell quoting for the gate")
 def test_land_fast_stops_its_gates_when_main_moves_and_tests_the_new_merge(
     drv: ModuleType,
     origin_and_clone: tuple[Path, Path],
@@ -12335,9 +12478,7 @@ def test_orphan_sleeper_exits_when_started_after_reparenting(tmp_path, adoptive_
     )
 
 
-@pytest.mark.skipif(
-    os.name != "posix", reason="an unreaped child (a zombie) is a POSIX state"
-)
+@pytest.mark.host("posix", "an unreaped child (a zombie) is a POSIX state")
 def test_land_wait_counts_every_runner_that_may_still_land(tmp_path):
     """An older runner waiting for the lock may land the request after the
     newest runner exits; a pid that another process now holds does not count.
@@ -12390,9 +12531,7 @@ def test_land_wait_counts_every_runner_that_may_still_land(tmp_path):
         _release_orphan_sleeper(runner, supervisor)
 
 
-@pytest.mark.skipif(
-    os.name != "posix", reason="an unreaped child (a zombie) is a POSIX state"
-)
+@pytest.mark.host("posix", "an unreaped child (a zombie) is a POSIX state")
 @pytest.mark.parametrize("failure_stage", [None, "before-kill", "after-kill"])
 def test_land_wait_fails_when_its_runner_supervisor_dies_without_rc(
     tmp_path, monkeypatch, failure_stage
@@ -14000,7 +14139,7 @@ def test_a_remote_landing_request_names_the_toolchains_admission_records(
 
 @pytest.mark.parametrize("keep_going", [False, True])
 @pytest.mark.parametrize("exitcode", [0, 7])
-@pytest.mark.skipif(os.name != "posix", reason="farm capture uses POSIX pipes")
+@pytest.mark.host("posix", "farm capture uses POSIX pipes")
 def test_remote_landing_executes_selected_gates_without_publishing(
     drv: ModuleType,
     origin_and_clone: tuple[Path, Path],
@@ -15246,7 +15385,7 @@ def test_integration_source_observation_is_fresh_and_uses_one_status(
         "# branch.head phantom",
         pytest.param(
             "line\nbreak\tname",
-            marks=pytest.mark.skipif(os.name == "nt", reason="POSIX filename controls"),
+            marks=pytest.mark.host("non_windows", "POSIX filename controls"),
         ),
     ],
 )
@@ -15363,7 +15502,7 @@ def test_integrate_refuses_dirty_selected_source(drv, origin_and_clone, kind):
     )
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX shell quoting for adversarial gate")
+@pytest.mark.host("non_windows", "POSIX shell quoting for adversarial gate")
 @pytest.mark.parametrize("mutation", ["source", "head", "policy"])
 def test_integrate_refuses_gate_source_or_head_drift(
     drv, origin_and_clone, mutation, borrowed_gate_python
@@ -15386,7 +15525,7 @@ def test_integrate_refuses_gate_source_or_head_drift(
     )
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX shell quoting for adversarial gate")
+@pytest.mark.host("non_windows", "POSIX shell quoting for adversarial gate")
 def test_integrate_block_refuses_a_gate_that_dirties_the_source(
     drv, origin_and_clone, monkeypatch, borrowed_gate_python
 ):
@@ -15419,7 +15558,7 @@ def test_integrate_uses_original_policy_despite_replace_ref(drv, origin_and_clon
     assert _git(work, "replace", "-l").stdout.strip() == failing
 
 
-@pytest.mark.skipif(os.name == "nt", reason="executable POSIX Git hook")
+@pytest.mark.host("non_windows", "executable POSIX Git hook")
 def test_integrate_preserves_foreign_hook_and_both_rejection_streams(
     drv, origin_and_clone, capsys
 ):
@@ -15470,7 +15609,7 @@ def test_integrate_has_no_gate_bypass_cli(drv):
         assert exc.value.code == 2
 
 
-@pytest.mark.skipif(os.name == "nt", reason="executable POSIX Git hook")
+@pytest.mark.host("non_windows", "executable POSIX Git hook")
 def test_integrate_pushes_captured_commit_when_foreign_hook_moves_head(
     drv, origin_and_clone
 ):
@@ -15490,7 +15629,7 @@ def test_integrate_pushes_captured_commit_when_foreign_hook_moves_head(
     )
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX shell quoting for adversarial gate")
+@pytest.mark.host("non_windows", "POSIX shell quoting for adversarial gate")
 def test_integrate_remote_race_after_gates_is_not_rebased_or_force_pushed(
     drv, origin_and_clone
 ):
@@ -16348,7 +16487,7 @@ def test_integrate_capacity_observer_failure_preserves_gate_result(
     assert "independent observer failure" in output.out + output.err
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX executable fixture")
+@pytest.mark.host("non_windows", "POSIX executable fixture")
 def test_integrate_admission_projects_the_selected_checkout_into_real_gate(
     drv, origin_and_clone, tmp_path, monkeypatch
 ):
@@ -17414,7 +17553,7 @@ print("lazy-temporary-state")
     assert completed.stdout.strip() == "lazy-temporary-state"
 
 
-@pytest.mark.skipif(os.name != "posix", reason="direct POSIX interpreter startup")
+@pytest.mark.host("posix", "direct POSIX interpreter startup")
 def test_detached_observed_pre_ack_death_publishes_failure_before_replacement(
     tmp_path, monkeypatch
 ):
@@ -17508,48 +17647,21 @@ def test_queue_withdraw_closes_pending_requests_only_between_batches(
     assert queue.pending(paths) == [] and started == []
 
 
-def test_runner_liveness_probes_never_read_each_other_as_a_runner(
-    drv, tmp_path, monkeypatch
-):
-    from tools import molt_dev_queue as queue
-
-    paths = queue.QueuePaths(
-        tmp_path / "landing-queue", tmp_path / "sandbox", tmp_path / "data/evidence"
-    )
-    paths.root.mkdir(parents=True)
-    spawned = []
-    monkeypatch.setattr(drv, "cmd_detached_run", lambda args: spawned.append(args))
-    args = drv.build_parser().parse_args(["queue", "run", "--repo", str(tmp_path)])
-    # A `land --wait` poller holds its probe: a runner still starts.
-    poller = drv._try_acquire_file_lock(paths.runner_lock, shared=True)
-    assert poller is not None
-    try:
-        queue._start_queue_runner(paths, tmp_path, args)
-    finally:
-        drv._release_file_lock(poller)
-    assert len(spawned) == 1
-    # A runner (or a withdrawal) holds it exclusively: none starts.
-    runner = drv._try_acquire_file_lock(paths.runner_lock)
-    assert runner is not None
-    try:
-        queue._start_queue_runner(paths, tmp_path, args)
-    finally:
-        drv._release_file_lock(runner)
-    assert len(spawned) == 1
-
-
-def test_a_probe_never_sends_a_runner_away(drv, tmp_path, monkeypatch):
+def test_a_probe_never_sends_a_runner_away(
+    drv: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import molt.file_locks as file_locks
     from tools import molt_dev_queue as queue
 
-    paths = queue.QueuePaths(
-        tmp_path / "landing-queue", tmp_path / "sandbox", tmp_path / "data/evidence"
-    )
-    paths.root.mkdir(parents=True)
-    # A `land --wait` poller holds its shared probe as a runner starts, and
-    # lets go between the runner's polls.
-    probe = drv._try_acquire_file_lock(paths.runner_lock, shared=True)
+    paths = queue.QueuePaths(tmp_path, tmp_path, tmp_path)
+    args = drv.build_parser().parse_args(["queue", "run", "--repo", str(tmp_path)])
+    spawned = []
+    monkeypatch.setattr(drv, "cmd_detached_run", spawned.append)
+    lock = paths.runner_lock
+    probe = drv._try_acquire_file_lock(lock, shared=True)
     assert probe is not None
+    queue._start_queue_runner(paths, tmp_path, args)
+    assert len(spawned) == 1
     real_try = file_locks._try_acquire_file_lock
     attempts = []
 
@@ -17557,7 +17669,7 @@ def test_a_probe_never_sends_a_runner_away(drv, tmp_path, monkeypatch):
         handle = real_try(path, **kwargs)
         # The patch is process-global: count only the runner lock, so another
         # thread's unrelated lock in this worker cannot add an attempt.
-        if Path(path) == paths.runner_lock:
+        if Path(path) == lock:
             attempts.append(handle is not None)
             if len(attempts) == 1:
                 drv._release_file_lock(probe)
@@ -17566,16 +17678,18 @@ def test_a_probe_never_sends_a_runner_away(drv, tmp_path, monkeypatch):
     monkeypatch.setattr(
         file_locks, "_try_acquire_file_lock", probe_ends_after_the_first_try
     )
-    handle = queue._take_runner_lock(paths)
+    handle = queue._take_runner_lock(lock)
     assert handle is not None and attempts == [False, True]
     drv._release_file_lock(handle)
     monkeypatch.setattr(file_locks, "_try_acquire_file_lock", real_try)
     # A runner holds it for the whole wait: the next one stands aside.
     monkeypatch.setattr(queue, "RUNNER_LOCK_WAIT_S", 0.1)
-    runner = drv._try_acquire_file_lock(paths.runner_lock)
+    runner = drv._try_acquire_file_lock(lock)
     assert runner is not None
     try:
-        assert queue._take_runner_lock(paths) is None
+        queue._start_queue_runner(paths, tmp_path, args)
+        assert len(spawned) == 1
+        assert queue._take_runner_lock(lock) is None
     finally:
         drv._release_file_lock(runner)
 
@@ -18007,7 +18121,7 @@ def test_runtime_only_gate_demand_keeps_target_failure_without_source_image(
 
 
 @pytest.mark.slow  # 91 s on an 18-core host (2026-11-13)
-@pytest.mark.skipif(os.name != "posix", reason="same-PID exec source and image custody")
+@pytest.mark.host("posix", "same-PID exec source and image custody")
 def test_controller_repins_release_previous_sources(tmp_path: Path) -> None:
     from molt.checkout_state import record_checkout_owner
     from molt.dx import cargo_target_dir_for_artifact_root
@@ -18678,8 +18792,8 @@ class TestStorageAuthority:
         self,
         tmp_path,
     ):
-        from molt.dx import set_artifact_root_binding
-        from tools.controller_source import controllers_root
+        from molt.dx import artifact_root, set_artifact_root_binding
+        from tools.controller_source import RECORD_NAME, controllers_root
 
         repo, common, artifact = (
             tmp_path / "source",
@@ -18691,7 +18805,19 @@ class TestStorageAuthority:
         artifact.mkdir()
         _storage_git(repo, "init", "-q", "--separate-git-dir", str(common))
         set_artifact_root_binding(repo, artifact, {})
-        assert controllers_root(common).is_relative_to(artifact)
+        root = controllers_root(common)
+        assert root.is_relative_to(artifact)
+        # Every launch of the archive reads its repository's binding, before
+        # the environment's list (2026-12-25: 31 s for each guarded command).
+        controller = root / ("a" * 32)
+        controller.mkdir(parents=True)
+        (controller / RECORD_NAME).write_text(
+            json.dumps({"common_dir": str(common)}), encoding="utf-8"
+        )
+        listed = tmp_path / "listed"
+        listed.mkdir()
+        env = {"MOLT_EXTERNAL_ARTIFACT_ROOTS": str(listed)}
+        assert artifact_root(controller, env, prefer_external=True) == artifact
 
     def test_isolated_linked_coordination_locks_stay_inside_common_git(self, tmp_path):
         from molt.checkout_state import checkout_state_lock_paths
@@ -18764,7 +18890,7 @@ class TestStorageAuthority:
                 [source], kind="lane-evidence", now=time.time(), apply=True
             )
 
-    @pytest.mark.skipif(os.name != "posix", reason="POSIX directory seals")
+    @pytest.mark.host("posix", "POSIX directory seals")
     def test_archival_unseals_only_owned_directories_and_keeps_recovery_indices(
         self, tmp_path
     ):
@@ -18868,8 +18994,9 @@ class TestStorageAuthority:
             ),
         )
         rows = molt_dev_storage.retire_regenerable(
-            roots, kind="ruff-cache", now=now, apply=True
+            [*roots, roots[0]], kind="ruff-cache", now=now, apply=True
         )
+        assert len(rows) == len(roots)
         assert roots[0].is_dir() and roots[1].is_dir() and not roots[2].exists()
         assert [row["path"] for row in rows if row["action"] == "retire"] == [
             str(roots[2])
@@ -19022,13 +19149,9 @@ class TestStorageAuthority:
 
         calls = []
         monkeypatch.setattr(disk_guard, "collect", lambda **_: [])
-        disk_guard.collect_due(
-            root=tmp_path, env={}, auxiliary=lambda: calls.append("trim")
-        )
-        disk_guard.collect_due(
-            root=tmp_path, env={}, auxiliary=lambda: calls.append("duplicate")
-        )
-        assert calls == ["trim"]
+        for _ in range(2):
+            disk_guard.collect_due(root=tmp_path, env={}, auxiliary=calls.append)
+        assert calls == [frozenset()]
 
     @pytest.mark.parametrize("ambient_temp", [False, True])
     def test_landing_gate_environment_carries_the_canonical_run_context(
@@ -19541,7 +19664,7 @@ def test_a_red_main_runs_its_uncovered_failing_tests_in_the_try_run() -> None:
         molt_dev_policy.MainFailure(molt_dev_policy.FailureKind.TEST, test)
         for test in ("tests/test_a.py::test_one", "tests/test_c.py::test_three[param]")
     )
-    gate = molt_dev_policy.red_test_gate(
+    (gate,) = molt_dev_policy.red_test_gates(
         [failure.name for failure in molt_dev_policy.uncovered_red_failures(red, [])],
         GateConfig.load(REPO_ROOT / "tools/proof_plan.toml"),
     )
@@ -20029,13 +20152,39 @@ toolchains = ["python", "cargo"]
     ]
     gates = policy.red_failure_gates(red, config, upstream_commit="0" * 40)
     assert [gate.command for gate in gates] == [
-        policy.red_test_gate(["tests/plain.py::test_x"], config).command,
+        policy.red_test_gates(["tests/plain.py::test_x"], config)[0].command,
         "python -m molt.cli build-pair",
         "python -m pytest -q tests/reader.py",
     ]
     assert all(gate.try_run for gate in gates)
     assert gates[1].rules == gates[2].rules == ("pair",)
     assert policy.uncovered_red_failures(red, gates) == ()
+
+    # A changed helper replays a whole file with several node owners.
+    plan = GateConfig.load(REPO_ROOT / "tools/proof_plan.toml")
+    path = "tests/test_wasm_split_runtime.py"
+    (whole,) = policy.red_failure_gates(
+        [MainFailure(FailureKind.TEST, path)], plan, upstream_commit="0" * 40
+    )
+    node = path + "::TestSplitRuntimeArtifacts::test_runtime_wasm_size"
+    shells = "tests/cli/test_cli_smoke.py::test_cli_completion_uses_parser_commands_flags_and_positional_semantics"
+    narrow, plain, completion = policy.red_test_gates(
+        [node, "tests/tools/test_consumer_gate.py", shells], plan
+    )
+    assert whole.argv[-1] == path and narrow.argv[-1] == node
+    assert (
+        {"node", "wasm-opt", "wasm-ld"}
+        <= set(narrow.toolchains)
+        <= set(whole.toolchains)
+    )
+    assert whole.cells == narrow.cells and whole.cells
+    assert (
+        "browser-acorn" in whole.toolchains and "browser-acorn" not in narrow.toolchains
+    )
+    assert "node" not in plain.toolchains
+    assert not plan.runs_on(
+        completion, frozenset({"linux-x86_64-py312-queue-portability"})
+    )
 
 
 @pytest.mark.parametrize("fails", [False, True])
@@ -20216,10 +20365,59 @@ def test_superseded_results_never_advance_green_or_publish_red(
     assert queue.last_green(molt_dev.Git(repo)) == newest
 
 
-def test_inconclusive_postsubmit_hands_off_a_publication_that_missed_launch(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_postsubmit_resumes_only_after_farm_closure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    _postsubmit_starts: list[Path],
 ) -> None:
-    from tools import molt_dev_queue as queue
+    from tools import molt_dev_queue as queue, trunk_loop
+
+    _init_repo(tmp_path)
+    paths = queue.QueuePaths(tmp_path / "queue", tmp_path, tmp_path / "evidence")
+    paths.root.mkdir()
+    record = tmp_path / "run.json"
+    hold = queue.PostsubmitHold(queue.PostsubmitCustody.FARM, record, "lost", "cancel")
+    queue.write_exact(paths.postsubmit_hold, hold.record())
+    monkeypatch.setattr(queue, "queue_paths", lambda _repo: paths)
+    args = argparse.Namespace(
+        repo=str(tmp_path), recent=1, remote="origin", branch="main"
+    )
+
+    def check(blocked: bool) -> None:
+        queue._start_postsubmit(paths, tmp_path, args)
+        assert _postsubmit_starts == ([] if blocked else [tmp_path])
+        assert queue.cmd_queue_status(args) == EXIT_OK
+        assert ("postsubmit_hold" in json.loads(capsys.readouterr().out)) == blocked
+        assert queue.PostsubmitHold.read(paths) == hold  # Only the writer may clear it.
+
+    check(True)  # The referenced record is unavailable.
+    queue.write_exact(record, {"state": "launched"})
+    with trunk_loop.collector_lease(record):
+        pass
+    check(True)  # A departed collector cannot prove worker closure.
+    with trunk_loop.collector_lease(record):
+        queue.write_exact(record, {"state": "cancelled"})
+        check(True)
+    # A simultaneous status probe must not look like a live collector.
+    reader = molt_dev._try_acquire_file_lock(
+        tmp_path / trunk_loop.COLLECTOR_LEASE, shared=True
+    )
+    assert reader is not None
+    try:
+        check(False)
+    finally:
+        molt_dev._release_file_lock(reader)
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_inconclusive_postsubmit_hands_off_a_publication_that_missed_launch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    interrupted: bool,
+    _postsubmit_starts: list[Path],
+) -> None:
+    from tools import molt_dev_queue as queue, trunk_loop
 
     _init_repo(tmp_path)
     older = _commit_file(tmp_path, "first", "a\n", "first publication")
@@ -20238,8 +20436,20 @@ def test_inconclusive_postsubmit_hands_off_a_publication_that_missed_launch(
     ) -> queue.PostsubmitStatus:
         attempted.append(git.rev_parse(ref))
         if attempted == [older]:
+            if interrupted:
+                run = tmp_path / "run.json"
+                hold = queue.PostsubmitHold(
+                    queue.PostsubmitCustody.FARM, run, "lost", "cancel"
+                )
+                queue.write_exact(paths.postsubmit_hold, hold.record())
+                with trunk_loop.collector_lease(run):
+                    queue.write_exact(run, {"state": "cancelled"})
             _git(tmp_path, "update-ref", ref, newest)
             queue._start_postsubmit(paths, tmp_path, args)
+            assert not _postsubmit_starts  # The old writer still owns the lock.
+            if interrupted:
+                return queue.PostsubmitStatus.CUSTODY_BLOCKED
+        assert queue.PostsubmitHold.read(paths) is None
         return queue.PostsubmitStatus.INCONCLUSIVE
 
     def repin(args: argparse.Namespace, argv: list[str]) -> int:

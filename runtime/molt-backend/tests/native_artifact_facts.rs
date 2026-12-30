@@ -477,3 +477,113 @@ fn windows_character_device_is_not_a_regular_artifact() {
     assert_eq!(facts["ok"], false);
     assert!(facts.get("facts").is_none());
 }
+
+#[test]
+fn linked_call_view_keeps_exact_raw_aliases_and_section_bounds() {
+    // Synthetic ELF mapping with a single executable PT_LOAD covering .text.
+    for aliases in [["_same", "same"], ["same", "_same"]] {
+        let mut obj =
+            object::write::Object::new(BinaryFormat::Elf, Architecture::X86_64, Endianness::Little);
+        let text = obj.section_id(object::write::StandardSection::Text);
+        obj.append_section_data(text, &[0xc3; 16], 1);
+        for (name, value) in [
+            (aliases[0], 0),
+            (aliases[1], 0),
+            (aliases[0], 0),
+            ("_real", 4),
+            ("py.prog.main", 8),
+            ("outside", 16),
+            ("comma,selector", 12),
+        ] {
+            obj.add_symbol(object::write::Symbol {
+                name: name.as_bytes().to_vec(),
+                value,
+                size: 1,
+                kind: SymbolKind::Text,
+                scope: SymbolScope::Linkage,
+                weak: false,
+                section: object::write::SymbolSection::Section(text),
+                flags: SymbolFlags::None,
+            });
+        }
+        let mut bytes = obj.write().unwrap();
+        let scan_calls = |data: &[u8], prefix: &str, success: bool| {
+            let temp = temporary(data);
+            let result = backend_child::backend_command(backend_child::backend_executable())
+                .args(["--scan-native-artifact-facts", "--call-targets", prefix])
+                .arg(&temp.0)
+                .output()
+                .unwrap();
+            let value: Value = serde_json::from_slice(&result.stdout).unwrap();
+            assert_eq!(result.status.success(), success, "{value}");
+            assert_eq!(value.get("facts").is_some(), success);
+            value
+        };
+        scan_calls(&bytes, "py.prog.", false);
+        bytes[16..18].copy_from_slice(&2u16.to_le_bytes()); // ET_EXEC
+        scan_calls(&bytes, "py.prog.", false); // no program header
+        let ph = bytes.len();
+        bytes[32..40].copy_from_slice(&(ph as u64).to_le_bytes());
+        bytes[54..56].copy_from_slice(&56u16.to_le_bytes());
+        bytes[56..58].copy_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes()); // PT_LOAD
+        bytes.extend_from_slice(&4u32.to_le_bytes()); // PF_R
+        for word in [64u64, 0, 0, 16, 16, 1] {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        scan_calls(&bytes, "py.prog.", false); // non-executable
+        bytes[ph + 4] = 5; // PF_R | PF_X
+        bytes[ph + 32] = 15;
+        scan_calls(&bytes, "py.prog.", false); // short mapping
+        bytes[ph + 32] = 16;
+        scan_calls(&bytes, "comma", false);
+        scan_calls(&bytes, "_same", false);
+        let result = scan_calls(&bytes, "py.prog.", true);
+        assert_eq!(
+            result["facts"]["calls"]["entries"]["py.prog.main"],
+            serde_json::json!(["py.prog.main", 8, 9, true])
+        );
+        assert_eq!(
+            result["facts"]["calls"]["code"],
+            serde_json::json!({
+                "4": "_real", "8": "py.prog.main","12":"comma,selector"
+            })
+        );
+    }
+}
+
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn call_view_reads_a_real_linked_host_image() {
+    let path = std::env::current_exe().unwrap();
+    let result = backend_child::backend_command(backend_child::backend_executable())
+        .args(["--scan-native-artifact-facts", "--call-targets", "py.prog."])
+        .arg(&path)
+        .output()
+        .unwrap();
+    let value: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert!(result.status.success(), "{}", value["error"]);
+    assert_eq!(
+        value["facts"]["size"],
+        std::fs::metadata(&path).unwrap().len()
+    );
+    let calls = &value["facts"]["calls"];
+    assert!(
+        calls["code"]
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|v| v.as_str().is_some_and(|name| name.ends_with("main")))
+    );
+    #[cfg(target_os = "macos")]
+    assert!(
+        calls["code"]
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|v| v == "malloc" || v == "free" || v == "write")
+    );
+}

@@ -432,7 +432,7 @@ unsafe fn foreign_power(o1: *mut PyObject, o2: *mut PyObject, o3: *mut PyObject)
                 return binop_type_error(o1, o2, "** or pow()");
             }
             let message = std::ffi::CString::new(format!(
-                "unsupported operand type(s) for pow(): '{}', '{}', '{}'",
+                "unsupported operand type(s) for ** or pow(): '{}', '{}', '{}'",
                 type_name_of(o1),
                 type_name_of(o2),
                 type_name_of(o3),

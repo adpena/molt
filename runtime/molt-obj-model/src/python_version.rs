@@ -21,4 +21,22 @@ impl PythonVersionInfo {
         let serial = self.serial as u32 & 0xf;
         major | minor | micro | level | serial
     }
+
+    /// The version whose `hex` is `hex`. None when no release level has its code.
+    pub const fn from_hex(hex: u32) -> Option<Self> {
+        let releaselevel = match hex >> 4 & 0xf {
+            0xa => PythonReleaseLevel::Alpha,
+            0xb => PythonReleaseLevel::Beta,
+            0xc => PythonReleaseLevel::Candidate,
+            0xf => PythonReleaseLevel::Final,
+            _ => return None,
+        };
+        Some(Self {
+            major: (hex >> 24) as i64,
+            minor: (hex >> 16 & 0xff) as i64,
+            micro: (hex >> 8 & 0xff) as i64,
+            releaselevel,
+            serial: (hex & 0xf) as i64,
+        })
+    }
 }

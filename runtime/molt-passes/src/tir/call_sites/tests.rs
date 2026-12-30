@@ -384,8 +384,8 @@ fn deferred_poll_reference_does_not_hide_later_synchronous_callbacks() {
     // A deferred task entry is reachable, but creating it runs no Python.
     let mut polls = Vec::new();
     visit_sites(&func, |event| {
-        if let CallEvent::PollReference(target) = event {
-            polls.push(target);
+        if let CallEvent::PollReference((block, index)) = event {
+            polls.push(func.block(block).ops[index].callee.unwrap());
         }
         false
     });

@@ -46,7 +46,10 @@ def _age(path: Path, at: float) -> None:
 def _record(
     target: Path, root: Path, lease: Path | None, used_at: float
 ) -> ai.ArtifactRecord:
-    record = ai.record_artifact(target, root=root, lease=lease, used_at=used_at)
+    path = ai.record_artifact(target, root=root, lease=lease, used_at=used_at)
+    index = ai.index_for(root)
+    assert path is not None and index is not None
+    record = ai._read_record(index, path)
     assert record is not None
     if target.is_dir():
         _age(target, used_at)  # The target's own activity matches its record.
@@ -73,6 +76,9 @@ def _exclusive_free(record: ai.ArtifactRecord) -> bool:
 def test_records_keep_their_first_lease_owner_and_never_retire_a_forgery(
     tmp_path: Path,
 ) -> None:
+    from unittest.mock import patch
+
+    from molt import build_record
     from molt.checkout_state import record_checkout_target_use
     from molt.dx import checkout_component
     from molt.exact_json import write_exact
@@ -84,10 +90,27 @@ def test_records_keep_their_first_lease_owner_and_never_retire_a_forgery(
     assert _record(target, root, tmp_path / "b", 2000.0) == first
     # A checkout's stamp creates a record only for its own target.
     own = _target(root, checkout_component(checkout))
-    record_checkout_target_use(own / "sessions" / "s1", checkout=checkout)
-    record_checkout_target_use(_target(root, "hand-named"), checkout=checkout)
+    borrowed = _target(root, "hand-named")
+    _age(borrowed, 1000.0)
+    # A borrowed directory may allow a current-time stamp only. An old
+    # process timestamp must never backdate the actual use.
+    with patch.object(time, "time", return_value=1000.0):
+        record_checkout_target_use(borrowed, checkout=checkout)
+    assert borrowed.stat().st_mtime > 1000.0
     index = ai.index_for(root)
     assert index is not None
+    with build_record.recording(tmp_path) as ledger:
+        record_checkout_target_use(own / "sessions" / "s1", checkout=checkout)
+        record_checkout_target_use(own, checkout=checkout)
+    build_record.resolve_observed(ledger, ())
+    for rows in (ledger.files, ledger.directories, ledger.probes):
+        assert not any(Path(name).is_relative_to(index.directory) for name in rows)
+    lock = index.lock_path(next(r.key for r in ai.read_records(index) if r.path == own))
+    with build_record.recording(tmp_path) as ledger:
+        with ai.artifact_use((own,)):
+            assert lock.read_bytes() == b""
+    build_record.resolve_observed(ledger, ())
+    assert str(lock) in ledger.files
     leases = {r.path.name: r.lease for r in ai.read_records(index)}
     assert leases == {"real": tmp_path / "gone", own.name: checkout.resolve()}
     forged = []
@@ -110,6 +133,11 @@ def test_records_keep_their_first_lease_owner_and_never_retire_a_forgery(
     assert {d.record.path.name for d in report.decisions if d.retire} == {"real"}
     assert sorted(report.invalid_records) == sorted(forged)
     assert all(p.is_file() for p in forged)
+    # Replay discovery just before the damaged winner appeared. The new owner
+    # is outside this inventory, even when the target was unrecorded.
+    with patch.object(ai, "_unrecorded_targets", return_value=[damaged]):
+        raced = ai.collect_cargo_targets((root,), mode=ai.CollectMode.APPLY)
+    assert all(d.record.path != damaged for d in raced.decisions)
 
 
 def test_adoption_finds_cargo_markers_never_names_and_dry_run_writes_nothing(
@@ -134,6 +162,68 @@ def test_adoption_finds_cargo_markers_never_names_and_dry_run_writes_nothing(
     records = {r.path: r for r in ai.read_records(ai.index_for(root))}
     assert records[hand].lease is None and records[managed].lease == checkout
     assert abs(ai._last_use(records[hand]) - (time.time() - 3 * DAY)) < 60
+
+
+def test_a_broken_record_directory_is_not_a_concurrent_winner(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    target = _target(root, "blocked")
+    index = ai.index_for(root)
+    assert index is not None
+    index.directory.mkdir(parents=True, exist_ok=True)
+    (index.directory / "records").touch()
+    with pytest.raises(OSError):
+        ai.record_artifact(target, root=root, lease=None, used_at=1.0)
+    with pytest.raises(OSError):
+        ai.hold_artifact_use(target, lease=tmp_path)
+    with ai.exclusive_artifact_use(target) as free:
+        assert free
+
+
+def test_failed_stamp_releases_only_new_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "root"
+    target = _target(root, "stamping")
+    _record(target, root, None, time.time())
+
+    def denied(*args: object, **kwargs: object) -> None:
+        raise PermissionError("stamp")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ai, "_touch_use", denied)
+        with pytest.raises(PermissionError, match="stamp"):
+            ai.hold_artifact_use(target, lease=None)
+    with ai.exclusive_artifact_use(target) as free:
+        assert free
+
+
+@pytest.mark.parametrize("before_publication", [True, False])
+def test_use_during_adoption_survives_pressure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before_publication: bool
+) -> None:
+    from molt import file_publication
+
+    root = tmp_path / "root"
+    target = _target(root, "active")
+    _age(target, time.time() - 3 * DAY)
+    publish = file_publication._publish_exclusive
+
+    def publish_during_use(
+        staged: Path,
+        destination: Path,
+        *,
+        durability: file_publication.PublicationDurability,
+    ) -> None:
+        if not before_publication:
+            publish(staged, destination, durability=durability)
+        with ai.artifact_use((target,)):
+            pass
+        if before_publication:
+            publish(staged, destination, durability=durability)
+
+    monkeypatch.setattr(file_publication, "_publish_exclusive", publish_during_use)
+    assert _collect(root, **FULL) == {"active": "recent-use"}
+    assert target.is_dir()
 
 
 def test_every_spelling_of_a_use_holds_the_one_record(tmp_path: Path) -> None:
@@ -164,6 +254,7 @@ _HOLDER = """
 import sys
 from pathlib import Path
 from molt.artifact_index import hold_artifact_use
+hold_artifact_use(Path(sys.argv[1]), lease=None)
 hold_artifact_use(Path(sys.argv[1]), lease=Path(sys.argv[2]))
 print("held", flush=True)
 sys.stdin.read()

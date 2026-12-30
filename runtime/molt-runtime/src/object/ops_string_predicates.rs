@@ -295,13 +295,7 @@ mod predicate_contract_tests {
                     obj_from_bits(molt_string_isupper_attached_body(py, cyrillic)).as_bool(),
                     Some(default_minor >= 14)
                 );
-                assert!(
-                    crate::runtime_state(py)
-                        .sys_version_info
-                        .lock()
-                        .unwrap()
-                        .is_none()
-                );
+                assert!(crate::runtime_state(py).sys_version_info.get().is_none());
                 for (minor, new_upper, old_lower, new_symbol) in [
                     (15, true, false, true),
                     (12, false, true, false),

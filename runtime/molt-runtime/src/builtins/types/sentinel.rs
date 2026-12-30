@@ -130,24 +130,6 @@ pub(crate) fn sentinel_class(py: &PyToken<'_>) -> u64 {
     )
 }
 
-fn caller_module(py: &PyToken<'_>) -> Result<u64, ()> {
-    use crate::builtins::frames::sentinel_caller;
-    use crate::object::function_metadata::FunctionMetadataField;
-    let (function, globals) = sentinel_caller(py);
-    if let Some(function) = function {
-        let module = unsafe {
-            crate::call::function::function_metadata_bits(
-                py,
-                function,
-                FunctionMetadataField::Module,
-            )
-        };
-        inc_ref_bits(py, module);
-        return Ok(module);
-    }
-    crate::builtins::frames::globals_module_name(py, globals)
-}
-
 // This uses physical Unicode storage so str subclasses retain their identity
 // without consulting a potentially overridden __class__.
 fn is_string(bits: u64) -> bool {
@@ -214,7 +196,7 @@ pub(crate) extern "C" fn sentinel_new(context: u64, args: u64, kwargs: u64) -> u
                 ),
             );
         }
-        let Ok(module) = caller_module(py) else {
+        let Ok(module) = crate::builtins::frames::native_caller_module(py) else {
             return none;
         };
         let result = crate::object::builders::alloc_class_instance(

@@ -115,7 +115,7 @@ An archive path imports `zipimport` through the ordinary import transaction
 (`importlib_import_module_impl` in `import_transaction.rs`) and returns
 `zipimporter(path)`. `machinery.py:598` was the compiler's only static edge to
 `zipimport`, so `zipimport` joins `_RUNTIME_IMPORT_SUPPORT_ROOT_MODULES`
-(`src/molt/cli/module_import_scanner.py:32`). The closure of an importing
+(`src/molt/cli/module_graph.py`). The closure of an importing
 program keeps the same module set as today.
 
 **`file_hook`** is a native function (`__name__` `path_hook_for_FileFinder`). A call

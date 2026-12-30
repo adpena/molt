@@ -94,6 +94,15 @@ pub(crate) unsafe fn builtin_receiver(py: &PyToken<'_>, ptr: *mut u8) -> bool {
                 || !crate::builtins::classes::builtin_classes(py).is_weak_proxy_class(class)))
 }
 
+/// The two messages of CPython's `_PySequence_IterSearch`.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum IterationSearch {
+    /// `in`
+    Contains,
+    /// `operator.countOf` and `operator.indexOf`
+    Position,
+}
+
 pub(crate) struct OwnedIterator<'a, 'py> {
     py: &'a PyToken<'py>,
     owner: molt_runtime_core::OwnedRuntimeValue<'a>,
@@ -118,6 +127,37 @@ impl<'a, 'py> OwnedIterator<'a, 'py> {
         })
     }
 
+    /// The iterator of a search. A `TypeError` from the request, the user's own
+    /// included, becomes the search's message. Other errors of the request stay.
+    pub(crate) fn for_search(
+        py: &'a PyToken<'py>,
+        iterable: u64,
+        search: IterationSearch,
+    ) -> Option<Self> {
+        use crate::builtins::exceptions::{exception_class_bits, pending_exception_matches_type};
+        let iterator = Self::new(py, iterable);
+        if iterator.is_none()
+            && pending_exception_matches_type(py, exception_class_bits(py, BuiltinExc::TypeError))
+        {
+            crate::clear_exception(py);
+            let class = type_of_bits(py, iterable);
+            let name = crate::builtins::classes::class_c_message_name(py, class);
+            let wanted = if search == IterationSearch::Contains
+                && crate::object::ops_sys::runtime_target_at_least(py, 3, 14)
+            {
+                "a container or iterable"
+            } else {
+                "iterable"
+            };
+            raise_exception::<()>(
+                py,
+                BuiltinExc::TypeError,
+                &format!("argument of type '{name}' is not {wanted}"),
+            );
+        }
+        iterator
+    }
+
     pub(crate) fn bits(&self) -> u64 {
         self.owner.bits()
     }
@@ -128,6 +168,28 @@ impl<'a, 'py> OwnedIterator<'a, 'py> {
         molt_runtime_core::iter_next_owned(self.py.core_token(), &self.owner)
             .map(|item| item.map(molt_runtime_core::OwnedRuntimeValue::into_bits))
     }
+}
+
+/// `PySequence_Index`: where a search finds a value equal to `wanted`.
+pub(crate) fn position(py: &PyToken<'_>, sequence: u64, wanted: u64) -> Option<usize> {
+    use crate::object::ops_compare::{CompareBoolOutcome, compare_object_eq_bool};
+    let mut values = OwnedIterator::for_search(py, sequence, IterationSearch::Position)?;
+    let mut index = 0;
+    while let Some(value) = values.next().ok()? {
+        let outcome = compare_object_eq_bool(py, obj_from_bits(value), obj_from_bits(wanted));
+        dec_ref_bits(py, value);
+        match outcome {
+            CompareBoolOutcome::True => return Some(index),
+            CompareBoolOutcome::Error => return None,
+            CompareBoolOutcome::False | CompareBoolOutcome::NotComparable => {}
+        }
+        index += 1;
+    }
+    raise_exception(
+        py,
+        BuiltinExc::ValueError,
+        "sequence.index(x): x not in sequence",
+    )
 }
 
 /// Resolve the observable hint after __iter__, before the first __next__.

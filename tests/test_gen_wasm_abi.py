@@ -3144,7 +3144,7 @@ def test_pure_profile_keeps_every_intrinsic_core_stdlib_modules_require() -> Non
     }
 
     from molt.cli.module_graph import _upstream_lib
-    from molt.cli.module_import_scanner import _RUNTIME_IMPORT_SUPPORT_ROOT_MODULES
+    from molt.cli.module_graph import _RUNTIME_IMPORT_SUPPORT_ROOT_MODULES
     from molt.cli.module_stdlib_policy import _core_stdlib_module_names
     from molt.cli.module_resolution import _resolve_module_path, _stdlib_root_path
     from molt.stdlib_sources import source_index

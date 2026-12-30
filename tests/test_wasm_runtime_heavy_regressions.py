@@ -158,7 +158,7 @@ def test_wasm_compiled_finder_describes_module_before_initialization(
     assert run.stdout.splitlines() == [
         "package-metadata True",
         "absent True",
-        "spec True SourceFileLoader",
+        "spec True True",
         "unpublished True",
         "subject-exec",
         "ready True",

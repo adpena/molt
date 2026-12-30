@@ -140,8 +140,12 @@ schema = "molt-perf-methodology-v1"
 # v250 compiles the texts that a pinned library function gives eval and exec
 # (HF-1408): a build does this work and a program holds these bodies, so build
 # samples and sizes can move, and programs that import functools now run.
-version = 250
-content_sha256 = "3e1d53e8a2377b962ce5fd799d031309079b4fcb547fb438c11878d7153ad1a9"
+# v251 removes the deferred-owner exchange from compiler requests and
+# changes support-file discovery. Build times and admitted inputs can move.
+# v252 projects import inventories in parallel, omits unrequested locations
+# and retains relative file witnesses. Package inputs and build times can move.
+version = 252
+content_sha256 = "756a592bc600cee481fb1d0e2ac7f75a35aa8252dab75784abba5a83c7b8cc01"
 
 [[methodology]]
 path = "tools/safe_run.py"
@@ -500,10 +504,6 @@ path = "src/molt/build_record_schema_generated.py"
 reason = "wire vocabulary for recording filesystem observations; the topology producer selects and reads the entries"
 
 [[methodology]]
-path = "src/molt/cli/owner_scans.py"
-role = "decode the Rust deferred-body transfers used to admit benchmark imports"
-
-[[methodology]]
 path = "src/molt/cli/python_import_topology.py"
 role = "canonical source/import analysis used to admit benchmark workload dependencies"
 
@@ -570,10 +570,6 @@ role = "canonical source/import analysis used to admit benchmark workload depend
 [[methodology]]
 path = "src/molt/compiler_analysis/python_string_facts.py"
 role = "proves computed names used by benchmark dependency admission"
-
-[[methodology]]
-path = "src/molt/compiler_analysis/python_import_scan.py"
-role = "select executable imports and source demands in admitted benchmark bodies"
 
 [[methodology]]
 path = "src/molt/compiler_analysis/python_imports.py"

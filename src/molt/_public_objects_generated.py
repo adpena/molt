@@ -545,6 +545,9 @@ PUBLIC_OBJECTS: dict[str, PublicObjectIdentity] = {
     "molt_operator_countof": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "countOf", "countOf", "_operator"
     ),
+    "molt_operator_indexof": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "indexOf", "indexOf", "_operator"
+    ),
     "molt_operator_delitem": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "delitem", "delitem", "_operator"
     ),
@@ -926,9 +929,6 @@ PUBLIC_OBJECTS: dict[str, PublicObjectIdentity] = {
     "molt_operator_call": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "call", "call", "_operator"
     ),
-    "molt_operator_index_of": PublicObjectIdentity(
-        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "indexOf", "indexOf", "_operator"
-    ),
     "molt_weakref_count": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
         "getweakrefcount",
@@ -1006,6 +1006,12 @@ PUBLIC_OBJECTS: dict[str, PublicObjectIdentity] = {
         "_get_cpu_count_config",
         "_get_cpu_count_config",
         "sys",
+    ),
+    "molt_ast_is_abstract": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "_is_abstract",
+        "_is_abstract",
+        "_ast",
     ),
     "molt_os_setsid": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "setsid", "setsid", "posix"
@@ -1199,6 +1205,9 @@ PUBLIC_OBJECTS: dict[str, PublicObjectIdentity] = {
         "_path_splitroot_ex",
         "posix",
     ),
+    "molt_typing_idfunc": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "_idfunc", "_idfunc", "_typing"
+    ),
     "molt_imp_find_frozen": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
         "find_frozen",
@@ -1337,6 +1346,7 @@ PUBLIC_DIRECT_CALL_BINDINGS: dict[str, str] = {
     "_operator.concat": "molt_operator_concat",
     "_operator.contains": "molt_operator_contains",
     "_operator.countOf": "molt_operator_countof",
+    "_operator.indexOf": "molt_operator_indexof",
     "_operator.delitem": "molt_operator_delitem",
     "_operator.eq": "molt_operator_eq",
     "_operator.floordiv": "molt_operator_floordiv",
@@ -1423,6 +1433,7 @@ PUBLIC_DIRECT_CALL_BINDINGS: dict[str, str] = {
     "posix.pipe": "molt_os_pipe",
     "posix.cpu_count": "molt_os_cpu_count",
     "sys._get_cpu_count_config": "molt_sys_get_cpu_count_config",
+    "_ast._is_abstract": "molt_ast_is_abstract",
     "posix.setsid": "molt_os_setsid",
     "posix.setpgrp": "molt_os_setpgrp",
     "posix._create_environ": "molt_os_create_environ",
@@ -1551,6 +1562,7 @@ PUBLIC_CALL_SIGNATURES: dict[str, PublicCallSignature] = {
     "molt_env_unsetenv": PublicCallSignature(("name",), (), (), (), (), None, None),
     "molt_os_exit": PublicCallSignature((), ("status",), (), (), (), None, None),
     "molt_path_normpath": PublicCallSignature((), ("path",), (), (), (), None, None),
+    "molt_typing_idfunc": PublicCallSignature(("x",), (), (), (), (), None, None),
     "molt_imp_find_frozen": PublicCallSignature(
         ("name",), (), (), ("withdata",), ("False",), None, None
     ),

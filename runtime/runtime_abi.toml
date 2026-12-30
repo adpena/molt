@@ -1502,6 +1502,8 @@ StaticType = 10
 BuiltinException = 11
 SemanticPolicySealed = 12
 StructSequence = 24
+DisallowInstantiation = 25
+AbstractSyntaxNode = 26
 
 [builtin_type_tags]
 # Frontend-emitted class queries first, followed by runtime-only query results.
@@ -1750,7 +1752,7 @@ object_tag = 0x41
 type_tag = 0x54
 
 [generated_object_identity]
-fingerprint = "300d7f0770c994fe"
+fingerprint = "8d212906be2f83a9"
 
 [namespace_storage]
 bindings = ["slots", "cells", "ready"]
@@ -1760,6 +1762,9 @@ index_bytes = 4
 module_prefix = ["name_bits"]
 instance_tail = ["dict_bits"]
 dict_subclass_tail = ["backing_bits", "instance"]
+typing_parameter_prefix = ["name", "covariant", "contravariant", "infer_variance", "bound", "constraints", "default_value", "evaluate_bound", "evaluate_constraints", "evaluate_default"]
+typing_alias_prefix = ["name", "module", "qualname", "type_params", "value", "evaluate_value"]
+typing_single_prefix = ["value"]
 sentinel_prefix = ["name", "module", "representation"]
 mapping_proxy_prefix = ["mapping"]
 compiled_extension_loader_prefix = ["requested"]
@@ -1840,13 +1845,14 @@ operation_bits = 32
 family_bits = 8
 families = [
   "no_selector", "struct_sequence", "callable", "root_metadata", "exception",
-  "wrapper", "numeric", "io", "partial", "sentinel", "context",
+  "wrapper", "numeric", "io", "partial", "sentinel", "context", "typing",
 ]
 
 [native_descriptor_storage.selectors]
 NumericMember = { first = 1, cases = ["integer_real", "integer_imag", "integer_denominator", "float_real", "float_imag", "complex_real", "complex_imag"] }
 IoOperation = { first = 1, cases = ["dictionary", "closed", "name", "mode", "encoding", "errors", "newlines", "line_buffering", "write_through", "buffer", "closefd", "raw"] }
 PartialMember = { first = 0, cases = ["function", "arguments", "keywords", "dictionary"] }
+TypingMember = { first = 0, cases = ["name", "module", "bound", "constraints", "default", "covariant", "contravariant", "infer_variance", "evaluate_bound", "evaluate_constraints", "evaluate_default", "args", "kwargs", "origin", "qualname", "type_params", "parameters", "value", "evaluate_value"] }
 SentinelMember = { first = 0, cases = ["name", "module"] }
 WrapperMemberSelector = { first = 1, cases = [
   "primary_reference", "setter", "deleter", "doc", "name", "abstract", "dictionary",
@@ -14968,3 +14974,123 @@ path = "crate::builtins::types::sentinel::sentinel_or"
 [[runtime_callable]]
 name = "sentinel_ror"
 path = "crate::builtins::types::sentinel::sentinel_ror"
+
+[[runtime_callable]]
+name = "molt_typing_types"
+runtime_roots = ["typing"]
+
+[[runtime_callable]]
+name = "typing_new"
+path = "crate::builtins::types::typing::typing_new"
+
+[[runtime_callable]]
+name = "typing_repr"
+path = "crate::builtins::types::typing::typing_repr"
+
+[[runtime_callable]]
+name = "typing_reduce"
+path = "crate::builtins::types::typing::typing_reduce"
+
+[[runtime_callable]]
+name = "typing_get"
+path = "crate::builtins::types::typing::typing_get"
+
+[[runtime_callable]]
+name = "typing_set"
+path = "crate::builtins::types::typing::typing_set"
+
+[[runtime_callable]]
+name = "typing_delete"
+path = "crate::builtins::types::typing::typing_delete"
+
+[[runtime_callable]]
+name = "typing_or"
+path = "crate::builtins::types::typing::typing_or"
+
+[[runtime_callable]]
+name = "typing_ror"
+path = "crate::builtins::types::typing::typing_ror"
+
+[[runtime_callable]]
+name = "typing_mro_entries"
+path = "crate::builtins::types::typing::typing_mro_entries"
+
+[[runtime_callable]]
+name = "typing_subst"
+path = "crate::builtins::types::typing::typing_subst"
+
+[[runtime_callable]]
+name = "typing_prepare"
+path = "crate::builtins::types::typing::typing_prepare"
+
+[[runtime_callable]]
+name = "typing_has_default"
+path = "crate::builtins::types::typing::typing_has_default"
+
+[[runtime_callable]]
+name = "typing_eq"
+path = "crate::builtins::types::typing::typing_eq"
+
+[[runtime_callable]]
+name = "typing_ne"
+path = "crate::builtins::types::typing::typing_ne"
+
+[[runtime_callable]]
+name = "typing_order"
+path = "crate::builtins::types::typing::typing_order"
+
+[[runtime_callable]]
+name = "typing_iter"
+path = "crate::builtins::types::typing::typing_iter"
+
+[[runtime_callable]]
+name = "typing_alias_subscript"
+path = "crate::builtins::types::typing::typing_alias_subscript"
+
+[[runtime_callable]]
+name = "typing_evaluate"
+path = "crate::builtins::types::typing::typing_evaluate"
+
+[[runtime_callable]]
+name = "typing_generic_getitem"
+path = "crate::builtins::types::typing::typing_generic_getitem"
+
+[[runtime_callable]]
+name = "typing_generic_init"
+path = "crate::builtins::types::typing::typing_generic_init"
+
+[[runtime_callable]]
+name = "typing_union_getitem"
+path = "crate::builtins::types::typing::typing_union_getitem"
+
+[[runtime_callable]]
+name = "typing_union_new"
+path = "crate::builtins::types::typing::typing_union_new"
+
+[[runtime_callable]]
+name = "typing_union_mro_entries"
+path = "crate::builtins::types::typing::typing_union_mro_entries"
+
+[[runtime_callable]]
+name = "typing_specialize"
+path = "crate::builtins::types::typing::typing_specialize"
+
+[[runtime_callable]]
+name = "ast_new"
+path = "crate::builtins::ast_nodes::ast_new"
+
+[[runtime_callable]]
+name = "ast_init"
+path = "crate::builtins::ast_nodes::ast_init"
+
+[[runtime_callable]]
+name = "ast_reduce"
+path = "crate::builtins::ast_nodes::ast_reduce"
+
+[[runtime_callable]]
+name = "ast_replace"
+path = "crate::builtins::ast_nodes::ast_replace"
+
+[[runtime_callable]]
+name = "ast_repr"
+path = "crate::builtins::ast_nodes::ast_repr"

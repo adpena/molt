@@ -202,8 +202,8 @@ for the shared checkout.** Destructive working-tree git — `reset --hard`,
 `checkout -- <path>` / `checkout -f`, `clean -fd`, `stash drop/clear/pop`,
 `branch -D`, `gc --prune=now` — is BANNED on the shared main checkout. Use it
 only inside an ISOLATED worktree or plumbing-index mode (`GIT_INDEX_FILE`).
-- Need a clean tree for a build/cherry-pick trial → `git worktree add`, never the
-  shared checkout.
+- Use an admitted lane for a build or cherry-pick trial. Keep source out of
+  expiring scratch directories.
 - Route any unavoidable destructive op through `python tools/git_guard.py run --
   <git args>` (refuses on the shared checkout, snapshots first).
 - Before an override the guard prints an unreferenced snapshot id; recover
@@ -300,22 +300,12 @@ The shared checkout accumulates multiple hands' uncommitted WIP, which blocks
 - **Run an ownership audit before committing** (e.g. grep for a lane-marker
   like `capi_trace` reference count) to prove a file is yours, not another
   lane's WIP. Never bundle another lane's uncommitted files.
-- **Never stash/overwrite another hand's WIP to force your branch forward.**
-  If you can't push (non-fast-forward) because the shared tree is dirty, DEFER
-  the push and tell the orchestrator. Preserving parallel work overrides
-  tidiness.
-- **Orchestrator lands via cherry-pick-in-isolated-worktree.** To land a
-  disjoint commit onto origin/main without disturbing the shared dirty tree:
-  `git worktree add --detach <path> origin/main; git -C <path>
-  cherry-pick <sha>; git -C <path> push origin HEAD:main`. Verify the base
-  delta doesn't touch the commit's crate (`git log <oldbase>..origin/main --
-  <crate>`) so the author's compile-check transfers — no rebuild. This is how
-  6bc58e2d9 landed cleanly while the shared tree stayed dirty.
-- **Prefer per-lane worktrees for NEW build-heavy lanes** so the shared
-  checkout stays clean: `tools/molt_dev.py lane start <slug> --rows HF-n`
-  admits rows whose predecessor rows are all closed, then creates,
-  records and provisions one, and `lane retire <slug>` removes it after it
-  lands (docs/ops/INTEGRATION.md).
+- Keep parallel edits intact. Only the integrator lands through
+  `tools/molt_dev.py land --repo <lane>` and verifies the remote commit,
+  receipt and lane retirement. See [managed integration](../ops/INTEGRATION.md).
+- Start with `tools/molt_dev.py lane start <slug> --rows HF-n`. Named pools
+  belong under the family's `worktrees/` directory. If a checkout disappears,
+  preserve the registration and recover the existing lane before creating work.
 
 The ledger DAG's ready set owns dispatch order. `release_blocking` and
 `release_apparatus` are the v1 tier; `post_1_0` and `apparatus` remain outside

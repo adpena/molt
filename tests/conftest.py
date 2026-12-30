@@ -168,7 +168,9 @@ def _restore_process_environment() -> Iterator[None]:
 # Process-global names the intrinsic loader (src/_intrinsics.py) reads.
 _INTRINSIC_BUILTINS = (
     "_molt_intrinsics",
+    "_molt_intrinsic_lookup",
     "_molt_intrinsics_strict",
+    "_molt_runtime",
 )
 
 

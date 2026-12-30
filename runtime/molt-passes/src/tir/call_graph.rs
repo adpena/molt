@@ -73,8 +73,8 @@ use std::sync::OnceLock;
 use molt_ir::{FunctionId, FunctionSet};
 
 use super::blocks::BlockId;
-use super::call_sites::{CallEvent, CallSite, CallSiteTarget, visit_sites};
-use super::function::TirModule;
+use super::call_sites::{CallEvent, CallSiteTarget, visit_sites};
+use super::function::{TirFunction, TirModule};
 use super::ops::OpCode;
 
 /// A resolved or unresolved call target referenced by one call-bearing op.
@@ -92,14 +92,47 @@ pub enum CallEdge {
     Opaque,
 }
 
-/// Resolve the shared operation-aware site projection against this module.
-fn classify_call_site(site: &CallSite, has_body: &FunctionSet) -> Option<CallEdge> {
-    match site.target {
-        CallSiteTarget::RuntimePrimitive => None,
-        CallSiteTarget::Direct(callee) if has_body.contains(callee) => {
-            Some(CallEdge::StaticDirect(callee))
-        }
-        CallSiteTarget::Direct(_) | CallSiteTarget::Opaque => Some(CallEdge::Opaque),
+/// A local scan retains positions, never the document's function ids.
+/// Only the current module decides whether a target has an available body.
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct LocalCalls {
+    opaque: bool,
+    positions: Vec<(BlockId, usize)>,
+}
+
+impl LocalCalls {
+    pub(super) fn scan(func: &TirFunction) -> Self {
+        let mut positions = Vec::new();
+        let opaque = Self::visit(func, |pos| positions.push(pos));
+        Self { opaque, positions }
+    }
+
+    fn visit(func: &TirFunction, mut emit: impl FnMut((BlockId, usize))) -> bool {
+        let mut opaque = false;
+        visit_sites(func, |event| {
+            match event {
+                CallEvent::Operation { position, site, .. } => match site.target {
+                    CallSiteTarget::RuntimePrimitive => {}
+                    CallSiteTarget::Direct(_) => emit(position),
+                    CallSiteTarget::Opaque => opaque = true,
+                },
+                CallEvent::Terminator { .. } => opaque = true,
+                CallEvent::PollReference(position) => emit(position),
+            }
+            false
+        });
+        opaque
+    }
+
+    pub(super) fn valid_for(&self, func: &TirFunction) -> bool {
+        self.positions.iter().all(|&(block, index)| {
+            func.get_block(block)
+                .and_then(|block| block.ops.get(index))
+                .is_some_and(|op| {
+                    (op.opcode == OpCode::AllocTask && op.callee.is_some())
+                        || super::call_targets::static_call(op).is_some()
+                })
+        })
     }
 }
 
@@ -156,6 +189,13 @@ impl CallGraph {
     /// share the decomposition of these immutable edges. Provenance and slot
     /// analysis include fixed points.
     pub fn build(module: &TirModule) -> CallGraph {
+        Self::build_with_local(module, |_| None)
+    }
+
+    pub(super) fn build_with_local<'a>(
+        module: &TirModule,
+        mut retained: impl FnMut(FunctionId) -> Option<&'a LocalCalls>,
+    ) -> CallGraph {
         let rows = module.table.len();
         let mut functions = module.ids.clone();
         functions.sort_unstable();
@@ -174,45 +214,33 @@ impl CallGraph {
             let mut static_callees: Vec<FunctionId> = Vec::new();
             let sites = &mut static_call_sites[caller.index()];
             let mut any_call = false;
-            let mut opaque = false;
-
-            visit_sites(func, |event| {
-                match event {
-                    CallEvent::Operation {
-                        position: (block, op_index),
-                        op,
-                        site,
-                    } => {
-                        if let Some(edge) = classify_call_site(&site, &has_body) {
-                            any_call = true;
-                            match edge {
-                                CallEdge::StaticDirect(callee) => {
-                                    static_callees.push(callee);
-                                    if op.opcode == OpCode::Call {
-                                        sites.push(StaticCallSite {
-                                            block,
-                                            op_index,
-                                            callee,
-                                        });
-                                    }
-                                }
-                                CallEdge::Opaque => opaque = true,
-                            }
-                        }
+            let mut external = false;
+            let mut bind = |(block, op_index): (BlockId, usize)| {
+                let op = &func.block(block).ops[op_index];
+                let callee = op.callee.expect("admitted direct call or poll");
+                let poll = op.opcode == OpCode::AllocTask;
+                any_call |= !poll;
+                if has_body.contains(callee) {
+                    static_callees.push(callee);
+                    if op.opcode == OpCode::Call {
+                        sites.push(StaticCallSite {
+                            block,
+                            op_index,
+                            callee,
+                        });
                     }
-                    CallEvent::Terminator { .. } => {
-                        any_call = true;
-                        opaque = true;
-                    }
-                    CallEvent::PollReference(poll) => {
-                        if has_body.contains(poll) {
-                            static_callees.push(poll);
-                        }
-                    }
+                } else {
+                    external |= !poll;
                 }
-                false
-            });
-
+            };
+            let opaque = if let Some(local) = retained(caller) {
+                local.positions.iter().copied().for_each(bind);
+                local.opaque
+            } else {
+                LocalCalls::visit(func, &mut bind)
+            };
+            any_call |= opaque;
+            let opaque = opaque || external;
             sites.sort_unstable_by_key(|site| (site.block, site.op_index));
             static_callees.sort_unstable();
             static_callees.dedup();
@@ -250,7 +278,7 @@ impl CallGraph {
     }
 
     /// True iff `id` has a body in this module — the membership predicate
-    /// [`classify_call_site`] encodes (a direct callee resolves to
+    /// [`CallGraph::build`] encodes (a direct callee resolves to
     /// [`CallEdge::StaticDirect`] iff this holds, else [`CallEdge::Opaque`]).
     /// Exposed so the [`CallFacts`](crate::tir::call_facts) typed-target
     /// classifier resolves against the *same* truth the graph was built from.
@@ -632,6 +660,37 @@ mod tests {
             cg.callees("g").is_empty(),
             "extern callee is not a static edge"
         );
+    }
+
+    #[test]
+    fn retained_sites_follow_current_body_presence_and_row_order() {
+        use molt_ir::{FunctionId as Id, FunctionTable, function_table::FunctionRowKind as Kind};
+        let caller = |id| func_calling("caller", &[Some(id), Some(id)]);
+        let local = super::LocalCalls::scan(&caller(Id(1)));
+        let wire = rmp_serde::to_vec_named(&local).unwrap();
+        let local: super::LocalCalls = rmp_serde::from_slice(&wire).unwrap();
+        assert!(!local.valid_for(&func_calling("caller", &[])));
+        for present in [true, false, true] {
+            let table = FunctionTable::from_rows([
+                ("provider", if present { Kind::Body } else { Kind::Extern }),
+                ("caller", Kind::Body),
+            ]);
+            let mut bodies = vec![(Id(1), caller(Id(0)))];
+            if present {
+                bodies.push((Id(0), func_calling("provider", &[Some(Id(1))])));
+            }
+            let edited = TirModule::from_document("m", table, bodies);
+            let graph = CallGraph::build_with_local(&edited, |id| (id == Id(1)).then_some(&local));
+            let fresh = CallGraph::build(&edited);
+            assert_eq!(graph.callees(Id(1)), fresh.callees(Id(1)));
+            assert_eq!(graph.has_opaque_call(Id(1)), !present);
+            assert_eq!(graph.in_static_cycle(Id(1)), present);
+            let sites = graph.static_call_sites(Id(1));
+            assert_eq!(sites.len(), if present { 2 } else { 0 });
+            for (index, site) in sites.iter().enumerate() {
+                assert_eq!((site.op_index, site.callee), (index, Id(0)));
+            }
+        }
     }
 
     #[test]

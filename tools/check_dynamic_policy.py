@@ -30,14 +30,17 @@ REQUIRED_DOCS: tuple[str, ...] = (
 )
 
 DOC_REQUIRED_SNIPPETS: dict[str, tuple[str, ...]] = {
-    "docs/spec/areas/core/0000-vision.md": ("no monkeypatching", "no `eval/exec`"),
+    "docs/spec/areas/core/0000-vision.md": (
+        "no monkeypatching",
+        "no `eval`/`exec` of a text that the build did not compile",
+    ),
     "docs/spec/areas/core/0800_WHAT_MOLT_IS_WILLING_TO_BREAK.md": (
         "arbitrary monkeypatching at runtime",
         "reflection-heavy patterns",
     ),
     "docs/spec/areas/testing/0007-testing.md": (
         "Verified-Subset Scope Policy For Too-Dynamic Cases",
-        "No `exec`/`eval`",
+        "No `eval`/`exec` of a text that the build did not compile",
     ),
     "docs/spec/areas/compat/contracts/dynamic_execution_policy_contract.md": (
         "Future Enablement Gate",

@@ -90,6 +90,12 @@ HOOKS: tuple[ManagedHook, ...] = (
         "main landing receipt check",
         reads_stdin=True,
     ),
+    ManagedHook(
+        "reference-transaction",
+        "molt-lane-admission-hook",
+        "lane creation custody",
+        reads_stdin=True,
+    ),
     ManagedHook("pre-commit", "molt-primary-checkout-hook", "primary checkout policy"),
     ManagedHook(
         "commit-msg", "molt-commit-attribution-hook", "commit attribution policy"
@@ -241,7 +247,11 @@ def _install_hook(
         want = _chained_wrapper(source_text, hook)
 
     current = existing if _is_molt_hook(existing, hook) else ""
-    if current == want and target.exists():
+    if (
+        current == want
+        and target.exists()
+        and (sys.platform == "win32" or target.stat().st_mode & stat.S_IXUSR)
+    ):
         print(f"{hook.name} {hook.purpose}: up to date ({target})")
         return 0
 

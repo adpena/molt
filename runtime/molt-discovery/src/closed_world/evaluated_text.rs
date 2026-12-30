@@ -187,11 +187,9 @@ fn scope_bindings(
                     bind(tree.import_binding(alias), None);
                 }
             }
-            Node::ExceptHandler { name, .. } => {
-                if let Some(name) = name {
-                    bind(name, None);
-                }
-            }
+            Node::ExceptHandler {
+                name: Some(name), ..
+            } => bind(name, None),
             Node::Lambda { .. }
             | Node::GeneratorExp { .. }
             | Node::ListComp { .. }

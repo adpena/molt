@@ -46,7 +46,7 @@ import threading
 import time
 import tomllib
 from collections.abc import Callable, Generator, Iterable, Mapping
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path, PurePosixPath
@@ -412,33 +412,40 @@ def _sweep_tombstones(index: ArtifactIndex, root: Path, delete: Deleter) -> None
         delete(stone, root, stone)
 
 
-@contextmanager
-def _record_lock(
+def _take_record_lock(
     index: ArtifactIndex, key: ArtifactKey, *, shared: bool, wait: bool
-) -> Generator[_FileLockHandle | None]:
-    from molt.file_locks import (
-        _acquire_file_lock,
-        _release_file_lock,
-        _try_acquire_file_lock,
-        lock_wait_s,
-    )
+) -> _FileLockHandle | None:
+    from molt.file_locks import _acquire_file_lock, _try_acquire_file_lock, lock_wait_s
+    from molt.input_report import acquiring_artifact_lock
 
     lock = index.lock_path(key)
-    lock.parent.mkdir(parents=True, exist_ok=True)
-    if wait:
-        handle: _FileLockHandle | None = _acquire_file_lock(
+    with acquiring_artifact_lock(lock):
+        if not wait:
+            return _try_acquire_file_lock(lock, shared=shared)
+        return _acquire_file_lock(
             lock,
             timeout_s=lock_wait_s(),
             timeout_message=f"artifact record lock {lock} stayed held",
             shared=shared,
         )
-    else:
-        handle = _try_acquire_file_lock(lock, shared=shared)
+
+
+@contextmanager
+def _record_lock(
+    index: ArtifactIndex, key: ArtifactKey, *, shared: bool, wait: bool
+) -> Generator[_FileLockHandle | None]:
+    from molt.file_locks import _release_file_lock
+
+    handle = _take_record_lock(index, key, shared=shared, wait=wait)
     try:
         yield handle
     finally:
         if handle is not None:
             _release_file_lock(handle)
+
+
+class _AlreadyRegistered(Exception):
+    """The destination already holds a record. Its lease remains unverified."""
 
 
 def _write_record(
@@ -448,30 +455,48 @@ def _write_record(
     lease: Path | None,
     used_at: float,
 ) -> ArtifactRecord:
-    """Publish once under a lock the caller holds; keep an existing record."""
-    from molt.exact_json import write_exact
+    """Create a record under the shared lock. Only its first writer succeeds."""
+    from molt.exact_json import encode_exact
+    from molt.file_publication import atomic_write_bytes, durable_publish_exclusive
 
     record = ArtifactRecord(index, kind, relative, lease)
     path = index.record_path(record.key)
-    if path.is_file():
-        existing = _read_record(index, path)
-        return record if existing is None else existing
-    path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        write_exact(
-            path,
-            {
-                "schema": INDEX_SCHEMA,
-                "kind": kind,
-                "path": relative.as_posix(),
-                "lease": None if lease is None else str(lease),
-            },
-            exclusive=True,
-        )
-    except FileExistsError:
-        existing = _read_record(index, path)
-        return record if existing is None else existing
-    os.utime(path, (used_at, used_at))
+        existing = path.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        if stat.S_ISREG(existing.st_mode):
+            raise _AlreadyRegistered
+        raise FileExistsError(path)
+
+    raced = False
+
+    def publish(staged: Path, destination: Path) -> None:
+        nonlocal raced
+        from molt.input_report import report_build_stage
+
+        report_build_stage(staged)
+        # A user may stamp the winner as soon as it appears. Backdate only
+        # the private inode, before another process can observe or touch it.
+        os.utime(staged, (used_at, used_at))
+        try:
+            durable_publish_exclusive(staged, destination)
+        except FileExistsError:
+            if not stat.S_ISREG(destination.lstat().st_mode):
+                raise
+            # A private stage still needs cleanup. Let cleanup errors surface.
+            raced = True
+
+    payload = {
+        "schema": INDEX_SCHEMA,
+        "kind": kind,
+        "path": relative.as_posix(),
+        "lease": None if lease is None else str(lease),
+    }
+    atomic_write_bytes(path, encode_exact(payload), replace=publish)
+    if raced:
+        raise _AlreadyRegistered
     return record
 
 
@@ -481,36 +506,55 @@ def record_artifact(
     root: Path,
     lease: Path | None,
     used_at: float,
-) -> ArtifactRecord | None:
-    """The record of Cargo target ``target`` under ``root``, created if absent.
+) -> Path | None:
+    """Register a target and return its record path, or None outside the index.
 
-    Ensures: exactly one record exists for the target. A new record's last
-    use is ``used_at``; an existing record is returned unchanged, its lease
-    and last use included. None when ``root`` has no index or the target lies
-    outside it. The write happens under the record's shared lock (I3).
+    Producers need only the coordinate. Reading a previous lease would turn
+    its changing last-use stamp into an observed compiler input. A consumer
+    that needs ownership must validate the actual winner of publication.
     """
     index = index_for(root)
-    if index is None:
-        return None
-    relative = _relative(index, target)
-    if relative is None:
+    if index is None or (relative := _relative(index, target)) is None:
         return None
     key = artifact_key("cargo-target", relative)
     with _record_lock(index, key, shared=True, wait=True):
-        return _write_record(index, "cargo-target", relative, lease, used_at)
+        with suppress(_AlreadyRegistered):
+            _write_record(index, "cargo-target", relative, lease, used_at)
+        return index.record_path(key)
 
 
 def touch_artifact(target: Path, *, root: Path, at: float | None = None) -> None:
-    """Mark ``target`` used: one ``utime`` on its record; no record, no write."""
+    """Stamp the record, or the Cargo directory until first publication."""
     index = index_for(root)
     relative = None if index is None else _relative(index, target)
-    if index is None or relative is None:
-        return
-    record = index.record_path(artifact_key("cargo-target", relative))
+    if index is not None and relative is not None and _valid_relative(relative):
+        _touch_use(
+            index.record_path(artifact_key("cargo-target", relative)),
+            index.anchor / relative,
+            at,
+        )
+
+
+def _touch_use(record: Path, target: Path, at: float | None = None) -> None:
+    times = None if at is None else (at, at)
+
+    def stamp(path: Path) -> None:
+        if os.utime in os.supports_follow_symlinks:
+            os.utime(path, times, follow_symlinks=False)
+        else:
+            from molt.file_publication import is_link_like
+
+            if not is_link_like(path):
+                os.utime(path, times)
+
     try:
-        os.utime(record, None if at is None else (at, at))
+        stamp(record)
     except FileNotFoundError:
-        return
+        # An entire use can finish while the first record is staged.
+        # The exclusive recheck already observes a Cargo directory's mtime.
+        if _is_cargo_target(target):
+            with suppress(FileNotFoundError):
+                stamp(target)
 
 
 @contextmanager
@@ -523,34 +567,26 @@ def artifact_use(paths: Iterable[Path]) -> Generator[tuple[_FileLockHandle, ...]
     It yields the held handles, so an exec handoff transfers them with the
     use's other locks.
     """
-    held: dict[tuple[Path, ArtifactKey], tuple[ArtifactIndex, Path, Path]] = {}
-    for path in paths:
-        located = indexed_target(path)
-        if located is None:
-            continue
-        index = index_for(located[1])
-        if index is None:
-            continue
-        relative = _located_relative(index, located[0])
-        held[(index.anchor, artifact_key("cargo-target", relative))] = (
-            index,
-            located[0],
-            located[1],
-        )
+    targets = {
+        located for path in paths if (located := indexed_target(path)) is not None
+    }
+    held: dict[tuple[Path, ArtifactKey], tuple[ArtifactIndex, Path]] = {}
+    for target, root in sorted(targets):
+        if (index := index_for(root)) is not None:
+            key = artifact_key("cargo-target", _located_relative(index, target))
+            held[index.anchor, key] = index, target
     with ExitStack() as stack:
         handles: list[_FileLockHandle] = []
-        for (_, key), (index, target, root) in sorted(held.items()):
+        for (_, key), (index, target) in sorted(held.items()):
             handle = stack.enter_context(
                 _record_lock(index, key, shared=True, wait=True)
             )
             if handle is not None:
                 handles.append(handle)
-            touch_artifact(target, root=root)
-        try:
-            yield tuple(handles)
-        finally:
-            for _, target, root in held.values():
-                touch_artifact(target, root=root)
+            record = index.record_path(key)
+            _touch_use(record, target)
+            stack.callback(_touch_use, record, target)
+        yield tuple(handles)
 
 
 @contextmanager
@@ -580,11 +616,9 @@ _HELD_GUARD = threading.Lock()
 def _touch_held() -> None:
     with _HELD_GUARD:
         held = list(_HELD.values())
-    for _, target, root in held:
-        try:
-            touch_artifact(target, root=root)
-        except OSError:
-            continue
+    for _, record, target in held:
+        with suppress(OSError):
+            _touch_use(record, target)
 
 
 def hold_artifact_use(cargo_target: Path, *, lease: Path | None) -> None:
@@ -598,33 +632,33 @@ def hold_artifact_use(cargo_target: Path, *, lease: Path | None) -> None:
     another project's target holds and touches, and the collector adopts a
     target nobody recorded.
     """
-    from molt.file_locks import _acquire_file_lock, lock_wait_s
+    from molt.file_locks import _release_file_lock
 
     located = indexed_target(cargo_target)
-    if located is None:
+    index = None if located is None else index_for(located[1])
+    if located is None or index is None:
         return
-    target, root = located
-    index = index_for(root)
-    if index is None:
-        return
+    target = located[0]
     relative = _located_relative(index, target)
     key = artifact_key("cargo-target", relative)
+    record = index.record_path(key)
     with _HELD_GUARD:
-        if (index.anchor, key) not in _HELD:
-            lock = index.lock_path(key)
-            lock.parent.mkdir(parents=True, exist_ok=True)
-            handle = _acquire_file_lock(
-                lock,
-                timeout_s=lock_wait_s(),
-                timeout_message=f"artifact record lock {lock} stayed held",
-                shared=True,
-            )
-            if not _HELD:
-                atexit.register(_touch_held)
-            _HELD[(index.anchor, key)] = (handle, target, root)
+        new = (index.anchor, key) not in _HELD
+        handle = _take_record_lock(index, key, shared=True, wait=True) if new else None
+        try:
+            # An earlier borrow may hold the lock without publishing a lease.
             if lease is not None:
-                _write_record(index, "cargo-target", relative, lease, time.time())
-    touch_artifact(target, root=root)
+                with suppress(_AlreadyRegistered):
+                    _write_record(index, "cargo-target", relative, lease, time.time())
+            _touch_use(record, target)
+            if handle is not None:
+                if not _HELD:
+                    atexit.register(_touch_held)
+                _HELD[index.anchor, key] = handle, record, target
+        except BaseException:
+            if handle is not None:
+                _release_file_lock(handle)
+            raise
 
 
 @dataclass(frozen=True, slots=True)
@@ -674,9 +708,8 @@ def hold_run(cargo_target: Path, *, timeout_s: float) -> RunHold | None:
     )
     try:
         existed = target.is_dir()
-        now = time.time()
-        record_artifact(target, root=root, lease=None, used_at=now)
-        touch_artifact(target, root=root, at=now)
+        record_artifact(target, root=root, lease=None, used_at=time.time())
+        touch_artifact(target, root=root)
         inherited_fd = handle.file.fileno() if os.name == "posix" else None
         return RunHold(handle, target, root, existed, inherited_fd)
     except BaseException:
@@ -1567,13 +1600,16 @@ def collect_cargo_targets(
             ):
                 continue
             used = _observed_activity(target)
-            adopted = (
-                record_artifact(target, root=root, lease=lease, used_at=used)
-                if mode is CollectMode.APPLY
-                else ArtifactRecord(index, "cargo-target", relative, lease)
-            )
-            if adopted is not None and adopted.lease == lease:
-                records.append((adopted, used, True))
+            adopted = ArtifactRecord(index, "cargo-target", relative, lease)
+            if mode is CollectMode.APPLY:
+                with _record_lock(index, adopted.key, shared=True, wait=True):
+                    try:
+                        _write_record(index, "cargo-target", relative, lease, used)
+                    except _AlreadyRegistered:
+                        # Another publisher won after inventory. Its ownership
+                        # and activity belong to the next scan.
+                        continue
+            records.append((adopted, used, True))
         records.extend((entry, _last_activity(entry), False) for entry in valid)
         try:
             index_device = index.directory.stat().st_dev

@@ -334,20 +334,19 @@ def test_forward_command_rejects_empty_argv() -> None:
 def test_a_managed_environment_puts_only_the_named_checkout_on_the_path(
     tmp_path: Path,
 ) -> None:
-    # HF-969: a pinned controller imports this module and builds gates for
-    # the landing sandbox; defaulting to this module's checkout put the
-    # controller's src first, so every gate imported the controller's tools.
-    venv = tmp_path / "environment"
+    # HF-969 and HF-1129. A pinned controller enters a sandbox and returns.
     sandbox = tmp_path / "sandbox"
-    unnamed = venv_exec.venv_env(
-        venv=venv, env={"PYTHONPATH": "inherited"}, managed=True
-    )
-    assert unnamed["PYTHONPATH"] == "inherited"
-    named = venv_exec.venv_env(
-        venv=venv, env={"PYTHONPATH": "inherited"}, managed=True, repo_root=sandbox
-    )
-    assert named["PYTHONPATH"].split(os.pathsep) == [
-        str(sandbox.resolve() / "src"),
-        "inherited",
-    ]
-    assert str(ROOT / "src") not in named["PYTHONPATH"].split(os.pathsep)
+    outer, selected = str(ROOT / "src"), str(sandbox.resolve() / "src")
+
+    def launch(root: Path | None, *paths: str) -> list[str]:
+        env = {"PYTHONPATH": os.pathsep.join(paths)}
+        named = venv_exec.venv_env(venv=tmp_path, env=env, managed=True, repo_root=root)
+        return named["PYTHONPATH"].split(os.pathsep)
+
+    assert launch(None, "inherited") == ["inherited"]
+    assert launch(sandbox) == [selected]
+    assert launch(sandbox, "inherited") == [selected, "inherited"]
+    lane = launch(sandbox, outer, "", selected, "inherited", selected)
+    assert lane == [selected, outer, "", "inherited"]
+    assert launch(sandbox, *lane) == lane
+    assert launch(ROOT, *lane) == [outer, selected, "", "inherited"]

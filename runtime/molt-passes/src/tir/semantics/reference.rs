@@ -996,6 +996,17 @@ impl ProgramView<'_> {
     }
 }
 
+/// Each producer supplies one complete program in its own format.
+#[cfg(feature = "reference")]
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplaySubject {
+    /// Diagnostic JSON from the build driver (`--emit-ir`).
+    Document(std::path::PathBuf),
+    /// The lease of the image route: addressed bodies in order.
+    Rows(std::path::PathBuf),
+}
+
 /// Immutable process inputs for one program in a shared replay stream.
 /// Differential adapters invoke each guest with no trailing arguments.
 #[cfg(feature = "reference")]

@@ -186,6 +186,15 @@ impl RuntimeCallableSymbols {
     /// Invalid selected input is a contract violation, including for optional
     /// consumers. Only a completely absent pair denotes standalone codegen.
     pub fn capture(environment: &BackendEnvironment) -> Arc<Self> {
+        Self::try_capture(environment)
+            .unwrap_or_else(|err| panic!("native runtime callable admission failed: {err}"))
+    }
+
+    /// The first outcome, including a refusal, belongs to this request.
+    /// No worker may admit repaired or replaced bytes mid-request.
+    pub fn try_capture(
+        environment: &BackendEnvironment,
+    ) -> Result<Arc<Self>, &RuntimeCallableAdmissionError> {
         environment.runtime_callable_symbols()
     }
 

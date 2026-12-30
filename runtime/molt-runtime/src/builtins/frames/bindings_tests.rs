@@ -67,16 +67,16 @@ fn slot_code(py: &PyToken<'_>, varnames: &[&[u8]], cellvars: &[&[u8]]) -> u64 {
 /// Run `body` with the runtime targeting Python 3.`minor`.
 fn with_target(py: &PyToken<'_>, minor: i64, body: impl FnOnce()) {
     let state = crate::runtime_state(py);
-    let saved = *state.sys_version_info.lock().unwrap();
-    *state.sys_version_info.lock().unwrap() = Some(PythonVersionInfo {
+    let saved = state.sys_version_info.get();
+    state.sys_version_info.replace(Some(PythonVersionInfo {
         major: 3,
         minor,
         micro: 0,
         releaselevel: molt_obj_model::python_version::PythonReleaseLevel::Final,
         serial: 0,
-    });
+    }));
     body();
-    *state.sys_version_info.lock().unwrap() = saved;
+    state.sys_version_info.replace(saved);
 }
 
 fn plan(homes: usize, policy: FramePolicy) -> FramePlan {

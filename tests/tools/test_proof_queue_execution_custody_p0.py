@@ -11,6 +11,7 @@ import threading
 from pathlib import Path
 
 import pytest
+
 from molt import process_launch
 from molt.uv_environment import bytecode_prefix as environment_bytecode_prefix
 
@@ -136,9 +137,7 @@ def _python_base_process_images(
         pytest.param(
             "interpreter-alias:python3.12",
             "symlink",
-            marks=pytest.mark.skipif(
-                os.name != "nt", reason="actual Windows symlink alias subject"
-            ),
+            marks=pytest.mark.host("windows", "actual Windows symlink alias subject"),
         ),
     ],
 )
@@ -432,7 +431,7 @@ def test_python_child_policy_rejects_unknown_launch_roles(tmp_path):
         )
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX kernel shebang image boundary")
+@pytest.mark.host("non_windows", "POSIX kernel shebang image boundary")
 def test_python_console_shebang_uses_explicit_interpreter_custody(tmp_path):
     from molt.uv_environment import bytecode_prefix as environment_bytecode_prefix
     from tools.proof_command_argv import python_environment_command
@@ -517,7 +516,7 @@ def test_python_console_shebang_uses_explicit_interpreter_custody(tmp_path):
     assert decisions[0]["reason"] == "implicit-interpreter"
 
 
-@pytest.mark.skipif(os.name != "nt", reason="actual Windows CPython CRT argv")
+@pytest.mark.host("windows", "actual Windows CPython CRT argv")
 @pytest.mark.parametrize("tail", ['a"b"" c d', r'"ab\"c" "\\" d', '"" "unterminated'])
 def test_windows_python_crt_decoder_matches_actual_child(tmp_path, tail):
     import subprocess
@@ -552,7 +551,7 @@ def test_windows_python_crt_decoder_matches_actual_child(tmp_path, tail):
     assert json.loads(actual.stdout) == list(split_windows_python_command_line(command))
 
 
-@pytest.mark.skipif(os.name != "nt", reason="actual Windows CPython startup options")
+@pytest.mark.host("windows", "actual Windows CPython startup options")
 def test_windows_python_doubled_quote_warning_cannot_grant_hidden_flags(tmp_path):
     import subprocess
     from tools.proof_queue_pkg import process_image_capture
@@ -910,9 +909,7 @@ def test_python_launcher_transport_preserves_alias_generation(
     assert original.read_bytes() == other.read_bytes() == data
 
 
-@pytest.mark.skipif(
-    os.name != "nt", reason="actual Windows Python forwarding launchers"
-)
+@pytest.mark.host("windows", "actual Windows Python forwarding launchers")
 @pytest.mark.parametrize("family", ["uv", "cpython-venv"])
 def test_windows_python_forwarder_cannot_remove_observed_startup_options(
     tmp_path, family
@@ -1042,7 +1039,7 @@ def test_windows_python_forwarder_cannot_remove_observed_startup_options(
     assert "ambiguous forwarding" in decision["reason"]
 
 
-@pytest.mark.skipif(os.name != "nt", reason="actual Windows distlib console launcher")
+@pytest.mark.host("windows", "actual Windows distlib console launcher")
 @pytest.mark.parametrize("runtime", ["python", "node"])
 def test_windows_python_console_launcher_honors_captured_startup(tmp_path, runtime):
     import shutil
@@ -1248,7 +1245,7 @@ def test_windows_python_console_launcher_honors_captured_startup(tmp_path, runti
     }
 
 
-@pytest.mark.skipif(os.name == "nt", reason="CPython POSIX exec-path contract")
+@pytest.mark.host("non_windows", "CPython POSIX exec-path contract")
 @pytest.mark.parametrize(
     "selection",
     [
@@ -1655,7 +1652,7 @@ print(json.dumps(results))
 """
 
 
-@pytest.mark.skipif(os.name != "nt", reason="real Windows CreateProcessW oracle")
+@pytest.mark.host("windows", "real Windows CreateProcessW oracle")
 def test_python_hook_broker_admits_the_image_createprocess_runs(tmp_path: Path):
     # Each launch runs twice through the same Popen call: once plain, so
     # Windows itself names the image, and once under the real hook and broker.
@@ -1956,7 +1953,7 @@ def test_python_hook_broker_admits_the_image_createprocess_runs(tmp_path: Path):
             assert truth == seen or same(truth.get("image"), resolved), detail
 
 
-@pytest.mark.skipif(os.name != "nt", reason="libuv Windows executable search")
+@pytest.mark.host("windows", "libuv Windows executable search")
 def test_node_selection_names_the_image_libuv_runs(tmp_path: Path) -> None:
     # The Node hook launches the broker's selection. libuv runs a path as named
     # only when the name has an extension; it appends .com or .exe otherwise.
@@ -2511,7 +2508,7 @@ def test_linux_required_watch_permission_error_remains_fatal(
     assert expected_path in monitor._errors[0]
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX native interpreter alias execution")
+@pytest.mark.host("non_windows", "POSIX native interpreter alias execution")
 @pytest.mark.slow
 def test_python_path_and_cargo_hook_launches_share_native_environment_custody(tmp_path):
     from tests.executable_test_support import link_assessed_python

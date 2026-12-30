@@ -1411,7 +1411,6 @@ pub(crate) fn molt_file_io_new_attached_body(
             _py,
             builtin_classes(_py).file_io,
             Some(cls_bits),
-            "FileIO",
         )
         .is_none()
         {

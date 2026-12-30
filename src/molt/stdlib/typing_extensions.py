@@ -2,8 +2,7 @@
 
 This module is a runtime compatibility layer for type-hint-heavy packages.
 It does not import the external PyPI package and does not use host fallback
-imports. Runtime-private typing objects come from Molt's intrinsic typing
-payload; missing intrinsic support raises at import time.
+imports. Typing primitives retain their canonical typing identities.
 """
 
 from __future__ import annotations
@@ -15,20 +14,6 @@ import enum as _enum
 import sys as _sys
 import types as _types
 import typing as _typing
-
-from _intrinsics import require_intrinsic as _require_intrinsic
-
-_MOLT_TYPING_PRIVATE_PAYLOAD = _require_intrinsic("molt_typing_private_payload")
-_TYPING_PAYLOAD = _MOLT_TYPING_PRIVATE_PAYLOAD(_typing)
-
-
-def _payload_get(name: str) -> object:
-    if not isinstance(_TYPING_PAYLOAD, dict):
-        raise RuntimeError("typing_extensions expected dict typing payload")
-    if name not in _TYPING_PAYLOAD:
-        raise RuntimeError(f"typing_extensions typing payload missing {name}")
-    return _TYPING_PAYLOAD[name]
-
 
 _MISSING = object()
 
@@ -166,9 +151,9 @@ no_type_check_decorator = _typing_attr("no_type_check_decorator", _identity)
 override = _typing_attr("override", _identity)
 reveal_type = _typing_attr("reveal_type", _identity)
 
-ParamSpecArgs = _payload_get("ParamSpecArgs")
-ParamSpecKwargs = _payload_get("ParamSpecKwargs")
-TypeAliasType = _payload_get("TypeAliasType")
+ParamSpecArgs = _typing.ParamSpecArgs
+ParamSpecKwargs = _typing.ParamSpecKwargs
+TypeAliasType = _typing.TypeAliasType
 
 AnyStr = _typing_attr("AnyStr", TypeVar("AnyStr", bytes, str))
 Type = _typing_attr("Type", _SimpleSpecialGenericAlias(type, "Type"))
@@ -631,5 +616,3 @@ __all__ = [
     "is_protocol",
     "type_repr",
 ]
-
-globals().pop("_require_intrinsic", None)
