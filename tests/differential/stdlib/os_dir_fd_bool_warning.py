@@ -6,6 +6,7 @@ Each function converts its arguments in the order of its signature.
 
 import glob
 import os
+import tempfile
 import warnings
 
 CALLS = {
@@ -58,6 +59,17 @@ for name, call in ORDER.items():
         except Exception as error:
             result = (type(error).__name__, str(error))
     print("order", name, result, len(seen))
+
+# A flag that raises leaves the file as it is.
+name = os.path.join(tempfile.mkdtemp(), "times")
+open(name, "w").close()
+os.utime(name, (5, 7))
+try:
+    os.utime(name, (1, 2), follow_symlinks=Loud())
+except RuntimeError as error:
+    print("order utime flag", error, os.stat(name).st_mtime)
+os.unlink(name)
+os.rmdir(os.path.dirname(name))
 
 
 class Index:
