@@ -487,7 +487,11 @@ impl Solver<'_> {
         if !seen.is_empty()
             && matches!(
                 constraint,
-                Constraint::First { .. } | Constraint::Resume { .. } | Constraint::Keyword { .. }
+                Constraint::First { .. }
+                    | Constraint::Resume { .. }
+                    | Constraint::Keyword { .. }
+                    | Constraint::ImportPack(..)
+                    | Constraint::ImportSpread(_)
             )
         {
             self.missed.push(([Vec::new(), vec![id]], seen));

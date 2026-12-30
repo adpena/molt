@@ -3114,6 +3114,48 @@ seconds for the three images in the default order and 10.76 and 10.59
 in reverse. This comparison shows no general application speedup.
 The expanded level, package and fromlist can still be unresolved.
 
+### Expanded import arguments (HF-1445)
+
+On 2026-12-30 the Rust solver began binding all the roles in the catalog
+signature at the call. For example, `__import__(*a, *b)` with
+`a = ('xml', None)` and `b = (None, ('dom',), 0)` requests `xml.dom`
+through the fourth position. Losing that position can leave the child out
+of the image even when the import itself is reported as unresolved.
+
+At a spread the solver shares one ordered prefix per call, next operand
+and occupied width. Copy edges carry later values to the same slots. For
+`s` spreads and arity `a` there are at most `(s + 1)(a + 1)` such states.
+Only accepting widths issue requests. Excess arguments, missing required
+arguments and duplicate bindings can prove a call error after all alternatives
+settle. Iteration over an immutable tuple reads its original slots. Its
+elements still escape and can change. The test with 4,096 spreads exercises
+the worklist in both orders.
+
+A forwarded pack has separate witnesses for a first element and for an
+empty call. A mutable mapping may omit a named argument. An unknown
+iterable can put the suffix at several offsets. Retain the positive
+providers and keep the target open in those cases. For relative imports
+read `__package__`, the parent of `__name__` and the name itself for
+a package with `__path__`. These reads alone cannot prove the effect of
+`__spec__` or later writes.
+
+On arm64 macOS, against `39e828542b`, the isolated discovery comparison
+matched the CPython 3.15.2 child module set in 24 of 25 programs, up from
+7. Programs missing a child fell from 14 to zero in both work orders.
+One forwarded call still included an extra child. Unseen code can call
+the function again with an empty pack. The site stays open.
+
+Seven programs previously refused by `molt-backend --image` produced
+objects with cold and ready stores. The linked ready objects matched
+CPython output, including 193 and 827 after swapping the possible
+children. Seven other probes with globals or mutable arguments still
+reported a target. SQLGlot still refused with 503 modules and the same
+672 blocking diagnostics. In the separate discovery runs SQLGlot,
+functools and JSON kept their loaded and absent names in both orders.
+Open and native site observations fell by 206 and 7 for SQLGlot and
+168 and 6 each for functools and JSON. These counts measure discovery
+precision. Application speed and the frontend switch remain open.
+
 ## Sparse object sets and cycle search (HF-981, 2026-12-27)
 
 In an optimized arm64 sample of the SQLGlot pipeline, equality of set

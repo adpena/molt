@@ -1559,19 +1559,27 @@ pub(super) mod tests {
     fn flat_spreads_replay_iteratively() {
         use crate::flow::solve::WorkOrder;
         let text = format!(
-            "from _intrinsics import require_intrinsic as get\na=()\nget({}'molt_runtime_active_runtime')",
+            "from _intrinsics import require_intrinsic as get\na=()\nget({0}'molt_runtime_active_runtime')\n__import__({0}'xml.dom')",
             "*a,".repeat(4096),
         );
         for order in [WorkOrder::Oldest, WorkOrder::Newest] {
             let mut sources = Program(&text);
-            let mut solver = Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+            let mut solver =
+                Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
             solver.solve(&["__main__".into()]);
             assert!(solver.kind.iter().enumerate().any(|(index, kind)| {
                 *kind == Kind::Native
                     && solver.names.text(solver.a[index]) == "molt_runtime_active_runtime"
             }));
             assert_eq!(solver.fingerprint().unkeyed, 0);
-            solver.seal().unwrap();
+            let image = solver.seal().unwrap();
+            assert!(image.modules().any(|id| image.name(id) == "xml.dom"));
+            assert!(
+                !image
+                    .unlistable()
+                    .iter()
+                    .any(|site| site.cause == ImportCause::Target)
+            );
         }
     }
 
@@ -2197,6 +2205,69 @@ pub(super) mod tests {
         assert_eq!(image.text(cell.name), "x");
         assert_eq!(image.writers(cell).count(), 2);
         assert_eq!(cells.next(), None);
+    }
+
+    #[test]
+    fn import_signatures_keep_expanded_roles_and_prove_only_stable_bindings() {
+        use crate::flow::solve::WorkOrder;
+        let cases = [
+            ("__import__(*(p := ('xml', None, None, ('dom',))))", false),
+            ("a=()\nb=('xml.dom',)\n__import__(*a, *b)", false),
+            (
+                "p=('bisect',)\ntry: __import__(*p, name='bisect')\nexcept TypeError: import xml.dom",
+                false,
+            ),
+            (
+                "p=('bisect',None,None,None,0,1)\ntry: __import__(*p)\nexcept TypeError: import xml.dom",
+                false,
+            ),
+            (
+                "args=('dom',{'__name__':'xml.entry'},None,('x',),1)\n__import__(*args)",
+                true,
+            ),
+            (
+                "args=('dom',{'__name__':'xml','__path__':[]},None,('x',),1)\n__import__(*args)",
+                true,
+            ),
+            ("more=()\n__import__(*('xml.dom',*more),'bisect')", true),
+            (
+                "def invoke(*args): return __import__(*args,'xml.dom')\ninvoke('colorsys')\ninvoke()",
+                true,
+            ),
+            ("kw={'fromlist':('dom',)}\n__import__('xml',**kw)", true),
+            ("a=['xml',None]\n__import__(*a,None,('dom',))", true),
+            (
+                "def invoke(args): return __import__(*args)\ninvoke(('xml',None,None,('dom',)))\ninvoke(['colorsys'])",
+                true,
+            ),
+        ];
+        for (text, unresolved) in cases {
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Program(text);
+                let mut solver =
+                    Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                assert_eq!(solver.fingerprint().unkeyed, 0, "{text} {order:?}");
+                let image = solver.seal().unwrap();
+                let loaded = |name| image.modules().any(|id| image.name(id) == name);
+                assert!(loaded("xml.dom") && !loaded("bisect"), "{text} {order:?}");
+                assert!(
+                    !image
+                        .absent()
+                        .iter()
+                        .any(|name| name.starts_with("xml.entry")),
+                    "{text} {order:?}"
+                );
+                assert_eq!(
+                    image
+                        .unlistable()
+                        .iter()
+                        .any(|site| site.cause == ImportCause::Target && site.site.is_some()),
+                    unresolved,
+                    "{text} {order:?}"
+                );
+            }
+        }
     }
 
     #[test]

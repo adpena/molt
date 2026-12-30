@@ -56,8 +56,10 @@ owns the current work and evidence.
   through import discovery, binding and emission. [Expanded import names](docs/design/discovery_value_flow.md#wide-calls-and-expanded-import-names-hf-1445)
   now survive forwarded packs. [Keyword projections](docs/design/discovery_value_flow.md#sparse-keyword-projections-hf-1445)
   follow actual dictionary writes and preserve per-key diagnostics.
-  Resolve the other import arguments and check forwarded calls, callbacks
-  and edits against the linked program before removing a dependency.
+  [Expanded import arguments](docs/design/discovery_value_flow.md#expanded-import-arguments-hf-1445)
+  now follow fixed tuple positions through Rust image construction. Prove
+  package context and the effects of callbacks and later writes before
+  removing dependencies from forwarded calls.
   See [whole-program type flow](docs/design/foundation/78_whole_program_type_flow.md)
   and [call anatomy](docs/design/foundation/call_anatomy.md).
 - **Switch the frontend once.** The [Rust pipeline](docs/design/rust_compiler_pipeline.md#the-switch-adopted-2026-12-23)

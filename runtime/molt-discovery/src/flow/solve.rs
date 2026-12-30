@@ -7,6 +7,7 @@ mod calls;
 mod cells;
 mod effects;
 pub mod fingerprint;
+mod import_calls;
 mod imports;
 mod keywords;
 mod lookup;
@@ -396,6 +397,18 @@ enum Constraint {
         dst: u32,
         from: u32,
     },
+    ImportSpread(import_calls::ImportCursor),
+    ImportPack(import_calls::ImportCursor, import_calls::Pack),
+    PackageContext {
+        package: u32,
+    },
+    PackagePath {
+        module: u32,
+        package: u32,
+    },
+    PackageParent {
+        dst: u32,
+    },
     ImportArgument {
         dst: u32,
     },
@@ -687,6 +700,7 @@ enum Derived {
     UnknownEntry(u32),
     /// The values that can supply any non-explicit keyword of this call.
     KeywordRest(Run),
+    ImportKeyword(Run, u32),
     /// A canonical interval of a pack's ordered field projections.
     KeywordRange(u32, u32),
     /// Ordered first parameter of one run, keyed by allowed keyword.
@@ -703,6 +717,9 @@ enum Derived {
     Hook(u32, u32, u32),
     /// The arguments of the nested constructions of a class.
     Joined(u32),
+    TupleItems(u32),
+    ModuleName(u32),
+    PackagePath(u32),
     Package(u32),
     ImportArgument(u32),
 }
@@ -1002,6 +1019,7 @@ pub struct Solver<'a> {
 
     // Program.
     arguments: Vec<Argument>,
+    import_calls: import_calls::Calls,
     /// One append-only dictionary. Its index is the scalar ID and its
     /// value is the first constant object, of either origin.
     literals: indexmap::IndexMap<Literal, u32>,
@@ -1141,6 +1159,7 @@ impl Constraint {
             | C::Meta { dst, .. }
             | C::Bind { dst, .. }
             | C::Find { dst, .. }
+            | C::PackageParent { dst }
             | C::Level { dst, .. }
             | C::ImportName { dst, .. }
             | C::Relative { dst, .. } => Some(dst),
@@ -1163,6 +1182,10 @@ impl Constraint {
             | C::SetItem { .. }
             | C::DeleteItem { .. }
             | C::DeleteKey { .. }
+            | C::PackagePath { .. }
+            | C::PackageContext { .. }
+            | C::ImportPack(..)
+            | C::ImportSpread(_)
             | C::ImportArgument { .. }
             | C::Initializer { .. }
             | C::Defaults { .. }
@@ -1204,6 +1227,7 @@ impl Constraint {
             }
             C::Key { .. }
             | C::Find { .. }
+            | C::PackageParent { .. }
             | C::ImportName { .. }
             | C::Relative { .. }
             | C::FromList { .. }
@@ -1224,6 +1248,10 @@ impl Constraint {
             | C::Spread { .. }
             | C::Next { .. }
             | C::Slot { .. }
+            | C::PackagePath { .. }
+            | C::PackageContext { .. }
+            | C::ImportPack(..)
+            | C::ImportSpread(_)
             | C::ImportArgument { .. }
             | C::Initializer { .. }
             | C::Rebind(_)
@@ -1363,6 +1391,7 @@ impl<'a> Solver<'a> {
             lazies: IntMap::default(),
             names_read: IntSet::default(),
             arguments: Vec::new(),
+            import_calls: import_calls::Calls::default(),
             literals: indexmap::IndexMap::new(),
             spellings: IntMap::default(),
             texts: IntMap::default(),
