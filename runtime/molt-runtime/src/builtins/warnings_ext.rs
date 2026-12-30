@@ -211,21 +211,27 @@ fn call_method1<'a, 'py>(
 
 // ─── the loaded `warnings` module (CPython `get_warnings_attr`) ──────────────
 
-/// CPython `get_warnings_attr(interp, attr, 0)`: the attribute of the
-/// loaded `warnings` module, which is never imported here. `Ok(None)`: the
-/// module is not loaded or lacks the attribute. `Err`: an exception is pending.
-fn warnings_module_attr<'a, 'py>(
-    py: &'a PyToken<'py>,
-    attr: crate::NameId,
-) -> Result<Option<ExceptionValue<'a, 'py>>, ()> {
+/// The loaded `warnings` module, which is never imported here. `Err`: an
+/// exception is pending.
+fn warnings_module<'a, 'py>(py: &'a PyToken<'py>) -> Result<Option<ExceptionValue<'a, 'py>>, ()> {
     let name = owned_name(py, b"warnings").ok_or(())?;
     let module = ExceptionValue::adopt(py, molt_module_cache_get_attached_body(py, name.bits()));
     if exception_pending(py) {
         return Err(());
     }
-    if obj_from_bits(module.bits()).is_none() {
+    Ok((!obj_from_bits(module.bits()).is_none()).then_some(module))
+}
+
+/// CPython `get_warnings_attr(interp, attr, 0)`: the attribute of the
+/// loaded `warnings` module. `Ok(None)`: the module is not loaded or lacks the
+/// attribute. `Err`: an exception is pending.
+fn warnings_module_attr<'a, 'py>(
+    py: &'a PyToken<'py>,
+    attr: crate::NameId,
+) -> Result<Option<ExceptionValue<'a, 'py>>, ()> {
+    let Some(module) = warnings_module(py)? else {
         return Ok(None);
-    }
+    };
     let attr = attr
         .owned_bits(py)
         .map(|bits| ExceptionValue::adopt(py, bits))
@@ -871,26 +877,24 @@ fn display_category_name(py: &PyToken<'_>, category: u64) -> String {
 
 // ─── emission (CPython `warn_explicit`) ──────────────────────────────────────
 
-/// CPython `show_warning`, the display used while no `warnings` module
-/// is loaded: the formatted warning is written to the `sys.stderr` object, so
-/// a redirected stream receives it. Errors are discarded, as CPython clears
-/// them.
+/// CPython `show_warning`, the display of the engine itself: the formatted
+/// warning is written to the `sys.stderr` object, so a redirected stream
+/// receives it. Errors are discarded, as CPython clears them.
 ///
-/// For a warning with a source CPython imports `warnings`, whose display then
-/// names `tracemalloc`. No runtime allocation has a trace here, so that display
-/// is always this one line more.
+/// `suggest_tracemalloc` adds the line that only the display of the library
+/// (`_formatwarnmsg_impl`) prints; see [`call_show_warning`].
 fn show_warning(
     py: &PyToken<'_>,
     filename: u64,
     lineno: u64,
     text: u64,
     category: u64,
-    source: u64,
+    suggest_tracemalloc: bool,
 ) {
     let category = display_category_name(py, category);
     let none = MoltObject::none().bits();
     if let Some(mut formatted) = format_warning(py, text, &category, filename, lineno, none) {
-        if !obj_from_bits(source).is_none() {
+        if suggest_tracemalloc {
             formatted.push_str(&category);
             formatted.push_str(": Enable tracemalloc to get the object allocation traceback\n");
         }
@@ -942,6 +946,13 @@ fn warnings_attr_of<'a, 'py>(
 /// through `_showwarnmsg(WarningMessage(...))`, so `showwarning`,
 /// `formatwarning` and `catch_warnings(record=True)` apply; otherwise
 /// [`show_warning`] writes to `sys.stderr`. `false`: an exception is pending.
+///
+/// CPython's `get_warnings_attr` imports a missing `warnings` module for a
+/// warning with a source, but not after finalization starts. A cold runtime
+/// imports nothing, so before that point the engine prints what the library
+/// would: one line more, because no allocation has a trace here. After it, or
+/// if a loaded module has no `_showwarnmsg`, CPython too uses the display of
+/// the engine, which knows no source.
 fn call_show_warning(
     py: &PyToken<'_>,
     category: u64,
@@ -955,7 +966,15 @@ fn call_show_warning(
         return false;
     };
     let Some(show) = show else {
-        show_warning(py, filename, lineno, text, category, source);
+        let Ok(library) = warnings_module(py) else {
+            return false;
+        };
+        let suggest_tracemalloc = !obj_from_bits(source).is_none()
+            && library.is_none()
+            && !runtime_state(py)
+                .interpreter_finalizing
+                .load(Ordering::Acquire);
+        show_warning(py, filename, lineno, text, category, suggest_tracemalloc);
         return true;
     };
     if !crate::builtins::callable::is_callable_impl(py, show.bits()) {
