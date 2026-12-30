@@ -1767,8 +1767,10 @@ kind_tag_width = 8
 object_tag = 0x41
 type_tag = 0x54
 
+# A link witness is this prefix, the ABI fingerprint and the execution mode.
+# molt-codegen-abi computes the fingerprint; no tracked file holds its value.
 [generated_object_identity]
-fingerprint = "500a70407ef55921"
+link_symbol_prefix = "molt_generated_object_abi_"
 
 [namespace_storage]
 bindings = ["slots", "cells", "ready"]

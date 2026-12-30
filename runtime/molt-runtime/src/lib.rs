@@ -21,9 +21,8 @@ compile_error!("feature `source_extension_loader` is unsupported on wasm32 targe
 // a relocation to exactly one mode/version-specific symbol, so a cached object
 // cannot be linked against a runtime built under the other header concurrency
 // contract. `#[used]` keeps the witness in static archives until link admission.
-#[cfg(not(feature = "free-threaded"))]
 #[used]
-#[unsafe(export_name = molt_codegen_abi::generated_object_abi_link_symbol!("gil"))]
+#[unsafe(export_name = env!("MOLT_GENERATED_OBJECT_ABI_SYMBOL"))]
 pub static MOLT_GENERATED_OBJECT_ABI_LINK_WITNESS: u8 = 0;
 
 const _: () = assert!(
@@ -32,10 +31,24 @@ const _: () = assert!(
     "molt-runtime/free-threaded must exactly match molt-codegen-abi/free-threaded",
 );
 
-#[cfg(feature = "free-threaded")]
-#[used]
-#[unsafe(export_name = molt_codegen_abi::generated_object_abi_link_symbol!("free_threaded"))]
-pub static MOLT_GENERATED_OBJECT_ABI_LINK_WITNESS: u8 = 0;
+// The build script reads the ABI facts of its host build. The generated code
+// imports the name that the target build computes, so the two must be one name.
+const _: () = {
+    let exported = env!("MOLT_GENERATED_OBJECT_ABI_SYMBOL").as_bytes();
+    let imported = molt_codegen_abi::GENERATED_OBJECT_ABI_SYMBOL.as_bytes();
+    assert!(
+        exported.len() == imported.len(),
+        "the generated-object ABI symbol differs between the host and the target build",
+    );
+    let mut index = 0;
+    while index < exported.len() {
+        assert!(
+            exported[index] == imported[index],
+            "the generated-object ABI symbol differs between the host and the target build",
+        );
+        index += 1;
+    }
+};
 
 // A runtime callable's typed identity (HF-881): its `RuntimeCallable` key,
 // never its code address. rustc's merge-functions pass gives byte-identical
