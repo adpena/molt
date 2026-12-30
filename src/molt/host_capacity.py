@@ -1154,7 +1154,6 @@ def _acquire_share(
         if place is None
         else place.take(queue, work.queue_rank)
     )
-    holder = f"{label} (pid {os.getpid()}, since {time.strftime('%H:%M:%S')})"
     try:
         started = reported = clock()
         first = True
@@ -1174,8 +1173,14 @@ def _acquire_share(
                         # (``QueuePlace``), so this order sees one or the other.
                         grants = _live_grants(lock)
                         if _first_in_line(queue, ticket):
+                            # The time of the admission, not of the request.
+                            since = time.strftime("%H:%M:%S")
                             verdict = admit(
-                                observed, demand, grants, holder=holder, work=work
+                                observed,
+                                demand,
+                                grants,
+                                holder=f"{label} (pid {os.getpid()}, since {since})",
+                                work=work,
                             )
                             if isinstance(verdict, Lease):
                                 return verdict, _publish_grant(lock, verdict)
