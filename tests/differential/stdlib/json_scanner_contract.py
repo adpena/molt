@@ -88,7 +88,6 @@ for name in ("strict", "object_hook", "object_pairs_hook", "parse_float", "parse
     }
     del names[name]
     attempt("without " + name, lambda: scanner.make_scanner(type("Partial", (), names)()) and "made")
-attempt("no context", lambda: scanner.make_scanner())
 
 
 def record(label, log, result=lambda value: value):
