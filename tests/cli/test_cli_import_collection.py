@@ -244,6 +244,7 @@ from molt.cli import cargo_profiles as cli_cargo_profiles
 from molt.cli import native_main_stub as cli_native_main_stub
 from molt.cli.backend_execution import _BackendDaemonCompileResult
 from molt.cli.backend_ir import _PreparedBackendIR
+from molt.cli.module_registry import build_module_registry
 from molt.cli.frontend_execution import (
     _FrontendLayerExecutionContext,
     _FrontendLayerRuntimeHooks,
@@ -18630,7 +18631,9 @@ def test_run_backend_pipeline_defers_native_runtime_readiness_until_after_codege
         prepared_build_config=build_config,
         resolved_build_entry=resolved_entry,
         prepared_frontend_pipeline_bundle=frontend_bundle,
-        prepared_backend_ir=_PreparedBackendIR(ir={"functions": []}),
+        prepared_backend_ir=_PreparedBackendIR(
+            ir={"functions": []}, module_registry=build_module_registry(())
+        ),
         profile="dev",
         json_output=True,
         target=admit_target("native"),

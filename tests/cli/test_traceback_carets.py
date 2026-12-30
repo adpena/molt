@@ -23,6 +23,11 @@ from tests.cli.process_guard import run_cli_test_process
 
 
 ROOT = Path(__file__).resolve().parents[2]
+# Every program of this file links one runtime product. A program with an import
+# carries the import machinery, whose closure (`zipimport`, `zlib`) needs
+# features that the smallest tier lacks. `auto` would choose a second product
+# for it, and that product would build cold inside the bound of a later build.
+_STDLIB_PROFILE = "full"
 # Later builds reuse the runtime and backend the first build made current.
 _TOOLCHAIN_BUILT = False
 _BUILD_TIMEOUT_SECONDS = 120
@@ -91,6 +96,8 @@ def _compile(source: str | bytes, directory: Path, *options: str) -> tuple[Path,
             "build",
             "--target",
             "native",
+            "--stdlib-profile",
+            _STDLIB_PROFILE,
             "--output",
             out_dir,
             src_file,

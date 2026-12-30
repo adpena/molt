@@ -32,6 +32,7 @@ from molt.cli.models import (
     _PreparedNonNativeResult,
 )
 from molt.cli.build_output_layout import _BuildOutputLayout
+from molt.cli.module_registry import build_module_registry
 from molt.cli.module_source import _ModuleSourceCatalog, _ModuleSourceLease
 from molt.cli.backend_artifact_contract import resolve_backend_artifact_contract
 from molt.cli.syntax_facts import default_syntax_facts_table
@@ -796,7 +797,9 @@ def test_earlier_pipeline_failure_flushes_without_repeating_error_json(
     if stage == "frontend":
         assert cli_build_pipeline._run_build_pipeline(**args) == 2
     else:
-        prepared = backend_ir._PreparedBackendIR(ir={})
+        prepared = backend_ir._PreparedBackendIR(
+            ir={}, module_registry=build_module_registry(())
+        )
         assert (
             backend_pipeline._run_backend_pipeline(prepared_backend_ir=prepared, **args)
             == 2

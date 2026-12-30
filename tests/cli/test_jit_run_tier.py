@@ -23,6 +23,8 @@ from molt.capability_manifest import CapabilityManifest
 from molt.cli import native_link_command
 from molt.cli.backend_ir import _PreparedBackendIR
 from molt.cli.build_output_layout import _resolve_build_output_layout
+from molt.cli.module_registry import build_module_registry
+from molt.cli.module_source import _ModuleSourceCatalog
 from molt.cli.native_launch_plan import NativeLaunchPlan
 from molt.cli.native_main_stub import _render_native_main_stub
 from molt.cli.run_tier import JIT_START_RECEIPT, jit_program_started
@@ -737,7 +739,9 @@ def test_a_refused_runner_stops_the_jit_build_before_any_runtime_work(
         ),
         resolved_build_entry=SimpleNamespace(entry_module="main"),
         prepared_frontend_pipeline_bundle=bundle,
-        prepared_backend_ir=_PreparedBackendIR(ir={}),
+        prepared_backend_ir=_PreparedBackendIR(
+            ir={}, module_registry=build_module_registry(())
+        ),
         profile="dev",
         json_output=False,
         target=None,
@@ -1040,9 +1044,7 @@ def test_jit_publication_binds_selected_scratch_before_the_runner_can_write(
         module_order=(),
         runtime_import_dispatch_roots=(),
         spawn_enabled=False,
-        module_source_catalog=SimpleNamespace(
-            validate=lambda: None, source_paths=lambda _: ()
-        ),
+        module_source_catalog=_ModuleSourceCatalog({}),
     )
     result = jit_pipeline._run_jit_pipeline(
         prepared_build_preamble=SimpleNamespace(
@@ -1061,14 +1063,16 @@ def test_jit_publication_binds_selected_scratch_before_the_runner_can_write(
             link_timeout=None,
             backend_timeout=None,
             codegen=backend_environment.CodegenSelection(),
-            resolved_capability_policy=None,
+            resolved_capability_policy=CapabilityManifest().resolve(),
             capabilities_source=None,
         ),
         resolved_build_entry=SimpleNamespace(
             entry_module="main", source_path=tmp_path / "app.py"
         ),
         prepared_frontend_pipeline_bundle=bundle,
-        prepared_backend_ir=_PreparedBackendIR(ir={"functions": functions}),
+        prepared_backend_ir=_PreparedBackendIR(
+            ir={"functions": functions}, module_registry=build_module_registry(())
+        ),
         profile="dev",
         json_output=True,
         target=admit_target("native"),
