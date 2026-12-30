@@ -446,6 +446,21 @@ def gate_logs(gate: SelectedGate, stdout: Path) -> dict[str, Path]:
     return logs
 
 
+def differential_workers(gate: SelectedGate, limit: int) -> int:
+    """The compiler trees ``gate`` may run at once inside ``limit`` CPUs.
+
+    A gate that names its jobs decides a landing, so its verdicts must not
+    depend on load. It shares a host only where the item deadline can leave
+    out CPU starvation (``tools/compat/admitted_clock.py``).
+    """
+    from tools.compat.admitted_clock import starvation_reported
+
+    requested = gate.differential_jobs
+    if requested is None:
+        return max(1, limit)
+    return max(1, min(limit, requested)) if starvation_reported() else 1
+
+
 def gate_result_environment(
     gate: SelectedGate,
     environment: GateEnvironment,
@@ -478,8 +493,8 @@ def gate_result_environment(
     }
     if gate.native_corpus:
         outputs["MOLT_DIFF_GLOB"] = "**/*.py"
-        outputs["MOLT_DIFF_MAX_JOBS"] = str(workers)
-        outputs["MOLT_DIFF_MEM_PER_JOB_GB"] = str(NATIVE_SHARD_BYTES >> 30)
+    outputs["MOLT_DIFF_MAX_JOBS"] = str(differential_workers(gate, workers))
+    outputs["MOLT_DIFF_MEM_PER_JOB_GB"] = str(NATIVE_SHARD_BYTES >> 30)
     return environment.overlay(outputs)
 
 
@@ -1014,16 +1029,15 @@ def _gate_work_demand(
 
     uses_cargo = gate.cargo_target_access is not CargoTargetAccess.NONE
     floor = LOCAL_CARGO_GATE_BYTES if uses_cargo else 0
-    # A changed-program differential owns the same compiler tree as a
-    # corpus shard even though its command requests just one job.
-    if gate.changed_differential:
-        floor = max(floor, NATIVE_SHARD_BYTES)
     if observation is not None:
         floor = max(floor, observation.budget_bytes)
     if gate.pytest_grant is not None:
         floor = max(floor, gate.pytest_grant.memory_bytes)
-    if gate.native_corpus:
+    if gate.differential and shard_bytes is None:
+        # Each job owns a whole compiler tree. The grant is the pool: no
+        # compile starts without its tree's memory in it.
         shard_bytes = NATIVE_SHARD_BYTES
+        worker_limit = differential_workers(gate, worker_limit)
     if shard_bytes is not None:
         return Demand(
             worker_limit, shard_bytes, minimum_cpus=1, memory_floor_bytes=floor
@@ -1307,12 +1321,12 @@ def _heavy_gate_batches(
         for ordinal, gate in heavy
     )
 
-    for (memory, floor, _corpus, replay), same_memory in groupby(
+    for (memory, floor, _differential, replay), same_memory in groupby(
         demands,
         key=lambda entry: (
             entry[2].bytes_per_cpu,
             entry[2].memory_floor_bytes,
-            entry[1].native_corpus,
+            entry[1].differential,
             # The candidate already paid for this many workers. An exact
             # replay owns its grant, never a fraction left by another arm.
             entry[0] if entry[1].pytest_grant is not None else None,
@@ -3382,7 +3396,11 @@ def _run_executor_block(
             )
             launched = True
             declared = _gate_work_demand(
-                command.gate, runtime.repo, record.get("pytest_workers") or 1
+                command.gate,
+                runtime.repo,
+                worker_share
+                if command.gate.differential
+                else record.get("pytest_workers") or 1,
             )
             share = declared.memory_bytes
             lease = None if ledger is None else ledger.lease(command.id, share)

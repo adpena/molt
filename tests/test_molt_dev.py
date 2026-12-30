@@ -6858,6 +6858,19 @@ def test_landing_gate_memory_uses_its_own_envelope(
     )
     minimum = molt_dev_gates._gate_work_demand(side, tmp_path, 1).memory_for(1)
     assert minimum == molt_dev_gates.NATIVE_SHARD_BYTES
+    # The host bounds the jobs of a named comparison, never a constant. A host
+    # that cannot report CPU starvation runs one job.
+    from tools.compat import admitted_clock
+
+    several = changed_differential_gate(
+        [f"tests/differential/basic/p{n}.py" for n in range(3)],
+        LandingMode.PRESUBMIT,
+    )
+    for reported, limit, jobs in ((True, 12, 3), (True, 2, 2), (False, 12, 1)):
+        monkeypatch.setattr(admitted_clock, "starvation_reported", lambda r=reported: r)
+        demand = molt_dev_gates._gate_work_demand(several, tmp_path, limit)
+        assert demand.cpus == jobs
+        assert demand.memory_for(jobs) == jobs * molt_dev_gates.NATIVE_SHARD_BYTES
     small = trunk_landing.FarmState(90 << 30, 24, 0, 24 << 30, 24 << 30, (), 0)
     large = trunk_landing.FarmState(90 << 30, 24, 0, 94 << 30, 94 << 30, (), 0)
     assert not small.fits_comparison(16 << 30)

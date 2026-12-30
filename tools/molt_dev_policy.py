@@ -340,6 +340,21 @@ class SelectedGate:
         return self.argv[self.argv.index("--jobs") + 2 :]
 
     @property
+    def differential_jobs(self) -> int | None:
+        """The jobs a differential command asks for; None leaves it automatic."""
+        argv = self.argv
+        if not self.differential or "--jobs" not in argv:
+            return None
+        return int(argv[argv.index("--jobs") + 1])
+
+    def comparing(self, programs: Sequence[str]) -> SelectedGate:
+        """This changed-program comparison over ``programs``, one job for each."""
+        if not self.changed_differential:
+            raise ValueError("expected a changed-program comparison")
+        head = self.argv[: self.argv.index("--jobs") + 1]
+        return replace(self, command=(*head, str(len(programs)), *programs))
+
+    @property
     def native_corpus(self) -> bool:
         return "native-differential-corpus" in self.rules
 
@@ -1817,14 +1832,18 @@ DIFFERENTIAL_COMMAND = ("python", "tests/molt_diff.py")
 def changed_differential_gate(
     programs: Sequence[str], mode: LandingMode
 ) -> SelectedGate:
-    """One gate that compares ``programs`` with CPython on ``mode``'s target."""
+    """One gate that compares ``programs`` with CPython on ``mode``'s target.
+
+    It asks for one job for each program. The host's grant bounds the jobs
+    that run (``molt_dev_gates._gate_work_demand``).
+    """
     return SelectedGate(
         command=(
             *DIFFERENTIAL_COMMAND,
             "--target",
             DIFFERENTIAL_TARGETS[mode],
             "--jobs",
-            "1" if mode is LandingMode.PRESUBMIT else "4",
+            str(len(programs)),
             *programs,
         ),
         toolchains=DIFFERENTIAL_TOOLCHAINS,
