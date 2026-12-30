@@ -6,6 +6,7 @@ names the stream that ended. A program can replace each answer.
 
 import io
 import os
+import sys
 import time
 import warnings
 
@@ -100,4 +101,75 @@ with warnings.catch_warnings():
     )
 for borrowed in held:
     os.close(borrowed)
+
+# The source of the warning is the stream that ended.
+with warnings.catch_warnings(record=True) as log:
+    warnings.simplefilter("always")
+    for title in ("text", "binary reader", "raw"):
+        stream = MAKE[title]()
+        del stream
+        print(title, "source", type(log[-1].source).__name__, log[-1].source.closed)
+    marker = object()
+    warnings.warn("about", source=marker)
+    warnings.warn_explicit("about", UserWarning, "file", 1, source=marker)
+    print("sources", [record.source is marker for record in log[-2:]])
+    warnings.warn("about nothing", stacklevel=99)
+    place = ("sys", 1) if sys.version_info < (3, 13) else ("<sys>", 0)
+    print("off the stack", (log[-1].filename, log[-1].lineno) == place, log[-1].source)
+del log
+
+# The display of the library reads the source.
+errors, sys.stderr = sys.stderr, io.StringIO()
+warnings.simplefilter("always")
+stream = open(path)
+del stream
+shown, sys.stderr = sys.stderr.getvalue(), errors
+print(shown[shown.index(" ResourceWarning") :].replace(path, "PATH"), end="")
+
+
+def fail():
+    raise KeyError("pending")
+
+
+def report(unraisable):
+    print("  ", type(unraisable.exc_value).__name__)
+    said = (type(unraisable.object).__name__, unraisable.err_msg)
+    file = f"<_io.FileIO name={path!r} mode='rb' closefd=True>"
+    if sys.version_info < (3, 14):
+        wanted = ("FileIO", None)
+    else:
+        wanted = ("NoneType", f"Exception ignored while finalizing file {file}")
+    print("  ", True if said == wanted else said)
+
+
+# A filter makes the warning an exception, which nobody can catch.
+sys.unraisablehook = report
+warnings.simplefilter("error")
+for title in ("text", "binary reader", "raw"):
+    print("error filter", title)
+    stream = MAKE[title]()
+    del stream
+shown_by_library, warnings.showwarning = warnings.showwarning, show
+for action in ("always", "error"):
+    warnings.simplefilter(action)
+    print("pending", action)
+    try:
+        (open(path), fail())
+    except KeyError as error:
+        print("   kept", error)
+    print("handled", action)
+    stream = open(path)
+    try:
+        fail()
+    except KeyError:
+        del stream
+        print("   kept", sys.exception())
+sys.unraisablehook = sys.__unraisablehook__
+warnings.showwarning = shown_by_library
 os.unlink(path)
+
+# The program ends with an open file, when no frame is left to name.
+warnings.simplefilter("always")
+last = open(os.devnull)
+sys.stdout.flush()
+sys.stderr = sys.__stderr__ = open(1, "w", closefd=False)
