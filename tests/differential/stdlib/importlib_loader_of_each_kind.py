@@ -5,6 +5,8 @@ answer decides the loader (HF-1233). An explicit path decides the search, and
 
 Native only: a WASI guest cannot read the directory of the script."""
 
+import _io
+import builtins
 import importlib.machinery as machinery
 import json.decoder
 import os
@@ -38,6 +40,8 @@ for module in (
     importlib_path_identity_ns,
     importlib_path_identity_ns.child,
     sys,
+    builtins,
+    _io,
 ):
     describe(module.__spec__.name, module.__spec__)
     print(" ", module.__loader__ is module.__spec__.loader)

@@ -347,7 +347,12 @@ def test_native_external_static_package_import_uses_staged_runtime_root_after_so
 
     out_path, build_env = _build_native_binary_with_env(
         tmp_path,
-        "import nativepkg\nprint(nativepkg.VALUE)\n",
+        "import nativepkg\n"
+        "print(nativepkg.VALUE)\n"
+        # Its package starts the extension without a finder walk.
+        "native = nativepkg._native\n"
+        "print(native.__spec__.name, native.__spec__.loader is native.__loader__)\n"
+        "print(type(native.__loader__).__name__)\n",
         "external_static_runtime_root",
         session_id=env["MOLT_SESSION_ID"],
         backend="cranelift",
@@ -386,7 +391,66 @@ def test_native_external_static_package_import_uses_staged_runtime_root_after_so
     )
 
     assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.strip() == "911"
+    # The class is Molt's: CPython has an ExtensionFileLoader and a file.
+    assert run.stdout.splitlines() == [
+        "911",
+        "nativepkg._native True",
+        "_MoltExtensionLoader",
+    ]
+
+
+def test_native_compiled_package_lists_rows_without_sources_and_unseen_files(
+    tmp_path: Path,
+) -> None:
+    """A binary needs no source file to list its own package, and it sees a file
+    that the build did not. An import of the compiled modules runs no line of
+    `_bootstrap_external`; the finder of the unseen file does."""
+    program = tmp_path / "program"
+    binary, env = _build_native_binary_with_env(
+        program,
+        "import sys\n"
+        "import shelf.seen\n"
+        "print(shelf.seen.VALUE)\n"
+        "if len(sys.argv) > 1:\n"
+        "    import pkgutil\n"
+        "    print([info.name for info in pkgutil.iter_modules(shelf.__path__)])\n"
+        "    finder = pkgutil.get_importer(shelf.__path__[0])\n"
+        "    for name in ('shelf.seen', 'shelf.unseen'):\n"
+        "        print(name, finder.find_spec(name) is not None)\n",
+        "compiled_package",
+        session_id=NATIVE_BOOTSTRAP_SESSION_ID,
+        backend="cranelift",
+        extra_files={"shelf/__init__.py": "", "shelf/seen.py": "VALUE = 5391\n"},
+        extra_env={"MOLT_CAPABILITY_TIER": "none", "MOLT_CAPABILITIES": ""},
+        extra_build_args=["--no-trusted", "--capabilities", "fs.read,env.read"],
+    )
+    env["MOLT_TRACE_MODULE_ENSURE"] = "1"
+
+    def run(*arguments: str) -> tuple[list[str], bool]:
+        result = run_native_test_process(
+            [str(binary), *arguments],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert " name=shelf.seen " in result.stderr
+        external = " name=_frozen_importlib_external " in result.stderr
+        return result.stdout.splitlines(), external
+
+    assert run() == (["5391"], False)
+    shutil.rmtree(program / "shelf")
+    assert run() == (["5391"], False)
+    listed, _ = run("list")
+    assert listed == ["5391", "['seen']", "shelf.seen True", "shelf.unseen False"]
+    (program / "shelf").mkdir()
+    (program / "shelf/unseen.py").write_text("", encoding="utf-8")
+    assert run("list") == (
+        ["5391", "['seen', 'unseen']", "shelf.seen True", "shelf.unseen True"],
+        True,
+    )
 
 
 def _write_safetensors_fixture(path: Path, *, count: int) -> None:
