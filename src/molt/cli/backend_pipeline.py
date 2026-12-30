@@ -40,6 +40,7 @@ from molt.cli.build_diagnostics import _emit_build_diagnostics_for_result
 from molt.cli.config_resolution import DEFAULT_STDLIB_PROFILE, ENTRY_OVERRIDE_ENV
 from molt.cli.external_native import _external_native_artifact_output_custody_error
 from molt.cli.build_request import BuildProfile
+from molt.cli.module_registry import program_source_digests
 from molt.cli.models import (
     _PreparedBuildConfig,
     _PreparedBuildPreamble,
@@ -147,7 +148,6 @@ def _run_backend_pipeline(
         return return_after_build_diagnostics(
             _fail(native_artifact_custody_error, json_output, command="build")
         )
-    logical_source_path_by_module = prepared_frontend_run_ticket.frontend_layer_execution_context.module_graph_metadata.logical_source_path_by_module
     if prepared_build_preamble.diagnostics_enabled:
         prepared_frontend_run_ticket.frontend_parallel_details[
             "closed_world_binding_fallbacks"
@@ -564,10 +564,10 @@ def _run_backend_pipeline(
             resolved_build_entry=resolved_build_entry,
             output_layout=output_layout,
             validate_inputs=prepared_frontend_pipeline_bundle.module_source_catalog.validate,
-            compiled_source_paths=(
-                prepared_frontend_pipeline_bundle.module_source_catalog.source_paths(
-                    logical_source_path_by_module.values()
-                )
+            source_digests=program_source_digests(
+                prepared_backend_ir.module_registry,
+                prepared_frontend_pipeline_bundle.module_source_catalog,
+                prepared_build_config.resolved_capability_policy,
             ),
             backend_output_destination=backend_output_destination,
             prepared_backend_setup=prepared_backend_setup,

@@ -22,6 +22,7 @@ use crate::builtins::numbers::index_ssize_from_obj;
 use crate::object::list_storage::ListStorage;
 use crate::object::ops_format::string_storage;
 use crate::object::ops_string::bad_argument;
+use crate::object::ops_sys::PrintedSources;
 use crate::*;
 use molt_obj_model::text_storage;
 
@@ -962,17 +963,21 @@ fn strip_python_whitespace(text: &str) -> &str {
     text.trim_matches(|c: char| c.is_whitespace() || ('\x1c'..='\x1f').contains(&c))
 }
 
-/// The source text of `filename:lineno`, read through the compiled-source
-/// reader the tracebacks use. Empty when unavailable.
-fn warning_source_line(py: &PyToken<'_>, filename: u64, lineno: u64) -> String {
+/// The source text of `filename:lineno`, read as the tracebacks read it. Empty
+/// when unavailable.
+fn warning_source_line(
+    py: &PyToken<'_>,
+    filename: u64,
+    lineno: u64,
+    sources: &mut PrintedSources,
+) -> String {
     let (Some(filename), Some(lineno)) = (
         string_from_bits(py, filename),
         to_i64(obj_from_bits(lineno)),
     ) else {
         return String::new();
     };
-    let line =
-        crate::object::ops_sys::traceback_source_line_native(py, filename.as_bytes(), lineno);
+    let line = sources.line(py, filename.as_bytes(), lineno);
     String::from_utf8_lossy(&line).into_owned()
 }
 
@@ -987,6 +992,7 @@ fn format_warning(
     filename: u64,
     lineno: u64,
     line: u64,
+    sources: &mut PrintedSources,
 ) -> Option<String> {
     let message = crate::format_obj_str(py, obj_from_bits(message));
     let location = [filename, lineno].map(|bits| crate::format_obj_str(py, obj_from_bits(bits)));
@@ -1000,7 +1006,7 @@ fn format_warning(
     } else if string_from_bits(py, filename).as_deref() == Some(off_stack(py).0) {
         String::new()
     } else {
-        warning_source_line(py, filename, lineno)
+        warning_source_line(py, filename, lineno, sources)
     };
     if exception_pending(py) {
         return None;
@@ -1075,21 +1081,25 @@ fn show_warning(
 ) {
     let category = display_category_name(py, category);
     let none = MoltObject::none().bits();
-    if let Some(mut formatted) = format_warning(py, text, &category, filename, lineno, none) {
+    let sources = &mut PrintedSources::default();
+    if let Some(mut formatted) =
+        format_warning(py, text, &category, filename, lineno, none, sources)
+    {
         if suggest_tracemalloc {
             formatted.push_str(&category);
             formatted.push_str(": Enable tracemalloc to get the object allocation traceback\n");
         }
-        write_sys_stderr(py, &formatted);
+        write_sys_stderr(py, &formatted, sources);
     }
     if exception_pending(py) {
         clear_exception(py);
     }
 }
 
-/// Write `text` with `sys.stderr.write`. A missing `sys.stderr` loses the
-/// warning, as CPython reports.
-fn write_sys_stderr(py: &PyToken<'_>, text: &str) {
+/// Write `text` with `sys.stderr.write`, behind the notice of its sources. A
+/// missing `sys.stderr` loses the warning, as CPython reports, and None prints
+/// nothing.
+fn write_sys_stderr(py: &PyToken<'_>, text: &str, sources: &PrintedSources) {
     let stream = crate::builtins::modules::interpreter_sys_module(py)
         .and_then(|sys| warnings_attr_of(py, sys, crate::NameId::Stderr));
     let Some(stream) = stream else {
@@ -1098,15 +1108,17 @@ fn write_sys_stderr(py: &PyToken<'_>, text: &str) {
         }
         return;
     };
-    let Some(text) = owned_str(py, text) else {
+    if obj_from_bits(stream.bits()).is_none() {
         return;
-    };
-    drop(call_method1(
-        py,
-        stream.bits(),
-        crate::NameId::Write,
-        text.bits(),
-    ));
+    }
+    sources.write_behind_notice(py, text.as_bytes(), |text| {
+        let text = alloc_string(py, text);
+        if text.is_null() {
+            return false;
+        }
+        let text = ExceptionValue::adopt(py, MoltObject::from_ptr(text).bits());
+        call_method1(py, stream.bits(), crate::NameId::Write, text.bits()).is_some()
+    });
 }
 
 /// `getattr(object, name)` without raising for a missing attribute.
@@ -1669,6 +1681,7 @@ pub(crate) fn molt_warnings_formatwarning_attached_body(
             filename_bits,
             lineno_bits,
             line_bits,
+            &mut PrintedSources::default(),
         ) {
             Some(text) => alloc_string_result(_py, &text),
             None => MoltObject::none().bits(),

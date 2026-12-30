@@ -8944,6 +8944,7 @@ def test_prepare_native_link_includes_stdlib_object_in_link_fingerprint_inputs(
         stdlib_obj_path=stdlib_obj,
         stdlib_object_cache_key="stdlib-key",
         stdlib_object_manifest=stdlib_manifest,
+        source_digests=bytes(20),
     )
 
     assert error is None
@@ -9008,6 +9009,7 @@ def test_prepare_native_link_rehashes_when_stdlib_object_contents_change(
         stdlib_obj_path=stdlib_obj,
         stdlib_object_cache_key="stdlib-key",
         stdlib_object_manifest=stdlib_manifest,
+        source_digests=bytes(20),
     )
     assert first_error is None
     assert first is not None
@@ -9044,6 +9046,7 @@ def test_prepare_native_link_rehashes_when_stdlib_object_contents_change(
         stdlib_obj_path=stdlib_obj,
         stdlib_object_cache_key="stdlib-key",
         stdlib_object_manifest=stdlib_manifest,
+        source_digests=bytes(20),
     )
     assert second_error is None
     assert second is not None
@@ -9110,6 +9113,7 @@ def test_prepare_native_link_uses_owned_stdlib_object_for_link_command(
         stdlib_obj_path=stdlib_obj,
         stdlib_object_cache_key="stdlib-key",
         stdlib_object_manifest=stdlib_manifest,
+        source_digests=bytes(20),
     )
 
     assert error is None
@@ -9278,6 +9282,7 @@ def test_prepare_native_link_stages_external_native_artifacts_for_runtime_custod
         link_timeout=None,
         warnings=[],
         native_artifact_plan=plan,
+        source_digests=bytes(20),
     )
 
     assert error is None
@@ -9334,6 +9339,7 @@ def test_render_native_main_stub_embeds_runtime_module_roots_before_init(
     stub_content = cli_native_main_stub._render_native_main_stub(
         resolved_capability_policy=CapabilityManifest().resolve(),
         runtime_module_roots=(runtime_root,),
+        source_digests=bytes(20),
     )
 
     assert "static void molt_set_runtime_module_roots()" in stub_content
@@ -9346,33 +9352,23 @@ def test_render_native_main_stub_embeds_runtime_module_roots_before_init(
     ) < stub_content.index("molt_runtime_init();", native_main_start)
 
 
-def test_render_native_main_stub_registers_compiled_sources_before_init() -> None:
-    # Tracebacks show the program's own source lines without `fs.read`; the
-    # stub fixes that set before the runtime starts, in exact WTF-8 bytes.
-    import codecs
-
-    paths = ("/src/app.py", '/src/we"ird?\\dir/caf\u00e9_\U0001f600.py')
+def test_render_native_main_stub_installs_source_digests_with_the_registry() -> None:
+    # Tracebacks show a line of the program's own source without `fs.read` only
+    # for the bytes that the build compiled; the stub carries their digests.
+    digests = bytes(range(256))[:52]
     stub_content = cli_native_main_stub._render_native_main_stub(
         resolved_capability_policy=CapabilityManifest().resolve(),
-        compiled_source_paths=paths,
+        source_digests=digests,
     )
 
-    array = stub_content[stub_content.index("molt_compiled_sources[] = {") :]
-    array = array[: array.index("};")]
-    literals = re.findall(r'"((?:[^"\\]|\\.)*)"', array)
-    decoded = tuple(codecs.escape_decode(literal)[0] for literal in literals)
-    assert decoded == tuple(path.encode("utf-8") for path in paths)
+    array = stub_content[stub_content.index("molt_module_source_digests[] = {") :]
+    array = array[array.index("{") + 1 : array.index("};")]
+    assert bytes(int(byte) for byte in re.findall(r"\d+", array)) == digests
     for entry in ("int main", "int wmain"):
         start = stub_content.index(entry)
         assert stub_content.index(
-            "molt_register_compiled_sources(molt_compiled_sources, 2ULL);", start
+            "molt_module_ready, molt_module_source_digests);", start
         ) < stub_content.index("molt_runtime_init();", start)
-
-    empty = cli_native_main_stub._render_native_main_stub(
-        resolved_capability_policy=CapabilityManifest().resolve(),
-    )
-    assert "molt_register_compiled_sources(NULL, 0);" in empty
-    assert "molt_compiled_sources[]" not in empty
 
 
 def test_prepare_native_link_rejects_external_native_artifact_checksum_drift(
@@ -9426,6 +9422,7 @@ def test_prepare_native_link_rejects_external_native_artifact_checksum_drift(
         link_timeout=None,
         warnings=[],
         native_artifact_plan=plan,
+        source_digests=bytes(20),
     )
 
     assert prepared is None
@@ -16391,6 +16388,7 @@ def test_prepare_non_native_build_result_skips_unchanged_linked_wasm_relink(
         "wasm_facts_scanner": tmp_path / "molt-wasm-facts",
         "app_export_contract_path": empty_app_export_contract(tmp_path, "app"),
         "stdlib_archive": stdlib_archive,
+        "source_digests": bytes(20),
     }
 
     # A checkout cannot borrow deployment source from another tree.
@@ -16768,6 +16766,7 @@ def test_wasm_deployment_interleaving_keeps_producer_bytes_and_policy_together(
         split_runtime=True,
         wasm_facts_scanner=tmp_path / "molt-wasm-facts",
         app_export_contract_path=empty_app_export_contract(tmp_path, "app"),
+        source_digests=bytes(20),
     )
     real_exports = cli_non_native_output._app_export_manifest
     generation_type = cli_non_native_output.WasmDeploymentGeneration
@@ -16968,6 +16967,7 @@ def test_prepare_non_native_build_result_keeps_shared_runtime_canonical_for_link
         precompile=False,
         wasm_facts_scanner=tmp_path / "molt-wasm-facts",
         app_export_contract_path=empty_app_export_contract(tmp_path, "app"),
+        source_digests=bytes(20),
     )
 
     assert err is None
@@ -17157,6 +17157,7 @@ def test_prepare_non_native_build_result_split_runtime_reuses_shared_runtime_sur
         wasm_facts_scanner=tmp_path / "molt-wasm-facts",
         app_export_contract_path=empty_app_export_contract(tmp_path, "app"),
         native_artifact_plan=native_artifact_plan,
+        source_digests=bytes(20),
     )
     prepared, err = cli_non_native_output._prepare_non_native_build_result(
         validate_inputs=lambda: None, **common_kwargs
@@ -17526,6 +17527,7 @@ def test_prepare_non_native_build_result_split_runtime_relinks_stale_native_app(
         wasm_facts_scanner=tmp_path / "molt-wasm-facts",
         app_export_contract_path=empty_app_export_contract(tmp_path, "app"),
         native_artifact_plan=native_artifact_plan,
+        source_digests=bytes(20),
     )
 
     assert err is None
@@ -17683,6 +17685,7 @@ def test_prepare_non_native_build_result_uses_runtime_cpython_abi_provider(
         wasm_facts_scanner=tmp_path / "molt-wasm-facts",
         app_export_contract_path=empty_app_export_contract(tmp_path, "app"),
         native_artifact_plan=native_artifact_plan,
+        source_digests=bytes(20),
     )
 
     assert err is None
@@ -17829,6 +17832,7 @@ def test_prepare_non_native_build_result_split_runtime_uses_runtime_cpython_abi(
         wasm_facts_scanner=tmp_path / "molt-wasm-facts",
         app_export_contract_path=empty_app_export_contract(tmp_path, "app"),
         native_artifact_plan=native_artifact_plan,
+        source_digests=bytes(20),
     )
 
     assert err is None
@@ -18102,6 +18106,7 @@ def test_prepare_non_native_build_result_split_runtime_rejects_unbacked_native_i
         wasm_facts_scanner=tmp_path / "molt-wasm-facts",
         app_export_contract_path=empty_app_export_contract(tmp_path, "app"),
         native_artifact_plan=_EMPTY_EXTERNAL_PACKAGE_NATIVE_ARTIFACT_PLAN,
+        source_digests=bytes(20),
     )
 
     assert prepared is None
@@ -18187,6 +18192,7 @@ def test_prepare_non_native_build_result_split_runtime_does_not_export_runtime_t
         precompile=False,
         wasm_facts_scanner=tmp_path / "molt-wasm-facts",
         app_export_contract_path=empty_app_export_contract(tmp_path, "app"),
+        source_digests=bytes(20),
     )
 
     assert err is None
@@ -26786,6 +26792,7 @@ def test_failed_wasm_link_evidence_survives_private_deployment_cleanup(
         wasm_facts_scanner=tmp_path / "molt-wasm-facts",
         app_export_contract_path=empty_app_export_contract(tmp_path, "app"),
         resolved_capability_policy=CapabilityManifest().resolve(),
+        source_digests=bytes(20),
     )
     assert prepared is None and error is not None
     assert len(kept) == len(generations) == 1

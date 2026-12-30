@@ -36,8 +36,9 @@ use crate::{
 
 use molt_codegen_abi::module_registry::{
     AdmittedRegistryRow, GlobalNames, NO_MODULE_ID, RegistryFlag, RegistryImage,
-    RegistryInitializerWord, RegistryKind, RegistryLayout, RegistryLayoutError, RegistryWireHeader,
-    RegistryWireNameLength, phf_hashes, split_name,
+    RegistryInitializerWord, RegistryKind, RegistryLayout, RegistryLayoutError,
+    RegistrySourceDigests, RegistryWireHeader, RegistryWireNameLength, RegistryWireSourceDigest,
+    RegistryWireSourceDigests, SourceDigestsError, phf_hashes, split_name,
 };
 
 #[cfg(test)]
@@ -231,6 +232,9 @@ pub(crate) struct ModuleRegistry {
     phf_seed: u64,
     phf_buckets: u32,
     digest: [u8; 16],
+    /// SHA-256 of each program source file that the build read, from the data
+    /// object beside the registry image.
+    source_digests: RegistrySourceDigests<'static>,
     /// The application's ready block: `count` words in program data (IC2).
     /// Null only for a registry with no rows.
     ready: *const ModuleReadyWord,
@@ -620,6 +624,34 @@ impl ModuleRegistry {
         }
     }
 
+    /// Take the digests of this registry's program source files.
+    ///
+    /// # Safety
+    /// `object` is null or points at a complete, immutable digest object that
+    /// lives for the process.
+    unsafe fn admit_source_digests(
+        &mut self,
+        object: *const u8,
+    ) -> Result<(), RegistryInstallError> {
+        if object.is_null() {
+            return Err(RegistryInstallError::NullSourceDigests);
+        }
+        let header = unsafe { &*object.cast::<[u8; RegistryWireSourceDigests::BYTES]>() };
+        let size = RegistrySourceDigests::image_size(header, &self.digest)?;
+        let object = unsafe { std::slice::from_raw_parts(object, size) };
+        self.source_digests = RegistrySourceDigests::parse(object, &self.digest, self.count)?;
+        Ok(())
+    }
+
+    /// What the build recorded of the bytes that it compiled from `path`, when a
+    /// module of the program reports that path. The path matches by spelling:
+    /// a compiled frame names the origin of its row.
+    pub(crate) fn source_digest(&self, path: &str) -> Option<RegistryWireSourceDigest> {
+        self.source_digests
+            .iter()
+            .find(|pair| self.origin_of(pair.row) == path)
+    }
+
     fn parse(blob: *const u8, ready: *const ModuleReadyWord) -> Result<Self, RegistryInstallError> {
         if blob.is_null() {
             return Err(RegistryInstallError::NullBlob);
@@ -662,6 +694,7 @@ impl ModuleRegistry {
             digest: layout.digest,
             ready,
             root_rows: [NO_MODULE_ID; RuntimeRoot::COUNT],
+            source_digests: RegistrySourceDigests::default(),
             program_entry: molt_codegen_abi::NamespaceRegistryRow::EMPTY,
         };
         // Validate every row once so all later reads are infallible.
@@ -772,6 +805,8 @@ impl ModuleRegistry {
 #[derive(Debug)]
 enum RegistryInstallError {
     Layout(RegistryLayoutError),
+    NullSourceDigests,
+    SourceDigests(SourceDigestsError),
     Fingerprints { roots: u64, manifest: u64 },
     NullBlob,
     NullReady,
@@ -801,10 +836,18 @@ impl From<RegistryLayoutError> for RegistryInstallError {
     }
 }
 
+impl From<SourceDigestsError> for RegistryInstallError {
+    fn from(error: SourceDigestsError) -> Self {
+        Self::SourceDigests(error)
+    }
+}
+
 impl std::fmt::Display for RegistryInstallError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Layout(error) => error.fmt(f),
+            Self::NullSourceDigests => f.write_str("module source digest pointer is null"),
+            Self::SourceDigests(error) => error.fmt(f),
             Self::Fingerprints { roots, manifest } => write!(
                 f,
                 "module registry intrinsic fingerprints (roots 0x{roots:016x}, \
@@ -879,10 +922,21 @@ static INSTALLED_REGISTRY: OnceLock<ModuleRegistry> = OnceLock::new();
 ///
 /// Requires: `blob` is the current generated registry image; `ready` points at its `count`
 /// zeroed, 8-aligned words in program data that live for the process
-/// (`molt_module_ready`, emitted beside the blob).
+/// (`molt_module_ready`, emitted beside the blob); `sources` points at the
+/// digest object that the build wrote for the same registry.
 #[unsafe(no_mangle)]
-pub extern "C" fn molt_module_registry_install(blob: *const u8, ready: *mut u64) -> u64 {
-    match ModuleRegistry::parse(blob, ready.cast::<ModuleReadyWord>().cast_const()) {
+pub extern "C" fn molt_module_registry_install(
+    blob: *const u8,
+    ready: *mut u64,
+    sources: *const u8,
+) -> u64 {
+    let parsed = ModuleRegistry::parse(blob, ready.cast::<ModuleReadyWord>().cast_const())
+        .and_then(|mut registry| {
+            // SAFETY: the caller's contract above.
+            unsafe { registry.admit_source_digests(sources) }?;
+            Ok(registry)
+        });
+    match parsed {
         Ok(registry) => {
             let digest = *registry.digest();
             let installed = INSTALLED_REGISTRY.get_or_init(|| registry);

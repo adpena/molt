@@ -2171,6 +2171,7 @@ def test_installed_native_final_link_rechecks_custody(
         phase_starts={},
         link_timeout=None,
         warnings=[],
+        source_digests=bytes(20),
     )
     assert len(ran) == (0 if cache_hit else 1)
     assert prepared is None and error == 2

@@ -2,7 +2,7 @@ use super::*;
 use crate::BuiltinExc;
 use crate::TypeNameForm;
 use crate::builtins::type_names::object_type_name;
-use crate::object::ops_sys::{HintFrame, traceback_format_exception_only_line};
+use crate::object::ops_sys::{HintFrame, PrintedSources, traceback_format_exception_only_line};
 use molt_obj_model::exception_layout::{OSErrorArguments, OSErrorThird, UnicodeErrorArguments};
 
 fn errno_is_shutdown(errno: i64) -> bool {
@@ -622,7 +622,11 @@ pub(crate) fn alloc_exception_from_class_bits(
     }
 }
 
-pub(crate) fn format_exception_with_traceback(_py: &PyToken<'_>, ptr: *mut u8) -> String {
+pub(crate) fn format_exception_with_traceback(
+    _py: &PyToken<'_>,
+    ptr: *mut u8,
+    sources: &mut PrintedSources,
+) -> String {
     let mut rendered = String::new();
     let ok = with_saved_raised_exception(_py, || {
         let Some(chain) = crate::object::ops_sys::traceback_exception_chain(
@@ -639,7 +643,7 @@ pub(crate) fn format_exception_with_traceback(_py: &PyToken<'_>, ptr: *mut u8) -
             let ptr = obj_from_bits(chain[index].value.bits())
                 .as_ptr()
                 .expect("admitted exception");
-            rendered.push_str(&format_single_exception(_py, ptr));
+            rendered.push_str(&format_single_exception(_py, ptr, sources));
             if exception_pending(_py) {
                 return false;
             }
@@ -649,9 +653,13 @@ pub(crate) fn format_exception_with_traceback(_py: &PyToken<'_>, ptr: *mut u8) -
     if ok { rendered } else { String::new() }
 }
 
-fn format_single_exception(_py: &PyToken<'_>, ptr: *mut u8) -> String {
+fn format_single_exception(
+    _py: &PyToken<'_>,
+    ptr: *mut u8,
+    sources: &mut PrintedSources,
+) -> String {
     let mut out = String::new();
-    let trace = match format_traceback(_py, ptr) {
+    let trace = match format_traceback(_py, ptr, sources) {
         Ok(trace) => trace,
         Err(_) => return out,
     };
@@ -664,8 +672,7 @@ fn format_single_exception(_py: &PyToken<'_>, ptr: *mut u8) -> String {
         // by runtime intrinsics, not Python-level raise statements.
         out.push_str("Traceback (most recent call last):\n");
         if let Some((file, line, name, col, end_col)) = frame_stack_top_info(_py) {
-            let source =
-                crate::object::ops_sys::traceback_source_line_native(_py, file.as_bytes(), line);
+            let source = sources.line(_py, file.as_bytes(), line);
             let frame = crate::object::ops_sys::TracebackPayloadFrame {
                 filename: file.into_bytes(),
                 lineno: line,
@@ -728,7 +735,11 @@ pub(crate) fn format_exception_message_bytes(py: &PyToken<'_>, ptr: *mut u8) -> 
     rendered
 }
 
-fn format_traceback(_py: &PyToken<'_>, ptr: *mut u8) -> Result<Option<String>, u64> {
+fn format_traceback(
+    _py: &PyToken<'_>,
+    ptr: *mut u8,
+    sources: &mut PrintedSources,
+) -> Result<Option<String>, u64> {
     let trace = exception_field(
         _py,
         MoltObject::from_ptr(ptr).bits(),
@@ -740,7 +751,8 @@ fn format_traceback(_py: &PyToken<'_>, ptr: *mut u8) -> Result<Option<String>, u
         return Ok(None);
     }
     let was_lazy = traceback_payload_is_lazy(trace_bits);
-    let mut payload = crate::object::ops_sys::traceback_payload_from_source(_py, trace_bits, None);
+    let mut payload =
+        crate::object::ops_sys::traceback_payload_from_source(_py, trace_bits, None, sources);
     if exception_pending(_py) {
         return Err(MoltObject::none().bits());
     }

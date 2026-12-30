@@ -741,7 +741,11 @@ fn module_get_global_uses_captured_builtins_for_hits_misses_and_suggestions() {
             assert!(obj_from_bits(missing).is_none());
             let exception = molt_exception_last_pending_attached_body(py);
             let ptr = obj_from_bits(exception).as_ptr().unwrap();
-            let message = format_exception_with_traceback(py, ptr);
+            let message = format_exception_with_traceback(
+                py,
+                ptr,
+                &mut crate::object::ops_sys::PrintedSources::default(),
+            );
             match expected {
                 Some(candidate) => {
                     assert!(message.contains(&format!("Did you mean: '{candidate}'?")))

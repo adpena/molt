@@ -209,7 +209,10 @@ rows; install checks that every row's name hashes to its own id, and
 `module_id_of` is that hash plus one name comparison (§13 D5, IC5). Row byte 26
 is the row's `RuntimeRoot` index (`0xFF`: none). Beside the blob the backend
 emits `molt_module_ready`, one writable zeroed word per row, and the launch
-passes both to `molt_module_registry_install(blob, ready)` (§13 D2, IC2). Each row also carries its module's global slot layout
+passes both to `molt_module_registry_install(blob, ready, digests)` (§13 D2, IC2).
+The third object, `molt_module_source_digests`, does not come from the backend.
+The launch makes it: one SHA-256 for each program source file, under the digest
+of its registry (`import_native_default_finders.md` 15.2). Each row also carries its module's global slot layout
 (call_anatomy.md 4.5): the strictly sorted non-dunder names its own code reads,
 writes or deletes as globals, length-prefixed in a separate blob table, in the
 digest; the runtime binds a module namespace's slot table to it. Namespace-parent rows carry an ordered span of length-prefixed

@@ -22,7 +22,6 @@ use std::collections::HashMap;
 use std::ffi::CStr;
 #[cfg(not(target_arch = "wasm32"))]
 use std::ffi::CString;
-use std::io::{BufRead, BufReader};
 
 #[path = "ops_sys_time.rs"]
 mod ops_sys_time;
@@ -2765,7 +2764,8 @@ pub(crate) fn molt_traceback_payload_attached_body(
             Ok(limit) => limit,
             Err(bits) => return bits,
         };
-        let payload = traceback_payload_from_source(_py, source_bits, limit);
+        let payload =
+            traceback_payload_from_source(_py, source_bits, limit, &mut PrintedSources::default());
         traceback_payload_to_list(_py, &payload)
     })
 }
@@ -2807,6 +2807,7 @@ pub(crate) fn traceback_exception_lines(
     tb_bits: u64,
     limit: Option<usize>,
     chain: bool,
+    sources: &mut PrintedSources,
 ) -> Option<Vec<Vec<u8>>> {
     let value = ExceptionValue::pin(_py, value_bits);
     let effective_exc_type = if obj_from_bits(exc_type_bits).is_none() {
@@ -2828,6 +2829,7 @@ pub(crate) fn traceback_exception_lines(
         limit,
         chain,
         &mut lines,
+        sources,
     );
     (!exception_pending(_py)).then_some(lines)
 }
@@ -2849,9 +2851,15 @@ pub(crate) fn molt_traceback_format_exception_attached_body(
         if exception_pending(_py) {
             return MoltObject::none().bits();
         }
-        let Some(lines) =
-            traceback_exception_lines(_py, exc_type_bits, value_bits, tb_bits, limit, chain)
-        else {
+        let Some(lines) = traceback_exception_lines(
+            _py,
+            exc_type_bits,
+            value_bits,
+            tb_bits,
+            limit,
+            chain,
+            &mut PrintedSources::default(),
+        ) else {
             return MoltObject::none().bits();
         };
         traceback_lines_to_list(_py, &lines)
@@ -2901,6 +2909,7 @@ pub(crate) fn molt_traceback_format_exc_attached_body(
                 limit,
                 true,
                 &mut lines,
+                &mut PrintedSources::default(),
             );
             if exception_pending(_py) {
                 return false;
@@ -2926,7 +2935,8 @@ pub(crate) fn molt_traceback_format_tb_attached_body(
             Ok(limit) => limit,
             Err(bits) => return bits,
         };
-        let payload = traceback_payload_from_source(_py, tb_bits, limit);
+        let payload =
+            traceback_payload_from_source(_py, tb_bits, limit, &mut PrintedSources::default());
         if exception_pending(_py) {
             return MoltObject::none().bits();
         }
@@ -2948,7 +2958,8 @@ pub(crate) fn molt_traceback_format_stack_attached_body(
             Ok(limit) => limit,
             Err(bits) => return bits,
         };
-        let payload = traceback_payload_from_source(_py, source_bits, limit);
+        let payload =
+            traceback_payload_from_source(_py, source_bits, limit, &mut PrintedSources::default());
         if exception_pending(_py) {
             return MoltObject::none().bits();
         }
@@ -2970,7 +2981,8 @@ pub(crate) fn molt_traceback_extract_tb_attached_body(
             Ok(limit) => limit,
             Err(bits) => return bits,
         };
-        let payload = traceback_payload_from_source(_py, tb_bits, limit);
+        let payload =
+            traceback_payload_from_source(_py, tb_bits, limit, &mut PrintedSources::default());
         traceback_payload_to_list(_py, &payload)
     })
 }

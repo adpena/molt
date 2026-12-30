@@ -16,6 +16,7 @@ use crate::BuiltinExc;
 use crate::RuntimeName;
 use crate::TypeNameForm;
 use crate::builtins::type_names::{class_type_name, object_type_name};
+use crate::object::ops_sys::PrintedSources;
 use crate::runtime_flags::{self, RuntimeFlag};
 use crate::{call_callable0, call_callable1, call_callable3, molt_set_attr_name_attached_body};
 
@@ -74,7 +75,7 @@ fn report_uncaught(py: &PyToken<'_>, exc_bits: u64) -> i32 {
     {
         let _ = std::fs::write(
             path,
-            format_exception_with_traceback(py, exc_ptr).as_bytes(),
+            format_exception_with_traceback(py, exc_ptr, &mut PrintedSources::default()).as_bytes(),
         );
     }
 
@@ -243,8 +244,15 @@ fn display(py: &PyToken<'_>, type_bits: u64, value_bits: u64, tb_bits: u64) {
     if obj_from_bits(stream_bits).is_none() {
         return;
     }
+    let mut sources = PrintedSources::default();
     let lines = crate::object::ops_sys::traceback_exception_lines(
-        py, type_bits, value_bits, tb_bits, None, true,
+        py,
+        type_bits,
+        value_bits,
+        tb_bits,
+        None,
+        true,
+        &mut sources,
     );
     clear_exception(py);
     // Only the stream decides whether stderr is lost. A report that the runtime
@@ -256,9 +264,11 @@ fn display(py: &PyToken<'_>, type_bits: u64, value_bits: u64, tb_bits: u64) {
         },
         |lines| lines.concat(),
     );
-    let written = write_stream(py, stream_bits, &text)
-        || (crate::object::ops_sys::runtime_target_at_least(py, 3, 13)
-            && write_stream(py, stream_bits, &text));
+    let written = sources.write_behind_notice(py, &text, |text| {
+        write_stream(py, stream_bits, text)
+            || (crate::object::ops_sys::runtime_target_at_least(py, 3, 13)
+                && write_stream(py, stream_bits, text))
+    });
     if !written {
         dump_lost_stderr(py, value_bits);
     }
