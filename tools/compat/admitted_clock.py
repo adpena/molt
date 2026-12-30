@@ -57,7 +57,8 @@ def _tree_thread_times(root: int) -> dict[tuple[int, int], tuple[float, float]]:
             continue  # The process ended.
         for task in tasks:
             try:
-                cpu_ns, delay_ns, _slices = (task / "schedstat").read_text().split()
+                text = (task / "schedstat").read_text(encoding="ascii")
+                cpu_ns, delay_ns, _slices = text.split()
             except (OSError, ValueError):
                 continue  # The thread ended between the listing and the read.
             times[pid, int(task.name)] = (int(cpu_ns) / 1e9, int(delay_ns) / 1e9)
