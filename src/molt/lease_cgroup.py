@@ -14,11 +14,10 @@ The kernel holds each lease to its grant. No process here polls memory.
 from __future__ import annotations
 
 import errno
-import itertools
 import os
+import secrets
 import time
-from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
@@ -126,16 +125,14 @@ def _memory_stop(tree: Path, lease: Path) -> int | None:
     return int((tree / "memory.peak").read_text(encoding="utf-8"))
 
 
-def _new_gate(lease: Path, number: int) -> GateCgroup:
-    # The executor and the guards of a receipt writer name gates in one lease.
-    path = lease / f"{_GATE}{os.getpid()}-{number}"
+def _new_gate(lease: Path) -> GateCgroup:
+    # Several processes name gates in one lease, and a gate stays until its
+    # end, when the kernel can have used a process ID again.
+    path = lease / f"{_GATE}{secrets.token_hex(4)}"
     path.mkdir()
     # One victim ends its whole gate. The other gates of the lease run on.
     (path / "memory.oom.group").write_text("1", encoding="ascii")
     return GateCgroup(path)
-
-
-_command_gates = itertools.count()
 
 
 def command_gate() -> GateCgroup | None:
@@ -147,7 +144,7 @@ def command_gate() -> GateCgroup | None:
     own = own_cgroup()
     if own is None or own.name != _WRITER or not own.parent.name.startswith(_LEASE):
         return None
-    return _new_gate(own.parent, next(_command_gates))
+    return _new_gate(own.parent)
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,10 +153,9 @@ class LeaseCgroup:
 
     path: Path
     limit_bytes: int
-    _gates: Iterator[int] = field(default_factory=itertools.count, compare=False)
 
     def gate(self) -> GateCgroup:
-        return _new_gate(self.path, next(self._gates))
+        return _new_gate(self.path)
 
     def writer(self) -> GateCgroup:
         """The leaf of a direct plan command's receipt writer.
