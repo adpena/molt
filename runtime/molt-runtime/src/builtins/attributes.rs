@@ -69,7 +69,8 @@ pub(crate) use state::{
 };
 pub use {
     mutation::molt_del_attr_generic, mutation::molt_del_attr_name, mutation::molt_del_attr_object,
-    mutation::molt_del_attr_ptr, mutation::molt_set_attr_generic, mutation::molt_set_attr_name,
+    mutation::molt_del_attr_ptr, mutation::molt_local_del_attr, mutation::molt_local_get_attr,
+    mutation::molt_local_set_attr, mutation::molt_set_attr_generic, mutation::molt_set_attr_name,
     mutation::molt_set_attr_object, mutation::molt_set_attr_object_ic, mutation::molt_set_attr_ptr,
 };
 pub(crate) use {

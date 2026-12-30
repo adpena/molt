@@ -43,59 +43,6 @@ pub unsafe extern "C" fn molt_threading_invoke_hooks(
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     unsafe { molt_threading_invoke_hooks_attached_body(_py, trace_bits, profile_bits) }
 }
-#[unsafe(export_name = "molt_threading_parse_registry_record__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_threading_parse_registry_record(
-    __context: u64,
-    record_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_threading_parse_registry_record,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    unsafe { molt_threading_parse_registry_record_attached_body(_py, record_bits) }
-}
-#[unsafe(export_name = "molt_threading_bootstrap_main__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_threading_bootstrap_main(
-    __context: u64,
-    name_bits: u64,
-    daemon_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_threading_bootstrap_main,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    unsafe { molt_threading_bootstrap_main_attached_body(_py, name_bits, daemon_bits) }
-}
-#[unsafe(export_name = "molt_threading_registry_record_tuple__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_threading_registry_record_tuple(
-    __context: u64,
-    name_bits: u64,
-    daemon_bits: u64,
-    ident_bits: u64,
-    native_id_bits: u64,
-    alive_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_threading_registry_record_tuple,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    unsafe {
-        molt_threading_registry_record_tuple_attached_body(
-            _py,
-            name_bits,
-            daemon_bits,
-            ident_bits,
-            native_id_bits,
-            alive_bits,
-        )
-    }
-}
 #[unsafe(export_name = "molt_threading_lock_new__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_threading_lock_new(__context: u64) -> u64 {

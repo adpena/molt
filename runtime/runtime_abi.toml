@@ -7314,12 +7314,6 @@ runtime_name = "molt_thread_current_native_id"
 callable_arity = 0
 
 [[import]]
-name = "thread_drop"
-type = 2
-runtime_name = "molt_thread_drop"
-callable_arity = 1
-
-[[import]]
 name = "thread_ident"
 type = 2
 runtime_name = "molt_thread_ident"
@@ -7336,12 +7330,6 @@ name = "thread_join"
 type = 3
 runtime_name = "molt_thread_join"
 callable_arity = 2
-
-[[import]]
-name = "thread_native_id"
-type = 2
-runtime_name = "molt_thread_native_id"
-callable_arity = 1
 
 [[import]]
 name = "thread_poll"
@@ -8357,9 +8345,6 @@ prefix = "promise_"
 prefix = "thread_current_"
 
 [[pure_skip_prefix]]
-prefix = "thread_drop"
-
-[[pure_skip_prefix]]
 prefix = "thread_ident"
 
 [[pure_skip_prefix]]
@@ -8367,9 +8352,6 @@ prefix = "thread_is_alive"
 
 [[pure_skip_prefix]]
 prefix = "thread_join"
-
-[[pure_skip_prefix]]
-prefix = "thread_native_id"
 
 [[pure_skip_prefix]]
 prefix = "thread_poll"

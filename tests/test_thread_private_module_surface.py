@@ -13,6 +13,7 @@ _PROBE = f"""
 import _thread as _host_thread
 import importlib.util
 import sys
+import types
 from tests.stdlib_intrinsic_registry import install_registry
 
 
@@ -116,11 +117,30 @@ install_registry({{
     "molt_thread_ident": lambda handle: handle,
     "molt_thread_current_ident": lambda: 1,
     "molt_thread_current_native_id": lambda: 11,
-    "molt_thread_registry_active_count": lambda: 1,
+    "molt_thread_registry_active_count": lambda: 0,
+    "molt_thread_excepthook": lambda *fields: None,
+    "molt_thread_handle_new": lambda ident: None,
+    "molt_thread_handle_start": lambda handle, function, daemon: None,
+    "molt_thread_handle_set_done": lambda handle: None,
+    "molt_thread_is_alive": lambda handle: True,
+    "molt_thread_join": lambda handle, timeout: None,
+    "molt_thread_shutdown": lambda: None,
+    "molt_thread_main_ident": lambda: 1,
     "molt_thread_stack_size_get": lambda: _State.stack_size,
     "molt_thread_stack_size_set": _thread_stack_size_set,
     "molt_signal_set_interrupt": lambda signum: None,
+    "molt_local_new": lambda: {{}},
+    "molt_local_get_dict": lambda handle, create: handle,
+    "molt_local_forget_dict": lambda handle: None,
+    "molt_local_get_attr": lambda local, name, found, base: found[name],
+    "molt_local_set_attr": lambda local, name, value, found, base: None,
+    "molt_local_del_attr": lambda local, name, found, base: None,
+    "molt_local_drop": lambda handle: None,
 }})
+
+
+# Molt's `sys` publishes this constructor of native record types.
+sys._struct_sequence_type = lambda name, fields, **_details: types.new_class(name)
 
 
 def _load_module(name, path_text):
@@ -169,12 +189,17 @@ def _captured_error(call):
     return None
 
 
-rlock_errors = [
-    _captured_error(lambda: rlock.acquire(timeout=None)),
-    _captured_error(lambda: rlock.acquire(False, 0)),
-    _captured_error(lambda: rlock.acquire(timeout=-2)),
-    _captured_error(rlock.release),
-]
+def _acquire_errors(candidate):
+    return [
+        _captured_error(lambda: candidate.acquire(timeout=None)),
+        _captured_error(lambda: candidate.acquire(False, 0)),
+        _captured_error(lambda: candidate.acquire(timeout=-2)),
+        _captured_error(candidate.release),
+    ]
+
+
+# The fake lock forwards to the host lock, whose texts change with the host version.
+rlock_errors = _acquire_errors(rlock)
 thread_id = _private.start_new_thread(lambda bucket, value: bucket.append(value), (box, "ok"))
 checks = {{
     "behavior": (
@@ -192,15 +217,7 @@ checks = {{
         and _private.stack_size(4096) == 4096
     ),
     "rlock_errors": rlock_errors
-    == [
-        (
-            "TypeError",
-            "'NoneType' object cannot be interpreted as an integer",
-        ),
-        ("ValueError", "can't specify a timeout for a non-blocking call"),
-        ("ValueError", "timeout value must be positive"),
-        ("RuntimeError", "cannot release un-acquired lock"),
-    ],
+    == _acquire_errors(_host_thread.RLock()),
     "rlock_locked_gated": hasattr(_private.RLock, "locked")
     == (sys.version_info >= (3, 14)),
     "private_handles_hidden": (
@@ -225,6 +242,8 @@ checks = {{
         and "_thread_stack_size_get" not in _private.__dict__
         and "_thread_stack_size_set" not in _private.__dict__
         and "_signal_set_interrupt" not in _private.__dict__
+        and "_thread_excepthook" not in _private.__dict__
+        and "_struct_sequence_type" not in _private.__dict__
     ),
 }}
 for key in sorted(checks):
@@ -253,12 +272,19 @@ def _run_probe() -> tuple[list[tuple[str, str, str]], dict[str, str]]:
 
 def test__thread_public_surface_matches_expected_shape() -> None:
     rows, checks = _run_probe()
+    joinable = [
+        ("daemon_threads_allowed", "function", "True"),
+        ("start_joinable_thread", "function", "True"),
+    ]
+    if sys.version_info < (3, 13):
+        joinable = []
     assert rows == [
         ("LockType", "type", "True"),
         ("RLock", "type", "True"),
         ("TIMEOUT_MAX", "float", "False"),
         ("allocate", "function", "True"),
         ("allocate_lock", "function", "True"),
+        *joinable[:1],
         ("error", "type", "True"),
         ("exit", "function", "True"),
         ("exit_thread", "function", "True"),
@@ -267,6 +293,7 @@ def test__thread_public_surface_matches_expected_shape() -> None:
         ("interrupt_main", "function", "True"),
         ("lock", "type", "True"),
         ("stack_size", "function", "True"),
+        *joinable[1:],
         ("start_new", "function", "True"),
         ("start_new_thread", "function", "True"),
     ]

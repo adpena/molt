@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from _intrinsics import require_intrinsic as _require_intrinsic
 import sys as _sys
+from sys import _struct_sequence_type
 
 # ---------------------------------------------------------------------------
 # Load intrinsics (require_intrinsic raises RuntimeError if unavailable)
@@ -289,8 +290,8 @@ def get_native_id(_thread_current_native_id_intrinsic=_thread_current_native_id)
 def _count(
     _thread_registry_active_count_intrinsic=_thread_registry_active_count,
 ) -> int:
-    """Return the number of currently active threads (including the main thread)."""
-    return int(_thread_registry_active_count_intrinsic())
+    """Return the number of live threads that Python started, without the main one."""
+    return _thread_registry_active_count_intrinsic()
 
 
 def stack_size(
@@ -325,6 +326,197 @@ def interrupt_main(
 
 
 # ---------------------------------------------------------------------------
+# The report of an exception that leaves ``threading.Thread.run``
+# ---------------------------------------------------------------------------
+
+_thread_excepthook = _require_intrinsic("molt_thread_excepthook")
+
+_ExceptHookArgs = _struct_sequence_type(
+    "_ExceptHookArgs",
+    ("exc_type", "exc_value", "exc_traceback", "thread"),
+    module="_thread",
+    static_origin=False,
+    docs=("Exception type", "Exception value", "Exception traceback", "Thread"),
+    doc=(
+        "ExceptHookArgs\n\n"
+        "Type used to pass arguments to threading.excepthook."
+    ),
+)
+
+
+def _excepthook(
+    args, /, *, _args_type=_ExceptHookArgs, _report=_thread_excepthook
+) -> None:
+    """Handle uncaught Thread.run() exception."""
+    if type(args) is not _args_type:
+        raise TypeError("_thread.excepthook argument type must be ExceptHookArgs")
+    _report(*args)
+
+
+# ---------------------------------------------------------------------------
+# Thread-local data
+# ---------------------------------------------------------------------------
+
+_local_new = _require_intrinsic("molt_local_new")
+_local_get_dict = _require_intrinsic("molt_local_get_dict")
+_local_forget_dict = _require_intrinsic("molt_local_forget_dict")
+_local_get_attr = _require_intrinsic("molt_local_get_attr")
+_local_set_attr = _require_intrinsic("molt_local_set_attr")
+_local_del_attr = _require_intrinsic("molt_local_del_attr")
+_local_drop = _require_intrinsic("molt_local_drop")
+
+
+class _LocalData:
+    """The dictionaries of one ``_local`` and the arguments of its ``__init__``."""
+
+    __slots__ = ("handle", "args", "kwargs")
+
+    def __init__(self, args, kwargs, _new=_local_new) -> None:
+        self.handle = _new()
+        self.args = args
+        self.kwargs = kwargs
+
+    def _drop(self, _local_drop_intrinsic=_local_drop) -> None:
+        handle = getattr(self, "handle", None)
+        if handle is None:
+            return
+        object.__setattr__(self, "handle", None)
+        _local_drop_intrinsic(handle)
+
+    def __del__(self) -> None:
+        if getattr(self, "handle", None) is None:
+            return
+        self._drop()
+
+
+def _local_dict(
+    local,
+    _get_field=object.__getattribute__,
+    _get=_local_get_dict,
+    _forget=_local_forget_dict,
+):
+    """The dictionary of this thread. The first use in a thread runs ``__init__``."""
+    data = _get_field(local, "_molt_local_data")
+    found = _get(data.handle, False)
+    if found is None:
+        found = _get(data.handle, True)
+        try:
+            type(local).__init__(local, *data.args, **data.kwargs)
+        except BaseException:
+            _forget(data.handle)
+            raise
+    return found
+
+
+class _local:
+    """Thread-local data"""
+
+    __slots__ = ("_molt_local_data", "__weakref__")
+
+    def __new__(
+        cls,
+        /,
+        *args,
+        _molt_data=_LocalData,
+        _molt_get=_local_get_dict,
+        **kwargs,
+    ):
+        if (args or kwargs) and cls.__init__ is object.__init__:
+            raise TypeError("Initialization arguments are not supported")
+        self = object.__new__(cls)
+        data = _molt_data(args, kwargs)
+        # The call of the class runs ``__init__`` for the thread that makes it.
+        _molt_get(data.handle, True)
+        object.__setattr__(self, "_molt_local_data", data)
+        return self
+
+    def __getattribute__(self, name, /, *, _dict=_local_dict, _get=_local_get_attr):
+        found = _dict(self)
+        if name == "__dict__":
+            return found
+        return _get(self, name, found, _local)
+
+    def __setattr__(
+        self, name, value, /, *, _dict=_local_dict, _set=_local_set_attr
+    ) -> None:
+        _set(self, name, value, _dict(self), _local)
+
+    def __delattr__(self, name, /, *, _dict=_local_dict, _del=_local_del_attr) -> None:
+        _del(self, name, _dict(self), _local)
+
+
+# ---------------------------------------------------------------------------
+# Joinable threads: the interface that ``threading`` reads
+# ---------------------------------------------------------------------------
+
+if _sys.version_info >= (3, 13):
+    _thread_handle_new = _require_intrinsic("molt_thread_handle_new")
+    _thread_handle_start = _require_intrinsic("molt_thread_handle_start")
+    _thread_handle_set_done = _require_intrinsic("molt_thread_handle_set_done")
+    _thread_is_alive = _require_intrinsic("molt_thread_is_alive")
+    _thread_join = _require_intrinsic("molt_thread_join")
+    _thread_shutdown = _require_intrinsic("molt_thread_shutdown")
+    _thread_main_ident = _require_intrinsic("molt_thread_main_ident")
+
+    class _ThreadHandle:
+        """The identity and the end of one thread, which can start later."""
+
+        __slots__ = ("_handle",)
+
+        def __init__(self, *_args, _new=_thread_handle_new, **_kwargs) -> None:
+            self._handle = _new(None)
+
+        @property
+        def ident(self, _ident=_thread_ident) -> int:
+            return _ident(self._handle)
+
+        def join(self, timeout=None, /, *, _join=_thread_join) -> None:
+            _join(self._handle, timeout)
+
+        def is_done(self, *, _alive=_thread_is_alive) -> bool:
+            return not _alive(self._handle)
+
+        def _set_done(self, *, _set=_thread_handle_set_done) -> None:
+            _set(self._handle)
+
+        def __repr__(self) -> str:
+            return f"<_thread._ThreadHandle object: ident={self.ident}>"
+
+    def start_joinable_thread(
+        function, handle=None, daemon=True, *, _start=_thread_handle_start
+    ) -> _ThreadHandle:
+        """Start a thread that runs *function* and return its handle."""
+        daemon = bool(daemon)
+        if not callable(function):
+            raise TypeError("thread function must be callable")
+        if handle is None:
+            handle = _ThreadHandle()
+        elif type(handle) is not _ThreadHandle:
+            raise TypeError("'handle' must be a _ThreadHandle")
+        _start(handle._handle, function, daemon)
+        return handle
+
+    def _make_thread_handle(ident, /, *, _new=_thread_handle_new) -> _ThreadHandle:
+        if not isinstance(ident, int):
+            raise TypeError("ident must be an integer")
+        handle = _ThreadHandle()
+        handle._handle = _new(ident)
+        return handle
+
+    def _get_main_thread_ident(*, _ident=_thread_main_ident) -> int:
+        return _ident()
+
+    def _is_main_interpreter() -> bool:
+        return True
+
+    def daemon_threads_allowed() -> bool:
+        return True
+
+    def _shutdown(*, _join_all=_thread_shutdown) -> None:
+        _join_all()
+
+
+# ---------------------------------------------------------------------------
 # Namespace cleanup — remove names that are not part of CPython's _thread API.
 # ---------------------------------------------------------------------------
 for _name in (
@@ -348,7 +540,25 @@ for _name in (
     "_thread_registry_active_count",
     "_thread_stack_size_get",
     "_thread_stack_size_set",
+    "_thread_handle_new",
+    "_thread_handle_start",
+    "_thread_handle_set_done",
+    "_thread_is_alive",
+    "_thread_join",
+    "_thread_shutdown",
+    "_thread_main_ident",
     "_signal_set_interrupt",
+    "_thread_excepthook",
+    "_struct_sequence_type",
+    "_local_new",
+    "_local_get_dict",
+    "_local_forget_dict",
+    "_local_get_attr",
+    "_local_set_attr",
+    "_local_del_attr",
+    "_local_drop",
+    "_local_dict",
+    "_LocalData",
 ):
     globals().pop(_name, None)
 

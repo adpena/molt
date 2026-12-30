@@ -10960,9 +10960,21 @@
       "context": "Attached",
       "physical_symbol": "molt_load_super_method__molt_context_b975588d9db84349"
     },
+    "molt_local_del_attr": {
+      "context": "Attached",
+      "physical_symbol": "molt_local_del_attr__molt_context_b975588d9db84349"
+    },
     "molt_local_drop": {
       "context": "Attached",
       "physical_symbol": "molt_local_drop__molt_context_b975588d9db84349"
+    },
+    "molt_local_forget_dict": {
+      "context": "Attached",
+      "physical_symbol": "molt_local_forget_dict__molt_context_b975588d9db84349"
+    },
+    "molt_local_get_attr": {
+      "context": "Attached",
+      "physical_symbol": "molt_local_get_attr__molt_context_b975588d9db84349"
     },
     "molt_local_get_dict": {
       "context": "Attached",
@@ -10971,6 +10983,10 @@
     "molt_local_new": {
       "context": "Attached",
       "physical_symbol": "molt_local_new__molt_context_b975588d9db84349"
+    },
+    "molt_local_set_attr": {
+      "context": "Attached",
+      "physical_symbol": "molt_local_set_attr__molt_context_b975588d9db84349"
     },
     "molt_locale_constants": {
       "context": "Attached",
@@ -15836,9 +15852,21 @@
       "context": "Attached",
       "physical_symbol": "molt_thread_current_native_id__molt_context_b975588d9db84349"
     },
-    "molt_thread_drop": {
+    "molt_thread_excepthook": {
       "context": "Attached",
-      "physical_symbol": "molt_thread_drop__molt_context_b975588d9db84349"
+      "physical_symbol": "molt_thread_excepthook__molt_context_b975588d9db84349"
+    },
+    "molt_thread_handle_new": {
+      "context": "Attached",
+      "physical_symbol": "molt_thread_handle_new__molt_context_b975588d9db84349"
+    },
+    "molt_thread_handle_set_done": {
+      "context": "Attached",
+      "physical_symbol": "molt_thread_handle_set_done__molt_context_b975588d9db84349"
+    },
+    "molt_thread_handle_start": {
+      "context": "Attached",
+      "physical_symbol": "molt_thread_handle_start__molt_context_b975588d9db84349"
     },
     "molt_thread_ident": {
       "context": "Attached",
@@ -15852,9 +15880,9 @@
       "context": "Attached",
       "physical_symbol": "molt_thread_join__molt_context_b975588d9db84349"
     },
-    "molt_thread_native_id": {
+    "molt_thread_main_ident": {
       "context": "Attached",
-      "physical_symbol": "molt_thread_native_id__molt_context_b975588d9db84349"
+      "physical_symbol": "molt_thread_main_ident__molt_context_b975588d9db84349"
     },
     "molt_thread_poll": {
       "context": "Attached",
@@ -15864,25 +15892,9 @@
       "context": "Attached",
       "physical_symbol": "molt_thread_registry_active_count__molt_context_b975588d9db84349"
     },
-    "molt_thread_registry_current": {
+    "molt_thread_shutdown": {
       "context": "Attached",
-      "physical_symbol": "molt_thread_registry_current__molt_context_b975588d9db84349"
-    },
-    "molt_thread_registry_forget": {
-      "context": "Attached",
-      "physical_symbol": "molt_thread_registry_forget__molt_context_b975588d9db84349"
-    },
-    "molt_thread_registry_register": {
-      "context": "Attached",
-      "physical_symbol": "molt_thread_registry_register__molt_context_b975588d9db84349"
-    },
-    "molt_thread_registry_set_main": {
-      "context": "Attached",
-      "physical_symbol": "molt_thread_registry_set_main__molt_context_b975588d9db84349"
-    },
-    "molt_thread_registry_snapshot": {
-      "context": "Attached",
-      "physical_symbol": "molt_thread_registry_snapshot__molt_context_b975588d9db84349"
+      "physical_symbol": "molt_thread_shutdown__molt_context_b975588d9db84349"
     },
     "molt_thread_spawn": {
       "context": "Attached",
@@ -15915,10 +15927,6 @@
     "molt_threading_available": {
       "context": "Attached",
       "physical_symbol": "molt_threading_available__molt_context_b975588d9db84349"
-    },
-    "molt_threading_bootstrap_main": {
-      "context": "Attached",
-      "physical_symbol": "molt_threading_bootstrap_main__molt_context_b975588d9db84349"
     },
     "molt_threading_event_is_set": {
       "context": "Attached",
@@ -15959,14 +15967,6 @@
     "molt_threading_next_token": {
       "context": "Attached",
       "physical_symbol": "molt_threading_next_token__molt_context_b975588d9db84349"
-    },
-    "molt_threading_parse_registry_record": {
-      "context": "Attached",
-      "physical_symbol": "molt_threading_parse_registry_record__molt_context_b975588d9db84349"
-    },
-    "molt_threading_registry_record_tuple": {
-      "context": "Attached",
-      "physical_symbol": "molt_threading_registry_record_tuple__molt_context_b975588d9db84349"
     },
     "molt_time_altzone": {
       "context": "Attached",
@@ -20053,9 +20053,13 @@
     "literal_cell_fill": "molt_literal_cell_fill__molt_context_b975588d9db84349",
     "load_intrinsic_runtime": "molt_load_intrinsic_runtime__molt_context_b975588d9db84349",
     "load_super_method": "molt_load_super_method__molt_context_b975588d9db84349",
+    "local_del_attr": "molt_local_del_attr__molt_context_b975588d9db84349",
     "local_drop": "molt_local_drop__molt_context_b975588d9db84349",
+    "local_forget_dict": "molt_local_forget_dict__molt_context_b975588d9db84349",
+    "local_get_attr": "molt_local_get_attr__molt_context_b975588d9db84349",
     "local_get_dict": "molt_local_get_dict__molt_context_b975588d9db84349",
     "local_new": "molt_local_new__molt_context_b975588d9db84349",
+    "local_set_attr": "molt_local_set_attr__molt_context_b975588d9db84349",
     "locale_constants": "molt_locale_constants__molt_context_b975588d9db84349",
     "locale_getencoding": "molt_locale_getencoding__molt_context_b975588d9db84349",
     "locale_setlocale": "molt_locale_setlocale__molt_context_b975588d9db84349",
@@ -23108,9 +23112,13 @@
     "molt_literal_cell_fill__molt_context_b975588d9db84349": "molt_literal_cell_fill__molt_context_b975588d9db84349",
     "molt_load_intrinsic_runtime__molt_context_b975588d9db84349": "molt_load_intrinsic_runtime__molt_context_b975588d9db84349",
     "molt_load_super_method__molt_context_b975588d9db84349": "molt_load_super_method__molt_context_b975588d9db84349",
+    "molt_local_del_attr__molt_context_b975588d9db84349": "molt_local_del_attr__molt_context_b975588d9db84349",
     "molt_local_drop__molt_context_b975588d9db84349": "molt_local_drop__molt_context_b975588d9db84349",
+    "molt_local_forget_dict__molt_context_b975588d9db84349": "molt_local_forget_dict__molt_context_b975588d9db84349",
+    "molt_local_get_attr__molt_context_b975588d9db84349": "molt_local_get_attr__molt_context_b975588d9db84349",
     "molt_local_get_dict__molt_context_b975588d9db84349": "molt_local_get_dict__molt_context_b975588d9db84349",
     "molt_local_new__molt_context_b975588d9db84349": "molt_local_new__molt_context_b975588d9db84349",
+    "molt_local_set_attr__molt_context_b975588d9db84349": "molt_local_set_attr__molt_context_b975588d9db84349",
     "molt_locale_constants__molt_context_b975588d9db84349": "molt_locale_constants__molt_context_b975588d9db84349",
     "molt_locale_getdefaultlocale__molt_context_b975588d9db84349": "molt_locale_getdefaultlocale__molt_context_b975588d9db84349",
     "molt_locale_getencoding__molt_context_b975588d9db84349": "molt_locale_getencoding__molt_context_b975588d9db84349",
@@ -24387,18 +24395,17 @@
     "molt_this_payload__molt_context_b975588d9db84349": "molt_this_payload__molt_context_b975588d9db84349",
     "molt_thread_current_ident__molt_context_b975588d9db84349": "molt_thread_current_ident__molt_context_b975588d9db84349",
     "molt_thread_current_native_id__molt_context_b975588d9db84349": "molt_thread_current_native_id__molt_context_b975588d9db84349",
-    "molt_thread_drop__molt_context_b975588d9db84349": "molt_thread_drop__molt_context_b975588d9db84349",
+    "molt_thread_excepthook__molt_context_b975588d9db84349": "molt_thread_excepthook__molt_context_b975588d9db84349",
+    "molt_thread_handle_new__molt_context_b975588d9db84349": "molt_thread_handle_new__molt_context_b975588d9db84349",
+    "molt_thread_handle_set_done__molt_context_b975588d9db84349": "molt_thread_handle_set_done__molt_context_b975588d9db84349",
+    "molt_thread_handle_start__molt_context_b975588d9db84349": "molt_thread_handle_start__molt_context_b975588d9db84349",
     "molt_thread_ident__molt_context_b975588d9db84349": "molt_thread_ident__molt_context_b975588d9db84349",
     "molt_thread_is_alive__molt_context_b975588d9db84349": "molt_thread_is_alive__molt_context_b975588d9db84349",
     "molt_thread_join__molt_context_b975588d9db84349": "molt_thread_join__molt_context_b975588d9db84349",
-    "molt_thread_native_id__molt_context_b975588d9db84349": "molt_thread_native_id__molt_context_b975588d9db84349",
+    "molt_thread_main_ident__molt_context_b975588d9db84349": "molt_thread_main_ident__molt_context_b975588d9db84349",
     "molt_thread_poll__molt_context_b975588d9db84349": "molt_thread_poll__molt_context_b975588d9db84349",
     "molt_thread_registry_active_count__molt_context_b975588d9db84349": "molt_thread_registry_active_count__molt_context_b975588d9db84349",
-    "molt_thread_registry_current__molt_context_b975588d9db84349": "molt_thread_registry_current__molt_context_b975588d9db84349",
-    "molt_thread_registry_forget__molt_context_b975588d9db84349": "molt_thread_registry_forget__molt_context_b975588d9db84349",
-    "molt_thread_registry_register__molt_context_b975588d9db84349": "molt_thread_registry_register__molt_context_b975588d9db84349",
-    "molt_thread_registry_set_main__molt_context_b975588d9db84349": "molt_thread_registry_set_main__molt_context_b975588d9db84349",
-    "molt_thread_registry_snapshot__molt_context_b975588d9db84349": "molt_thread_registry_snapshot__molt_context_b975588d9db84349",
+    "molt_thread_shutdown__molt_context_b975588d9db84349": "molt_thread_shutdown__molt_context_b975588d9db84349",
     "molt_thread_spawn__molt_context_b975588d9db84349": "molt_thread_spawn__molt_context_b975588d9db84349",
     "molt_thread_spawn_shared__molt_context_b975588d9db84349": "molt_thread_spawn_shared__molt_context_b975588d9db84349",
     "molt_thread_stack_size_get__molt_context_b975588d9db84349": "molt_thread_stack_size_get__molt_context_b975588d9db84349",
@@ -24407,7 +24414,6 @@
     "molt_thread_submit__molt_context_b975588d9db84349": "molt_thread_submit__molt_context_b975588d9db84349",
     "molt_thread_timeout_max__molt_context_b975588d9db84349": "molt_thread_timeout_max__molt_context_b975588d9db84349",
     "molt_threading_available__molt_context_b975588d9db84349": "molt_threading_available__molt_context_b975588d9db84349",
-    "molt_threading_bootstrap_main__molt_context_b975588d9db84349": "molt_threading_bootstrap_main__molt_context_b975588d9db84349",
     "molt_threading_event_is_set__molt_context_b975588d9db84349": "molt_threading_event_is_set__molt_context_b975588d9db84349",
     "molt_threading_event_new__molt_context_b975588d9db84349": "molt_threading_event_new__molt_context_b975588d9db84349",
     "molt_threading_event_set__molt_context_b975588d9db84349": "molt_threading_event_set__molt_context_b975588d9db84349",
@@ -24418,8 +24424,6 @@
     "molt_threading_lock_release__molt_context_b975588d9db84349": "molt_threading_lock_release__molt_context_b975588d9db84349",
     "molt_threading_next_name__molt_context_b975588d9db84349": "molt_threading_next_name__molt_context_b975588d9db84349",
     "molt_threading_next_token__molt_context_b975588d9db84349": "molt_threading_next_token__molt_context_b975588d9db84349",
-    "molt_threading_parse_registry_record__molt_context_b975588d9db84349": "molt_threading_parse_registry_record__molt_context_b975588d9db84349",
-    "molt_threading_registry_record_tuple__molt_context_b975588d9db84349": "molt_threading_registry_record_tuple__molt_context_b975588d9db84349",
     "molt_time_altzone__molt_context_b975588d9db84349": "molt_time_altzone__molt_context_b975588d9db84349",
     "molt_time_asctime__molt_context_b975588d9db84349": "molt_time_asctime__molt_context_b975588d9db84349",
     "molt_time_daylight__molt_context_b975588d9db84349": "molt_time_daylight__molt_context_b975588d9db84349",
@@ -25607,18 +25611,17 @@
     "this_payload": "molt_this_payload__molt_context_b975588d9db84349",
     "thread_current_ident": "molt_thread_current_ident__molt_context_b975588d9db84349",
     "thread_current_native_id": "molt_thread_current_native_id__molt_context_b975588d9db84349",
-    "thread_drop": "molt_thread_drop__molt_context_b975588d9db84349",
+    "thread_excepthook": "molt_thread_excepthook__molt_context_b975588d9db84349",
+    "thread_handle_new": "molt_thread_handle_new__molt_context_b975588d9db84349",
+    "thread_handle_set_done": "molt_thread_handle_set_done__molt_context_b975588d9db84349",
+    "thread_handle_start": "molt_thread_handle_start__molt_context_b975588d9db84349",
     "thread_ident": "molt_thread_ident__molt_context_b975588d9db84349",
     "thread_is_alive": "molt_thread_is_alive__molt_context_b975588d9db84349",
     "thread_join": "molt_thread_join__molt_context_b975588d9db84349",
-    "thread_native_id": "molt_thread_native_id__molt_context_b975588d9db84349",
+    "thread_main_ident": "molt_thread_main_ident__molt_context_b975588d9db84349",
     "thread_poll": "molt_thread_poll__molt_context_b975588d9db84349",
     "thread_registry_active_count": "molt_thread_registry_active_count__molt_context_b975588d9db84349",
-    "thread_registry_current": "molt_thread_registry_current__molt_context_b975588d9db84349",
-    "thread_registry_forget": "molt_thread_registry_forget__molt_context_b975588d9db84349",
-    "thread_registry_register": "molt_thread_registry_register__molt_context_b975588d9db84349",
-    "thread_registry_set_main": "molt_thread_registry_set_main__molt_context_b975588d9db84349",
-    "thread_registry_snapshot": "molt_thread_registry_snapshot__molt_context_b975588d9db84349",
+    "thread_shutdown": "molt_thread_shutdown__molt_context_b975588d9db84349",
     "thread_spawn": "molt_thread_spawn__molt_context_b975588d9db84349",
     "thread_spawn_shared": "molt_thread_spawn_shared__molt_context_b975588d9db84349",
     "thread_stack_size_get": "molt_thread_stack_size_get__molt_context_b975588d9db84349",
