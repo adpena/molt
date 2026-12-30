@@ -60,6 +60,8 @@ for error in (LookupError("a"), KeyError("b"), IndexError("c"), ValueError("d"))
     attempt(f"table raises {type(error).__name__}", lambda: "ab".translate(Table(error)))
 for table in (None, 5, "xyz", [None, "x"], ("a",), b"abc", bytearray(200), range(200), Fancy({98: "g"})):
     attempt(f"table {ascii(table)[:30]}", lambda: "\x00ab".translate(table))
+attempt("no table", lambda: "a".translate())
+attempt("two tables", lambda: "a".translate({}, {}))
 attempt("result type", lambda: Upper("abc").translate({}))
 attempt("result type 2", lambda: Upper("abc").expandtabs())
 
@@ -68,6 +70,7 @@ for arguments in (
     ({-1: "x"},), ({b"a": 1},), ({Upper("a"): 1},), ([("a", 1)],), ("ab",), (None,), (5,), (Fancy({"a": 1}),),
     (HIGH + "a", LOW + "b"), ("ab", "c"), ("ab", "cd", HIGH + "a"), ("aa", "bc"), ("", ""), ("a", 5), (5, "a"), (5, 6), ("a", "b", 5),
     ("a", "b", None), ({}, "b"), ({"a": 1}, "b", "c"), ("", "", "zz"), (Upper("a"), Upper("b"), Upper("c")), (b"a", b"b"), ("a", "b", b"c"),
+    (), ("a", "b", "c", "d"),
 ):
     attempt(f"maketrans {ascii(arguments)[:60]}", lambda: str.maketrans(*arguments))
 if sys.version_info >= (3, 15):

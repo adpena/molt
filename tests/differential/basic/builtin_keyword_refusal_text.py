@@ -2,6 +2,7 @@
 C parser, and an optional argument keeps the count of that parser.
 """
 
+import operator
 import types
 import weakref
 
@@ -23,6 +24,11 @@ class Group(set):
 
 class Real(float):
     pass
+
+
+class Outer:
+    class Inner:
+        pass
 
 
 # The method call names the declaring class. A bound method names its receiver.
@@ -57,6 +63,8 @@ show("hook keyword", lambda: Items.__init_subclass__(a=1))
 show("hook count", lambda: Items.__init_subclass__(1))
 show("explicit hook", lambda: hook(Items, 1))
 show("subclass hook", lambda: Items.__subclasshook__())
+show("nested subclass hook", lambda: Outer.Inner.__subclasshook__())
+show("subclass hook of an instance", lambda: Outer.Inner().__subclasshook__())
 show("fromhex", lambda: Real.fromhex())
 show("explicit fromhex", lambda: float.__dict__["fromhex"](Real))
 show("reduce", lambda: bytearray(b"a").__reduce_ex__())
@@ -73,6 +81,25 @@ show("throw keyword", lambda: numbers().throw(value=1))
 show("get", lambda: view.get())
 show("get three", lambda: view.get(1, 2, 3))
 show("cell", lambda: types.CellType(1, 2))
+show("method", lambda: types.MethodType(len))
+show("filter", lambda: filter(None))
+show("reversed", lambda: reversed())
+show("range", lambda: range(1, 2, 3, 4))
+show("itemgetter", lambda: operator.itemgetter())
+show("attrgetter", lambda: operator.attrgetter())
+show("methodcaller", lambda: operator.methodcaller())
+
+# Functions of `builtins` take their parser from the same capture.
+show("dir keyword", lambda: dir(other=1))
+show("eval none", lambda: eval())
+show("eval keyword", lambda: eval("1", other=1))
+show("exec many", lambda: exec("", {}, {}, None, None))
+show("sum none", lambda: sum())
+show("sum keyword", lambda: sum([], other=1))
+show("sum start", lambda: sum([1], start=2))
+show("compile many", lambda: compile(1, 2, 3, 4, 5, 6, 7, 8, 9))
+show("compile keyword", lambda: compile("1", "name", "eval", other=1))
+show("open none", lambda: open())
 show("cell keyword", lambda: types.CellType(value=1))
 show("ref", lambda: weakref.ref())
 show("ref three", lambda: weakref.ref(Items, 1, 2))
