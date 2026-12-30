@@ -566,9 +566,22 @@ gate whole. The other gates of the block and the other jobs run on. The unit
 needs `OOMPolicy=continue`, or systemd stops the whole unit for one gate.
 The worker reads `oom_kill` in the leaf's `memory.events` and `memory.peak`,
 and reports the memory stop that the guard reports today. The existing single
-replay with the recorded peak then applies. No new status exists. A direct plan
-command (no landing executor) is one gate. The kernel stops its receipt writer
-too, so the worker names the memory stop and the run ends as infrastructure.
+replay with the recorded peak then applies. No new status exists.
+
+The kernel counts `oom_kill` for a host that runs out too. So the worker calls
+it a memory stop only if the lease's own `memory.events` counts an `oom`.
+
+**A direct plan command.** It has no landing executor. Its receipt writer
+(`proof_plan.py`) runs in the leaf `writer` of the lease, with no
+`memory.oom.group`. Each guard that the writer starts gives its command a gate
+beside that leaf (`command_gate`). The kernel stops the command, and the
+writer and the guard live on. The receipt then names the memory stop of that
+command, as it does on a `guard` host. The rest is also the same: the
+executor's global stop ends the run as infrastructure, later cells do not run,
+and the worker's log names them. The run's result carries the peak in
+`memory_stop_bytes`. An older candidate brings its own guard, which makes no
+gate. Its command runs in `writer`, where the kernel stops the largest process
+alone, and only the run's result names the memory stop.
 
 **What the slice does not set.**
 

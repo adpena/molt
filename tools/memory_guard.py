@@ -205,7 +205,7 @@ from molt.windows_process_snapshot import (  # noqa: E402
     windows_process_handle_rss_kb as windows_process_handle_rss_kb,
     windows_process_handle_started_at_ns as windows_process_handle_started_at_ns,
 )
-from molt.lease_cgroup import GateCgroup  # noqa: E402
+from molt.lease_cgroup import GateCgroup, command_gate  # noqa: E402
 from molt.process_spawn import (  # noqa: E402
     ProcessGroupKwargs,
     ProcessSpawnKwargs,
@@ -1120,8 +1120,9 @@ def run_guarded(
 ) -> GuardResult:
     """Run ``command`` under the guard's memory, deadline and closure custody.
 
-    The child runs inside ``memory_cgroup``, if any. A tree that the kernel
-    stopped there ends as the guard's own memory stop does.
+    The child runs inside ``memory_cgroup``, or in a gate of its own if this
+    guard runs beside a receipt writer (``lease_cgroup.command_gate``). A tree
+    that the kernel stopped there ends as the guard's own memory stop does.
 
     ``no_output_timeout`` ends a command whose captured stdout and stderr
     stop growing for that long, as CI runners end a silent job (CircleCI's
@@ -1409,6 +1410,8 @@ def run_guarded(
             # Rebind only the inherited guard default, never a caller's root.
             child_env["PYTEST_DEBUG_TEMPROOT"] = str(scratch_lease.target)
         child_env[_temporary_artifacts.SCRATCH_ENV] = str(scratch_lease.target)
+        if memory_cgroup is None:
+            memory_cgroup = command_gate()
         launch = _guarded_launch(
             [str(command[0]), "-X", "faulthandler", *command[1:]]
             if dump_python_timeout

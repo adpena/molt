@@ -6,6 +6,7 @@ service. The tree below the service is:
     <service>/worker            the worker and its executor
     <service>/lease-N           one lease: ``memory.max``, no swap
     <service>/lease-N/gate-M    one gate: the kernel stops it whole
+    <service>/lease-N/writer    a direct plan command's receipt writer
 
 The kernel holds each lease to its grant. No process here polls memory.
 """
@@ -26,6 +27,7 @@ _CGROUP_MEMBERSHIP = Path("/proc/self/cgroup")
 _WORKER = "worker"
 _LEASE = "lease-"
 _GATE = "gate-"
+_WRITER = "writer"
 # The kernel ends killed processes at once. A longer wait is a broken host.
 _CLOSE_SECONDS = 30.0
 
@@ -69,14 +71,12 @@ def _fields(path: Path) -> dict[str, int]:
 
 
 def held_grant(own: Path | None) -> int | None:
-    """The bytes the kernel holds a gate's tree to, or None outside a lease."""
+    """The bytes the kernel holds this process's lease to, or None outside one."""
     if own is None:
         return None
-    for gate in (own, *own.parents):
-        lease = gate.parent
-        if gate.name.startswith(_GATE) and lease.name.startswith(_LEASE):
-            limit = (lease / "memory.max").read_text(encoding="utf-8").strip()
-            return int(limit)
+    for lease in own.parents:
+        if lease.name.startswith(_LEASE):
+            return int((lease / "memory.max").read_text(encoding="utf-8"))
     return None
 
 
@@ -112,9 +112,42 @@ class GateCgroup:
 
     def memory_stop(self) -> int | None:
         """The tree's peak bytes if the kernel stopped it at the grant."""
-        if not _fields(self.path / "memory.events")["oom_kill"]:
-            return None
-        return int((self.path / "memory.peak").read_text(encoding="utf-8"))
+        return _memory_stop(self.path, self.path.parent)
+
+
+def _memory_stop(tree: Path, lease: Path) -> int | None:
+    # ``oom_kill`` also counts a stop for the whole host's memory. Only a lease
+    # that reached its own limit counts ``oom``.
+    if not (
+        _fields(tree / "memory.events")["oom_kill"]
+        and _fields(lease / "memory.events")["oom"]
+    ):
+        return None
+    return int((tree / "memory.peak").read_text(encoding="utf-8"))
+
+
+def _new_gate(lease: Path, number: int) -> GateCgroup:
+    # The executor and the guards of a receipt writer name gates in one lease.
+    path = lease / f"{_GATE}{os.getpid()}-{number}"
+    path.mkdir()
+    # One victim ends its whole gate. The other gates of the lease run on.
+    (path / "memory.oom.group").write_text("1", encoding="ascii")
+    return GateCgroup(path)
+
+
+_command_gates = itertools.count()
+
+
+def command_gate() -> GateCgroup | None:
+    """A gate for the command that a receipt writer's guard starts, else None.
+
+    The writer and its guard stay outside, so they outlive the command and
+    record why it ended.
+    """
+    own = own_cgroup()
+    if own is None or own.name != _WRITER or not own.parent.name.startswith(_LEASE):
+        return None
+    return _new_gate(own.parent, next(_command_gates))
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,11 +159,22 @@ class LeaseCgroup:
     _gates: Iterator[int] = field(default_factory=itertools.count, compare=False)
 
     def gate(self) -> GateCgroup:
-        path = self.path / f"{_GATE}{next(self._gates)}"
+        return _new_gate(self.path, next(self._gates))
+
+    def writer(self) -> GateCgroup:
+        """The leaf of a direct plan command's receipt writer.
+
+        Its guards give each command a gate (``command_gate``). An older
+        candidate's guards do not. Its commands then run here, and the kernel
+        stops the largest process alone.
+        """
+        path = self.path / _WRITER
         path.mkdir()
-        # One victim ends its whole gate. The other gates of the lease run on.
-        (path / "memory.oom.group").write_text("1", encoding="ascii")
         return GateCgroup(path)
+
+    def memory_stop(self) -> int | None:
+        """The lease's peak bytes if the kernel stopped a process at its grant."""
+        return _memory_stop(self.path, self.path)
 
     def close(self) -> None:
         """End every process of the lease, then its directories."""

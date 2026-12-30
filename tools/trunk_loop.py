@@ -68,7 +68,7 @@ if TYPE_CHECKING:
     )
     from molt.file_locks import _FileLockHandle
     from molt.host_capacity import Demand, MemoryEnforcement
-    from molt.lease_cgroup import GateCgroup, WorkerCgroup
+    from molt.lease_cgroup import LeaseCgroup, WorkerCgroup
     from tools import cross_run
     from tools.proof_plan import CargoTargetAccess
     from tools.molt_dev_policy import SelectedGate
@@ -5016,11 +5016,11 @@ def cell_resources(
     child: dict[str, str],
     report_phase: ReportPhase = ignore_phase,
     custody: WorkerCgroup | None = None,
-) -> Iterator[GateCgroup | None]:
+) -> Iterator[LeaseCgroup | None]:
     """Own the CPU and memory grant through the proof child's exit.
 
-    On a host whose kernel holds each grant, the child's tree runs in the
-    cgroup that this yields.
+    On a host whose kernel holds each grant, the child runs in the cgroup that
+    this yields: the receipt writer in one leaf, each command in another.
 
     A landing has its own per-batch scheduler. A direct plan command
     previously took a numbered writer lock but no development lease.
@@ -5056,7 +5056,7 @@ def cell_resources(
                 f"limit={lease.limit_bytes} waited={admission.waited_seconds:.3f}s",
                 flush=True,
             )
-        yield None if admission.cgroup is None else admission.cgroup.gate()
+        yield admission.cgroup
 
 
 def worker(record_path: Path) -> int:
@@ -5332,7 +5332,7 @@ def worker(record_path: Path) -> int:
                     argv.extend(("--ends-at", str(started + bound)))
             with cell_resources(
                 record, cell, purpose, argv, child, phases.report, memory_custody
-            ) as memory_cgroup:
+            ) as lease_cgroup:
                 write_json(
                     directory / "cmd.json",
                     {
@@ -5358,20 +5358,25 @@ def worker(record_path: Path) -> int:
                             if slot_fd is not None and "landing" in record
                             else ()
                         ),
-                        memory_cgroup=memory_cgroup,
+                        memory_cgroup=(
+                            None if lease_cgroup is None else lease_cgroup.writer()
+                        ),
                     )
-                memory_stop = memory_cgroup and memory_cgroup.memory_stop()
+                memory_stop = lease_cgroup and lease_cgroup.memory_stop()
             (directory / "rc").write_text(str(returncode) + "\n", encoding="ascii")
+            result: dict[str, object] = {
+                "id": cell,
+                "returncode": returncode,
+                "receipt": True,
+            }
             if memory_stop is not None:
-                # The kernel stopped the cell's whole tree, the writer of its
-                # receipt too. What is on disk is not a verdict.
+                # Also for an older candidate, whose receipt names a signal.
+                result["memory_stop_bytes"] = memory_stop
                 print(
                     f"{cell}: memory stop: the kernel stopped its process tree at "
                     f"the lease's grant (peak {memory_stop} bytes)",
                     file=sys.stderr,
                 )
-                status = TerminalStatus.INFRASTRUCTURE
-                break
             receipt_path = directory / "receipt.json"
             if not receipt_path.is_file():
                 # The child already closed. Preserve its run log and stop
@@ -5405,7 +5410,7 @@ def worker(record_path: Path) -> int:
                     "proof receipt does not bind the selected clean source and cell"
                 )
             copy_declared_evidence(receipt, Path(record["checkout"]), directory)
-            cells.append({"id": cell, "returncode": returncode, "receipt": True})
+            cells.append(result)
             if (
                 "landing" in record
                 and TerminalStatus(receipt.get("status"))
@@ -5420,6 +5425,10 @@ def worker(record_path: Path) -> int:
                 status = TerminalStatus.FAILURE
                 # Cells are independent selections; preserve this failure and
                 # continue the next cell, never a dependent command batch.
+        if not_run := [
+            cell for cell in record["cells"] if not (stage / cell / "rc").exists()
+        ]:
+            print(f"not run after the stop: {', '.join(not_run)}", file=sys.stderr)
     except Exception as exc:
         traceback.print_exc()
         status = TerminalStatus.INFRASTRUCTURE
