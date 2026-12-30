@@ -48,6 +48,17 @@ from tools.git_identity import add_git_config
 
 TRANSFER_STALL_SECONDS = 120
 
+# A fetch that brings a remote ref's objects and writes no ref (the empty
+# refmap stops the configured one), no FETCH_HEAD and starts no maintenance.
+OBJECTS_ONLY_FETCH = (
+    "fetch",
+    "--quiet",
+    "--refmap=",
+    "--no-tags",
+    "--no-write-fetch-head",
+    "--no-auto-maintenance",
+)
+
 _TRANSFER_SUBCOMMANDS = frozenset({"fetch", "push", "pull", "clone", "ls-remote"})
 _TRANSFER_ACTIONS = frozenset({("remote", "update"), ("submodule", "update")})
 # These report progress with --progress; their output keeps moving while

@@ -194,6 +194,7 @@ from tools.git_identity import (  # noqa: E402
     require_git_object_id,
 )
 from tools.git_identity import immutable_git_environment  # noqa: E402
+from tools.git_transfer import OBJECTS_ONLY_FETCH  # noqa: E402
 from molt.custody_layout import (  # noqa: E402
     git_directories,
     landing_checkout_lock,
@@ -470,41 +471,22 @@ class Git:
         view of the remote tip.
 
         Every checkout shares that ref, and Git refuses the second of two
-        fetches that move it from one value, so this command alone holds the
-        tracking-ref lock. A landing try takes `fetch_commit` instead.
+        fetches that move it from one value, so this command runs under
+        `tracking_ref_lease`. A landing try takes `fetch_commit` instead.
         """
-        common = _git_common_directory(self.repo)
-        if common is None:
-            raise DriverError(f"cannot resolve the Git common directory: {self.repo}")
         refspec = f"+{branch}:refs/remotes/{remote}/{branch}"
-        handle = _acquire_file_lock(
-            tracking_ref_lock(common), timeout_s=None, timeout_message=""
-        )
-        try:
+        with tracking_ref_lease(self.repo):
             self._run(["fetch", "--quiet", remote, refspec])
-        finally:
-            _release_file_lock(handle)
 
     def fetch_commit(self, remote: str, branch: str) -> str:
         """The commit `branch` has on `remote`, with its objects here.
 
-        It writes objects only: no ref, no FETCH_HEAD, no maintenance. So any
-        number of landings can call it at once. The remote names the commit
-        before the fetch, and main only moves forward, so the fetch brings it.
+        It writes objects only, so any number of landings can call it at once.
+        The remote names the commit before the fetch, and main only moves
+        forward, so the fetch brings it.
         """
         tip = self.remote_head(remote, branch)
-        self._run(
-            [
-                "fetch",
-                "--quiet",
-                "--refmap=",
-                "--no-tags",
-                "--no-write-fetch-head",
-                "--no-auto-maintenance",
-                remote,
-                f"refs/heads/{branch}",
-            ]
-        )
+        self._run([*OBJECTS_ONLY_FETCH, remote, f"refs/heads/{branch}"])
         if tip is None:
             raise DriverError(f"{remote} did not name the commit of {branch}")
         return require_git_object_id(
@@ -1423,6 +1405,21 @@ def gate_environment(
     env["MOLT_SESSION_ID"] = session_id
     env["PYTHONPATH"] = os.pathsep.join((str(repo / "src"), str(repo)))
     return env
+
+
+@contextmanager
+def tracking_ref_lease(repo: Path) -> Generator[None]:
+    """One driver fetch at a time moves the shared remote-tracking ref."""
+    common = _git_common_directory(repo)
+    if common is None:
+        raise DriverError(f"cannot resolve the Git common directory: {repo}")
+    handle = _acquire_file_lock(
+        tracking_ref_lock(common), timeout_s=None, timeout_message=""
+    )
+    try:
+        yield
+    finally:
+        _release_file_lock(handle)
 
 
 @contextmanager
