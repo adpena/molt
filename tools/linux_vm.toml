@@ -59,11 +59,12 @@ purpose = "aarch64 Linux reproduction (Ubuntu 26.04, GNU toolchain)"
 vm_type = "vz"
 arch = "aarch64"
 # A farm host too (tools/cross_hosts.toml): 12 of the Mac's 18 cores and
-# 96 of its 128 GB, leaving the Mac 6 cores and 32 GB for local gates and
-# apps. The owner raised it from 48 GiB on 2026-12-22: the Mac sat 90 %
-# free while landings queued.
+# 80 of its 128 GB, leaving the Mac 6 cores and 48 GB for local gates,
+# compile checks and apps. The owner raised it from 48 to 96 GiB on
+# 2026-12-22, and lowered it to 80 GiB on 2026-12-30: at 96 GiB the Mac
+# ran out of memory and the guest died under four runs.
 cpus = 12
-memory = "96GiB"
+memory = "80GiB"
 disk = "300GiB"
 rosetta = false
 containerd_user = true
