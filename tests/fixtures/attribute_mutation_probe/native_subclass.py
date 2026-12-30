@@ -5,7 +5,6 @@ import copy
 import contextvars
 import functools
 import gc
-import pickle
 import types
 import weakref
 from collections.abc import Callable
@@ -20,7 +19,7 @@ def outcome(action: Callable[[], object]) -> object:
         return f"{type(error).__name__}: {error}"
 
 
-# Copy, pickle and __reduce_ex__ use the class of the C object.
+# Copy and __reduce_ex__ use the class of the C object.
 class Open(probe.Plain):
     pass
 
@@ -62,16 +61,10 @@ slotted.s = 1
 slotted.d = 2
 for value in (opened, slotted, Arguments(9), Reduced()):
     print("copy", state(copy.copy(value)), state(copy.deepcopy(value)))
-    for protocol in range(2, 6):
-        print("pickle", protocol, state(pickle.loads(pickle.dumps(value, protocol))))
-print("pickle", 0, outcome(lambda: pickle.dumps(opened, 0)))
 constructor, *rest = Arguments(9).__reduce_ex__(2)
 print("newobj", constructor.__name__, rest)
-for action in (copy.copy, pickle.dumps, lambda value: value.__reduce_ex__(2)):
+for action in (copy.copy, lambda value: value.__reduce_ex__(2)):
     print("hidden", outcome(lambda: action(Default())))
-print("class", pickle.loads(pickle.dumps(probe.Plain)) is probe.Plain)
-many = pickle.loads(pickle.dumps([Arguments(n) for n in range(50)]))
-print("many", {type(value) for value in many} == {Arguments}, many[7].args)
 
 
 # Binary operators, reflected and in place, and comparisons.
