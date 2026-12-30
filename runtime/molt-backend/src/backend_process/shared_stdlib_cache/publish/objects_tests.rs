@@ -476,6 +476,10 @@ fn constituent_key_binds_actual_emitter_and_presence_gated_pass_inputs() {
         (BackendEnv::MOLT_DISABLE_SPLIT_FIELD_DEFOREST, ""),
         (BackendEnv::MOLT_BACKEND_ENABLE_VERIFIER, "1"),
         (BackendEnv::MOLT_LLVM_OPT_LEVEL, "O1"),
+        (
+            BackendEnv::MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        ),
     ] {
         let mut changed = roundtrip(&original);
         changed.codegen_environment = NativeCodegenEnvironment::from_lookup(|setting| {
@@ -489,25 +493,6 @@ fn constituent_key_binds_actual_emitter_and_presence_gated_pass_inputs() {
             name.name()
         );
     }
-}
-
-#[test]
-fn a_changed_runtime_entry_set_changes_the_object_key() {
-    use molt_ir::backend_environment::{BackendEnv, NativeCodegenEnvironment};
-    let cache = cache();
-    let key = |entries: &str| {
-        let mut job = job();
-        let digest = bytes_to_lower_hex(&Sha256::digest(entries));
-        job.codegen_environment = NativeCodegenEnvironment::from_lookup(|setting| {
-            Ok(
-                (setting == BackendEnv::MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256)
-                    .then(|| digest.clone()),
-            )
-        })
-        .unwrap();
-        cache.input_key(&job).unwrap()
-    };
-    assert_ne!(key("molt_add\nmolt_sub\n"), key("molt_add\n"));
 }
 
 #[test]
