@@ -1,7 +1,9 @@
 """Purpose: a read of far more bytes than the stream holds.
 
 The size is the word of the caller. It gives the content or an exception, and
-never an allocation that ends the process.
+never an allocation that ends the process. Each size here means the same on a target
+of 64 bits and on wasm32, where `sys.maxsize` is 2**31 - 1. The sizes that only
+64 bits can hold are in read_size_over_address_space.py.
 """
 
 import io
@@ -31,13 +33,6 @@ class Raw(io.RawIOBase):
         return count
 
 
-def pipe():
-    reader, writer = os.pipe()
-    os.write(writer, b"abc")
-    os.close(writer)
-    return open(reader, "rb")
-
-
 MAKE = {
     "BytesIO": lambda: io.BytesIO(b"abc"),
     "StringIO": lambda: io.StringIO("abc"),
@@ -45,14 +40,13 @@ MAKE = {
     "raw": Raw,
     "reader": lambda: open(path, "rb"),
     "reader of raw": lambda: io.BufferedReader(Raw()),
-    "pipe": pipe,
     "random": lambda: open(path, "r+b"),
     "pair": lambda: io.BufferedRWPair(Raw(), io.BytesIO()),
 }
 # CPython before 3.15 fails to make this bytearray and then reports a second
 # error, a SystemError, on stderr when it frees it.
 OLD = sys.version_info < (3, 15)
-SIZES = {"maxsize": sys.maxsize, "2**62": 2**62, "10**9": 10**9}
+SIZES = {"maxsize": sys.maxsize, "maxsize + 1": sys.maxsize + 1, "10**9": 10**9}
 
 
 def attempt(call):
@@ -72,15 +66,8 @@ for name, make in MAKE.items():
                 print(name, method, title, attempt(lambda: getattr(stream, method)(size)))
                 stream.close()
 
-# A size that no answer can have is refused before the pending text is written.
-with open(path, "r+b") as stream:
-    stream.write(b"xy")
-    print(attempt(lambda: stream.read(2**62)))
-    with open(path, "rb") as other:
-        print(other.read())
-
 for make in (lambda: open(path, encoding="ascii"), lambda: open(path, "r+")):
-    for title in ("2**62", "10**9"):
+    for title in ("maxsize + 1", "10**9"):
         with make() as stream:
             print("text", title, attempt(lambda: stream.read(SIZES[title])))
 
@@ -91,16 +78,6 @@ for method in ("read", "read1"):
     print(method, getattr(stream, method)(10**9), sizes)
 
 # The size of the buffer is such a word too.
-for size in (sys.maxsize, 2**62, 10**9):
-    for kind in (io.BufferedReader, io.BufferedRandom, io.BufferedWriter):
-        with open(path, "r+b", 0) as raw:
-            answer = attempt(lambda: kind(raw, size))
-            if not isinstance(answer, tuple):
-                if kind is not io.BufferedWriter:
-                    print(answer.peek())
-                answer.detach()
-                answer = "made"
-            print(kind.__name__, size, answer)
 with open(path, "rb", 10**9) as stream:
     print(stream.read(1), stream.read())
 
@@ -112,11 +89,4 @@ with open(path, "wb") as target:
 for mode in ("rb", "r+b"):
     with open(path, mode) as stream:
         print(mode, len(stream.peek()), len(stream.read(200_000)), len(stream.read()))
-reader, writer = os.pipe()
-os.write(writer, b"ab")
-with open(reader, "rb", 0) as stream:
-    print(stream.read(100))
-    os.write(writer, b"cd")
-    os.close(writer)
-    print(stream.read(100), stream.read(100))
 os.unlink(path)

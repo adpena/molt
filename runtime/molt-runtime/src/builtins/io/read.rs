@@ -14,7 +14,9 @@ unsafe fn size_argument(
 ) -> Option<Option<usize>> {
     use crate::NameId;
     use crate::builtins::numbers::{index_ssize_from_obj, optional_index_ssize_from_obj};
-    if let Some(size) = obj_from_bits(size).as_int() {
+    // An inline integer can still be over the `Py_ssize_t` of wasm32.
+    let inline = obj_from_bits(size).as_int();
+    if let Some(size) = inline.and_then(|size| isize::try_from(size).ok()) {
         return Some(usize::try_from(size).ok());
     }
     let class = unsafe { StreamClass::of_stream(py, stream) };

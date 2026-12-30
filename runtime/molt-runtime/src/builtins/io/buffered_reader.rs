@@ -343,10 +343,11 @@ pub(super) unsafe fn read(
     once: bool,
 ) -> u64 {
     let _owner = OwnedRuntimeValue::retain(py.core_token(), bits);
-    let length = if !once && obj_from_bits(size).is_none() {
-        -1
-    } else {
+    // `read1` declares a plain `Py_ssize_t`, which refuses `None`.
+    let length = if once {
         crate::builtins::numbers::index_ssize_from_obj(py, size)
+    } else {
+        crate::builtins::numbers::optional_index_ssize_from_obj(py, size, -1).unwrap_or_default()
     };
     if exception_pending(py) {
         return MoltObject::none().bits();
@@ -602,14 +603,9 @@ pub(super) unsafe fn peek(py: &PyToken<'_>, bits: u64, pointer: *mut u8, size: u
 
 pub(super) unsafe fn readline(py: &PyToken<'_>, bits: u64, pointer: *mut u8, size: u64) -> u64 {
     let _owner = OwnedRuntimeValue::retain(py.core_token(), bits);
-    let limit = if obj_from_bits(size).is_none() {
-        -1
-    } else {
-        crate::builtins::numbers::index_ssize_from_obj(py, size)
-    };
-    if exception_pending(py) {
+    let Some(limit) = crate::builtins::numbers::optional_index_ssize_from_obj(py, size, -1) else {
         return MoltObject::none().bits();
-    }
+    };
     let _checked_raw = match unsafe { checked_raw(py, pointer, crate::NameId::Readline) } {
         Ok(raw) => raw,
         Err(error) => return error,

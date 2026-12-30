@@ -58,6 +58,10 @@ class Buffer:
         return position
 
     def seek(self, *where):
+        # The text stream passes the low 64 bits of its position, with a sign.
+        # BytesIO takes only 32 bits on wasm32, so this refusal is made here.
+        if where[0] < 0 and where[1:] in ((), (0,)):
+            raise ValueError("negative seek value %d" % where[0])
         position = self.store.seek(*where)
         self.note("seek", where, position)
         return position
