@@ -8,6 +8,7 @@ import sys
 import time
 import zipfile
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -1671,6 +1672,35 @@ def test_a_try_spends_its_budget_only_after_the_host_admits_it(
     assert receipt["waits"] == [
         {"run": "candidate farm run 1", "holder": holder, "seconds": waited}
     ]
+
+
+def test_a_worker_refuses_a_service_that_ends_with_one_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The inventory says ``cgroup``. systemd's default ``OOMPolicy`` stops the
+    whole service when the kernel stops one of its gates."""
+    from molt.host_capacity import MemoryEnforcement
+    from molt.lease_cgroup import CustodyRefusal, CustodyRefused, WorkerCgroup
+
+    said = "DelegateControllers=memory\nOOMPolicy=stop\n"
+    query = SimpleNamespace(communicate=lambda: (said, None), returncode=0)
+    commands = SimpleNamespace(start_owned=lambda *_args, **_kwargs: query)
+    monkeypatch.setattr(trunk_loop, "_COMMANDS", commands)
+    monkeypatch.setattr(
+        WorkerCgroup, "enter", lambda: pytest.fail("entered a refused service")
+    )
+    host = replace(
+        next(
+            host
+            for host in cross_run.parse_inventory(cross_run.DEFAULT_INVENTORY)
+            if host.name == "molt-linux"
+        ),
+        memory_enforcement=MemoryEnforcement.CGROUP,
+    )
+    stage = tmp_path / f"molt-cross-{'1' * 32}"
+    with pytest.raises(CustodyRefused) as refused:
+        trunk_loop.admit_memory_enforcement(host, stage)
+    assert refused.value.reason is CustodyRefusal.UNIT
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX farm host")

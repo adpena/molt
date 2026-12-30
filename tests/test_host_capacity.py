@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+import errno
 import functools
 import json
 import os
 import sys
 import time
+from contextlib import AbstractContextManager
 from dataclasses import replace
 from pathlib import Path
 from typing import BinaryIO
 
 import pytest
 
-from molt import host_capacity
+from molt import host_capacity, lease_cgroup
 from tests.process_guard_common import (
     check_output_guarded_test_process,
     install_module_view,
@@ -850,6 +852,128 @@ def test_development_work_enters_beside_a_try_only_if_a_waiting_try_still_fits(
         place.close()
         for held in (*tickets, grant):
             host_capacity._drop_ticket(*held)
+
+
+@pytest.fixture
+def cgroupfs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A cgroup v2 tree in a directory: ``mkdir`` makes the kernel's files and
+    ``rmdir`` removes them."""
+    files = {
+        "cgroup.procs": "",
+        "cgroup.events": "populated 0\n",
+        "memory.events": "oom 0\noom_kill 0\n",
+        "memory.peak": "0\n",
+    }
+    root = tmp_path / "service"
+    make, remove = Path.mkdir, Path.rmdir
+
+    def mkdir(
+        path: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False
+    ) -> None:
+        make(path, mode, parents, exist_ok)
+        if root in path.parents:
+            for name, text in files.items():
+                (path / name).write_text(text, encoding="ascii")
+
+    def rmdir(path: Path) -> None:
+        for entry in path.iterdir():
+            entry.unlink()  # a cgroup that still has a child refuses
+        remove(path)
+
+    make(root)
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    monkeypatch.setattr(Path, "rmdir", rmdir)
+    return root
+
+
+def _held_slot(
+    tmp_path: Path, service: Path
+) -> AbstractContextManager[host_capacity.HostWorkAdmission]:
+    return host_capacity.host_work_slot(
+        tmp_path / "work",
+        label="held",
+        work=host_capacity.HostWorkClass.DEVELOPMENT,
+        say=lambda _line: None,
+        demand=_demand(9),
+        observe_budget=lambda: _BUDGET,
+        custody=lease_cgroup.WorkerCgroup(service),
+    )
+
+
+def test_a_service_with_no_memory_controller_is_refused(
+    cgroupfs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its leases would have had no limit."""
+    (cgroupfs / "cgroup.procs").write_text("7\n", encoding="ascii")
+    monkeypatch.setattr(lease_cgroup, "own_cgroup", lambda: cgroupfs)
+
+    def refuse(_path: Path) -> None:
+        raise OSError(errno.ENOENT, "memory is not in cgroup.controllers")
+
+    monkeypatch.setattr(lease_cgroup, "_delegate_memory", refuse)
+    with pytest.raises(lease_cgroup.CustodyRefused) as refused:
+        lease_cgroup.WorkerCgroup.enter()
+    assert refused.value.reason is lease_cgroup.CustodyRefusal.UNDELEGATED
+
+
+@pytest.mark.skipif(os.name == "nt", reason="cgroups are Linux; flock is POSIX")
+def test_a_grant_never_outlives_or_precedes_its_cgroup(
+    tmp_path: Path, cgroupfs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Admission counts a grant while its file is there. A grant with no limit
+    behind it, or one dropped while its processes live, commits memory twice."""
+    grants = host_capacity.development_grants(tmp_path / "work")
+
+    def refuse(_path: Path) -> None:
+        raise OSError(errno.EBUSY, "the kernel refused the write")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(lease_cgroup, "_delegate_memory", refuse)
+        with pytest.raises(OSError, match="refused the write"):
+            with _held_slot(tmp_path, cgroupfs):
+                raise AssertionError("admitted without a limit")
+    assert not list(cgroupfs.iterdir())
+    assert not list(grants.glob("*"))
+    assert not list(grants.with_suffix(".queue").glob("*"))
+
+    close, closed = lease_cgroup.LeaseCgroup.close, []
+
+    def observed(lease: lease_cgroup.LeaseCgroup) -> None:
+        close(lease)
+        closed.append((lease.path.exists(), len(list(grants.glob("*.grant")))))
+
+    monkeypatch.setattr(lease_cgroup.LeaseCgroup, "close", observed)
+    with _held_slot(tmp_path, cgroupfs) as admission:
+        lease, cgroup = admission.lease, admission.cgroup
+        assert lease is not None and cgroup is not None
+        assert (cgroup.path / "memory.max").read_text() == str(lease.limit_bytes)
+        assert (cgroup.path / "memory.swap.max").read_text() == "0"
+        cgroup.gate()
+    assert closed == [(False, 1)]
+    assert not list(grants.glob("*"))
+
+
+def test_only_a_lease_that_reached_its_grant_names_a_memory_stop(
+    cgroupfs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The kernel counts ``oom_kill`` for a host that runs out as well. And a
+    receipt writer that shares its command's gate dies with it."""
+    lease = lease_cgroup.WorkerCgroup(cgroupfs).lease("1", 4 * _GIB_BYTES)
+    writer = lease.writer()
+    monkeypatch.setattr(lease_cgroup, "own_cgroup", lambda: writer.path)
+    gate = lease_cgroup.command_gate()
+    assert gate is not None and gate.path.parent == lease.path != gate.path
+    assert not (writer.path / "memory.oom.group").exists()
+    assert lease_cgroup.held_grant(writer.path) == 4 * _GIB_BYTES
+    (gate.path / "memory.events").write_text("oom 0\noom_kill 1\n")
+    (gate.path / "memory.peak").write_text("9\n")
+    assert gate.memory_stop() is None
+    (lease.path / "memory.events").write_text("oom 1\noom_kill 1\n")
+    assert gate.memory_stop() == 9
+    assert writer.memory_stop() is None
+    # Only a receipt writer's guard makes a gate.
+    monkeypatch.setattr(lease_cgroup, "own_cgroup", lambda: gate.path)
+    assert lease_cgroup.command_gate() is None
 
 
 def test_live_memory_cannot_grant_even_one_worker_when_its_bytes_do_not_fit() -> None:
