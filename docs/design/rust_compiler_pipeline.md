@@ -5271,8 +5271,10 @@ recogniser was a second full parser. This section replaces that design.
 `vendor/rustpython-parser` (3.3 MB) has no build reader. Twelve crates reach
 the runtime only through the old parser. `scan_tokens`, a second token
 authority of 236 lines with ASCII names only, had no caller. It is deleted:
-`Lexer` in `molt-stdlib-text/src/tokenize.rs` gives CPython's tokens to
-`_tokenize.TokenizerIter`, and slice 3 reads the same lexer.
+`Lexer` in `molt-stdlib-text/src/tokenize.rs` serves `_tokenize.TokenizerIter`,
+and slice 3 reads the same lexer. It is written and not yet run:
+`tests/differential/stdlib/_tokenize_random_sources.py` compares it with CPython
+on 120,000 cases.
 
 **What CPython does (read from 3.12.11 `Parser/`).** The design must copy
 this order, because the fields depend on it.
@@ -5648,7 +5650,7 @@ target minor. Red rows are counted per raise site, not per program.
 | --- | --- | --- |
 | 0 | The dead readers: `builtins/ast.rs`, seven intrinsics, `stdlib_ast`. Lane `lane/dead-ast-intrinsics`, 21aff651ce | `cargo check` per tier and generators pass (done); the landing gates run the gate tests |
 | 1 | Build-time caret anchors (below). Seven dead traceback intrinsics and their entry shapes leave. The two parse sites in `ops_sys_traceback.rs` stop parsing the line of a frame whose code the build made. No fetch, no new parser | Traceback differentials unchanged on 3.12 to 3.15, plus a position that spans lines; no frame of build-made code reaches a parser at traceback time (a counter proves it); hello bytes and startup instructions before and after (no shrink expected: `compile` holds the parser) |
-| 2 | Pin rows with a typed use for the parser C text and the five `Lib/test` files (owner's yes; lane `lane/pinned-parser-sources`). The tokenizer: done under HF-1336 as `Lexer` in `molt-stdlib-text/src/tokenize.rs`; `tokenize` reads it and `scan_tokens` is gone. The pins stay open | Token stream (type, start, end, line) equal to CPython on every pinned `Lib` source, per minor; pinned `test_tokenize`; tokenizer errors equal on the mutation set; time and peak memory against CPython's tokenizer |
+| 2 | Pin rows with a typed use for the parser C text and the five `Lib/test` files (owner's yes; lane `lane/pinned-parser-sources`). The tokenizer: written under HF-1336, not yet run, as `Lexer` in `molt-stdlib-text/src/tokenize.rs`; `tokenize` reads it and `scan_tokens` is gone. The pins stay open | Token stream (type, start, end, line) equal to CPython on every pinned `Lib` source, per minor; pinned `test_tokenize`; tokenizer errors equal on the mutation set; time and peak memory against CPython's tokenizer |
 | 3 | Generator, interpreter, `Tree` actions, helper records, typed refusal, limits, flags, warnings. `Tree`, symbol table and code-generation walk move in. `compile`, the HF-1408 miss path and the program-built traceback summaries call it. `rustpython-parser`, 12 crates and `vendor/rustpython-parser` leave | `Tree` equal to Ruff's lowered `Tree` on every pinned `Lib` source. Mutation differential: delete, insert and swap one token over pinned `Lib`, all fields. Pinned `test_syntax`, `test_exceptions`, `test_fstring`, `test_codeop`; Ruff's invalid corpus. Every raise site fires at least once; untyped sites counted. The bar: time and peak memory at or under CPython's. Size measured again. Hello bytes do not grow. One grammar symbol in a linked program |
 | 4 | The build takes refusal words from the generated parser; `SyntaxDisagreement`; three limits in `admission.rs` | The driver sends no `SyntaxDiagnostic` from host CPython. 201 parentheses, 101 indents and a 5,000-digit integer refuse at build as CPython refuses |
 | 5 | The `compile` row of the callable table only when the image reaches `compile` | With HF-1492: hello links no grammar table |
