@@ -628,6 +628,8 @@ class GateRuntime:
     # Where this run's owner learns that it waits, and for whom.
     report_phase: ReportPhase = ignore_phase
     admission_timeout: float | None = None
+    # The run seconds left of a try that another host's clock bounds.
+    try_run_left: Callable[[], float] | None = None
     # A presubmit run with no try-run clock holds the host's integration
     # slot; a farm run for another purpose (`FarmPurpose`) does not.
     integration: bool = True
@@ -664,7 +666,8 @@ class GateRuntime:
         is left of the try that owns this run."""
         return min(
             math.inf if self.admission_timeout is None else self.admission_timeout,
-            math.inf if self.try_run is None else self.try_run.remaining(),
+            math.inf if self.try_run is None else self.try_run.run_left(),
+            math.inf if self.try_run_left is None else self.try_run_left(),
         )
 
     def environment_for(

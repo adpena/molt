@@ -58,6 +58,7 @@ from tools.proof_receipts import SourceTreeState  # noqa: E402
 from tools.molt_dev_try_run import (  # noqa: E402
     PHASE_RECORD,
     PhaseRecord,
+    TryRunClock,
     LOCK_HOLDER_WAIT_S,
     WORKER_SLOT_WAIT_S,
     TryPhase,
@@ -1516,6 +1517,7 @@ def execute(
     slot_fd: int | None = None,
     reservation: BatchReservation | None = None,
     ends_at: float | None = None,
+    run_ends_at: float | None = None,
 ) -> int:
     from tools import molt_dev as drv, trunk_loop
     from tools.molt_dev_gates import (
@@ -1689,6 +1691,25 @@ def execute(
                 if trunk_loop.record_enforcement(record) is MemoryEnforcement.CGROUP
                 else None,
             )
+            if run_ends_at is not None:
+                # The try's clock is on the controller. It does not count this
+                # run's waits, so this copy of its run bound does not either.
+                clock = TryRunClock(
+                    "farm run",
+                    max(0.0, run_ends_at - time.monotonic()),
+                    wait_seconds=math.inf,
+                )
+                arm = clock.arm("farm run")
+                arm.report(TryPhase.ADMITTED)
+                publish_phase = runtime.report_phase
+
+                def report_phase(phase: TryPhase, holder: str) -> None:
+                    arm.report(phase, holder)
+                    publish_phase(phase, holder)
+
+                runtime = replace(
+                    runtime, report_phase=report_phase, try_run_left=clock.run_left
+                )
             if place is not None:
                 runtime = replace(
                     runtime,
@@ -1887,6 +1908,8 @@ def main() -> int:
     parser.add_argument("--slot-fd", type=int)
     # The worker's `time.monotonic` value at which the try's bound ends.
     parser.add_argument("--ends-at", type=float)
+    # The same for the try's run bound, if its gates never wait.
+    parser.add_argument("--run-ends-at", type=float)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     return execute(
@@ -1897,6 +1920,7 @@ def main() -> int:
         if args.reserved_bytes is not None
         else None,
         ends_at=args.ends_at,
+        run_ends_at=args.run_ends_at,
     )
 
 

@@ -281,6 +281,12 @@ class TryRunClock:
                 return self.wait_seconds - self.waited
             return self.seconds - self.ran
 
+    def run_left(self) -> float:
+        """Seconds left of the run bound. A wait does not spend them."""
+        with self._lock:
+            self._settle()
+            return max(0.0, self.seconds - self.ran)
+
     def bound_left(self) -> float:
         """The longest this try can still last: what is left of both bounds."""
         with self._lock:
