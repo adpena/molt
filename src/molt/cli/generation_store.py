@@ -22,7 +22,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from molt.cli.atomic_io import _atomic_write_json
-from molt.file_locks import _acquire_file_lock, _release_file_lock
+from molt.file_locks import (
+    _acquire_file_lock,
+    _release_file_lock,
+    lock_wait_timeout_message,
+)
 
 
 # A build finishes well inside this window, and a cache hydration or a rebuild
@@ -189,9 +193,10 @@ def generation_store(
     handle = _acquire_file_lock(
         lock_path,
         timeout_s=_LOCK_TIMEOUT_SECONDS,
-        timeout_message=(
-            f"Timed out waiting for {layout.label} store lock {lock_path} after "
-            f"{_LOCK_TIMEOUT_SECONDS:.0f}s."
+        timeout_message=lock_wait_timeout_message(
+            _LOCK_TIMEOUT_SECONDS,
+            f"the {layout.label} store lock {lock_path}",
+            knob=None,
         ),
     )
     try:

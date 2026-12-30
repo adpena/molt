@@ -163,6 +163,7 @@ from tools.driver_errors import (  # noqa: E402
     PublicationUnconfirmed,
 )
 from tools.molt_dev_common import _run_fast_captured_command  # noqa: E402
+from tools.molt_dev_try_run import TryPlace  # noqa: E402
 from tests.integration_driver_fixture import (  # noqa: E402
     _git,
     _init_repo,
@@ -329,7 +330,12 @@ def test_integrate_maintenance_retains_cwd_before_command_changes_it(
         drv.molt_dev_controller, "integration_controller", lambda _a: "fixture"
     )
 
-    def exclusive(_args, *, progress):
+    def exclusive(
+        _args: argparse.Namespace,
+        *,
+        progress: molt_dev._IntegrationProgress,
+        place: TryPlace | None = None,
+    ) -> int:
         progress.environments = {
             (): GateEnvironment(selected, None, False),
             ("duplicate",): GateEnvironment(duplicate, None, False),
@@ -5796,6 +5802,38 @@ def test_a_cheap_failing_gate_runs_first_and_stops_the_expensive_ones(
         tmp_path.glob("stops.*.heavy.json")
     ).resources
     assert [key.rsplit("/", 1)[-1] for key, _ in demands] == ["grew.py"]
+
+    # The total of a five-job differential is no floor for one job: the gate
+    # must still shrink on a host with less free memory.
+    from tools.molt_dev_policy import LandingMode, changed_differential_gate
+
+    several = changed_differential_gate(
+        [f"tests/differential/basic/p{n}.py" for n in range(5)],
+        LandingMode.PRESUBMIT,
+    )
+    (tmp_path / "shared.gates.heavy.json").write_text(
+        json.dumps(
+            {
+                "commands": [
+                    {
+                        "argv": list(several.argv),
+                        "status": "success",
+                        "differential_jobs": 5,
+                        "peak_rss_bytes": 45 << 30,
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    (shared,) = molt_dev_gates.recorded_gate_history(
+        tmp_path.glob("shared.*.heavy.json")
+    ).resources.values()
+    assert shared.peak_bytes == 9 << 30
+    demand = molt_dev_gates._gate_work_demand(
+        several, tmp_path, 5, shared, starvation_read=True
+    )
+    assert demand.memory_for(1) == molt_dev_gates.NATIVE_SHARD_BYTES
     declared = list(enumerate((crate_tests, clippy, consumer, op_kinds), start=1))
     assert [
         g
@@ -6905,6 +6943,36 @@ def test_landing_gate_memory_uses_its_own_envelope(
     )
     minimum = molt_dev_gates._gate_work_demand(side, tmp_path, 1).memory_for(1)
     assert minimum == molt_dev_gates.NATIVE_SHARD_BYTES
+    # The host bounds the jobs of a named comparison, never a constant. A host
+    # that cannot report CPU starvation runs one job.
+    from tools.compat import admitted_clock
+
+    several = changed_differential_gate(
+        [f"tests/differential/basic/p{n}.py" for n in range(3)],
+        LandingMode.PRESUBMIT,
+    )
+    for reported, limit, jobs in ((True, 12, 3), (True, 2, 2), (False, 12, 1)):
+        monkeypatch.setattr(admitted_clock, "starvation_reported", lambda r=reported: r)
+        demand = molt_dev_gates._gate_work_demand(several, tmp_path, limit)
+        assert demand.cpus == jobs
+        assert demand.memory_for(jobs) == jobs * molt_dev_gates.NATIVE_SHARD_BYTES
+    # Only the presubmit comparison lets a mismatch run once more, at one job.
+    for mode, bound in (
+        (LandingMode.PRESUBMIT, "90.0"),
+        (LandingMode.POSTSUBMIT, None),
+    ):
+        compared = molt_dev_gates.gate_result_environment(
+            changed_differential_gate(["p.py"], mode),
+            GateEnvironment(ProcessEnvironment({}), None, False),
+            tmp_path / f"{mode.value}.stdout.log",
+            deadline_s=90.0,
+        )
+        assert compared.environment.get("MOLT_DIFF_RERUN_WITHIN_S") == bound
+    # Such a controller still states the size that a Linux farm host gives it.
+    placed = molt_dev_gates._gate_work_demand(
+        several, tmp_path, 12, starvation_read=True
+    )
+    assert placed.cpus == 3
     small = trunk_landing.FarmState(90 << 30, 24, 0, 24 << 30, 24 << 30, (), 0)
     large = trunk_landing.FarmState(90 << 30, 24, 0, 94 << 30, 94 << 30, (), 0)
     assert not small.fits_comparison(16 << 30)
@@ -7537,7 +7605,7 @@ from tools import molt_dev
 from tools.driver_errors import DriverError
 
 assert Path(molt_dev.__file__).resolve() == Path(sys.argv[3]).resolve()
-def exclusive(args, *, progress):
+def exclusive(args, *, progress, place=None):
     Path(sys.argv[2]).write_text("entered", encoding="utf-8")
     return 73
 molt_dev._integrate_exclusive = exclusive
@@ -7573,7 +7641,12 @@ print(json.dumps(result))
         assert result.returncode == 0, result.stdout + result.stderr
         return json.loads(result.stdout.splitlines()[-1])
 
-    def exclusive(args, *, progress):
+    def exclusive(
+        args: argparse.Namespace,
+        *,
+        progress: molt_dev._IntegrationProgress,
+        place: TryPlace | None = None,
+    ) -> int:
         assert Path(args.repo) == work
         observed = contend()
         assert observed["busy"] is True
@@ -12154,14 +12227,16 @@ def test_a_red_queue_batch_spends_no_run_budget_while_its_base_waits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The candidate's arm stayed open, so the base replay's farm queue ran
-    the batch's budget down (review of 2026-12-30: 5,301 s of wait as run)."""
+    the batch's budget down (review of 2026-12-30: 5,301 s of wait as run).
+    The batch holds the integration lock, so its own wait bound ends it."""
     from tools import landing_verdicts
-    from tools.molt_dev_try_run import TryRunClock
+    from tools.molt_dev_try_run import LOCK_HOLDER_WAIT_S, TryPhase, TryRunClock
 
     _, work = origin_and_clone
     head = _lane(work, "red-wait", {"value.py": "VALUE = 1\n"})
     _record_red_gate(work, SelectedGate("echo repair", ("lane-tool",)))
-    seen: list[tuple[object, float]] = []
+    waits = (LOCK_HOLDER_WAIT_S - 60, 6000)
+    seen: list[tuple[TryPhase | None, float]] = []
 
     def queue_for_the_farm(
         *_args: object, clock: TryRunClock, **_options: object
@@ -12170,8 +12245,10 @@ def test_a_red_queue_batch_spends_no_run_budget_while_its_base_waits(
         now = [opened]
         clock.clock = lambda: now[0]
         with clock.arm("base farm run", "postsubmit"):
-            now[0] += clock.seconds + 600
-            seen.append((clock.ended(), clock.waited))
+            ran = clock.ran
+            for wait in waits:
+                now[0] += wait
+                seen.append((clock.ended(), clock.ran - ran))
         return landing_verdicts.Decision(
             landing_verdicts.Outcome.UNDECIDED, "the base did not run"
         )
@@ -12179,8 +12256,7 @@ def test_a_red_queue_batch_spends_no_run_budget_while_its_base_waits(
     monkeypatch.setattr(landing_verdicts, "compare_selection", queue_for_the_farm)
     paths, requests = _enqueue(drv, work, head)
     _run_queue(drv, work)
-    [(ended, waited)] = seen
-    assert ended is None and waited >= 6000
+    assert seen == [(None, 0), (TryPhase.WAITING, 0)]
     assert _statuses(paths, requests) == ["stopped"]
     [record] = (
         json.loads(path.read_text(encoding="utf-8"))
@@ -12192,7 +12268,7 @@ def test_a_red_queue_batch_spends_no_run_budget_while_its_base_waits(
         {
             "run": "base farm run",
             "holder": "postsubmit",
-            "seconds": pytest.approx(6000, abs=1),
+            "seconds": pytest.approx(sum(waits), abs=1),
         }
     ]
 
@@ -13419,7 +13495,12 @@ def test_integrate_lock_released_on_every_exclusive_exit(
 
     monkeypatch.setattr(drv._IntegrationProgress, "emit", observe_acquisition)
 
-    def exclusive(args, *, progress):
+    def exclusive(
+        args: argparse.Namespace,
+        *,
+        progress: molt_dev._IntegrationProgress,
+        place: TryPlace | None = None,
+    ) -> int:
         nonlocal held_identity
         assert Path(args.repo) == work
         stat = lock_path.stat()
@@ -14869,8 +14950,9 @@ def test_aged_development_work_never_runs_between_two_gates_of_a_try(
         _heavy_runtime(molt_dev_gates, tmp_path, gates, run),
         work_class=host_capacity.HostWorkClass.TRY_RUN,
         integration=False,
+        admission_timeout=_CALLBACK_BOUND_S,
         # Unequal memory puts each gate in a batch of its own.
-        observations={second: molt_dev_gates.GateObservation(20 << 30, None)},
+        observations={second: molt_dev_gates.GateObservation(10 << 30, None)},
     )
     try:
         molt_dev_gates.run_selected_gates(gates, runtime, [], host_limit=lambda: 1)
@@ -14893,7 +14975,6 @@ def test_development_work_waits_for_the_base_replay_on_this_host(
     from dataclasses import replace
 
     from molt import host_capacity
-    from tools.molt_dev_try_run import TryPlace
 
     queue = tmp_path / "host-work" / "development.queue"
     development: list[tuple[Path, BinaryIO]] = []
@@ -14966,7 +15047,7 @@ def test_a_failed_handover_keeps_the_result_of_the_finished_gate(
             work_class=host_capacity.HostWorkClass.TRY_RUN,
             integration=False,
             retry_failures=False,
-            observations={gates[1]: molt_dev_gates.GateObservation(20 << 30, None)},
+            observations={gates[1]: molt_dev_gates.GateObservation(10 << 30, None)},
         )
 
     # No gate follows the last one, so nothing is reserved after it.

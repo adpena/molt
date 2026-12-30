@@ -3190,6 +3190,16 @@ _REGISTRY_JSON = r"""{
     {
       "audience": "internal",
       "default": "",
+      "kind": "float",
+      "name": "MOLT_DIFF_RERUN_WITHIN_S",
+      "output_neutral": false,
+      "owner": "tools/compat/diff_results.py",
+      "summary": "Set only by the presubmit differential gate (tools/molt_dev_gates.py) to its own deadline in seconds from the start of the harness, or inf where it has none. A program whose output differed from CPython at more than one job then runs once more, at one job, if that run fits before the deadline; unset, no program runs again.",
+      "values": []
+    },
+    {
+      "audience": "internal",
+      "default": "",
       "kind": "path",
       "name": "MOLT_DIFF_RESULTS_JSONL",
       "output_neutral": false,
@@ -3933,6 +3943,16 @@ _REGISTRY_JSON = r"""{
       "output_neutral": false,
       "owner": "tools/throughput_env.sh",
       "summary": "tools/molt_shell_env.sh exports it from molt_init_shell_context as the repo root in the selected Python's path form (cygpath or wslpath host form when that Python uses Windows paths); tools/throughput_env.sh and tools/witness_cycle.sh read it as their ROOT.",
+      "values": []
+    },
+    {
+      "audience": "internal",
+      "default": "",
+      "kind": "int",
+      "name": "MOLT_HOST_SHARED_JOBS",
+      "output_neutral": true,
+      "owner": "src/molt/host_capacity.py",
+      "summary": "The number of jobs a harness runs at once inside one memory slice and on one set of CPUs: tests/molt_diff.py sets it for each compiler it starts, from the jobs it admitted. molt.host_capacity divides the bounded memory and the CPU count by it to size frontend workers, Cargo jobs and backend threads. It never lowers a guard's kill limit, which stays MOLT_HOST_MEMORY_SLICE_BYTES. Unset means one job.",
       "values": []
     },
     {

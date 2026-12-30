@@ -692,14 +692,18 @@ LOCK_WAIT_ENV = "MOLT_BUILD_LOCK_TIMEOUT"
 _LOCK_WAIT_TIMEOUT = re.compile(r"Timed out after \d+(?:\.\d+)?s waiting for ")
 
 
-def lock_wait_timeout_message(wait_s: float, subject: str) -> str:
+def lock_wait_timeout_message(
+    wait_s: float, subject: str, *, knob: str | None = LOCK_WAIT_ENV
+) -> str:
     """What a bounded lock wait that gave up reports, in one spelling.
 
     ``is_lock_wait_timeout`` reads it wherever it appears. The waiting notice
     also names ``LOCK_WAIT_ENV`` when a bound is set, so the knob alone does
-    not identify a timeout.
+    not identify a timeout. A lock whose bound no operator sets has no
+    ``knob``.
     """
-    return f"Timed out after {wait_s:.1f}s waiting for {subject} ({LOCK_WAIT_ENV})"
+    bound = "" if knob is None else f" ({knob})"
+    return f"Timed out after {wait_s:.1f}s waiting for {subject}{bound}"
 
 
 def is_lock_wait_timeout(text: str) -> bool:

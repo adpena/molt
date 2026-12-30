@@ -330,6 +330,15 @@ def test_a_parent_memory_slice_keeps_raw_and_bounded_readings(monkeypatch) -> No
     assert capacity.bounded_bytes == (8 * gib, 8 * gib)
     monkeypatch.setenv(host_capacity.MEMORY_SLICE_ENV, str(128 * gib))
     assert host_capacity.memory_capacity().bounded_bytes == (64 * gib, 40 * gib)
+    # Five compilers that each took the whole slice could pass the grant. The
+    # jobs size the workers and leave the kill limit alone.
+    monkeypatch.setenv(host_capacity.SHARED_JOBS_ENV, "4")
+    monkeypatch.setattr(host_capacity, "cpu_count", lambda: 18)
+    shared = host_capacity.memory_capacity()
+    assert shared.job_bytes == (16 * gib, 10 * gib)
+    assert shared.bounded_bytes == (64 * gib, 40 * gib)
+    assert shared.tree_limit_bytes == 128 * gib
+    assert host_capacity.job_cpu_count() == 4
     monkeypatch.setenv(host_capacity.MEMORY_SLICE_ENV, "eight")
     with pytest.raises(ValueError, match="must be a positive integer"):
         host_capacity.memory_capacity().bounded_bytes

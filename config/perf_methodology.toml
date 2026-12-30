@@ -145,7 +145,7 @@ schema = "molt-perf-methodology-v1"
 # v252 projects import inventories in parallel, omits unrequested locations
 # and retains relative file witnesses. Package inputs and build times can move.
 version = 252
-content_sha256 = "ab7fe1da7421cd2f17fd51af29061fa0e321820bf5edaaf862408af28681ee2c"
+content_sha256 = "5d25b3dd91098898ee0343a9932cc4c81dc3fa718a134a1aca4acf80b2156788"
 
 [[methodology]]
 path = "tools/safe_run.py"
@@ -732,6 +732,10 @@ path = "src/molt/host_capacity.py"
 reason = "observes host capacity; governed memory limits select the effective guard budgets"
 
 [[mechanics]]
+path = "src/molt/lease_cgroup.py"
+reason = "reads the memory grant of a farm lease and starts a gate's process tree inside it; the governed guards select the limits and classify a stop"
+
+[[mechanics]]
 path = "src/molt/memory_guard_paths.py"
 reason = "places existing guard artifacts, not their contents or measurement policy"
 
@@ -910,6 +914,10 @@ role = "defines which backend settings can affect compilation, diagnostics, and 
 [[mechanics]]
 path = "src/molt/cli/backend_ir_transport.py"
 reason = "syntax_facts imports BackendIrProgram only under TYPE_CHECKING to annotate its input. This import executes no transport and selects no workload dependency."
+
+[[mechanics]]
+path = "src/molt/stdlib_intrinsic_policy.py"
+reason = "names the intrinsic loaders and the stub marker for syntax_facts.import_inventory, which the compiler and the stdlib audits call; benchmark dependency admission calls only namespace_summary"
 
 [[methodology]]
 path = "src/molt/cli/syntax_facts.py"

@@ -1819,13 +1819,19 @@ def test_native_batch_incidents_use_the_sentinel_that_owns_the_suite(
         return now
 
     class FixtureClient(BatchCompileServerClient):
-        def _readline(self, deadline: float, *, allow_closing: bool = False) -> str:
+        def _readline(
+            self,
+            deadline: float,
+            *,
+            allow_closing: bool = False,
+            clock: Callable[[], float] | None = None,
+        ) -> str:
             if self is launches[0] and not release.exists():
                 assert self._guard_sentinel is None
                 sentinel = self._borrowed_sentinel
                 assert sentinel is not None
                 sentinel.scan_once()
-            return super()._readline(deadline, allow_closing=allow_closing)
+            return super()._readline(deadline, allow_closing=allow_closing, clock=clock)
 
     def launch(
         _command: list[str],

@@ -7191,6 +7191,28 @@ print(json.dumps(exit_records))
     ]
 
 
+def test_run_guarded_deadline_leaves_out_starved_time() -> None:
+    """A clock that stands still never expires; one that runs still does. A
+    reading may block on ``/proc``, so the enforcer's thread takes none."""
+    command = [sys.executable, "-c", "import time; time.sleep(0.6)"]
+    readers = set()
+
+    def running() -> float:
+        readers.add(threading.get_ident())
+        return time.monotonic()
+
+    for clock, expected in ((lambda: 5.0, False), (running, True)):
+        result = memory_guard.run_guarded(
+            command,
+            max_rss_kb=1 << 30,
+            poll_interval=0.02,
+            timeout=0.2,
+            deadline_clock=clock,
+        )
+        assert result.timed_out is expected
+    assert readers == {threading.get_ident()}
+
+
 def test_run_command_returns_timeout_code_when_wall_clock_expires() -> None:
     result = memory_guard.run_guarded(
         [sys.executable, "-c", HUNG_CHILD_SOURCE],

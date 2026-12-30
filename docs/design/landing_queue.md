@@ -332,6 +332,93 @@ admits two. The scheduler and the differential receive the same unit.
 The guard and item deadlines stay unchanged. The interrupted measurement
 is a lower bound. A complete guarded run is still required.
 
+**Changed-program comparison (2026-12-30, HF-1596).** The gate asks for one
+job per program. The host grants the jobs, by the same 14 GiB unit as the
+corpus. The verdict of a program must not depend on load. A parallel run
+could change it in these ways:
+
+| Cause | Before | Now |
+| --- | --- | --- |
+| A wall-time bound expires while the program waits for a CPU | a failed program | the bound runs on admitted time |
+| Two workers' result rows interleave in the one file | an unreadable row, no verdict | one write per program |
+| A lock wait reaches its bound | a compiler failure | infrastructure, no verdict |
+| A program's own wall-time bound expires under load | a different text in one of the two runs | a mismatched program runs once more, at one job, and that comparison decides (HF-1599); the gate turns this on with `MOLT_DIFF_RERUN_WITHIN_S` |
+| The guard stops a tree for memory | a typed resource stop | the grant holds the sum of the declared shares, and each compiler sizes its workers to its part of the memory and the CPUs |
+
+The grant is the budget pool. Its owner is the gate, and it ends with the
+batch. A gate waits for its grant in the existing admission state. The part of
+one job (`MOLT_HOST_SHARED_JOBS`) sizes its compiler. It is not a kill limit:
+the guard stops the tree at the whole grant, so one job may exceed its part
+while the others leave room.
+
+*Admitted time.* A bound exists to stop a hung program. Linux keeps the
+run-queue delay of each thread in `/proc/<pid>/task/<tid>/schedstat`. The
+worker reads it over its own tree at most four times a second. It subtracts
+from each interval the longest delay of any one thread. It charges at least the
+tree's CPU time divided by the CPUs of the host. So a blocked program is
+charged in full, and a guest with too many spinning threads still ends.
+The bounds keep their values. A `--deadline-s` suite deadline stays on wall
+time. A host that does not report the delay (macOS, Windows) runs a named
+comparison with one job.
+
+Admitted time does not remove two costs of sharing. Neighbours compete for
+memory bandwidth and caches while each thread runs. A job also waits for a
+shared product that another job builds, and that wait is charged to it. Alone,
+the program would build the same product inside the same bound.
+
+*One run at one job (owner, 2026-12-30).* No clock of the harness can see a
+bound inside a program. So a mismatch at more than one job is not yet a
+verdict. A mismatch means that CPython and Molt both ended by themselves and
+their text or exit status differs. After the parallel jobs end, the same harness runs that program again,
+once, at one job inside the same lease. "One job" counts the jobs of this gate
+only. Nothing else gets a second run: not a pass, a timeout (HF-1600), a memory
+stop, an infrastructure stop, a failed build, two backends that disagree, a
+pinned outcome that did not hold, or a program that already ran at one job.
+
+A crash gets no second run either. A crash is a Molt program that a signal, an
+abort or a fatal fault ended, when CPython did not end that way. The return
+code decides that, never the text. Load does not crash a correct program. A
+crash at five jobs that passes at one job is a race or a use after free, and it
+must stay red. An exception that only Molt raises ends with exit 1. That is a
+mismatch, and it gets the second run.
+
+The return code cannot show three crashes. Each can end with a plain exit 1,
+so each counts as a mismatch and gets the second run:
+
+- A Rust panic in the runtime. The gate builds the guest runtime with the
+  `dev-fast` Cargo profile, which unwinds. The entry macro
+  (`with_gil_entry_body!`) then turns the panic into a Python exception. The
+  shipped runtime (`release-output`) aborts instead.
+- A WASM trap that the host reports as exit 1.
+- A crash in a child process of the program.
+
+If such a program passes at one job, the gate passes. The receipt still names
+the program.
+
+Only a second `pass` or `fail` replaces the first result. A second run that
+ends as a timeout, a memory stop or an infrastructure stop compared nothing,
+so the first `fail` stands.
+
+`MOLT_DIFF_RERUN_WITHIN_S` is the switch and the bound. The presubmit
+differential gate sets it to its own deadline, or to `inf` where it has none.
+The deadline includes the try's: a farm run receives the seconds of run that
+its try has left (`try_run_seconds_left`), and its host counts them down from
+the admission. A wait for the host does not spend them. Zero means that no
+second run fits.
+Unset, no program runs again and the row reader hides nothing. The honesty
+calibration, the nightly shards and the postsubmit corpus never set it. A
+second run starts only if its whole reservation fits before the deadline, on
+wall time, because the gate's guard kills on wall time. A program that cannot
+start in time keeps its first verdict.
+
+The second row holds its own jobs and the status, reason and jobs of the first
+run. The gate prints each program that failed at first and then passed, adds
+it to `flakes.json`, and the landing receipt and commit message name it.
+
+`--jobs 1` stays the parity authority. The registry line in
+`tools/REGISTRY.md` changes only after one host runs one program list at one
+job and at N jobs and gives the same verdict for each program.
+
 Subsequent batches use the same numbered receipt namespaces as retries and
 retain the original gate ordinals. Pytest
 writes JUnit beside each gate's logs, using its built-in `--junitxml` and xunit1

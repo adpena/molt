@@ -1249,6 +1249,7 @@ def guarded_completed_process(
     running_summary_environ: Mapping[str, str] | None = None,
     sampling_scope: str = "global",
     memory_lease: memory_guard.MemoryLease | None = None,
+    deadline_clock: Callable[[], float] | None = None,
     memory_cgroup: GateCgroup | None = None,
 ) -> GuardedCompletedProcess:
     """``memory_lease`` replaces the limits from ``env``: the kill limit is the
@@ -1358,6 +1359,7 @@ def guarded_completed_process(
             running_summary_environ=running_summary_environ,
             running_summary_max_global_rss_kb=resolved_limits.max_global_rss_kb,
             no_output_timeout=no_output_timeout,
+            deadline_clock=deadline_clock,
             **({} if memory_cgroup is None else {"memory_cgroup": memory_cgroup}),
         )
     stderr: str | bytes = guarded.stderr or ("" if text else b"")
@@ -2652,6 +2654,7 @@ class HarnessExecutionContext:
         running_summary_json: str | None = None,
         running_summary_environ: Mapping[str, str] | None = None,
         sampling_scope: str = "global",
+        deadline_clock: Callable[[], float] | None = None,
     ) -> GuardedCompletedProcess:
         command_env = (
             self.env
@@ -2693,6 +2696,7 @@ class HarnessExecutionContext:
             running_summary_json=running_summary_json,
             running_summary_environ=running_summary_environ,
             sampling_scope=sampling_scope,
+            deadline_clock=deadline_clock,
         )
 
     def process_group_kwargs(self) -> ProcessGroupKwargs:

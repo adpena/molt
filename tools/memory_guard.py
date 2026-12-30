@@ -254,6 +254,7 @@ from tools.memory_guard_core.process_custody import (  # noqa: E402
     GuardedLaunch as GuardedLaunch,
     MAX_TERMINATION_PID_FANOUT as MAX_TERMINATION_PID_FANOUT,
     OwnedTreeEnforcer as OwnedTreeEnforcer,
+    PublishedClock as PublishedClock,
     StopRequestWatch as StopRequestWatch,
     completed_enforcement_report as completed_enforcement_report,
     owned_root_group_signal as owned_root_group_signal,
@@ -1121,6 +1122,7 @@ def run_guarded(
     cancellation_requested: Callable[[], bool] | None = None,
     closure_progress: Callable[[str], None] | None = None,
     no_output_timeout: float | None = None,
+    deadline_clock: Callable[[], float] | None = None,
     memory_cgroup: GateCgroup | None = None,
 ) -> GuardResult:
     """Run ``command`` under the guard's memory, deadline and closure custody.
@@ -1128,6 +1130,9 @@ def run_guarded(
     The child runs inside ``memory_cgroup``, or in a gate of its own if this
     guard runs beside a receipt writer (``lease_cgroup.command_gate``). A tree
     that the kernel stopped there ends as the guard's own memory stop does.
+
+    ``deadline_clock`` measures ``timeout`` in place of wall time. It may run
+    slower than wall time, never faster, and never backward.
 
     ``no_output_timeout`` ends a command whose captured stdout and stderr
     stop growing for that long, as CI runners end a silent job (CircleCI's
@@ -1225,6 +1230,11 @@ def run_guarded(
         max_total_rss_kb=max_total_rss_kb,
     )
     start = time.perf_counter()
+    enforcer_clock: Callable[[], float] = time.perf_counter
+    if deadline_clock is not None:
+        deadline_clock = published = PublishedClock(deadline_clock)
+        enforcer_clock = published.last
+    deadline_start = start if deadline_clock is None else deadline_clock()
     observer_cpu_start = time.process_time()
     baseline_pgids: frozenset[int] = frozenset()
     guard_signal: int | None = None
@@ -1665,10 +1675,9 @@ def run_guarded(
         enforcer = OwnedTreeEnforcer(
             root_signal,
             slack=ENFORCEMENT_SLACK_SEC,
-            deadline=None if timeout is None else start + timeout,
+            deadline=None if timeout is None else deadline_start + timeout,
             deadline_grace=0.25,
-            # The deadline's own clock, which tests may replace.
-            clock=time.perf_counter,
+            clock=enforcer_clock,
         )
         if cancellation_requested is not None:
             cancellation_watch = StopRequestWatch(
@@ -2479,7 +2488,11 @@ def run_guarded(
             wait_s = paced_poll_interval(poll_interval, last_sample_cost_s)
             if fast_start and elapsed < DEFAULT_FAST_START_DURATION_SEC:
                 wait_s = min(wait_s, DEFAULT_FAST_START_POLL_INTERVAL_SEC)
-            if timeout is not None:
+            if timeout is not None and deadline_clock is not None:
+                # The clock may stand still. A floor keeps the loop off the CPU.
+                spent = deadline_clock() - deadline_start
+                wait_s = max(0.01, min(wait_s, timeout - spent))
+            elif timeout is not None:
                 wait_s = max(0.0, min(wait_s, timeout - elapsed))
             return wait_s
 
@@ -2642,7 +2655,10 @@ def run_guarded(
                 progressed("child_wait_finished")
                 break
             stalled = command_output_stalled(watched_s)
-            if stalled or (timeout is not None and now - start >= timeout):
+            spent = now - start
+            if timeout is not None and deadline_clock is not None:
+                spent = deadline_clock() - deadline_start
+            if stalled or (timeout is not None and spent >= timeout):
                 timed_out = True
                 output_stalled = stalled
                 stop_reason = "output_stalled" if stalled else "timeout"

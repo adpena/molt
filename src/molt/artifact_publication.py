@@ -29,7 +29,11 @@ from molt.file_publication import (
     is_staged_file_path,
     staged_file_path,
 )
-from molt.file_locks import _acquire_file_lock, _release_file_lock
+from molt.file_locks import (
+    _acquire_file_lock,
+    _release_file_lock,
+    lock_wait_timeout_message,
+)
 from molt.file_hashing import _sha256_file
 from molt.file_deletion import unlink_file
 from molt.exact_json import canonical_json_bytes, encode_exact, loads_exact
@@ -816,8 +820,10 @@ def _publication_locks(
                 handle = _acquire_file_lock(
                     lock_path,
                     timeout_s=_PUBLICATION_LOCK_TIMEOUT_SECONDS,
-                    timeout_message=(
-                        f"timed out waiting for artifact publication lock {lock_path}"
+                    timeout_message=lock_wait_timeout_message(
+                        _PUBLICATION_LOCK_TIMEOUT_SECONDS,
+                        f"the artifact publication lock {lock_path}",
+                        knob=None,
                     ),
                 )
                 handles.append(handle)

@@ -419,6 +419,7 @@ authority_inputs = [
   "tests/test_harness_memory_guard.py",
   "tests/test_memory_guard_tool.py",
   "src/molt/host_capacity.py",
+  "src/molt/lease_cgroup.py",
   "src/molt/pytest_capacity_plugin.py",
   "src/molt/pytest_junit.py",
   "tests/test_host_capacity.py",
@@ -567,7 +568,7 @@ inventory_hash_workers = 12
 # 676-911 s in nearly every landing, compiler changes included.
 [[apparatus_suite]]
 test = "tests/test_molt_dev.py"
-owns = ["tools/molt_dev*.py", "tools/driver_errors.py", "tools/proof_command_argv.py", "tools/proof_executor.py", "tools/proof_plan.py", "tools/proof_plan.toml", "tools/test_dependency_graph.py", "tools/consumer_gate.py", "src/molt/host_capacity.py"]
+owns = ["tools/molt_dev*.py", "tools/driver_errors.py", "tools/proof_command_argv.py", "tools/proof_executor.py", "tools/proof_plan.py", "tools/proof_plan.toml", "tools/test_dependency_graph.py", "tools/consumer_gate.py", "src/molt/host_capacity.py", "src/molt/lease_cgroup.py"]
 
 [[apparatus_suite]]
 test = "tests/tools/test_claim_lane.py"
@@ -1726,6 +1727,7 @@ inputs = ["src/molt/cli/completion.py", "src/molt/cli/arg_helpers.py", "src/molt
   "tests/differential/basic/arith.py",
   "tests/test_harness_memory_guard.py",
   "src/molt/host_capacity.py",
+  "src/molt/lease_cgroup.py",
   "src/molt/pytest_capacity_plugin.py",
   "tests/cli/test_cli_import_collection.py",
   "tests/cli/test_source_extension_*.py",
@@ -5329,6 +5331,7 @@ toolchains = ["python"]
 description = "Host CPU/memory admission, guarded child lifecycle and scratch custody through their consumers."
 globs = [
   "src/molt/host_capacity.py",
+  "src/molt/lease_cgroup.py",
   "src/molt/host_process_policy.py",
   "src/molt/host_process_policy.json",
   "src/molt/pytest_capacity_plugin.py",

@@ -1669,6 +1669,8 @@ def test_a_try_spends_its_budget_only_after_the_host_admits_it(
     receipt = clock.record()
     assert receipt is not None
     assert (receipt["waited_seconds"], receipt["ran_seconds"]) == (waited, ran)
+    # What a later farm run of this try may use: a wait spent none of it.
+    assert clock.run_left() == max(0, 5400 - ran)
     assert receipt["waits"] == [
         {"run": "candidate farm run 1", "holder": holder, "seconds": waited}
     ]

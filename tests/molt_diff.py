@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import io
 import json
+import math
 import os
 import platform
 import re
@@ -17,6 +18,7 @@ import time
 from collections.abc import (
     Callable,
     Generator,
+    Iterable,
     Iterator,
     Mapping,
     MutableMapping,
@@ -83,7 +85,8 @@ from molt.target_python import (  # noqa: E402
 )
 from tools.compat import backends as compat_backends  # noqa: E402
 from tools.compat import comparison as compat_comparison  # noqa: E402
-from tools.compat import diff_output_layout  # noqa: E402
+from tools.compat import diff_output_layout, diff_results  # noqa: E402
+from tools.compat.item_outcome import FirstRun  # noqa: E402
 from tools.proof_counts import fail_closed_proof_exit_code  # noqa: E402
 from tools.compat import test_policy  # noqa: E402
 from tools.memory_guard_core import harness_outcomes  # noqa: E402
@@ -91,6 +94,34 @@ from molt.build_state_layout import build_state_root  # noqa: E402
 from molt.memory_guard_paths import memory_guard_state_root  # noqa: E402
 
 _FAILURE_STATUSES = frozenset({"fail", "oom", "uncalibrated"})
+
+
+def _first_run(result: Mapping[str, object], jobs: int) -> FirstRun | None:
+    """The first run to repeat, or None if ``result`` is the verdict.
+
+    Load can change the text of a program that ran beside others. Such a
+    mismatch runs once more, at one job (owner, 2026-12-30). A pass, a program
+    that already ran at one job, and any other failure keep their verdict.
+    """
+    if (
+        jobs <= 1
+        or result["guard_signal"] is not None
+        or result.get("failure_reason") != diff_results.MISMATCH
+    ):
+        return None
+    return FirstRun(str(result["status"]), diff_results.MISMATCH, jobs)
+
+
+def _rerun_within() -> float | None:
+    """The gate's deadline in seconds, or None where no program runs again."""
+    raw = os.environ.get(diff_results.RERUN_ENV, "").strip()
+    if not raw:
+        return None
+    within = float(raw)
+    # Zero is a try that has ended: no run fits.
+    if not within >= 0:
+        raise ValueError(f"{diff_results.RERUN_ENV} must not be negative: {raw}")
+    return within
 
 
 def _summary_exit_code(summary: Mapping[str, Any]) -> int:
@@ -612,14 +643,19 @@ def _record_diff_result(record: dict[str, object]) -> None:
         record = {**record, "raw_status": "error", "resolved_status": "error"}
     if isinstance(trace := record.get("tir"), compat_backends.TirObservation):
         record = {**record, "tir": trace.row()}
-    lines: list[str] = [json.dumps(record, sort_keys=True)]
+    lines = [json.dumps(record, sort_keys=True)]
     if isinstance(backend_rows, list):
         for row in backend_rows:
             lines.append(json.dumps(row, sort_keys=True))
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write("\n".join(lines) + "\n")
+        # Workers append to one file. A buffered stream splits a long block
+        # into several writes, and another worker's rows can land between them.
+        block = ("\n".join(lines) + "\n").encode("utf-8")
+        with path.open("ab", buffering=0) as handle:
+            written = handle.write(block)
+        if written != len(block):
+            raise OSError(f"wrote {written} of {len(block)} bytes")
     except OSError as exc:
         raise RuntimeError(
             f"differential result receipt write failed at {path}: {exc}"
@@ -1710,7 +1746,7 @@ def _diff_worker(
             build_profile=build_profile,
             targets=targets,
             target_python=target_python,
-            item_budget=item_budget,
+            item_budget=item_budget and item_budget.on_admitted_time(),
             tir_reference=_WORKER_TIR,
             compiler_frontend=compiler_frontend,
         )
@@ -1718,6 +1754,7 @@ def _diff_worker(
         "path": file_path,
         "status": record["resolved_status"],
         "tir": record.get("tir"),
+        "failure_reason": record.get("failure_reason"),
         "guard_signal": record["guard_signal"],
         "stdout": buffer_out.getvalue(),
         "stderr": buffer_err.getvalue(),
@@ -1726,12 +1763,17 @@ def _diff_worker(
 
 
 def _install_worker_state(
-    suite_stop: object, live: bool = False, judge: _ShardJudge | None = None
+    suite_stop: object,
+    live: bool = False,
+    judge: _ShardJudge | None = None,
+    jobs: int = 1,
 ) -> None:
-    """Bind stop custody and preserve stdout before item capture redirects it."""
+    """Bind stop custody and the admitted jobs, and preserve stdout before item
+    capture redirects it."""
     global _WORKER_DIAGNOSTIC_STDOUT, _WORKER_TIR
     _WORKER_DIAGNOSTIC_STDOUT = sys.stdout if live else None
     compat_backends.bind_suite_stop(suite_stop)
+    compat_backends.bind_suite_jobs(jobs)
     _install_worker_orphan_guard()
     from multiprocessing.util import Finalize
 
@@ -1838,6 +1880,7 @@ def _diff_run_single(
     compiler_frontend: compat_backends.CompilerFrontend | None = None,
     tir_reference: compat_backends.TirCorpus | None = None,
     build_only: bool = False,
+    first_run: FirstRun | None = None,
 ) -> dict[str, object]:
     started = time.monotonic()
     buffer_out = io.StringIO()
@@ -1852,14 +1895,16 @@ def _diff_run_single(
             build_profile=build_profile,
             targets=targets,
             target_python=target_python,
-            item_budget=item_budget,
+            item_budget=item_budget and item_budget.on_admitted_time(),
             tir_reference=tir_reference,
             compiler_frontend=compiler_frontend,
+            first_run=first_run,
         )
     return {
         "path": file_path,
         "status": record["resolved_status"],
         "tir": record.get("tir"),
+        "failure_reason": record.get("failure_reason"),
         "guard_signal": record["guard_signal"],
         "stdout": buffer_out.getvalue(),
         "stderr": buffer_err.getvalue(),
@@ -2292,7 +2337,11 @@ def _force_close_diff_process_group(proc: subprocess.Popen[str]) -> None:
 
 
 def _run_subprocess(
-    cmd: list[str], *, env: dict[str, str], timeout: float | None
+    cmd: list[str],
+    *,
+    env: dict[str, str],
+    timeout: float | None,
+    deadline_clock: Callable[[], float] | None = None,
 ) -> compat_backends.BackendResult:
     trip = _memory_guard_trip_outcome(environment=env)
     if trip is not None:
@@ -2314,6 +2363,7 @@ def _run_subprocess(
         cmd,
         cwd=Path(_repo_root()),
         timeout=timeout,
+        deadline_clock=deadline_clock,
         capture_output=True,
         pipe_output=os.name == "posix",
         text=False,
@@ -2350,6 +2400,7 @@ def _run_with_optional_time(
     env: dict[str, str],
     timeout: float | None,
     time_path: Path | None,
+    deadline_clock: Callable[[], float] | None = None,
 ) -> compat_backends.BackendResult:
     run_cmd = cmd
     if time_path is not None:
@@ -2359,7 +2410,12 @@ def _run_with_optional_time(
                 run_cmd = [time_bin, "-l", "-o", str(time_path), *cmd]
             else:
                 run_cmd = [time_bin, "-v", "-o", str(time_path), *cmd]
-    return _run_subprocess(run_cmd, env=env, timeout=timeout)
+    return _run_subprocess(
+        run_cmd,
+        env=env,
+        timeout=timeout,
+        deadline_clock=deadline_clock,
+    )
 
 
 def _record_rss_metrics(
@@ -2476,6 +2532,7 @@ def _batch_compile_server_client(
         response = client.request(
             "ping",
             timeout=request_timeout,
+            deadline_clock=budget.clock,
         )
         if not bool(response.get("ok")) or not bool(response.get("pong")):
             raise RuntimeError("batch compile server ping failed")
@@ -2578,7 +2635,11 @@ def _run_batch_compile_build(
         return budget.exhausted_result(build_failed=True)
     try:
         response = client.request(
-            "build", params=params, env_overrides=env, timeout=request_timeout
+            "build",
+            params=params,
+            env_overrides=env,
+            timeout=request_timeout,
+            deadline_clock=budget.clock,
         )
     except Exception as error:
         # Capture the submitted request's outcome before shutdown can change
@@ -2747,6 +2808,7 @@ _molt_diff_execute_script()
         [*python_command, "-S", "-c", bootstrap, file_path],
         env=env,
         timeout=timeout,
+        deadline_clock=budget.clock,
     )
     outcome = compat_backends.BackendResult.from_process(result)
     child_stderr = outcome.child_stderr or ""
@@ -3046,6 +3108,7 @@ def _run_molt_owned(
             env=compat_backends.compiler_environment(execution_context, env),
             timeout=build_timeout,
             time_path=build_time_path,
+            deadline_clock=budget.clock,
         )
         if build_time_path is not None:
             build_metrics = _parse_time_metrics(build_time_path)
@@ -3129,6 +3192,7 @@ def _run_molt_owned(
         env=env,
         timeout=timeout,
         time_path=run_time_path,
+        deadline_clock=budget.clock,
     )
     if run_time_path is not None:
         run_metrics = _parse_time_metrics(run_time_path)
@@ -3944,6 +4008,17 @@ def _emit_backend_fail(
         print(f"  Molt diagnostics (combined stderr): {outcome.stderr!r}")
 
 
+def _exit_signal(result: compat_backends.BackendResult) -> dict[str, object] | None:
+    """The signal, abort or fatal fault that ended the program, or None for an
+    exit of its own. The host that ran the program reads its return code."""
+    returncode = (
+        result.returncode
+        if result.child_returncode is None
+        else result.child_returncode
+    )
+    return memory_guard.exit_signal_payload(returncode)
+
+
 def _record_backend_result(
     record: dict[str, object],
     file_path: str,
@@ -3966,6 +4041,7 @@ def _record_backend_result(
         facts = {
             "returncode": outcome.returncode,
             "child_returncode": outcome.child_returncode,
+            "exit_signal": _exit_signal(outcome),
             "infrastructure_failure": memory_guard.infrastructure_failure_payload(
                 outcome.infrastructure_failure
             ),
@@ -3982,6 +4058,7 @@ def _record_backend_result(
         facts = {
             "returncode": None,
             "child_returncode": None,
+            "exit_signal": None,
             "infrastructure_failure": None,
             "build_failed": False,
             "timed_out": False,
@@ -4071,6 +4148,7 @@ def diff_test(
     compiler_frontend: compat_backends.CompilerFrontend | None = None,
     tir_reference: compat_backends.TirCorpus | None = None,
     build_only: bool = False,
+    first_run: FirstRun | None = None,
 ) -> dict[str, object]:
     """Run one differential test across `targets` and return its outcome record.
 
@@ -4121,6 +4199,8 @@ def diff_test(
         "expect_molt_fail": False,
         "guard_signal": None,
     }
+    if first_run is not None:
+        record.update(jobs=1, first_run=first_run.row())
 
     def _impl() -> None:
         nonlocal python_exe
@@ -4218,6 +4298,7 @@ def diff_test(
         )
         record["cpython_returncode"] = cp_ret
         record["cpython_child_returncode"] = cpython.child_returncode
+        record["cpython_exit_signal"] = _exit_signal(cpython)
         record["cpython_resource_failure"] = cpython.resource_failure
         record["cpython_rss_limit_exceeded"] = cpython.rss_limit_exceeded
         record["cpython_guard_signal"] = cpython.guard_signal
@@ -4508,7 +4589,20 @@ def diff_test(
             record["duration_s"] = round(time.monotonic() - started, 6)
             # Only executed comparisons can supply a keyed differential witness.
             if not build_only:
+                rows = record.get("backend_rows")
+                reason = (
+                    diff_results.failure_reason(
+                        record, rows if isinstance(rows, list) else []
+                    )
+                    if record["resolved_status"] in _FAILURE_STATUSES
+                    else None
+                )
+                if first_run is not None:
+                    record["decides"] = diff_results.decides(
+                        record["resolved_status"], reason
+                    )
                 _record_diff_result(record)
+                record["failure_reason"] = reason
         except BaseException as recording_error:
             if primary is None:
                 raise
@@ -4533,6 +4627,7 @@ def _parallel_diff_results(
     new_budget: Callable[[bool], compat_backends.ItemBudget],
     admits: Callable[[], bool] = lambda: True,
     compiler_frontend: compat_backends.CompilerFrontend | None = None,
+    rerun: bool = False,
 ) -> Iterator[dict[str, object]]:
     """Bound admission, stop replenishing on failure, and retain running results."""
     trip_outcome = _memory_guard_trip_outcome if trip_outcome is None else trip_outcome
@@ -4579,7 +4674,11 @@ def _parallel_diff_results(
                 stopped = True
                 continue
             stopped |= result["guard_signal"] is not None
-            stopped |= fail_fast and result["status"] in _FAILURE_STATUSES
+            stopped |= (
+                fail_fast
+                and result["status"] in _FAILURE_STATUSES
+                and not (rerun and _first_run(result, jobs))
+            )
             yield result
         stopped |= trip_outcome() is not None
         if stopped:
@@ -4614,8 +4713,18 @@ def run_diff(
     oracle_version: str | None = None,
     tir_policy: compat_backends.ReplayPolicy | None = None,
     tir_sample: bool = False,
+    rerun_within_s: float | None = None,
 ) -> dict:
+    """``rerun_within_s`` lets a mismatch from a parallel run run once more,
+    at one job, inside that many seconds of this process. None lets none run."""
     admission = _AdmissionDeadline.for_run(deadline_s, targets)
+    # The guard ends the gate on wall time, so the second runs use it too.
+    bounds = [
+        bound
+        for bound in (deadline_s, rerun_within_s)
+        if bound is not None and bound != math.inf
+    ]
+    rerun_admission = _AdmissionDeadline.for_run(min(bounds, default=None), targets)
     diff_output_layout.admit(
         os.environ,
         repo_root=_repo_root(),
@@ -4740,7 +4849,7 @@ def run_diff(
     suite_stop = worker_context.RawValue("i", 0)
     interrupted = worker_context.Event() if tir_policy is not None else None
 
-    def admits() -> bool:
+    def admits(admission: _AdmissionDeadline = admission) -> bool:
         return (interrupted is None or not interrupted.is_set()) and admission.admits()
 
     compat_backends.bind_suite_stop(suite_stop)
@@ -4779,6 +4888,77 @@ def run_diff(
                 os.environ.pop(sentinel_env_key, None)
             else:
                 os.environ[sentinel_env_key] = sentinel_env_previous
+
+    first_runs: dict[str, FirstRun] = {}
+
+    def run_at_one_job(
+        files: Iterable[Path],
+        admission: _AdmissionDeadline,
+        log_handle: io.TextIOBase | None,
+        aggregate_handle: io.TextIOBase | None,
+    ) -> None:
+        with (
+            tir_corpus(tir_policy, stop_admission=interrupted.set)
+            if tir_policy is not None and interrupted is not None
+            else contextlib.nullcontext()
+        ) as tir_reference:
+            for file_path in files:
+                if suite_trip_outcome() is not None or not admits(admission):
+                    break
+                first_run = first_runs.get(str(file_path))
+                _emit_line(f"[RUN] {file_path}", log_handle, echo=True)
+                payload = _diff_run_single(
+                    str(file_path),
+                    python_exe,
+                    build_profile,
+                    targets,
+                    compiler_target_python,
+                    admission.new_budget(build_only=file_path in builds),
+                    build_only=file_path in builds,
+                    tir_reference=tir_reference,
+                    compiler_frontend=compiler_frontend,
+                    first_run=first_run,
+                )
+                path = payload["path"]
+                status = payload["status"]
+                assert isinstance(path, str) and isinstance(status, str)
+                stopped_by = payload["guard_signal"]
+                assert stopped_by is None or isinstance(stopped_by, int)
+                if stopped_by is not None:
+                    defer_suite_signal(stopped_by, None)
+                if first_run is not None:
+                    reason = payload.get("failure_reason")
+                    assert reason is None or isinstance(reason, str)
+                    if not diff_results.decides(status, reason):
+                        # It compared nothing, so the first result stands.
+                        _emit_line(
+                            f"[{first_run.status.upper()}] {path} "
+                            f"(at one job: {status}, {reason})",
+                            log_handle,
+                            echo=True,
+                        )
+                        continue
+                if stopped_by is not None:
+                    signal_by_path[path] = stopped_by
+                record_tir(path, status, payload.get("tir"), log_handle)
+                duration_by_path[path] = float(payload["duration_s"])
+                results.append((path, status))
+                if log_handle is not None:
+                    _emit_line(f"[{status.upper()}] {path}", log_handle, echo=False)
+                if aggregate_handle is not None and (
+                    status != "pass" or _diff_log_passes()
+                ):
+                    _append_aggregate_log(
+                        aggregate_handle,
+                        path,
+                        status,
+                        payload["stdout"],
+                        payload["stderr"],
+                    )
+                if fail_fast and status in _FAILURE_STATUSES:
+                    break
+                if suite_trip_outcome() is not None:
+                    break
 
     try:
         if (
@@ -4843,58 +5023,10 @@ def run_diff(
                     )
         if jobs <= 1:
             with (
-                (
-                    tir_corpus(tir_policy, stop_admission=interrupted.set)
-                    if tir_policy is not None and interrupted is not None
-                    else contextlib.nullcontext()
-                ) as tir_reference,
                 _open_log_file(log_file) as log_handle,
+                _open_log_file(log_aggregate) as aggregate_handle,
             ):
-                with _open_log_file(log_aggregate) as aggregate_handle:
-                    for file_path in test_files:
-                        if suite_trip_outcome() is not None or not admits():
-                            break
-                        _emit_line(f"[RUN] {file_path}", log_handle, echo=True)
-                        payload = _diff_run_single(
-                            str(file_path),
-                            python_exe,
-                            build_profile,
-                            targets,
-                            compiler_target_python,
-                            admission.new_budget(build_only=file_path in builds),
-                            build_only=file_path in builds,
-                            tir_reference=tir_reference,
-                            compiler_frontend=compiler_frontend,
-                        )
-                        if payload["guard_signal"] is not None:
-                            defer_suite_signal(payload["guard_signal"], None)
-                            signal_by_path[payload["path"]] = payload["guard_signal"]
-                        path = payload["path"]
-                        status = payload["status"]
-                        assert isinstance(path, str) and isinstance(status, str)
-                        record_tir(path, status, payload.get("tir"), log_handle)
-                        duration_by_path[path] = float(payload["duration_s"])
-                        results.append((path, status))
-                        if log_handle is not None:
-                            _emit_line(
-                                f"[{status.upper()}] {path}",
-                                log_handle,
-                                echo=False,
-                            )
-                        if aggregate_handle is not None and (
-                            status != "pass" or _diff_log_passes()
-                        ):
-                            _append_aggregate_log(
-                                aggregate_handle,
-                                path,
-                                status,
-                                payload["stdout"],
-                                payload["stderr"],
-                            )
-                        if fail_fast and status in _FAILURE_STATUSES:
-                            break
-                        if suite_trip_outcome() is not None:
-                            break
+                run_at_one_job(test_files, admission, log_handle, aggregate_handle)
         else:
             if log_dir is not None:
                 try:
@@ -4926,13 +5058,7 @@ def run_diff(
                     executor_params = {
                         "mp_context": worker_context,
                         "initializer": _install_worker_state,
-                        "initargs": (
-                            (suite_stop, preview_failures, judge)
-                            if judge is not None
-                            else (suite_stop, True)
-                            if preview_failures
-                            else (suite_stop,)
-                        ),
+                        "initargs": (suite_stop, preview_failures, judge, jobs),
                     }
                     try:
                         executor_ctx = concurrent.futures.ProcessPoolExecutor(
@@ -4958,6 +5084,7 @@ def run_diff(
                             admits=admits,
                             new_budget=admission.new_budget,
                             compiler_frontend=compiler_frontend,
+                            rerun=rerun_within_s is not None,
                         ):
                             if result["guard_signal"] is not None:
                                 defer_suite_signal(result["guard_signal"], None)
@@ -4968,6 +5095,10 @@ def run_diff(
                             record_tir(path, status, result.get("tir"), log_handle)
                             duration_by_path[path] = float(result["duration_s"])
                             completed += 1
+                            if rerun_within_s is not None and (
+                                first_run := _first_run(result, jobs)
+                            ):
+                                first_runs[path] = first_run
                             results.append((path, status))
                             log_path = None
                             if log_dir is not None:
@@ -5025,6 +5156,20 @@ def run_diff(
                         raise RuntimeError(
                             "TIR workers exited without closing their corpus"
                         )
+                    if first_runs:
+                        # The pool has ended, so these run at one job.
+                        print(f"[RERUN AT ONE JOB] {len(first_runs)} test(s)")
+                        decided = len(results)
+                        run_at_one_job(
+                            [file for file in test_files if str(file) in first_runs],
+                            rerun_admission,
+                            log_handle,
+                            aggregate_handle,
+                        )
+                        # A program with no second verdict keeps its first.
+                        again = {path for path, _ in results[decided:]}
+                        for path in first_runs.keys() - again:
+                            del first_runs[path]
         _prune_orphan_diff_workers()
         _prune_orphan_build_helpers()
         _prune_backend_daemons()
@@ -5155,6 +5300,11 @@ def run_diff(
                     **({"build_only": True} if Path(path) in builds else {}),
                     "duration_s": duration_by_path[path],
                     **({"tir": tir_by_path[path]} if path in tir_by_path else {}),
+                    **(
+                        {"jobs": 1, "first_run": first_runs[path].row()}
+                        if path in first_runs
+                        else {}
+                    ),
                     **(
                         {"guard_signal": signal_by_path[path]}
                         if path in signal_by_path
@@ -5566,6 +5716,7 @@ if __name__ == "__main__":
                 warm_cache=args.warm_cache or _diff_warm_cache(),
                 deadline_s=args.deadline_s,
                 oracle_version=args.python_version,
+                rerun_within_s=_rerun_within(),
             )
         except (
             python_interpreter.PythonInterpreterError,

@@ -360,8 +360,12 @@ def gate_record(
     seconds: float | None,
     log: Path | None,
     backend_profile: LandingBackendCargoProfile | None = None,
+    passed_at_one_job: Mapping[str, str] | None = None,
 ) -> dict[str, object]:
-    """One passed gate: what ran, how long, and the counts its log shows."""
+    """One passed gate: what ran, how long, and the counts its log shows.
+
+    ``passed_at_one_job`` names each program that first failed at
+    more jobs."""
     text = ""
     if log is not None and log.is_file():
         text = log.read_text(encoding="utf-8", errors="replace")
@@ -376,6 +380,7 @@ def gate_record(
             if backend_profile is not None
             else {}
         ),
+        **({"passed_at_one_job": dict(passed_at_one_job)} if passed_at_one_job else {}),
     }
 
 
@@ -740,6 +745,10 @@ def commit_message(subject: str, receipt: Mapping[str, Any]) -> str:
             (f"Carried from base {str(carried)[:12]} " if carried else "Ran ")
             + str(gate["command"])
             + (f": {_counts_text(counts)}." if counts else ": exit 0.")
+        )
+        lines.extend(
+            f"Flaky: {program} {result}."
+            for program, result in (gate.get("passed_at_one_job") or {}).items()
         )
     # A fast landing pushes directly: no queue batch runs what it deferred, so
     # postsubmit on main is the only run left (HF-937).

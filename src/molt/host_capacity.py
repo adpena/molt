@@ -27,6 +27,10 @@ _CGROUP_MEMBERSHIP = Path("/proc/self/cgroup")
 # The memory a parent lets this process tree use: the memory guard exports
 # the tree cap it enforces.
 MEMORY_SLICE_ENV = "MOLT_HOST_MEMORY_SLICE_BYTES"
+# The jobs that a harness runs at once inside that slice and on these CPUs. It
+# sizes a compiler's workers. It never lowers a kill limit: a guard reads only
+# the slice, so one job may exceed its part while the whole tree fits.
+SHARED_JOBS_ENV = "MOLT_HOST_SHARED_JOBS"
 # Ad hoc or unowned pytest targets use this unit; registered commands and
 # local cohorts project their measured owning envelopes from the proof plan.
 DEFAULT_PYTEST_WORKER_MEMORY_GB = 2.5
@@ -66,6 +70,22 @@ def cpu_count(
         if quota is not None:
             count = max(1, min(count, int(quota)))
     return count
+
+
+def shared_jobs(environ: Mapping[str, str] | None = None) -> int:
+    """The jobs that share this process's capacity, itself included."""
+    source = os.environ if environ is None else environ
+    raw = source.get(SHARED_JOBS_ENV, "").strip()
+    if not raw:
+        return 1
+    if not raw.isdigit() or int(raw) <= 0:
+        raise ValueError(f"{SHARED_JOBS_ENV} must be a positive integer, got {raw!r}")
+    return int(raw)
+
+
+def job_cpu_count(environ: Mapping[str, str] | None = None) -> int:
+    """This job's part of the CPUs, for the workers of one compiler."""
+    return max(1, cpu_count() // shared_jobs(environ))
 
 
 # The macOS name of the core class a batch leaves to other host work. Apple
@@ -189,6 +209,17 @@ class MemoryCapacity:
     tree_limit_bytes: int | None = None
     # Both readings are the grant that the kernel holds this tree to.
     kernel_held: bool = False
+    # The jobs that share the allocation (``SHARED_JOBS_ENV``).
+    jobs: int = 1
+
+    @property
+    def job_bytes(self) -> tuple[int | None, int | None]:
+        """This job's part of ``bounded_bytes``, for the workers of one compiler."""
+        total, available = self.bounded_bytes
+        return (
+            None if total is None else total // self.jobs,
+            None if available is None else available // self.jobs,
+        )
 
     @property
     def bounded_bytes(self) -> tuple[int | None, int | None]:
@@ -213,12 +244,13 @@ def memory_capacity(environ: Mapping[str, str] | None = None) -> MemoryCapacity:
     total, available = sample
     held = isinstance(sample, KernelGrant)
     source = os.environ if environ is None else environ
+    jobs = shared_jobs(source)
     raw = source.get(MEMORY_SLICE_ENV, "").strip()
     if not raw:
-        return MemoryCapacity(total, available, kernel_held=held)
+        return MemoryCapacity(total, available, kernel_held=held, jobs=jobs)
     if not raw.isdigit() or int(raw) <= 0:
         raise ValueError(f"{MEMORY_SLICE_ENV} must be a positive integer, got {raw!r}")
-    return MemoryCapacity(total, available, int(raw), held)
+    return MemoryCapacity(total, available, int(raw), held, jobs)
 
 
 class KernelGrant(NamedTuple):
@@ -1485,7 +1517,8 @@ def _publish_grant(lock: Path, lease: Lease) -> tuple[Path, BinaryIO]:
         record.update(cgroup=lease.cgroup, limit_bytes=lease.limit_bytes)
     from molt.file_publication import atomic_write_bytes
 
-    atomic_write_bytes(directory / f"{name}.json", json.dumps(record).encode("utf-8"))
+    beside = directory / f"{name}.json"
+    atomic_write_bytes(beside, json.dumps(record).encode("utf-8"))
     path = directory / f"{name}.grant"
     if os.name == "nt":
         handle = open(path, "a+b")  # noqa: SIM115 - held for the body
@@ -1494,10 +1527,16 @@ def _publish_grant(lock: Path, lease: Lease) -> tuple[Path, BinaryIO]:
         return path, handle
     staging = directory / f"{name}.joining"
     handle = open(staging, "a+b")  # noqa: SIM115 - held for the body
-    if not _try_exclusive(handle):
+    try:
+        if not _try_exclusive(handle):
+            raise OSError(f"host-work grant {staging} is locked by another process")
+        os.replace(staging, path)
+    except BaseException:
+        # Readers find a record only beside its grant, so this one has no reader.
         handle.close()
-        raise OSError(f"host-work grant {staging} is locked by another process")
-    os.replace(staging, path)
+        staging.unlink(missing_ok=True)
+        beside.unlink(missing_ok=True)
+        raise
     return path, handle
 
 

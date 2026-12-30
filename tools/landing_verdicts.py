@@ -760,7 +760,7 @@ class DifferentialChanges:
             return None
         if present == programs:
             return gate
-        return replace(gate, command=(*gate.argv[: -len(programs)], *present))
+        return gate.comparing(present)
 
 
 def _parent_gate(

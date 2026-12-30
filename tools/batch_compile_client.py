@@ -281,17 +281,27 @@ class BatchCompileServerClient:
             self._stderr_error = exc
 
     def _request_remaining(
-        self, deadline: float, phase: str, *, allow_closing: bool
+        self,
+        deadline: float,
+        phase: str,
+        *,
+        allow_closing: bool,
+        clock: Callable[[], float] | None = None,
     ) -> float:
         if self._closing.is_set() and not allow_closing:
             raise RuntimeError("batch compile server is closing")
-        remaining = deadline - time.monotonic()
+        remaining = deadline - (clock or time.monotonic)()
         if remaining <= 0:
             raise TimeoutError(f"batch compile server {phase} timed out")
         return remaining
 
     def _write_request(
-        self, payload: bytes, deadline: float, *, allow_closing: bool
+        self,
+        payload: bytes,
+        deadline: float,
+        *,
+        allow_closing: bool,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         stdin = self._require_process().stdin
         if stdin is None:
@@ -299,7 +309,7 @@ class BatchCompileServerClient:
         pending = memoryview(payload)
         while pending:
             remaining = self._request_remaining(
-                deadline, "request write", allow_closing=allow_closing
+                deadline, "request write", allow_closing=allow_closing, clock=clock
             )
             try:
                 written = os.write(stdin.fileno(), pending)
@@ -317,10 +327,16 @@ class BatchCompileServerClient:
                 raise OSError("batch compile stdin write made no progress")
             pending = pending[written:]
 
-    def _readline(self, deadline: float, *, allow_closing: bool = False) -> str:
+    def _readline(
+        self,
+        deadline: float,
+        *,
+        allow_closing: bool = False,
+        clock: Callable[[], float] | None = None,
+    ) -> str:
         while True:
             remaining = self._request_remaining(
-                deadline, "response", allow_closing=allow_closing
+                deadline, "response", allow_closing=allow_closing, clock=clock
             )
             try:
                 item = self._response_queue.get(timeout=min(remaining, 0.05))
@@ -351,7 +367,9 @@ class BatchCompileServerClient:
         params: dict[str, object] | None = None,
         env_overrides: Mapping[str, str] | None = None,
         timeout: float,
+        deadline_clock: Callable[[], float] | None = None,
     ) -> BatchCompileResponse:
+        """``deadline_clock`` measures ``timeout`` in place of wall time."""
         deadline = time.monotonic() + max(0.0, timeout)
         if self._closing.is_set():
             raise RuntimeError("batch compile server is closing")
@@ -369,7 +387,15 @@ class BatchCompileServerClient:
             request_started_at_ns = time.monotonic_ns()
             try:
                 response = self._request(
-                    op, params=params, env_overrides=env_overrides, deadline=deadline
+                    op,
+                    params=params,
+                    env_overrides=env_overrides,
+                    deadline=(
+                        deadline
+                        if deadline_clock is None
+                        else deadline_clock() + max(0.0, timeout)
+                    ),
+                    clock=deadline_clock,
                 )
             except Exception as exc:
                 request_finished_at_ns = time.monotonic_ns()
@@ -402,8 +428,11 @@ class BatchCompileServerClient:
         env_overrides: Mapping[str, str] | None = None,
         deadline: float,
         allow_closing: bool = False,
+        clock: Callable[[], float] | None = None,
     ) -> dict[str, object]:
-        self._request_remaining(deadline, "request", allow_closing=allow_closing)
+        self._request_remaining(
+            deadline, "request", allow_closing=allow_closing, clock=clock
+        )
         if self._poisoned:
             raise RuntimeError(
                 "batch compile server protocol state is unsynchronized; restart required"
@@ -425,14 +454,16 @@ class BatchCompileServerClient:
         ).encode("ascii")
         try:
             try:
-                self._write_request(payload, deadline, allow_closing=allow_closing)
+                self._write_request(
+                    payload, deadline, allow_closing=allow_closing, clock=clock
+                )
             except TimeoutError:
                 raise
             except OSError as exc:
                 raise RuntimeError(
                     f"failed to write batch compile request: {exc}"
                 ) from exc
-            raw = self._readline(deadline, allow_closing=allow_closing)
+            raw = self._readline(deadline, allow_closing=allow_closing, clock=clock)
         except BaseException:
             # Even a failed write can leave a prefix of the line in the server.
             # Reusing that connection would destroy request/response correlation.

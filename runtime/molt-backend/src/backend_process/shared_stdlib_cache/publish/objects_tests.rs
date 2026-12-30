@@ -5,6 +5,28 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NONCE: AtomicU64 = AtomicU64::new(0);
 
+/// The cache production admits, so no test states an authority of its own.
+fn admitted_cache(archive: &std::path::Path) -> NativeObjectCache {
+    let manifest = serde_json::json!({
+        "schema": "stdlib-manifest-v2-archive",
+        "artifact_kind": "archive",
+        "cache_key": "program",
+        "compiler_fingerprint": "compiler-a",
+        "target_triple": null,
+    })
+    .to_string();
+    NativeObjectCache::for_archive(
+        &Default::default(),
+        &Default::default(),
+        archive,
+        Some("program"),
+        Some(&manifest),
+        None,
+    )
+    .unwrap()
+    .expect("a request with a manifest reuses objects")
+}
+
 fn cache() -> NativeObjectCache {
     let cache_root = std::env::temp_dir().join(format!(
         "molt-stdlib-objects-{}-{}",
@@ -13,11 +35,8 @@ fn cache() -> NativeObjectCache {
     ));
     NativeObjectCache {
         object_root: cache_root.join("objects"),
-        cache_root,
-        authority: ObjectAuthority::from_manifest(&serde_json::json!({"compiler_fingerprint": "compiler-a", "cache_variant": "profile=dev;codegen_env=a", "executing_backend_sha256": "binary-a", "effective_codegen": "isa-a"})).unwrap(),
-        executable: std::env::current_exe().unwrap(),
-        stamp: ExecutableStamp::of(&std::env::current_exe().unwrap()).unwrap(),
         product: None,
+        ..admitted_cache(&cache_root.join("stdlib.a"))
     }
 }
 
@@ -173,14 +192,17 @@ fn complete_job_key_tracks_every_context_family_and_compilation_input() {
         cache.input_key(&changed).unwrap(),
         "layout changes must reemit metadata"
     );
-    for field in [
-        "compiler_fingerprint",
-        "cache_variant",
-        "executing_backend_sha256",
-        "effective_codegen",
-    ] {
-        let mut changed_authority: serde_json::Value =
-            serde_json::from_str(&cache.authority.manifest).unwrap();
+    let authority: serde_json::Value = serde_json::from_str(&cache.authority.manifest).unwrap();
+    let fields = authority.as_object().unwrap();
+    assert!(
+        ["executing_backend_product", "executing_backend_sha256"]
+            .iter()
+            .any(|field| fields.contains_key(*field)),
+        "the authority names the executing compiler"
+    );
+    assert!(fields.contains_key("effective_codegen"));
+    for field in fields.keys() {
+        let mut changed_authority = authority.clone();
         changed_authority[field] = serde_json::json!("changed");
         let other = NativeObjectCache {
             object_root: cache.object_root.clone(),
@@ -454,6 +476,10 @@ fn constituent_key_binds_actual_emitter_and_presence_gated_pass_inputs() {
         (BackendEnv::MOLT_DISABLE_SPLIT_FIELD_DEFOREST, ""),
         (BackendEnv::MOLT_BACKEND_ENABLE_VERIFIER, "1"),
         (BackendEnv::MOLT_LLVM_OPT_LEVEL, "O1"),
+        (
+            BackendEnv::MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        ),
     ] {
         let mut changed = roundtrip(&original);
         changed.codegen_environment = NativeCodegenEnvironment::from_lookup(|setting| {

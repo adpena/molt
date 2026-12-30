@@ -411,6 +411,7 @@
     "tests/test_harness_memory_guard.py",
     "tests/test_memory_guard_tool.py",
     "src/molt/host_capacity.py",
+    "src/molt/lease_cgroup.py",
     "src/molt/pytest_capacity_plugin.py",
     "src/molt/pytest_junit.py",
     "tests/test_host_capacity.py",
@@ -1404,6 +1405,7 @@
         "tests/differential/basic/arith.py",
         "tests/test_harness_memory_guard.py",
         "src/molt/host_capacity.py",
+        "src/molt/lease_cgroup.py",
         "src/molt/pytest_capacity_plugin.py",
         "tests/cli/test_cli_import_collection.py",
         "tests/cli/test_source_extension_*.py",
@@ -11240,6 +11242,7 @@
         "gates": [],
         "globs": [
           "src/molt/host_capacity.py",
+          "src/molt/lease_cgroup.py",
           "src/molt/host_process_policy.py",
           "src/molt/host_process_policy.json",
           "src/molt/pytest_capacity_plugin.py",

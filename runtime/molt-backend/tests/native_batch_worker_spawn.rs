@@ -446,14 +446,13 @@ fn native_batch_worker_spawn_path_batches_shared_stdlib_cache_object() {
 "#;
     write_lease(&ir_path, program);
 
-    let manifest = |cache_key: &str, opt_level: &str, provenance: &str| {
+    let manifest = |cache_key: &str, provenance: &str| {
         serde_json::json!({
         "schema": "stdlib-manifest-v2-archive", "artifact_kind": "archive", "cache_key": cache_key,
-        "cache_variant": format!("profile=test;codegen_env=test-{opt_level}"),
         "compiler_fingerprint": provenance, "target_triple": null,
     }).to_string()
     };
-    let manifest_for = |cache_key: &str, opt_level: &str| manifest(cache_key, opt_level, "test");
+    let manifest_for = |cache_key: &str| manifest(cache_key, "test");
     let product_command = |backend: &Path,
                            destination: &Path,
                            cache_key: &str,
@@ -477,7 +476,7 @@ fn native_batch_worker_spawn_path_batches_shared_stdlib_cache_object() {
             .env("MOLT_BACKEND_OPT_LEVEL", opt_level)
             .env(
                 "MOLT_STDLIB_CACHE_MANIFEST",
-                manifest(cache_key, opt_level, provenance),
+                manifest(cache_key, provenance),
             )
             .env("MOLT_BACKEND_COMPILER_FINGERPRINT", provenance)
             .env("MOLT_STDLIB_MODULES", "[\"sys\"]")
@@ -559,7 +558,7 @@ fn native_batch_worker_spawn_path_batches_shared_stdlib_cache_object() {
         std::fs::read_to_string(stdlib_path.with_extension("manifest.json"))
             .expect("shared stdlib manifest sidecar")
             .trim(),
-        manifest_for(initial_key.as_str(), "speed")
+        manifest_for(initial_key.as_str())
     );
     let partition_manifest = std::fs::read_to_string(stdlib_path.with_extension("partition.json"))
         .expect("shared stdlib partition manifest sidecar");
@@ -725,7 +724,7 @@ fn native_batch_worker_spawn_path_batches_shared_stdlib_cache_object() {
             std::fs::read_to_string(archive_for(&refreshed_key).with_extension("manifest.json"))
                 .unwrap()
                 .trim(),
-            manifest(&refreshed_key, "speed", "fixture-only-refresh")
+            manifest(&refreshed_key, "fixture-only-refresh")
         );
         assert_eq!(content_entries(), 1);
     }
@@ -866,7 +865,7 @@ fn native_batch_worker_spawn_path_batches_shared_stdlib_cache_object() {
     write_lease(&ir_path, program);
 
     // This switch was absent from the old CLI digest. Keep the same manifest
-    // variant to prove that the actual inherited worker input invalidates reuse.
+    // to prove that the actual inherited worker input invalidates reuse.
     let emitter_output = run_backend(
         &tmp.path().join("changed-emitter.a"),
         emitter_key.as_str(),
@@ -883,7 +882,7 @@ fn native_batch_worker_spawn_path_batches_shared_stdlib_cache_object() {
         "actual emitter switch must invalidate both constituent keys: {emitter_stderr}"
     );
 
-    // Effective codegen settings and their canonical manifest change together.
+    // The job carries the codegen settings; the manifest does not repeat them.
     // Identical IR cannot admit the prior speed-optimized object generation.
     let changed_output = run_backend(
         &tmp.path().join("changed-codegen.a"),

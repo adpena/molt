@@ -113,6 +113,10 @@ class RunLimit:
         """The longest the run's try can still last; None for another client."""
         return None if self.arm is None else self.arm.clock.bound_left()
 
+    def run_left(self) -> float | None:
+        """The run seconds that the run's try has left; None for another client."""
+        return None if self.arm is None else self.arm.clock.run_left()
+
     def keep_place(
         self, transport: cross_run.SSHTransport, phase: TryPhase, record: dict
     ) -> None:
@@ -2168,6 +2172,8 @@ def start(
             record["cost_seconds"] = estimate
         if (bound := getattr(args, "limit", RunLimit()).bound_left()) is not None:
             record["try_seconds_left"] = bound
+        if (left := getattr(args, "limit", RunLimit()).run_left()) is not None:
+            record["try_run_seconds_left"] = left
         record_path = run_root / "run.json"
         if landing is not None:
             record["landing"] = landing
@@ -5214,6 +5220,7 @@ def worker(record_path: Path) -> int:
         # child closes before its source use and then this host lease.
         atexit.register(release_host_lock)
         phases.report(TryPhase.ADMITTED, "")
+        admitted = time.monotonic()
         if inherited_slot:
             retain_linux_slot(stage, lock)
             write_json(stage / "worker-slot.json", slot.index)
@@ -5330,6 +5337,8 @@ def worker(record_path: Path) -> int:
                 if (bound := record.get("try_seconds_left")) is not None:
                     # The host has one monotonic clock for all its processes.
                     argv.extend(("--ends-at", str(started + bound)))
+                if (left := record.get("try_run_seconds_left")) is not None:
+                    argv.extend(("--run-ends-at", str(admitted + left)))
             with cell_resources(
                 record, cell, purpose, argv, child, phases.report, memory_custody
             ) as lease_cgroup:

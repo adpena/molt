@@ -24,7 +24,7 @@ fn daemon_request_with_env_preserves_user_entry_archive() {
         .join("stdlib.a");
     let manifest = serde_json::json!({
         "schema": "stdlib-manifest-v2-archive", "artifact_kind": "archive",
-        "cache_key": stdlib_key, "cache_variant": "test",
+        "cache_key": stdlib_key,
         "compiler_fingerprint": "test", "target_triple": null,
     })
     .to_string();
@@ -430,7 +430,7 @@ fn concurrent_builds_of_one_shared_stdlib_entry_compile_it_once() {
         .join("stdlib.a");
     let manifest = serde_json::json!({
         "schema": "stdlib-manifest-v2-archive", "artifact_kind": "archive",
-        "cache_key": stdlib_key, "cache_variant": "test",
+        "cache_key": stdlib_key,
         "compiler_fingerprint": "test", "target_triple": null,
     })
     .to_string();
