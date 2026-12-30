@@ -1170,6 +1170,7 @@ impl<H: Host> Scan<'_, H> {
         let index = lexer.formatted.len() - 1;
         let string = &lexer.formatted[index];
         let (quote, size, raw, spec) = (string.quote, string.size, string.raw, string.spec);
+        let in_field = string.depth > 0;
         let (letter, middle, end) = (string.letter(), string.middle_kind(), string.end_kind());
 
         let byte = self.next()?;
@@ -1231,7 +1232,8 @@ impl<H: Host> Scan<'_, H> {
                 }
                 Some(b'}') if named => return Ok(self.lexer.give(middle)),
                 Some(b'}') => {
-                    if spec || self.peek()? != Some(b'}') {
+                    // Inside a field the first brace closes it.
+                    if spec || in_field || self.peek()? != Some(b'}') {
                         self.close_text(byte);
                         return Ok(self.lexer.give(middle));
                     }

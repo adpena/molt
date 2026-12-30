@@ -141,6 +141,27 @@ fn lines_blocks_and_strings_match_cpython() {
 }
 
 #[test]
+fn a_brace_after_a_nested_field_closes_the_outer_field() {
+    for (minor, letter, middle, end) in [
+        (12, 'f', Kind::FstringMiddle, Kind::FstringEnd),
+        (15, 'f', Kind::FstringMiddle, Kind::FstringEnd),
+        (15, 't', Kind::TstringMiddle, Kind::TstringEnd),
+    ] {
+        let rows = tokens(minor, &format!("{letter}\"{{x:{{y}}}}}}}}\"\n"), true);
+        expect(
+            &rows[6..11],
+            &[
+                (Kind::Op, "}", (1, 7), (1, 8)),
+                (middle, "", (1, 8), (1, 8)),
+                (Kind::Op, "}", (1, 8), (1, 9)),
+                (middle, "}", (1, 9), (1, 10)),
+                (end, "\"", (1, 11), (1, 12)),
+            ],
+        );
+    }
+}
+
+#[test]
 fn versions_differ_where_cpython_differs() {
     let kinds = |minor, source| -> Vec<Kind> {
         tokens(minor, source, false)
