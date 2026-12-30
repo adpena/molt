@@ -95,6 +95,18 @@ for finder in finders:
             sys.modules[name] = saved
     sys.meta_path.insert(at, finder)
 
+# `sys` and `builtins` do not initialize twice. A second module has what the
+# definition holds, without the state of the interpreter.
+for name in ("sys", "builtins"):
+    saved = sys.modules.pop(name)
+    try:
+        again = __import__(name)
+        held = sys.modules.get(name) is again
+    finally:
+        sys.modules[name] = saved
+    print(name, again is saved, held, again.__doc__ == saved.__doc__, again.__spec__.name)
+    print([key in vars(again) for key in ("exit", "path", "modules", "len", "int", "open")])
+
 # An import runs a member that the program replaced, in a class or an instance.
 name = package.__name__ + ".plain"
 entry = sys.path_importer_cache[package.__path__[0]]

@@ -665,8 +665,77 @@ fn module_of_spec(py: &PyToken<'_>, name: u64) -> u64 {
     }
 }
 
-/// `BuiltinImporter.create_module`. `sys` and `builtins` cannot initialize
-/// twice, so `_imp.create_builtin` returns the module that `sys.modules` holds.
+/// `sys` or `builtins` for a program that took it out of `sys.modules`. Neither
+/// initializes twice: `_imp.create_builtin` puts a new module there, with a copy
+/// of what the module's definition holds. The state of the interpreter is no
+/// part of that: of `sys` only its functions are there, and `builtins` lacks
+/// `open`, which `_io` adds, and what `site` adds. A value names its module; one
+/// without a module is a constant of `builtins`. The copy comes from what the
+/// interpreter's module holds now, so it lacks a function that the program
+/// replaced there and has a constant that the program added.
+fn core_module_again(
+    py: &PyToken<'_>,
+    role: crate::builtins::module_table::ModuleNamespaceRole,
+    own: &str,
+    name: u64,
+) -> Option<u64> {
+    use crate::builtins::exceptions::ExceptionValue;
+    use crate::builtins::module_table::{self, ModuleNamespaceRole};
+    use crate::object::ops_dict::{DictSnapshotKind, dict_snapshot};
+    let state_is_apart = role == ModuleNamespaceRole::Sys;
+    let source = if state_is_apart {
+        let sys = crate::builtins::modules::interpreter_sys_module(py)?;
+        unsafe { crate::module_dict_bits(obj_from_bits(sys).as_ptr()?) }
+    } else {
+        module_table::interpreter_builtins_dictionary(py)?
+    };
+    let source = obj_from_bits(source).as_ptr()?;
+    let modules = obj_from_bits(module_table::existing_module_dictionary(py)?).as_ptr()?;
+    let module = ExceptionValue::adopt(py, module_of_spec(py, name));
+    let target = unsafe { crate::module_dict_bits(obj_from_bits(module.bits()).as_ptr()?) };
+    let target = obj_from_bits(target).as_ptr()?;
+    // The text of an attribute, `Some(None)` where it is absent, None: an error.
+    let read = |object: u64, attribute: crate::NameId| match crate::lookup_attribute(
+        py,
+        object,
+        attribute.bits(py),
+    ) {
+        crate::AttributeLookup::Found(bits) => {
+            let value = ExceptionValue::adopt(py, bits);
+            Some(string_obj_to_owned(obj_from_bits(value.bits())))
+        }
+        crate::AttributeLookup::Missing => Some(None),
+        crate::AttributeLookup::Error => None,
+    };
+    let entries = unsafe { dict_snapshot(py, source, DictSnapshotKind::Entries) }?;
+    for &[key, value] in entries.as_chunks::<2>().0 {
+        let is_function = obj_from_bits(value)
+            .as_ptr()
+            .is_some_and(|ptr| unsafe { object_type_id(ptr) } == crate::TYPE_ID_FUNCTION);
+        let defined = match read(value, crate::NameId::DunderModule)? {
+            Some(module) if module != own => false,
+            Some(_) if is_function => {
+                read(value, crate::NameId::DunderName)? == string_obj_to_owned(obj_from_bits(key))
+            }
+            _ => !state_is_apart && !is_function,
+        };
+        if defined && !unsafe { crate::dict_set_in_place(py, target, key, value) } {
+            return None;
+        }
+    }
+    let none = MoltObject::none().bits();
+    let doc = crate::NameId::DunderDoc.bits(py);
+    let made = unsafe {
+        let text = crate::dict_get_in_place(py, source, doc).ok()?;
+        crate::dict_set_in_place(py, target, doc, text.unwrap_or(none))
+            && crate::dict_set_in_place(py, target, crate::NameId::DunderSpec.bits(py), none)
+            && crate::dict_set_in_place(py, modules, name, module.bits())
+    };
+    made.then(|| module.into_bits())
+}
+
+/// `BuiltinImporter.create_module`. For `sys` and `builtins` it returns the
+/// module that `sys.modules` holds.
 pub(crate) fn molt_importlib_importer_create_module_attached_body(
     _py: &crate::PyToken<'_>,
     spec_bits: u64,
@@ -700,15 +769,14 @@ pub(crate) fn molt_importlib_importer_create_module_attached_body(
                 none,
             );
         };
-        if matches!(
-            ModuleNamespaceRole::from_name(&text),
-            Some(ModuleNamespaceRole::Sys | ModuleNamespaceRole::Builtins)
-        ) {
-            match module_lookup(py, &text) {
-                Ok(Some(module)) => return module,
-                Ok(None) => {}
-                Err(error) => return error,
-            }
+        if let Some(role @ (ModuleNamespaceRole::Sys | ModuleNamespaceRole::Builtins)) =
+            ModuleNamespaceRole::from_name(&text)
+        {
+            return match module_lookup(py, &text) {
+                Ok(Some(module)) => module,
+                Ok(None) => core_module_again(py, role, &text, name.bits()).unwrap_or(none),
+                Err(error) => error,
+            };
         }
         let module = module_of_spec(py, name.bits());
         if exception_pending(py) {
