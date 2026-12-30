@@ -1,7 +1,6 @@
 """Purpose: a generic class, function and alias run in the frame of their type parameter scope."""
 
 import sys
-import traceback
 
 writes_reach_the_scope = sys.version_info >= (3, 13)
 
@@ -13,6 +12,13 @@ def chain(depth):
         names.append((frame.f_code.co_name, frame.f_lineno))
         frame = frame.f_back
     return names
+
+
+def entries(error):
+    link = error.__traceback__
+    while link is not None:
+        yield link.tb_frame.f_code.co_name, link.tb_lineno
+        link = link.tb_next
 
 
 def look(tag, value=None):
@@ -116,7 +122,7 @@ print(next(walk).__name__)
 try:
     next(walk)
 except LookupError as error:
-    print([entry.name for entry in traceback.extract_tb(error.__traceback__)])
+    print([name for name, _ in entries(error)])
 
 
 # The scope's names are the locals of that frame, for the builtins as well.
@@ -180,8 +186,8 @@ def report(tag, make):
         make()
     except Exception as error:
         print(tag, type(error).__name__)
-        for entry in traceback.extract_tb(error.__traceback__):
-            print("  ", entry.name, entry.lineno, entry.line)
+        for name, line in entries(error):
+            print("  ", name, line)
         print("  below", chain(1))
 
 

@@ -188,6 +188,26 @@ pub fn index_c_int_from_obj(_py: &CoreGilToken, bits: u64) -> Option<i32> {
     }
 }
 
+/// A `dir_fd` argument: `Ok(None)` for `None`, else the descriptor.
+#[cfg(not(feature = "stdlib_path"))]
+pub fn dir_fd_from_obj(_py: &CoreGilToken, bits: u64) -> Result<Option<i32>, u64> {
+    if obj_from_bits(bits).is_none() {
+        return Ok(None);
+    }
+    let py = unsafe { crate::PyToken::from_attached_context(_py.attached_context()) };
+    crate::builtins::numbers::dir_fd_from_obj(py, bits)
+        .map(Some)
+        .ok_or_else(|| MoltObject::none().bits())
+}
+
+/// CPython's `path_t` with `allow_fd`. `Ok(None)` says that `bits` is a path.
+#[cfg(all(unix, not(feature = "stdlib_path")))]
+pub fn descriptor_of_path_argument(_py: &CoreGilToken, bits: u64) -> Result<Option<i32>, u64> {
+    let py = unsafe { crate::PyToken::from_attached_context(_py.attached_context()) };
+    crate::builtins::numbers::descriptor_of_path_argument(py, bits)
+        .map_err(|()| MoltObject::none().bits())
+}
+
 /// CPython's `Py_off_t` argument converter (lseek pos, truncate length).
 #[cfg(not(feature = "stdlib_path"))]
 pub fn index_off_t_from_obj(_py: &CoreGilToken, bits: u64) -> Option<i64> {

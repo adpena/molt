@@ -1253,6 +1253,7 @@ macro_rules! attached_word_targets {
         AnyBuiltin(a0) -> u64 = "molt_any_builtin__molt_context_afedb655e4762d16",
         ArrayAppend(a0, a1) -> u64 = "molt_array_append__molt_context_afedb655e4762d16",
         ArrayBufferInfo(a0) -> u64 = "molt_array_buffer_info__molt_context_afedb655e4762d16",
+        ArrayConcat(a0, a1, a2) -> u64 = "molt_array_concat__molt_context_afedb655e4762d16",
         ArrayCount(a0, a1) -> u64 = "molt_array_count__molt_context_afedb655e4762d16",
         ArrayDeclareBuffer(a0) -> u64 = "molt_array_declare_buffer__molt_context_afedb655e4762d16",
         ArrayDelitem(a0, a1) -> u64 = "molt_array_delitem__molt_context_afedb655e4762d16",

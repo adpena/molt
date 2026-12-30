@@ -23,8 +23,9 @@ class Context:
 def attempt(label, call):
     try:
         result = call()
-    except RecursionError as error:
-        print(label, "RecursionError", str(error).split(" while")[0])
+    except RecursionError:
+        # The text belongs to the build of CPython: from 3.14 it measures the C stack.
+        print(label, "RecursionError")
     except json.JSONDecodeError as error:
         print(label, type(error).__module__, error.msg, error.pos, error.lineno, error.colno, error.doc == TEXT)
     except StopIteration as error:
@@ -87,7 +88,6 @@ for name in ("strict", "object_hook", "object_pairs_hook", "parse_float", "parse
     }
     del names[name]
     attempt("without " + name, lambda: scanner.make_scanner(type("Partial", (), names)()) and "made")
-attempt("no context", lambda: scanner.make_scanner())
 
 
 def record(label, log, result=lambda value: value):

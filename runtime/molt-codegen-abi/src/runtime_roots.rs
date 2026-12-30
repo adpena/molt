@@ -53,6 +53,16 @@ impl ImporterEntry {
     }
 }
 
+/// The entry that reduces an object of the runtime, when the reduction imports
+/// a module (`reduction_of` in `runtime_abi.toml`).
+#[derive(Clone, Copy, Debug)]
+pub struct ReductionEntry {
+    /// The symbol of the entry that makes the object.
+    pub maker: &'static str,
+    pub symbol: &'static str,
+    pub entry: RuntimeCallable,
+}
+
 macro_rules! runtime_roots {
     ($($id:ident => $name:literal [$($caller:ident),*],)+) => {
         /// The module registry records this ordinal, never a process address.
@@ -119,6 +129,23 @@ macro_rules! runtime_imports {
                     $(Self::$entry => &[$(RuntimeRoot::$root),+],)+
                     _ => &[],
                 }
+            }
+        }
+    };
+}
+
+macro_rules! runtime_reductions {
+    ($($maker:ident => $entry:ident,)+) => {
+        impl RuntimeCallable {
+            /// The reduction of the object that the entry `maker` makes. The
+            /// reduction of any object calls it for that object.
+            pub fn reduction_of(maker: &str) -> Option<&'static ReductionEntry> {
+                const ROWS: &[ReductionEntry] = &[$(ReductionEntry {
+                    maker: stringify!($maker),
+                    symbol: stringify!($entry),
+                    entry: RuntimeCallable::$entry,
+                }),+];
+                ROWS.iter().find(|row| row.maker == maker)
             }
         }
     };

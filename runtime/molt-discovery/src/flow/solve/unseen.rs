@@ -22,6 +22,11 @@ impl Solver<'_> {
         if self.kind[object as usize] == Kind::Module {
             self.observe_held_globals(object);
         }
+        if self.kind[object as usize] == Kind::Container
+            && let Some(&unknown) = self.derived.get(&Derived::UnknownEntry(object))
+        {
+            self.open(unknown);
+        }
         self.demand_all(object);
         self.reorder(object);
         if object == self.every_locals {
@@ -280,31 +285,33 @@ impl Solver<'_> {
         });
     }
 
-    pub(super) fn loader(&mut self, native: u32) -> &mut Loader {
-        self.runtime_imports.entry(native).or_insert_with(|| {
-            match RuntimeRoot::imported_by(self.names.text(native)) {
-                [] => Loader::Unrooted,
-                roots => Loader::Pending(roots),
-            }
-        })
-    }
-
     /// The modules that the runtime loads for `native` are live.
     pub(super) fn reach(&mut self, native: u32) {
         if let Some(observed) = &mut self.observed {
             observed.insert(native);
         }
-        if native == self.words.template {
-            self.makes_template = true;
-            self.reduce_templates();
-            return;
-        }
-        let state = self.loader(native);
-        let Loader::Pending(roots) = *state else {
-            return;
+        let (roots, reduction) = match self.runtime_imports.get(&native) {
+            Some(Loader::Active | Loader::Unrooted) => return,
+            Some(&Loader::Pending(roots)) => (roots, None),
+            None => {
+                let symbol = self.names.text(native);
+                (
+                    RuntimeRoot::imported_by(symbol),
+                    RuntimeCallable::reduction_of(symbol),
+                )
+            }
         };
         // Mark active before resolving. A provider may request this entry.
-        *state = Loader::Active;
+        let state = if roots.is_empty() {
+            Loader::Unrooted
+        } else {
+            Loader::Active
+        };
+        self.runtime_imports.insert(native, state);
+        if let Some(row) = reduction {
+            let entry = self.names.id(row.symbol);
+            self.reductions.push(entry);
+        }
         let outer = std::mem::replace(&mut self.rooted, native);
         for root in roots {
             let name = self.names.id(root.name());
@@ -313,16 +320,19 @@ impl Solver<'_> {
             }
         }
         self.rooted = outer;
-        self.reduce_templates();
+        self.reduce_made();
     }
 
     /// The reduction of an object calls the reduction of its own type. So a
-    /// program that makes a template and reduces an object can call the
-    /// template's, which imports a module.
-    fn reduce_templates(&mut self) {
+    /// program that reduces an object can call the reduction of each object
+    /// that it makes, and that one can import a module.
+    fn reduce_made(&mut self) {
         let reduces = |method| matches!(self.runtime_imports.get(method), Some(Loader::Active));
-        if self.makes_template && self.rooted_methods.values().any(reduces) {
-            self.reach(self.words.template_reduce);
+        if self.reductions.is_empty() || !self.rooted_methods.values().any(reduces) {
+            return;
+        }
+        for entry in std::mem::take(&mut self.reductions) {
+            self.reach(entry);
         }
     }
 
@@ -437,7 +447,7 @@ impl Solver<'_> {
             return self.find_native(finder, arguments, dst).reaches(dst);
         }
         if import_callable(identity).is_some() {
-            return self.import_call(identity, calls::Operands::new(NONE, arguments), dst, from);
+            return self.import_call(identity, NONE, arguments, dst, from);
         }
         let rows = &self.arguments[arguments.range()];
         match identity {
@@ -706,13 +716,15 @@ impl Solver<'_> {
     pub(super) fn import_call(
         &mut self,
         identity: PythonIdentity,
-        mut rows: calls::Operands,
+        receiver: u32,
+        arguments: Run,
         dst: u32,
         from: u32,
     ) -> bool {
         let Some(callable) = import_callable(identity) else {
             return false;
         };
+        let mut rows = calls::Operands::new(receiver, arguments);
         let mut bound: Vec<(ImportArgumentRole, u32)> = Vec::new();
         let mut next = Some(0usize);
         let mut expanded = false;
@@ -750,9 +762,15 @@ impl Solver<'_> {
                 .find(|row| row.0 == role)
                 .map_or(NONE, |row| row.1)
         };
-        let name = role(ImportArgumentRole::Name);
+        // Expansion still leaves the other roles unresolved. Preserve
+        // every concrete leading name alongside that open import site.
+        let mut name = role(ImportArgumentRole::Name);
         if name == NONE {
-            return false;
+            if !expanded || callable.argument_roles.first() != Some(&ImportArgumentRole::Name) {
+                return false;
+            }
+            let keyword = (!callable.positional_only).then(|| callable.parameter_names[0]);
+            name = self.first_parameter(arguments, keyword);
         }
         let fallback = role(ImportArgumentRole::Fallback);
         if fallback != NONE {

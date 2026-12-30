@@ -162,6 +162,8 @@ class _Registry(NamedTuple):
     names: Mapping[str, str]
     declarations: Mapping[str, tuple[str, ...]]
     methods: Mapping[str, str]
+    # The entry that reduces an object, by the entry that makes the object.
+    reductions: Mapping[str, str]
     # The roots in registry order. Only a completion needs a root without callers.
     callers: Mapping[str, list[str]]
     completions: Mapping[str, tuple[CompletionStep, ...]]
@@ -177,6 +179,8 @@ def _registry(entries: list[IntrinsicEntry]) -> _Registry:
     names = load_names()
     declarations: dict[str, tuple[str, ...]] = {}
     methods: dict[str, str] = {}
+    reductions: dict[str, str] = {}
+    makers = {row.get("runtime_name") for row in data["import"]}
     for kind in ("import", "runtime_callable"):
         for item in data[kind]:
             symbol = item["name"]
@@ -195,6 +199,18 @@ def _registry(entries: list[IntrinsicEntry]) -> _Registry:
                         f"invalid or duplicate rooted object method {symbol}: {member}"
                     )
                 methods[symbol] = member
+            if "reduction_of" in item:
+                maker = item["reduction_of"]
+                if (
+                    kind != "runtime_callable"
+                    or "runtime_roots" not in item
+                    or maker not in makers
+                    or maker in reductions
+                ):
+                    raise ValueError(
+                        f"invalid or duplicate object reduction {symbol}: {maker}"
+                    )
+                reductions[maker] = symbol
             if "runtime_roots" not in item:
                 continue
             roots = item["runtime_roots"]
@@ -239,6 +255,9 @@ def _registry(entries: list[IntrinsicEntry]) -> _Registry:
         for module, steps in completions.items()
         for step in steps
     )
+    roots_payload += "".join(
+        f"\n{maker}\treduction\t{symbol}" for maker, symbol in reductions.items()
+    )
     manifest = "".join(f"{e.name}\t{e.symbol}\t{e.arity}\n" for e in entries)
     return _Registry(
         frozenset(data.get("non_runtime_callable_intrinsic", ())),
@@ -252,6 +271,7 @@ def _registry(entries: list[IntrinsicEntry]) -> _Registry:
         names,
         declarations,
         methods,
+        reductions,
         dict(sorted(callers.items())),
         completions,
         _importers(data, _pinned_function_rows(pinned_entries)),
@@ -1207,6 +1227,9 @@ def _render_runtime_roots_rs(registry: _Registry) -> str:
         rows = compiled if symbol in registry.compiled_only else called
         rows.append(f"    {symbol} => [{roots}]{selector},\n")
     lines.extend(["    compiled {\n", *compiled, "    }\n", *called])
+    lines.append("}\n\nruntime_reductions! {\n")
+    for maker, symbol in registry.reductions.items():
+        lines.append(f"    {maker} => {symbol},\n")
     lines.append("}\n\nruntime_completions! {\n")
     for module, steps in registry.completions.items():
         rows = ", ".join(

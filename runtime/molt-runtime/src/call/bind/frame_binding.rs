@@ -255,7 +255,10 @@ pub(super) unsafe fn function_binding_meta(
 /// Read current positional defaults without retaining a second derived fact.
 /// Missing/None and an empty tuple have count zero; malformed metadata has no
 /// count and must be admitted by the full binder for its existing diagnostic.
-unsafe fn positional_default_count(py: &PyToken<'_>, func_ptr: *mut u8) -> Option<usize> {
+pub(super) unsafe fn positional_default_count(
+    py: &PyToken<'_>,
+    func_ptr: *mut u8,
+) -> Option<usize> {
     unsafe {
         let defaults = obj_from_bits(function_binding_meta(
             py,

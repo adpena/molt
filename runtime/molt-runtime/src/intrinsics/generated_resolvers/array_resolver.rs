@@ -5,6 +5,7 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
     match symbol {
         "molt_array_append" => Some(crate::molt_array_append as *const ()),
         "molt_array_buffer_info" => Some(crate::molt_array_buffer_info as *const ()),
+        "molt_array_concat" => Some(crate::molt_array_concat as *const ()),
         "molt_array_count" => Some(crate::molt_array_count as *const ()),
         "molt_array_declare_buffer" => Some(crate::molt_array_declare_buffer as *const ()),
         "molt_array_delitem" => Some(crate::molt_array_delitem as *const ()),

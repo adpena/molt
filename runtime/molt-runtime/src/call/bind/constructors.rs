@@ -57,18 +57,19 @@ fn trace_call_type_builder_enabled() -> bool {
     runtime_flags::enabled(RuntimeFlag::MOLT_TRACE_CALL_TYPE_BUILDER)
 }
 
-/// Whether `callable` is `type.__init__` itself, bound or not.
+/// Whether `callable` is `type.__init__`, bound to its receiver. An unbound
+/// one takes its receiver from the arguments, so it must run.
 unsafe fn is_type_init(callable: u64) -> bool {
     unsafe {
-        let Some(mut function) = obj_from_bits(callable).as_ptr() else {
+        let Some(method) = obj_from_bits(callable)
+            .as_ptr()
+            .filter(|&ptr| object_type_id(ptr) == TYPE_ID_BOUND_METHOD)
+        else {
             return false;
         };
-        if object_type_id(function) == TYPE_ID_BOUND_METHOD {
-            let Some(inner) = obj_from_bits(bound_method_func_bits(function)).as_ptr() else {
-                return false;
-            };
-            function = inner;
-        }
+        let Some(function) = obj_from_bits(bound_method_func_bits(method)).as_ptr() else {
+            return false;
+        };
         object_type_id(function) == TYPE_ID_FUNCTION
             && crate::builtins::functions::CallableIdentity::of_function(function)
                 .is(fn_key!(molt_type_init))

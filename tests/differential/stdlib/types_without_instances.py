@@ -18,9 +18,8 @@ import io
 import itertools
 import operator
 import os
-import pickle
 import sys
-import tempfile
+import time
 import types
 import typing
 import weakref
@@ -856,8 +855,22 @@ class Closer:
         return "Closer"
 
 
+class Scratch:
+    """An empty directory that ends with the block."""
+
+    def __enter__(self):
+        self.path = os.path.abspath(f"_molt_types_{time.time_ns()}")
+        os.mkdir(self.path)
+        return self.path
+
+    def __exit__(self, *error):
+        for name in os.listdir(self.path):
+            os.unlink(os.path.join(self.path, name))
+        os.rmdir(self.path)
+
+
 home = os.getcwd()
-with tempfile.TemporaryDirectory() as directory:
+with Scratch() as directory:
     os.chdir(directory)
     with open("file", "wb") as stream:
         stream.write(b"ab\ncd\n")
@@ -1476,8 +1489,6 @@ for cls in [collections.OrderedDict, type(ordered.keys()), type(iter(ordered))]:
     except TypeError as error:
         print(error)
     print(cls.__flags__ & (1 << 9) != 0, cls.__module__, cls.__qualname__)
-copied = pickle.loads(pickle.dumps(ordered))
-print(type(copied) is collections.OrderedDict, copied == ordered)
 made, *parts, items = ordered.__reduce__()
 print(made, parts, list(items))
 

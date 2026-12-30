@@ -1045,6 +1045,37 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_new_edge_from_a_leaf_reopens_its_ancestors() {
+        use crate::flow::solve::{ANY, COPY};
+        let mut sources = Program("");
+        let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
+        let [first, second, root, middle, leaf] = std::array::from_fn(|_| solver.value());
+        for (src, dst) in [
+            (first, root),
+            (second, root),
+            (root, middle),
+            (middle, leaf),
+        ] {
+            solver.edge(src, dst, COPY);
+        }
+        // The middle vertex has yet to receive the root's delta.
+        for value in [first, second, root] {
+            solver.add(value, ANY);
+        }
+        solver.try_cycle(first, root);
+        let visits = solver.report.cycle_visits;
+        solver.try_cycle(second, root);
+        assert_eq!(solver.report.cycle_visits, visits);
+        solver.add(middle, ANY);
+        solver.add(leaf, ANY);
+        solver.edge(leaf, root, COPY);
+        solver.try_cycle(leaf, root);
+        assert_eq!(solver.root(root), solver.root(leaf));
+        assert_eq!(solver.root(middle), solver.root(leaf));
+        assert_ne!(solver.root(first), solver.root(leaf));
+    }
+
+    #[test]
     fn cycle_candidates_are_rechecked_when_a_late_value_closes_the_path() {
         use crate::flow::solve::{ANY, COPY, WorkOrder};
         for order in [WorkOrder::Oldest, WorkOrder::Newest] {
@@ -2168,6 +2199,99 @@ pub(super) mod tests {
         assert_eq!(cells.next(), None);
     }
 
+    #[test]
+    fn expanded_import_names_survive_the_open_site() {
+        use crate::flow::solve::WorkOrder;
+        let text = "def load(*items, **kw): return __import__(*items, **kw)\ndef relay(**kwargs): return load(**kwargs)\nrelay(name='helper')\nrelay(name='visitor')";
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Program(text);
+            let mut solver =
+                Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+            solver.solve(&["__main__".into()]);
+            let image = solver.seal().unwrap();
+            for name in ["helper", "visitor"] {
+                assert!(
+                    image.modules().any(|module| image.name(module) == name),
+                    "{name} {order:?}"
+                );
+            }
+            assert!(
+                image
+                    .unlistable()
+                    .iter()
+                    .any(|site| site.cause == ImportCause::Target)
+            );
+        }
+    }
+
+    #[test]
+    fn sparse_keyword_readers_share_real_fields_and_keep_their_own_effects() {
+        use crate::flow::solve::{Constraint, WorkOrder, effects::Origin};
+        let direct = "def small(x=0,y=0,**kw): pass\ndef wide(a,b,c=0,d=0,e=0,f=0,**kw): pass\nd={'a':1,'b':2}\nsmall(**d)\nwide(**d)\nwide(**d)";
+        let relay = "def one(x,**kw): pass\ndef both(x,a,b): pass\ndef relay(**kw):\n    one(**kw)\n    both(**kw)\nd={'a':1,'b':2}\nrelay(x=0,**d)";
+        for (text, expected) in [
+            (direct, &[true, true, true][..]),
+            (relay, &[false, true][..]),
+        ] {
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Program(text);
+                let mut solver =
+                    Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                let (id, object) = solver
+                    .constraints
+                    .iter()
+                    .enumerate()
+                    .find_map(|(id, &(_, row))| match row {
+                        Constraint::Key { space, .. } => Some((id as u32, space)),
+                        _ => None,
+                    })
+                    .unwrap();
+                let module = solver.displays[&object] as usize;
+                let mut fields: Vec<_> = solver
+                    .cell_values(object)
+                    .into_iter()
+                    .filter(|&(name, _)| name != solver.words.rest)
+                    .map(|(name, _)| solver.names.text(name))
+                    .collect();
+                fields.sort_unstable();
+                assert_eq!(fields, ["a", "b"], "{order:?}");
+
+                // Hash and equality can independently open all calls.
+                // Trace a distinct cause through the actual key watcher
+                // to isolate the subscribers to this projection.
+                let row = &solver.modules[module];
+                let calls: Vec<_> = row
+                    .extent
+                    .ops
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(op, row)| {
+                        matches!(row, Op::Call { arguments, .. } if arguments.length == 1)
+                            .then_some((module as u32, op as u32))
+                    })
+                    .collect();
+                assert_eq!(calls.len(), expected.len());
+                let cause = ImportCause::Target;
+                assert!(!solver.effects.sites().any(|(_, c)| c == cause));
+                let outer = solver.origin.replace(Origin::Watch(id));
+                solver.unlistable(cause);
+                solver.origin = outer;
+                solver.settle();
+                for (call, &needs_effect) in calls.into_iter().zip(expected) {
+                    assert_eq!(
+                        solver
+                            .effects
+                            .sites()
+                            .any(|(at, c)| at == Some(call) && c == cause),
+                        needs_effect,
+                        "unexpected effect at {call:?} under {order:?} in {text}"
+                    );
+                }
+            }
+        }
+    }
+
     // A key such as "package" in a forwarded mapping is not itself
     // the package to import. Keep the value and the actual fromlist.
     #[test]
@@ -2176,6 +2300,10 @@ pub(super) mod tests {
         for text in [
             "def load(package, **rest): __import__(package, None, None, ['*'])\ndef forward(**kw):\n    kw['package']='bisect'\n    load(**kw)\nforward(other='bad')",
             "def load(package, **rest): __import__(package, None, None, ['*'])\nd={'package':'bisect','other':'bad'}\nload(**d)",
+            "def choose(a,b,c,d): return c\nleft={'a':'bad','b':'bad'}\nright={'d':'bad'}\nalias=right\nalias['c']='bisect'\n__import__(choose(**left,**right))",
+            "def choose(a,b,c,d): return c\ndef route(**kw): return choose(**kw)\ndef relay(**kw): return route(**kw)\nleft={'a':'bad','b':'bad'}\nright={'d':'bad'}\n__import__(relay(**left,c='bisect',**right))",
+            "def choose(name,*,a=0,b=0,c=0,**rest): return name\ndef relay(**kw): return choose(**kw)\nargs={'a':'bad','c':'bad'}\n__import__(relay(name='bisect',**args))",
+            "def choose(a,b): return b\ndef assign(kw): kw['b']='bisect'\nargs={'a':'bad'}\nassign(args)\n__import__(choose(**args))",
         ] {
             for order in [WorkOrder::Oldest, WorkOrder::Newest] {
                 let mut sources = Program(text);
@@ -2302,8 +2430,10 @@ pub(super) mod tests {
         }
     }
 
-    // The runtime makes these objects itself. Only the implicit base of a
-    // generic class reads typing, as in CPython.
+    // The runtime makes these objects itself. The implicit base of a generic
+    // class reads typing when it is made. A type parameter or an alias reads it
+    // in a later use, which the solver does not follow, so its entry keeps
+    // typing in the image.
     #[test]
     fn syntax_reaches_its_runtime_entry() {
         use crate::flow::extent::SyntaxEntry as E;
@@ -2321,40 +2451,44 @@ pub(super) mod tests {
                 self.0.load(name, usage)
             }
         }
-        let typing = (E::GenericBase.symbol(), RuntimeRoot::Typing.name());
-        for (program, entries, expected) in [
+        for (program, entries, typing) in [
             (
                 include_str!(
                     "../../../../../tests/harness/corpus/fixtures/discovery/discovery_syntax_template.py"
                 ),
                 &[E::Template][..],
-                None,
+                &[][..],
             ),
             (
                 include_str!(
                     "../../../../../tests/harness/corpus/fixtures/discovery/discovery_syntax_interpolation.py"
                 ),
                 &[E::Interpolation, E::Template],
-                None,
+                &[],
             ),
             (
                 include_str!(
                     "../../../../../tests/harness/corpus/fixtures/discovery/discovery_syntax_type_alias.py"
                 ),
                 &[E::TypeAlias],
-                None,
+                &[E::TypeAlias],
             ),
             (
                 include_str!(
                     "../../../../../tests/harness/corpus/fixtures/discovery/discovery_syntax_type_parameters.py"
                 ),
                 &[E::TypeParameter, E::GenericBase],
-                Some(typing),
+                &[E::GenericBase, E::TypeParameter],
             ),
             (
                 "def head[T](item): return item\n",
                 &[E::TypeParameter],
-                None,
+                &[E::TypeParameter],
+            ),
+            (
+                "def f[T](): return T\nlist[f()][int]\n",
+                &[E::TypeParameter],
+                &[E::TypeParameter],
             ),
         ] {
             let mut sources = Provider(Program(program));
@@ -2370,6 +2504,9 @@ pub(super) mod tests {
                     "{entry:?}"
                 );
             }
+            let expected = typing
+                .iter()
+                .map(|entry| (entry.symbol(), RuntimeRoot::Typing.name()));
             assert!(image.native_imports().eq(expected), "{program}");
         }
     }
@@ -3638,6 +3775,170 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn argument_errors_keep_operand_effects_outside_the_body() {
+        use crate::flow::solve::WorkOrder;
+        for (signature, operands) in [
+            ("x", "1, 2"),
+            ("x", "1, x=2"),
+            ("x", "1, other=2"),
+            ("x, y", "1"),
+            ("x, *, y", "1"),
+            ("x, /", "x=1"),
+            ("**kw", "x=1, **{'x': 2}"),
+            ("x, y", "*items, x=1"),
+        ] {
+            let text = format!(
+                "def operand():\n    import bisect\n    return 0\n\
+                 def load(first, {signature}):\n    import visitor\n\
+                 items=[]\nload(operand(), {operands})"
+            );
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Program(&text);
+                let mut solver =
+                    Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                assert_eq!(solver.report.raising, 1, "{order:?} {text}");
+                let image = solver.seal().unwrap();
+                assert!(image.modules().any(|m| image.name(m) == "bisect"), "{text}");
+                assert!(
+                    !image.modules().any(|m| image.name(m) == "visitor"),
+                    "{text}"
+                );
+                assert!(image.unlistable().is_empty(), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_rejected_call_cannot_supply_a_shared_body_or_write_through_an_alias() {
+        use crate::flow::solve::WorkOrder;
+        for text in [
+            "def load(x): __import__(x)\nload('bisect')\ntry: load('visitor', extra=1)\nexcept TypeError: pass",
+            "def put(xs,x): xs[0]=x\ndef choose():\n    xs=['bisect']\n    try: put(xs, 'visitor', False)\n    except TypeError: pass\n    name,=xs\n    return name\n__import__(choose())",
+            "def pick(x): return x\n__import__(pick('bisect'))\ntry: __import__(pick('visitor', x='helper'))\nexcept TypeError: pass",
+            "def stream(x):\n    import visitor\n    yield x\nimport bisect\ntry: stream()\nexcept TypeError: pass",
+        ] {
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Program(text);
+                let mut solver =
+                    Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                assert!(solver.report.raising > 0, "{text}");
+                let image = solver.seal_providers(ImportSites::All).unwrap();
+                assert!(image.modules().any(|m| image.name(m) == "bisect"), "{text}");
+                assert!(
+                    !image
+                        .modules()
+                        .any(|m| matches!(image.name(m), "visitor" | "helper")),
+                    "{text}"
+                );
+                assert!(image.unlistable().is_empty(), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn possible_bindings_and_operand_protocols_keep_their_imports() {
+        use crate::flow::solve::WorkOrder;
+        for text in [
+            "def f(x, /, **kw): __import__(x)\nf('bisect', x='visitor')",
+            "def f(x='visitor', *, y, z='bisect'): __import__(z)\nf(y=0)",
+            "def f(x,y): __import__(y)\nargs=[]\nkw={'y':'bisect'}\nf(*args,x=1,**kw)",
+            "class M(type):\n    def __prepare__(name, bases):\n        import bisect\n        return {}\nclass C(metaclass=M): pass",
+            "class M(type):\n    @classmethod\n    def __prepare__(cls, name, bases):\n        import bisect\n        return {}\nclass C(metaclass=M): pass",
+            "class C: pass\ndef choose(key): return 'bisect'\nC.__class_getitem__=choose\n__import__(C[0])",
+            "class C: pass\ndef choose(): import bisect\nC.__init_subclass__=choose\nclass D(C): pass",
+            "class A:\n    def __iter__(self): yield 1\n    def __len__(self):\n        import bisect\n        return 1\ndef f(): pass\nf(1, *A())",
+            "class A:\n    def keys(self):\n        import bisect\n        return ['x']\n    def __getitem__(self,k): return 1\ndef f(): pass\nf(1, **A())",
+        ] {
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Program(text);
+                let mut solver =
+                    Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                let image = solver.seal().unwrap();
+                assert!(
+                    image.modules().any(|m| image.name(m) == "bisect"),
+                    "{order:?} {text}"
+                );
+                assert!(
+                    !image.modules().any(|m| image.name(m) == "visitor"),
+                    "{text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn signature_writes_reach_both_actuals_and_caller_specific_results() {
+        use crate::flow::solve::WorkOrder;
+        for text in [
+            "def f(x): return 'bisect'\na=f\na.__defaults__=(1,)\n__import__(f())",
+            "def f(x,y): __import__(x)\nf.__defaults__=(1,)\nf('bisect')",
+            "def f(x): return x\nf.__defaults__=('bisect',)\n__import__(f())",
+            "def f(*,x): return x\nf.__kwdefaults__={'x':'bisect'}\n__import__(f())",
+            "def f(*,x,y=0): return 'bisect'\nkw=f.__kwdefaults__\nkw['x']=1\n__import__(f())",
+            "def f(*,x): return 'bisect'\ng=f\nsetattr(g,'__kwdefaults__',{'x':1})\n__import__(f())",
+        ] {
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Program(text);
+                let builtins = [IMPORTER[0], NativeMember::callable("setattr")];
+                let mut solver =
+                    Solver::new(&mut sources, &builtins, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                let image = solver.seal_providers(ImportSites::Required).unwrap();
+                assert!(
+                    image.modules().any(|m| image.name(m) == "bisect"),
+                    "{order:?} {text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn defaults_cannot_supply_another_slot_or_override_an_actual() {
+        use crate::flow::solve::WorkOrder;
+        for text in [
+            "def f(x, *, y): return 'visitor'\nf.__kwdefaults__={'y':1}\n__import__(f())",
+            "def f(x,y): return 'visitor'\nf.__defaults__=(1,)\n__import__(f())",
+            "def f(x): return x\nf.__defaults__=('visitor',)\n__import__(f('bisect','helper'))",
+            "def f(x): return x\nf.__defaults__=('visitor',)\n__import__(f('bisect'))",
+        ] {
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Program(text);
+                let mut solver =
+                    Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                let image = solver.seal_providers(ImportSites::Required).unwrap();
+                assert!(
+                    !image.modules().any(|m| image.name(m) == "visitor"),
+                    "{order:?} {text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn replacing_code_leaves_an_unknown_import_target() {
+        use crate::flow::solve::WorkOrder;
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Program(
+                "def f(x): return x\ndef g(): return 'bisect'\nf.__code__=g.__code__\n__import__(f())",
+            );
+            let mut solver =
+                Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+            solver.solve(&["__main__".into()]);
+            let image = solver.seal_providers(ImportSites::Required).unwrap();
+            assert!(
+                image
+                    .unlistable()
+                    .iter()
+                    .any(|issue| issue.cause == ImportCause::Target)
+            );
+        }
+    }
+
+    #[test]
     fn missing_arguments_are_proved_per_call_in_both_images() {
         use crate::flow::solve::WorkOrder;
         let program = "def pick(name): return name\npick('visitor')\ntry: pick()\nexcept TypeError: pass\nclass Pick:\n    def __call__(self,name): return name\np=Pick()\n__import__(p('helper'))\ntry: missing=p()\nexcept TypeError: pass";
@@ -3666,6 +3967,14 @@ pub(super) mod tests {
             (
                 "def pick(name, audit):\n    __import__(audit)\n    alias=name\n    return alias\na=pick('helper','pkg')\npick('visitor','ns.child')\n__import__(a)",
                 &["helper", "ns.child", "pkg"][..],
+            ),
+            (
+                "def pick(a,b,c,name): return c\narg=('helper',)\nother=('visitor',)\npick(*other,*other,*other,name='pkg')\n__import__(pick(*arg,*arg,*arg,name='ns.child'))",
+                &["helper"],
+            ),
+            (
+                "def pick(name): return name\ndef route(**kw): return pick(**kw)\nempty={}\nargs={'name':'visitor'}\n__import__(route(name='helper',**empty))\n__import__(route(**args))",
+                &["helper", "visitor"],
             ),
             (
                 "def pick(name='visitor'): return name\npick()\n__import__(pick(name='helper'))",

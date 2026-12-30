@@ -41,6 +41,19 @@ pub unsafe extern "C" fn molt_array_extend(
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_array_extend_attached_body(_py, handle_bits, items_bits)
 }
+#[unsafe(export_name = "molt_array_concat__molt_context_afedb655e4762d16")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_array_concat(
+    __context: u64,
+    handle_bits: u64,
+    other_bits: u64,
+    in_place_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_array_concat);
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_array_concat_attached_body(_py, handle_bits, other_bits, in_place_bits)
+}
 #[unsafe(export_name = "molt_array_repeat__molt_context_afedb655e4762d16")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_array_repeat(

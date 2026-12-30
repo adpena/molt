@@ -2932,6 +2932,24 @@ mapping protocol even when another argument already binds the requested
 parameter. The solver memoizes each protocol separately from unrelated
 lookups and subscribes every caller to its effects.
 
+Check a source call before connecting its arguments, return value,
+imports or body. Index explicit keywords by name once and read the
+formal slots and their defaults in declaration order. The receiver
+occupies the first positional slot. The first positional slot filled
+by keyword bounds every successful positional expansion. A mapping
+can still supply named parameters beyond that bound. The final check
+uses the same rules and can also prove a spread empty after convergence.
+
+Argument evaluation and expansion protocols survive a binding error.
+When a required slot is empty, wait for its first replacement default
+and resume binding there. Positional defaults align from the right.
+Keyword-only defaults select their own key. Reading the original default
+dictionary exposes the same slots to writes through aliases. A projected return receives
+a default only if no actual definitely supplies that slot.
+Replacement code can leave the import target unknown.
+The caller must retain that unresolved dependency. A separate caller
+or escaped reference can still enter the same function.
+
 A generated provider binding retains its destination and callable
 identity. Acquiring by name can return a runtime entry without invoking
 it. An optional acquisition can return `None` too. Prematurely opening
@@ -2945,9 +2963,11 @@ watcher ids. Its first named expansion activates those stores and the
 initial fields. Later writes go straight to key cells. A packed keyword
 also reaches the aggregate cell used by projected item access.
 
-A keyword pack retains the argument runs that supplied its mappings.
-Join a requested key with each run where an explicit keyword did not
-already supply it. A later call can admit a key excluded at an earlier
+A keyword pack indexes each forwarding call with two adjacent runs of
+integers. The first holds sorted explicit names and the second holds
+the original mapping sources. Each new call visits only observed keys.
+A newly requested group of names visits earlier calls. Each mapping
+can supply the requested fields left after excluding explicit names. A later call can admit a key excluded at an earlier
 one. The result must be the same whether the call or the field reader
 arrives first. Named parameters consume their keywords. Positional-only
 parameters leave the key in the pack. Writes to the pack itself still
@@ -2979,6 +2999,122 @@ all later stores to every ordinary iteration pulled extra dependencies
 into the 419-module probe. Keep the first-argument and named-argument
 queries distinct from general iteration.
 
+### Wide calls and expanded import names (HF-1445)
+
+After the first positional spread, each remaining positional value can
+reach the same interval of formal slots. The first explicit keyword
+inside that interval bounds it. Include the surplus pack only when
+there is no such bound. For S inputs and P destinations, choose the
+smaller of S × P direct copy edges and S + P edges through a shared
+value. Only the input run determines the shared value. Each callee
+selects its own destinations. The ordered pack head and the protocol
+effects of each expansion stay independent.
+
+At convergence, ask about positional and mapping expansions separately
+when a required slot still depends on them. Inspect each mapping root
+once and retain only distinct candidate dictionaries. An open mapping
+can supply any name. A single exact dictionary needs one lookup.
+Multiple dictionaries build a shared index as queries arrive. The
+solver walks set bits directly without allocating member lists.
+
+For a catalog import whose leading parameter names the module, retain
+a concrete name supplied through expansion alongside the unresolved
+target. The ordered projection uses the callable's keyword eligibility.
+An empty positional pack can pass the request on to a keyword pack.
+In a two-call relay CPython 3.15.2 imported both requested modules.
+Both work orders previously lost both names and now retain them.
+Expansion can still leave the level, package and fromlist unresolved.
+
+The following measurements use the filesystem `value_flow` image
+example on macOS arm64 with Rust 1.100.0 and the `dev-fast` profile.
+The function returns its last formal. The call supplies one variable
+holding a single-element tuple through each of N spreads. The result
+names an import. Each median includes three interleaved pairs per work
+order against `275c5fe90f51`. The peak is the largest live allocation
+count in bytes reported by the example above its starting level.
+
+| N | Median solve before | Median solve after | Peak before | Peak after |
+| ---: | ---: | ---: | ---: | ---: |
+| 64 | 2.19 ms | 1.55 ms | 576,251 | 462,302 |
+| 512 | 52.29 ms | 4.79 ms | 10,639,225 | 1,292,986 |
+| 2,048 | 1,108.96 ms | 28.02 ms | 165,404,831 | 4,140,138 |
+
+At 2,048 the positional transfer falls from 4,194,304 candidate
+edges to 4,096. The complete solve improved by about 40 times in
+that case. A separate 2,048-key forwarding run took 10.56 ms before
+and 8.13 ms after, with a 40,992-byte higher peak. A call combining
+2,048 explicit keywords with a mapping took 20.35 ms before and
+21.45 ms after. These are solver measurements. Product compilation
+time and the public frontend switch remain open.
+
+SQLGlot, functools and JSON kept the same module lists, absences,
+unresolved sites and bottom diagnostics in both work orders. Alternating
+the binaries twice per order gave 11.83 to 10.56 user CPU seconds for
+the three images together in the default order and 13.19 to 13.15 in
+reverse order. Concurrent builds made wall times noisy. SQLGlot alone
+took 5.15 to 4.46 seconds in the default order and 7.15 to 10.72 in
+reverse order. This comparison establishes no application speed target.
+
+### Sparse keyword projections (HF-1445)
+
+An expansion of M dictionaries into P named parameters used to install
+M × P readers. Even a missing name allocated a cell. Instead, one
+validated call stores a sorted run of eligible name and destination
+pairs. A single destination fits in its reader. Positional commitments,
+explicit names and the caller's return projection are resolved before
+sharing. Each original mapping still runs its own protocol.
+
+* For a sparse dictionary, replay existing fields and subscribe to new
+  ones. Look up each field in the run. For a dense dictionary, probe the
+  requested names directly. A reader switches to direct probes once new
+  cells have cost it a full run of lookups. An absent name has a waiting
+  list until the first write. A read cannot manufacture fields that
+  would make another reader switch.
+* A pack projects each field once. Every reader subscribes to the
+  field's effects. A forwarding call and projection refer to their
+  original runs by index. The call's explicit names exclude both values
+  and effects from those mappings. Unknown entries reach the eligible
+  destinations through a balanced tree of intervals. Reuse whole
+  intervals across calls and subdivide only where an explicit name can
+  intervene. The first and last field identify an interval because a
+  field belongs to just one projection. The tree depth is logarithmic
+  in the number of selected fields.
+* A dictionary's original key expressions share their effects with all
+  interested readers. A delayed write keeps the effect owner of the
+  original store. If unseen code holds a dictionary, it can supply a
+  name for which no cell exists. Its unknown entry stays open.
+* At convergence each remaining dictionary contributes at most one new
+  cell to the index per query. Check the requested name directly until
+  the index covers that dictionary. Record its last live field before
+  retiring the cursor. This bounds the indexing work for each object by
+  the smaller of its cell count and the number of queries.
+
+The same file image example and profile as above used three alternating
+pairs per order against `ef65dd8343bc` on Apple arm64. The table gives
+medians across both orders and the largest observed live allocation
+above the initial level. Each case uses 1,024 distinct one-key
+dictionaries. The first two pass all dictionaries at once. The last
+calls a relay once per dictionary with an explicit argument and
+optional destination slots. CPython 3.15.2 supplied the expected
+import and the other fields carried a different name.
+
+| Call shape | Earlier solve | Current solve | Earlier peak bytes | Current peak bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Direct | 1,699.11 ms | 21.88 ms | 454,953,589 | 8,172,542 |
+| Through a relay | 1,305.15 ms | 19.83 ms | 207,206,120 | 8,600,827 |
+| Repeated relay calls | 1,309.61 ms | 25.90 ms | 209,334,665 | 9,880,092 |
+
+The direct case reduced 1,048,576 mapping readers to 1,024. With 2,048
+explicit keywords and a mapping, the median was 18.84 ms before and
+18.13 ms after. Forwarding 2,048 explicit keys took 7.65 and 6.10 ms.
+These are solver measurements. The earlier and current binaries
+produced identical module lists, absences, unresolved sites and bottom
+diagnostics for SQLGlot, functools and JSON in both orders. Two
+interleaved pairs per order took 10.65 and 10.88 median user CPU
+seconds for the three images in the default order and 10.76 and 10.59
+in reverse. This comparison shows no general application speedup.
+The expanded level, package and fromlist can still be unresolved.
+
 ## Sparse object sets and cycle search (HF-981, 2026-12-27)
 
 In an optimized arm64 sample of the SQLGlot pipeline, equality of set
@@ -2992,11 +3128,20 @@ Resolve representatives first. Skip self edges, sinks as sources and
 already searched pairs. An unequal pair can become equal later, so
 record a pair only when the search starts. Within one depth-first
 search no set changes until contraction, which ends that search.
-Visit each target once, including failed comparisons. The next search
-can revisit any of those vertices. Keep one indexed visit generation
-per value and reuse the path storage. Clear all marks before reusing a
-generation on wrap. Preserve edge order, cancellation checks and the
-order of merges down the path.
+The traversal marks both successful and failed comparisons. A later
+search can skip a vertex once every outgoing copy path below it is
+known to be acyclic. Reserve one generation in the same visit column
+for this proof. Mark leaves as well as their proved parents. Adding a
+new edge from any marked vertex or changing representatives invalidates
+the proof generation. Changes in payload alone leave the graph intact.
+
+An unequal child stops the equality search. The solver can still prove
+that child's row if every destination is a leaf or already proved.
+These extra reads across the search cost at most the width of the
+starting row. They never mark an unresolved successor visited. A failed
+proof disqualifies its active ancestors while independent siblings can
+still qualify. Clear all marks before reusing a generation on wrap.
+Preserve edge order, cancellation checks and the order of merges.
 
 The set pool stores aligned 32-bit word indices and 64-bit bitsets in
 two columns. They use one row, free list and relocation range. A

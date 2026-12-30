@@ -5,10 +5,10 @@ The text stream reads and writes through its buffer, whoever used it before.
 
 import io
 import os
-import tempfile
+import time
 
 DATA = b"".join(b"%04d\n" % number for number in range(4000))
-path = os.path.join(tempfile.mkdtemp(), "data")
+path = f"_molt_text_stream_{time.time_ns()}.txt"
 
 
 def attempt(call):

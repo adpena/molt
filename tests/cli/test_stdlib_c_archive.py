@@ -47,7 +47,7 @@ def test_one_changed_byte_of_the_c_text_is_refused(
         git_object="6d1a0d47b7f73eacb962f3711df06b21ed11f7ca",
     )
     index = ReleaseIndex(
-        "3.15.2", frozenset(), {}, frozenset(), None, "0" * 40
+        "3.15.2", frozenset(), {}, frozenset(), None, "0" * 40, {}
     )._replace(c_sources={SOURCE: pin})
     monkeypatch.setattr(stdlib_sources, "source_index", lambda release: index)
     monkeypatch.setattr(

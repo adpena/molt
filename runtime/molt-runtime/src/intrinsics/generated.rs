@@ -140,6 +140,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_array_buffer_info),
     },
     IntrinsicSpec {
+        name: "molt_array_concat",
+        symbol: "molt_array_concat",
+        arity: 3,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_array_concat),
+    },
+    IntrinsicSpec {
         name: "molt_array_count",
         symbol: "molt_array_count",
         arity: 2,

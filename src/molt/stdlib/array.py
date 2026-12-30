@@ -8,6 +8,7 @@ _MOLT_ARRAY_DECLARE_BUFFER = _require_intrinsic("molt_array_declare_buffer")
 _MOLT_ARRAY_NEW = _require_intrinsic("molt_array_new")
 _MOLT_ARRAY_APPEND = _require_intrinsic("molt_array_append")
 _MOLT_ARRAY_BUFFER_INFO = _require_intrinsic("molt_array_buffer_info")
+_MOLT_ARRAY_CONCAT = _require_intrinsic("molt_array_concat")
 _MOLT_ARRAY_COUNT = _require_intrinsic("molt_array_count")
 _MOLT_ARRAY_RICHCOMPARE = _require_intrinsic("molt_array_richcompare")
 _MOLT_ARRAY_DELITEM = _require_intrinsic("molt_array_delitem")
@@ -77,9 +78,7 @@ class array:
     def extend(self, items) -> None:
         """Append items to the end of the array."""
         if isinstance(items, array):
-            _MOLT_ARRAY_EXTEND(self._handle, items.tolist())
-        elif isinstance(items, (list, tuple)):
-            _MOLT_ARRAY_EXTEND(self._handle, list(items))
+            _MOLT_ARRAY_CONCAT(self._handle, items._handle, True)
         else:
             _MOLT_ARRAY_EXTEND(self._handle, list(items))
 
@@ -105,11 +104,34 @@ class array:
         obj._handle = handle
         return obj
 
+    def _operand(self, other):
+        # CPython asks the `__radd__` of an operand that is no array before it
+        # concatenates. The runtime then refuses that operand.
+        if isinstance(other, array):
+            return NotImplemented, other._handle
+        reflected = getattr(type(other), "__radd__", None)
+        if reflected is None:
+            return NotImplemented, other
+        return reflected(other, self), other
+
+    def __add__(self, other):
+        answer, operand = self._operand(other)
+        if answer is not NotImplemented:
+            return answer
+        return array._from_handle(_MOLT_ARRAY_CONCAT(self._handle, operand, False))
+
+    def __iadd__(self, other):
+        answer, operand = self._operand(other)
+        if answer is not NotImplemented:
+            return answer
+        _MOLT_ARRAY_CONCAT(self._handle, operand, True)
+        return self
+
     def __mul__(self, count):
-        return type(self)._from_handle(_MOLT_ARRAY_REPEAT(self._handle, count))
+        return array._from_handle(_MOLT_ARRAY_REPEAT(self._handle, count))
 
     def __rmul__(self, count):
-        return type(self)._from_handle(_MOLT_ARRAY_REPEAT(self._handle, count))
+        return array._from_handle(_MOLT_ARRAY_REPEAT(self._handle, count))
 
     def __imul__(self, count):
         _MOLT_ARRAY_REPEAT_IN_PLACE(self._handle, count)
@@ -168,7 +190,7 @@ class array:
     def __getitem__(self, index):
         out = _MOLT_ARRAY_GETITEM(self._handle, index)
         if isinstance(index, slice):
-            return type(self)._from_handle(out)
+            return array._from_handle(out)
         return out
 
     def __setitem__(self, index, value) -> None:

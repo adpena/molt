@@ -2688,6 +2688,10 @@ pub fn molt_os_utime_at_attached_body(
                 Ok(fd) => fd,
                 Err(bits) => return bits,
             };
+            let follow = is_truthy(_py, obj_from_bits(follow_symlinks_bits));
+            if exception_pending(_py) {
+                return MoltObject::none().bits();
+            }
             let ts = match at_timespec_pair(
                 _py,
                 atime_sec_bits,
@@ -2698,7 +2702,6 @@ pub fn molt_os_utime_at_attached_body(
                 Ok(ts) => ts,
                 Err(bits) => return bits,
             };
-            let follow = is_truthy(_py, obj_from_bits(follow_symlinks_bits));
             let flags = if follow { 0 } else { libc::AT_SYMLINK_NOFOLLOW };
             let result = match target {
                 PathTarget::Path(path) => unsafe {
@@ -2726,9 +2729,11 @@ pub fn molt_os_utime_at_attached_body(
                 Ok(p) => p,
                 Err(bits) => return bits,
             };
-            if !obj_from_bits(dir_fd_bits).is_none()
-                || !is_truthy(_py, obj_from_bits(follow_symlinks_bits))
-            {
+            let follow = is_truthy(_py, obj_from_bits(follow_symlinks_bits));
+            if exception_pending(_py) {
+                return MoltObject::none().bits();
+            }
+            if !obj_from_bits(dir_fd_bits).is_none() || !follow {
                 return raise_os_error_errno::<u64>(_py, libc::ENOSYS as i64, "utime");
             }
             let atime = match windows_filetime_from_sec_nsec_bits(

@@ -732,6 +732,43 @@ pub(crate) enum NativeDescriptorContext {
     Call,
 }
 
+/// CPython's texts for a slot wrapper that takes a fixed number of arguments.
+/// `None` for another kind of callable. Call admission has checked the receiver.
+///
+/// `check_num_args` counts for a slot of no or one argument, and it gives no
+/// name. `PyArg_UnpackTuple` counts for a slot of two. It has the name from
+/// 3.14, and an empty name before that.
+pub(crate) unsafe fn slot_wrapper_argument_error(
+    py: &PyToken<'_>,
+    pointer: *mut u8,
+    expected: usize,
+    given: usize,
+    has_keywords: bool,
+) -> Option<Vec<u8>> {
+    if NativeCallableKind::from_class(py, unsafe { object_class_bits(pointer) })
+        != Some(NativeCallableKind::WrapperDescriptor)
+    {
+        return None;
+    }
+    if has_keywords {
+        let mut message = b"wrapper ".to_vec();
+        message.extend_from_slice(&unsafe { native_callable_name(pointer) }?);
+        message.extend_from_slice(b"() takes no keyword arguments");
+        return Some(message);
+    }
+    let plural = if expected == 1 { "" } else { "s" };
+    let mut message = Vec::new();
+    if expected == 2 {
+        if crate::object::ops_sys::runtime_target_at_least(py, 3, 14) {
+            message.extend_from_slice(&unsafe { native_callable_name(pointer) }?);
+        }
+        message.push(b' ');
+    }
+    message
+        .extend_from_slice(format!("expected {expected} argument{plural}, got {given}").as_bytes());
+    Some(message)
+}
+
 /// Public native identity is a typed field, not the qualified binder label.
 unsafe fn native_callable_name(pointer: *mut u8) -> Option<Vec<u8>> {
     unsafe {

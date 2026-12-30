@@ -40,3 +40,10 @@ for owner in (U, G):
     for a, x in OPS.items():
         if isinstance(x, owner): t(f"hash {a}", lambda: (f(x) == hash(x), f(x) == hash(OPS["alias"])))
 t("own repr", lambda: (repr(B), repr(p), hash(p) == hash(list[int]) + 1))
+# A slot wrapper checks its receiver, then its keywords, then its count.
+class C: pass
+t("no receiver", lambda: int.__add__()); t("no receiver, keyword", lambda: int.__add__(x=1)); t("receiver first", lambda: int.__add__("a", 1, 2)); t("receiver before keyword", lambda: int.__add__("a", x=1))
+for f in (object.__setattr__, C().__setattr__, dict.__setitem__, {}.__setitem__, bytearray().__setitem__):
+    bound = getattr(f, "__self__", None) is not None
+    for extra in ((), (1,), (1, 2, 3)):
+        t(f"two {f.__name__} {bound} {len(extra)}", lambda: f(*extra) if bound else f({} if f is dict.__setitem__ else C(), *extra))

@@ -1048,6 +1048,81 @@ pub(crate) fn molt_array_extend_attached_body(
     })
 }
 
+/// `array + array`, a new handle, and `array += array`, which gives None.
+/// `other` is the handle of an array, or an object that is no array.
+pub(crate) fn molt_array_concat_attached_body(
+    _py: &crate::PyToken<'_>,
+    handle_bits: u64,
+    other_bits: u64,
+    in_place_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, py, {
+        let cell = match array_cell(py, handle_bits) {
+            Ok(cell) => cell,
+            Err(error) => return error,
+        };
+        let in_place = crate::is_truthy(py, obj_from_bits(in_place_bits));
+        let Some(other) = array_arc_from_bits(other_bits) else {
+            let action = if in_place {
+                "extend array with"
+            } else {
+                "append"
+            };
+            let target = if in_place { "" } else { " to array" };
+            return raise_exception::<u64>(
+                py,
+                BuiltinExc::TypeError,
+                &format!(
+                    "can only {action} array (not \"{}\"){target}",
+                    object_type_name(py, TypeNameForm::TpName200, other_bits),
+                ),
+            );
+        };
+        // The right operand can be the same array, so its bytes leave its lock first.
+        let result = with_array_storage(&other, |other| {
+            Ok((copy_array_bytes(&other.data)?, other.typecode))
+        })
+        .and_then(|(added, typecode)| {
+            with_array_storage(&cell, |handle| {
+                if typecode != handle.typecode {
+                    return Err(ArrayStorageError::exception(
+                        crate::BuiltinExc::TypeError,
+                        if in_place {
+                            "can only extend with array of same kind"
+                        } else {
+                            "bad argument type for built-in operation"
+                        },
+                    ));
+                }
+                let mut out = None;
+                let target = if in_place {
+                    if !added.is_empty() {
+                        ensure_array_resizable(handle)?;
+                    }
+                    &mut handle.data
+                } else {
+                    let new = out.insert(ArrayHandle::new(typecode));
+                    new.data
+                        .try_reserve_exact(handle.data.len())
+                        .map_err(|_| ArrayStorageError::Allocation)?;
+                    new.data.extend_from_slice(&handle.data);
+                    &mut new.data
+                };
+                target
+                    .try_reserve(added.len())
+                    .map_err(|_| ArrayStorageError::Allocation)?;
+                target.extend_from_slice(&added);
+                Ok(out)
+            })
+        });
+        match result {
+            Ok(Some(out)) => array_bits(py, out),
+            Ok(None) => MoltObject::none().bits(),
+            Err(error) => error.raise(py),
+        }
+    })
+}
+
 pub(crate) fn molt_array_repeat_attached_body(
     _py: &crate::PyToken<'_>,
     handle_bits: u64,

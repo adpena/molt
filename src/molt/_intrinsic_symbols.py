@@ -1484,6 +1484,7 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_runtime_active_runtime": ("molt_runtime_active_runtime", 0),
     "molt_array_append": ("molt_array_append", 2),
     "molt_array_buffer_info": ("molt_array_buffer_info", 1),
+    "molt_array_concat": ("molt_array_concat", 3),
     "molt_array_count": ("molt_array_count", 2),
     "molt_array_declare_buffer": ("molt_array_declare_buffer", 1),
     "molt_array_delitem": ("molt_array_delitem", 2),
@@ -2422,12 +2423,27 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_select_devpoll": ("select",),
     "molt_select_epoll": ("select",),
     "molt_select_poll": ("select",),
+    "molt_type_alias": ("typing",),
+    "molt_type_parameter": ("typing",),
     "molt_typing_types": ("typing",),
     "molt_urllib_request_open": ("socketserver",),
     "template_reduce": ("string.templatelib",),
+    "typing_generic_getitem": ("typing",),
+    "typing_generic_init": ("typing",),
+    "typing_get": ("typing",),
+    "typing_iter": ("typing",),
+    "typing_new": ("typing",),
+    "typing_or": ("typing",),
+    "typing_prepare": ("typing",),
+    "typing_ror": ("typing",),
+    "typing_specialize": ("typing",),
+    "typing_subst": ("typing",),
+    "typing_union_getitem": ("typing",),
+    "union_or": ("typing",),
+    "union_ror": ("typing",),
 }
-RUNTIME_ROOTS_FINGERPRINT = 0x5245444ec26218e1
-INTRINSIC_MANIFEST_FINGERPRINT = 0x4f9c259481b40b39
+RUNTIME_ROOTS_FINGERPRINT = 0x4c27e236044c1505
+INTRINSIC_MANIFEST_FINGERPRINT = 0xd7e36b03ba980169
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

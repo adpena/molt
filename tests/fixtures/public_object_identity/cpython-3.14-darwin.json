@@ -2063,6 +2063,12 @@
     },
     "_codecs": {
       "objects": {
+        "_unregister_error": {
+          "__module__": "_codecs",
+          "__name__": "_unregister_error",
+          "__qualname__": "_unregister_error",
+          "kind": "builtin_function_or_method"
+        },
         "ascii_decode": {
           "__module__": "_codecs",
           "__name__": "ascii_decode",

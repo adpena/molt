@@ -11,9 +11,15 @@ use std::collections::BTreeSet;
 use crate::TargetMinor;
 use crate::tree::{Ctx, Node, NodeId, Tree};
 
+/// CPython compiles a load of this name to the constant True, in every scope.
+/// The value of the `builtins` attribute does not matter.
+pub fn is_debug_constant(name: &str) -> bool {
+    name == "__debug__"
+}
+
 /// The compiler refuses writes to the canonical debug constant for every target.
 pub fn reserved_name_write(name: &str, context: Ctx) -> Option<&'static str> {
-    if name != "__debug__" {
+    if !is_debug_constant(name) {
         return None;
     }
     match context {

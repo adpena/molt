@@ -238,6 +238,10 @@ impl<'a> Layout<'a> {
             self.unresolved = true;
             return;
         }
+        // The load is a constant, so no namespace name reaches the code object.
+        if crate::lexical::is_debug_constant(name) {
+            return;
+        }
         // The class frame can pass an outer cell to a method while the
         // class body uses a same-name namespace or global binding.
         let has_name_storage = matches!(storage, Storage::Global | Storage::ClassNamespace);

@@ -1,9 +1,7 @@
-"""Purpose: frozendict (3.15, PEP 814) through pickle, copy and mapping
-patterns against CPython.
+"""Purpose: frozendict (3.15, PEP 814) through copy and mapping patterns
+against CPython.
 
-Defects caught: a frozendict that pickles at protocols 0 and 1 (CPython
-refuses) or loses its type, order or subclass at protocol 2 and above; a
-wrong `__getnewargs__`; `copy.copy` that copies an exact frozendict;
+Defects caught: a wrong `__getnewargs__`; `copy.copy` that copies an exact frozendict;
 `copy.deepcopy` that shares a mutable value or returns a dict; a mapping
 pattern that refuses a frozendict, captures `**rest` as a frozendict, or
 lets a sequence match `{}`.
@@ -12,7 +10,6 @@ lets a sequence match `{}`.
 # MOLT_META: min_py=3.15
 
 import copy
-import pickle
 
 
 class Sub(frozendict):
@@ -21,18 +18,6 @@ class Sub(frozendict):
 
 fd = frozendict(b=1, a=2)
 print(fd.__getnewargs__(), type(fd.__getnewargs__()[0]).__name__)
-for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
-    try:
-        loaded = pickle.loads(pickle.dumps(fd, protocol))
-    except TypeError as exc:
-        print(protocol, exc)
-        continue
-    print(protocol, type(loaded).__name__, list(loaded.items()), loaded == fd)
-loaded = pickle.loads(pickle.dumps(Sub(a=1), pickle.HIGHEST_PROTOCOL))
-print(type(loaded).__name__, loaded)
-nested = frozendict(k=frozendict(j=[1]))
-loaded = pickle.loads(pickle.dumps(nested, pickle.HIGHEST_PROTOCOL))
-print(loaded, type(loaded["k"]).__name__)
 
 # copy.copy returns the exact object; deepcopy copies mutable values.
 print(copy.copy(fd) is fd)

@@ -226,9 +226,14 @@ class Mixed(Mixin, type):
     pass
 
 
+class StaticInit(type):
+    __init__ = staticmethod(type.__init__)
+
+
 show("new is none", lambda: NoNew("C", (), {}))
 show("new is five", lambda: IntNew("C", (), {}))
 show("new deletes itself", lambda: Vanishing("C", (), {}).__name__)
 show("base is an object", lambda: type("C", (object(),), {}))
 show("base is a mixin", lambda: Mixed("C", (Mixin(),), {}))
 show("base is five", lambda: type("C", (5,), {}))
+show("init is unbound", lambda: StaticInit("C", (), {}))
