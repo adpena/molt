@@ -4,6 +4,8 @@ CPython builds `_hashlib` in C, and `hashlib` and `hmac` import it. So this
 module owns the native hash state and imports neither of them.
 """
 
+import sys as _sys
+
 from _intrinsics import require_intrinsic as _require_intrinsic
 
 _molt_hash_new = _require_intrinsic("molt_hash_new")
@@ -30,6 +32,9 @@ _BUILTIN_SINGLESHOT = 3
 
 _MISSING = object()
 
+if _sys.version_info >= (3, 15):
+    from _warnings import warn as _warn
+
 
 class UnsupportedDigestmodError(ValueError):
     pass
@@ -39,15 +44,18 @@ class UnsupportedDigestmodError(ValueError):
 _UnsupportedDigestmodError = UnsupportedDigestmodError
 
 
+def _no_constructor(cls):
+    # The module functions make these objects.
+    return TypeError(f"cannot create '{cls.__module__}.{cls.__qualname__}' instances")
+
+
 class _Hash:
     """The native hash state that every hash provider shares."""
 
     __slots__ = ("_handle", "name", "digest_size", "block_size")
 
-    def __init__(self, name, data=b"", options=None, unsupported_error=None):
-        self._handle, self.name, self.digest_size, self.block_size = _molt_hash_new(
-            name, data, options, unsupported_error
-        )
+    def __new__(cls, *args, **kwargs):
+        raise _no_constructor(cls)
 
     def update(self, data):
         _molt_hash_update(self._handle, data)
@@ -95,6 +103,9 @@ class _Hmac:
 
     __slots__ = ("_handle", "name", "digest_size", "block_size")
 
+    def __new__(cls, *args, **kwargs):
+        raise _no_constructor(cls)
+
     def update(self, msg):
         _molt_hmac_update(self._handle, msg)
 
@@ -124,68 +135,145 @@ class HMAC(_Hmac):
     __slots__ = ()
 
 
-def _hash_object(name, data, usedforsecurity):
-    state = _molt_hash_new(
-        name, data, {"usedforsecurity": usedforsecurity}, _UnsupportedDigestmodError
-    )
-    result = object.__new__(
-        HASHXOF if state[1] in ("shake_128", "shake_256") else HASH
-    )
+def _hash_from_state(cls, state):
+    result = object.__new__(cls)
     result._handle, result.name, result.digest_size, result.block_size = state
     return result
 
 
-def new(name, data=b"", *, usedforsecurity=True):
-    return _hash_object(name, data, usedforsecurity)
+def _hash_object(cls, name, data, options):
+    return _hash_from_state(cls, _molt_hash_new(name, data, options, None))
 
 
-def openssl_md5(data=b"", *, usedforsecurity=True):
-    return _hash_object("md5", data, usedforsecurity)
+# Every constructor takes the bytes to hash as one parameter. 3.12 names it
+# `string`; the types of `_sha3` and `_blake2` take it by position only. 3.13
+# names it `data` and keeps `string` as a keyword. The two forms below state
+# this once for the functions and once for the types.
+if _sys.version_info >= (3, 13):
+
+    def _hash_data(data, string):
+        """`_Py_hashlib_data_argument`, called by the constructor itself."""
+        if string is _MISSING:
+            return b"" if data is _MISSING else data
+        if data is not _MISSING:
+            raise TypeError(
+                "'data' and 'string' are mutually exclusive and support for "
+                "'string' keyword parameter is slated for removal in a future "
+                "version."
+            )
+        if _sys.version_info >= (3, 15):
+            _warn(
+                "the 'string' keyword parameter is deprecated since Python 3.15 "
+                "and slated for removal in Python 3.19; use the 'data' keyword "
+                "parameter or pass the data to hash as a positional argument "
+                "instead",
+                DeprecationWarning,
+                3,
+            )
+        return string
+
+    def new(name, data=_MISSING, *, usedforsecurity=True, string=_MISSING):
+        return _openssl_object(name, _hash_data(data, string), usedforsecurity)
+
+    new.__text_signature__ = (
+        "($module, /, name, data=b'', *, usedforsecurity=True, string=None)"
+    )
+
+    def _constructor(make, algorithm):
+        def constructor(data=_MISSING, *, usedforsecurity=True, string=_MISSING):
+            return make(algorithm, _hash_data(data, string), usedforsecurity)
+
+        return constructor
+
+    def _constructor_signature(name):
+        # Argument Clinic starts a new line after 79 columns.
+        space = "\n" + " " * (len(name) + 1) if len(name) > 13 else " "
+        return f"($module, /, data=b'', *, usedforsecurity=True,{space}string=None)"
+
+    class _HashType(_Hash):
+        """A hash type that is its own constructor. `_algorithm` names it."""
+
+        __slots__ = ()
+
+        def __new__(cls, data=_MISSING, *, usedforsecurity=True, string=_MISSING):
+            options = {"usedforsecurity": usedforsecurity}
+            return _hash_object(cls, cls._algorithm, _hash_data(data, string), options)
+
+else:
+
+    def new(name, string=b"", *, usedforsecurity=True):
+        return _openssl_object(name, string, usedforsecurity)
+
+    new.__text_signature__ = (
+        "($module, /, name, string=b'', *, usedforsecurity=True)"
+    )
+
+    def _constructor(make, algorithm):
+        def constructor(string=b"", *, usedforsecurity=True):
+            return make(algorithm, string, usedforsecurity)
+
+        return constructor
+
+    def _constructor_signature(name):
+        return "($module, /, string=b'', *, usedforsecurity=True)"
+
+    class _HashType(_Hash):
+        """A hash type that is its own constructor. `_algorithm` names it."""
+
+        __slots__ = ()
+
+        def __new__(cls, data=b"", /, *, usedforsecurity=True):
+            options = {"usedforsecurity": usedforsecurity}
+            return _hash_object(cls, cls._algorithm, data, options)
 
 
-def openssl_sha1(data=b"", *, usedforsecurity=True):
-    return _hash_object("sha1", data, usedforsecurity)
+def _hash_constructor(name, algorithm, make, module):
+    """The builtin function `module.name` that hashes with `algorithm`."""
+    function = _constructor(make, algorithm)
+    function.__name__ = function.__qualname__ = name
+    function.__module__ = module
+    function.__text_signature__ = _constructor_signature(name)
+    _molt_function_set_builtin(function)
+    return function
 
 
-def openssl_sha224(data=b"", *, usedforsecurity=True):
-    return _hash_object("sha224", data, usedforsecurity)
+def _type_constructor(cls, name):
+    """The builtin function that makes objects of a type without a constructor."""
+
+    def make(algorithm, data, usedforsecurity):
+        return _hash_object(
+            cls, algorithm, data, {"usedforsecurity": usedforsecurity}
+        )
+
+    return _hash_constructor(name, name, make, cls.__module__)
 
 
-def openssl_sha256(data=b"", *, usedforsecurity=True):
-    return _hash_object("sha256", data, usedforsecurity)
+def _openssl_object(name, data, usedforsecurity):
+    state = _molt_hash_new(
+        name, data, {"usedforsecurity": usedforsecurity}, _UnsupportedDigestmodError
+    )
+    extendable = state[1] in ("shake_128", "shake_256")
+    return _hash_from_state(HASHXOF if extendable else HASH, state)
 
 
-def openssl_sha384(data=b"", *, usedforsecurity=True):
-    return _hash_object("sha384", data, usedforsecurity)
+def _openssl_constructor(algorithm):
+    return _hash_constructor(
+        "openssl_" + algorithm, algorithm, _openssl_object, "_hashlib"
+    )
 
 
-def openssl_sha512(data=b"", *, usedforsecurity=True):
-    return _hash_object("sha512", data, usedforsecurity)
-
-
-def openssl_sha3_224(data=b"", *, usedforsecurity=True):
-    return _hash_object("sha3_224", data, usedforsecurity)
-
-
-def openssl_sha3_256(data=b"", *, usedforsecurity=True):
-    return _hash_object("sha3_256", data, usedforsecurity)
-
-
-def openssl_sha3_384(data=b"", *, usedforsecurity=True):
-    return _hash_object("sha3_384", data, usedforsecurity)
-
-
-def openssl_sha3_512(data=b"", *, usedforsecurity=True):
-    return _hash_object("sha3_512", data, usedforsecurity)
-
-
-def openssl_shake_128(data=b"", *, usedforsecurity=True):
-    return _hash_object("shake_128", data, usedforsecurity)
-
-
-def openssl_shake_256(data=b"", *, usedforsecurity=True):
-    return _hash_object("shake_256", data, usedforsecurity)
-
+openssl_md5 = _openssl_constructor("md5")
+openssl_sha1 = _openssl_constructor("sha1")
+openssl_sha224 = _openssl_constructor("sha224")
+openssl_sha256 = _openssl_constructor("sha256")
+openssl_sha384 = _openssl_constructor("sha384")
+openssl_sha512 = _openssl_constructor("sha512")
+openssl_sha3_224 = _openssl_constructor("sha3_224")
+openssl_sha3_256 = _openssl_constructor("sha3_256")
+openssl_sha3_384 = _openssl_constructor("sha3_384")
+openssl_sha3_512 = _openssl_constructor("sha3_512")
+openssl_shake_128 = _openssl_constructor("shake_128")
+openssl_shake_256 = _openssl_constructor("shake_256")
 
 _constructor_table = {
     openssl_md5: "md5",
@@ -271,7 +359,6 @@ for _function in (
     scrypt,
     compare_digest,
     get_fips_mode,
-    *_constructor_table,
 ):
     _molt_function_set_builtin(_function)
 del _function

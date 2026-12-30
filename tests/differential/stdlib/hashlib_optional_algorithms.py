@@ -427,3 +427,54 @@ crypto_probe("private-blake-security-before-data", lambda: _hashlib.new(
     "blake2b", CryptoBuffer("data", b"abc"),
     usedforsecurity=CryptoTruth("security", False),
 ).hexdigest())
+
+# Every constructor takes the data as one parameter. 3.12 names it `string` (the
+# `_sha3` and `_blake2` types take it by position), 3.13 names it `data` and
+# keeps `string`, and 3.15 deprecates `string`. A type gives its own error text.
+import _blake2
+import _md5
+import _sha2
+import _sha3
+import warnings
+
+for label, constructor in (
+    ("openssl", _hashlib.openssl_sha256),
+    ("new", lambda *args, **kwargs: _hashlib.new("sha256", *args, **kwargs)),
+    ("public-new", lambda *args, **kwargs: hashlib.new("sha256", *args, **kwargs)),
+    ("md5", _md5.md5),
+    ("sha2", _sha2.sha512),
+    ("sha3", _sha3.sha3_256),
+    ("shake", _sha3.shake_128),
+    ("blake2b", _blake2.blake2b),
+):
+    for args, kwargs in (
+        ((), {"string": b"a"}),
+        ((), {"data": b"a"}),
+        ((), {"data": b"a", "string": b"a"}),
+        ((b"",), {"string": b"a"}),
+        ((None,), {}),
+        ((), {"bad": b"a"}),
+    ):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            try:
+                result = constructor(*args, **kwargs).name
+            except TypeError as error:
+                native = type(constructor) is type(len)
+                result = ("TypeError", str(error) if native and not args else "")
+        show(f"data:{label}:{args}:{sorted(kwargs)}", result)
+        for item in caught:
+            show("warning", (item.category.__name__, str(item.message)))
+for function in (_hashlib.new, _hashlib.openssl_sha1, _hashlib.openssl_sha3_256, _md5.md5):
+    show("signature:" + function.__name__, (function.__module__, function.__text_signature__))
+show("blake2-limits", (_blake2.blake2b.MAX_DIGEST_SIZE, _blake2.blake2s.SALT_SIZE))
+for state in (_hashlib.openssl_sha256(), _md5.md5(), _hashlib.hmac_new(b"k", b"", "md5")):
+    try:
+        type(state)()
+    except TypeError as error:
+        show("no-constructor", error)
+for function in (_hashlib.compare_digest, _hashlib.get_fips_mode):
+    try:
+        function(a=1)
+    except TypeError as error:
+        show("no-keywords", error)
