@@ -941,7 +941,10 @@ pub(crate) fn molt_types_mappingproxy_get_attached_body(
             return raise_exception::<_>(
                 _py,
                 BuiltinExc::TypeError,
-                "mappingproxy.get() takes 1 or 2 arguments",
+                &molt_obj_model::argument_diagnostics::ArgumentDiagnostics {
+                    function: Some("get"),
+                }
+                .positional_range(1, 2, args_len),
             );
         }
         if let Some(kwargs_ptr) = obj_from_bits(kwargs_bits).as_ptr() {
@@ -1225,7 +1228,7 @@ pub(crate) fn molt_types_cell_new_attached_body(
                 return raise_exception::<_>(
                     _py,
                     BuiltinExc::TypeError,
-                    "CellType takes no keyword arguments",
+                    "cell() takes no keyword arguments",
                 );
             };
             if unsafe { object_type_id(kwargs_ptr) } != TYPE_ID_DICT
@@ -1234,7 +1237,7 @@ pub(crate) fn molt_types_cell_new_attached_body(
                 return raise_exception::<_>(
                     _py,
                     BuiltinExc::TypeError,
-                    "CellType takes no keyword arguments",
+                    "cell() takes no keyword arguments",
                 );
             }
         }
@@ -1255,7 +1258,10 @@ pub(crate) fn molt_types_cell_new_attached_body(
             return raise_exception::<_>(_py, BuiltinExc::TypeError, "CellType expects arguments");
         };
         if len > 1 {
-            let msg = format!("CellType expected at most 1 argument, got {len}");
+            let msg = molt_obj_model::argument_diagnostics::ArgumentDiagnostics {
+                function: Some("cell"),
+            }
+            .positional_range(0, 1, len);
             return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
         }
         let ptr = crate::object::cells::alloc_cell(_py, value_bits);

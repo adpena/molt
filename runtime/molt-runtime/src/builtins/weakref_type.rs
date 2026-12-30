@@ -84,18 +84,14 @@ pub(crate) fn new_from_positional(py: &crate::PyToken<'_>, class: u64, values: &
     let (target, callback) = match values {
         [target] => (*target, MoltObject::none().bits()),
         [target, callback] => (*target, *callback),
-        [] => {
-            return raise_exception::<_>(
-                py,
-                BuiltinExc::TypeError,
-                "__new__ expected at least 1 argument, got 0",
-            );
-        }
         _ => {
             return raise_exception::<_>(
                 py,
                 BuiltinExc::TypeError,
-                &format!("__new__ expected at most 2 arguments, got {}", values.len()),
+                &molt_obj_model::argument_diagnostics::ArgumentDiagnostics {
+                    function: Some("__new__"),
+                }
+                .positional_range(1, 2, values.len()),
             );
         }
     };

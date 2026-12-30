@@ -232,7 +232,10 @@ pub(crate) fn super_call(_py: &PyToken<'_>, args: &[u64], has_keywords: bool) ->
         _ => raise_exception::<_>(
             _py,
             BuiltinExc::TypeError,
-            &format!("super() expected at most 2 arguments, got {}", args.len()),
+            &molt_obj_model::argument_diagnostics::ArgumentDiagnostics {
+                function: Some("super()"),
+            }
+            .positional_range(0, 2, args.len()),
         ),
     }
 }

@@ -83,14 +83,20 @@ pub(crate) fn parse_throw_call(py: &PyToken<'_>, args: u64, kwargs: u64) -> Opti
         return raise_exception::<_>(
             py,
             BuiltinExc::TypeError,
-            "throw() takes no keyword arguments",
+            &format!(
+                "{}.throw() takes no keyword arguments",
+                crate::type_name(py, obj_from_bits(receiver))
+            ),
         );
     }
     if !(1..=3).contains(&args.len()) {
         return raise_exception::<_>(
             py,
             BuiltinExc::TypeError,
-            &format!("throw expected 1 to 3 arguments, got {}", args.len()),
+            &molt_obj_model::argument_diagnostics::ArgumentDiagnostics {
+                function: Some("throw"),
+            }
+            .positional_range(1, 3, args.len()),
         );
     }
     if args.len() > 1

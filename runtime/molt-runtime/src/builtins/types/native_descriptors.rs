@@ -1108,12 +1108,12 @@ fn native_descriptor_method(
         return raise_exception::<_>(
             py,
             BuiltinExc::TypeError,
-            &format!("{method}() takes no keyword arguments"),
+            &format!("wrapper {method}() takes no keyword arguments"),
         );
     }
-    let Some((_, flavor)) = descriptor_ptr(py, receiver, method) else {
+    if descriptor_ptr(py, receiver, method).is_none() {
         return MoltObject::none().bits();
-    };
+    }
     let (min, max) = match operation {
         NativeDescriptorOperation::Get => (1, 2),
         NativeDescriptorOperation::Set => (2, 2),
@@ -1121,19 +1121,10 @@ fn native_descriptor_method(
         NativeDescriptorOperation::New => unreachable!(),
     };
     if args.len() < min || args.len() > max {
-        let expected = if min == max {
-            min.to_string()
-        } else {
-            format!("{min} or {max}")
-        };
         return raise_exception::<_>(
             py,
             BuiltinExc::TypeError,
-            &format!(
-                "descriptor '{method}' for '{}' objects expected {expected} arguments, got {}",
-                descriptor_type_name(flavor),
-                args.len(),
-            ),
+            &super::wrappers::slot_wrapper_count_error(py, method, min, max, args.len()),
         );
     }
     unsafe {

@@ -237,10 +237,10 @@ impl<'a, 'py> NativeArguments<'a, 'py> {
             return raise_exception(
                 py,
                 BuiltinExc::TypeError,
-                &format!(
-                    "{label} expected at most 1 argument, got {}",
-                    self.values().len(),
-                ),
+                &ArgumentDiagnostics {
+                    function: Some(label),
+                }
+                .positional_range(0, 1, self.values().len()),
             );
         }
         Some(
