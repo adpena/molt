@@ -3563,17 +3563,13 @@ macro_rules! attached_symbol {
     ("molt_types_mappingproxy_delitem") => { "molt_types_mappingproxy_delitem__molt_context_afedb655e4762d16" };
     ("molt_types_mappingproxy_get") => { "molt_types_mappingproxy_get__molt_context_afedb655e4762d16" };
     ("molt_types_mappingproxy_getitem") => { "molt_types_mappingproxy_getitem__molt_context_afedb655e4762d16" };
-    ("molt_types_mappingproxy_init") => { "molt_types_mappingproxy_init__molt_context_afedb655e4762d16" };
     ("molt_types_mappingproxy_items") => { "molt_types_mappingproxy_items__molt_context_afedb655e4762d16" };
     ("molt_types_mappingproxy_iter") => { "molt_types_mappingproxy_iter__molt_context_afedb655e4762d16" };
     ("molt_types_mappingproxy_keys") => { "molt_types_mappingproxy_keys__molt_context_afedb655e4762d16" };
     ("molt_types_mappingproxy_len") => { "molt_types_mappingproxy_len__molt_context_afedb655e4762d16" };
-    ("molt_types_mappingproxy_new") => { "molt_types_mappingproxy_new__molt_context_afedb655e4762d16" };
     ("molt_types_mappingproxy_repr") => { "molt_types_mappingproxy_repr__molt_context_afedb655e4762d16" };
     ("molt_types_mappingproxy_setitem") => { "molt_types_mappingproxy_setitem__molt_context_afedb655e4762d16" };
     ("molt_types_mappingproxy_values") => { "molt_types_mappingproxy_values__molt_context_afedb655e4762d16" };
-    ("molt_types_method_init") => { "molt_types_method_init__molt_context_afedb655e4762d16" };
-    ("molt_types_method_new") => { "molt_types_method_new__molt_context_afedb655e4762d16" };
     ("molt_types_new_class") => { "molt_types_new_class__molt_context_afedb655e4762d16" };
     ("molt_types_prepare_class") => { "molt_types_prepare_class__molt_context_afedb655e4762d16" };
     ("molt_types_resolve_bases") => { "molt_types_resolve_bases__molt_context_afedb655e4762d16" };

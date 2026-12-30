@@ -86,6 +86,7 @@ pub enum RuntimeCallable {
     bytes_richcompare_lt = 0xFFFFFF1591AC2D05,
     bytes_richcompare_ne = 0xFFFFFF4EF49EC672,
     bytes_rmod_slot = 0xFFFFFF7DBDF71E33,
+    cell_repr = 0xFFFFFF93226AD59B,
     code_new = 0xFFFFFF4EBD231628,
     complex_abs_slot = 0xFFFFFFDC3A60A246,
     complex_add_slot = 0xFFFFFF919F381961,
@@ -202,6 +203,7 @@ pub enum RuntimeCallable {
     dict_update_method = 0xFFFFFF13272F07F5,
     dict_values_length = 0xFFFFFF0532438DB7,
     dict_values_method = 0xFFFFFF72211391D5,
+    enumerate_new = 0xFFFFFF842782E0FC,
     exact_new = 0xFFFFFF0C8E64AE1F,
     exception_group_repr = 0xFFFFFFFEF600D47B,
     exception_new = 0xFFFFFFA65377628A,
@@ -368,6 +370,7 @@ pub enum RuntimeCallable {
     mappingproxy_le = 0xFFFFFFDB13F4C3A5,
     mappingproxy_lt = 0xFFFFFF31A5D0B49E,
     mappingproxy_ne = 0xFFFFFF619F1C2F04,
+    mappingproxy_new = 0xFFFFFF1055AF568F,
     mappingproxy_or = 0xFFFFFF6DF126275F,
     mappingproxy_reversed = 0xFFFFFF4C03EFDC10,
     mappingproxy_ror = 0xFFFFFFB982CFF9D0,
@@ -383,6 +386,8 @@ pub enum RuntimeCallable {
     memoryview_richcompare_lt = 0xFFFFFFA3F93D1B74,
     memoryview_richcompare_ne = 0xFFFFFF970BD4F2F4,
     memoryview_tobytes_method = 0xFFFFFF29EC7E706E,
+    method_new = 0xFFFFFF154F7AA10E,
+    method_repr = 0xFFFFFF8228389BC6,
     molt_abc_bootstrap = 0xFFFFFF9328DCA01A,
     molt_abc_get_cache_token = 0xFFFFFF6543A8B643,
     molt_abc_get_dump = 0xFFFFFF719BE95406,
@@ -3018,17 +3023,13 @@ pub enum RuntimeCallable {
     molt_types_mappingproxy_delitem = 0xFFFFFF40C7D86C3A,
     molt_types_mappingproxy_get = 0xFFFFFFE173D77834,
     molt_types_mappingproxy_getitem = 0xFFFFFF7EFBE2F27F,
-    molt_types_mappingproxy_init = 0xFFFFFF7B3ADFCA01,
     molt_types_mappingproxy_items = 0xFFFFFFD739358695,
     molt_types_mappingproxy_iter = 0xFFFFFF93FDC0C1D6,
     molt_types_mappingproxy_keys = 0xFFFFFF24101DE32C,
     molt_types_mappingproxy_len = 0xFFFFFF77745F0245,
-    molt_types_mappingproxy_new = 0xFFFFFF93D27DA758,
     molt_types_mappingproxy_repr = 0xFFFFFFDE16BF1F28,
     molt_types_mappingproxy_setitem = 0xFFFFFF968ED30B48,
     molt_types_mappingproxy_values = 0xFFFFFF72F752E9AC,
-    molt_types_method_init = 0xFFFFFFE855C4E6E4,
-    molt_types_method_new = 0xFFFFFFCFC0B30BE1,
     molt_types_new_class = 0xFFFFFF483D386FD7,
     molt_types_prepare_class = 0xFFFFFFAD506438E6,
     molt_types_resolve_bases = 0xFFFFFFCCFF88206D,
@@ -3529,6 +3530,7 @@ const _: () = {
     assert!(RuntimeCallable::bytes_richcompare_lt.key() == runtime_callable_key("bytes_richcompare_lt"));
     assert!(RuntimeCallable::bytes_richcompare_ne.key() == runtime_callable_key("bytes_richcompare_ne"));
     assert!(RuntimeCallable::bytes_rmod_slot.key() == runtime_callable_key("bytes_rmod_slot"));
+    assert!(RuntimeCallable::cell_repr.key() == runtime_callable_key("cell_repr"));
     assert!(RuntimeCallable::code_new.key() == runtime_callable_key("code_new"));
     assert!(RuntimeCallable::complex_abs_slot.key() == runtime_callable_key("complex_abs_slot"));
     assert!(RuntimeCallable::complex_add_slot.key() == runtime_callable_key("complex_add_slot"));
@@ -3645,6 +3647,7 @@ const _: () = {
     assert!(RuntimeCallable::dict_update_method.key() == runtime_callable_key("dict_update_method"));
     assert!(RuntimeCallable::dict_values_length.key() == runtime_callable_key("dict_values_length"));
     assert!(RuntimeCallable::dict_values_method.key() == runtime_callable_key("dict_values_method"));
+    assert!(RuntimeCallable::enumerate_new.key() == runtime_callable_key("enumerate_new"));
     assert!(RuntimeCallable::exact_new.key() == runtime_callable_key("exact_new"));
     assert!(RuntimeCallable::exception_group_repr.key() == runtime_callable_key("exception_group_repr"));
     assert!(RuntimeCallable::exception_new.key() == runtime_callable_key("exception_new"));
@@ -3811,6 +3814,7 @@ const _: () = {
     assert!(RuntimeCallable::mappingproxy_le.key() == runtime_callable_key("mappingproxy_le"));
     assert!(RuntimeCallable::mappingproxy_lt.key() == runtime_callable_key("mappingproxy_lt"));
     assert!(RuntimeCallable::mappingproxy_ne.key() == runtime_callable_key("mappingproxy_ne"));
+    assert!(RuntimeCallable::mappingproxy_new.key() == runtime_callable_key("mappingproxy_new"));
     assert!(RuntimeCallable::mappingproxy_or.key() == runtime_callable_key("mappingproxy_or"));
     assert!(RuntimeCallable::mappingproxy_reversed.key() == runtime_callable_key("mappingproxy_reversed"));
     assert!(RuntimeCallable::mappingproxy_ror.key() == runtime_callable_key("mappingproxy_ror"));
@@ -3826,6 +3830,8 @@ const _: () = {
     assert!(RuntimeCallable::memoryview_richcompare_lt.key() == runtime_callable_key("memoryview_richcompare_lt"));
     assert!(RuntimeCallable::memoryview_richcompare_ne.key() == runtime_callable_key("memoryview_richcompare_ne"));
     assert!(RuntimeCallable::memoryview_tobytes_method.key() == runtime_callable_key("memoryview_tobytes_method"));
+    assert!(RuntimeCallable::method_new.key() == runtime_callable_key("method_new"));
+    assert!(RuntimeCallable::method_repr.key() == runtime_callable_key("method_repr"));
     assert!(RuntimeCallable::molt_abc_bootstrap.key() == runtime_callable_key("molt_abc_bootstrap"));
     assert!(RuntimeCallable::molt_abc_get_cache_token.key() == runtime_callable_key("molt_abc_get_cache_token"));
     assert!(RuntimeCallable::molt_abc_get_dump.key() == runtime_callable_key("molt_abc_get_dump"));
@@ -6461,17 +6467,13 @@ const _: () = {
     assert!(RuntimeCallable::molt_types_mappingproxy_delitem.key() == runtime_callable_key("molt_types_mappingproxy_delitem"));
     assert!(RuntimeCallable::molt_types_mappingproxy_get.key() == runtime_callable_key("molt_types_mappingproxy_get"));
     assert!(RuntimeCallable::molt_types_mappingproxy_getitem.key() == runtime_callable_key("molt_types_mappingproxy_getitem"));
-    assert!(RuntimeCallable::molt_types_mappingproxy_init.key() == runtime_callable_key("molt_types_mappingproxy_init"));
     assert!(RuntimeCallable::molt_types_mappingproxy_items.key() == runtime_callable_key("molt_types_mappingproxy_items"));
     assert!(RuntimeCallable::molt_types_mappingproxy_iter.key() == runtime_callable_key("molt_types_mappingproxy_iter"));
     assert!(RuntimeCallable::molt_types_mappingproxy_keys.key() == runtime_callable_key("molt_types_mappingproxy_keys"));
     assert!(RuntimeCallable::molt_types_mappingproxy_len.key() == runtime_callable_key("molt_types_mappingproxy_len"));
-    assert!(RuntimeCallable::molt_types_mappingproxy_new.key() == runtime_callable_key("molt_types_mappingproxy_new"));
     assert!(RuntimeCallable::molt_types_mappingproxy_repr.key() == runtime_callable_key("molt_types_mappingproxy_repr"));
     assert!(RuntimeCallable::molt_types_mappingproxy_setitem.key() == runtime_callable_key("molt_types_mappingproxy_setitem"));
     assert!(RuntimeCallable::molt_types_mappingproxy_values.key() == runtime_callable_key("molt_types_mappingproxy_values"));
-    assert!(RuntimeCallable::molt_types_method_init.key() == runtime_callable_key("molt_types_method_init"));
-    assert!(RuntimeCallable::molt_types_method_new.key() == runtime_callable_key("molt_types_method_new"));
     assert!(RuntimeCallable::molt_types_new_class.key() == runtime_callable_key("molt_types_new_class"));
     assert!(RuntimeCallable::molt_types_prepare_class.key() == runtime_callable_key("molt_types_prepare_class"));
     assert!(RuntimeCallable::molt_types_resolve_bases.key() == runtime_callable_key("molt_types_resolve_bases"));

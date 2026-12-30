@@ -11174,7 +11174,7 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     },
     RuntimeCallableAbi {
         symbol: "molt_types_cell_new",
-        arity: 3,
+        arity: 2,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -11190,26 +11190,6 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     RuntimeCallableAbi {
         symbol: "molt_types_get_original_bases",
         arity: 1,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_types_mappingproxy_init",
-        arity: 2,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_types_mappingproxy_new",
-        arity: 2,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_types_method_init",
-        arity: 3,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_types_method_new",
-        arity: 3,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -26910,10 +26890,6 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_types_mappingproxy_getitem__molt_context_afedb655e4762d16",
         },
-        "molt_types_mappingproxy_init" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_types_mappingproxy_init__molt_context_afedb655e4762d16",
-        },
         "molt_types_mappingproxy_items" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_types_mappingproxy_items__molt_context_afedb655e4762d16",
@@ -26930,10 +26906,6 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_types_mappingproxy_len__molt_context_afedb655e4762d16",
         },
-        "molt_types_mappingproxy_new" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_types_mappingproxy_new__molt_context_afedb655e4762d16",
-        },
         "molt_types_mappingproxy_repr" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_types_mappingproxy_repr__molt_context_afedb655e4762d16",
@@ -26945,14 +26917,6 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_types_mappingproxy_values" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_types_mappingproxy_values__molt_context_afedb655e4762d16",
-        },
-        "molt_types_method_init" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_types_method_init__molt_context_afedb655e4762d16",
-        },
-        "molt_types_method_new" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_types_method_new__molt_context_afedb655e4762d16",
         },
         "molt_types_new_class" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,

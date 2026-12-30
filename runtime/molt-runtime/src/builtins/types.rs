@@ -1426,8 +1426,7 @@ mod tests {
             // Equal, unhashable receivers must remain distinct identities.
             let receiver = MoltObject::from_ptr(alloc_list(py, &[])).bits();
             let other_receiver = MoltObject::from_ptr(alloc_list(py, &[])).bits();
-            let make =
-                |value| molt_types_method_new_attached_body(py, method_class(py), function, value);
+            let make = |value| explicit_method(py, function, value);
             let first = make(receiver);
             let same = make(receiver);
             let different = make(other_receiver);

@@ -1655,7 +1655,9 @@ pub(crate) fn format_obj_output(_py: &PyToken<'_>, obj: MoltObject) -> FormatOut
                 {
                     return text.into();
                 }
-                return "<bound_method>".into();
+                return FormatOutput::from(
+                    crate::builtins::types::bound_method_repr(_py, ptr).unwrap_or_default(),
+                );
             }
             if type_id == TYPE_ID_GENERATOR {
                 return "<generator>".into();

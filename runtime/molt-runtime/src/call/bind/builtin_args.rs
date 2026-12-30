@@ -1433,7 +1433,7 @@ unsafe fn bind_builtin_file_reconfigure<'guard>(
 
 /// The iterable and the start of `enumerate(iterable, start=0)`. CPython's
 /// `enumerate_vectorcall` counts first and has its own texts; Argument Clinic
-/// writes only the constructor of a subclass.
+/// reads the arguments of `enumerate.__new__`.
 pub(super) fn enumerate_operands(
     py: &PyToken<'_>,
     positional: &[u64],

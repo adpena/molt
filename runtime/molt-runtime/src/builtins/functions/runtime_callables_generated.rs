@@ -421,6 +421,7 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::types::class_construction::molt_types_new_class;
     pub(crate) use crate::builtins::types::class_construction::molt_types_prepare_class;
     pub(crate) use crate::builtins::types::class_construction::molt_types_resolve_bases;
+    pub(crate) use crate::builtins::types::concrete_types::cell_repr;
     pub(crate) use crate::builtins::types::concrete_types::mappingproxy_copy;
     pub(crate) use crate::builtins::types::concrete_types::mappingproxy_eq;
     pub(crate) use crate::builtins::types::concrete_types::mappingproxy_ge;
@@ -430,10 +431,13 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::types::concrete_types::mappingproxy_le;
     pub(crate) use crate::builtins::types::concrete_types::mappingproxy_lt;
     pub(crate) use crate::builtins::types::concrete_types::mappingproxy_ne;
+    pub(crate) use crate::builtins::types::concrete_types::mappingproxy_new;
     pub(crate) use crate::builtins::types::concrete_types::mappingproxy_or;
     pub(crate) use crate::builtins::types::concrete_types::mappingproxy_reversed;
     pub(crate) use crate::builtins::types::concrete_types::mappingproxy_ror;
     pub(crate) use crate::builtins::types::concrete_types::mappingproxy_str;
+    pub(crate) use crate::builtins::types::concrete_types::method_new;
+    pub(crate) use crate::builtins::types::concrete_types::method_repr;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_cell_contents_delete;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_cell_contents_get;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_cell_contents_set;
@@ -442,17 +446,13 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::types::concrete_types::molt_types_mappingproxy_delitem;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_mappingproxy_get;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_mappingproxy_getitem;
-    pub(crate) use crate::builtins::types::concrete_types::molt_types_mappingproxy_init;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_mappingproxy_items;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_mappingproxy_iter;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_mappingproxy_keys;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_mappingproxy_len;
-    pub(crate) use crate::builtins::types::concrete_types::molt_types_mappingproxy_new;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_mappingproxy_repr;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_mappingproxy_setitem;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_mappingproxy_values;
-    pub(crate) use crate::builtins::types::concrete_types::molt_types_method_init;
-    pub(crate) use crate::builtins::types::concrete_types::molt_types_method_new;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_simplenamespace_eq;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_simplenamespace_init;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_simplenamespace_replace;
@@ -486,6 +486,7 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::types::native_constructors::complex_new;
     pub(crate) use crate::builtins::types::native_constructors::dict_init;
     pub(crate) use crate::builtins::types::native_constructors::dict_new;
+    pub(crate) use crate::builtins::types::native_constructors::enumerate_new;
     pub(crate) use crate::builtins::types::native_constructors::exact_new;
     pub(crate) use crate::builtins::types::native_constructors::exception_new;
     pub(crate) use crate::builtins::types::native_constructors::float_new;
@@ -4550,14 +4551,10 @@ macro_rules! attached_word_targets {
         TypesCellContentsDelete(a0, a1) -> u64 = "molt_types_cell_contents_delete__molt_context_afedb655e4762d16",
         TypesCellContentsGet(a0, a1) -> u64 = "molt_types_cell_contents_get__molt_context_afedb655e4762d16",
         TypesCellContentsSet(a0, a1, a2) -> u64 = "molt_types_cell_contents_set__molt_context_afedb655e4762d16",
-        TypesCellNew(a0, a1, a2) -> u64 = "molt_types_cell_new__molt_context_afedb655e4762d16",
+        TypesCellNew(a0, a1) -> u64 = "molt_types_cell_new__molt_context_afedb655e4762d16",
         TypesCoroutine(a0) -> u64 = "molt_types_coroutine__molt_context_afedb655e4762d16",
         TypesDynamicClassAttrInit(a0, a1, a2) -> u64 = "molt_types_dynamic_class_attr_init__molt_context_afedb655e4762d16",
         TypesGetOriginalBases(a0) -> u64 = "molt_types_get_original_bases__molt_context_afedb655e4762d16",
-        TypesMappingproxyInit(a0, a1) -> u64 = "molt_types_mappingproxy_init__molt_context_afedb655e4762d16",
-        TypesMappingproxyNew(a0, a1) -> u64 = "molt_types_mappingproxy_new__molt_context_afedb655e4762d16",
-        TypesMethodInit(a0, a1, a2) -> u64 = "molt_types_method_init__molt_context_afedb655e4762d16",
-        TypesMethodNew(a0, a1, a2) -> u64 = "molt_types_method_new__molt_context_afedb655e4762d16",
         TypesNewClass(a0, a1) -> u64 = "molt_types_new_class__molt_context_afedb655e4762d16",
         TypesPrepareClass(a0, a1) -> u64 = "molt_types_prepare_class__molt_context_afedb655e4762d16",
         TypesResolveBases(a0, a1) -> u64 = "molt_types_resolve_bases__molt_context_afedb655e4762d16",

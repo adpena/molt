@@ -2196,30 +2196,6 @@ runtime_name = "molt_exceptiongroup_init"
 callable_arity = 2
 
 [[import]]
-name = "types_mappingproxy_new"
-type = 3
-runtime_name = "molt_types_mappingproxy_new"
-callable_arity = 2
-
-[[import]]
-name = "types_mappingproxy_init"
-type = 3
-runtime_name = "molt_types_mappingproxy_init"
-callable_arity = 2
-
-[[import]]
-name = "types_method_new"
-type = 4
-runtime_name = "molt_types_method_new"
-callable_arity = 3
-
-[[import]]
-name = "types_method_init"
-type = 4
-runtime_name = "molt_types_method_init"
-callable_arity = 3
-
-[[import]]
 name = "types_simplenamespace_init"
 type = 4
 runtime_name = "molt_types_simplenamespace_init"
@@ -2227,9 +2203,9 @@ callable_arity = 3
 
 [[import]]
 name = "types_cell_new"
-type = 4
+type = 3
 runtime_name = "molt_types_cell_new"
-callable_arity = 3
+callable_arity = 2
 
 [[import]]
 name = "types_dynamic_class_attr_init"
@@ -13885,6 +13861,26 @@ name = "simplenamespace_new"
 path = "crate::builtins::types::concrete_types::simplenamespace_new"
 
 [[runtime_callable]]
+name = "mappingproxy_new"
+path = "crate::builtins::types::concrete_types::mappingproxy_new"
+
+[[runtime_callable]]
+name = "method_new"
+path = "crate::builtins::types::concrete_types::method_new"
+
+[[runtime_callable]]
+name = "method_repr"
+path = "crate::builtins::types::concrete_types::method_repr"
+
+[[runtime_callable]]
+name = "cell_repr"
+path = "crate::builtins::types::concrete_types::cell_repr"
+
+[[runtime_callable]]
+name = "enumerate_new"
+path = "crate::builtins::types::native_constructors::enumerate_new"
+
+[[runtime_callable]]
 name = "mappingproxy_copy"
 path = "crate::builtins::types::concrete_types::mappingproxy_copy"
 
@@ -14779,22 +14775,6 @@ path = "crate::builtins::types::dynamic_class_attr::molt_types_dynamic_class_att
 [[runtime_callable]]
 name = "molt_types_get_original_bases"
 path = "crate::builtins::types::class_construction::molt_types_get_original_bases"
-
-[[runtime_callable]]
-name = "molt_types_mappingproxy_init"
-path = "crate::builtins::types::concrete_types::molt_types_mappingproxy_init"
-
-[[runtime_callable]]
-name = "molt_types_mappingproxy_new"
-path = "crate::builtins::types::concrete_types::molt_types_mappingproxy_new"
-
-[[runtime_callable]]
-name = "molt_types_method_init"
-path = "crate::builtins::types::concrete_types::molt_types_method_init"
-
-[[runtime_callable]]
-name = "molt_types_method_new"
-path = "crate::builtins::types::concrete_types::molt_types_method_new"
 
 [[runtime_callable]]
 name = "molt_types_new_class"
