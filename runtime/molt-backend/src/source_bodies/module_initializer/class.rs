@@ -1,8 +1,9 @@
 //! Ordered class statements using the live namespace and existing frame protocol.
 
+use super::declaration::{PublishedBody, RefusedBody};
 use super::{
     BodyRefusal, CodeSite, Emitter, FrameLocations, Lowered, ModuleCallableDeclarations,
-    ModuleInitializerInput, Operand, SourceOp, location_marker,
+    ModuleCallableEntry, ModuleInitializerInput, Operand, SourceOp, location_marker,
 };
 use crate::source_bodies::ClassBinding;
 use crate::source_bodies::ClassNamespace;
@@ -14,6 +15,7 @@ use molt_ir::compiled_declaration::{CodeExecutionKind, CompiledDeclaration};
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::tir::op_kinds_generated::ExceptionEdgeKind;
 use molt_ir::{FunctionIR, OpIR, OpKind};
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 #[derive(Default)]
@@ -21,6 +23,7 @@ pub(in crate::source_bodies) struct NamespaceDeclarations {
     pub(in crate::source_bodies) entered: crate::source_bodies::recovery::Entered,
     pub(in crate::source_bodies) refusals: Vec<crate::source_bodies::RefusalSite>,
     pub(super) functions: Vec<FunctionIR>,
+    pub(super) bodies: BTreeMap<ModuleCallableEntry, Result<PublishedBody, RefusedBody>>,
     pub(super) regions: Vec<ClassRegion>,
     pub(super) published: ModuleCallableDeclarations,
     pub(super) entry: Option<super::EntryOrigins>,

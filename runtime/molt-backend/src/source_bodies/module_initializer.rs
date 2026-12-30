@@ -237,8 +237,6 @@ struct ModuleCallableDeclaration {
     owner: Option<(u32, u32, u32, u32, &'static str)>,
     #[serde(skip)]
     symbol: String,
-    #[serde(skip)]
-    body: FunctionId,
     signature: PythonSignature,
     #[serde(skip_serializing_if = "Option::is_none")]
     vararg: Option<String>,
