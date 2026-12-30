@@ -169,8 +169,6 @@ struct Formatted {
     /// minus one.
     depth: i32,
     field: i32,
-    /// The line of the brace of each open field.
-    opened: Vec<i64>,
 }
 
 impl Formatted {
@@ -1076,7 +1074,6 @@ impl<H: Host> Scan<'_, H> {
                 spec: false,
                 depth: 0,
                 field: -1,
-                opened: Vec::new(),
             };
             let token = lexer.give(string.start_kind());
             lexer.formatted.push(string);
@@ -1127,10 +1124,14 @@ impl<H: Host> Scan<'_, H> {
             && outer.quote == quote
             && outer.size == size
         {
-            let opened = outer.opened.last().copied();
-            let place = opened
-                .filter(|&line| lexer.rules.names_field_line && line != lexer.line)
-                .map_or(String::new(), |line| {
+            // The count goes back over every open bracket, also over one that
+            // an ended string left open.
+            let place = usize::try_from(outer.depth - outer.field)
+                .ok()
+                .and_then(|back| lexer.brackets.len().checked_sub(back))
+                .and_then(|index| lexer.brackets.get(index))
+                .filter(|(_, line)| lexer.rules.names_field_line && *line != lexer.line)
+                .map_or(String::new(), |(_, line)| {
                     format!(" to close '{{' on line {line}")
                 });
             let letter = outer.letter();
@@ -1329,9 +1330,6 @@ impl<H: Host> Scan<'_, H> {
                 }
                 lexer.brackets.push((byte, lexer.line));
                 if let Some(string) = lexer.formatted.last_mut() {
-                    if string.depth == string.field {
-                        string.opened.push(lexer.line);
-                    }
                     string.depth += 1;
                 }
             }
@@ -1387,7 +1385,6 @@ impl<H: Host> Scan<'_, H> {
                 string.field -= 1;
                 string.text = true;
                 string.spec = false;
-                string.opened.pop();
             } else if string.depth < 0 {
                 return unmatched(lexer);
             }

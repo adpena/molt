@@ -305,6 +305,16 @@ fn faults_carry_the_text_and_place_of_cpython() {
         ),
         (
             15,
+            "f'''{\n[f\"\\\n{x:\" \n'''\n",
+            Syntax,
+            "f-string: expecting '}' to close '{' on line 2",
+            4,
+            1,
+            "'''",
+            Some((4, 1)),
+        ),
+        (
+            15,
             "a\0\n",
             Syntax,
             "source code cannot contain null bytes",
