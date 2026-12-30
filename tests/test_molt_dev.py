@@ -6678,7 +6678,9 @@ def test_idle_receipts_and_gate_logs_retire_together_in_daily_gc(tmp_path):
     assert (receipts / "recent.gates.d/run/gate-001.stderr.log").is_file()
 
 
-def test_gate_receipts_stay_under_a_live_try_that_holds_no_integration_lock(tmp_path):
+def test_gate_receipts_stay_under_a_live_try_that_holds_no_integration_lock(
+    tmp_path: Path,
+) -> None:
     from tools import disk_guard
     from tests.test_dx_run_context import _git
     from molt.checkout_state import INTEGRATION_EVIDENCE_IDLE_S
@@ -11840,10 +11842,10 @@ def test_land_fast_lands_during_another_landings_try_which_records_the_lost_race
     slow, quick = work.parent / "lane-slow", work.parent / "lane-quick"
     _lane(work, "slow", {"slow.py": "slow = 1\n"})
     _lane(work, "quick", {"quick.py": "quick = 1\n"})
-    receipt_for = land_fast._receipt_for
+    receipt_for: Callable[..., dict] = land_fast._receipt_for
     winners: list[str] = []
 
-    def land_the_other_lane_first(*args, **kwargs):
+    def land_the_other_lane_first(*args: object, **kwargs: object) -> dict:
         if not winners:
             winners.append("")  # The nested landing writes a receipt too.
             assert _integration_lock_free(drv, work)
@@ -11883,10 +11885,10 @@ def test_land_fast_holds_the_integration_lock_through_its_third_try(
     mains = [_remote_main(work)]
     lane = work.parent / "lane-loser"
     _lane(work, "loser", {"a.py": "a = 1\n"})
-    receipt_for = land_fast._receipt_for
+    receipt_for: Callable[..., dict] = land_fast._receipt_for
     free: list[bool] = []
 
-    def lose_while_the_lock_is_free(*args, **kwargs):
+    def lose_while_the_lock_is_free(*args: object, **kwargs: object) -> dict:
         free.append(_integration_lock_free(drv, work))
         if free[-1]:
             mains.append(_publish_empty_landing(origin))
@@ -11934,15 +11936,19 @@ def test_land_fast_compares_again_when_main_moves_during_the_base_replay(
         "_watch_landing_base",
         lambda probe, expected: watched(probe, expected, interval=0.05),
     )
-    compare = landing_verdicts.compare_selection
+    compare: Callable[..., landing_verdicts.Decision] = (
+        landing_verdicts.compare_selection
+    )
     moved: list[str] = []
 
-    def move_during_the_first(git, **kwargs):
+    def move_during_the_first(
+        git: molt_dev.Git, *, advanced: Callable[[], bool], **kwargs: object
+    ) -> landing_verdicts.Decision:
         if moved:
-            return compare(git, **kwargs)
+            return compare(git, advanced=advanced, **kwargs)
         moved.append(_publish_empty_landing(origin))
         deadline = time.monotonic() + 30
-        while not kwargs["advanced"]():
+        while not advanced():
             assert time.monotonic() < deadline, "the watch missed main's move"
             time.sleep(0.01)
         return landing_verdicts.Decision(
