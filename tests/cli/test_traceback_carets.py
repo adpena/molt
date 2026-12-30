@@ -289,10 +289,14 @@ class TestChangedProgramFile:
         )
         times = source.stat()
 
-        source.write_text('flag = True\nprint(~flag, "later")\nvalue = 22 / 0\n')
+        source.write_text(
+            'flag = True\nprint(~flag, "later")\nvalue = 22 / 0\n', encoding="utf-8"
+        )
         longer = _run(binary)
         # Equal size and the old time: only the bytes tell the difference.
-        source.write_text("flag = True\nwrite(~flag)\nother = 2 / 0\n")
+        source.write_text(
+            "flag = True\nwrite(~flag)\nother = 2 / 0\n", encoding="utf-8"
+        )
         os.utime(source, ns=(times.st_atime_ns, times.st_mtime_ns))
         assert source.stat().st_size == times.st_size
         equal = _run(binary)
@@ -329,7 +333,7 @@ class TestChangedProgramFile:
             "--capabilities",
             "fs.read",
         )
-        source.write_text(source.read_text() + "# edited\n")
+        source.write_bytes(source.read_bytes() + b"# edited\n")
         expected = f"{_notice(source)}Traceback (most recent call last):\n"
 
         partial = _run(binary)
@@ -346,7 +350,7 @@ class TestChangedProgramFile:
         same = _run(binary)
         assert same.stderr.startswith("Traceback"), same.stderr
         assert "\n    value = 1 / 0\n" in same.stderr
-        source.write_text("other = 2 / 0\n")
+        source.write_text("other = 2 / 0\n", encoding="utf-8")
         changed = _run(binary)
         assert changed.stderr.startswith(f"{_notice(source)}Traceback"), changed.stderr
         assert "2 / 0" not in changed.stderr
@@ -358,7 +362,8 @@ class TestChangedProgramFile:
                     "manifest": {"version": "2.0"},
                     "capabilities": {"deny": ["fs.read"]},
                 }
-            )
+            ),
+            encoding="utf-8",
         )
         denied = tmp_path / "denied"
         denied.mkdir()
