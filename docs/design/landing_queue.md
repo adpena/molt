@@ -342,6 +342,7 @@ could change it in these ways:
 | A wall-time bound expires while the program waits for a CPU | a failed program | the bound runs on admitted time |
 | Two workers' result rows interleave in the one file | an unreadable row, no verdict | one write per program |
 | A lock wait reaches its bound | a compiler failure | infrastructure, no verdict |
+| A program's own wall-time bound expires under load | a different text in one of the two runs | open: no clock of the harness can see it (HF-1599) |
 | The guard stops a tree for memory | a typed resource stop | the grant holds the sum of the declared shares, and each compiler sizes its workers to its part of the memory and the CPUs |
 
 The grant is the budget pool. Its owner is the gate, and it ends with the
