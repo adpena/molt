@@ -612,14 +612,19 @@ def _record_diff_result(record: dict[str, object]) -> None:
         record = {**record, "raw_status": "error", "resolved_status": "error"}
     if isinstance(trace := record.get("tir"), compat_backends.TirObservation):
         record = {**record, "tir": trace.row()}
-    lines: list[str] = [json.dumps(record, sort_keys=True)]
+    lines = [json.dumps(record, sort_keys=True)]
     if isinstance(backend_rows, list):
         for row in backend_rows:
             lines.append(json.dumps(row, sort_keys=True))
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write("\n".join(lines) + "\n")
+        # Workers append to one file. A buffered stream splits a long block
+        # into several writes, and another worker's rows can land between them.
+        block = ("\n".join(lines) + "\n").encode("utf-8")
+        with path.open("ab", buffering=0) as handle:
+            written = handle.write(block)
+        if written != len(block):
+            raise OSError(f"wrote {written} of {len(block)} bytes")
     except OSError as exc:
         raise RuntimeError(
             f"differential result receipt write failed at {path}: {exc}"
