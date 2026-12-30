@@ -20,11 +20,13 @@ _onceregistry = _require_intrinsic("molt_warnings_onceregistry_get")()
 _filters_mutated = _require_intrinsic("molt_warnings_filters_mutated")
 
 
-def warn(message, category=None, stacklevel=1, source=None):
+def warn(
+    message, category=None, stacklevel=1, source=None, *, skip_file_prefixes=()
+):
     """Issue a warning, or maybe ignore it or raise an exception."""
     # The engine attributes the warning as CPython's setup_context does,
     # starting below this function's own frame.
-    _MOLT_WARNINGS_WARN(message, category, stacklevel, source)
+    _MOLT_WARNINGS_WARN(message, category, stacklevel, source, skip_file_prefixes)
 
 
 # CPython's `warn_explicit` names the module after the file only when the

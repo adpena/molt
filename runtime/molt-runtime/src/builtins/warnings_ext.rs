@@ -15,8 +15,12 @@ use crate::builtins::type_names::{class_type_name, full_name_from, object_type_n
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 use crate::builtins::exceptions::ExceptionValue;
+use crate::builtins::numbers::index_ssize_from_obj;
 use crate::object::list_storage::ListStorage;
+use crate::object::ops_format::string_storage;
+use crate::object::ops_string::bad_argument;
 use crate::*;
+use molt_obj_model::text_storage;
 
 // ─── warnings state (CPython `WarningsState`) ────────────────────────────────
 
@@ -560,18 +564,60 @@ fn is_internal_frame(code_bits: u64) -> bool {
         .is_some_and(|filename| is_internal_filename(&filename))
 }
 
+/// CPython `is_filename_to_skip`: the file name of the frame starts with one of
+/// the `prefixes`. Before 3.14 CPython does not read the last character of the
+/// file name, so a whole file name is not a prefix of itself.
+fn is_skipped_frame(py: &PyToken<'_>, code_bits: u64, prefixes: &[&[u8]]) -> bool {
+    if prefixes.is_empty() {
+        return false;
+    }
+    let Some(code) = obj_from_bits(code_bits).as_ptr() else {
+        return false;
+    };
+    // The frame owns the code object, and the code object owns its file name.
+    let Some(mut filename) = (unsafe { string_storage(code_filename_bits(code)) }) else {
+        return false;
+    };
+    if !crate::object::ops_sys::runtime_target_at_least(py, 3, 14)
+        && let Some((last, _)) = text_storage::step(filename, filename.len(), true)
+    {
+        filename = &filename[..last];
+    }
+    prefixes.iter().any(|prefix| filename.starts_with(prefix))
+}
+
+/// The text of each prefix in `skip_file_prefixes`, a tuple. `None`: an item is
+/// not a `str`, and the TypeError is pending.
+///
+/// # Safety
+/// The caller holds a reference to the tuple as long as it reads the texts.
+unsafe fn file_prefixes<'a>(py: &PyToken<'_>, items: &[u64]) -> Option<Vec<&'a [u8]>> {
+    items
+        .iter()
+        .map(|&item| {
+            unsafe { string_storage(item) }.or_else(|| {
+                let found = object_type_name(py, TypeNameForm::TpName, item);
+                let message = format!("Found non-str '{found}' in skip_file_prefixes.");
+                raise_exception(py, BuiltinExc::TypeError, &message)
+            })
+        })
+        .collect()
+}
+
 /// The frame CPython 3.12 `setup_context` attributes a warning to, walking
 /// `stacklevel` frames from the newest. When the newest frame is internal, or
 /// `stacklevel <= 0`, every frame counts; otherwise each step also passes
-/// over internal frames (`next_external_frame`). `None`: the walk ran off the
-/// stack, and the warning has the place [`off_stack`].
+/// over internal frames and the frames that the caller names
+/// (`next_external_frame`). `None`: the walk ran off the stack, and the warning has the place [`off_stack`].
 fn setup_context_frame<T>(
     mut frames: impl Iterator<Item = T>,
     stacklevel: i64,
     is_internal: impl Fn(&T) -> bool,
+    is_skipped: impl Fn(&T) -> bool,
 ) -> Option<T> {
     let mut frame = frames.next();
-    let skip_internal = stacklevel > 0 && !frame.as_ref().is_some_and(&is_internal);
+    let external_only = stacklevel > 0 && !frame.as_ref().is_some_and(&is_internal);
+    let passes_over = |frame: &T| is_internal(frame) || is_skipped(frame);
     let mut level = stacklevel;
     loop {
         level = level.saturating_sub(1);
@@ -579,7 +625,7 @@ fn setup_context_frame<T>(
             return frame;
         }
         frame = frames.next();
-        while skip_internal && frame.as_ref().is_some_and(&is_internal) {
+        while external_only && frame.as_ref().is_some_and(passes_over) {
             frame = frames.next();
         }
     }
@@ -642,17 +688,21 @@ fn sys_globals<'a, 'py>(py: &'a PyToken<'py>) -> Option<ExceptionValue<'a, 'py>>
 }
 
 /// Compute a warning's location from the runtime frame stack, after the
-/// `entry_frames` the warning entry point itself added. `None`: an exception
-/// is pending.
+/// `entry_frames` the warning entry point itself added, passing over the files
+/// that start with one of the `prefixes`. `None`: an exception is pending.
 fn warning_location<'a, 'py>(
     py: &'a PyToken<'py>,
     stacklevel: i64,
     entry_frames: usize,
+    prefixes: &[&[u8]],
 ) -> Option<WarningLocation<'a, 'py>> {
     let site = crate::builtins::frames::python_frame_site(py, |frames| {
-        setup_context_frame(frames.skip(entry_frames), stacklevel, |site| {
-            is_internal_frame(site.code_bits)
-        })
+        setup_context_frame(
+            frames.skip(entry_frames),
+            stacklevel,
+            |site| is_internal_frame(site.code_bits),
+            |site| is_skipped_frame(py, site.code_bits, prefixes),
+        )
     });
     let (filename, lineno, globals) = match site {
         Some(site) => {
@@ -1174,7 +1224,7 @@ pub(crate) fn emit_warning_object(
     stacklevel: i64,
     source: u64,
 ) -> bool {
-    let Some(location) = warning_location(py, stacklevel, 0) else {
+    let Some(location) = warning_location(py, stacklevel, 0, &[]) else {
         return false;
     };
     warn_explicit(
@@ -1192,18 +1242,36 @@ pub(crate) fn emit_warning_object(
 // ─── public intrinsics ───────────────────────────────────────────────────────
 
 /// `_warnings.warn`: validate the category, attribute the warning
-/// `stacklevel` frames above the shim's caller, then emit it.
+/// `stacklevel` frames above the shim's caller, then emit it. A caller that
+/// names files to skip is itself in one, so the level is at least 2 then.
 pub(crate) fn molt_warnings_warn_attached_body(
     _py: &crate::PyToken<'_>,
     message_bits: u64,
     category_bits: u64,
     stacklevel_bits: u64,
     source_bits: u64,
+    skip_file_prefixes_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let stacklevel = to_i64(obj_from_bits(stacklevel_bits)).unwrap_or(1);
+        let mut stacklevel = index_ssize_from_obj(_py, stacklevel_bits);
+        if exception_pending(_py) {
+            return MoltObject::none().bits();
+        }
+        let items = obj_from_bits(skip_file_prefixes_bits)
+            .as_ptr()
+            .and_then(|tuple| unsafe {
+                crate::object::seq_access::with_immutable_tuple_slice(tuple, <[u64]>::to_vec)
+            });
+        let Some(items) = items else {
+            let label = "warn() argument 'skip_file_prefixes'";
+            return bad_argument(_py, label, "tuple", skip_file_prefixes_bits);
+        };
+        if !items.is_empty() {
+            stacklevel = stacklevel.max(2);
+        }
         if let Some(category) = get_category(_py, message_bits, category_bits)
-            && let Some(location) = warning_location(_py, stacklevel, WARN_ENTRY_FRAMES)
+            && let Some(prefixes) = unsafe { file_prefixes(_py, &items) }
+            && let Some(location) = warning_location(_py, stacklevel, WARN_ENTRY_FRAMES, &prefixes)
         {
             warn_explicit(
                 _py,
@@ -1787,7 +1855,7 @@ mod tests {
     fn setup_context_frame_follows_cpython_stacklevel_walk() {
         let internal = |name: &&str| is_internal_filename(name);
         let walk = |frames: &[&'static str], level| {
-            setup_context_frame(frames.iter().copied(), level, internal)
+            setup_context_frame(frames.iter().copied(), level, internal, |_| false)
         };
         // Newest first. An external newest frame skips internal frames.
         let stack = [
@@ -1837,7 +1905,7 @@ mod tests {
             // A runtime namespace context is not a Python frame.
             crate::builtins::frames::frame_stack_push_owned(py, 0, 0, 0);
 
-            let location = warning_location(py, 1, 0).expect("location");
+            let location = warning_location(py, 1, 0, &[]).expect("location");
             assert_eq!(
                 string_field(py, &location.filename).as_deref(),
                 Some("/app/inner.py")
@@ -1851,12 +1919,12 @@ mod tests {
             assert!(dict_storage(py, registry).unwrap().is_some());
             drop(location);
             // The registry is created once and stored in the frame's globals.
-            let again = warning_location(py, 1, 0).expect("location");
+            let again = warning_location(py, 1, 0, &[]).expect("location");
             assert_eq!(again.registry.bits(), registry);
             drop(again);
 
             // stacklevel 2 passes over the import machinery frame.
-            let location = warning_location(py, 2, 0).expect("location");
+            let location = warning_location(py, 2, 0, &[]).expect("location");
             assert_eq!(
                 string_field(py, &location.filename).as_deref(),
                 Some("/app/outer.py")
@@ -1871,14 +1939,14 @@ mod tests {
             // The warn entry point's own frame is not counted. An internal
             // newest frame is itself the location at stacklevel 1, and the walk
             // from it counts every frame.
-            let location = warning_location(py, 1, WARN_ENTRY_FRAMES).expect("location");
+            let location = warning_location(py, 1, WARN_ENTRY_FRAMES, &[]).expect("location");
             assert_eq!(
                 string_field(py, &location.module).as_deref(),
                 Some("importlib._bootstrap")
             );
             assert_eq!(location.lineno, 9);
             drop(location);
-            let location = warning_location(py, 2, WARN_ENTRY_FRAMES).expect("location");
+            let location = warning_location(py, 2, WARN_ENTRY_FRAMES, &[]).expect("location");
             assert_eq!(
                 string_field(py, &location.module).as_deref(),
                 Some("outer_mod")
@@ -1886,7 +1954,7 @@ mod tests {
             drop(location);
 
             // Off the end of the stack the warning belongs to `sys`.
-            let location = warning_location(py, 3, 0).expect("location");
+            let location = warning_location(py, 3, 0, &[]).expect("location");
             let (filename, lineno) = if crate::object::ops_sys::runtime_target_at_least(py, 3, 13) {
                 ("<sys>", 0)
             } else {

@@ -2109,7 +2109,7 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_pprint_isreadable": ("molt_pprint_isreadable", 1),
     "molt_pprint_isrecursive": ("molt_pprint_isrecursive", 1),
     "molt_pprint_pformat": ("molt_pprint_pformat", 7),
-    "molt_warnings_warn": ("molt_warnings_warn", 4),
+    "molt_warnings_warn": ("molt_warnings_warn", 5),
     "molt_warnings_warn_explicit": ("molt_warnings_warn_explicit", 8),
     "molt_warnings_formatwarning": ("molt_warnings_formatwarning", 5),
     "molt_warnings_simplefilter": ("molt_warnings_simplefilter", 4),
@@ -2443,7 +2443,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "union_ror": ("typing",),
 }
 RUNTIME_ROOTS_FINGERPRINT = 0x4c27e236044c1505
-INTRINSIC_MANIFEST_FINGERPRINT = 0x2fb95fa472d60d18
+INTRINSIC_MANIFEST_FINGERPRINT = 0x29c09ff9ebfa4966
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

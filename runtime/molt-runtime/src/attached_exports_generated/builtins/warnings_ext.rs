@@ -7,6 +7,7 @@ pub unsafe extern "C" fn molt_warnings_warn(
     category_bits: u64,
     stacklevel_bits: u64,
     source_bits: u64,
+    skip_file_prefixes_bits: u64,
 ) -> u64 {
     molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_warnings_warn);
     let _py: &crate::PyToken<'_> =
@@ -17,6 +18,7 @@ pub unsafe extern "C" fn molt_warnings_warn(
         category_bits,
         stacklevel_bits,
         source_bits,
+        skip_file_prefixes_bits,
     )
 }
 #[unsafe(export_name = "molt_warnings_warn_explicit__molt_context_afedb655e4762d16")]

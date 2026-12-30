@@ -4224,7 +4224,11 @@ def molt_pprint_pformat(
 
 # ── warnings ──────────────────────────────────────────────────────────────────
 def molt_warnings_warn(
-    message: Any, category: Any, stacklevel: Any, source: Any
+    message: Any,
+    category: Any,
+    stacklevel: Any,
+    source: Any,
+    skip_file_prefixes: Any,
 ) -> None: ...
 def molt_warnings_warn_explicit(
     message: Any,
