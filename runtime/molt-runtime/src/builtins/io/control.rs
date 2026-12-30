@@ -447,7 +447,6 @@ unsafe fn descriptor_offset(py: &PyToken<'_>, pointer: *mut u8, value: u64) -> R
 unsafe fn memory_seek(
     py: &PyToken<'_>,
     pointer: *mut u8,
-    class: StreamClass,
     [offset, whence]: [u64; 2],
 ) -> Result<u64, u64> {
     let offset = crate::builtins::numbers::index_ssize_from_obj(py, offset);
@@ -456,45 +455,41 @@ unsafe fn memory_seek(
     }
     let whence = crate::builtins::numbers::index_c_int_from_obj(py, whence)
         .ok_or_else(|| MoltObject::none().bits())?;
-    let text = class == StreamClass::StringIO;
     let step = |handle: &mut MoltFileHandle, _: &MoltFileState, backend: &mut MoltFileBackend| {
-        let value_error = |message: String| {
-            Err::<u64, u64>(raise_exception(py, BuiltinExc::ValueError, &message))
-        };
-        let (position, end) = match &*backend {
-            MoltFileBackend::Text(text) => (text.pos, text.data.len()),
+        let target = match backend {
+            MoltFileBackend::Text(text) => {
+                let value_error = |message: String| {
+                    Err::<u64, u64>(raise_exception(py, BuiltinExc::ValueError, &message))
+                };
+                text.pos = match whence {
+                    0 if offset < 0 => {
+                        return value_error(format!("Negative seek position {offset}"));
+                    }
+                    // The conversion admitted the offset as an index.
+                    0 => offset as usize,
+                    1 | 2 if offset != 0 => {
+                        let message = "Can't do nonzero cur-relative seeks";
+                        return Err(raise_exception(py, BuiltinExc::OSError, message));
+                    }
+                    1 => text.pos,
+                    2 => text.data.len(),
+                    _ => {
+                        return value_error(format!(
+                            "Invalid whence ({whence}, should be 0, 1 or 2)"
+                        ));
+                    }
+                };
+                text.pos
+            }
             MoltFileBackend::Memory(memory) => {
                 let stored = unsafe { super::buffer::memory_backend_bytes(py, handle) }?;
                 let end = memory.content(stored).len();
-                (memory.pos.saturating_sub(unread_bytes(handle)), end)
+                let position = memory.pos.saturating_sub(unread_bytes(handle));
+                memory.pos = super::buffer::memory_target(py, position, end, offset, whence)?;
+                memory.pos
             }
             MoltFileBackend::File(_) => unreachable!("a memory stream has no descriptor"),
         };
-        let target = match whence {
-            0 if offset < 0 && text => {
-                return value_error(format!("Negative seek position {offset}"));
-            }
-            0 if offset < 0 => return value_error(format!("negative seek value {offset}")),
-            0 => i128::from(offset),
-            1 | 2 if text && offset != 0 => {
-                let message = "Can't do nonzero cur-relative seeks";
-                return Err(raise_exception(py, BuiltinExc::OSError, message));
-            }
-            1 => position as i128 + i128::from(offset),
-            2 => end as i128 + i128::from(offset),
-            _ => {
-                let word = if text { "Invalid" } else { "invalid" };
-                return value_error(format!("{word} whence ({whence}, should be 0, 1 or 2)"));
-            }
-        };
-        let target = isize::try_from(target.max(0)).map_err(|_| {
-            raise_exception::<u64>(py, BuiltinExc::OverflowError, "new position too large")
-        })?;
-        match backend {
-            MoltFileBackend::Text(text) => text.pos = target as usize,
-            MoltFileBackend::Memory(memory) => memory.pos = target as usize,
-            MoltFileBackend::File(_) => {}
-        }
         clear_read_buffer(handle);
         Ok(int_bits_from_i64(py, target as i64))
     };
@@ -717,9 +712,8 @@ fn file_seek(_py: &PyToken<'_>, handle_bits: u64, offset_bits: u64, whence_bits:
             return raise_exception::<_>(_py, BuiltinExc::RuntimeError, "file handle missing");
         }
         let class = StreamClass::of_stream(_py, ptr);
-        if let Some(memory @ (StreamClass::BytesIO | StreamClass::StringIO)) = class {
-            return memory_seek(_py, ptr, memory, [offset_bits, whence_bits])
-                .unwrap_or_else(|error| error);
+        if let Some(StreamClass::BytesIO | StreamClass::StringIO) = class {
+            return memory_seek(_py, ptr, [offset_bits, whence_bits]).unwrap_or_else(|error| error);
         }
         // seek's Clinic whence conversion precedes readiness, including an
         // uninitialized writer whose __index__ callback initializes it.
@@ -1009,51 +1003,27 @@ unsafe fn memory_truncate(
     {
         return Ok(int_bits_from_i64(py, size));
     }
-    let step = |handle: &mut MoltFileHandle, _: &_, backend: &mut MoltFileBackend| {
-        let refuse = |size: i64| {
-            let argument = match (text, state_first) {
-                (true, true) => "negative pos",
-                (true, false) => "Negative size",
-                (false, _) => "negative size",
+    let step = |handle: &mut MoltFileHandle, _: &_, backend: &mut MoltFileBackend| match backend {
+        MoltFileBackend::Text(text) => {
+            let size = given.unwrap_or(text.pos as i64);
+            let Ok(length) = usize::try_from(size) else {
+                let argument = if state_first {
+                    "negative pos"
+                } else {
+                    "Negative size"
+                };
+                let message = format!("{argument} value {size}");
+                return Err(raise_exception(py, BuiltinExc::ValueError, &message));
             };
-            let message = format!("{argument} value {size}");
-            Err::<u64, u64>(raise_exception(py, BuiltinExc::ValueError, &message))
-        };
-        match backend {
-            MoltFileBackend::Text(text) => {
-                let size = given.unwrap_or(text.pos as i64);
-                let Ok(length) = usize::try_from(size) else {
-                    return refuse(size);
-                };
-                text.data.truncate(length);
-                Ok(int_bits_from_i64(py, size))
-            }
-            MoltFileBackend::Memory(position) => {
-                let memory = unsafe { memory_backend_ptr(py, handle) }?;
-                unsafe { crate::object::buffer_exports::bytearray_require_unexported(py, memory) }?;
-                let size =
-                    given.unwrap_or(position.pos.saturating_sub(unread_bytes(handle)) as i64);
-                let Ok(length) = usize::try_from(size) else {
-                    return refuse(size);
-                };
-                if position.emptied {
-                    unsafe { super::buffer::drop_emptied(py, position, memory) }?;
-                }
-                if length < unsafe { super::buffer::memory_backend_bytes(py, handle) }?.len() {
-                    unsafe {
-                        crate::object::buffer_exports::bytearray_mutate(
-                            py,
-                            memory,
-                            length,
-                            |data| data.resize(length, 0),
-                        )
-                    }
-                    .ok_or_else(|| MoltObject::none().bits())?;
-                }
-                Ok(int_bits_from_i64(py, size))
-            }
-            MoltFileBackend::File(_) => unreachable!("a memory stream has no descriptor"),
+            text.data.truncate(length);
+            Ok(int_bits_from_i64(py, size))
         }
+        MoltFileBackend::Memory(position) => {
+            let size = given.unwrap_or(position.pos.saturating_sub(unread_bytes(handle)) as i64);
+            unsafe { super::buffer::memory_truncate_to(py, handle, position, size) }?;
+            Ok(int_bits_from_i64(py, size))
+        }
+        MoltFileBackend::File(_) => unreachable!("a memory stream has no descriptor"),
     };
     unsafe { with_backend(py, pointer, Truncate, step) }
 }
@@ -1097,11 +1067,7 @@ unsafe fn binary_truncate(
             Some(size) => size,
             None => unsafe { backend_tell(py, handle, backend) }? as i64,
         };
-        let Ok(length) = u64::try_from(size) else {
-            let error = PathIoError::canonical(libc::EINVAL, "Invalid argument");
-            return Err(error.raise_errno(py, None));
-        };
-        unsafe { backend_truncate(py, handle, backend, length) }?;
+        unsafe { backend_truncate(py, handle, backend, size) }?;
         Ok(size)
     };
     let length = unsafe { with_backend(py, pointer, Truncate, step) }?;

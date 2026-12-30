@@ -430,8 +430,33 @@ fn host_file_lseek(
     }
 }
 
-/// Move the position of a file of the host or of the virtual file system. A
-/// buffered `handle` then knows where its raw stream stands.
+/// The position that `BytesIO.seek` moves to. A position before the start is
+/// the start, except from the origin 0. The stream and a buffered layer above
+/// it read the same rule.
+pub(super) fn memory_target(
+    py: &PyToken<'_>,
+    position: usize,
+    end: usize,
+    offset: i64,
+    whence: libc::c_int,
+) -> Result<usize, u64> {
+    let value_error = |message: String| Err(raise_exception(py, BuiltinExc::ValueError, &message));
+    let target = match whence {
+        0 if offset < 0 => return value_error(format!("negative seek value {offset}")),
+        0 => i128::from(offset),
+        1 => position as i128 + i128::from(offset),
+        2 => end as i128 + i128::from(offset),
+        _ => {
+            return value_error(format!("invalid whence ({whence}, should be 0, 1 or 2)"));
+        }
+    };
+    isize::try_from(target.max(0))
+        .map(|target| target as usize)
+        .map_err(|_| raise_exception(py, BuiltinExc::OverflowError, "new position too large"))
+}
+
+/// Move the position of a file of the host or of the virtual file system, or of
+/// a memory stream. A buffered `handle` then knows where its raw stream stands.
 pub(super) unsafe fn backend_seek(
     py: &PyToken<'_>,
     handle: &mut MoltFileHandle,
@@ -452,26 +477,11 @@ pub(super) unsafe fn backend_seek(
                 .map_err(|error| error.raise_errno(py, None))?
         }
         MoltFileBackend::Memory(memory) => {
-            let base = match whence {
-                0 => Some(0),
-                1 => Some(memory.pos),
-                2 => Some(
-                    memory
-                        .content(unsafe { memory_backend_bytes(py, handle) }?)
-                        .len(),
-                ),
-                _ => None,
-            };
-            let position = base
-                .map(|base| base as i128 + i128::from(offset))
-                .and_then(|position| usize::try_from(position).ok())
-                .filter(|&position| isize::try_from(position).is_ok());
-            let Some(position) = position else {
-                let error = PathIoError::canonical(libc::EINVAL, "Invalid argument");
-                return Err(error.raise_errno(py, None));
-            };
-            memory.pos = position;
-            position as u64
+            let end = memory
+                .content(unsafe { memory_backend_bytes(py, handle) }?)
+                .len();
+            memory.pos = memory_target(py, memory.pos, end, offset, whence)?;
+            memory.pos as u64
         }
         MoltFileBackend::Text(_) => {
             let message = "seek on text backend";
@@ -516,43 +526,51 @@ pub(super) unsafe fn backend_tell(
     Ok(position.saturating_sub(count_below(handle) as u64))
 }
 
+/// `BytesIO.truncate` to `size`. It never makes the stream longer. The stream
+/// and a buffered layer above it read the same rule.
+pub(super) unsafe fn memory_truncate_to(
+    py: &PyToken<'_>,
+    handle: &mut MoltFileHandle,
+    memory: &mut MoltMemoryBackend,
+    size: i64,
+) -> Result<(), u64> {
+    let ptr = unsafe { memory_backend_ptr_from_bits(py, memory_backend_bits(handle)) }?;
+    unsafe { crate::object::buffer_exports::bytearray_require_unexported(py, ptr) }?;
+    let Ok(length) = usize::try_from(size) else {
+        let message = format!("negative size value {size}");
+        return Err(raise_exception(py, BuiltinExc::ValueError, &message));
+    };
+    if memory.emptied {
+        unsafe { drop_emptied(py, memory, ptr) }?;
+    }
+    if length < unsafe { memory_backend_bytes(py, handle) }?.len() {
+        unsafe {
+            crate::object::buffer_exports::bytearray_mutate(py, ptr, length, |data| {
+                data.resize(length, 0)
+            })
+        }
+        .ok_or_else(|| MoltObject::none().bits())?;
+    }
+    Ok(())
+}
+
 pub(super) unsafe fn backend_truncate(
-    _py: &PyToken<'_>,
+    py: &PyToken<'_>,
     handle: &mut MoltFileHandle,
     backend: &mut MoltFileBackend,
-    size: u64,
+    size: i64,
 ) -> Result<(), u64> {
-    unsafe {
-        match backend {
-            MoltFileBackend::File(file) => match file.set_len(size) {
-                Ok(()) => Ok(()),
-                Err(error) => Err(PathIoError::from_native(error).raise_errno(_py, None)),
-            },
-            MoltFileBackend::Memory(memory) => {
-                let ptr = memory_backend_ptr_from_bits(_py, memory_backend_bits(handle))?;
-                crate::object::buffer_exports::bytearray_require_unexported(_py, ptr)?;
-                if memory.emptied {
-                    drop_emptied(_py, memory, ptr)?;
-                }
-                let size_usize = usize::try_from(size).map_err(|_| {
-                    raise_exception::<u64>(
-                        _py,
-                        BuiltinExc::OverflowError,
-                        "truncate size exceeds the active address space",
-                    )
-                })?;
-                crate::object::buffer_exports::bytearray_mutate(_py, ptr, size_usize, |data| {
-                    data.resize(size_usize, 0);
-                })
-                .ok_or_else(|| MoltObject::none().bits())?;
-                Ok(())
-            }
-            MoltFileBackend::Text(_) => Err(raise_exception::<_>(
-                _py,
-                BuiltinExc::UnsupportedOperation,
-                "truncate on text backend",
-            )),
-        }
+    match backend {
+        MoltFileBackend::File(file) => u64::try_from(size)
+            .map_err(|_| PathIoError::canonical(libc::EINVAL, "Invalid argument"))
+            .and_then(|size| file.set_len(size).map_err(PathIoError::from_native))
+            .map_err(|error| error.raise_errno(py, None)),
+        MoltFileBackend::Memory(memory) => unsafe { memory_truncate_to(py, handle, memory, size) },
+        MoltFileBackend::Text(_) => Err(raise_exception::<_>(
+            py,
+            BuiltinExc::UnsupportedOperation,
+            "truncate on text backend",
+        )),
     }
 }
 
