@@ -4,18 +4,50 @@ use super::*;
 
 impl Solver<'_> {
     pub(super) fn scalar(&mut self, value: Scalar) -> u32 {
-        let key = Literal(value);
-        if let Some(&object) = self.literals.get(&key) {
+        self.constant_object(value, ScalarOrigin::Source)
+    }
+
+    pub(super) fn terminal_text(&mut self, text: PythonString) -> u32 {
+        self.constant_object(Scalar::Str(text), ScalarOrigin::Terminal)
+    }
+
+    pub(super) fn literal(&self, index: u32) -> &Scalar {
+        let (Literal(value), _) = self
+            .literals
+            .get_index(index as usize)
+            .expect("scalar index");
+        value
+    }
+
+    pub(super) fn first_constant(&self, index: u32) -> u32 {
+        *self
+            .literals
+            .get_index(index as usize)
+            .expect("scalar index")
+            .1
+    }
+
+    /// A scalar has one dictionary entry. Its first object can represent
+    /// the bytes privately even when public values need both origins.
+    pub(super) fn intern(&mut self, value: Scalar, origin: ScalarOrigin) -> u32 {
+        use indexmap::map::Entry;
+        let entry = match self.literals.entry(Literal(value)) {
+            Entry::Occupied(entry) => return *entry.get(),
+            Entry::Vacant(entry) => entry,
+        };
+        let index = entry.index() as u32;
+        let type_name = self.names.id(entry.key().0.type_name());
+        self.texts.insert(index, type_name);
+        entry.insert(self.kind.len() as u32);
+        self.object(Kind::Constant, index, origin as u32)
+    }
+
+    fn constant_object(&mut self, value: Scalar, origin: ScalarOrigin) -> u32 {
+        let object = self.intern(value, origin);
+        if self.b[object as usize] == origin as u32 {
             return object;
         }
-        let value = key.0.clone();
-        let index = self.scalars.len() as u32;
-        let type_name = self.names.id(value.type_name());
-        self.texts.insert(index, type_name);
-        self.scalars.push(value);
-        let object = self.object(Kind::Constant, index, NONE);
-        self.literals.insert(key, object);
-        object
+        self.unique(Kind::Constant, self.a[object as usize], origin as u32)
     }
 
     pub(super) fn enter(&mut self, region: u32) {
@@ -93,6 +125,7 @@ impl Solver<'_> {
                 }
                 Site::Container(kind, _)
                 | Site::Tuple(kind, _)
+                | Site::ImmediateList(kind, _)
                 | Site::TupleHead(kind, _)
                 | Site::Pairs(kind, _)
                 | Site::Args(kind)
@@ -103,6 +136,7 @@ impl Solver<'_> {
         }
         self.functions[function as usize..].sort_by_key(|row| row.local);
         self.classes[class as usize..].sort_by_key(|row| row.local);
+        self.return_stores(value, &extent);
         for &(first, second) in &extent.cycles {
             self.merge(value + first, value + second);
         }
@@ -134,7 +168,8 @@ impl Solver<'_> {
             (self.words.dunder_name, text),
             (self.words.package, package),
         ] {
-            let constant = self.scalar(Scalar::Str(text.into()));
+            // A module may itself have been found by a computed name.
+            let constant = self.terminal_text(text.into());
             let cell = self.cell(object, cell);
             self.add(cell, constant);
         }
@@ -178,6 +213,19 @@ impl Solver<'_> {
         id
     }
 
+    pub(super) fn affixes(
+        &self,
+        module: u32,
+        fragments: Option<[u32; 2]>,
+    ) -> Option<spellings::Affixes> {
+        let constants = &self.modules[module as usize].constants;
+        let index = |fragment: u32| self.a[constants[fragment as usize] as usize];
+        fragments.map(|[prefix, suffix]| spellings::Affixes {
+            prefix: index(prefix),
+            suffix: index(suffix),
+        })
+    }
+
     pub(super) fn activate(&mut self, region: u32) {
         let id = self.region_module[region as usize];
         let module = &self.modules[id as usize];
@@ -218,6 +266,22 @@ impl Solver<'_> {
                 Op::Constant { dst, value } => {
                     let constant = self.modules[id as usize].constants[value as usize];
                     self.add(v + dst, constant);
+                }
+                Op::Format {
+                    src,
+                    fragments,
+                    conversion,
+                    dst,
+                } => {
+                    self.watch(
+                        v + src,
+                        Constraint::Format {
+                            fragments: self.affixes(id, fragments),
+                            conversion,
+                            dst: v + dst,
+                            usage: FormatUse::Body(from),
+                        },
+                    );
                 }
                 Op::Any { dst } => {
                     self.add(v + dst, ANY);
@@ -316,6 +380,18 @@ impl Solver<'_> {
                 }
                 Op::Contents { src, dst } => {
                     self.watch(v + src, Constraint::Contents { dst: v + dst });
+                }
+                Op::Unpack { src, mut plan } => {
+                    plan.outputs.start += v;
+                    if let Some(star) = &mut plan.star {
+                        star.list += o;
+                    }
+                    // Imprecise alternatives execute the iterator protocol
+                    // once. No precise position is an input to this join.
+                    for i in 0..plan.outputs.length {
+                        self.edge(plan.element(), plan.target(i), LOAD);
+                    }
+                    self.watch(v + src, Constraint::Unpack { plan, from });
                 }
                 Op::Iterate { src, dst } => {
                     self.watch(v + src, Constraint::Iterate { dst: v + dst, from });

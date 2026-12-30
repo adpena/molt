@@ -23,6 +23,7 @@ use crate::closed_world::program::ProgramSource;
 use crate::flow::extent::Op;
 use crate::flow::{IntSet, NONE, Names, STAR};
 use crate::tree::NodeId;
+#[cfg(test)]
 use crate::value::Scalar;
 
 /// A module of the image: its place among the module names in sorted order.
@@ -353,9 +354,10 @@ impl Solver<'_> {
             .collect();
         open_natives.sort_unstable();
         let mut import_counts = [0; ImportCause::ALL.len()];
-        let mut unlistable: Vec<_> = self
+        // Emit in UnlistableImport order, without sorting the full trace.
+        let unlistable = self
             .effects
-            .sites()
+            .sites_in(order.iter().copied())
             .filter(|&(_, cause)| {
                 import_counts[cause as usize] += 1;
                 sites == ImportSites::All || cause.requires_name()
@@ -368,7 +370,6 @@ impl Solver<'_> {
                 cause,
             })
             .collect();
-        unlistable.sort_unstable();
         let providers = order
             .iter()
             .map(|&index| {
@@ -476,17 +477,7 @@ impl Solver<'_> {
                                 .collect();
                             if !spaces.is_empty() {
                                 objects(key, &mut members);
-                                let name = match members.as_slice() {
-                                    &[key] if self.kind[key as usize] == Kind::Constant => {
-                                        match &self.scalars[self.a[key as usize] as usize] {
-                                            Scalar::Str(text) => text
-                                                .as_utf8()
-                                                .and_then(|text| self.names.find(text)),
-                                            _ => None,
-                                        }
-                                    }
-                                    _ => None,
-                                };
+                                let name = self.store_name(&members);
                                 for target in spaces {
                                     foreign[target as usize].push((name.unwrap_or(NONE), site));
                                 }
@@ -538,13 +529,29 @@ impl Solver<'_> {
         });
         Bindings {
             modules,
-            every: self.every_writes.len(),
+            every: self.broadcasts.count,
             builtins: (self.builtins != NONE)
                 .then(|| ModuleId(rank[self.a[self.builtins as usize] as usize])),
             open_stores,
             names: std::mem::take(&mut self.names),
             native_imports,
         }
+    }
+
+    /// A store is narrow when all payloads share one exact string.
+    /// A group and a literal with different origins can have the same key.
+    fn store_name(&self, members: &[u32]) -> Option<u32> {
+        let mut name = None;
+        for &member in members {
+            if !self.all_text(member, |text| {
+                text.as_utf8()
+                    .and_then(|text| self.names.find(text))
+                    .is_some_and(|key| *name.get_or_insert(key) == key)
+            }) {
+                return None;
+            }
+        }
+        name
     }
 
     /// The answer for a set of objects.
@@ -930,7 +937,7 @@ pub struct Row {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::time::Duration;
 
     use super::*;
@@ -944,9 +951,98 @@ mod tests {
     /// builtins, so without this empty source each read is open.
     ///
     /// The search admits `ext` only when the entry module imports it.
-    struct Program<'a>(&'a str);
+    pub(crate) struct Program<'a>(pub(crate) &'a str);
 
     const MAIN: SourceId = SourceId(0);
+
+    #[test]
+    fn opening_promotes_the_copy_and_exposes_the_whole_row_once() {
+        use crate::flow::solve::{ANY, Pending, WorkOrder};
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Program("");
+            let mut solver = Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+            solver.settle();
+            let value = solver.value();
+            let held = solver.held_values;
+            let near = solver.scalar(Scalar::Str("near".into()));
+            // Reserving object IDs is not evidence of publication.
+            for _ in 0..u64::BITS {
+                solver.object(Kind::Container, solver.words.list, NONE);
+            }
+            let far = solver.scalar(Scalar::Str("far".into()));
+            assert_ne!(near >> 6, far >> 6);
+            solver.add(value, near);
+            solver.add(value, far);
+            assert!(solver.queued[value as usize] == Pending::Copy);
+            solver.open(value);
+            let offered = solver.sets.words_joined;
+            solver.open(value);
+            assert_eq!(solver.sets.words_joined, offered);
+            solver.add(value, ANY);
+            assert_eq!(solver.escapes, [held, value]);
+            assert!(solver.queued[value as usize] == Pending::Escape);
+            for object in [STAR, ANY, near, far] {
+                assert!(solver.sets.contains(held, object));
+                assert!(!solver.held[object as usize]);
+            }
+            solver.settle();
+            assert!(solver.escapes.is_empty() && solver.queue.is_empty());
+            assert!(!solver.held[(near + 1) as usize]);
+            for object in [STAR, ANY, near, far] {
+                assert!(solver.held[object as usize]);
+                assert!(solver.sets.contains(value, object));
+            }
+        }
+    }
+
+    #[test]
+    fn a_known_result_still_publishes_allocations_and_native_operands() {
+        use crate::flow::solve::{ANY, Pass, WorkOrder};
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Program("");
+            let mut solver = Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+            let held = solver.held_values;
+            let allocations = solver.allocated;
+            let early = solver.scalar(Scalar::Str("early".into()));
+            let discarded = solver.scalar(Scalar::Str("discarded".into()));
+            solver.give(early);
+            solver.give(early);
+            assert!(solver.sets.contains(allocations, early));
+            assert!(solver.sets.contains(held, early));
+            assert!(!solver.held[early as usize]);
+            solver.add(solver.void, discarded);
+            assert!(solver.sets.contains(allocations, discarded));
+            assert!(!solver.sets.contains(held, discarded));
+            let dst = solver.value();
+            solver.open(dst);
+            solver.settle();
+            let offered = solver.sets.words_joined;
+            solver.give(early);
+            assert_eq!(solver.sets.words_joined, offered);
+            assert!(solver.held[early as usize] && solver.sets.delta(held).is_empty());
+            let first = solver.names.id("first");
+            let second = solver.names.id("second");
+            let empty = solver.pass(&[]);
+            solver.apply_native_effect(first, NONE, empty, dst, NONE);
+            assert!(solver.sets.is_empty(allocations));
+            assert!(solver.sets.contains(held, discarded));
+            let receiver = solver.scalar(Scalar::Str("receiver".into()));
+            let later = solver.scalar(Scalar::Str("later".into()));
+            solver.add(solver.void, later);
+            let argument = solver.value();
+            let args = solver.pass(&[(Pass::Positional, argument)]);
+            solver.apply_native_effect(second, receiver, args, dst, NONE);
+            assert!(!solver.sets.contains(held, ANY));
+            solver.add(argument, ANY);
+            solver.settle();
+            for name in [first, second] {
+                assert!(solver.report.unmodelled.contains(&name));
+            }
+            for object in [early, discarded, later, STAR, receiver, ANY] {
+                assert!(solver.held[object as usize]);
+            }
+        }
+    }
 
     #[test]
     fn cycle_candidates_are_rechecked_when_a_late_value_closes_the_path() {
@@ -975,6 +1071,64 @@ mod tests {
             assert_eq!(solver.root(src), solver.root(shared));
             assert_eq!(solver.root(src), solver.root(late));
         }
+    }
+
+    #[test]
+    fn contraction_preserves_both_histories_and_resolves_moved_targets() {
+        use crate::flow::solve::COPY;
+        let mut program = Program("");
+        let mut solver = Solver::new(&mut program, &[], SolveOptions::default());
+        let [left, right, last, alias, sink, other] = std::array::from_fn(|_| solver.value());
+        let earlier: [u32; 3] = std::array::from_fn(|_| solver.value());
+        let later: [u32; 6] = std::array::from_fn(|_| solver.value());
+        let [a, b] =
+            std::array::from_fn(|_| solver.object(Kind::Container, solver.words.object, NONE));
+        for (value, object) in [(left, a), (right, b)] {
+            solver.add(value, object);
+            solver.sets.take_delta(value, &mut Vec::new());
+        }
+        for dst in earlier {
+            solver.edge(left, dst, COPY);
+        }
+        for dst in [alias, other, left] {
+            solver.edge(right, dst, COPY);
+        }
+        for dst in later {
+            solver.edge(last, dst, COPY);
+        }
+        // The old right row contains the raw alias. The admission key
+        // for the moved edge is sink. Its self edge still needs catch-up.
+        solver.merge(sink, alias);
+        solver.merge(left, right);
+        assert_eq!(solver.root(right), left);
+        assert_eq!(
+            solver.edges.targets(left),
+            &[earlier[0], earlier[1], earlier[2], other, sink]
+        );
+        assert!(solver.edges.targets(right).is_empty());
+        let words = solver.sets.words_joined;
+        solver.edge(left, alias, COPY);
+        assert_eq!(solver.sets.words_joined, words);
+
+        solver.merge(last, left);
+        assert_eq!(solver.root(left), last);
+        assert!(solver.catch_up());
+        for dst in later {
+            assert!(solver.sets.contains(dst, a) && solver.sets.contains(dst, b));
+        }
+        assert!(!solver.sets.contains(sink, a));
+        assert!(solver.catch_up());
+        for dst in [sink, other] {
+            assert!(solver.sets.contains(dst, a) && solver.sets.contains(dst, b));
+        }
+        for dst in earlier {
+            assert!(!solver.sets.contains(dst, b));
+        }
+        assert!(solver.catch_up());
+        for dst in earlier {
+            assert!(solver.sets.contains(dst, a) && solver.sets.contains(dst, b));
+        }
+        assert!(!solver.catch_up());
     }
 
     #[test]
@@ -1012,7 +1166,7 @@ mod tests {
             while solver.catch_up() {}
             assert!(solver.sets.contains(last, STAR));
             let rest = solver.cell(object, solver.words.rest);
-            assert!(solver.edge_seen.contains(&(rest, dst)));
+            assert!(solver.edges.targets(rest).contains(&dst));
             // A projected container exposes its operands. A closed receiver
             // would enumerate all keys and send the contents to the heap.
             assert_eq!(solver.every[object as usize], NONE);
@@ -1054,14 +1208,10 @@ mod tests {
     }
 
     #[test]
-    fn keyed_namespace_stores_keep_conditional_and_relative_imports() {
+    fn keyed_namespace_stores_keep_conditional_imports() {
         for (text, expected) in [
             (witness!("class_body_reads_stored_module_flag"), "colorsys"),
             (witness!("module_flag_read_by_key"), "colorsys"),
-            (
-                witness!("relative_import_after_package_store"),
-                "package_store_pkg.second.leaf",
-            ),
         ] {
             // The in-memory builtins source is empty. Supply the callable
             // that produces the module mapping, as the interpreter does.
@@ -1074,6 +1224,76 @@ mod tests {
                 solved.modules().any(|m| solved.name(m) == expected),
                 "{text}"
             );
+        }
+    }
+
+    #[test]
+    fn a_package_store_changes_the_requested_leaf_but_does_not_close_the_namespace() {
+        use crate::flow::solve::WorkOrder;
+
+        const ENTRY: &str = "package_store_pkg.first.entry";
+        struct Package(&'static str);
+        impl Sources for Package {
+            fn load(&mut self, name: &str, usage: Use) -> Load {
+                let mut result =
+                    Program(witness!("relative_import_after_package_store")).load(name, usage);
+                if name == ENTRY
+                    && let Load::Source(entry) = &mut result
+                {
+                    entry.source =
+                        Arc::new(ProgramSource::parse(self.0, TargetMinor::Py315).unwrap());
+                }
+                result
+            }
+        }
+
+        let written = witness!("package_store_pkg/first/entry");
+        // Blank the write without moving the import. Operation numbers
+        // change across the edit, so compare names and source lines.
+        let plain = &written[written.find('\n').unwrap()..];
+        let members = [NativeMember::callable("globals")];
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            for (text, stored) in [(plain, false), (written, true)] {
+                let mut sources = Package(text);
+                let mut solver =
+                    Solver::new(&mut sources, &members, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                let image = solver.seal().unwrap();
+                let asked = |name| {
+                    image
+                        .modules()
+                        .any(|m| image.name(m) == name && image.asked(m))
+                };
+                assert!(asked("package_store_pkg.first.leaf"));
+                assert_eq!(asked("package_store_pkg.second.leaf"), stored, "{order:?}");
+
+                let entry = image.modules().find(|&m| image.name(m) == ENTRY).unwrap();
+                let tree = image.source(entry).unwrap().tree();
+                let line = |site: SiteId| {
+                    assert_eq!(site.module, entry);
+                    tree.line(image.site_node(site))
+                };
+                let writers = image
+                    .stored_cells(entry)
+                    .filter(|cell| image.text(cell.name) == "__package__")
+                    .flat_map(|cell| image.writers(cell))
+                    .map(line)
+                    .collect::<Vec<_>>();
+                let expected: &[u32] = if stored { &[1] } else { &[] };
+                assert_eq!(writers, expected, "{order:?}: {text}");
+                assert!(image.wide_stores(entry).next().is_none());
+                assert!(image.unseen_writer(entry));
+                assert!(
+                    image.sites(entry).any(|(site, kind)| {
+                        kind == Reference::Import
+                            && line(site) == 3
+                            && image.unlistable().iter().any(|issue| {
+                                issue.cause == ImportCause::Anchor && issue.site == Some(site)
+                            })
+                    }),
+                    "{order:?}: {text}"
+                );
+            }
         }
     }
 
@@ -1149,6 +1369,8 @@ mod tests {
             let (text, id) = match name {
                 "__main__" | "named_entry" => (self.0, MAIN),
                 "builtins" => ("", SourceId(1)),
+                "sys" => ("", SourceId(30)),
+                "pair" => ("data = ('visitor', 'bisect', 'helper')", SourceId(31)),
                 "helper" => ("import ext\n", SourceId(2)),
                 "copyreg" if usage == Use::Native => ("", SourceId(29)),
                 "visitor" => ("import ext.child\n", SourceId(26)),
@@ -1976,6 +2198,63 @@ mod tests {
     }
 
     #[test]
+    fn import_witnesses_follow_name_order_even_when_loaded_backwards() {
+        use crate::flow::solve::WorkOrder;
+        use ImportCause::{Anchor, Export, Native, Open, Target};
+
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            for demand in [ImportSites::Required, ImportSites::All] {
+                let mut sources = Program("import helper\n");
+                let mut solver =
+                    Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+                solver.solve(&["named_entry".into()]);
+                let index = |name| {
+                    solver
+                        .modules
+                        .iter()
+                        .position(|m| solver.names.text(m.name) == name)
+                        .unwrap() as u32
+                };
+                let (entry, helper) = (index("named_entry"), index("helper"));
+                assert!(entry < helper);
+
+                // Isolate sealing from transfer. The empty builtins module
+                // has no source effects. Only Open implies a second cause.
+                solver.effects = Default::default();
+                solver.unlistable(Native);
+                solver.unlistable_statement(entry, 0, Anchor);
+                solver.unlistable_statement(helper, 0, Target);
+                solver.unlistable_statement(helper, 0, Open);
+                solver.unlistable_statement(helper, 0, Export);
+                let image = solver.seal_providers(demand).unwrap();
+
+                let mut expected = vec![
+                    (Some(("named_entry", 0)), Anchor),
+                    (Some(("helper", 0)), Target),
+                    (Some(("helper", 0)), Open),
+                    (Some(("helper", 0)), Native),
+                    (Some(("helper", 0)), Export),
+                    (None, Native),
+                ];
+                for cause in [Open, Native, Export, Target, Anchor] {
+                    let count = expected.iter().filter(|row| row.1 == cause).count();
+                    assert_eq!(image.import_count(cause), count);
+                }
+                if demand == ImportSites::Required {
+                    expected.retain(|&(_, cause)| matches!(cause, Export | Target | Anchor));
+                }
+                expected.sort_unstable();
+                let actual: Vec<_> = image
+                    .unlistable()
+                    .iter()
+                    .map(|row| (row.site.map(|s| (image.name(s.module), s.op)), row.cause))
+                    .collect();
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+
+    #[test]
     fn providers_preserve_the_bound_import_obligations() {
         use crate::flow::solve::WorkOrder;
         let text = "__import__(__file__)\nimport ns.child, helper, bad, absent\n";
@@ -2206,6 +2485,207 @@ mod tests {
             .filter(|row| row.1 == Reference::Import)
             .map(|(site, _)| image.read(site))
             .collect()
+    }
+
+    #[test]
+    fn open_joins_preserve_late_receivers_and_late_readers() {
+        use crate::flow::solve::{ANY, Constraint, WorkOrder};
+
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            for late_reader in [false, true] {
+                let mut sources = Program("pass");
+                let members = [descriptor("float", "real", "float")];
+                let mut solver =
+                    Solver::new(&mut sources, &members, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                let value = solver.value();
+                solver.open(value);
+                solver.settle();
+                let read = Constraint::Attribute {
+                    name: solver.names.id("real"),
+                    dst: solver.value(),
+                    from: NONE,
+                };
+                if !late_reader {
+                    solver.watch(value, read);
+                }
+                let literal = solver.scalar(Scalar::Float(0.1));
+                solver.add(value, literal);
+                solver.settle();
+                if late_reader {
+                    solver.watch(value, read);
+                    solver.settle();
+                }
+                assert!(
+                    solver
+                        .report
+                        .unmodelled
+                        .iter()
+                        .any(|&id| solver.names.text(id) == "float.real"),
+                    "{order:?}, late reader {late_reader}"
+                );
+                solver.add(value, ANY);
+                solver.add(value, solver.registry);
+                solver.settle();
+                for object in [STAR, ANY, literal, solver.registry] {
+                    assert!(solver.sets.contains(solver.root(value), object));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn native_calls_survive_open_values_without_turning_escape_into_a_call() {
+        use crate::flow::solve::WorkOrder;
+
+        let members = [
+            NativeMember::callable("print"),
+            NativeMember::callable("len"),
+            NativeMember::callable("list"),
+            NativeMember::callable("super"),
+            method("list", "append", "list"),
+            method("list", "clear", "list"),
+            method("set", "add", "set"),
+            descriptor("float", "real", "float"),
+        ];
+        // An opaque effect can expose the frame before the native arrives.
+        // Check invocation itself. Escaping a saved callable also reaches it.
+        for (text, name, invoked) in [
+            ("x = {1}\nx.add(2)", "set.add", true),
+            ("def f(): pass\nf.x = len\nf.x(())", "len", true),
+            ("x = []\nlen(())\nlist.append(x, 1)", "list.append", true),
+            ("x = []\nif len(()): x = {}\nx.clear()", "list.clear", true),
+            ("x = 0.1\nlen(())\nx.real", "float.real", true),
+            (
+                "class A(list):\n    def f(self): super().append(1)\nA().f()\nlen(())",
+                "list.append",
+                true,
+            ),
+            (
+                "class A(list):\n    def f(self): return super().append\nA().f()\nlen(())",
+                "list.append",
+                false,
+            ),
+            (
+                "class A:\n    def f(self): super().append(1)\nlen(())",
+                "list.append",
+                false,
+            ),
+            ("x = {1}\nf = x.add\nlen(())", "set.add", false),
+            ("def run(f): f()\nrun(print)\nlen(())", "print", true),
+            ("def run(f): f()\nlen(())\nrun(print)", "print", true),
+            ("def hold(f): pass\nhold(print)\nlen(())", "print", false),
+            (
+                "def pick(): return print\nf = len(())\nf = pick()\nf()",
+                "print",
+                true,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\ndef fn(): pass\nlen(())\nget('molt_function_set_builtin')(fn)",
+                "molt_function_set_builtin",
+                true,
+            ),
+        ] {
+            let solve = |order| {
+                let mut sources = Program(text);
+                let mut solver =
+                    Solver::new(&mut sources, &members, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                let image = solver.seal().unwrap();
+                assert_eq!(
+                    image.open_natives().iter().any(|n| n.as_ref() == name),
+                    invoked,
+                    "{text}, {order:?}, {:?}",
+                    image.open_natives()
+                );
+                image
+            };
+            let oldest = solve(WorkOrder::Oldest);
+            let newest = solve(WorkOrder::Newest);
+            assert_eq!(oldest.open_natives(), newest.open_natives(), "{text}");
+        }
+    }
+
+    #[test]
+    fn keyed_operands_keep_their_protocols_beside_an_open_receiver() {
+        use crate::flow::solve::WorkOrder;
+
+        let members = [
+            NativeMember::callable("print"),
+            NativeMember::callable("globals"),
+            method("str", "__hash__", "str"),
+            method("int", "__index__", "int"),
+        ];
+        // An opaque call can expose the module namespace before or after
+        // the concrete receiver reaches its reader. The key still runs.
+        for (text, slot) in [
+            ("x = {}\nx['y'] = 0\nprint()", Some("str.__hash__")),
+            ("x = [0]\nprint()\nx[0] = 1", Some("int.__index__")),
+            ("x = [0]\nprint()\ny = x[0]", Some("int.__index__")),
+            ("x = [0]\nprint()\ndel x[0]", Some("int.__index__")),
+            ("x = globals()\nprint()\ndel x['x']", Some("str.__hash__")),
+            ("x = {}\nprint()", None),
+        ] {
+            let solve = |order| {
+                let mut sources = Program(text);
+                let mut solver =
+                    Solver::new(&mut sources, &members, SolveOptions { order, limit: None });
+                solver.observe_natives();
+                let report = solver.run("__main__");
+                assert!(!report.unfinished);
+                let natives = &report.natives;
+                for name in ["str.__hash__", "int.__index__"] {
+                    assert_eq!(
+                        natives.iter().any(|n| n == name),
+                        slot == Some(name),
+                        "{text}, {order:?}, {name}, {natives:?}"
+                    );
+                }
+                (report.natives, report.open_natives)
+            };
+            assert_eq!(solve(WorkOrder::Oldest), solve(WorkOrder::Newest), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_slice_key_selects_a_mapping_value_without_returning_the_mapping() {
+        use crate::flow::solve::{Constraint, WorkOrder};
+
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            for open in [false, true] {
+                let mut sources = Program("pass");
+                let mut solver =
+                    Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                let slice = solver.object(Kind::Container, solver.words.slice, NONE);
+                let key = solver.only(slice);
+                let mapping = solver.object(Kind::Container, solver.words.dict, NONE);
+                let sequence = solver.object(Kind::Container, solver.words.list, NONE);
+                let item = solver.object(Kind::Container, solver.words.tuple, NONE);
+                let entries = solver.cell(mapping, solver.words.rest);
+                solver.add(entries, item);
+                let receiver = solver.value();
+                if open {
+                    solver.open(receiver);
+                }
+                solver.add(receiver, sequence);
+                solver.add(receiver, mapping);
+                let dst = solver.value();
+                solver.watch(
+                    receiver,
+                    Constraint::Item {
+                        key,
+                        dst,
+                        from: NONE,
+                    },
+                );
+                solver.settle();
+                let result = solver.root(dst);
+                assert!(solver.sets.contains(result, item));
+                assert!(solver.sets.contains(result, sequence));
+                assert!(!solver.sets.contains(result, mapping));
+            }
+        }
     }
 
     #[test]
@@ -2582,7 +3062,7 @@ mod tests {
     fn an_import_of_a_computed_name_is_a_site_of_the_image() {
         // The run time gives the builtins their import function.
         let members = IMPORTER;
-        let unresolved = |text: &'static str| {
+        let unresolved = |text: &str| {
             let mut sources = Program(text);
             let options = SolveOptions::default();
             let mut solver = Solver::new(&mut sources, &members, options);
@@ -2603,11 +3083,12 @@ mod tests {
             })
             .collect::<Vec<_>>()
         };
-        // The first call names one known text. No constant gives the name
-        // of the call in `load`: that call is the site.
+        // Even an absent module can have an exact name. An additional open
+        // argument keeps the unresolved site inside the callee.
         let text = "__import__('helper')\n\ndef load(n):\n    return __import__(f'plug_{n}')\n\n\
                     load('a')\n";
-        assert_eq!(unresolved(text), [4]);
+        assert!(unresolved(text).is_empty());
+        assert_eq!(unresolved(&format!("{text}load(__loader__)\n")), [4]);
         assert_eq!(
             unresolved("def load(n): return __import__('plug_' + n)\nload('a')\n"),
             [1]
@@ -2699,6 +3180,888 @@ mod tests {
                 solved.modules().any(|m| solved.name(m) == "helper"),
                 "newest first = {newest_first}"
             );
+        }
+    }
+
+    #[test]
+    fn formatted_names_keep_exact_targets_and_unresolved_sites_in_both_orders() {
+        use crate::flow::solve::WorkOrder;
+        for (text, expected, unresolved) in [
+            ("__import__(f'helper')", &["helper"][..], &[][..]),
+            (
+                "def load(k): __import__(f'he{k}r')\nload('lpe')\nload('lpe')",
+                &["helper"],
+                &[],
+            ),
+            (
+                "def load(k): __import__(f'{k!s}')\nload('helper')\nload('visitor')",
+                &["helper", "visitor"],
+                &[],
+            ),
+            (
+                "def load(k): __import__(f'he{k}')\nload('lper')\nload(__loader__)",
+                &["helper"],
+                &[1],
+            ),
+            (
+                "def load(k): __import__(f'he{k}')\nload(__loader__)\nload('lper')",
+                &["helper"],
+                &[1],
+            ),
+            (
+                "class X:\n    def __format__(self,s):\n        __import__('visitor')\n        return 'unused'\ndef load(k): __import__(f'he{k}')\nload(X())\nload('lper')",
+                &["helper", "visitor"],
+                &[5],
+            ),
+            // The same spelling can arrive from a literal and a computed string.
+            (
+                "def load(k): __import__(f'he{k}')\nload(f'l{\"per\"}')\nload('lper')",
+                &["helper"],
+                &[1],
+            ),
+            (
+                "def load(k):\n    __import__(f'he{k}')\n    load(f'x{k}')\nload('lper')",
+                &["helper"],
+                &[2],
+            ),
+            ("x='per'\ny=f'l{x}'\n__import__(f'he{y}')", &[], &[3]),
+            (
+                "x='lper'\ny=f'he{x}'\n__import__(f'{y!s}')",
+                &["helper"],
+                &[],
+            ),
+            (
+                "def spec():\n    __import__('visitor')\n    return ''\n__import__(f'{\"helper\":{spec()}}')",
+                &["visitor"],
+                &[4],
+            ),
+            (
+                "def left():\n    __import__('helper')\ndef right():\n    __import__('visitor')\n__import__(f'{left()}{right()}')",
+                &["helper", "visitor"],
+                &[5],
+            ),
+            (
+                "class X:\n    def __format__(self,s):\n        __import__('visitor')\n        return 'helper'\n__import__(f'{X()}')",
+                &["visitor"],
+                &[5],
+            ),
+        ] {
+            let mut hashes = Vec::new();
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Program(text);
+                let mut solver =
+                    Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                hashes.push(solver.fingerprint());
+                let image = solver.seal().unwrap();
+                let mut targets: Vec<_> = image
+                    .modules()
+                    .map(|m| image.name(m))
+                    .filter(|name| matches!(*name, "helper" | "visitor"))
+                    .collect();
+                targets.sort_unstable();
+                assert_eq!(targets, expected, "{order:?} {text}");
+                let lines: Vec<_> = image
+                    .unlistable()
+                    .iter()
+                    .filter(|issue| issue.cause == ImportCause::Target)
+                    .map(|issue| {
+                        let site = issue.site.unwrap();
+                        image
+                            .source(site.module)
+                            .unwrap()
+                            .tree()
+                            .source_key(image.site_node(site))
+                            .line
+                    })
+                    .collect();
+                assert_eq!(lines, unresolved, "{order:?} {text}");
+            }
+            assert_eq!(hashes[0], hashes[1], "{text}");
+            assert_eq!(hashes[0].unkeyed, 0, "{text}");
+        }
+    }
+
+    #[test]
+    fn return_paths_keep_frame_writes_and_format_effects_at_their_source() {
+        use crate::flow::solve::WorkOrder;
+        let members = [
+            NativeMember::callable("__import__"),
+            NativeMember::callable("locals"),
+        ];
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            for (text, targets) in [
+                (
+                    "def pick(name):\n    alias=name\n    locals()['alias']='visitor'\n    return alias\n__import__(pick('helper'))",
+                    &["helper", "visitor"][..],
+                ),
+                (
+                    "def pick(name):\n    alias=name\n    locals()['alias']='visitor'\n    __import__(name)\n    return alias\npick('helper')",
+                    &["helper"],
+                ),
+                (
+                    "def pick(name):\n    return f'{name}'\na=pick('helper')\npick(__loader__)\n__import__(a)",
+                    &["helper"],
+                ),
+                (
+                    "class Alert:\n    def __format__(self,s):\n        __import__('visitor')\n        return 'unused'\ndef pick(name): return f'{name}'\na=pick('helper')\npick(Alert())\n__import__(a)",
+                    &["helper", "visitor"],
+                ),
+            ] {
+                let mut sources = Program(text);
+                let mut solver =
+                    Solver::new(&mut sources, &members, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                let image = solver.seal().unwrap();
+                let mut found: Vec<_> = image
+                    .modules()
+                    .map(|m| image.name(m))
+                    .filter(|name| matches!(*name, "helper" | "visitor"))
+                    .collect();
+                found.sort_unstable();
+                assert_eq!(found, targets, "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_original_field_requests_formatting_effects() {
+        use crate::flow::solve::{Constraint, FormatUse, STAR, WorkOrder};
+        use ruff_python_ast::ConversionFlag;
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Program("x=1\ny=2\n");
+            let mut s = Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+            s.solve(&["__main__".into()]);
+            let module = s
+                .modules
+                .iter()
+                .position(|m| s.names.text(m.name) == "__main__")
+                .unwrap() as u32;
+            let operand = s.value();
+            let frame = s.modules[module as usize].frame;
+            for (at, usage) in [(0, FormatUse::Projection), (1, FormatUse::Body(frame))] {
+                let dst = s.value();
+                s.now = s.modules[module as usize].region;
+                s.statement(module, at, |solver| {
+                    solver.watch(
+                        operand,
+                        Constraint::Format {
+                            fragments: None,
+                            conversion: ConversionFlag::None,
+                            dst,
+                            usage,
+                        },
+                    );
+                });
+                s.now = NONE;
+            }
+            s.add(operand, STAR);
+            s.settle();
+            assert!(
+                s.effects
+                    .sites()
+                    .any(|(site, cause)| site == Some((module, 1)) && cause == ImportCause::Open)
+            );
+            assert!(!s.effects.sites().any(|(site, _)| site == Some((module, 0))));
+        }
+    }
+
+    #[test]
+    fn unpacking_preserves_order_arity_and_effects_in_both_images() {
+        use crate::flow::solve::WorkOrder;
+
+        fn check<F>(image: Image<F>, expected: &[&str], unresolved: &[u32], text: &str) {
+            let mut actual: Vec<_> = image
+                .modules()
+                .map(|m| image.name(m))
+                .filter(|name| matches!(*name, "helper" | "visitor" | "bisect"))
+                .collect();
+            actual.sort_unstable();
+            assert_eq!(actual, expected, "{text}");
+            let lines: Vec<_> = image
+                .unlistable()
+                .iter()
+                .filter(|issue| issue.cause == ImportCause::Target)
+                .map(|issue| {
+                    let site = issue.site.unwrap();
+                    image
+                        .source(site.module)
+                        .unwrap()
+                        .tree()
+                        .source_key(image.site_node(site))
+                        .line
+                })
+                .collect();
+            assert_eq!(lines, unresolved, "{text}");
+        }
+
+        for (text, expected, unresolved) in [
+            (
+                "row=('helper','visitor')\nalias=row\n[first,last]=alias\n__import__(first)",
+                &["helper"][..],
+                &[][..],
+            ),
+            (
+                "row=(*[],*('visitor',*['helper','bisect']),*())\nx,y,z=row\n__import__(y)",
+                &["helper"],
+                &[],
+            ),
+            (
+                "x,y,z=[*[],*('visitor',*['helper','bisect'])]\n__import__(y)",
+                &["helper"],
+                &[],
+            ),
+            (
+                "def take(a,b,c): return b\n__import__(take(*[*('visitor',*['helper']),'bisect']))",
+                &["helper"],
+                &[],
+            ),
+            (
+                "def first():\n    __import__('bisect')\n    return 'visitor'\nx,y=(*[first(),*('helper',)],)\n__import__(y)",
+                &["bisect", "helper"],
+                &[],
+            ),
+            (
+                "class Probe:\n    def __iter__(self):\n        __import__('helper')\n        raise ValueError\ntry: a,b=(*[],*[*Probe()],'bisect')\nexcept: __import__('visitor')",
+                &["helper", "visitor"],
+                &[],
+            ),
+            (
+                "x,(y,z)=('visitor',('visitor','helper'))\n__import__(z)",
+                &["helper"],
+                &[],
+            ),
+            (
+                "from pair import data\nfirst,*unused,last=data\n__import__(last)",
+                &["helper"],
+                &[3],
+            ),
+            (
+                "start,*middle,end=('visitor','helper','bisect','visitor')\nfor name in middle: __import__(name)",
+                &["bisect", "helper"],
+                &[],
+            ),
+            (
+                "a,*middle,z=('helper','visitor')\nfor name in middle: __import__(name)\n__import__(a)",
+                &["helper"],
+                &[],
+            ),
+            ("*items,=()\nfor name in items: __import__(name)", &[], &[]),
+            (
+                "row=('helper','visitor')\nif False: row=('visitor',)\nx,y=row\n__import__(x)",
+                &["helper"],
+                &[],
+            ),
+            (
+                "def get():\n    __import__('bisect')\n    return 'visitor','helper'\nx,y=get()\n__import__(y)",
+                &["bisect", "helper"],
+                &[],
+            ),
+            (
+                "class Probe:\n    def __iter__(self):\n        __import__('helper')\n        raise ValueError\ntry: a,b=Probe()\nexcept: __import__('visitor')",
+                &["helper", "visitor"],
+                &[],
+            ),
+        ] {
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                for providers in [false, true] {
+                    let mut sources = Program(text);
+                    let mut solver =
+                        Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+                    solver.solve(&["__main__".into()]);
+                    if providers {
+                        check(
+                            solver.seal_providers(ImportSites::All).unwrap(),
+                            expected,
+                            unresolved,
+                            text,
+                        );
+                    } else {
+                        check(solver.seal().unwrap(), expected, unresolved, text);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_raising_sequence_operand_leaves_the_handler_reachable() {
+        use crate::flow::solve::WorkOrder;
+        for expression in [
+            "(missing,'helper')",
+            "(fail(),'helper')",
+            "[missing,'helper']",
+            "[*('helper',fail())]",
+        ] {
+            let text = format!(
+                "def fail(): raise ValueError\ntry:\n    x,y={expression}\nexcept:\n    __import__('visitor')"
+            );
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Program(&text);
+                let mut solver =
+                    Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                assert!(solver.report.raising > 0);
+                let image = solver.seal().unwrap();
+                assert!(image.modules().any(|m| image.name(m) == "visitor"));
+            }
+        }
+    }
+
+    #[test]
+    fn failed_unpacking_does_not_assign_even_an_empty_middle() {
+        use crate::flow::solve::WorkOrder;
+        for (text, raises) in [
+            ("()=()", false),
+            ("()=[]", false),
+            ("a,*b=[]", true),
+            ("a,b=[*['x']]", true),
+            ("x,*mid,y=[*('a','b')]", false),
+            ("()=('extra',)", true),
+            ("x,y=('a','b','c')", true),
+            ("x,*mid,y=('a',)", true),
+            ("x,*mid,y=('a','b')", false),
+        ] {
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Program(text);
+                let mut solver =
+                    Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                let module = solver
+                    .modules
+                    .iter()
+                    .find(|m| solver.names.text(m.name) == "__main__")
+                    .unwrap();
+                let outputs = module
+                    .extent
+                    .ops
+                    .iter()
+                    .find_map(|op| match op {
+                        Op::Unpack { plan, .. } => Some(plan.outputs),
+                        _ => None,
+                    })
+                    .unwrap();
+                for i in outputs.range() {
+                    assert_eq!(
+                        solver.sets.is_empty(solver.root(module.value + i as u32)),
+                        raises,
+                        "{text}"
+                    );
+                }
+                assert_eq!(solver.report.raising, usize::from(raises), "{text}");
+                solver.seal().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn mutable_aliases_keep_the_unresolved_import_site() {
+        use crate::flow::solve::WorkOrder;
+        let text = "values=['bisect','visitor']\nalias=values\nalias[0]='helper'\na,b=values\n__import__(a)";
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Program(text);
+            let mut solver =
+                Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+            solver.solve(&["__main__".into()]);
+            let image = solver.seal().unwrap();
+            let lines: Vec<_> = image
+                .unlistable()
+                .iter()
+                .filter(|issue| issue.cause == ImportCause::Target)
+                .map(|issue| {
+                    let site = issue.site.unwrap();
+                    image
+                        .source(site.module)
+                        .unwrap()
+                        .tree()
+                        .source_key(image.site_node(site))
+                        .line
+                })
+                .collect();
+            assert_eq!(lines, [5]);
+        }
+    }
+
+    #[test]
+    fn missing_arguments_are_proved_per_call_in_both_images() {
+        use crate::flow::solve::WorkOrder;
+        let program = "def pick(name): return name\npick('visitor')\ntry: pick()\nexcept TypeError: pass\nclass Pick:\n    def __call__(self,name): return name\np=Pick()\n__import__(p('helper'))\ntry: missing=p()\nexcept TypeError: pass";
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            for providers in [false, true] {
+                let mut sources = Program(program);
+                let mut solver =
+                    Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                assert!(solver.report.raising > 0);
+                if providers {
+                    let image = solver.seal_providers(ImportSites::All).unwrap();
+                    assert!(image.modules().any(|m| image.name(m) == "helper"));
+                } else {
+                    let image = solver.seal().unwrap();
+                    assert!(image.modules().any(|m| image.name(m) == "helper"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_selected_result_reaches_the_caller_and_both_bodies_run() {
+        use crate::flow::solve::WorkOrder;
+        for (text, expected) in [
+            (
+                "def pick(name, audit):\n    __import__(audit)\n    alias=name\n    return alias\na=pick('helper','pkg')\npick('visitor','ns.child')\n__import__(a)",
+                &["helper", "ns.child", "pkg"][..],
+            ),
+            (
+                "def pick(name='visitor'): return name\npick()\n__import__(pick(name='helper'))",
+                &["helper"],
+            ),
+            (
+                "def pick(*, name='helper'): return name\npick(name='visitor')\n__import__(pick())",
+                &["helper"],
+            ),
+            (
+                "def pick(name): return f'{name!s}'\nb=pick('visitor')\na=pick('helper')\n__import__(a)",
+                &["helper"],
+            ),
+            (
+                "def pick(name): return name\n__import__(pick('helper'))\n__import__(pick('visitor'))",
+                &["helper", "visitor"],
+            ),
+            (
+                "def pick(name): return name\npick('helper')\nempty=()\nkwargs={}\ntry: pick()\nexcept TypeError: pass\ntry: pick(*empty)\nexcept TypeError: pass\ntry: pick(**kwargs)\nexcept TypeError: pass",
+                &[],
+            ),
+            // A nonlocal can change during reentry, even with one syntactic store.
+            (
+                "def factory():\n    saved: str\n    def pick(name, again):\n        nonlocal saved\n        saved=name\n        if again: pick('visitor',False)\n        return saved\n    return pick\n__import__(factory()('helper',True))",
+                &["helper", "visitor"],
+            ),
+        ] {
+            let mut hashes = Vec::new();
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Program(text);
+                let mut solver =
+                    Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                hashes.push(solver.fingerprint());
+                let image = solver.seal().unwrap();
+                let mut actual: Vec<_> = image
+                    .modules()
+                    .map(|m| image.name(m))
+                    .filter(|name| matches!(*name, "helper" | "visitor" | "pkg" | "ns.child"))
+                    .collect();
+                actual.sort_unstable();
+                assert_eq!(actual, expected, "{order:?} {text}");
+            }
+            assert_eq!(hashes[0].unkeyed, 0, "{text}");
+            assert_eq!(hashes[0], hashes[1], "{text}");
+        }
+    }
+
+    #[test]
+    fn a_changed_spelling_changes_the_fingerprint_even_without_a_reader() {
+        use crate::flow::solve::WorkOrder;
+        let run = |prefix, order| {
+            let text = format!("key = 'leaf'\nname = f'{prefix}.{{key}}'");
+            let mut sources = Program(&text);
+            let mut solver = Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+            solver.solve(&["__main__".into()]);
+            let joined = crate::flow::Literal(Scalar::Str(format!("{prefix}.leaf").into()));
+            assert!(!solver.literals.contains_key(&joined));
+            let hash = solver.fingerprint();
+            assert!(!solver.literals.contains_key(&joined));
+            assert_eq!(hash.unkeyed, 0);
+            solver.seal().unwrap();
+            hash
+        };
+        let first = run("first", WorkOrder::Oldest);
+        assert_ne!(first, run("other", WorkOrder::Oldest));
+        assert_eq!(first, run("first", WorkOrder::Newest));
+    }
+
+    #[test]
+    fn first_spelling_reader_preserves_seen_and_queued_conversions() {
+        use crate::flow::solve::{Constraint, MemberAccess, ScalarOrigin, WorkOrder};
+        use crate::value::PyInt;
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            for (first, duplicate) in [
+                ("1", Scalar::Str("1".into())),
+                ("'1'", Scalar::Int(PyInt::Small(1))),
+            ] {
+                let text = format!("key = {first}\nname = f'p{{key}}'");
+                let mut sources = Program(&text);
+                let mut solver =
+                    Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                let group = solver
+                    .kind
+                    .iter()
+                    .position(|&kind| kind == Kind::Text)
+                    .unwrap();
+                let field = solver.a[group];
+                let row = solver.b[group];
+                let format = solver
+                    .constraints
+                    .iter()
+                    .find_map(|&(_, op)| {
+                        matches!(op, Constraint::Format { dst, .. } if dst == field).then_some(op)
+                    })
+                    .unwrap();
+                // A later conversion gives the same bytes from another type.
+                // The next distinct spelling has not been delivered yet.
+                let other = solver.scalar(duplicate);
+                let late = solver.scalar(Scalar::Str("2".into()));
+                let other = solver.only(other);
+                let late = solver.only(late);
+                solver.settle();
+                solver.watch(other, format);
+                assert_eq!(solver.sets.len(row), 1);
+                assert!(solver.sets.delta(row).is_empty());
+                solver.watch(late, format);
+                assert_eq!(solver.sets.len(row), 2);
+                let before = solver.fingerprint();
+                let [target, dst] = std::array::from_fn(|_| solver.value());
+                solver.watch(
+                    field,
+                    Constraint::Member {
+                        target,
+                        access: MemberAccess::Read(dst),
+                        from: NONE,
+                    },
+                );
+                let observed = |solver: &Solver<'_>, text: &str| {
+                    solver.names.find(text).is_some_and(|name| {
+                        solver.constraints.contains(&(
+                            target,
+                            Constraint::Attribute {
+                                name,
+                                dst,
+                                from: NONE,
+                            },
+                        ))
+                    })
+                };
+                assert!(observed(&solver, "p1"));
+                assert!(!observed(&solver, "p2"));
+                let mut queued = Vec::new();
+                solver.sets.delta(row).members(&mut queued);
+                assert_eq!(queued.len(), 1);
+                assert_eq!(solver.text_of(queued[0]).as_deref(), Some("p2"));
+                assert_eq!(solver.b[queued[0] as usize], ScalarOrigin::Terminal as u32);
+                assert_eq!(before, solver.fingerprint());
+                solver.open(field);
+                solver.settle();
+                assert!(observed(&solver, "p1"));
+                assert!(!observed(&solver, "p2"));
+            }
+        }
+    }
+
+    #[test]
+    fn grouped_strings_replay_to_early_and_late_readers_through_merges() {
+        use crate::flow::solve::{Acquisition, Constraint, Derived, WorkOrder};
+        use ruff_python_ast::ConversionFlag;
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Program("");
+            let mut solver = Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+            let [input, field, early, last, left, right] = std::array::from_fn(|_| solver.value());
+            let prefix = solver.scalar(Scalar::Str("p".into()));
+            let empty = solver.scalar(Scalar::Str("".into()));
+            let fragments = crate::flow::solve::spellings::Affixes {
+                prefix: solver.a[prefix as usize],
+                suffix: solver.a[empty as usize],
+            };
+            solver.watch(
+                input,
+                Constraint::Format {
+                    fragments: Some(fragments),
+                    conversion: ConversionFlag::None,
+                    dst: field,
+                    usage: crate::flow::solve::FormatUse::Body(NONE),
+                },
+            );
+            let read = |dst| Constraint::Find {
+                finder: Acquisition::Required,
+                dst,
+            };
+            solver.watch(early, read(left));
+            let first = solver.scalar(Scalar::Str("0".into()));
+            solver.add(input, first);
+            solver.settle();
+            solver.merge(field, early);
+            solver.merge(last, field);
+            solver.settle();
+            let mut group = Vec::new();
+            solver.sets.full(solver.root(field)).members(&mut group);
+            assert_eq!(group.len(), 1);
+            assert_eq!(solver.kind[group[0] as usize], Kind::Text);
+            solver.give(group[0]);
+            solver.settle();
+            solver.watch(last, read(right));
+            let second = solver.scalar(Scalar::Str("1".into()));
+            solver.add(input, second);
+            solver.settle();
+            let spelling = solver.derived[&Derived::Spellings(field)];
+            assert_eq!(solver.sets.len(spelling), 2);
+            assert_eq!(solver.sets.len(solver.root(last)), 1);
+            for observed in [left, right] {
+                let mut entries = Vec::new();
+                solver
+                    .sets
+                    .full(solver.root(observed))
+                    .members(&mut entries);
+                let mut names: Vec<_> = entries
+                    .iter()
+                    .map(|&x| solver.names.text(solver.a[x as usize]))
+                    .collect();
+                names.sort_unstable();
+                assert_eq!(names, ["p0", "p1"]);
+            }
+        }
+    }
+
+    #[test]
+    fn spelling_delivery_uses_each_readers_current_receiver() {
+        use crate::flow::solve::{Constraint, Derived, MemberAccess, WorkOrder};
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            for open_first in [false, true] {
+                let mut sources = Program("key='0'\nname=f'p{key}'");
+                let mut solver =
+                    Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                let group = solver.kind.iter().position(|&k| k == Kind::Text).unwrap() as u32;
+                let field = solver.a[group as usize];
+                let payload = solver.derived[&Derived::Spellings(field)];
+                let [changing, stable, target, first, second, other, third] =
+                    std::array::from_fn(|_| solver.value());
+                let reader = |dst| Constraint::Member {
+                    target,
+                    access: MemberAccess::Read(dst),
+                    from: NONE,
+                };
+                solver.watch(changing, reader(first));
+                solver.watch(stable, reader(second));
+                if open_first {
+                    solver.open(changing);
+                }
+                solver.add(changing, group);
+                solver.add(stable, group);
+                solver.settle();
+                // The payload stays closed. One reader moves to an open
+                // representative and the other still needs both spellings.
+                // Make both merges move the original reader. The longer
+                // watcher list determines which representative survives.
+                for (value, count) in [(other, 2), (third, 4)] {
+                    for _ in 0..count {
+                        let dst = solver.value();
+                        solver.watch(value, Constraint::Contents { dst });
+                    }
+                }
+                solver.open(other);
+                solver.merge(other, changing);
+                assert_eq!(solver.root(changing), other);
+                solver.merge(third, other);
+                assert_eq!(solver.root(changing), third);
+                solver.settle();
+                let late = solver.terminal_text("p1".into());
+                solver.join(payload, &[crate::flow::sets::singleton(late)]);
+                solver.settle();
+                let observed = |key, dst| {
+                    solver.names.find(key).is_some_and(|name| {
+                        solver.constraints.contains(&(
+                            target,
+                            Constraint::Attribute {
+                                name,
+                                dst,
+                                from: NONE,
+                            },
+                        ))
+                    })
+                };
+                assert_eq!(observed("p0", first), !open_first);
+                assert!(!observed("p1", first));
+                assert!(observed("p0", second) && observed("p1", second));
+            }
+        }
+    }
+
+    #[test]
+    fn formatted_values_drive_comparisons_members_and_relative_imports() {
+        use crate::flow::solve::WorkOrder;
+        let members = [IMPORTER[0], NativeMember::callable("getattr")];
+        for (text, target) in [
+            (
+                "def load(k): __import__(f'{k}r')\nload('helpe')\nload('visito')",
+                "visitor",
+            ),
+            (
+                "key='alue'\nif f'v{key}' == 'value':\n    import helper",
+                "helper",
+            ),
+            ("key='alue'\nif f'v{key}':\n    import helper", "helper"),
+            (
+                "class C:\n    def run(self):\n        import helper\nkey='un'\ngetattr(C(),f'r{key}')()",
+                "helper",
+            ),
+            (
+                "key='kg'\n__package__=f'p{key}'\nfrom . import child",
+                "pkg.child",
+            ),
+            (
+                "key='hild'\n__import__('pkg',fromlist=(f'c{key}',))",
+                "pkg.child",
+            ),
+        ] {
+            let mut hashes = Vec::new();
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Program(text);
+                let mut solver =
+                    Solver::new(&mut sources, &members, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                hashes.push(solver.fingerprint());
+                let image = solver.seal().unwrap();
+                assert!(
+                    image.modules().any(|m| image.name(m) == target),
+                    "{order:?} {text}"
+                );
+            }
+            assert_eq!(hashes[0].unkeyed, 0, "{text}");
+            assert_eq!(hashes[0], hashes[1], "{text}");
+        }
+    }
+
+    #[test]
+    fn formatting_dispatches_on_the_converted_string_subclass() {
+        use crate::flow::solve::WorkOrder;
+        for suffix in ["!s", "!r", "!a", "!s:width"] {
+            let text = format!(
+                "class S(str):\n    def __format__(self, spec):\n        __import__('visitor')\n        return 'end'\nclass X:\n    def __str__(self): return S('s')\n    def __repr__(self): return S('r')\nname = f'{{X(){suffix}}}'"
+            );
+            let members = [IMPORTER[0], NativeMember::callable("str")];
+            let mut hashes = Vec::new();
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Program(&text);
+                let mut solver =
+                    Solver::new(&mut sources, &members, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                hashes.push(solver.fingerprint());
+                assert_eq!(hashes.last().unwrap().unkeyed, 0, "{order:?} {text}");
+                let image = solver.seal().unwrap();
+                assert!(
+                    image.modules().any(|m| image.name(m) == "visitor"),
+                    "{order:?} {text}"
+                );
+            }
+            assert_eq!(hashes[0], hashes[1], "{text}");
+        }
+    }
+
+    #[test]
+    fn formatting_retains_registered_methods_and_opaque_descriptors() {
+        use crate::flow::solve::WorkOrder;
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            // An unrelated descriptor is not a reason to discard an exact
+            // string conversion or execute the descriptor.
+            let members = [descriptor("str", "__repr__", "str")];
+            let mut sources = Program("key = 'lper'\nname = f'he{key!s}'");
+            let mut solver =
+                Solver::new(&mut sources, &members, SolveOptions { order, limit: None });
+            solver.observe_natives();
+            let report = solver.run("__main__");
+            assert!(report.natives.is_empty());
+            let group = solver.kind.iter().position(|&k| k == Kind::Text).unwrap() as u32;
+            assert!(solver.all_text(group, |text| text == "helper"));
+            solver.seal().unwrap();
+            for (slot, opaque) in [
+                (method("str", "__format__", "str"), false),
+                (descriptor("str", "__format__", "str"), true),
+            ] {
+                let mut sources = Program("key = 17\nname = f'tag{key!r}'");
+                let members = [slot, method("int", "__repr__", "int")];
+                let mut solver =
+                    Solver::new(&mut sources, &members, SolveOptions { order, limit: None });
+                solver.observe_natives();
+                let report = solver.run("__main__");
+                assert!(!report.unfinished);
+                for selector in ["int.__repr__", "str.__format__"] {
+                    assert!(
+                        report.natives.iter().any(|name| name == selector),
+                        "{order:?} {selector}"
+                    );
+                }
+                assert_eq!(
+                    report
+                        .open_natives
+                        .iter()
+                        .any(|name| name == "str.__format__"),
+                    opaque
+                );
+                solver.seal().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn formatted_imports_respect_byte_limits_and_target_dependent_escapes() {
+        use crate::flow::solve::WorkOrder;
+        for (key, suffix, exact) in [
+            ("é".repeat(2047), "", true),
+            ("é".repeat(2048), "", false),
+            ("x".into(), "!r", true),
+            ("\u{a0}".into(), "!r", false),
+        ] {
+            let text = format!("key = '{key}'\n__import__(f'a{{key{suffix}}}b')");
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Program(&text);
+                let mut solver =
+                    Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                let image = solver.seal().unwrap();
+                let expected = if suffix.is_empty() {
+                    format!("a{key}b")
+                } else {
+                    "a'x'b".into()
+                };
+                assert_eq!(image.absent().iter().any(|n| n.as_ref() == expected), exact);
+                assert_eq!(
+                    image
+                        .unlistable()
+                        .iter()
+                        .any(|i| i.cause == ImportCause::Target),
+                    !exact
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn reflected_names_cannot_renew_formatting_and_equal_keys_stay_narrow() {
+        use crate::flow::solve::WorkOrder;
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Program(
+                "class Hook:\n    def __getattr__(self,k):\n        __import__('visitor')\n        return getattr(self,f'x{k}')\nHook().probe",
+            );
+            let members = [IMPORTER[0], NativeMember::callable("getattr")];
+            let mut solver =
+                Solver::new(&mut sources, &members, SolveOptions { order, limit: None });
+            solver.solve(&["__main__".into()]);
+            assert!(solver.names.find("xprobe").is_none());
+            let image = solver.seal().unwrap();
+            assert!(image.modules().any(|m| image.name(m) == "visitor"));
+
+            let mut sources = Program("globals()['key' if __loader__ else f'k{\"ey\"}']=1");
+            let members = [NativeMember::callable("globals")];
+            let mut solver =
+                Solver::new(&mut sources, &members, SolveOptions { order, limit: None });
+            solver.solve(&["__main__".into()]);
+            let image = solver.seal().unwrap();
+            let main = image
+                .modules()
+                .find(|&m| image.name(m) == "__main__")
+                .unwrap();
+            assert_eq!(image.wide_stores(main).count(), 0);
+            assert_eq!(image.row().foreign_stores, 1);
         }
     }
 
