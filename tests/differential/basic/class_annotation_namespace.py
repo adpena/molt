@@ -203,6 +203,39 @@ class CopiedSuites:
 
 print("copied suites", list(CopiedSuites.__annotations__))
 
+
+# A transfer in one finally suite crosses the suite around it.
+class CrossedSuites:
+    for index in range(2):
+        try:
+            try:
+                if index:
+                    continue
+                crossed_a: int
+            finally:
+                if index:
+                    continue
+                crossed_b: int
+        finally:
+            crossed_c: int
+
+
+for index in range(2):
+    try:
+        try:
+            if index:
+                continue
+            crossed_a: int
+        finally:
+            if index:
+                continue
+            crossed_b: int
+    finally:
+        crossed_c: int
+
+print("crossed class", list(CrossedSuites.__annotations__))
+print("crossed module", list(sys.modules[__name__].__annotations__))
+
 if sys.version_info >= (3, 14):
     evaluated = []
 
