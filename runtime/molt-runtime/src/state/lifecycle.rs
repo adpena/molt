@@ -171,6 +171,51 @@ pub(crate) fn runtime_teardown_for_process_exit(_py: &PyToken<'_>, state: &Runti
     runtime_teardown_inner(_py, state, RuntimeTeardownMode::ProcessExit);
 }
 
+fn write_exit_reports(_py: &PyToken<'_>) {
+    crate::object::ops::profile_dump_with_gil(_py);
+    #[cfg(feature = "call-census")]
+    molt_runtime_core::call_census::write_report();
+    #[cfg(all(
+        feature = "pc-sampler",
+        any(
+            all(target_os = "macos", target_arch = "aarch64"),
+            all(target_os = "linux", target_arch = "x86_64")
+        )
+    ))]
+    crate::state::pc_sampler::write_report();
+}
+
+/// The end of a program that leaves threads behind: CPython's `Py_FinalizeEx`
+/// from the pending calls to the last flush. Those threads keep references into
+/// this heap, so nothing retires, and the process exit ends them. The caller
+/// must hold the GIL from here to that exit, so that no thread runs Python after
+/// the flush (HF-1506).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn finish_process_with_live_threads(_py: &PyToken<'_>, state: &RuntimeState) {
+    crate::gil_assert();
+    trace_shutdown("live_threads_remain");
+    shutdown_started_runtime_workers(_py, state);
+    write_exit_reports(_py);
+    finish_pending_calls_for_teardown(_py);
+    loop {
+        crate::builtins::atexit::atexit_run_exitfuncs_teardown(_py);
+        // From CPython 3.15 the program also waits for a thread that an exit
+        // callback started, and runs the callbacks that such a thread left.
+        if !crate::object::ops_sys::runtime_target_at_least(_py, 3, 15)
+            || (crate::concurrency::isolates::live_non_daemon_threads(_py).is_empty()
+                && !crate::builtins::atexit::atexit_has_callbacks(_py))
+        {
+            break;
+        }
+        crate::concurrency::isolates::shut_down_threading(_py);
+    }
+    state.close_thread_borrow_admission();
+    state
+        .interpreter_finalizing
+        .store(true, AtomicOrdering::Release);
+    flush_stdio_handles(_py, state);
+}
+
 fn shutdown_started_runtime_workers(_py: &PyToken<'_>, state: &RuntimeState) {
     // Only inspect published owners: teardown must never initialize a service.
     let scheduler = state.scheduler.get();
@@ -290,17 +335,7 @@ fn runtime_teardown_inner(_py: &PyToken<'_>, state: &RuntimeState, mode: Runtime
     trace_shutdown("drain_process_registry");
     state.process_registry.drain_for_teardown(_py);
     if mode == RuntimeTeardownMode::ProcessExit {
-        crate::object::ops::profile_dump_with_gil(_py);
-        #[cfg(feature = "call-census")]
-        molt_runtime_core::call_census::write_report();
-        #[cfg(all(
-            feature = "pc-sampler",
-            any(
-                all(target_os = "macos", target_arch = "aarch64"),
-                all(target_os = "linux", target_arch = "x86_64")
-            )
-        ))]
-        crate::state::pc_sampler::write_report();
+        write_exit_reports(_py);
         // Pre-teardown peak-live canary, not the post-teardown true-leak gauge.
         crate::object::ops::assert_no_leak_at_exit(_py);
     }

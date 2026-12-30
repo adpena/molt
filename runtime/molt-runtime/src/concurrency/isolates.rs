@@ -1,15 +1,18 @@
 use crate::BuiltinExc;
 use crate::RuntimeName;
-use crate::{MoltObject, PyToken, alloc_list, raise_exception};
+use crate::{MoltObject, PyToken, raise_exception};
 
-#[cfg(not(target_arch = "wasm32"))]
 use super::current_thread_id;
 #[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashMap;
+#[cfg(test)]
+use std::sync::atomic::AtomicBool;
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering as AtomicOrdering};
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::{Arc, Mutex};
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::sync::{Condvar, Weak};
 #[cfg(not(target_arch = "wasm32"))]
 use std::thread;
 #[cfg(not(target_arch = "wasm32"))]
@@ -26,7 +29,6 @@ use crate::builtins::attr::dynamic_attr_name_bits;
 use crate::builtins::modules::molt_module_cache_get_attached_body;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::call::dispatch::call_callable1;
-#[cfg(not(target_arch = "wasm32"))]
 use crate::object::native_handle::{native_handle_arc, native_handle_new};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::state::runtime_state::{RuntimeLifetimeLease, RuntimeThreadBorrow};
@@ -37,11 +39,11 @@ use crate::state::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{
-    TYPE_ID_BYTES, alloc_bytes, alloc_string, alloc_tuple, bytes_data, bytes_len, dec_ref_bits,
+    TYPE_ID_BYTES, alloc_bytes, alloc_string, bytes_data, bytes_len, dec_ref_bits,
     exception_pending, format_exception_with_traceback, inc_ref_bits, is_truthy,
     molt_exception_clear_attached_body, molt_exception_last_pending_attached_body,
     molt_module_get_attr_attached_body, obj_from_bits, object_type_id, ptr_from_bits,
-    runtime_state, string_obj_to_owned,
+    runtime_state,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -50,31 +52,112 @@ unsafe extern "C" {
     fn molt_isolate_bootstrap(context: u64) -> u64;
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+/// The states of a handle, as CPython's `ThreadHandleState`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ThreadPhase {
+    /// No thread runs for the handle, or its start failed.
+    New,
+    /// One starter owns the handle. The OS thread has not reported its ident.
+    Starting,
+    Running,
+    Done,
+}
+
 pub(crate) struct MoltThreadHandle {
-    pending_call: Mutex<Option<SharedThreadCall>>,
-    done: AtomicBool,
+    phase: Mutex<ThreadPhase>,
+    /// Zero until the thread runs. A successful start returns after the store.
     ident: AtomicU64,
-    native_id: AtomicU64,
+    /// Signals each change of `phase`.
+    #[cfg(not(target_arch = "wasm32"))]
+    changed: Condvar,
+    #[cfg(not(target_arch = "wasm32"))]
+    pending_call: Mutex<Option<SharedThreadCall>>,
+    #[cfg(not(target_arch = "wasm32"))]
     join_handle: Mutex<Option<thread::JoinHandle<()>>>,
-    wait_lock: Mutex<()>,
-    condvar: Condvar,
+}
+
+/// The states that `_thread._ThreadHandle` shows, on every target.
+impl MoltThreadHandle {
+    fn in_phase(phase: ThreadPhase, ident: u64) -> Self {
+        Self {
+            phase: Mutex::new(phase),
+            ident: AtomicU64::new(ident),
+            #[cfg(not(target_arch = "wasm32"))]
+            changed: Condvar::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            pending_call: Mutex::new(None),
+            #[cfg(not(target_arch = "wasm32"))]
+            join_handle: Mutex::new(None),
+        }
+    }
+
+    /// A handle without a thread.
+    fn new() -> Self {
+        Self::in_phase(ThreadPhase::New, 0)
+    }
+
+    /// The handle of the running thread `ident`.
+    fn for_ident(ident: u64) -> Self {
+        Self::in_phase(ThreadPhase::Running, ident)
+    }
+
+    fn phase(&self) -> ThreadPhase {
+        *self.phase.lock().unwrap()
+    }
+
+    fn is_done(&self) -> bool {
+        self.phase() == ThreadPhase::Done
+    }
+
+    /// Give the handle to one starter. False when a thread had it before.
+    fn begin_start(&self) -> bool {
+        let mut phase = self.phase.lock().unwrap();
+        let free = *phase == ThreadPhase::New;
+        if free {
+            *phase = ThreadPhase::Starting;
+        }
+        free
+    }
+
+    /// Publish a phase and wake each waiter. `Done` is final: `_set_done` can
+    /// end a handle before its thread reports, or before its start fails.
+    fn enter(&self, next: ThreadPhase) {
+        let mut phase = self.phase.lock().unwrap();
+        if *phase != ThreadPhase::Done {
+            *phase = next;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.changed.notify_all();
+    }
+
+    fn require_started(&self, py: &PyToken<'_>) -> Result<ThreadPhase, u64> {
+        match self.phase() {
+            ThreadPhase::New => Err(raise_exception::<u64>(
+                py,
+                BuiltinExc::RuntimeError,
+                "thread not started",
+            )),
+            phase => Ok(phase),
+        }
+    }
+
+    /// The checks of a join: a thread must exist, and it is not the caller.
+    fn require_joinable(&self, py: &PyToken<'_>) -> Result<(), u64> {
+        if self.require_started(py)? != ThreadPhase::Done
+            && self.ident.load(AtomicOrdering::Acquire) == current_thread_id()
+        {
+            return Err(raise_exception::<u64>(
+                py,
+                BuiltinExc::RuntimeError,
+                "Cannot join current thread",
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl MoltThreadHandle {
-    fn new() -> Self {
-        Self {
-            pending_call: Mutex::new(None),
-            done: AtomicBool::new(false),
-            ident: AtomicU64::new(0),
-            native_id: AtomicU64::new(0),
-            join_handle: Mutex::new(None),
-            wait_lock: Mutex::new(()),
-            condvar: Condvar::new(),
-        }
-    }
-
     fn publish_call(&self, py: &PyToken<'_>, callable_bits: u64, args_bits: u64, kwargs_bits: u64) {
         let mut pending = self.pending_call.lock().unwrap();
         assert!(
@@ -145,54 +228,50 @@ impl MoltThreadHandle {
         *guard = Some(handle);
     }
 
-    fn mark_started(&self, ident: u64, native_id: u64) {
-        let _guard = self.wait_lock.lock().unwrap();
-        self.ident.store(ident, AtomicOrdering::Release);
-        self.native_id.store(native_id, AtomicOrdering::Release);
-        self.condvar.notify_all();
+    /// The first act of the OS thread. It needs no GIL, so a starter that
+    /// waits for it can hold the GIL.
+    fn mark_started(&self) {
+        self.ident
+            .store(current_thread_id(), AtomicOrdering::Release);
+        self.enter(ThreadPhase::Running);
     }
 
-    fn mark_done(&self) {
-        let _guard = self.wait_lock.lock().unwrap();
-        self.done.store(true, AtomicOrdering::Release);
-        self.condvar.notify_all();
-    }
-
-    fn wait_started(&self) -> bool {
-        if self.ident.load(AtomicOrdering::Acquire) != 0 {
-            return true;
-        }
-        let guard = self.wait_lock.lock().unwrap();
-        let _guard = self
-            .condvar
-            .wait_while(guard, |_| {
-                self.ident.load(AtomicOrdering::Acquire) == 0
-                    && !self.done.load(AtomicOrdering::Acquire)
-            })
+    fn wait_started(&self) {
+        let phase = self.phase.lock().unwrap();
+        let _phase = self
+            .changed
+            .wait_while(phase, |phase| *phase == ThreadPhase::Starting)
             .unwrap();
-        self.ident.load(AtomicOrdering::Acquire) != 0
     }
 
-    fn wait(&self, timeout: Option<Duration>) -> bool {
-        if self.done.load(AtomicOrdering::Acquire) {
-            return true;
-        }
-        let guard = self.wait_lock.lock().unwrap();
+    /// Wait for the end of the thread, a failed start, or the timeout.
+    fn wait(&self, timeout: Option<Duration>) -> ThreadPhase {
+        let alive =
+            |phase: &mut ThreadPhase| matches!(phase, ThreadPhase::Starting | ThreadPhase::Running);
+        let phase = self.phase.lock().unwrap();
         match timeout {
-            Some(wait) => {
-                let (_guard, _) = self
-                    .condvar
-                    .wait_timeout_while(guard, wait, |_| !self.done.load(AtomicOrdering::Acquire))
-                    .unwrap();
+            Some(limit) => {
+                *self
+                    .changed
+                    .wait_timeout_while(phase, limit, alive)
+                    .unwrap()
+                    .0
             }
-            None => {
-                let _guard = self
-                    .condvar
-                    .wait_while(guard, |_| !self.done.load(AtomicOrdering::Acquire))
-                    .unwrap();
-            }
+            None => *self.changed.wait_while(phase, alive).unwrap(),
         }
-        self.done.load(AtomicOrdering::Acquire)
+    }
+
+    /// Start the OS thread of a `Starting` handle. After a success the ident is
+    /// known. After a failure the starter still owns the handle.
+    fn launch(&self, run: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+        let join = spawn_runtime_thread(run)?;
+        self.wait_started();
+        // A thread that ended itself must not find its own OS handle to join.
+        let phase = self.phase.lock().unwrap();
+        if *phase != ThreadPhase::Done {
+            self.set_join_handle(join);
+        }
+        Ok(())
     }
 
     fn join(&self) {
@@ -206,19 +285,16 @@ impl MoltThreadHandle {
     }
 }
 
+/// One thread that Python started. The worker owns the handle.
 #[cfg(not(target_arch = "wasm32"))]
 struct ThreadRegistryEntry {
     handle: Weak<MoltThreadHandle>,
-    name: String,
     daemon: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub(crate) struct ThreadRegistry {
-    main_name: Option<String>,
-    main_daemon: bool,
-    main_ident: u64,
     entries: HashMap<usize, ThreadRegistryEntry>,
 }
 
@@ -249,21 +325,7 @@ fn thread_handle_from_bits(bits: u64) -> Option<Arc<MoltThreadHandle>> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn thread_registry_set_main(py: &PyToken<'_>, name: String, daemon: bool) {
-    let ident = current_thread_id();
-    let mut registry = thread_registry(py).lock().unwrap();
-    registry.main_name = Some(name);
-    registry.main_daemon = daemon;
-    registry.main_ident = ident;
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn thread_registry_register(
-    py: &PyToken<'_>,
-    handle: &Arc<MoltThreadHandle>,
-    name: String,
-    daemon: bool,
-) {
+fn thread_registry_register(py: &PyToken<'_>, handle: &Arc<MoltThreadHandle>, daemon: bool) {
     let mut registry = thread_registry(py).lock().unwrap();
     if registry.entries.len() == registry.entries.capacity() {
         thread_registry_cleanup_locked(&mut registry);
@@ -272,19 +334,14 @@ fn thread_registry_register(
         Arc::as_ptr(handle).expose_provenance(),
         ThreadRegistryEntry {
             handle: Arc::downgrade(handle),
-            name,
             daemon,
         },
     );
 }
 
+/// Remove a worker whose OS thread did not start.
 #[cfg(not(target_arch = "wasm32"))]
-fn thread_registry_forget(py: &PyToken<'_>, handle: &Arc<MoltThreadHandle>) {
-    // The worker can release its Python Thread while dropping its call.
-    // Keep the weak registration visible until its native custody is gone.
-    if !handle.done.load(AtomicOrdering::Acquire) {
-        return;
-    }
+fn thread_registry_remove(py: &PyToken<'_>, handle: &Arc<MoltThreadHandle>) {
     thread_registry(py)
         .lock()
         .unwrap()
@@ -294,35 +351,42 @@ fn thread_registry_forget(py: &PyToken<'_>, handle: &Arc<MoltThreadHandle>) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn thread_registry_cleanup_locked(registry: &mut ThreadRegistry) {
-    registry
+    registry.entries.retain(|_, entry| {
+        entry
+            .handle
+            .upgrade()
+            .is_some_and(|handle| !handle.is_done())
+    });
+}
+
+/// The threads that Python started and that did not end, daemons included.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn live_thread_count(py: &PyToken<'_>) -> usize {
+    let mut registry = thread_registry(py).lock().unwrap();
+    thread_registry_cleanup_locked(&mut registry);
+    registry.entries.len()
+}
+
+/// The live threads, other than the caller, that the end of the program awaits.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn live_non_daemon_threads(py: &PyToken<'_>) -> Vec<Arc<MoltThreadHandle>> {
+    let current = current_thread_id();
+    thread_registry(py)
+        .lock()
+        .unwrap()
         .entries
-        .retain(|_, entry| entry.handle.upgrade().is_some());
+        .values()
+        .filter(|entry| !entry.daemon)
+        .filter_map(|entry| entry.handle.upgrade())
+        .filter(|handle| !handle.is_done() && handle.ident.load(AtomicOrdering::Acquire) != current)
+        .collect()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn join_non_daemon_threads_for_exit(state: &RuntimeState) {
-    let Some(registry) = state.thread_registry.get() else {
-        return;
-    };
-    let current = current_thread_id();
+fn join_non_daemon_threads(py: &PyToken<'_>) {
     let mut lifetime = None;
     loop {
-        let workers = {
-            let registry = registry.lock().unwrap();
-            if registry.main_ident != current {
-                return;
-            }
-            registry
-                .entries
-                .values()
-                .filter(|entry| !entry.daemon)
-                .filter_map(|entry| entry.handle.upgrade())
-                .filter(|handle| {
-                    !handle.done.load(AtomicOrdering::Acquire)
-                        && handle.ident.load(AtomicOrdering::Acquire) != current
-                })
-                .collect::<Vec<_>>()
-        };
+        let workers = live_non_daemon_threads(py);
         if workers.is_empty() {
             return;
         }
@@ -331,60 +395,13 @@ pub(crate) fn join_non_daemon_threads_for_exit(state: &RuntimeState) {
                 .expect("ready runtime is pinned during worker joins")
         });
         // Keep admission open while these workers can still run Python,
-        // including starting another non-daemon worker. Their native done
-        // flag is published after releasing execution and origin custody.
+        // including starting another non-daemon worker. Their native phase
+        // is published after releasing execution and origin custody.
         let _released = crate::concurrency::GilReleaseGuard::suspend();
         for handle in workers {
             handle.wait(None);
             handle.join();
         }
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn thread_record_tuple(
-    _py: &PyToken<'_>,
-    name: &str,
-    daemon: bool,
-    ident: u64,
-    native_id: u64,
-    alive: bool,
-    is_main: bool,
-) -> u64 {
-    let name_ptr = alloc_string(_py, name.as_bytes());
-    if name_ptr.is_null() {
-        return MoltObject::none().bits();
-    }
-    let name_bits = MoltObject::from_ptr(name_ptr).bits();
-    let daemon_bits = MoltObject::from_bool(daemon).bits();
-    let ident_bits = if ident == 0 {
-        MoltObject::none().bits()
-    } else {
-        MoltObject::from_int(ident as i64).bits()
-    };
-    let native_bits = if native_id == 0 {
-        MoltObject::none().bits()
-    } else {
-        MoltObject::from_int(native_id as i64).bits()
-    };
-    let alive_bits = MoltObject::from_bool(alive).bits();
-    let is_main_bits = MoltObject::from_bool(is_main).bits();
-    let tuple_ptr = alloc_tuple(
-        _py,
-        &[
-            name_bits,
-            daemon_bits,
-            ident_bits,
-            native_bits,
-            alive_bits,
-            is_main_bits,
-        ],
-    );
-    dec_ref_bits(_py, name_bits);
-    if tuple_ptr.is_null() {
-        MoltObject::none().bits()
-    } else {
-        MoltObject::from_ptr(tuple_ptr).bits()
     }
 }
 
@@ -513,11 +530,32 @@ fn run_thread_payload(payload: Vec<u8>) {
 #[cfg(not(target_arch = "wasm32"))]
 fn run_thread_payload_shared(py: &PyToken<'_>, handle: &MoltThreadHandle) {
     let (callable, args, kwargs) = handle.call_args(py);
-    let result_bits = call_thread_callable(py, callable, args, kwargs);
-    if !obj_from_bits(result_bits).is_none() {
-        dec_ref_bits(py, result_bits);
-    }
-    log_thread_exception(py);
+    crate::builtins::exceptions::run_unraisable_with_policy(
+        py,
+        || {
+            let function = crate::builtins::exceptions::unraisable_context_repr(py, callable);
+            let message = format!("Exception ignored in thread started by {function}");
+            (MoltObject::none().bits(), Some(message))
+        },
+        || {
+            let result_bits = call_thread_callable(py, callable, args, kwargs);
+            if !obj_from_bits(result_bits).is_none() {
+                dec_ref_bits(py, result_bits);
+            }
+            // SystemExit ends only the thread.
+            if exception_pending(py) {
+                let raised = molt_exception_last_pending_attached_body(py);
+                if crate::builtins::exceptions::exception_matches_kind(
+                    py,
+                    raised,
+                    BuiltinExc::SystemExit,
+                ) {
+                    molt_exception_clear_attached_body(py);
+                }
+                dec_ref_bits(py, raised);
+            }
+        },
+    );
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -556,8 +594,7 @@ fn run_isolate_thread(
     // with any partially initialized isolate; cancellation before start drops
     // the ordinary lease captured by the native spawn closure.
     let lifetime = std::mem::ManuallyDrop::new(lifetime);
-    let thread_id = current_thread_id();
-    handle.mark_started(thread_id, thread_id);
+    handle.mark_started();
     let state = Box::new(RuntimeState::new_isolate(&lifetime));
     let state_ptr = Box::into_raw(state);
     let gc_owner = crate::object::gc::IsolateGcOwner::new(unsafe { &*state_ptr });
@@ -619,7 +656,7 @@ fn run_isolate_thread(
     }
     // A failed owner remains bound through native TLS destruction. Clearing it
     // here would make retained isolate edges fall back to the primary runtime.
-    handle.mark_done();
+    handle.enter(ThreadPhase::Done);
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -627,6 +664,7 @@ mod bootstrap_failure_tests {
     use super::*;
     use crate::RuntimeName;
     use crate::runtime_flags::RuntimeFlag;
+    use crate::{alloc_list, string_obj_to_owned};
     use crate::{builtin_classes, runtime_state};
     use std::ffi::c_void;
     use std::os::raw::c_int;
@@ -746,7 +784,7 @@ mod bootstrap_failure_tests {
                         completed.load(AtomicOrdering::Acquire),
                         "caught payload assertions must not count as completion"
                     );
-                    assert!(handle.done.load(AtomicOrdering::Acquire));
+                    assert!(handle.is_done());
                     assert_eq!(active_runtime_execution_lease_count(), 0);
                     assert_eq!(molt_runtime_shutdown(), 1);
                     assert!(
@@ -786,14 +824,18 @@ mod bootstrap_failure_tests {
                         let refs =
                             unsafe { (*crate::header_from_obj_ptr(callable)).ref_count_snapshot() };
                         NATIVE_THREAD_SPAWN_TEST_FAIL.with(|fail| fail.set(true));
-                        unsafe {
-                            molt_thread_spawn_shared_attached_body(
-                                py,
-                                MoltObject::from_ptr(callable).bits(),
-                                MoltObject::none().bits(),
-                                MoltObject::none().bits(),
-                            )
-                        };
+                        let handle = Arc::new(MoltThreadHandle::new());
+                        let handle_bits = native_handle_new(py, Arc::clone(&handle));
+                        molt_thread_handle_start_attached_body(
+                            py,
+                            handle_bits,
+                            MoltObject::from_ptr(callable).bits(),
+                            MoltObject::from_bool(false).bits(),
+                        );
+                        dec_ref_bits(py, handle_bits);
+                        // The handle can start again, and no shutdown waits for it.
+                        assert_eq!(handle.phase(), ThreadPhase::New);
+                        assert!(thread_registry(py).lock().unwrap().entries.is_empty());
                         assert!(
                             !NATIVE_THREAD_SPAWN_TEST_FAIL.with(|fail| fail.get()),
                             "actual native spawn producer was not reached"
@@ -832,7 +874,6 @@ mod bootstrap_failure_tests {
                         crate::concurrency::RuntimeExecutionGuard::enter_with_worker_cleanup();
                     let py = entry.token();
                     let primary = runtime_state(py).identity();
-                    thread_registry_set_main(py, "primary-origin".into(), false);
                     let callable = crate::builtins::functions::alloc_runtime_function_obj(
                         py,
                         test_fn_ref!(thread_lifetime_teardown_probe),
@@ -849,7 +890,7 @@ mod bootstrap_failure_tests {
                         MoltObject::none().bits(),
                         MoltObject::none().bits(),
                     );
-                    thread_registry_register(py, &handle, "delayed-primary".into(), false);
+                    thread_registry_register(py, &handle, false);
                     let origin = RuntimeThreadBorrow::try_acquire(py).unwrap();
                     let worker_handle = Arc::clone(&handle);
                     let (release_tx, release_rx) = std::sync::mpsc::channel();
@@ -858,9 +899,8 @@ mod bootstrap_failure_tests {
                         thread_main_shared_call(worker_handle, origin);
                     })
                     .unwrap();
-                    // Dropping display metadata and the parent Arc must neither
-                    // consume nor cancel the delayed native worker's payload.
-                    thread_registry_forget(py, &handle);
+                    // Dropping the parent Arc must neither consume nor cancel
+                    // the delayed native worker's payload.
                     assert_eq!(handle.call_args(py).0, callable_bits);
                     let weak = Arc::downgrade(&handle);
                     drop(handle);
@@ -876,10 +916,7 @@ mod bootstrap_failure_tests {
                             || {
                                 crate::with_gil_entry_nopanic!(py, {
                                     assert_ne!(runtime_state(py).identity(), primary);
-                                    assert!(
-                                        thread_registry(py).lock().unwrap().main_name.is_none()
-                                    );
-                                    thread_registry_set_main(py, "isolate-origin".into(), true);
+                                    assert!(thread_registry(py).lock().unwrap().entries.is_empty());
                                     let own = Arc::new(MoltThreadHandle::new());
                                     own.publish_call(
                                         py,
@@ -887,18 +924,12 @@ mod bootstrap_failure_tests {
                                         MoltObject::none().bits(),
                                         MoltObject::none().bits(),
                                     );
-                                    thread_registry_register(
-                                        py,
-                                        &own,
-                                        "isolate-worker".into(),
-                                        true,
-                                    );
+                                    thread_registry_register(py, &own, true);
                                     assert_eq!(
                                         own.call_args(py).0,
                                         MoltObject::from_int(73).bits()
                                     );
                                     own.release_call(py);
-                                    thread_registry_forget(py, &own);
                                 });
                             },
                         );
@@ -908,10 +939,16 @@ mod bootstrap_failure_tests {
                         let _release = crate::concurrency::gil::GilReleaseGuard::suspend();
                         isolate.join().unwrap();
                     }
-                    assert_eq!(
-                        thread_registry(py).lock().unwrap().main_name.as_deref(),
-                        Some("primary-origin")
+                    assert!(
+                        thread_registry(py)
+                            .lock()
+                            .unwrap()
+                            .entries
+                            .values()
+                            .all(|entry| !entry.daemon),
+                        "an isolate registered its worker with the primary runtime"
                     );
+                    assert_eq!(thread_registry(py).lock().unwrap().entries.len(), 1);
                     assert_eq!(
                         unsafe { (*crate::header_from_obj_ptr(callable)).ref_count_snapshot() },
                         refs + 1
@@ -1067,7 +1104,7 @@ mod bootstrap_failure_tests {
                             }
                         });
                     }).unwrap().join().unwrap();
-                    assert!(handle.done.load(AtomicOrdering::Acquire));
+                    assert!(handle.is_done());
                     assert_eq!(
                         active_runtime_execution_lease_count(),
                         usize::from(cleanup_panic)
@@ -1799,7 +1836,7 @@ mod bootstrap_failure_tests {
                 .join()
                 .expect("isolate collection and retirement");
             }
-            assert!(handle.done.load(AtomicOrdering::Acquire));
+            assert!(handle.is_done());
             assert!(
                 payload_verified.load(AtomicOrdering::Acquire),
                 "caught isolate payload panic cannot qualify the ownership assertions"
@@ -1910,7 +1947,7 @@ mod bootstrap_failure_tests {
             .join()
             .unwrap();
             let retained = receive.recv().unwrap();
-            assert!(handle.done.load(AtomicOrdering::Acquire));
+            assert!(handle.is_done());
             assert_eq!(
                 retained.upgrade().is_some(),
                 fail,
@@ -2075,9 +2112,8 @@ mod bootstrap_failure_tests {
         })
         .join()
         .expect("bootstrap failure must not unwind past lifecycle cleanup");
-        assert!(handle.done.load(AtomicOrdering::Acquire));
-        assert!(handle.wait_started());
-        assert!(handle.wait(Some(Duration::ZERO)));
+        assert!(handle.is_done());
+        assert_ne!(handle.ident.load(AtomicOrdering::Acquire), 0);
         (
             initializations.load(AtomicOrdering::SeqCst),
             payloads.load(AtomicOrdering::SeqCst),
@@ -2149,7 +2185,7 @@ mod bootstrap_failure_tests {
         })
         .join()
         .expect("isolate metadata consumer must complete");
-        assert!(handle.done.load(AtomicOrdering::Acquire));
+        assert!(handle.is_done());
     }
 
     #[test]
@@ -2222,9 +2258,8 @@ mod bootstrap_failure_tests {
         // Leave no process-global test hook behind even when an assertion below
         // reports a lifecycle regression.
         molt_cpython_abi::api::object::set_thread_state_drain_reentry_test_hook(None);
-        assert!(handle.done.load(AtomicOrdering::Acquire));
-        assert!(handle.wait_started());
-        assert!(handle.wait(Some(Duration::ZERO)));
+        assert!(handle.is_done());
+        assert_ne!(handle.ident.load(AtomicOrdering::Acquire), 0);
         assert_eq!(
             ISOLATE_DRAIN_ATEXIT_CALLBACKS.load(AtomicOrdering::Acquire),
             1,
@@ -2281,7 +2316,7 @@ mod bootstrap_failure_tests {
         .join()
         .expect("isolate teardown must preserve primary pending-call custody");
 
-        assert!(handle.done.load(AtomicOrdering::Acquire));
+        assert!(handle.is_done());
         assert_eq!(
             ISOLATE_PRESERVED_PENDING_CALLBACKS.load(AtomicOrdering::Acquire),
             0,
@@ -2357,7 +2392,7 @@ mod bootstrap_failure_tests {
             completed.load(AtomicOrdering::Acquire),
             "caught fixture failures cannot count as completion"
         );
-        assert!(handle.done.load(AtomicOrdering::Acquire));
+        assert!(handle.is_done());
         assert_eq!(primary_exception_bindings(), primary_bindings);
     }
 
@@ -2458,9 +2493,8 @@ mod bootstrap_failure_tests {
         .join()
         .expect("rejected isolate C-extension admission must complete teardown");
 
-        assert!(handle.done.load(AtomicOrdering::Acquire));
-        assert!(handle.wait_started());
-        assert!(handle.wait(Some(Duration::ZERO)));
+        assert!(handle.is_done());
+        assert_ne!(handle.ident.load(AtomicOrdering::Acquire), 0);
         assert_eq!(
             payloads.load(AtomicOrdering::SeqCst),
             0,
@@ -2555,8 +2589,7 @@ fn run_shared_thread(
     // A failed finalizer retains the same payload/handle together with its
     // origin reservation; no token table or later owner can steal that call.
     let handle = std::mem::ManuallyDrop::new(handle);
-    let thread_id = current_thread_id();
-    handle.mark_started(thread_id, thread_id);
+    handle.mark_started();
     set_thread_runtime_state(origin.state_ptr());
     touch_tls_guard();
     let cleaned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -2589,14 +2622,14 @@ fn run_shared_thread(
             if payload_failed {
                 eprintln!("MOLT_SHARED_THREAD_PAYLOAD_PANIC: payload unwound; owners retired");
             }
-            handle.mark_done();
+            handle.enter(ThreadPhase::Done);
             drop(std::mem::ManuallyDrop::into_inner(handle));
         }
         Err(_) => {
             eprintln!(
                 "MOLT_SHARED_THREAD_CLEANUP_PANIC: retaining origin runtime and process custody"
             );
-            handle.mark_done();
+            handle.enter(ThreadPhase::Done);
         }
     }
 }
@@ -2653,46 +2686,81 @@ pub(crate) unsafe fn molt_thread_spawn_attached_body(
             Ok(val) => val,
             Err(msg) => return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg),
         };
+        let closing = || {
+            raise_exception::<u64>(
+                _py,
+                BuiltinExc::RuntimeError,
+                "runtime is closing thread admission",
+            )
+        };
         let handle = Arc::new(MoltThreadHandle::new());
+        assert!(handle.begin_start(), "a new handle has no thread");
         let thread_handle = handle.clone();
-        let join = if shared_runtime {
+        let launched = if shared_runtime {
             let Some(origin) = RuntimeThreadBorrow::try_acquire(_py) else {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::RuntimeError,
-                    "runtime is closing thread admission",
-                );
+                return closing();
             };
-            match spawn_runtime_thread(move || thread_main_shared(payload, thread_handle, origin)) {
-                Ok(handle) => handle,
-                Err(err) => {
-                    let msg = format!("thread spawn failed: {err}");
-                    return raise_exception::<_>(_py, BuiltinExc::RuntimeError, &msg);
-                }
-            }
+            handle.launch(move || thread_main_shared(payload, thread_handle, origin))
         } else {
             let Some(lifetime) = RuntimeLifetimeLease::try_acquire() else {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::RuntimeError,
-                    "runtime is closing thread admission",
-                );
+                return closing();
             };
-            match spawn_runtime_thread(move || thread_main(payload, thread_handle, lifetime)) {
-                Ok(handle) => handle,
-                Err(err) => {
-                    let msg = format!("thread spawn failed: {err}");
-                    return raise_exception::<_>(_py, BuiltinExc::RuntimeError, &msg);
-                }
-            }
+            handle.launch(move || thread_main(payload, thread_handle, lifetime))
         };
-        handle.set_join_handle(join);
+        if let Err(err) = launched {
+            return raise_spawn_failure(_py, &err);
+        }
         let handle_bits = native_handle_new(_py, handle);
         if handle_bits == 0 {
             return MoltObject::none().bits();
         }
         handle_bits
     })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn raise_spawn_failure(py: &PyToken<'_>, err: &std::io::Error) -> u64 {
+    let message = format!("thread spawn failed: {err}");
+    raise_exception::<u64>(py, BuiltinExc::RuntimeError, &message)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// Start the thread of a `Starting` handle, which owns the call until the
+/// thread ends. After a failure no thread, registration or call remains.
+fn start_shared_thread(
+    py: &PyToken<'_>,
+    handle: &Arc<MoltThreadHandle>,
+    callable_bits: u64,
+    args_bits: u64,
+    kwargs_bits: u64,
+    daemon: bool,
+) -> Result<(), u64> {
+    crate::require_operation::<u64>(py, crate::OperationId::ThreadSpawnShared, AuditArgs::None)?;
+    if crate::runtime_state(py).policy().thread_isolated {
+        return Err(raise_exception::<_>(
+            py,
+            BuiltinExc::RuntimeError,
+            "shared thread runtime unavailable in isolated mode",
+        ));
+    }
+    let Some(origin) = RuntimeThreadBorrow::try_acquire(py) else {
+        return Err(raise_exception::<_>(
+            py,
+            BuiltinExc::RuntimeError,
+            "runtime is closing thread admission",
+        ));
+    };
+    handle.publish_call(py, callable_bits, args_bits, kwargs_bits);
+    // Before the spawn: a shutdown must see a worker that already runs.
+    thread_registry_register(py, handle, daemon);
+    let thread_handle = Arc::clone(handle);
+    handle
+        .launch(move || thread_main_shared_call(thread_handle, origin))
+        .map_err(|err| {
+            thread_registry_remove(py, handle);
+            handle.release_call(py);
+            raise_spawn_failure(py, &err)
+        })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2706,45 +2774,175 @@ pub(crate) unsafe fn molt_thread_spawn_shared_attached_body(
     kwargs_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
+        let handle = Arc::new(MoltThreadHandle::new());
+        assert!(handle.begin_start(), "a new handle has no thread");
+        // `start_new_thread` starts a daemon.
         if let Err(err) =
-            crate::require_operation(_py, crate::OperationId::ThreadSpawnShared, AuditArgs::None)
+            start_shared_thread(_py, &handle, callable_bits, args_bits, kwargs_bits, true)
         {
             return err;
         }
-        let isolated_override = crate::runtime_state(_py).policy().thread_isolated;
-        if isolated_override {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::RuntimeError,
-                "shared thread runtime unavailable in isolated mode",
-            );
-        }
-        let Some(origin) = RuntimeThreadBorrow::try_acquire(_py) else {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::RuntimeError,
-                "runtime is closing thread admission",
-            );
-        };
-        let handle = Arc::new(MoltThreadHandle::new());
-        handle.publish_call(_py, callable_bits, args_bits, kwargs_bits);
-        let thread_handle = handle.clone();
-        let join =
-            match spawn_runtime_thread(move || thread_main_shared_call(thread_handle, origin)) {
-                Ok(handle) => handle,
-                Err(err) => {
-                    handle.release_call(_py);
-                    let msg = format!("thread spawn failed: {err}");
-                    return raise_exception::<_>(_py, BuiltinExc::RuntimeError, &msg);
-                }
-            };
-        handle.set_join_handle(join);
         let handle_bits = native_handle_new(_py, handle);
         if handle_bits == 0 {
             return MoltObject::none().bits();
         }
         handle_bits
     })
+}
+
+fn invalid_thread_handle(py: &PyToken<'_>) -> u64 {
+    raise_exception::<_>(py, BuiltinExc::TypeError, "invalid thread handle")
+}
+
+/// `_ThreadHandle.ident`: zero before the thread starts.
+fn thread_ident_bits(py: &PyToken<'_>, handle: &MoltThreadHandle) -> u64 {
+    let ident = handle.ident.load(AtomicOrdering::Acquire);
+    crate::builtins::numbers::int_bits_from_u128(py, u128::from(ident))
+}
+
+/// `PyLong_AsUnsignedLongLong`, for the ident of `_make_thread_handle`.
+fn thread_ident_from_bits(py: &PyToken<'_>, bits: u64) -> Result<u64, u64> {
+    use num_traits::ToPrimitive;
+    let Some(ident) = crate::builtins::numbers::index_bigint_integral_bits(bits) else {
+        return Err(raise_exception::<_>(
+            py,
+            BuiltinExc::TypeError,
+            "ident must be an integer",
+        ));
+    };
+    ident.to_u64().ok_or_else(|| {
+        let message = if ident.sign() == num_bigint::Sign::Minus {
+            "can't convert negative int to unsigned"
+        } else {
+            "int too big to convert"
+        };
+        raise_exception::<_>(py, BuiltinExc::OverflowError, message)
+    })
+}
+
+/// `_thread._ThreadHandle()` for `None`, `_thread._make_thread_handle(ident)`
+/// for an ident.
+pub(crate) fn molt_thread_handle_new_attached_body(
+    _py: &crate::PyToken<'_>,
+    ident_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        let handle = if crate::obj_from_bits(ident_bits).is_none() {
+            MoltThreadHandle::new()
+        } else {
+            match thread_ident_from_bits(_py, ident_bits) {
+                Ok(ident) => MoltThreadHandle::for_ident(ident),
+                Err(err) => return err,
+            }
+        };
+        native_handle_new(_py, Arc::new(handle))
+    })
+}
+
+/// `_thread.start_joinable_thread` for the handle that the caller gives.
+pub(crate) fn molt_thread_handle_start_attached_body(
+    _py: &crate::PyToken<'_>,
+    handle_bits: u64,
+    function_bits: u64,
+    daemon_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        let Some(handle) = native_handle_arc::<MoltThreadHandle>(handle_bits) else {
+            return invalid_thread_handle(_py);
+        };
+        if !handle.begin_start() {
+            return raise_exception::<_>(_py, BuiltinExc::RuntimeError, "thread already started");
+        }
+        #[cfg(target_arch = "wasm32")]
+        let started: Result<(), u64> = {
+            let _ = (function_bits, daemon_bits);
+            Err(raise_threads_unavailable(_py))
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let started = {
+            let none = MoltObject::none().bits();
+            let daemon = is_truthy(_py, obj_from_bits(daemon_bits));
+            start_shared_thread(_py, &handle, function_bits, none, none, daemon)
+        };
+        match started {
+            Ok(()) => MoltObject::none().bits(),
+            Err(err) => {
+                handle.enter(ThreadPhase::New);
+                err
+            }
+        }
+    })
+}
+
+/// `_ThreadHandle._set_done`: the thread counts as ended, and no join waits.
+pub(crate) fn molt_thread_handle_set_done_attached_body(
+    _py: &crate::PyToken<'_>,
+    handle_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        let Some(handle) = native_handle_arc::<MoltThreadHandle>(handle_bits) else {
+            return invalid_thread_handle(_py);
+        };
+        if let Err(err) = handle.require_started(_py) {
+            return err;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        drop(handle.join_handle.lock().unwrap().take());
+        handle.enter(ThreadPhase::Done);
+        MoltObject::none().bits()
+    })
+}
+
+/// `_thread._shutdown`: wait for every other thread that is not a daemon.
+pub(crate) fn molt_thread_shutdown_attached_body(_py: &crate::PyToken<'_>) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        #[cfg(not(target_arch = "wasm32"))]
+        join_non_daemon_threads(_py);
+        MoltObject::none().bits()
+    })
+}
+
+pub(crate) fn molt_thread_main_ident_attached_body(_py: &crate::PyToken<'_>) -> u64 {
+    MoltObject::from_int(crate::runtime_state(_py).main_thread_ident as i64).bits()
+}
+
+/// CPython `wait_for_thread_shutdown`: the end of a program calls
+/// `threading._shutdown` when the program imported `threading`.
+pub(crate) fn shut_down_threading(py: &PyToken<'_>) {
+    use crate::builtins::exceptions::{ExceptionValue, run_unraisable};
+    run_unraisable(
+        py,
+        MoltObject::none().bits(),
+        Some("Exception ignored on threading shutdown"),
+        || {
+            let owned = |name: crate::NameId| {
+                name.owned_bits(py)
+                    .map(|bits| ExceptionValue::adopt(py, bits))
+            };
+            let (Some(name), Some(shutdown)) = (
+                owned(crate::NameId::Threading),
+                owned(crate::NameId::PrivateShutdown),
+            ) else {
+                return;
+            };
+            let module = ExceptionValue::adopt(
+                py,
+                crate::molt_module_cache_get_attached_body(py, name.bits()),
+            );
+            if crate::exception_pending(py) || crate::obj_from_bits(module.bits()).is_none() {
+                return;
+            }
+            let shutdown = ExceptionValue::adopt(
+                py,
+                crate::molt_get_attr_name_attached_body(py, module.bits(), shutdown.bits()),
+            );
+            if crate::exception_pending(py) {
+                return;
+            }
+            let result = unsafe { crate::call_callable0(py, shutdown.bits()) };
+            crate::dec_ref_bits(py, result);
+        },
+    );
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2768,11 +2966,20 @@ pub(crate) unsafe fn molt_thread_join_attached_body(
             Ok(timeout) => timeout,
             Err(bits) => return bits,
         };
-        let _release = crate::concurrency::GilReleaseGuard::suspend();
-        if handle.wait(timeout) {
-            handle.join();
+        if let Err(err) = handle.require_joinable(_py) {
+            return err;
         }
-        MoltObject::none().bits()
+        {
+            let _release = crate::concurrency::GilReleaseGuard::suspend();
+            if handle.wait(timeout) == ThreadPhase::Done {
+                handle.join();
+            }
+        }
+        // The start that this join waited for failed.
+        match handle.require_started(_py) {
+            Ok(_) => MoltObject::none().bits(),
+            Err(err) => err,
+        }
     })
 }
 
@@ -2787,7 +2994,7 @@ pub(crate) unsafe fn molt_thread_is_alive_attached_body(
         let Some(handle) = thread_handle_from_bits(handle_bits) else {
             return MoltObject::from_bool(false).bits();
         };
-        let alive = !handle.done.load(AtomicOrdering::Acquire);
+        let alive = !handle.is_done();
         MoltObject::from_bool(alive).bits()
     })
 }
@@ -2803,38 +3010,7 @@ pub(crate) unsafe fn molt_thread_ident_attached_body(
         let Some(handle) = thread_handle_from_bits(handle_bits) else {
             return MoltObject::none().bits();
         };
-        if !handle.wait_started() {
-            return MoltObject::none().bits();
-        }
-        let ident = handle.ident.load(AtomicOrdering::Acquire);
-        if ident == 0 {
-            MoltObject::none().bits()
-        } else {
-            MoltObject::from_int(ident as i64).bits()
-        }
-    })
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-/// # Safety
-/// `handle_bits` must be a live thread handle created by this runtime.
-pub(crate) unsafe fn molt_thread_native_id_attached_body(
-    _py: &crate::PyToken<'_>,
-    handle_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(handle) = thread_handle_from_bits(handle_bits) else {
-            return MoltObject::none().bits();
-        };
-        if !handle.wait_started() {
-            return MoltObject::none().bits();
-        }
-        let ident = handle.native_id.load(AtomicOrdering::Acquire);
-        if ident == 0 {
-            MoltObject::none().bits()
-        } else {
-            MoltObject::from_int(ident as i64).bits()
-        }
+        thread_ident_bits(_py, &handle)
     })
 }
 
@@ -2879,218 +3055,8 @@ pub(crate) unsafe fn molt_thread_stack_size_set_attached_body(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-/// # Safety
-/// `handle_bits` must be a live thread handle created by this runtime and not already dropped.
-pub(crate) unsafe fn molt_thread_drop_attached_body(
-    _py: &crate::PyToken<'_>,
-    handle_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        if thread_handle_from_bits(handle_bits).is_none() {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "invalid thread handle");
-        }
-        MoltObject::none().bits()
-    })
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-/// # Safety
-/// `name_bits` must be a string object and `daemon_bits` must be a truthy-capable object.
-pub(crate) unsafe fn molt_thread_registry_set_main_attached_body(
-    _py: &crate::PyToken<'_>,
-    name_bits: u64,
-    daemon_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(name) = string_obj_to_owned(obj_from_bits(name_bits)) else {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "thread name must be str");
-        };
-        let daemon = is_truthy(_py, obj_from_bits(daemon_bits));
-        thread_registry_set_main(_py, name, daemon);
-        MoltObject::none().bits()
-    })
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-/// # Safety
-/// `handle_bits` must be a live thread handle owned by this runtime and
-/// `name_bits` a string object owned by this runtime.
-pub(crate) unsafe fn molt_thread_registry_register_attached_body(
-    _py: &crate::PyToken<'_>,
-    handle_bits: u64,
-    name_bits: u64,
-    daemon_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(handle) = thread_handle_from_bits(handle_bits) else {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "invalid thread handle");
-        };
-        let Some(name) = string_obj_to_owned(obj_from_bits(name_bits)) else {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "thread name must be str");
-        };
-        let daemon = is_truthy(_py, obj_from_bits(daemon_bits));
-        thread_registry_register(_py, &handle, name, daemon);
-        MoltObject::none().bits()
-    })
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-/// # Safety
-/// `handle_bits` must be a live native thread handle owned by this runtime.
-/// Forgetting display metadata does not cancel an admitted worker or its call.
-pub(crate) unsafe fn molt_thread_registry_forget_attached_body(
-    _py: &crate::PyToken<'_>,
-    handle_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(handle) = thread_handle_from_bits(handle_bits) else {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "invalid thread handle");
-        };
-        thread_registry_forget(_py, &handle);
-        MoltObject::none().bits()
-    })
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-/// # Safety
-/// This function must be called through the runtime FFI entrypoint while the thread registry is
-/// initialized for the current runtime.
-pub(crate) unsafe fn molt_thread_registry_snapshot_attached_body(_py: &crate::PyToken<'_>) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let mut tuple_bits = Vec::new();
-        {
-            let mut registry = thread_registry(_py).lock().unwrap();
-            if registry.main_ident == 0 {
-                registry.main_ident = current_thread_id();
-            }
-            if registry.main_name.is_none() {
-                registry.main_name = Some("MainThread".to_string());
-            }
-            thread_registry_cleanup_locked(&mut registry);
-
-            let main_name = registry.main_name.as_deref().unwrap_or("MainThread");
-            let main_tuple = thread_record_tuple(
-                _py,
-                main_name,
-                registry.main_daemon,
-                registry.main_ident,
-                registry.main_ident,
-                true,
-                true,
-            );
-            if !obj_from_bits(main_tuple).is_none() {
-                tuple_bits.push(main_tuple);
-            }
-
-            for entry in registry.entries.values() {
-                let Some(handle) = entry.handle.upgrade() else {
-                    continue;
-                };
-                let alive = !handle.done.load(AtomicOrdering::Acquire);
-                if !alive {
-                    continue;
-                }
-                let ident = handle.ident.load(AtomicOrdering::Acquire);
-                let native_id = handle.native_id.load(AtomicOrdering::Acquire);
-                let record = thread_record_tuple(
-                    _py,
-                    entry.name.as_str(),
-                    entry.daemon,
-                    ident,
-                    native_id,
-                    true,
-                    false,
-                );
-                if !obj_from_bits(record).is_none() {
-                    tuple_bits.push(record);
-                }
-            }
-        }
-        let list_ptr = alloc_list(_py, tuple_bits.as_slice());
-        for bits in tuple_bits {
-            dec_ref_bits(_py, bits);
-        }
-        if list_ptr.is_null() {
-            MoltObject::none().bits()
-        } else {
-            MoltObject::from_ptr(list_ptr).bits()
-        }
-    })
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-/// # Safety
-/// This function must be called through the runtime FFI entrypoint while the thread registry is
-/// initialized for the current runtime.
-pub(crate) unsafe fn molt_thread_registry_current_attached_body(_py: &crate::PyToken<'_>) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let current_ident = current_thread_id();
-        let mut fallback = (
-            "MainThread".to_string(),
-            false,
-            current_ident,
-            current_ident,
-            true,
-            true,
-        );
-        {
-            let mut registry = thread_registry(_py).lock().unwrap();
-            if registry.main_ident == 0 {
-                registry.main_ident = current_ident;
-            }
-            if registry.main_name.is_none() {
-                registry.main_name = Some("MainThread".to_string());
-            }
-            thread_registry_cleanup_locked(&mut registry);
-
-            if current_ident == registry.main_ident {
-                let name = registry.main_name.as_deref().unwrap_or("MainThread");
-                fallback = (
-                    name.to_string(),
-                    registry.main_daemon,
-                    current_ident,
-                    current_ident,
-                    true,
-                    true,
-                );
-            } else {
-                for entry in registry.entries.values() {
-                    let Some(handle) = entry.handle.upgrade() else {
-                        continue;
-                    };
-                    if handle.done.load(AtomicOrdering::Acquire) {
-                        continue;
-                    }
-                    let ident = handle.ident.load(AtomicOrdering::Acquire);
-                    if ident != current_ident {
-                        continue;
-                    }
-                    let native_id = handle.native_id.load(AtomicOrdering::Acquire);
-                    fallback = (
-                        entry.name.clone(),
-                        entry.daemon,
-                        ident,
-                        native_id,
-                        true,
-                        false,
-                    );
-                    break;
-                }
-            }
-        }
-        thread_record_tuple(
-            _py,
-            fallback.0.as_str(),
-            fallback.1,
-            fallback.2,
-            fallback.3,
-            fallback.4,
-            fallback.5,
-        )
-    })
-}
-
-#[cfg(not(target_arch = "wasm32"))]
+/// `_thread._count`: the live threads that Python started, without the main one.
+///
 /// # Safety
 /// This function must be called through the runtime FFI entrypoint while the thread registry is
 /// initialized for the current runtime.
@@ -3098,72 +3064,8 @@ pub(crate) unsafe fn molt_thread_registry_active_count_attached_body(
     _py: &crate::PyToken<'_>,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let current_ident = current_thread_id();
-        let mut count: usize = 1;
-        {
-            let mut registry = thread_registry(_py).lock().unwrap();
-            if registry.main_ident == 0 {
-                registry.main_ident = current_ident;
-            }
-            if registry.main_name.is_none() {
-                registry.main_name = Some("MainThread".to_string());
-            }
-            thread_registry_cleanup_locked(&mut registry);
-            for entry in registry.entries.values() {
-                let Some(handle) = entry.handle.upgrade() else {
-                    continue;
-                };
-                if !handle.done.load(AtomicOrdering::Acquire) {
-                    count += 1;
-                }
-            }
-        }
-        MoltObject::from_int(count as i64).bits()
+        MoltObject::from_int(live_thread_count(_py) as i64).bits()
     })
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn molt_thread_registry_set_main_attached_body(
-    _py: &crate::PyToken<'_>,
-    _name_bits: u64,
-    _daemon_bits: u64,
-) -> u64 {
-    MoltObject::none().bits()
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn molt_thread_registry_register_attached_body(
-    _py: &crate::PyToken<'_>,
-    _handle_bits: u64,
-    _name_bits: u64,
-    _daemon_bits: u64,
-) -> u64 {
-    MoltObject::none().bits()
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn molt_thread_registry_forget_attached_body(
-    _py: &crate::PyToken<'_>,
-    _handle_bits: u64,
-) -> u64 {
-    MoltObject::none().bits()
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn molt_thread_registry_snapshot_attached_body(_py: &crate::PyToken<'_>) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let list_ptr = alloc_list(_py, &[]);
-        if list_ptr.is_null() {
-            MoltObject::none().bits()
-        } else {
-            MoltObject::from_ptr(list_ptr).bits()
-        }
-    })
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn molt_thread_registry_current_attached_body(_py: &crate::PyToken<'_>) -> u64 {
-    MoltObject::none().bits()
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -3171,18 +3073,21 @@ const WASM_MAIN_THREAD_IDENT: i64 = 1;
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn molt_thread_registry_active_count_attached_body(_py: &crate::PyToken<'_>) -> u64 {
-    MoltObject::from_int(WASM_MAIN_THREAD_IDENT).bits()
+    MoltObject::from_int(0).bits()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn raise_threads_unavailable(py: &PyToken<'_>) -> u64 {
+    raise_exception::<_>(
+        py,
+        BuiltinExc::NotImplementedError,
+        "threads are unavailable in wasm",
+    )
 }
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn molt_thread_spawn_attached_body(_py: &crate::PyToken<'_>, _payload_bits: u64) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        raise_exception::<_>(
-            _py,
-            BuiltinExc::NotImplementedError,
-            "threads are unavailable in wasm",
-        )
-    })
+    crate::with_attached_entry_nopanic!(_py, _py, { raise_threads_unavailable(_py) })
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -3192,43 +3097,58 @@ pub(crate) fn molt_thread_spawn_shared_attached_body(
     _args_bits: u64,
     _kwargs_bits: u64,
 ) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        raise_exception::<_>(
-            _py,
-            BuiltinExc::NotImplementedError,
-            "threads are unavailable in wasm",
-        )
-    })
+    crate::with_attached_entry_nopanic!(_py, _py, { raise_threads_unavailable(_py) })
 }
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn molt_thread_join_attached_body(
     _py: &crate::PyToken<'_>,
-    _handle_bits: u64,
-    _timeout_bits: u64,
+    handle_bits: u64,
+    timeout_bits: u64,
 ) -> u64 {
-    MoltObject::none().bits()
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        let Some(handle) = native_handle_arc::<MoltThreadHandle>(handle_bits) else {
+            return invalid_thread_handle(_py);
+        };
+        if let Err(bits) = crate::builtins::threading_helpers::parse_thread_timeout(
+            _py,
+            timeout_bits,
+            crate::builtins::threading_helpers::ThreadTimeoutPolicy::Join,
+        ) {
+            return bits;
+        }
+        if let Err(err) = handle.require_joinable(_py) {
+            return err;
+        }
+        if handle.is_done() {
+            MoltObject::none().bits()
+        } else {
+            raise_threads_unavailable(_py)
+        }
+    })
 }
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn molt_thread_is_alive_attached_body(
     _py: &crate::PyToken<'_>,
-    _handle_bits: u64,
+    handle_bits: u64,
 ) -> u64 {
-    MoltObject::from_bool(false).bits()
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        let Some(handle) = native_handle_arc::<MoltThreadHandle>(handle_bits) else {
+            return invalid_thread_handle(_py);
+        };
+        MoltObject::from_bool(!handle.is_done()).bits()
+    })
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn molt_thread_ident_attached_body(_py: &crate::PyToken<'_>, _handle_bits: u64) -> u64 {
-    MoltObject::none().bits()
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn molt_thread_native_id_attached_body(
-    _py: &crate::PyToken<'_>,
-    _handle_bits: u64,
-) -> u64 {
-    MoltObject::none().bits()
+pub(crate) fn molt_thread_ident_attached_body(_py: &crate::PyToken<'_>, handle_bits: u64) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        let Some(handle) = native_handle_arc::<MoltThreadHandle>(handle_bits) else {
+            return invalid_thread_handle(_py);
+        };
+        thread_ident_bits(_py, &handle)
+    })
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -3249,11 +3169,6 @@ pub(crate) fn molt_thread_stack_size_set_attached_body(
     _size_bits: u64,
 ) -> u64 {
     MoltObject::from_int(0).bits()
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn molt_thread_drop_attached_body(_py: &crate::PyToken<'_>, _handle_bits: u64) -> u64 {
-    MoltObject::none().bits()
 }
 
 include!("../attached_exports_generated/concurrency/isolates.rs");

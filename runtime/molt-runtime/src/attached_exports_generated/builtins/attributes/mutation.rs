@@ -145,3 +145,46 @@ pub unsafe extern "C" fn molt_del_attr_name(__context: u64, object: u64, name: u
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_del_attr_name_attached_body(_py, object, name)
 }
+#[unsafe(export_name = "molt_local_get_attr__molt_context_a320e36140524824")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_local_get_attr(
+    __context: u64,
+    local: u64,
+    name: u64,
+    dictionary: u64,
+    base: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_local_get_attr);
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_local_get_attr_attached_body(_py, local, name, dictionary, base)
+}
+#[unsafe(export_name = "molt_local_set_attr__molt_context_a320e36140524824")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_local_set_attr(
+    __context: u64,
+    local: u64,
+    name: u64,
+    value: u64,
+    dictionary: u64,
+    base: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_local_set_attr);
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_local_set_attr_attached_body(_py, local, name, value, dictionary, base)
+}
+#[unsafe(export_name = "molt_local_del_attr__molt_context_a320e36140524824")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_local_del_attr(
+    __context: u64,
+    local: u64,
+    name: u64,
+    dictionary: u64,
+    base: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_local_del_attr);
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_local_del_attr_attached_body(_py, local, name, dictionary, base)
+}

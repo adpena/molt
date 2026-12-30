@@ -1991,9 +1991,14 @@ tests/differential/stdlib/test_support_import_helper_basic.py
 tests/differential/stdlib/test_unittest_basic.py
 tests/differential/stdlib/textwrap_basic.py
 tests/differential/stdlib/this_basic.py
+tests/differential/stdlib/thread_daemon_exit.py
+tests/differential/stdlib/thread_excepthook_direct.py
 tests/differential/stdlib/thread_exit_non_daemon.py
 tests/differential/stdlib/thread_interrupt_inline_poll.py
+tests/differential/stdlib/thread_joinable_handle.py
+tests/differential/stdlib/thread_local_data.py
 tests/differential/stdlib/thread_lock_basic.py
+tests/differential/stdlib/thread_start_in_exit_callback.py
 tests/differential/stdlib/threading_active_count_intrinsic.py
 tests/differential/stdlib/threading_barrier_basic.py
 tests/differential/stdlib/threading_basic.py
