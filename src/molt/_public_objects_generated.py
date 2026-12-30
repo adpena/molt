@@ -1292,6 +1292,18 @@ PUBLIC_OBJECTS: dict[str, PublicObjectIdentity] = {
     "molt_os_fsync": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "fsync", "fsync", "posix"
     ),
+    "molt_os_get_blocking": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "get_blocking",
+        "get_blocking",
+        "posix",
+    ),
+    "molt_os_set_blocking": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "set_blocking",
+        "set_blocking",
+        "posix",
+    ),
     "molt_os_dup2": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "dup2", "dup2", "posix"
     ),
@@ -1652,6 +1664,7 @@ PUBLIC_DIRECT_CALL_BINDINGS: dict[str, str] = {
     "_ast._is_abstract": "molt_ast_is_abstract",
     "posix.setsid": "molt_os_setsid",
     "posix.setpgrp": "molt_os_setpgrp",
+    "posix.get_blocking": "molt_os_get_blocking",
     "posix._create_environ": "molt_os_create_environ",
     "posix._clearenv": "molt_os_clearenv",
 }
@@ -1746,6 +1759,9 @@ PUBLIC_CALL_SIGNATURES: dict[str, PublicCallSignature] = {
     "molt_os_strerror": PublicCallSignature(("code",), (), (), (), (), None, None),
     "molt_os_getcwdb": PublicCallSignature((), (), (), (), (), None, None),
     "molt_os_fsync": PublicCallSignature((), ("fd",), (), (), (), None, None),
+    "molt_os_set_blocking": PublicCallSignature(
+        ("fd", "blocking"), (), (), (), (), None, None
+    ),
     "molt_os_dup2": PublicCallSignature(
         (), ("fd", "fd2", "inheritable"), ("True",), (), (), None, None
     ),

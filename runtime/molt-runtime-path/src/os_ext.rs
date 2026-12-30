@@ -1828,6 +1828,59 @@ pub fn molt_os_fsync_attached_body(_py: &molt_runtime_core::PyToken, fd_bits: u6
     })
 }
 
+/// `os.get_blocking(fd)` → bool
+pub fn molt_os_get_blocking_attached_body(_py: &molt_runtime_core::PyToken, fd_bits: u64) -> u64 {
+    molt_runtime_core::with_attached_entry!(_py, py, {
+        let fd = match c_int_arg(py, fd_bits) {
+            Ok(fd) => fd,
+            Err(error) => return error,
+        };
+        #[cfg(unix)]
+        {
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+            if flags < 0 {
+                return os_err_bits(py, std::io::Error::last_os_error(), "get_blocking");
+            }
+            MoltObject::from_bool(flags & libc::O_NONBLOCK == 0).bits()
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = fd;
+            raise_os_error_errno::<u64>(py, libc::ENOSYS as i64, "get_blocking")
+        }
+    })
+}
+
+/// `os.set_blocking(fd, blocking)` → None
+pub fn molt_os_set_blocking_attached_body(
+    _py: &molt_runtime_core::PyToken,
+    fd_bits: u64,
+    blocking_bits: u64,
+) -> u64 {
+    molt_runtime_core::with_attached_entry!(_py, py, {
+        let fd = match c_int_arg(py, fd_bits) {
+            Ok(fd) => fd,
+            Err(error) => return error,
+        };
+        let blocking = is_truthy(py, obj_from_bits(blocking_bits));
+        if exception_pending(py) {
+            return MoltObject::none().bits();
+        }
+        #[cfg(unix)]
+        {
+            // One call, as CPython: no window between a read and a write of the flags.
+            let mut nonblocking = libc::c_int::from(!blocking);
+            let result = unsafe { libc::ioctl(fd, libc::FIONBIO, &mut nonblocking) };
+            syscall_none(py, result, "set_blocking")
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (fd, blocking);
+            raise_os_error_errno::<u64>(py, libc::ENOSYS as i64, "set_blocking")
+        }
+    })
+}
+
 /// The integer constants of `posix` for this target, in the order that
 /// `posix.py` unpacks. Both sides come from `posix_inventory.toml`.
 pub fn molt_os_posix_constants_attached_body(_py: &molt_runtime_core::PyToken) -> u64 {

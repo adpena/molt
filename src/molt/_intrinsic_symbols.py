@@ -1797,6 +1797,8 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_os_ftruncate": ("molt_os_ftruncate", 2),
     "molt_os_get_terminal_size": ("molt_os_get_terminal_size", 1),
     "molt_os_fsync": ("molt_os_fsync", 1),
+    "molt_os_get_blocking": ("molt_os_get_blocking", 1),
+    "molt_os_set_blocking": ("molt_os_set_blocking", 2),
     "molt_os_getcwd": ("molt_os_getcwd", 0),
     "molt_os_getcwdb": ("molt_os_getcwdb", 0),
     "molt_os_getegid": ("molt_os_getegid", 0),
@@ -2443,7 +2445,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "union_ror": ("typing",),
 }
 RUNTIME_ROOTS_FINGERPRINT = 0x4c27e236044c1505
-INTRINSIC_MANIFEST_FINGERPRINT = 0x4ec2daae4be818e4
+INTRINSIC_MANIFEST_FINGERPRINT = 0x61c3d393b1290ff2
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

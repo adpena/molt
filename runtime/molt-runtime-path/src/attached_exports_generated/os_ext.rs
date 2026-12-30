@@ -528,6 +528,26 @@ pub unsafe extern "C" fn molt_os_fsync(__context: u64, fd_bits: u64) -> u64 {
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_os_fsync_attached_body(_py, fd_bits)
 }
+#[unsafe(export_name = "molt_os_get_blocking__molt_context_afedb655e4762d16")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_os_get_blocking(__context: u64, fd_bits: u64) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_os_get_blocking);
+    let _py: &molt_runtime_core::PyToken =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_os_get_blocking_attached_body(_py, fd_bits)
+}
+#[unsafe(export_name = "molt_os_set_blocking__molt_context_afedb655e4762d16")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_os_set_blocking(
+    __context: u64,
+    fd_bits: u64,
+    blocking_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_os_set_blocking);
+    let _py: &molt_runtime_core::PyToken =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_os_set_blocking_attached_body(_py, fd_bits, blocking_bits)
+}
 #[unsafe(export_name = "molt_os_posix_constants__molt_context_afedb655e4762d16")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_os_posix_constants(__context: u64) -> u64 {

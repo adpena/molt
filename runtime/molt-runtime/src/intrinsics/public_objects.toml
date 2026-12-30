@@ -2683,6 +2683,22 @@ bindings = ["posix.fsync"]
 [object.molt_os_fsync.call]
 positional = ["fd"]
 
+[object.molt_os_get_blocking]
+kind = "builtin_function_or_method"
+name = "get_blocking"
+qualname = "get_blocking"
+module = "posix"
+bindings = ["posix.get_blocking"]
+
+[object.molt_os_set_blocking]
+kind = "builtin_function_or_method"
+name = "set_blocking"
+qualname = "set_blocking"
+module = "posix"
+bindings = ["posix.set_blocking"]
+[object.molt_os_set_blocking.call]
+posonly = ["fd", "blocking"]
+
 [object.molt_os_dup2]
 kind = "builtin_function_or_method"
 name = "dup2"

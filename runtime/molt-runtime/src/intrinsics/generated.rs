@@ -11364,6 +11364,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_os_ftruncate),
     },
     IntrinsicSpec {
+        name: "molt_os_get_blocking",
+        symbol: "molt_os_get_blocking",
+        arity: 1,
+        defaults: &[],
+        public: Some(super::public_objects_generated::PublicObjectId::OsGetBlocking),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_os_get_blocking),
+    },
+    IntrinsicSpec {
         name: "molt_os_get_inheritable",
         symbol: "molt_os_get_inheritable",
         arity: 1,
@@ -11762,6 +11770,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         defaults: &[],
         public: None,
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_os_sep),
+    },
+    IntrinsicSpec {
+        name: "molt_os_set_blocking",
+        symbol: "molt_os_set_blocking",
+        arity: 2,
+        defaults: &[],
+        public: Some(super::public_objects_generated::PublicObjectId::OsSetBlocking),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_os_set_blocking),
     },
     IntrinsicSpec {
         name: "molt_os_set_inheritable",

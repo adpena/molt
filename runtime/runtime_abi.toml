@@ -6610,6 +6610,18 @@ runtime_name = "molt_os_fsync"
 callable_arity = 1
 
 [[import]]
+name = "os_get_blocking"
+type = 2
+runtime_name = "molt_os_get_blocking"
+callable_arity = 1
+
+[[import]]
+name = "os_set_blocking"
+type = 3
+runtime_name = "molt_os_set_blocking"
+callable_arity = 2
+
+[[import]]
 name = "os_wifcontinued"
 type = 2
 runtime_name = "molt_os_wifcontinued"

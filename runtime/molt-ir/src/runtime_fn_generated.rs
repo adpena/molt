@@ -1924,6 +1924,7 @@ pub enum RuntimeFn {
     OsFstat,
     OsFsync,
     OsFtruncate,
+    OsGetBlocking,
     OsGetInheritable,
     OsGetTerminalSize,
     OsGetcwd,
@@ -1974,6 +1975,7 @@ pub enum RuntimeFn {
     OsScandir,
     OsSendfile,
     OsSep,
+    OsSetBlocking,
     OsSetInheritable,
     OsSetpgrp,
     OsSetsid,
@@ -4775,6 +4777,7 @@ impl RuntimeFn {
         Self::OsFstat,
         Self::OsFsync,
         Self::OsFtruncate,
+        Self::OsGetBlocking,
         Self::OsGetInheritable,
         Self::OsGetTerminalSize,
         Self::OsGetcwd,
@@ -4825,6 +4828,7 @@ impl RuntimeFn {
         Self::OsScandir,
         Self::OsSendfile,
         Self::OsSep,
+        Self::OsSetBlocking,
         Self::OsSetInheritable,
         Self::OsSetpgrp,
         Self::OsSetsid,
@@ -5833,7 +5837,7 @@ impl RuntimeFn {
     ];
 
     /// The number of identities: the length of a dense side table.
-    pub const COUNT: usize = 2847;
+    pub const COUNT: usize = 2849;
 
     pub const fn abi(self) -> &'static RuntimeFnAbi {
         &RUNTIME_FN_ABIS[self as usize]
@@ -35555,6 +35559,23 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
+        symbol: "molt_os_get_blocking",
+        linker_symbol: "molt_os_get_blocking__molt_context_afedb655e4762d16",
+        context: RuntimeExecutionContext::Attached,
+        params: 1,
+        param_types: PARAMS_W,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFF00428E3AC9,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
         symbol: "molt_os_get_inheritable",
         linker_symbol: "molt_os_get_inheritable__molt_context_afedb655e4762d16",
         context: RuntimeExecutionContext::Attached,
@@ -36396,6 +36417,23 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
             key: 0xFFFFFFC53E233615,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_os_set_blocking",
+        linker_symbol: "molt_os_set_blocking__molt_context_afedb655e4762d16",
+        context: RuntimeExecutionContext::Attached,
+        params: 2,
+        param_types: PARAMS_WW,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFF62EEAA5DD4,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -53325,7 +53363,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "60fce0ee1b45fddc5a5a9650f6299e368419f28efb644cdf57af46074c6179cc";
+    "01395e86f084501094d59413184fd6cf48b2ce752af43fae291fec82f18aaacf";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {

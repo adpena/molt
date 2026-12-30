@@ -45,6 +45,8 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_os_ftruncate" => Some(crate::molt_os_ftruncate as *const ()),
         "molt_os_get_terminal_size" => Some(crate::molt_os_get_terminal_size as *const ()),
         "molt_os_fsync" => Some(crate::molt_os_fsync as *const ()),
+        "molt_os_get_blocking" => Some(crate::molt_os_get_blocking as *const ()),
+        "molt_os_set_blocking" => Some(crate::molt_os_set_blocking as *const ()),
         "molt_os_getcwd" => Some(crate::molt_os_getcwd as *const ()),
         "molt_os_getcwdb" => Some(crate::molt_os_getcwdb as *const ()),
         "molt_os_getegid" => Some(crate::molt_os_getegid as *const ()),

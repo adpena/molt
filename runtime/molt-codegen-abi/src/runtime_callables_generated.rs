@@ -2152,6 +2152,7 @@ pub enum RuntimeCallable {
     molt_os_fstat = 0xFFFFFF040EC10D90,
     molt_os_fsync = 0xFFFFFFB76004266A,
     molt_os_ftruncate = 0xFFFFFF7244426B07,
+    molt_os_get_blocking = 0xFFFFFF00428E3AC9,
     molt_os_get_inheritable = 0xFFFFFF328E31AF48,
     molt_os_get_terminal_size = 0xFFFFFFF6066B15E5,
     molt_os_getcwd = 0xFFFFFF1ECA6E52A1,
@@ -2202,6 +2203,7 @@ pub enum RuntimeCallable {
     molt_os_scandir = 0xFFFFFFFF31069808,
     molt_os_sendfile = 0xFFFFFFB1C6662A37,
     molt_os_sep = 0xFFFFFFC53E233615,
+    molt_os_set_blocking = 0xFFFFFF62EEAA5DD4,
     molt_os_set_inheritable = 0xFFFFFF8CC887B950,
     molt_os_setpgrp = 0xFFFFFFA2D386D445,
     molt_os_setsid = 0xFFFFFFA8EC0CDD4A,
@@ -5596,6 +5598,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_os_fstat.key() == runtime_callable_key("molt_os_fstat"));
     assert!(RuntimeCallable::molt_os_fsync.key() == runtime_callable_key("molt_os_fsync"));
     assert!(RuntimeCallable::molt_os_ftruncate.key() == runtime_callable_key("molt_os_ftruncate"));
+    assert!(RuntimeCallable::molt_os_get_blocking.key() == runtime_callable_key("molt_os_get_blocking"));
     assert!(RuntimeCallable::molt_os_get_inheritable.key() == runtime_callable_key("molt_os_get_inheritable"));
     assert!(RuntimeCallable::molt_os_get_terminal_size.key() == runtime_callable_key("molt_os_get_terminal_size"));
     assert!(RuntimeCallable::molt_os_getcwd.key() == runtime_callable_key("molt_os_getcwd"));
@@ -5646,6 +5649,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_os_scandir.key() == runtime_callable_key("molt_os_scandir"));
     assert!(RuntimeCallable::molt_os_sendfile.key() == runtime_callable_key("molt_os_sendfile"));
     assert!(RuntimeCallable::molt_os_sep.key() == runtime_callable_key("molt_os_sep"));
+    assert!(RuntimeCallable::molt_os_set_blocking.key() == runtime_callable_key("molt_os_set_blocking"));
     assert!(RuntimeCallable::molt_os_set_inheritable.key() == runtime_callable_key("molt_os_set_inheritable"));
     assert!(RuntimeCallable::molt_os_setpgrp.key() == runtime_callable_key("molt_os_setpgrp"));
     assert!(RuntimeCallable::molt_os_setsid.key() == runtime_callable_key("molt_os_setsid"));

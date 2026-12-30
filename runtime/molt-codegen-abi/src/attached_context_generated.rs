@@ -2551,6 +2551,7 @@ macro_rules! attached_symbol {
     ("molt_os_fstat") => { "molt_os_fstat__molt_context_afedb655e4762d16" };
     ("molt_os_fsync") => { "molt_os_fsync__molt_context_afedb655e4762d16" };
     ("molt_os_ftruncate") => { "molt_os_ftruncate__molt_context_afedb655e4762d16" };
+    ("molt_os_get_blocking") => { "molt_os_get_blocking__molt_context_afedb655e4762d16" };
     ("molt_os_get_inheritable") => { "molt_os_get_inheritable__molt_context_afedb655e4762d16" };
     ("molt_os_get_terminal_size") => { "molt_os_get_terminal_size__molt_context_afedb655e4762d16" };
     ("molt_os_getcwd") => { "molt_os_getcwd__molt_context_afedb655e4762d16" };
@@ -2601,6 +2602,7 @@ macro_rules! attached_symbol {
     ("molt_os_scandir") => { "molt_os_scandir__molt_context_afedb655e4762d16" };
     ("molt_os_sendfile") => { "molt_os_sendfile__molt_context_afedb655e4762d16" };
     ("molt_os_sep") => { "molt_os_sep__molt_context_afedb655e4762d16" };
+    ("molt_os_set_blocking") => { "molt_os_set_blocking__molt_context_afedb655e4762d16" };
     ("molt_os_set_inheritable") => { "molt_os_set_inheritable__molt_context_afedb655e4762d16" };
     ("molt_os_setpgrp") => { "molt_os_setpgrp__molt_context_afedb655e4762d16" };
     ("molt_os_setsid") => { "molt_os_setsid__molt_context_afedb655e4762d16" };
