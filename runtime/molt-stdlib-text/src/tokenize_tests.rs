@@ -60,8 +60,10 @@ fn expect(rows: &[Row], expected: &[(Kind, &str, (i64, i64), (i64, i64))]) {
     assert_eq!(rows, expected);
 }
 
+// The name is older than the lexer: `scan_tokens` is gone. The test checks
+// comments and line ends against CPython's tokens.
 #[test]
-fn comments_and_line_ends_match_cpython() {
+fn scan_tokens_matches_runtime_tuple_contract() {
     let source = "x = 1 # hi\n# full\n";
     for minor in 12..=15 {
         expect(
