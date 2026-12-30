@@ -14,6 +14,12 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
             Some(crate::molt_warnings_onceregistry_get as *const ())
         }
         "molt_warnings_filters_mutated" => Some(crate::molt_warnings_filters_mutated as *const ()),
+        "molt_warnings_filters_mutated_lock_held" => {
+            Some(crate::molt_warnings_filters_mutated_lock_held as *const ())
+        }
+        "molt_warnings_acquire_lock" => Some(crate::molt_warnings_acquire_lock as *const ()),
+        "molt_warnings_release_lock" => Some(crate::molt_warnings_release_lock as *const ()),
+        "molt_warnings_context_get" => Some(crate::molt_warnings_context_get as *const ()),
         _ => None,
     }
 }

@@ -5,7 +5,8 @@ CPython 3.12 `Lib/warnings.py` imports `filters`, `_defaultaction`,
 `_onceregistry`, `warn`, `warn_explicit` and `_filters_mutated` from
 `_warnings` (`Python/_warnings.c`). Until `warnings` is loaded the engine uses
 its own filters and writes to the `sys.stderr` object. From 3.13 the display of
-a warning imports `warnings`.
+a warning imports `warnings`. From 3.14 the provider has a lock and a context
+variable, whose filters replace the list.
 """
 
 import sys
@@ -27,6 +28,9 @@ print(
             "_onceregistry",
             "_filters_mutated",
             "_filters_mutated_lock_held",
+            "_acquire_lock",
+            "_release_lock",
+            "_warnings_context",
             "warn",
             "warn_explicit",
         )
@@ -132,3 +136,103 @@ with warnings.catch_warnings(record=True) as caught:
     _warnings.warn("through the consumer hooks", UserWarning)
 print("recorded", [(entry.category.__name__, str(entry.message)) for entry in caught])
 print("filters restored", warnings.filters is _warnings.filters)
+
+
+def outcome(function, *args):
+    try:
+        return function(*args)
+    except (AttributeError, RuntimeError, TypeError, ValueError, UserWarning) as error:
+        return type(error).__name__, str(error)
+
+
+def recorded(*args):
+    """What happens to one `warn_explicit` call: its text, or an exception."""
+    with warnings.catch_warnings(record=True) as caught:
+        answer = outcome(_warnings.warn_explicit, "explicit", UserWarning, *args)
+    return answer or [str(entry.message) for entry in caught]
+
+
+class Pattern:
+    """A module filter that shows what it has to judge."""
+
+    def __init__(self, answer):
+        self.answer = answer
+
+    def match(self, *args):
+        print("   match", args)
+        return args == self.answer
+
+
+# From 3.15 a call without a module gives the file name to the module filters.
+for title, pattern in (
+    ("text", "pkg/part"),
+    ("dotted", Pattern(("pkg.part", 0))),
+    ("path", Pattern(("pkg/part",))),
+):
+    with warnings.catch_warnings():
+        warnings.filters.insert(0, ("ignore", None, Warning, pattern, 0))
+        filters_mutated()
+        print("module filter", title)
+        print("   omitted", recorded("pkg/part.py", 1))
+        print("   given", recorded("pkg/part.py", 1, "pkg/part"))
+
+for action in ("all", "always"):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.filters.insert(0, (action, None, Warning, None, 0))
+        filters_mutated()
+        registry = {}
+        for _ in range(2):
+            answer = outcome(
+                _warnings.warn_explicit, "m", UserWarning, "f", 1, "f", registry
+            )
+        print("action", action, answer, len(caught), len(registry))
+
+for item in (5, ("ignore", None, Warning, None)):
+    with warnings.catch_warnings():
+        warnings.filters.insert(0, item)
+        filters_mutated()
+        print("bad item", recorded("f", 1))
+
+if LOCKED:
+    names = ("_acquire_lock", "_release_lock", "_filters_mutated_lock_held")
+    acquire, release, mutated = [getattr(_warnings, name) for name in names]
+    print("lock functions", [type(f).__name__ for f in (acquire, release, mutated)])
+    print("free lock", outcome(mutated), outcome(release))
+    acquire()
+    acquire()
+    release()
+    print("held lock", outcome(mutated))
+    release()
+    print("free lock", outcome(mutated), outcome(release))
+
+    class Held:
+        def match(self, text):
+            print("   lock in a filter", outcome(mutated))
+
+    with warnings.catch_warnings():
+        warnings.filters.insert(0, ("ignore", Held(), Warning, None, 0))
+        filters_mutated()
+        recorded("f", 1)
+    print("lock after a warning", outcome(mutated))
+
+    class Context:
+        def __init__(self, filters):
+            self._filters = filters
+
+    variable = _warnings._warnings_context
+    print("context", type(variable).__name__, variable.name, variable.get("no value"))
+    with warnings.catch_warnings():
+        warnings.filters[:] = [("error", None, Warning, None, 0)]
+        filters_mutated()
+        for title, value in (
+            ("ignore", Context([("ignore", None, Warning, None, 0)])),
+            ("empty", Context([])),
+            ("tuple", Context(())),
+            ("bad item", Context([5])),
+            ("no filters", object()),
+            ("none", None),
+        ):
+            token = variable.set(value)
+            print("context", title, recorded("f", 1))
+            variable.reset(token)
+        print("no context", recorded("f", 1))

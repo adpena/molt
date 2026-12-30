@@ -165,3 +165,43 @@ pub unsafe extern "C" fn molt_warnings_filters_mutated(__context: u64) -> u64 {
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_warnings_filters_mutated_attached_body(_py)
 }
+#[unsafe(export_name = "molt_warnings_filters_mutated_lock_held__molt_context_afedb655e4762d16")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_warnings_filters_mutated_lock_held(__context: u64) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_warnings_filters_mutated_lock_held,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_warnings_filters_mutated_lock_held_attached_body(_py)
+}
+#[unsafe(export_name = "molt_warnings_acquire_lock__molt_context_afedb655e4762d16")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_warnings_acquire_lock(__context: u64) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_warnings_acquire_lock,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_warnings_acquire_lock_attached_body(_py)
+}
+#[unsafe(export_name = "molt_warnings_release_lock__molt_context_afedb655e4762d16")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_warnings_release_lock(__context: u64) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_warnings_release_lock,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_warnings_release_lock_attached_body(_py)
+}
+#[unsafe(export_name = "molt_warnings_context_get__molt_context_afedb655e4762d16")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_warnings_context_get(__context: u64) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_warnings_context_get,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_warnings_context_get_attached_body(_py)
+}

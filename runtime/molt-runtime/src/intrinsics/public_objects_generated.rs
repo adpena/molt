@@ -381,6 +381,9 @@ pub(crate) enum PublicObjectId {
     ImpFindFrozen,
     ImpOverrideMultiInterpExtensionsCheck,
     ImpSetLazyAttributes,
+    WarningsAcquireLock,
+    WarningsReleaseLock,
+    WarningsFiltersMutatedLockHeld,
 }
 impl PublicObjectId {
     pub(crate) const fn identity(self) -> PublicObjectIdentity {
@@ -2587,6 +2590,24 @@ impl PublicObjectId {
                 qualname: crate::NameId::SetLazyAttributesPrivate,
                 module: crate::NameId::ImpModule,
             },
+            Self::WarningsAcquireLock => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::AcquireLockPrivate,
+                qualname: crate::NameId::AcquireLockPrivate,
+                module: crate::NameId::WarningsModule,
+            },
+            Self::WarningsReleaseLock => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::ReleaseLockPrivate,
+                qualname: crate::NameId::ReleaseLockPrivate,
+                module: crate::NameId::WarningsModule,
+            },
+            Self::WarningsFiltersMutatedLockHeld => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::FiltersMutatedLockHeldPrivate,
+                qualname: crate::NameId::FiltersMutatedLockHeldPrivate,
+                module: crate::NameId::WarningsModule,
+            },
         }
     }
     pub(crate) fn identity_at(self, py: &crate::PyToken<'_>) -> PublicObjectIdentity {
@@ -2892,6 +2913,9 @@ pub(crate) const DIRECT_CALL_PUBLIC_OBJECTS: &[PublicObjectId] = &[
     PublicObjectId::OsGetBlocking,
     PublicObjectId::OsCreateEnviron,
     PublicObjectId::OsClearenv,
+    PublicObjectId::WarningsAcquireLock,
+    PublicObjectId::WarningsReleaseLock,
+    PublicObjectId::WarningsFiltersMutatedLockHeld,
 ];
 #[derive(Clone, Copy)]
 pub(crate) struct PublicSignatureSpec {
@@ -3623,6 +3647,9 @@ impl PublicObjectId {
             Self::ImpFindFrozen => None,
             Self::ImpOverrideMultiInterpExtensionsCheck => None,
             Self::ImpSetLazyAttributes => None,
+            Self::WarningsAcquireLock => None,
+            Self::WarningsReleaseLock => None,
+            Self::WarningsFiltersMutatedLockHeld => None,
         }
     }
     pub(crate) fn call_signature(self, python_314: bool) -> Option<PublicSignatureSpec> {

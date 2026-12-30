@@ -2875,11 +2875,15 @@ pub enum RuntimeFn {
     VecProd,
     VecSum,
     WarnStderr,
+    WarningsAcquireLock,
+    WarningsContextGet,
     WarningsFiltersGet,
     WarningsFiltersMutated,
+    WarningsFiltersMutatedLockHeld,
     WarningsFilterwarnings,
     WarningsFormatwarning,
     WarningsOnceregistryGet,
+    WarningsReleaseLock,
     WarningsResetwarnings,
     WarningsSimplefilter,
     WarningsWarn,
@@ -5728,11 +5732,15 @@ impl RuntimeFn {
         Self::VecProd,
         Self::VecSum,
         Self::WarnStderr,
+        Self::WarningsAcquireLock,
+        Self::WarningsContextGet,
         Self::WarningsFiltersGet,
         Self::WarningsFiltersMutated,
+        Self::WarningsFiltersMutatedLockHeld,
         Self::WarningsFilterwarnings,
         Self::WarningsFormatwarning,
         Self::WarningsOnceregistryGet,
+        Self::WarningsReleaseLock,
         Self::WarningsResetwarnings,
         Self::WarningsSimplefilter,
         Self::WarningsWarn,
@@ -5837,7 +5845,7 @@ impl RuntimeFn {
     ];
 
     /// The number of identities: the length of a dense side table.
-    pub const COUNT: usize = 2849;
+    pub const COUNT: usize = 2853;
 
     pub const fn abi(self) -> &'static RuntimeFnAbi {
         &RUNTIME_FN_ABIS[self as usize]
@@ -51420,6 +51428,40 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
+        symbol: "molt_warnings_acquire_lock",
+        linker_symbol: "molt_warnings_acquire_lock__molt_context_afedb655e4762d16",
+        context: RuntimeExecutionContext::Attached,
+        params: 0,
+        param_types: PARAMS_NONE,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFF1390155FCA,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_warnings_context_get",
+        linker_symbol: "molt_warnings_context_get__molt_context_afedb655e4762d16",
+        context: RuntimeExecutionContext::Attached,
+        params: 0,
+        param_types: PARAMS_NONE,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFF14654B2397,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
         symbol: "molt_warnings_filters_get",
         linker_symbol: "molt_warnings_filters_get__molt_context_afedb655e4762d16",
         context: RuntimeExecutionContext::Attached,
@@ -51445,6 +51487,23 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
             key: 0xFFFFFF6333B47280,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_warnings_filters_mutated_lock_held",
+        linker_symbol: "molt_warnings_filters_mutated_lock_held__molt_context_afedb655e4762d16",
+        context: RuntimeExecutionContext::Attached,
+        params: 0,
+        param_types: PARAMS_NONE,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFFD4CB6F6A75,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -51496,6 +51555,23 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
             key: 0xFFFFFFA5C0541787,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_warnings_release_lock",
+        linker_symbol: "molt_warnings_release_lock__molt_context_afedb655e4762d16",
+        context: RuntimeExecutionContext::Attached,
+        params: 0,
+        param_types: PARAMS_NONE,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFFCD0FF3AA3C,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -53363,7 +53439,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "01395e86f084501094d59413184fd6cf48b2ce752af43fae291fec82f18aaacf";
+    "842a0e18172962d046da6b89974599daed2af4d0c14df66192ac8c58c618d4ef";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {

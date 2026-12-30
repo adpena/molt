@@ -2997,3 +2997,27 @@ bindings = ["_imp._set_lazy_attributes"]
 min_python_minor = 15
 [object.molt_imp_set_lazy_attributes.call]
 posonly = ["modobj", "name"]
+
+[object.molt_warnings_acquire_lock]
+min_python_minor = 14
+kind = "builtin_function_or_method"
+name = "_acquire_lock"
+qualname = "_acquire_lock"
+module = "_warnings"
+bindings = ["_warnings._acquire_lock"]
+
+[object.molt_warnings_release_lock]
+min_python_minor = 14
+kind = "builtin_function_or_method"
+name = "_release_lock"
+qualname = "_release_lock"
+module = "_warnings"
+bindings = ["_warnings._release_lock"]
+
+[object.molt_warnings_filters_mutated_lock_held]
+min_python_minor = 14
+kind = "builtin_function_or_method"
+name = "_filters_mutated_lock_held"
+qualname = "_filters_mutated_lock_held"
+module = "_warnings"
+bindings = ["_warnings._filters_mutated_lock_held"]

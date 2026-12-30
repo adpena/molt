@@ -16920,6 +16920,14 @@
       "context": "Attached",
       "physical_symbol": "molt_warn_stderr__molt_context_afedb655e4762d16"
     },
+    "molt_warnings_acquire_lock": {
+      "context": "Attached",
+      "physical_symbol": "molt_warnings_acquire_lock__molt_context_afedb655e4762d16"
+    },
+    "molt_warnings_context_get": {
+      "context": "Attached",
+      "physical_symbol": "molt_warnings_context_get__molt_context_afedb655e4762d16"
+    },
     "molt_warnings_filters_get": {
       "context": "Attached",
       "physical_symbol": "molt_warnings_filters_get__molt_context_afedb655e4762d16"
@@ -16927,6 +16935,10 @@
     "molt_warnings_filters_mutated": {
       "context": "Attached",
       "physical_symbol": "molt_warnings_filters_mutated__molt_context_afedb655e4762d16"
+    },
+    "molt_warnings_filters_mutated_lock_held": {
+      "context": "Attached",
+      "physical_symbol": "molt_warnings_filters_mutated_lock_held__molt_context_afedb655e4762d16"
     },
     "molt_warnings_filterwarnings": {
       "context": "Attached",
@@ -16939,6 +16951,10 @@
     "molt_warnings_onceregistry_get": {
       "context": "Attached",
       "physical_symbol": "molt_warnings_onceregistry_get__molt_context_afedb655e4762d16"
+    },
+    "molt_warnings_release_lock": {
+      "context": "Attached",
+      "physical_symbol": "molt_warnings_release_lock__molt_context_afedb655e4762d16"
     },
     "molt_warnings_resetwarnings": {
       "context": "Attached",
@@ -24667,11 +24683,15 @@
     "molt_vfs_inject_entry": "molt_vfs_inject_entry",
     "molt_vfs_inject_finish": "molt_vfs_inject_finish",
     "molt_warn_stderr__molt_context_afedb655e4762d16": "molt_warn_stderr__molt_context_afedb655e4762d16",
+    "molt_warnings_acquire_lock__molt_context_afedb655e4762d16": "molt_warnings_acquire_lock__molt_context_afedb655e4762d16",
+    "molt_warnings_context_get__molt_context_afedb655e4762d16": "molt_warnings_context_get__molt_context_afedb655e4762d16",
     "molt_warnings_filters_get__molt_context_afedb655e4762d16": "molt_warnings_filters_get__molt_context_afedb655e4762d16",
     "molt_warnings_filters_mutated__molt_context_afedb655e4762d16": "molt_warnings_filters_mutated__molt_context_afedb655e4762d16",
+    "molt_warnings_filters_mutated_lock_held__molt_context_afedb655e4762d16": "molt_warnings_filters_mutated_lock_held__molt_context_afedb655e4762d16",
     "molt_warnings_filterwarnings__molt_context_afedb655e4762d16": "molt_warnings_filterwarnings__molt_context_afedb655e4762d16",
     "molt_warnings_formatwarning__molt_context_afedb655e4762d16": "molt_warnings_formatwarning__molt_context_afedb655e4762d16",
     "molt_warnings_onceregistry_get__molt_context_afedb655e4762d16": "molt_warnings_onceregistry_get__molt_context_afedb655e4762d16",
+    "molt_warnings_release_lock__molt_context_afedb655e4762d16": "molt_warnings_release_lock__molt_context_afedb655e4762d16",
     "molt_warnings_resetwarnings__molt_context_afedb655e4762d16": "molt_warnings_resetwarnings__molt_context_afedb655e4762d16",
     "molt_warnings_simplefilter__molt_context_afedb655e4762d16": "molt_warnings_simplefilter__molt_context_afedb655e4762d16",
     "molt_warnings_warn__molt_context_afedb655e4762d16": "molt_warnings_warn__molt_context_afedb655e4762d16",
@@ -25825,11 +25845,15 @@
     "vec_prod": "molt_vec_prod__molt_context_afedb655e4762d16",
     "vec_sum": "molt_vec_sum__molt_context_afedb655e4762d16",
     "warn_stderr": "molt_warn_stderr__molt_context_afedb655e4762d16",
+    "warnings_acquire_lock": "molt_warnings_acquire_lock__molt_context_afedb655e4762d16",
+    "warnings_context_get": "molt_warnings_context_get__molt_context_afedb655e4762d16",
     "warnings_filters_get": "molt_warnings_filters_get__molt_context_afedb655e4762d16",
     "warnings_filters_mutated": "molt_warnings_filters_mutated__molt_context_afedb655e4762d16",
+    "warnings_filters_mutated_lock_held": "molt_warnings_filters_mutated_lock_held__molt_context_afedb655e4762d16",
     "warnings_filterwarnings": "molt_warnings_filterwarnings__molt_context_afedb655e4762d16",
     "warnings_formatwarning": "molt_warnings_formatwarning__molt_context_afedb655e4762d16",
     "warnings_onceregistry_get": "molt_warnings_onceregistry_get__molt_context_afedb655e4762d16",
+    "warnings_release_lock": "molt_warnings_release_lock__molt_context_afedb655e4762d16",
     "warnings_resetwarnings": "molt_warnings_resetwarnings__molt_context_afedb655e4762d16",
     "warnings_simplefilter": "molt_warnings_simplefilter__molt_context_afedb655e4762d16",
     "warnings_warn": "molt_warnings_warn__molt_context_afedb655e4762d16",

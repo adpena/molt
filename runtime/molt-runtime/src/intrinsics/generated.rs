@@ -17956,6 +17956,22 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_uuid_uuid5_bytes),
     },
     IntrinsicSpec {
+        name: "molt_warnings_acquire_lock",
+        symbol: "molt_warnings_acquire_lock",
+        arity: 0,
+        defaults: &[],
+        public: Some(super::public_objects_generated::PublicObjectId::WarningsAcquireLock),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_warnings_acquire_lock),
+    },
+    IntrinsicSpec {
+        name: "molt_warnings_context_get",
+        symbol: "molt_warnings_context_get",
+        arity: 0,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_warnings_context_get),
+    },
+    IntrinsicSpec {
         name: "molt_warnings_filters_get",
         symbol: "molt_warnings_filters_get",
         arity: 0,
@@ -17970,6 +17986,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         defaults: &[],
         public: None,
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_warnings_filters_mutated),
+    },
+    IntrinsicSpec {
+        name: "molt_warnings_filters_mutated_lock_held",
+        symbol: "molt_warnings_filters_mutated_lock_held",
+        arity: 0,
+        defaults: &[],
+        public: Some(super::public_objects_generated::PublicObjectId::WarningsFiltersMutatedLockHeld),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_warnings_filters_mutated_lock_held),
     },
     IntrinsicSpec {
         name: "molt_warnings_filterwarnings",
@@ -17994,6 +18018,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         defaults: &[],
         public: None,
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_warnings_onceregistry_get),
+    },
+    IntrinsicSpec {
+        name: "molt_warnings_release_lock",
+        symbol: "molt_warnings_release_lock",
+        arity: 0,
+        defaults: &[],
+        public: Some(super::public_objects_generated::PublicObjectId::WarningsReleaseLock),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_warnings_release_lock),
     },
     IntrinsicSpec {
         name: "molt_warnings_resetwarnings",

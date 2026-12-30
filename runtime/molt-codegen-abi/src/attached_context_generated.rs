@@ -3658,11 +3658,15 @@ macro_rules! attached_symbol {
     ("molt_vec_prod") => { "molt_vec_prod__molt_context_afedb655e4762d16" };
     ("molt_vec_sum") => { "molt_vec_sum__molt_context_afedb655e4762d16" };
     ("molt_warn_stderr") => { "molt_warn_stderr__molt_context_afedb655e4762d16" };
+    ("molt_warnings_acquire_lock") => { "molt_warnings_acquire_lock__molt_context_afedb655e4762d16" };
+    ("molt_warnings_context_get") => { "molt_warnings_context_get__molt_context_afedb655e4762d16" };
     ("molt_warnings_filters_get") => { "molt_warnings_filters_get__molt_context_afedb655e4762d16" };
     ("molt_warnings_filters_mutated") => { "molt_warnings_filters_mutated__molt_context_afedb655e4762d16" };
+    ("molt_warnings_filters_mutated_lock_held") => { "molt_warnings_filters_mutated_lock_held__molt_context_afedb655e4762d16" };
     ("molt_warnings_filterwarnings") => { "molt_warnings_filterwarnings__molt_context_afedb655e4762d16" };
     ("molt_warnings_formatwarning") => { "molt_warnings_formatwarning__molt_context_afedb655e4762d16" };
     ("molt_warnings_onceregistry_get") => { "molt_warnings_onceregistry_get__molt_context_afedb655e4762d16" };
+    ("molt_warnings_release_lock") => { "molt_warnings_release_lock__molt_context_afedb655e4762d16" };
     ("molt_warnings_resetwarnings") => { "molt_warnings_resetwarnings__molt_context_afedb655e4762d16" };
     ("molt_warnings_simplefilter") => { "molt_warnings_simplefilter__molt_context_afedb655e4762d16" };
     ("molt_warnings_warn") => { "molt_warnings_warn__molt_context_afedb655e4762d16" };

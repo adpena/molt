@@ -3109,11 +3109,15 @@ pub enum RuntimeCallable {
     molt_uuid_uuid4_bytes = 0xFFFFFF5053E02E3E,
     molt_uuid_uuid5_bytes = 0xFFFFFFCD8301BA09,
     molt_vars_builtin = 0xFFFFFF6E4BAC0262,
+    molt_warnings_acquire_lock = 0xFFFFFF1390155FCA,
+    molt_warnings_context_get = 0xFFFFFF14654B2397,
     molt_warnings_filters_get = 0xFFFFFFD30D4DAE3C,
     molt_warnings_filters_mutated = 0xFFFFFF6333B47280,
+    molt_warnings_filters_mutated_lock_held = 0xFFFFFFD4CB6F6A75,
     molt_warnings_filterwarnings = 0xFFFFFF78D93D5E73,
     molt_warnings_formatwarning = 0xFFFFFF62E9C6B68B,
     molt_warnings_onceregistry_get = 0xFFFFFFA5C0541787,
+    molt_warnings_release_lock = 0xFFFFFFCD0FF3AA3C,
     molt_warnings_resetwarnings = 0xFFFFFF8F07F42026,
     molt_warnings_simplefilter = 0xFFFFFF586FAF4172,
     molt_warnings_warn = 0xFFFFFF750773ABB0,
@@ -6555,11 +6559,15 @@ const _: () = {
     assert!(RuntimeCallable::molt_uuid_uuid4_bytes.key() == runtime_callable_key("molt_uuid_uuid4_bytes"));
     assert!(RuntimeCallable::molt_uuid_uuid5_bytes.key() == runtime_callable_key("molt_uuid_uuid5_bytes"));
     assert!(RuntimeCallable::molt_vars_builtin.key() == runtime_callable_key("molt_vars_builtin"));
+    assert!(RuntimeCallable::molt_warnings_acquire_lock.key() == runtime_callable_key("molt_warnings_acquire_lock"));
+    assert!(RuntimeCallable::molt_warnings_context_get.key() == runtime_callable_key("molt_warnings_context_get"));
     assert!(RuntimeCallable::molt_warnings_filters_get.key() == runtime_callable_key("molt_warnings_filters_get"));
     assert!(RuntimeCallable::molt_warnings_filters_mutated.key() == runtime_callable_key("molt_warnings_filters_mutated"));
+    assert!(RuntimeCallable::molt_warnings_filters_mutated_lock_held.key() == runtime_callable_key("molt_warnings_filters_mutated_lock_held"));
     assert!(RuntimeCallable::molt_warnings_filterwarnings.key() == runtime_callable_key("molt_warnings_filterwarnings"));
     assert!(RuntimeCallable::molt_warnings_formatwarning.key() == runtime_callable_key("molt_warnings_formatwarning"));
     assert!(RuntimeCallable::molt_warnings_onceregistry_get.key() == runtime_callable_key("molt_warnings_onceregistry_get"));
+    assert!(RuntimeCallable::molt_warnings_release_lock.key() == runtime_callable_key("molt_warnings_release_lock"));
     assert!(RuntimeCallable::molt_warnings_resetwarnings.key() == runtime_callable_key("molt_warnings_resetwarnings"));
     assert!(RuntimeCallable::molt_warnings_simplefilter.key() == runtime_callable_key("molt_warnings_simplefilter"));
     assert!(RuntimeCallable::molt_warnings_warn.key() == runtime_callable_key("molt_warnings_warn"));

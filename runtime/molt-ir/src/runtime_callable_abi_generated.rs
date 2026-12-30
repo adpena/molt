@@ -11583,12 +11583,27 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_warnings_acquire_lock",
+        arity: 0,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_warnings_context_get",
+        arity: 0,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_warnings_filters_get",
         arity: 0,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
         symbol: "molt_warnings_filters_mutated",
+        arity: 0,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_warnings_filters_mutated_lock_held",
         arity: 0,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
@@ -11604,6 +11619,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     },
     RuntimeCallableAbi {
         symbol: "molt_warnings_onceregistry_get",
+        arity: 0,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_warnings_release_lock",
         arity: 0,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
@@ -27298,6 +27318,14 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_warn_stderr__molt_context_afedb655e4762d16",
         },
+        "molt_warnings_acquire_lock" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_warnings_acquire_lock__molt_context_afedb655e4762d16",
+        },
+        "molt_warnings_context_get" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_warnings_context_get__molt_context_afedb655e4762d16",
+        },
         "molt_warnings_filters_get" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_warnings_filters_get__molt_context_afedb655e4762d16",
@@ -27305,6 +27333,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_warnings_filters_mutated" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_warnings_filters_mutated__molt_context_afedb655e4762d16",
+        },
+        "molt_warnings_filters_mutated_lock_held" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_warnings_filters_mutated_lock_held__molt_context_afedb655e4762d16",
         },
         "molt_warnings_filterwarnings" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -27317,6 +27349,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_warnings_onceregistry_get" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_warnings_onceregistry_get__molt_context_afedb655e4762d16",
+        },
+        "molt_warnings_release_lock" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_warnings_release_lock__molt_context_afedb655e4762d16",
         },
         "molt_warnings_resetwarnings" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,

@@ -2120,6 +2120,10 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_warnings_filters_get": ("molt_warnings_filters_get", 0),
     "molt_warnings_onceregistry_get": ("molt_warnings_onceregistry_get", 0),
     "molt_warnings_filters_mutated": ("molt_warnings_filters_mutated", 0),
+    "molt_warnings_filters_mutated_lock_held": ("molt_warnings_filters_mutated_lock_held", 0),
+    "molt_warnings_acquire_lock": ("molt_warnings_acquire_lock", 0),
+    "molt_warnings_release_lock": ("molt_warnings_release_lock", 0),
+    "molt_warnings_context_get": ("molt_warnings_context_get", 0),
     "molt_logging_handler_new": ("molt_logging_handler_new", 1),
     "molt_logging_handler_set_level": ("molt_logging_handler_set_level", 2),
     "molt_logging_handler_flush": ("molt_logging_handler_flush", 1),
@@ -2445,7 +2449,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "union_ror": ("typing",),
 }
 RUNTIME_ROOTS_FINGERPRINT = 0x4c27e236044c1505
-INTRINSIC_MANIFEST_FINGERPRINT = 0x61c3d393b1290ff2
+INTRINSIC_MANIFEST_FINGERPRINT = 0x8560ca4a8417c982
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

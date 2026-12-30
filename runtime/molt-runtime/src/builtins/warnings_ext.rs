@@ -1,4 +1,4 @@
-//! The warnings engine: CPython 3.12 `Python/_warnings.c`.
+//! The warnings engine: CPython 3.12 to 3.15 `Python/_warnings.c`.
 //!
 //! One authority owns the warning policy. The runtime state holds the filter
 //! list, the once registry, the default action and the filters version, as
@@ -8,6 +8,9 @@
 //! `defaultaction` attributes are the policy and the state follows them, so
 //! `catch_warnings` (which rebinds `warnings.filters`) and the native engine
 //! always read one list.
+//!
+//! From 3.14 a value of the context variable `_warnings_context` has its own
+//! filters, which then replace that list, and a reentrant lock guards the state.
 
 use crate::BuiltinExc;
 use crate::TypeNameForm;
@@ -32,6 +35,10 @@ pub(crate) struct WarningsState {
     once_registry: AtomicU64,
     default_action: AtomicU64,
     filters_version: AtomicI64,
+    /// The context variable `_warnings_context`. While the slot is empty, no
+    /// context has filters of its own.
+    context: AtomicU64,
+    lock: crate::concurrency::locks::MoltRLock,
 }
 
 impl WarningsState {
@@ -41,6 +48,8 @@ impl WarningsState {
             once_registry: AtomicU64::new(0),
             default_action: AtomicU64::new(0),
             filters_version: AtomicI64::new(0),
+            context: AtomicU64::new(0),
+            lock: crate::concurrency::locks::MoltRLock::new(),
         }
     }
 
@@ -49,7 +58,12 @@ impl WarningsState {
     /// the filters of the program still judge a warning of a global that dies.
     pub(crate) fn clear(&self, py: &PyToken<'_>) -> bool {
         let mut changed = false;
-        for slot in [&self.filters, &self.once_registry, &self.default_action] {
+        for slot in [
+            &self.filters,
+            &self.once_registry,
+            &self.default_action,
+            &self.context,
+        ] {
             let bits = slot.swap(0, Ordering::AcqRel);
             if bits != 0 {
                 changed = true;
@@ -71,6 +85,40 @@ fn filters_mutated(py: &PyToken<'_>) {
     warnings_state(py)
         .filters_version
         .fetch_add(1, Ordering::AcqRel);
+}
+
+fn acquire_state_lock(py: &PyToken<'_>) {
+    let lock = &warnings_state(py).lock;
+    if lock.try_acquire() {
+        return;
+    }
+    // One thread runs on wasm, so there the first attempt always succeeds.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _release = GilReleaseGuard::suspend();
+        lock.acquire(None);
+    }
+}
+
+/// The lock of the state, which `warn` and `warn_explicit` hold while they
+/// judge and display a warning (CPython `warnings_lock`, from 3.14).
+struct StateLock<'a, 'py>(&'a PyToken<'py>);
+
+impl<'a, 'py> StateLock<'a, 'py> {
+    /// `None` before 3.14, where the state has no lock.
+    fn hold(py: &'a PyToken<'py>) -> Option<Self> {
+        crate::object::ops_sys::runtime_target_at_least(py, 3, 14).then(|| {
+            acquire_state_lock(py);
+            Self(py)
+        })
+    }
+}
+
+impl Drop for StateLock<'_, '_> {
+    fn drop(&mut self) {
+        // CPython too ignores a lock that the code of the program released.
+        warnings_state(self.0).lock.release();
+    }
 }
 
 /// The object in `slot`, created by `init` on first use, as a new reference.
@@ -365,6 +413,82 @@ fn get_default_action<'a, 'py>(py: &'a PyToken<'py>) -> Option<ExceptionValue<'a
 
 // ─── filter selection (CPython `get_filter`) ─────────────────────────────────
 
+/// CPython `get_warnings_context_filters`: the filters of the current context,
+/// `Some(None)` if it has none. `None`: an exception is pending.
+fn get_context_filters<'a, 'py>(py: &'a PyToken<'py>) -> Option<Option<ExceptionValue<'a, 'py>>> {
+    let variable = warnings_state(py).context.load(Ordering::Acquire);
+    if variable == 0 {
+        return Some(None);
+    }
+    let Some(context) = crate::builtins::contextvars::get_variable(py, variable, None)? else {
+        return Some(None);
+    };
+    let context = ExceptionValue::adopt(py, context);
+    if obj_from_bits(context.bits()).is_none() {
+        return Some(None);
+    }
+    let name = NameId::FiltersPrivate
+        .owned_bits(py)
+        .map(|bits| ExceptionValue::adopt(py, bits))?;
+    let filters = ExceptionValue::adopt(
+        py,
+        molt_get_attr_name_attached_body(py, context.bits(), name.bits()),
+    );
+    if exception_pending(py) {
+        return None;
+    }
+    if ListStorage::from_bits(py, filters.bits()).is_none() {
+        let message = "_filters of warnings._warnings_context must be a list";
+        return raise_exception(py, BuiltinExc::ValueError, message);
+    }
+    Some(Some(filters))
+}
+
+/// What the module field of a filter judges.
+#[derive(Clone, Copy)]
+enum WarnedModule {
+    /// The name of the module.
+    Name(u64),
+    /// The file name, from 3.15 if the caller gave no module.
+    File(u64),
+}
+
+/// CPython `check_matched` for the module field. A file name never equals an
+/// exact `str`, and `_py_warnings._match_filename` judges it by a pattern.
+/// `None`: an exception is pending.
+fn check_module_matched(py: &PyToken<'_>, pattern: u64, module: WarnedModule) -> Option<bool> {
+    let filename = match module {
+        WarnedModule::Name(name) => return check_matched(py, pattern, name),
+        WarnedModule::File(_) if obj_from_bits(pattern).is_none() => return Some(true),
+        WarnedModule::File(_) if is_exact_str(pattern) => return Some(false),
+        WarnedModule::File(filename) => filename,
+    };
+    let owned = |name: NameId| {
+        name.owned_bits(py)
+            .map(|bits| ExceptionValue::adopt(py, bits))
+    };
+    let library = owned(NameId::PyWarningsModule)?;
+    let library = ExceptionValue::adopt(py, molt_module_import_attached_body(py, library.bits()));
+    if exception_pending(py) {
+        return None;
+    }
+    let judge = owned(NameId::MatchFilenamePrivate)?;
+    let judge = ExceptionValue::adopt(
+        py,
+        molt_get_attr_name_attached_body(py, library.bits(), judge.bits()),
+    );
+    if exception_pending(py) {
+        return None;
+    }
+    let matched = ExceptionValue::adopt(py, unsafe {
+        call_callable2(py, judge.bits(), pattern, filename)
+    });
+    if exception_pending(py) {
+        return None;
+    }
+    crate::object::ops::truth_value(py, obj_from_bits(matched.bits())).ok()
+}
+
 /// CPython `check_matched`: `None` matches everything, an exact `str`
 /// (an internal default filter) must equal `arg`, and any other object is a
 /// pattern whose `match(arg)` decides. `None`: an exception is pending.
@@ -386,8 +510,9 @@ fn check_matched(py: &PyToken<'_>, pattern: u64, arg: u64) -> Option<bool> {
     crate::object::ops::truth_value(py, obj_from_bits(matched.bits())).ok()
 }
 
-/// The five fields of a filter item. `None`: an exception is pending.
-fn filter_fields(py: &PyToken<'_>, item: u64, index: usize) -> Option<[u64; 5]> {
+/// The five fields of an item of the list `owner`. `None`: an exception is
+/// pending.
+fn filter_fields(py: &PyToken<'_>, item: u64, owner: &str, index: usize) -> Option<[u64; 5]> {
     let fields = obj_from_bits(item).as_ptr().and_then(|ptr| unsafe {
         crate::object::seq_access::with_immutable_tuple_slice(ptr, |fields| {
             <[u64; 5]>::try_from(fields).ok()
@@ -395,30 +520,33 @@ fn filter_fields(py: &PyToken<'_>, item: u64, index: usize) -> Option<[u64; 5]> 
         .flatten()
     });
     if fields.is_none() {
-        let message = format!("_warnings.filters item {index} isn't a 5-tuple");
+        let message = format!("{owner} item {index} isn't a 5-tuple");
         return raise_exception(py, BuiltinExc::ValueError, &message);
     }
     fields
 }
 
-/// CPython `get_filter`: the action of the first filter matching the
-/// warning, with that filter item; else the default action and `None`. Each
-/// item is read afresh, since a pattern's `match` may change the list.
-/// `None`: an exception is pending.
-fn get_filter<'a, 'py>(
+/// The action of a filter, and the filter item or `None`.
+type SelectedAction<'a, 'py> = (ExceptionValue<'a, 'py>, ExceptionValue<'a, 'py>);
+
+/// CPython `filter_search`: the first item of `filters`, the list `owner`, that
+/// matches the warning. Each item is read afresh, since a pattern's `match` may
+/// change the list. `None`: an exception is pending.
+fn search_filters<'a, 'py>(
     py: &'a PyToken<'py>,
+    filters: &ExceptionValue<'_, '_>,
+    owner: &str,
     category: u64,
     text: u64,
     lineno: i64,
-    module: u64,
-) -> Option<(ExceptionValue<'a, 'py>, ExceptionValue<'a, 'py>)> {
-    let filters = get_filters(py)?;
+    module: WarnedModule,
+) -> Option<Option<SelectedAction<'a, 'py>>> {
     let storage = ListStorage::from_bits(py, filters.bits())?;
     let mut index = 0;
     while let Some(item) = storage.item(index) {
         // The tuple keeps its fields alive while the item is pinned.
         let [action, message, filter_category, filter_module, line] =
-            filter_fields(py, item.bits(), index)?;
+            filter_fields(py, item.bits(), owner, index)?;
         if string_from_bits(py, action).is_none() {
             let message = format!(
                 "action must be a string, not '{}'",
@@ -427,18 +555,39 @@ fn get_filter<'a, 'py>(
             return raise_exception(py, BuiltinExc::TypeError, &message);
         }
         let good_message = check_matched(py, message, text)?;
-        let good_module = check_matched(py, filter_module, module)?;
+        let good_module = check_module_matched(py, filter_module, module)?;
         let is_subclass =
             crate::builtins::type_ops::issubclass_runtime(py, category, filter_category)?;
         let line = i64::from(crate::builtins::numbers::index_c_int_from_obj(py, line)?);
         if good_message && is_subclass && good_module && (line == 0 || line == lineno) {
             let item = ExceptionValue::pin(py, item.bits());
-            return Some((ExceptionValue::pin(py, action), item));
+            return Some(Some((ExceptionValue::pin(py, action), item)));
         }
         index += 1;
     }
-    if exception_pending(py) {
-        return None;
+    (!exception_pending(py)).then_some(None)
+}
+
+/// CPython `get_filter`: the action of the first filter matching the
+/// warning, with that filter item; else the default action and `None`. The
+/// filters of the current context replace the list of the program.
+/// `None`: an exception is pending.
+fn get_filter<'a, 'py>(
+    py: &'a PyToken<'py>,
+    category: u64,
+    text: u64,
+    lineno: i64,
+    module: WarnedModule,
+) -> Option<SelectedAction<'a, 'py>> {
+    let (filters, owner) = match get_context_filters(py)? {
+        Some(filters) => (filters, "warnings._warnings_context _filters"),
+        None if crate::object::ops_sys::runtime_target_at_least(py, 3, 14) => {
+            (get_filters(py)?, "warnings.filters")
+        }
+        None => (get_filters(py)?, "_warnings.filters"),
+    };
+    if let Some(found) = search_filters(py, &filters, owner, category, text, lineno, module)? {
+        return Some(found);
     }
     let action = get_default_action(py)?;
     Some((action, ExceptionValue::adopt(py, MoltObject::none().bits())))
@@ -1062,6 +1211,7 @@ fn warn_explicit(
     registry: u64,
     source: u64,
 ) -> bool {
+    let _lock = StateLock::hold(py);
     if obj_from_bits(module).is_none() {
         return true;
     }
@@ -1125,7 +1275,12 @@ fn warn_explicit(
             Err(()) => return false,
         }
     }
-    let Some((action, item)) = get_filter(py, category.bits(), text.bits(), lineno, module) else {
+    let judged = if module_given || !crate::object::ops_sys::runtime_target_at_least(py, 3, 15) {
+        WarnedModule::Name(module)
+    } else {
+        WarnedModule::File(filename)
+    };
+    let Some((action, item)) = get_filter(py, category.bits(), text.bits(), lineno, judged) else {
         return false;
     };
     let action_text = string_from_bits(py, action.bits()).unwrap_or_default();
@@ -1137,9 +1292,12 @@ fn warn_explicit(
         "ignore" => return true,
         _ => {}
     }
-    // Every action but "always" records the location in the registry.
+    // Every action but "always", or "all" from 3.14, records the location in
+    // the registry.
+    let always = action_text == "always"
+        || action_text == "all" && crate::object::ops_sys::runtime_target_at_least(py, 3, 14);
     let mut already = false;
-    if action_text != "always" {
+    if !always {
         if let Some(registry) = registry {
             let marked = MoltObject::from_bool(true).bits();
             if !unsafe { dict_set_in_place(py, registry, key.bits(), marked) } {
@@ -1528,6 +1686,56 @@ pub(crate) fn molt_warnings_filters_mutated_attached_body(_py: &crate::PyToken<'
     crate::with_attached_entry_nopanic!(_py, _py, {
         filters_mutated(_py);
         MoltObject::none().bits()
+    })
+}
+
+/// `_warnings._filters_mutated_lock_held`, which replaces `_filters_mutated`
+/// from 3.14: the caller has the lock. As in CPython, the lock of another
+/// thread will do.
+pub(crate) fn molt_warnings_filters_mutated_lock_held_attached_body(
+    _py: &crate::PyToken<'_>,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        if !warnings_state(_py).lock.locked() {
+            let message = "warnings lock is not held";
+            return raise_exception(_py, BuiltinExc::RuntimeError, message);
+        }
+        filters_mutated(_py);
+        MoltObject::none().bits()
+    })
+}
+
+/// `_warnings._acquire_lock`.
+pub(crate) fn molt_warnings_acquire_lock_attached_body(_py: &crate::PyToken<'_>) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        acquire_state_lock(_py);
+        MoltObject::none().bits()
+    })
+}
+
+/// `_warnings._release_lock`.
+pub(crate) fn molt_warnings_release_lock_attached_body(_py: &crate::PyToken<'_>) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        if !warnings_state(_py).lock.release() {
+            let message = "cannot release un-acquired lock";
+            return raise_exception(_py, BuiltinExc::RuntimeError, message);
+        }
+        MoltObject::none().bits()
+    })
+}
+
+/// `_warnings._warnings_context`: the context variable that [`get_filter`]
+/// reads.
+pub(crate) fn molt_warnings_context_get_attached_body(_py: &crate::PyToken<'_>) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        state_object(_py, &warnings_state(_py).context, |py| {
+            let name = NameId::WarningsContextPrivate
+                .owned_bits(py)
+                .map(|bits| ExceptionValue::adopt(py, bits))?;
+            crate::builtins::contextvars::new_variable(py, name.bits(), None)
+                .map(|bits| ExceptionValue::adopt(py, bits))
+        })
+        .map_or_else(|| MoltObject::none().bits(), ExceptionValue::into_bits)
     })
 }
 
@@ -2073,8 +2281,14 @@ mod tests {
             let text = ExceptionValue::adopt(py, alloc_string_result(py, "text"));
             let action = |category: crate::BuiltinExc, module: &str| {
                 let module = ExceptionValue::adopt(py, alloc_string_result(py, module));
-                let (action, _) =
-                    get_filter(py, class(py, category), text.bits(), 3, module.bits()).unwrap();
+                let (action, _) = get_filter(
+                    py,
+                    class(py, category),
+                    text.bits(),
+                    3,
+                    WarnedModule::Name(module.bits()),
+                )
+                .unwrap();
                 string_from_bits(py, action.bits()).unwrap()
             };
             assert_eq!(
@@ -2198,8 +2412,14 @@ mod tests {
             let action = |category: crate::BuiltinExc, text: &str, module: &str, line: i64| {
                 let text = ExceptionValue::adopt(py, alloc_string_result(py, text));
                 let module = ExceptionValue::adopt(py, alloc_string_result(py, module));
-                let (action, _) =
-                    get_filter(py, class(py, category), text.bits(), line, module.bits()).unwrap();
+                let (action, _) = get_filter(
+                    py,
+                    class(py, category),
+                    text.bits(),
+                    line,
+                    WarnedModule::Name(module.bits()),
+                )
+                .unwrap();
                 string_from_bits(py, action.bits()).unwrap()
             };
             assert_eq!(

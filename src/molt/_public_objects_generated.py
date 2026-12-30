@@ -1424,6 +1424,24 @@ PUBLIC_OBJECTS: dict[str, PublicObjectIdentity] = {
         "_set_lazy_attributes",
         "_imp",
     ),
+    "molt_warnings_acquire_lock": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "_acquire_lock",
+        "_acquire_lock",
+        "_warnings",
+    ),
+    "molt_warnings_release_lock": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "_release_lock",
+        "_release_lock",
+        "_warnings",
+    ),
+    "molt_warnings_filters_mutated_lock_held": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "_filters_mutated_lock_held",
+        "_filters_mutated_lock_held",
+        "_warnings",
+    ),
 }
 
 # Public bindings whose call with exactly the intrinsic's positional arity is a
@@ -1667,6 +1685,9 @@ PUBLIC_DIRECT_CALL_BINDINGS: dict[str, str] = {
     "posix.get_blocking": "molt_os_get_blocking",
     "posix._create_environ": "molt_os_create_environ",
     "posix._clearenv": "molt_os_clearenv",
+    "_warnings._acquire_lock": "molt_warnings_acquire_lock",
+    "_warnings._release_lock": "molt_warnings_release_lock",
+    "_warnings._filters_mutated_lock_held": "molt_warnings_filters_mutated_lock_held",
 }
 
 
