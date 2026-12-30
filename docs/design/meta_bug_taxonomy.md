@@ -44,7 +44,7 @@ verdict is computed from anything but that authority.
 3. **[META] Leak detector aggregate → rate-of-growth** — `assert_no_leak_at_exit` 200K fixed ceiling (`metrics.rs:28`) launders bounded resurrection leaks. → per-object `alloc_epoch`; a bounded-leaker test MUST fail.
 4. **[META] Single-source object-death** — move `DEALLOC_COUNT` to the dealloc TAIL (after weakref_clear + interior free); `weakref.rs:199` `rc<=2` heuristic consults the DEALLOC authority instead.
 5. **[META] Dual-channel freshness** — emit the stale/provenance header into BOTH JSON and markdown from one emitter; `check_perf_freshness.py` checks both.
-6. **[META] Collective budget pool** for `molt_diff --jobs>1` (kills the parallel-contention FALSE-FAIL corrupting differential verdicts).
+6. **[META] Collective budget pool** for `molt_diff --jobs>1` (kills the parallel-contention FALSE-FAIL corrupting differential verdicts). Built for the landing gate; the farm comparison at one and N jobs is open (HF-1596, `landing_queue.md` "Changed-program comparison").
 7. **[CLASS] Finalizer-aware lifetime on the ownership lattice** (kills the resurrection-at-a-distance UAF class) — part of Spine-4 Outcome 1 (#23).
 8. **[CLASS] Repr-authority coherence audit** (`repr_audit()` before `lower_function_to_lir`: RawI64Safe⇒fits_inline_int47, FullDeopt⇒range-outside-inline) — part of int-unification (#20).
 9. **[CLASS] Per-lane coverage audit** (`repr_lane_coverage_audit.py`; not implemented yet).

@@ -285,6 +285,40 @@ admits two. The scheduler and the differential receive the same unit.
 The guard and item deadlines stay unchanged. The interrupted measurement
 is a lower bound. A complete guarded run is still required.
 
+**Changed-program comparison (2026-12-30, HF-1596).** The gate asks for one
+job per program. The host grants the jobs, by the same 14 GiB unit as the
+corpus. The verdict of a program must not depend on load. A parallel run
+could change it in these ways:
+
+| Cause | Before | Now |
+| --- | --- | --- |
+| A wall-time bound expires while the program waits for a CPU | a failed program | the bound runs on admitted time |
+| Two workers' result rows interleave in the one file | an unreadable row, no verdict | one write per program |
+| A lock wait reaches its bound | a compiler failure | infrastructure, no verdict |
+| The guard stops a tree for memory | a typed resource stop | the grant holds each tree's memory before it starts |
+
+The grant is the budget pool. Its owner is the gate, and it ends with the
+batch. A gate waits for its grant in the existing admission state.
+
+*Admitted time.* A bound exists to stop a hung program. Linux keeps the
+run-queue delay of each thread in `/proc/<pid>/task/<tid>/schedstat`. The
+worker reads it over its own tree at most four times a second. It subtracts
+from each interval the longest delay of any one thread. It charges at least the
+tree's CPU time divided by the CPUs of the host. So a blocked program is
+charged in full, and a guest with too many spinning threads still ends.
+The bounds keep their values. A `--deadline-s` suite deadline stays on wall
+time. A host that does not report the delay (macOS, Windows) runs a named
+comparison with one job.
+
+Admitted time does not remove two costs of sharing. Neighbours compete for
+memory bandwidth and caches while each thread runs. A job also waits for a
+shared product that another job builds, and that wait is charged to it. Alone,
+the program would build the same product inside the same bound.
+
+`--jobs 1` stays the parity authority. The registry line in
+`tools/REGISTRY.md` changes only after one host runs one program list at one
+job and at N jobs and gives the same verdict for each program.
+
 Subsequent batches use the same numbered receipt namespaces as retries and
 retain the original gate ordinals. Pytest
 writes JUnit beside each gate's logs, using its built-in `--junitxml` and xunit1
