@@ -243,9 +243,10 @@ fn module_entry_cannot_skip_parent_initialization() {
 }
 
 /// `-m` runs the module as `__main__`, and a second row describes the module
-/// that the import system found. A script has no such row.
+/// that the import system found. A script has no such row. The unit tests of
+/// the image builder check that the first row names the second.
 #[test]
-fn module_entry_adds_the_row_that_its_spec_names() {
+fn a_module_selector_adds_one_row() {
     let root = tempfile::tempdir().unwrap();
     let cwd = root.path().canonicalize().unwrap();
     let mut req = with_lib(request(&cwd, "print('ran')\n"));

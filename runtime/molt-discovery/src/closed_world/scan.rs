@@ -16,6 +16,7 @@
 //! definer's unit.
 
 use crate::SourceKind;
+use crate::symtable::BindingId;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
@@ -37,7 +38,6 @@ use crate::closed_world::transfer::{
     SourceCall, SourceClass, SourceElement, decorator_application, is_loaded,
 };
 use crate::facts::result::DemandPhase;
-use crate::symtable::LexicalName;
 use crate::tree::{ImportMode, Node, NodeId, SourceKey, Tree};
 use crate::value::Scalar;
 use molt_codegen_abi::NameId;
@@ -1320,7 +1320,7 @@ impl ImportInventory {
         };
         let mut nodes = Vec::new();
         let mut reads = Vec::new();
-        let mut definitions: HashMap<LexicalName, Vec<NodeId>> = HashMap::new();
+        let mut definitions = Vec::new();
         let track_lazy =
             extent == RegionExtent::ExecutedUnit && !table.scopes.deferred_globals.is_empty();
         visit_import_regions(
@@ -1335,11 +1335,7 @@ impl ImportInventory {
                 }
                 Node::FunctionDef {
                     is_async: false, ..
-                } if extent == RegionExtent::ExecutedUnit => {
-                    if let Some(name) = table.scopes.global(node) {
-                        definitions.entry(name).or_default().push(node);
-                    }
-                }
+                } if extent == RegionExtent::ExecutedUnit => definitions.push(node),
                 // The CFG distinguishes loads (including augmented targets) from stores.
                 Node::Name { id, .. }
                     if track_lazy && table.scopes.deferred_globals.contains(id.as_ref()) =>
@@ -1439,9 +1435,17 @@ impl ImportInventory {
 }
 
 /// The import candidates in the functions that the calls of an initializer can
-/// run, through the calls of those functions in turn. A call is followed when it
-/// reads a global that a `def` of the initializer writes. Calls of methods, class
-/// construction and decorators are not followed.
+/// run, through the calls of those functions in turn. A call of a plain name is
+/// followed to each `def` that can be the value of that name, whichever scope
+/// binds it. The order of the statements is not read, so a rebound name gives
+/// all its definitions.
+///
+/// These calls run imports too, and are not followed:
+/// - a method, or any other callee that is not a plain name;
+/// - a `def` under a second name: an assignment, a parameter or a result;
+/// - the construction of a class;
+/// - a decorator, and a special method that an operation calls;
+/// - a lambda, and the body of an `async def`.
 ///
 /// The result says which files a start can need. [`Ssa::initializer_call`]
 /// proves which definition a call reads, but only for a module-scope call
@@ -1452,36 +1456,56 @@ fn called_bodies(
     tree: &Tree,
     evaluation: &mut ModuleEvaluation<'_>,
     scopes: &ScopeTree,
-    mut definitions: HashMap<LexicalName, Vec<NodeId>>,
+    mut pending: Vec<NodeId>,
     initializer: &[NodeId],
 ) -> Vec<NodeId> {
     let mut called: Vec<NodeId> = Vec::new();
-    let mut calls = initializer.to_vec();
-    while let Some(call) = calls.pop() {
-        let Node::Call { func, .. } = tree.node(call) else {
-            continue;
-        };
-        let Node::Name { .. } = tree.node(*func) else {
-            continue;
-        };
-        let bodies = scopes
-            .global(*func)
-            .and_then(|name| definitions.remove(&name));
-        for definition in bodies.unwrap_or_default() {
+    // A called body can define a name that an earlier call reads, so each side
+    // of the join waits for the other.
+    let mut definitions: HashMap<BindingId, Vec<NodeId>> = HashMap::new();
+    let mut reads: HashSet<BindingId> = HashSet::new();
+    pending.extend_from_slice(initializer);
+    while let Some(node) = pending.pop() {
+        let mut bodies = Vec::new();
+        match tree.node(node) {
+            Node::FunctionDef { .. } => {
+                let Some(name) = scopes.symbols().written(node) else {
+                    continue;
+                };
+                if reads.contains(&name) {
+                    bodies.push(node);
+                } else {
+                    definitions.entry(name).or_default().push(node);
+                }
+            }
+            Node::Call { func, .. } if matches!(tree.node(*func), Node::Name { .. }) => {
+                for name in scopes.symbols().readable(*func) {
+                    reads.insert(name);
+                    bodies.extend(definitions.remove(&name).unwrap_or_default());
+                }
+            }
+            _ => {}
+        }
+        for definition in bodies {
             let Node::FunctionDef { body, .. } = tree.node(definition) else {
                 unreachable!("only function definitions were selected");
             };
             let region =
                 execution_regions(tree, evaluation, body, false, scopes.annotation_execution);
             for (node, phase) in region {
-                if phase == RegionPhase::Evaluate
-                    && matches!(
-                        tree.node(node),
-                        Node::Import { .. } | Node::ImportFrom { .. } | Node::Call { .. }
-                    )
-                {
-                    called.push(node);
-                    calls.push(node);
+                if phase != RegionPhase::Evaluate {
+                    continue;
+                }
+                match tree.node(node) {
+                    Node::Import { .. } | Node::ImportFrom { .. } => called.push(node),
+                    Node::Call { .. } => {
+                        called.push(node);
+                        pending.push(node);
+                    }
+                    Node::FunctionDef {
+                        is_async: false, ..
+                    } => pending.push(node),
+                    _ => {}
                 }
             }
         }
@@ -2316,7 +2340,7 @@ fn call_import_transfers(
         }];
     };
     // Relative requests require the caller's import-state transfer.
-    if bound.candidate_level(evaluation) != Some(CandidateLevel::Known(0)) {
+    if bound.candidate_level(evaluation) != Some(0) {
         return Vec::new();
     }
     // Level zero never consults package metadata. Even a live globals
@@ -3186,17 +3210,10 @@ impl Projector<'_, '_, '_> {
             _ => None,
         };
         let dunder = callable.behavior == ImportBehavior::Dunder;
-        // An unproven level can be zero, so the absolute files stay possible.
-        let (level, level_known) = match bound.candidate_level(self.evaluation)? {
-            CandidateLevel::Known(level) => (level, true),
-            CandidateLevel::Unproven => (0, false),
-        };
+        let level = bound.candidate_level(self.evaluation)?;
         let members = bound.fromlist(self.evaluation);
-        let complete = level_known
-            && !files_only
-            && !bound.requires_runtime_binding
-            && name.is_some()
-            && members.complete;
+        let complete =
+            !files_only && !bound.requires_runtime_binding && name.is_some() && members.complete;
         let globals = bound.role(ImportArgumentRole::Globals);
         let package = bound.role(ImportArgumentRole::Package);
         let mut request = ImportRequest {
@@ -3301,7 +3318,6 @@ impl Projector<'_, '_, '_> {
         // A dynamic fromlist admits both return shapes independently of
         // file retention. An uncertain name never publishes a binding.
         if let Some(name) = name
-            && level_known
             && level == 0
             && !name.is_empty()
             && !name.starts_with('.')
@@ -3339,13 +3355,6 @@ enum ImportOperand {
     Expanded,
 }
 
-/// The `level` of one import call.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CandidateLevel {
-    Known(u32),
-    Unproven,
-}
-
 /// A call's operands bound to their import roles.
 pub(crate) struct BoundImportCall {
     roles: Vec<(ImportArgumentRole, NodeId)>,
@@ -3379,18 +3388,15 @@ impl BoundImportCall {
     }
 
     /// An empty expansion witnesses the default level, but never proves it.
-    /// `None` is a level that every import refuses.
-    fn candidate_level(&self, evaluation: &mut ModuleEvaluation<'_>) -> Option<CandidateLevel> {
-        let level = match self.operand(ImportArgumentRole::Level) {
-            ImportOperand::Omitted | ImportOperand::Expanded => 0,
-            ImportOperand::Explicit(node) => match evaluation.value(node) {
-                None => return Some(CandidateLevel::Unproven),
-                Some(Scalar::Int(level)) => u32::try_from(level.as_i64()?).ok()?,
-                Some(Scalar::Bool(level)) => u32::from(level),
-                Some(_) => return None,
+    fn candidate_level(&self, evaluation: &mut ModuleEvaluation<'_>) -> Option<u32> {
+        match self.operand(ImportArgumentRole::Level) {
+            ImportOperand::Omitted | ImportOperand::Expanded => Some(0),
+            ImportOperand::Explicit(node) => match evaluation.value(node)? {
+                Scalar::Int(level) => u32::try_from(level.as_i64()?).ok(),
+                Scalar::Bool(level) => Some(u32::from(level)),
+                _ => None,
             },
-        };
-        Some(CandidateLevel::Known(level))
+        }
     }
 
     pub(crate) fn role(&self, role: ImportArgumentRole) -> Option<NodeId> {
