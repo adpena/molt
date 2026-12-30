@@ -517,9 +517,10 @@ finds an extension by its file name. The cost of a missed import is not measured
 ## 15. The loader of a compiled module (HF-1233, HF-534, HF-1407, 2026-12-29)
 
 **Status.** Design only. No code and no Molt run. It replaces the design of 2026-12-25. Two critics with
-no context read it in turn. Each said: sound with changes. The owner approved the recommendations on
-2026-12-29 (15.9). Text that needs a new yes is marked PROPOSED. "Probed" means that I ran CPython
-3.12.16, 3.13.18, 3.14.10 and 3.15.2. Every statement about Molt comes from its source, at
+no context read it in turn, and a third one attacked the `linecache` part. Each said: sound with
+changes. The owner approved the recommendations on 2026-12-29 at 21:15 CT, and P1 to P7 at 21:39 CT
+(15.9). The review came later. Text that needs a new yes is marked PROPOSED. "Probed" means that I ran
+CPython 3.12.16, 3.13.18, 3.14.10 and 3.15.2. Every statement about Molt comes from its source, at
 `lane/native-typing-ast-3` cf90f0999d.
 
 **The wrong result.** `json.__spec__.loader` is an instance of `BuiltinImporter`. CPython gives
@@ -590,7 +591,7 @@ except where the table says "Molt".
 | `get_filename` | the path; `ImportError` for another name | absent | absent | absent | the path |
 | `create_module` | None | None | the module | a new module with `__file__` | the module |
 | `exec_module` | runs the file. Molt: the compiled body | does nothing | does nothing when initialized | runs the code. Molt: the compiled body | runs the init |
-| `get_source` | the text of the file. Molt: only the text that the build compiled | `''` | None | None | None |
+| `get_source` | the text of the file. Molt: only from the bytes that the build compiled | `''` | None | None | None |
 | `get_source`, no file | `ImportError` from `FileNotFoundError` | - | - | - | - |
 | `get_data` | the bytes of the file now; `FileNotFoundError` without it | absent | absent | absent | as for source |
 | `get_code` | a code object. Molt: one fixed refusal | a code object. Molt: open, 15.10 | None | a code object. Molt: the same refusal | None |
@@ -601,44 +602,151 @@ file of an imported module and made its function fail. On the four versions, the
 `inspect.getsource` show the new text, not the code that ran. A compiled program would have the fault
 more often, because its body never comes from the file.
 
-The rule (PROPOSED, rows P4 and P5 of 15.9; the approval covers the absent file):
+**The rule.** `get_source` is strict. Each display shows the file as CPython does. When the runtime
+itself prints a line of a changed file, it also says so once. This is rank 1 of the adversarial review
+of 2026-12-29. It needs new words for P2 and P5 (PROPOSED, 15.9).
 
-- **The identity** is the SHA-256 of the raw bytes of the source. The build has it already:
-  `PythonSourceSnapshot._sha256` in the driver and `SourceCapture::sha256` in the Rust route. The
-  registry row gets it, 32 bytes for each row with a source file. No second authority computes a digest
-  (V1-15). The row has no digest today.
-- **`SourceLoader.get_source`** becomes a native member. It calls `self.get_filename(name)` and
-  `self.get_data(path)`, as the pinned one does. If the image has a row for that path and name, it
-  hashes the bytes that it received and compares. If they are equal, it decodes the same bytes with the
-  pinned `decode_source`. It never reads the file twice, so the file cannot change between the check and
-  the text. If they differ, it raises `ImportError`, as it does for an absent file. A file without a row
-  is not code of this program. For it, the text comes back as in CPython.
-- **Lazy.** An import computes no hash. One call of `get_source` costs one read and one SHA-256 of the
-  file. A program that never asks pays only the 32 bytes.
-- **Raw bytes, not text.** A checkout that rewrites line ends has other bytes, so it shows no source. A
-  second identity over normalized text would show it, and two identities for one source are a worse
-  regret.
-- **`get_data`** stays a plain read of a path, under the capability policy. It says nothing about the
-  module.
+**`linecache` stays the pinned text.** It opens an existing file itself and asks the loader only when
+`os.stat` fails (probed on the four versions). An earlier text of this page patched it. The review
+showed that no patch there is complete: `trace`, `pdb`, `pydoc` and `tabnanny` call `tokenize.open`
+themselves, and 3.14 and 3.15 also read ZIP archives (`_read_from_archive`). It also showed the price:
+one added comment hid 20 source lines that were still correct. So this design has no patch and needs no
+patch subsystem.
 
-**`linecache` does not ask the loader when the file exists.** The pinned `updatecache` calls `os.stat`
-and `tokenize.open` itself. It asks `get_source` only when the file is absent. I gave a module a loader
-whose `get_source` raises `ImportError`: with the file present, `linecache` still returned the text of
-the file (probed on the four versions). So the rule needs one native function, `admitted_source(path)`,
-with three callers: `get_source`, the native traceback (`traceback_source_span_native` opens the file
-today, without a check), and `linecache`. The last one needs a patch at the one `tokenize.open` line of
-each pinned `linecache.py`. For a path without a row, the patch does what CPython does.
+**One mechanism: the row holds the identity, and one native function reads the file.**
 
-What a user then sees for a frame or a function of a compiled module:
+- **The identity** is the SHA-256 and the size of the raw bytes that the build captured. One authority
+  holds it: `PythonSourceSnapshot` in the driver (`content`, and `sha256` over it) and `SourceCapture`
+  in the Rust route (`sha256()` and the size of its generation). The registry writer copies it. Nothing
+  computes a second one (V1-15).
+- **Which rows.** The row of a module that the build took from a source file of the program. It costs 40
+  bytes. A row of the bundled library, a row without a file, a built-in row and a frozen row hold none.
+- **A source without a capture.** `filesystem/image.rs` passes `capture: None` for a source that needed
+  the codec authority. Its row has a file and no identity, so `get_source` refuses it. A build that can
+  capture those bytes ends this case.
+- **The function** takes a path and returns the verified bytes or one closed reason, a Rust enum. It
+  opens the file once and requires a regular file on the open descriptor. It opens without blocking, so
+  a FIFO cannot stop it. It compares the size, reads at most the size plus one byte into a buffer,
+  hashes that buffer and returns that same buffer. `SourceCapture::read_source` has this shape. It does
+  not map the file, because a mapped file can shrink and fault.
+- **The invariant.** Let B be the bytes of the build and R the bytes of the one read. If the function
+  returns bytes, then H(R) = H(B), and the text is `decode(R)`. No second read exists, so no change can
+  come between the check and the text.
+- **The path** finds its row through `ModuleRegistry::source_at`: first by spelling, then by file
+  identity. `q.py`, `./q.py` and a path through a symbolic link then reach the same row. That function
+  takes a module name too. The display has only a path, so it needs a form without the name. This form
+  scans only the rows that hold an identity.
+- **Errors.** A Python caller sees only `OSError`. `updatecache` lets a `RuntimeError` escape.
 
-| The file on this machine | `get_source` | Traceback, `linecache.getlines` | `inspect.getsource` |
+| Reason | `get_source` | A native traceback or warning |
+| --- | --- | --- |
+| no row | not code of this program: the pinned body runs, as in CPython | reads the file as CPython does |
+| no identity on the row | `ImportError` | the same, with no notice, because nothing can compare |
+| absent | `ImportError` | no source line, as in CPython |
+| not a regular file | `ImportError` | no source line. CPython blocks on a FIFO (probed) |
+| size differs | `ImportError` | the line of the file now, and the notice |
+| bytes differ | `ImportError` | the line of the file now, and the notice |
+| read failed, or the capability is missing | `ImportError` | no source line |
+
+The order for this page named six reasons. "No identity" and "the capability is missing" are mine:
+without them, a caller cannot tell these cases from a changed file.
+
+**`SourceLoader.get_source`** becomes a native member. It calls `self.get_filename(name)`, then the
+function. It decodes the bytes with the pinned `decode_source`. A refusal is `ImportError` from the
+`OSError`, as in the pinned body for an absent file. For a class with its own `get_data`, it calls that
+method, as CPython does, and compares the bytes that it received. `get_data` itself stays a plain read
+of a path, under the capability policy.
+
+**The displays of the runtime.** Three paths print a source line without `linecache`: the uncaught
+traceback (`display` in `main_exit.rs`, through `traceback_source_span_native`), the native warning
+(`warning_source_line` in `warnings_ext.rs`), and an exception without a traceback object
+(`format_single_exception` in `exception_payload.rs`). The other callers of that reader, as for an
+unraisable error, follow the same rule. For "size differs" or "bytes differ", each shows the file as it
+is now, and the runtime writes one line, once in the process:
+
+`molt: source changed since the build: PATH; rebuild`
+
+- **Where it goes.** To descriptor 2, on its own line, before the traceback or the warning. It does not
+  go through `sys.stderr`, so a program that captures its own `sys.stderr` reads CPython's text and
+  nothing more. `display` builds its whole text before it writes. So a notice at the first "differs"
+  comes first, with no extra state. When `sys.stderr` is None, `display` builds no text, so no notice
+  comes.
+- **Why before.** `stderr_matches` (`tools/compat/comparison.py`) reads the last line of the form `Name:
+  text` in the modes `traceback`, `exception` and `exception_signature`. The notice has that form. I ran
+  that function on both orders. After the traceback, the notice becomes the "exception" `molt` and the
+  comparison fails. Before it, the comparison passes. The review says that these modes ignore the line.
+  That is true only for this order, and not for a warning with no exception after it. Mode `ignore`, the
+  default, accepts all. Modes `match` and `exact` see the line.
+- **When it can come.** Only when a file at that path has other bytes. A shipped program whose files are
+  absent gets "absent", so it never prints the notice. A customer's machine with another file at the
+  same path does get it.
+- **One line only.** It names the first changed file. A second changed file gets no line.
+- **What it does not cover.** `logging`, `traceback.print_exc()` and `warnings` in Python read through
+  `linecache`. They show the new line with no notice, as CPython does.
+- **Decoding.** The display must decode as `tokenize.open` does, with the cookie and the byte order
+  mark. Today it accepts UTF-8 only, so a Latin-1 file shows no line (by reading).
+
+What a user then sees for a compiled module:
+
+| The file on this machine | `get_source` | Traceback, warning, `linecache` | `inspect.getsource` |
 | --- | --- | --- | --- |
 | absent, and always for the bundled library | `ImportError` | no source line, `[]` | `OSError` |
 | the bytes of the build | the text | the line | the text |
-| other bytes | `ImportError` | no source line, `[]` | `OSError` |
+| other bytes | `ImportError` | the line of the file now, as in CPython; a native display adds the notice | the text of the file now, as in CPython |
 
-CPython gives the first row too when the file is absent (probed). One traceback reads and hashes each
-file once, not once for each frame.
+**The verdict cache.** The display needs only the answer "same" or "differs", so it keeps that answer.
+`get_source` never uses the cache: it hashes the bytes that it returns.
+
+- **Key:** device, inode, size and modification time of the open file. An edit that keeps all four can
+  lose a notice. It cannot make `get_source` return a wrong text.
+- **Owner:** the runtime state. **Bound:** one entry for each row that holds an identity; a new key
+  replaces the entry. **End:** the shutdown of the runtime.
+- **Size first.** Most edits change the size, so they cost one `fstat` and no hash. After the notice, no
+  display hashes for it again.
+
+The review measured one file of 73 KB on this Mac, with a warm page cache:
+
+| Step | Time |
+| --- | --- |
+| Read | 13-17 µs |
+| Decode and split | 62-77 µs |
+| SHA-256 in hardware | 23-26 µs (2.8-3.2 GB/s) |
+| SHA-256 in software | 128-135 µs (0.55 GB/s) |
+
+- A traceback over 12 files (882 KB) costs CPython 1.0-1.4 ms. The hash adds about 0.3 ms, or 1.6 ms in
+  software.
+- A native warning shown 10^6 times from that file would cost about 36 s without the cache: 13 µs of
+  read and 23 µs of hash each. The cache removes the 23 s of hash. The 13 s of read stay, because this
+  display opens the file each time today. The default filter shows a warning once for each place.
+- Start and import compute no hash and make no `stat`.
+
+**The capability.** Today the native reader needs no grant for a path in the list of
+`molt_register_compiled_sources`, and `fs.read` for another path. `linecache` needs `fs.read` for
+`os.stat`. So the two disagree on an unchanged file in a program without the grant. The native reader
+must need `fs.read` too.
+
+- **The price.** `docs/CAPABILITIES.md` says that `molt build` and `molt run` give no authority by
+  default. Then a default program loses the source lines that its uncaught traceback shows today.
+  `tests/cli/test_cli_import_collection.py` (line 9349) states today's rule.
+- **An open choice for the integrator.** The other rule is: verified bytes of the program's own source
+  need no grant, for the native reader and for `get_source`. When `os.stat` fails, `linecache` asks
+  `get_source`, and `traceback` gives it the globals of the frame. So both tracebacks would show an
+  unchanged line without the grant and without a patch, and neither would show a changed file.
+  `warnings` gives no globals, so its line would still differ. I recommend this rule, because the
+  default traceback keeps its lines. It needs its own check against the capability contract.
+
+**A second table of program paths goes.** `molt_register_compiled_sources` gives the runtime a list of
+source paths. The registry has those paths. Slice 3 deletes the function and everything that feeds or
+reads it (15.7).
+
+**The build pays a relink.** The registry blob holds the identity. So an edit of one comment changes the
+blob, and the program links again, even if no code changed. Relocatable program objects (0025, lines
+113-118) can move the identity into the object of its module. Then the edit replaces one small object
+and leaves the registry blob alone. The binary still changes, so the link does not go away.
+
+**Raw bytes, not text.** A checkout that rewrites line ends has other bytes. `get_source` refuses it,
+and a native display gives the notice. An identity over normalized text would accept it, and two
+identities for one source are a worse regret.
 
 An option of the build that puts the source text in the binary can come later. It would give the second
 row on each machine. This page does not design it.
@@ -1086,7 +1194,8 @@ which `linecache` imports itself on the four versions.
 | Kind, origin, package flag of a row | the image route, as today |
 | `Frozen` flag and original name of a row | `image_program.rs`, from the stdlib manifest of the release |
 | The program directories of `sys.path` | the build, from its ordered search roots |
-| The source identity of a row | the build, from the captured source |
+| The source identity of a row, digest and size | the build, from the captured source (`PythonSourceSnapshot`, `SourceCapture`) |
+| Whether a file still has the bytes of its row | the one native function of 15.2 |
 | The directory index | the registry, from the rows |
 | `__loader__` of a module | `_init_module_attrs` for a found module; `admit_initialization_spec` for one that the runtime makes |
 | `__loader__` of a script | `publish_script_metadata` |
@@ -1129,11 +1238,45 @@ It deletes:
 - the `call = "PrivateSetup"` step and the loop that it runs;
 - in this page, the `FrozenImporter` paragraph of 3.1.
 
-**Slice 3: the source identity (V1-15).** Only if P4 gets a yes. It holds the digest on the row, the
-native `get_source`, `admitted_source`, the check of the native traceback, and the patch of `linecache`
-if P5 gets a yes. Before it, a changed file still shows its new text, as today and as in CPython.
+**Slice 3: the source identity (V1-15).** It is one mechanism (15.2): the digest and the size on the
+row, the one native function, the strict `get_source`, the notice of the native displays and the verdict
+cache. It patches no pinned file. It waits for the owner's answer on P2, P4 and P5 (15.9), because the
+approved P5 says the opposite for a display. Before it, a changed file shows its new text, as today and
+as in CPython.
 
-It deletes the direct open of a program file in `traceback_source_span_native`.
+It deletes:
+
+- the direct open of a program file in `traceback_source_span_native`;
+- `molt_register_compiled_sources` with its state `COMPILED_SOURCES` and its entries in
+  `runtime/native_launch_abi.toml` and `runtime/runtime_abi.toml`;
+- its three producers: the native stub (`src/molt/cli/native_main_stub.py`), the JIT launch
+  (`runtime/molt-jit/src/launch.rs`), and the path list `compiled_source_paths` that the launch plan and
+  the link and backend pipelines carry to both. The first two are the only calls that I found. I found
+  none for WASM;
+- its one reader, `is_compiled_source`;
+- the tests that state the old table, in `runner_launch.rs`, `test_cli_import_collection.py`,
+  `test_cli_native_main_stub_authority.py` and `test_jit_run_tier.py`. Four more tests only pass the
+  list and lose that argument: `test_link_fingerprints.py`, `test_gen_native_launch_abi.py`,
+  `test_cli_backend_output_pipeline_authority.py` and `test_cli_runtime_callable_symbols_authority.py`.
+
+**The lane `lane/caret-anchor-records` (HF-1416, not landed) uses the same identity.** It stores the
+caret anchors that the build computed. It must know whether the file still has the text of the build.
+For that it has its own 32-bit FNV-1a digest over normalized text. Two digests for one file break V1-15.
+The rule: its printer asks the function of 15.2. "Same" uses the record. "Differs" parses the text in
+hand, as the lane does now. Its commit "Print a changed or shortened source file as CPython prints it"
+agrees with the display rule of this page.
+
+After the change, that lane loses:
+
+- `source_text_digest` in `molt-codegen-abi/src/caret_anchor.rs`, and the four digest bytes at the start
+  of each records object with their reader `source()`;
+- the stored digest, `digest()` and `text_digest()` in `molt-discovery`;
+- `SourceDigests` and `traceback_source_digest_native` in `ops_sys_traceback.rs`. The verdict cache does
+  their work;
+- the records object of a code object without an anchor, which commit fd2a07f17b added to carry the
+  digest. This holds only if the printer can still tell "no anchor" from "no record".
+
+A checkout with other line ends then parses instead of using the record. The print is the same.
 
 **Slice 4: the code object of a module.** It comes after HF-1546, and it needs P7. The direct entry for
 a known name of `run_module` needs neither. It can come first.
@@ -1160,8 +1303,18 @@ slice, except where the table says green.
 | 11 | No line of `_bootstrap_external` runs | a count of its initializer in the program of kill line 1 | green today; a mutant that keeps the read in `code_of_loader` must fail |
 | 12 | A static C extension that starts without a spec keeps its spec, and `load_module` of each importer to 3.14 | new `static_extension_spec`: a program with one linked static extension | green today; a mutant that asks the narrow `BuiltinImporter` must fail |
 | 13 | The Windows spelling | `image_hook_asks_the_exact_spelling` | no image finder exists. A mutant that makes the path absolute first must fail |
-| 14 | A program changes its own source file and then calls `get_source`, prints a traceback and calls `inspect.getsource` | new `importlib_source_identity`, slice 3, with a declared difference from CPython | the new text appears |
+| 14 | After an edit of its source file, `get_source` raises `ImportError`; the uncaught traceback, a native warning, `linecache` and `inspect.getsource` print what CPython prints; the notice comes once, before the traceback | new `importlib_source_identity`, slice 3. A test builds a temporary copy, edits it, then runs. The notice and the `ImportError` are declared differences | `get_source` gives the new text, and no notice comes |
+| 14a | The same edit with an equal size, one of a changed comment only, and one that restores the bytes | the same test | the same. A mutant that compares only the size must fail |
+| 14b | The sources are removed after the build, as on a customer's machine | the same test | `get_source` raises today too. A mutant that prints the notice for an absent file must fail |
+| 14c | A FIFO and a directory at the path | the same test, with a time limit | the native reader opens the FIFO and blocks, by reading |
+| 14d | `./q.py`, a symbolic link and `x/../x/q.py` reach the row | a native test of the function | no function exists. A mutant that compares only the spelling must fail |
 | 15 | `run_module` with a known name builds no code object and no second body | new `runpy_known_module`, slice 4, and the build report | `run_module` ends with `ImportError`, by reading |
+
+The differential harness builds the tracked file in place and has no step between build and run. A
+program that edits its own source would change the checkout. So program 14 works on a temporary copy.
+Farm tests always have the sources present, so only 14b sees the shipped case. A changed module in a ZIP
+archive stays with V1-15: on 3.14 and 3.15 `linecache` shows the new text of the archive, and on 3.12
+and 3.13 it shows none (probed with a loader that refuses).
 
 Donor program 6 waits for 34 of its 80 C modules (HF-1336). Its other imports report each failure alone.
 `stdlib/importlib_meta_path_member_demand` and the turtle program of HF-1233 must stay or become green.
@@ -1190,8 +1343,11 @@ approved". That approves:
 - **`get_source` without the file:** `ImportError`. The binary holds no source text.
 
 At 21:17 the owner asked what a world class team would do and why, and which regrets it would see in
-advance. 15.11 answers. That answer changes some words. Each such place is in the second table and is
-marked PROPOSED. It needs a new yes.
+advance. 15.11 answers. That answer changed some words, as P1 to P7 below.
+
+At 21:39 CT the owner approved P1 to P7: "All". Then the owner ordered an adversarial review of the
+`linecache` part. The review changes P2, P4, P5 and P6. The last table has the new words. The owner has
+not seen them.
 
 The rows change no contract yet. "Lines" are of
 `docs/spec/areas/compat/contracts/import_system_contract.md` on this branch, then on `origin/main` at
@@ -1216,7 +1372,8 @@ The rows change no contract yet. "Lines" are of
 | --- | --- | --- | --- | --- | --- |
 | 9 | 275-276 and 303-304; 255-256 and 283-284. Also 0025, 105-108; the same | "Molt has no frozen bytecode, so `FrozenImporter.find_spec` returns `None`." and "`__file__`, `__spec__.origin`, a package's `__path__` and every `co_filename` report the module's logical source path." and, in 0025, "One rule keeps `co_filename == __file__ == __spec__.origin`, as for CPython's non-frozen stdlib" | "Molt has no frozen bytecode. `FrozenImporter.find_spec` describes `_frozen_importlib`, `_frozen_importlib_external` and `zipimport`, which CPython always freezes, and the compiled body runs." The second sentence stays, then: "The origin of a built-in module is `built-in`, and that of a frozen module is `frozen`." 0025 gets the clause: "The origin of a frozen module is `frozen`." | CPython reports it in each mode (probed). HF-1402. | Nothing that a program is likely to read. |
 
-**PROPOSED, not approved.** Each row needs a new yes.
+**P1 to P7, approved at 21:39 CT.** These sentences stay in force until the owner answers on the next
+table.
 
 | # | Place | Old sentence | New sentence | Reason | What a user loses |
 | --- | --- | --- | --- | --- | --- |
@@ -1228,11 +1385,23 @@ The rows change no contract yet. "Lines" are of
 | P6 | `tools/ecosystem/dynamism_features.json`, D13, `tracking`; its generated matrix and design 24, line 274, repeat it | "doc 24 verified-subset policy boundary (LANE A.5) — permanent exclusion, no conversion arc; AOT binary has no source object. Tracked as a documented design exclusion, not a gap." | "`inspect.getsource` gives the text when the file of the module has the bytes that the build compiled, and raises `OSError` otherwise. HF-383 tracks the gap. The other source and frame reflection stays excluded." | The row excludes `inspect.getsource` for ever. HF-383 calls the same thing a gap, and the approved `get_source` makes it work when the file is there. | Nothing. |
 | P7 | contract 0216, after "Any other text raises `NotImplementedError`." Needed for slice 4 only | None. | "A code object that the build compiled also runs: `get_code` of a source loader returns the code object of its module, and `eval` and `exec` run its body in the namespaces of their call." | The contract speaks only of source texts. | Nothing. |
 
-I recommend all seven. P5 is the one with a price. The patch rules of the stdlib plan
-(`docs/spec/areas/compat/plans/stdlib_source/provider.md`, "Patch format and provenance") admit a patch
-only for a rule of the verified subset. The stale line is CPython's own behaviour, so the patch needs
-the owner's word. Without P5, `linecache` keeps CPython's fault and the native traceback does not, so
-the two can disagree.
+**After the adversarial review (not yet put to the owner). PROPOSED, not approved.** P1, P3 and P7
+stand. These four rows need a new yes.
+
+| # | Old sentence, approved | New sentence | Reason | What a user loses |
+| --- | --- | --- | --- | --- |
+| P2 | "A shipped program must not need a file from the machine that built it. It shows the text of a program file only if the bytes are those that the build compiled." | "A shipped program must not need a file from the machine that built it. When the runtime itself prints a line of a program file whose bytes are not those that the build compiled, it says on stderr, once in each run, that the source changed." | The old rule hides lines that are still correct, and no patch can make it complete. | A traceback after an edit can show a wrong line, as in CPython. |
+| P4 | "`get_source` of a compiled module returns a text only if the bytes of the file are those that the build compiled. Otherwise it raises `ImportError`." | "`get_source` of a compiled module that the build took from a source file returns a text only if the bytes it read are those that the build compiled. Otherwise it raises `ImportError`. ZIP loaders follow V1-15." | "The bytes it read" forbids a check of one read and a text from another. The scope leaves out archives, which this design does not serve. | Nothing more than the approved text. |
+| P5 | "A traceback, `linecache` and `inspect` follow the same rule for the file of a compiled module." | Withdrawn. In its place: "`linecache`, `traceback` and `inspect` read the file as CPython does." | The old rule needs a patch of four pinned files, and the patch has holes: other library modules open the file themselves, and 3.14 and 3.15 read archives. | A changed file shows its new text, as in CPython. |
+| P6 | "`inspect.getsource` gives the text when the file of the module has the bytes that the build compiled, and raises `OSError` otherwise. HF-383 tracks the gap. The other source and frame reflection stays excluded." | "`inspect.getsource` reads the file of the module, as in CPython, and raises `OSError` when the file is absent. HF-383 tracks the gap. The other source and frame reflection stays excluded." | It follows P5. The old text also promised too much: on 3.12, `inspect` finds a class with `ast.parse` (probed; 3.13 to 3.15 do not), and Molt lacks the `_ast` nodes for that (HF-1493). | Nothing. |
+
+P4, P5 and P6 have the words of the review. P2 has mine. The review wrote: "When it shows a line of a
+program file whose bytes are not those that the build compiled, it says once on stderr that the source
+changed." That promises too much. `logging` and `traceback.print_exc()` show such a line through the
+pinned `linecache`, and no notice comes. The review says so itself.
+
+I recommend all four. If the owner keeps the approved P5, the holes above must be closed before slice 3
+can land.
 
 Row 4 is the one new difference from CPython that the core design makes. The other design leaves
 `pkgutil` wrong.
@@ -1250,6 +1419,9 @@ Row 4 is the one new difference from CPython that the core design makes. The oth
 - HF-1233 and HF-1407: they close with slice 1, because `site` and `os` then have their end state.
 - HF-1541: closes with slice 1, if the owner of the row accepts 15.3.
 - HF-1546: slice 4 needs it.
+- HF-1416: `lane/caret-anchor-records` is not landed and has a second digest of the source. It must take
+  the identity of the row (15.7). The integrator holds that lane.
+- HF-1493: `inspect.getsource` of a class on 3.12 needs `ast.parse`.
 - V1-15: slice 3 puts the source identity on the registry row. The row also asks for a check before
   execution when a loader supplies the bytes itself. ZIP archives and loaders with their own `get_data`
   are that case. The identity of slice 3 serves it, and V1-15 keeps the work.
@@ -1307,7 +1479,8 @@ Correction of HF-1407. Replace "CPython returns None there and finds site with t
 **Not checked.** Any Molt run, instruction count, size or WASM result. Any Windows machine. Whether the
 global slots of a module body allow a second run in another namespace while the first module lives. What
 Molt's `compile` returns to a pinned caller. Which benchmarks print a loader field. The practice of
-other tools in 15.11.
+other tools in 15.11. The times of 15.2 on x86, Windows or WASM, or with a cold page cache; they are the
+review's, and I did not repeat them.
 
 ### 15.11 What a veteran team would do, and where this page follows it
 
@@ -1320,9 +1493,10 @@ Statements about other tools are general knowledge. I did not check them.
    (`-trimpath`) and Rust (`trim-paths`) learned that a build path in a shipped binary is a regret. This
    design adds no new path: `sys.path` repeats what `__file__` shows. When `__file__` becomes
    relocatable, `sys.path` must move with it. Followed if P3 gets a yes.
-3. **No text that differs from the running code.** A wrong line in a traceback costs more hours than a
-   missing one. A program must also not change its answers between the build machine and the customer's
-   machine, except from a text to no text. Followed if P4 and P5 get a yes.
+3. **Do not hide a line; say that it may be wrong.** gdb warns that the source is newer than the program
+   and still shows it. A caller that asks the loader for the source of this module gets the exact text
+   or an error. A display shows the file and gives the warning. Followed if P2 and P5 get their new
+   words.
 4. **A code object only on demand.** GraalVM Native Image asks the build which reflection it must keep.
    Here the flow solver answers, and the build report names the site that forced a second body. Followed
    (15.2).
@@ -1334,3 +1508,13 @@ Statements about other tools are general knowledge. I did not check them.
    not walk through them when nobody changed them. That is the direct call of 15.6.
 8. **What the next team inherits.** One table of rows answers the finder, the loader, the listing, the
    source identity and later the package data. A new question gets a new column, not a new mechanism.
+
+**The threat model of the source identity.**
+
+- No attacker is in it. A person who can write the source file or the binary gains nothing from a wrong
+  line.
+- It detects accidents: an edit after the build, another checkout, rewritten line ends.
+- A good 64-bit hash would do. It is SHA-256 only because the build already has it.
+
+It is a developer feature. On another machine every path of the program is absent, so the check does
+nothing there. WASM without a preopened directory is the same.
