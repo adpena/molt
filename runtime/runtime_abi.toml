@@ -1752,14 +1752,14 @@ object_tag = 0x41
 type_tag = 0x54
 
 [generated_object_identity]
-fingerprint = "8d212906be2f83a9"
+fingerprint = "6b61f46c49975383"
 
 [namespace_storage]
 bindings = ["slots", "cells", "ready"]
 index_bytes = 4
 
 [class_shaped_storage]
-module_prefix = ["name_bits"]
+module_prefix = ["name_bits", "body"]
 instance_tail = ["dict_bits"]
 dict_subclass_tail = ["backing_bits", "instance"]
 typing_parameter_prefix = ["name", "covariant", "contravariant", "infer_variance", "bound", "constraints", "default_value", "evaluate_bound", "evaluate_constraints", "evaluate_default"]

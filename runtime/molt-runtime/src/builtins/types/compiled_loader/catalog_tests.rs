@@ -79,3 +79,35 @@ fn get_code_refuses_alike_for_every_file() {
     });
     std::fs::remove_file(source).expect("remove the source file");
 }
+
+/// `time` is a name of `sys.builtin_module_names`, but this test program has no
+/// body for it. An empty module would hide that.
+#[test]
+fn a_listed_builtin_without_a_body_is_not_found() {
+    let _transaction = crate::test_support::RuntimeTestTransaction::new();
+    crate::with_gil_entry_nopanic!(py, {
+        let name = dynamic_attr_name_bits(py, b"time").expect("module name");
+        let none = MoltObject::none().bits();
+        let importer = compiled_loader_builtin_class(py);
+        let spec = crate::builtins::types::alloc_module_spec(py, name, importer, none, none)
+            .expect("module spec");
+        let module = molt_importlib_importer_create_module_attached_body(py, spec);
+        assert!(obj_from_bits(module).is_none());
+        let raised = crate::molt_exception_last_pending_attached_body(py);
+        crate::molt_exception_clear_attached_body(py);
+        assert_eq!(
+            class_name_for_error(type_of_bits(py, raised)),
+            "ModuleNotFoundError"
+        );
+        assert_eq!(
+            crate::builtins::exceptions::format_exception_message(
+                py,
+                obj_from_bits(raised).as_ptr().expect("exception")
+            ),
+            "time module not found"
+        );
+        for bits in [raised, spec, name] {
+            dec_ref_bits(py, bits);
+        }
+    });
+}

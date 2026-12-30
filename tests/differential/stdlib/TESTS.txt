@@ -1214,6 +1214,7 @@ tests/differential/stdlib/import_spec_shape.py
 tests/differential/stdlib/importlib_abc_frozen_import_intrinsic.py
 tests/differential/stdlib/importlib_basic.py
 tests/differential/stdlib/importlib_bootstrap_second_run.py
+tests/differential/stdlib/importlib_builtin_module_bodies.py
 tests/differential/stdlib/importlib_cached_module_identity.py
 tests/differential/stdlib/importlib_compiled_namespace_metadata.py
 tests/differential/stdlib/importlib_default_finders_append_first.py

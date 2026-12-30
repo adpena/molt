@@ -2202,6 +2202,16 @@ pub(crate) unsafe fn module_name_bits(ptr: *mut u8) -> u64 {
     unsafe { (*ptr.cast::<ModulePayload>()).name_bits }
 }
 
+/// The registry row whose body fills this module object, and whether it has
+/// started. The module keeps the fact: no entry of `sys.modules` decides it.
+pub(crate) unsafe fn module_body(ptr: *mut u8) -> molt_codegen_abi::ModuleBody {
+    unsafe { (*ptr.cast::<ModulePayload>()).body }
+}
+
+pub(crate) unsafe fn set_module_body(ptr: *mut u8, body: molt_codegen_abi::ModuleBody) {
+    unsafe { (*ptr.cast::<ModulePayload>()).body = body }
+}
+
 pub(crate) unsafe fn module_dict_bits(ptr: *mut u8) -> u64 {
     unsafe { super::instance_dict_bits(ptr) }
 }
@@ -2771,6 +2781,7 @@ pub(crate) unsafe fn class_initialize_native_prefix_unpublished(
         unsafe {
             ptr.cast::<ModulePayload>().write(ModulePayload {
                 name_bits: MoltObject::none().bits(),
+                body: molt_codegen_abi::ModuleBody::EMPTY,
             });
         };
         return true;

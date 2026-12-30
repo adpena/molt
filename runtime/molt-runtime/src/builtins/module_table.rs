@@ -3426,24 +3426,57 @@ fn finish_import_state(py: &PyToken<'_>, table: &'static ModuleTable, id: u32) {
     }
 }
 
-/// Whether `module` is the module that the body of row `name` has completed.
-pub(crate) fn module_body_has_run(py: &PyToken<'_>, name: &str, module: u64) -> Result<bool, u64> {
-    let Some((id, table)) = module_registry()
-        .and_then(|registry| Some(registry.execution_target_id(registry.id_of(name)?)))
-        .zip(module_table(py))
-    else {
-        return Ok(false);
+/// Record on `module` that the body of row `id` fills it.
+fn set_module_body(module: u64, id: u32, entered: bool) {
+    if let (Some(ptr), Some(row)) = (
+        module_object(module),
+        NamespaceRegistryRow::new(id as usize),
+    ) {
+        let body = molt_codegen_abi::ModuleBody { row, entered };
+        unsafe { crate::object::layout::set_module_body(ptr, body) };
+    }
+}
+
+fn module_object(module: u64) -> Option<*mut u8> {
+    obj_from_bits(module)
+        .as_ptr()
+        .filter(|&ptr| unsafe { crate::object_type_id(ptr) } == crate::TYPE_ID_MODULE)
+}
+
+/// Name the built-in row whose body a new module waits for. False when the
+/// build linked no body for `name`.
+pub(crate) fn define_builtin_module(name: &str, module: u64) -> bool {
+    let Some(registry) = module_registry() else {
+        return false;
     };
-    if table.initialization().states[id as usize].load(Ordering::Acquire)
-        != ModuleLifecycleState::Ready
-    {
-        return Ok(false);
+    let id = registry
+        .id_of(name)
+        .map(|id| registry.execution_target_id(id))
+        .filter(|&id| {
+            registry.is_builtin(id)
+                && registry
+                    .row(id)
+                    .module_flags
+                    .contains(RegistryFlag::HasBody)
+        });
+    if let Some(id) = id {
+        set_module_body(module, id, false);
     }
-    let public = module_lookup(py, name)?;
-    if let Some(public) = public {
-        dec_ref_bits(py, public);
+    id.is_some()
+}
+
+/// The built-in body that `module` waits for, which the caller now runs. None
+/// for a module that `create_module` did not make, and for one whose body has
+/// started, as `_imp.exec_builtin` reads `md_def` and `md_state`.
+pub(crate) fn enter_builtin_body(module: u64) -> Option<&'static str> {
+    let registry = module_registry()?;
+    let body = unsafe { crate::object::layout::module_body(module_object(module)?) };
+    let id = body.row.index()? as u32;
+    if body.entered || !registry.is_builtin(id) {
+        return None;
     }
-    Ok(public == Some(module))
+    set_module_body(module, id, true);
+    Some(registry.name_of(id))
 }
 
 /// The canonical extension provider and its relocated extension thunk.
@@ -3718,6 +3751,7 @@ fn run_init_transaction_body(
     }
     if !exception_pending(_py) {
         let module = table.initialization().slots[idx].load(Ordering::Acquire);
+        set_module_body(module, id, true);
         // A failed step leaves its exception pending: the module fails as its
         // body would.
         let _ = complete_runtime_module(_py, &row, module);

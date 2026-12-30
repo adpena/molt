@@ -626,7 +626,9 @@ pub(crate) fn molt_importlib_importer_create_module_attached_body(
     _py: &crate::PyToken<'_>,
     spec_bits: u64,
 ) -> u64 {
-    use crate::builtins::module_table::{ModuleNamespaceRole, module_lookup, spec_name};
+    use crate::builtins::module_table::{
+        ModuleNamespaceRole, define_builtin_module, module_lookup, spec_name,
+    };
     crate::with_attached_entry_nopanic!(_py, py, {
         let none = MoltObject::none().bits();
         let Ok(name) = spec_name(py, spec_bits) else {
@@ -636,10 +638,10 @@ pub(crate) fn molt_importlib_importer_create_module_attached_body(
         let provided = crate::builtins::platform::builtin_module_names(
             crate::object::ops_sys::runtime_target_minor(py),
         );
-        let Some(text) = text.filter(|text| {
-            provided.contains(&text.as_str())
-                || catalog_row(py, text).is_some_and(|row| row.is_builtin)
-        }) else {
+        let is_builtin = |text: &str| {
+            provided.contains(&text) || catalog_row(py, text).is_some_and(|row| row.is_builtin)
+        };
+        let Some(text) = text.filter(|text| is_builtin(text)) else {
             let mut message = crate::format_obj(py, obj_from_bits(name.bits())).into_bytes();
             if exception_pending(py) {
                 return none;
@@ -663,7 +665,22 @@ pub(crate) fn molt_importlib_importer_create_module_attached_body(
                 Err(error) => return error,
             }
         }
-        module_of_spec(py, name.bits())
+        let module = module_of_spec(py, name.bits());
+        if exception_pending(py) {
+            return none;
+        }
+        let module = crate::builtins::exceptions::ExceptionValue::adopt(py, module);
+        if define_builtin_module(&text, module.bits()) {
+            return module.into_bits();
+        }
+        // The name is one of `sys.builtin_module_names`, but the build linked no
+        // body. An empty module would hide that. 3.15 has this error for a
+        // listed name without an initializer.
+        crate::builtins::exceptions::raise_module_not_found(
+            py,
+            format!("{text} module not found").as_bytes(),
+            name.bits(),
+        )
     })
 }
 
@@ -715,60 +732,16 @@ pub(crate) fn molt_importlib_frozen_importer_create_module_attached_body(
     })
 }
 
-/// The text of `module.__spec__.name`, or none for a module without one.
-fn spec_name_of(py: &PyToken<'_>, module: u64) -> Result<Option<String>, u64> {
-    let none = MoltObject::none().bits();
-    let read = || {
-        let spec = crate::builtins::attributes::get_attr_name(
-            py,
-            module,
-            crate::NameId::DunderSpec.bits(py),
-        )
-        .map_err(|()| none)?;
-        let spec = crate::builtins::exceptions::ExceptionValue::adopt(py, spec);
-        crate::builtins::module_table::spec_name(py, spec.bits())
-    };
-    match read() {
-        Ok(name) => Ok(string_obj_to_owned(obj_from_bits(name.bits()))),
-        Err(_) if crate::builtins::attr::clear_attribute_error_if_pending(py) => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-/// `BuiltinImporter.exec_module`. As `_imp.exec_builtin`, it does nothing for a
-/// module that is not built in and for one whose body has run. `sys` and
-/// `builtins` always have.
+/// `BuiltinImporter.exec_module`. As `_imp.exec_builtin`, it asks the module
+/// alone, and does nothing for one that is not built in or whose body has run.
 pub(crate) fn molt_importlib_importer_exec_module_attached_body(
     _py: &crate::PyToken<'_>,
     module_bits: u64,
 ) -> u64 {
-    use crate::builtins::module_table::{ModuleNamespaceRole, module_body_has_run, module_lookup};
     crate::with_attached_entry_nopanic!(_py, py, {
-        for role in [ModuleNamespaceRole::Sys, ModuleNamespaceRole::Builtins] {
-            match module_lookup(py, role.name().as_str()) {
-                Ok(Some(module)) => {
-                    dec_ref_bits(py, module);
-                    if module == module_bits {
-                        return MoltObject::none().bits();
-                    }
-                }
-                Ok(None) => {}
-                Err(error) => return error,
-            }
-        }
-        let name = match spec_name_of(py, module_bits) {
-            Ok(name) => name,
-            Err(error) => return error,
-        };
-        let Some(name) =
-            name.filter(|name| catalog_row(py, name).is_some_and(|row| row.is_builtin))
-        else {
-            return MoltObject::none().bits();
-        };
-        match module_body_has_run(py, &name, module_bits) {
-            Ok(true) => MoltObject::none().bits(),
-            Ok(false) => exec_row(py, &name, module_bits),
-            Err(error) => error,
+        match crate::builtins::module_table::enter_builtin_body(module_bits) {
+            Some(name) => exec_row(py, name, module_bits),
+            None => MoltObject::none().bits(),
         }
     })
 }
