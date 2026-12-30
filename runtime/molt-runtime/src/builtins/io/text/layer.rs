@@ -755,6 +755,19 @@ pub(in crate::builtins::io) unsafe fn write(
     unsafe { require_open(py, pointer) }?;
     let object = obj_from_bits(text).as_ptr().expect("the text is a string");
     let source = unsafe { std::slice::from_raw_parts(string_bytes(object), string_len(object)) };
+    // 3.14 alone asks a second time, between a translation of the line ends and
+    // the encoder. A refusal there leaves the encoder as it was.
+    if crate::object::ops_sys::runtime_target_at_least(py, 3, 14)
+        && !crate::object::ops_sys::runtime_target_at_least(py, 3, 15)
+        && unsafe { layer(pointer) }.encoder.is_some()
+        && unsafe { settings(py, pointer) }?
+            .newline
+            .written()
+            .is_some()
+        && memchr::memchr(b'\n', source).is_some()
+    {
+        unsafe { require_open(py, pointer) }?;
+    }
     let (kind, errors, newline, needs_flush, write_through) = {
         let layer = unsafe { layer(pointer) };
         let Some(encoder) = &mut layer.encoder else {
