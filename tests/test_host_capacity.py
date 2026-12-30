@@ -946,8 +946,10 @@ def test_a_grant_never_outlives_or_precedes_its_cgroup(
     with _held_slot(tmp_path, cgroupfs) as admission:
         lease, cgroup = admission.lease, admission.cgroup
         assert lease is not None and cgroup is not None
-        assert (cgroup.path / "memory.max").read_text() == str(lease.limit_bytes)
-        assert (cgroup.path / "memory.swap.max").read_text() == "0"
+        assert (cgroup.path / "memory.max").read_text(encoding="ascii") == str(
+            lease.limit_bytes
+        )
+        assert (cgroup.path / "memory.swap.max").read_text(encoding="ascii") == "0"
         cgroup.gate()
     assert closed == [(False, 1)]
     assert not list(grants.glob("*"))
@@ -965,10 +967,10 @@ def test_only_a_lease_that_reached_its_grant_names_a_memory_stop(
     assert gate is not None and gate.path.parent == lease.path != gate.path
     assert not (writer.path / "memory.oom.group").exists()
     assert lease_cgroup.held_grant(writer.path) == 4 * _GIB_BYTES
-    (gate.path / "memory.events").write_text("oom 0\noom_kill 1\n")
-    (gate.path / "memory.peak").write_text("9\n")
+    (gate.path / "memory.events").write_text("oom 0\noom_kill 1\n", encoding="ascii")
+    (gate.path / "memory.peak").write_text("9\n", encoding="ascii")
     assert gate.memory_stop() is None
-    (lease.path / "memory.events").write_text("oom 1\noom_kill 1\n")
+    (lease.path / "memory.events").write_text("oom 1\noom_kill 1\n", encoding="ascii")
     assert gate.memory_stop() == 9
     assert writer.memory_stop() is None
     # Only a receipt writer's guard makes a gate.
