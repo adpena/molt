@@ -115,6 +115,8 @@ class CancelReason(StrEnum):
     # The lane precheck's try run reached its run budget or its wait bound
     # (`TryRunClock.ended` names which).
     PRECHECK_BUDGET = "the precheck try run reached its budget"
+    # A farm run outlived its try's budget and wait bound: its controller died.
+    PLACE_BOUND = "the try's place on this host reached its bound"
     # Postsubmit's farm share raised, so its local share stops.
     FARM_SHARE_STOPPED = "postsubmit's farm share stopped its local share"
 

@@ -962,13 +962,19 @@ class QueuePlace:
     and held the host for 12 minutes between two of its gates (2026-12-30).
 
     ``arrival_ns`` is the arrival time of a job that began in another process.
+    ``ends_at`` (``time.monotonic``) is its bound. The job checks ``expired``
+    and stops its work there, also when the process that asked for it is gone.
     The job's process owns the place. Closing it, or the process's death,
     drops the ticket. A later arrival then takes its turn.
     """
 
     arrival_ns: int | None = None
+    ends_at: float | None = None
     _joined: tuple[Path, int] | None = field(init=False, default=None)
     _reserved: tuple[Path, BinaryIO] | None = field(init=False, default=None)
+
+    def expired(self) -> bool:
+        return self.ends_at is not None and time.monotonic() >= self.ends_at
 
     def take(self, queue: Path, rank: int) -> tuple[Path, BinaryIO]:
         """The reserved ticket, or the job's first one."""

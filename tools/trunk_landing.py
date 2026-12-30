@@ -1483,9 +1483,11 @@ def execute(
     *,
     slot_fd: int | None = None,
     reservation: BatchReservation | None = None,
+    ends_at: float | None = None,
 ) -> int:
     from tools import molt_dev as drv, trunk_loop
     from tools.molt_dev_gates import (
+        CancelReason,
         GateHandoverFailed,
         admit_selected_output_capacity,
         run_selected_gates,
@@ -1583,6 +1585,12 @@ def execute(
                 environment.environment, protected_python_root=environment.python_root
             )
         purpose = FarmPurpose(request["purpose"])
+        # A hand rerun of a record (no arrival) belongs to no try.
+        place = (
+            QueuePlace(trunk_loop.arrival_ns(record), ends_at)
+            if purpose.work_class is HostWorkClass.TRY_RUN and "arrived_at" in record
+            else None
+        )
         result["toolchains"] = prepared.fingerprints
         output.mkdir(parents=True, exist_ok=True)
         with (output / "gate-events.jsonl").open("x", encoding="utf-8") as events:
@@ -1643,18 +1651,20 @@ def execute(
                 ),
                 integration=purpose.integration,
                 work_class=purpose.work_class,
-                # A hand rerun of a record (no arrival) belongs to no try.
-                place=QueuePlace(trunk_loop.arrival_ns(record))
-                if purpose.work_class is HostWorkClass.TRY_RUN
-                and "arrived_at" in record
-                else None,
+                place=place,
             )
+            if place is not None:
+                runtime = replace(
+                    runtime,
+                    cancelled=place.expired,
+                    cancel_reason=CancelReason.PLACE_BOUND,
+                )
             reused = _landing_passes(record, runnable, config=config, runtime=runtime)
             if reused:
                 result["reused"] = [i for i, gate in enumerate(gates) if gate in reused]
             remaining = [i for i in admitted if gates[i] not in reused]
             if remaining:
-                with runtime.place or contextlib.nullcontext():
+                with place or contextlib.nullcontext():
                     run_selected_gates(
                         [gates[i] for i in remaining],
                         runtime,
@@ -1839,6 +1849,8 @@ def main() -> int:
 
     parser.add_argument("--reserved-bytes", type=int)
     parser.add_argument("--slot-fd", type=int)
+    # The worker's `time.monotonic` value at which the try's bound ends.
+    parser.add_argument("--ends-at", type=float)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     return execute(
@@ -1848,6 +1860,7 @@ def main() -> int:
         reservation=BatchReservation(args.reserved_bytes)
         if args.reserved_bytes is not None
         else None,
+        ends_at=args.ends_at,
     )
 
 

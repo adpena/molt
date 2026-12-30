@@ -194,6 +194,18 @@ must be able to run. Work that arrived a head start earlier than the try is
 that head. It goes first, also between the arms, and the try records that time
 as wait. A second try can run beside the first, but it passes no head: behind
 an older development run it waits for the first try and then for that run.
+
+The place has the bound its try has: what is left of the run budget and of the
+one wait bound, 16,200 s at most. Each part of it is stopped by its writer. The
+landing's clock ends the arms and closes the place. After a `kill -9` of the
+landing, the farm session ends with its input, and this host's ticket with its
+lock. A farm run goes on alone. The controller sent the seconds that were
+left, and the executor stops its gates there with
+`CancelReason.PLACE_BOUND`: an infrastructure receipt, no verdict. Before, only
+the service limit of 12 hours ended a fail-fast run. Until the end a waiter
+prints that it waits for `live service under trunk-worker.precheck.lock`. Then
+it is admitted in queue order.
+
 An older controller's landing still has a place for one arm at most. If the
 session is lost, development work can enter between the arms, and the landing
 prints one line that says so.

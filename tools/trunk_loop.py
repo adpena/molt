@@ -105,6 +105,10 @@ class RunLimit:
         place = self.arm.clock.place if self.arm is not None else None
         return now if place is None else place.arrive(now)
 
+    def bound_left(self) -> float | None:
+        """The longest the run's try can still last; None for another client."""
+        return None if self.arm is None else self.arm.clock.bound_left()
+
     def keep_place(self, transport: cross_run.SSHTransport, phase: TryPhase) -> None:
         """Keep the try's place on the host that reported ``phase``."""
         arm = self.arm
@@ -2091,6 +2095,8 @@ def start(
         }
         if (estimate := getattr(args, "expected_seconds", None)) is not None:
             record["cost_seconds"] = estimate
+        if (bound := getattr(args, "limit", RunLimit()).bound_left()) is not None:
+            record["try_seconds_left"] = bound
         record_path = run_root / "run.json"
         if landing is not None:
             record["landing"] = landing
@@ -4874,6 +4880,7 @@ def cell_resources(
 
 
 def worker(record_path: Path) -> int:
+    started = time.monotonic()
     stage = record_path.parent
     phases = PhaseRecord(stage / PHASE_RECORD)
     # Bind standard streams before loading repository authorities. No
@@ -5125,6 +5132,9 @@ def worker(record_path: Path) -> int:
                     argv.extend(("--reserved-bytes", str(reservation.bytes)))
                 if slot_fd is not None:
                     argv.extend(("--slot-fd", str(slot_fd)))
+                if (bound := record.get("try_seconds_left")) is not None:
+                    # The host has one monotonic clock for all its processes.
+                    argv.extend(("--ends-at", str(started + bound)))
             with cell_resources(record, cell, purpose, argv, child, phases.report):
                 write_json(
                     directory / "cmd.json",
