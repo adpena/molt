@@ -444,6 +444,7 @@ def python_capture_authority_paths(
         "build_state_layout",
         "backend_daemon_paths",
         "host_capacity",
+        "lease_cgroup",
         "cargo_execution_policy",
         "flag_strings",
         "process_environment",
