@@ -732,6 +732,10 @@ path = "src/molt/host_capacity.py"
 reason = "observes host capacity; governed memory limits select the effective guard budgets"
 
 [[mechanics]]
+path = "src/molt/lease_cgroup.py"
+reason = "reads the memory grant of a farm lease and starts a gate's process tree inside it; the governed guards select the limits and classify a stop"
+
+[[mechanics]]
 path = "src/molt/memory_guard_paths.py"
 reason = "places existing guard artifacts, not their contents or measurement policy"
 
