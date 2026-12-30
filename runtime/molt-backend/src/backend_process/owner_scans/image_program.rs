@@ -56,7 +56,7 @@ use crate::backend_process::{
     BackendResources, BackendTarget, BackendTargetEmitRequest, NativeTargetOptions,
     emit_backend_target, read_bounded_request_bytes, stdin_request_limit_bytes,
 };
-use crate::backend_process::{ImageInput, protocol::read_daemon_request_bytes};
+use crate::backend_process::{ImageInput, client::ClientRequests};
 use molt_backend::RuntimeCallableSymbols;
 use molt_ir::backend_product::LoadedBackendProduct;
 use tempfile::NamedTempFile;
@@ -1221,9 +1221,8 @@ impl From<io::Result<Attempt>> for ImageReply {
 /// application. Stream errors end the session. Ordinary refusals end one frame.
 pub(crate) fn run_image(mut resources: BackendResources, input: ImageInput) -> io::Result<()> {
     let limit = stdin_request_limit_bytes();
-    let mut reader = io::stdin().lock();
     if input == ImageInput::Once {
-        let raw = read_bounded_request_bytes(&mut reader, limit, "image")?;
+        let raw = read_bounded_request_bytes(io::stdin().lock(), limit, "image")?;
         let attempt = compile_image(raw, &resources, None)?;
         let mut out = io::stdout().lock();
         serde_json::to_writer(&mut out, &attempt.report)?;
@@ -1231,11 +1230,8 @@ pub(crate) fn run_image(mut resources: BackendResources, input: ImageInput) -> i
         return attempt.outcome?.0;
     }
 
-    loop {
-        let raw = read_daemon_request_bytes(&mut reader, limit)?;
-        if raw.is_empty() {
-            return Ok(());
-        }
+    let requests = ClientRequests::of_stdin(limit)?;
+    while let Some(raw) = requests.next()? {
         if !raw.ends_with(b"\n") {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
@@ -1253,11 +1249,13 @@ pub(crate) fn run_image(mut resources: BackendResources, input: ImageInput) -> i
         std::sync::Arc::get_mut(&mut resources.environment)
             .ok_or_else(|| io::Error::other("image environment still in use"))?
             .begin_invocation();
+        requests.answered();
         let mut out = io::stdout().lock();
         serde_json::to_writer(&mut out, &reply)?;
         writeln!(out)?;
         out.flush()?;
     }
+    Ok(())
 }
 
 #[cfg(all(test, panic = "unwind"))]
