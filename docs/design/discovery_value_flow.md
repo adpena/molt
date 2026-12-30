@@ -2287,6 +2287,120 @@ A separate repeated-assignment control with 65,536 copies peaked at
 of one compiler stage. Product compile time and the Rust switch
 require separate qualification.
 
+### Sharing repeated set deliveries (HF-1445)
+
+The solver still sees an ordered batch A for each edge. For a full
+set F the new members are A minus F. Before first delivery the entire
+result is pending. Afterward only new members join the previous
+pending set. Two equal full sets can therefore require different
+pending results. Keep the delivery tag and both rows per reader.
+Count every offer, including a hit, and preserve the first opening
+signal that exposes earlier members to the held sink.
+
+Retain one successful transition per solver. Compare the offer, both
+old runs and the delivery tag before reusing the result. Wide runs
+share their two column ranges. A separate column counts extra owners.
+Two live allocations of at least 16 slots cannot start in the same
+16-slot block. Shorter runs never consult that counter. The first
+delivery borrows the full run without another owner. A duplicate offer
+can leave a shared run intact. A write first detaches its own copy.
+Dequeue, drain, cycle contraction and eviction release their own
+handles. The last owner returns each range to its physical free list.
+
+A narrow offer must never repeatedly copy a growing history. Consider
+two recipients appending the same word in lockstep. If each append
+splits the original and then rejoins both readers, copying becomes
+quadratic. For a wide run longer than the offer, require identity
+with the saved input and leave a logical owner behind. Check full
+and pending separately. Evict a missed transition before counting
+remaining owners. A saved result alone cannot justify another copy.
+
+To see the amortized bound, charge a run of length L with r logical
+owners L times max(r − 1, 0). A split spends L of this credit. Moving
+a reader to the result while leaving a predecessor increases total
+credit by at most the offer length per run. Comparing or copying a
+shorter input costs at most the offer length or one block. This bounds
+the additional sharing work. Inserting an early index can still shift
+the rest of a sorted run.
+
+#### Sizing the columns
+
+Use two bits of the row length for the physical size class. The
+32-bit object space has at most 2^26 word indices. A one-based
+allocation offset leaves zero available for the first-delivery tag.
+Both row headers measured eight bytes each, down from eight and
+twelve. The class records a discount from the next power of two U
+in quanta of min(U, max(16, U/8)). Every capacity exceeds U/2, so
+in-place growth preserves the band. Growth that adds at least as
+many positions as the old length chooses the closest adequate free
+class in the band, or buys the smallest fit. Smaller increments
+reserve through U. Up to four moves per band suffice within one
+private growth interval. A detach starts another interval with its
+own copy cost. When growing the backing columns, move the larger
+current allocation first to reduce overlap between old and new
+buffers.
+
+The common price in [water-filling](https://web.stanford.edu/~boyd/cvxbook/bv_cvxbook.pdf#page=259)
+suggested pricing each extra word moved against pool slots. The
+[four classes per doubling in jemalloc](https://jemalloc.net/jemalloc.3.html)
+gave one comparison point. The trace experiment used discrete choices.
+It also enumerated undominated combinations of one, two, four, eight
+or sixteen classes per band with exact-class reuse. With up to 10%
+more words moved for growth, the best such plan used 97,067,432
+slots on a Flask prefix and saved only 512 of 8,825,825 on SQLGlot
+in Newest. This is an offline comparison for those fixed choices.
+The online rule uses available spans and the observed growth of
+each row. It has no workload-specific cut points.
+
+#### Observations
+
+The bounded Flask compatibility run stopped at the same work boundary
+on both sides. Both refused an unfinished image after 2,019,778
+steps, 210,188,503 offered words and 44,430,735 members fed. The
+measurement counts the allocated capacities of the index and bit
+columns, row tables, ownership counts, free lists and scratch buffers.
+The physical movement count includes copies on detach and shifts on
+insertion. It excludes internal allocator moves.
+
+| Flask prefix | Before | After |
+| --- | ---: | ---: |
+| Pool slots in use or on free lists | 203,534,200 | 99,002,952 |
+| Physical word positions moved | 439,553,619 | 333,749,781 |
+| Set storage in bytes | 2,494,067,976 | 1,698,080,484 |
+
+Across 421,018 reuses the stored input matched 39,656,577 offered
+words. Recording successful transitions copied 33,444,265 offered
+words. Detaching shared runs copied 32,876,480 positions, included
+in physical movement above. The guarded prefix is diagnostic only.
+
+In separate dev-fast discovery processes, four pairs per driver
+covered both schedules and reversed the executable order. Six of
+eight pairs ran faster. The medians on SQLGlot were effectively
+unchanged. Peak deltas are candidate minus control.
+The process-wide allocator measures the peak during image binding
+relative to the live bytes on entry.
+
+| Driver | Median before | Median after | Oldest peak delta | Newest peak delta |
+| --- | ---: | ---: | ---: | ---: |
+| functools | 2.703 s | 2.664 s | −123,908,312 B | +4,656,558 B |
+| SQLGlot | 4.278 s | 4.279 s | −50,487,904 B | +5,101,522 B |
+
+All four driver and schedule combinations retained their prior
+whole-image and per-module fingerprints, causes and work counters.
+An independent ordered-set model checked 13,373 offers across
+4,096 events including merges, drains and delivery. The results
+do not establish faster product compilation or a frontend switch.
+
+A separate 76-comparison suite against CPython 3.15.2 covers operand
+rebinding, deletion, dead handlers, evaluation order, calls, finalizers,
+indexing and unpacking in both solver orders. The four literal controls
+were exact. The other 72 included extra providers and 68 reported an
+open target. In Oldest, four comparisons missed the selected provider and its
+effect module on unpack after a call, including when the callee did
+nothing. The earlier 336 comparisons
+and these observations retained their prior results and diagnostics.
+Proving which mutable value reaches a read remains open.
+
 ## Call operands and provider demand (HF-981, 2026-12-27)
 
 Construct one ordered argument run for all callees. Fixed-size sequence

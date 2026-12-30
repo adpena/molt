@@ -2,9 +2,11 @@
 //!
 //! A set is a sorted run in two columns sharing a single allocation index.
 //! Search touches only 32-bit keys. Equality compares two primitive slices.
-//! Delivery buffers zip the columns into pairs. A run grows in place
-//! up to its capacity and then moves to a run of twice the size. The old run
-//! goes to a free list, so a set that grows leaves no copies behind.
+//! A batch that at least doubles a run buys a tighter fit. Smaller
+//! increments keep room for growth. Identical transitions can share
+//! immutable runs without sharing the state of their readers.
+
+use std::num::NonZeroU32;
 
 /// `(object >> 6, bits)`.
 pub type Chunk = (u32, u64);
@@ -27,21 +29,75 @@ fn opens((index, bits): Chunk) -> bool {
     index == word && bits & mask != 0
 }
 
-#[derive(Clone, Copy, Default)]
+// A block spans 64 bytes of indices. One counter per block costs
+// four bytes per 192 bytes of word slots, before allocation slack.
+const BLOCK: usize = 64 / size_of::<u32>();
+
+/// The band ends at the next power of two. A class counts quanta
+/// below that end. Even its smallest span exceeds half the band end,
+/// so monotone growth within the allocation never changes the band.
+#[derive(Clone, Copy)]
 struct Row {
-    start: u32,
-    length: u32,
+    // One-based so Pending::First needs no separate tag word.
+    start: NonZeroU32,
+    // A u32 object universe has at most 2^26 distinct word indices.
+    // Two high bits can name the physical class independently of length.
+    packed: u32,
 }
 
-/// Runs grow monotonically. Their current length determines the pool
-/// class, so a row needs no separate capacity or ownership flags.
-impl Row {
-    fn capacity(self) -> usize {
-        if self.length == 0 {
-            0
-        } else {
-            (self.length as usize).next_power_of_two()
+impl Default for Row {
+    fn default() -> Self {
+        Self {
+            start: NonZeroU32::MIN,
+            packed: 0,
         }
+    }
+}
+
+impl Row {
+    fn allocated(offset: u32, length: usize, class: usize) -> Self {
+        debug_assert!(length <= Self::LEN_MASK as usize && class < 4);
+        Self {
+            start: NonZeroU32::MIN
+                .checked_add(offset)
+                .expect("set allocation outside pool"),
+            packed: length as u32 | ((class as u32) << 30),
+        }
+    }
+
+    fn offset(self) -> usize {
+        (self.start.get() - 1) as usize
+    }
+
+    const LEN_MASK: u32 = u32::MAX >> 2;
+
+    fn len(self) -> usize {
+        (self.packed & Self::LEN_MASK) as usize
+    }
+
+    fn class(self) -> usize {
+        (self.packed >> 30) as usize
+    }
+
+    fn quantum(upper: usize) -> usize {
+        (upper / 8).max(BLOCK).min(upper)
+    }
+
+    fn span(upper: usize, class: usize) -> usize {
+        upper - class * Self::quantum(upper)
+    }
+
+    fn capacity(self) -> usize {
+        if self.len() == 0 {
+            return 0;
+        }
+        Self::span(self.len().next_power_of_two(), self.class())
+    }
+
+    /// Each wide allocation occupies at least one block. Two starts in
+    /// the same block cannot both belong to live wide allocations.
+    fn owner_slot(self) -> Option<usize> {
+        (self.len() > BLOCK / 2).then_some(self.offset() / BLOCK)
     }
 }
 
@@ -94,22 +150,30 @@ fn reserve_columns<A, B>(left: &mut Vec<A>, right: &mut Vec<B>, end: usize) {
     assert!(end <= limit, "set columns exceed the row address space");
     if end > available {
         let target = available.saturating_add(available / 2).clamp(end, limit);
-        left.reserve_exact(target - left.len());
-        right.reserve_exact(target - right.len());
+        // A move can keep both allocations live. Grow the larger
+        // current allocation before its partner consumes more space.
+        if right.capacity() * size_of::<B>() > left.capacity() * size_of::<A>() {
+            right.reserve_exact(target - right.len());
+            left.reserve_exact(target - left.len());
+        } else {
+            left.reserve_exact(target - left.len());
+            right.reserve_exact(target - right.len());
+        }
     }
 }
 
 #[derive(Default)]
 struct Pool {
+    extra_owners: Vec<u32>,
     indices: Vec<u32>,
     bits: Vec<u64>,
-    free: [Vec<u32>; 32],
+    free: [[Vec<u32>; 4]; 31],
 }
 
 impl Pool {
     fn run(&self, row: Row) -> WordRun<'_> {
-        let start = row.start as usize;
-        let end = start + row.length as usize;
+        let start = row.offset();
+        let end = start + row.len();
         WordRun {
             indices: &self.indices[start..end],
             bits: &self.bits[start..end],
@@ -130,29 +194,91 @@ impl Pool {
         self.bits.copy_within(from, to);
     }
 
+    fn duplicate(&mut self, row: Row) -> Row {
+        let mut copy = Row::default();
+        self.reserve(&mut copy, row.len());
+        let start = row.offset();
+        self.relocate(start..start + row.len(), copy.offset());
+        copy
+    }
+
+    fn retain(&mut self, row: Row) -> Row {
+        let Some(slot) = row.owner_slot() else {
+            return self.duplicate(row);
+        };
+        if slot >= self.extra_owners.len() {
+            self.extra_owners.resize(slot + 1, 0);
+        }
+        let count = &mut self.extra_owners[slot];
+        *count = count.checked_add(1).expect("too many owners of a set run");
+        row
+    }
+
+    fn extra(&self, row: Row) -> u32 {
+        row.owner_slot()
+            .and_then(|slot| self.extra_owners.get(slot))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn admits(&self, row: Row, words: usize) -> bool {
+        row.len() <= words || row.owner_slot().is_none() || self.extra(row) > 0
+    }
+
+    /// A short offer may split an existing group. Never use it to
+    /// compare whole unrelated runs, or move the last owner to the new
+    /// group. That would let two lockstep appends copy their entire
+    /// growing history each time. One of the extra owners is the saved
+    /// input. A second one must remain after moving the current reader.
+    fn matches(&self, before: Row, current: Row, words: usize) -> bool {
+        if before.len() != current.len() {
+            return false;
+        }
+        if before.len() > words && before.owner_slot().is_some() {
+            return before.start == current.start && self.extra(before) >= 2;
+        }
+        before.start == current.start || self.run(before) == self.run(current)
+    }
+
     fn release(&mut self, row: Row) {
-        if row.length != 0 {
-            self.free[row.capacity().trailing_zeros() as usize].push(row.start);
+        if let Some(slot) = row.owner_slot()
+            && let Some(n) = self.extra_owners.get_mut(slot)
+            && *n != 0
+        {
+            *n -= 1;
+            return;
+        }
+        if row.len() != 0 {
+            let band = row.len().next_power_of_two().trailing_zeros() as usize;
+            self.free[band][row.class()].push(row.start.get() - 1);
         }
     }
 
-    /// Room for `length` chunks; the first `row.length` stay.
+    /// Keep the physical class on in-place growth. On a move, allow a
+    /// tighter fit when new positions pay for copying the old ones.
+    /// Reuse the closest span that meets the chosen growth target.
     fn reserve(&mut self, row: &mut Row, length: usize) {
+        assert!(length <= Row::LEN_MASK as usize, "set row length overflow");
+        debug_assert!(length >= row.len());
         if length <= row.capacity() {
+            row.packed = (row.packed & !Row::LEN_MASK) | length as u32;
             return;
         }
-        let class = length
-            .checked_next_power_of_two()
-            .and_then(|n| u32::try_from(n).ok())
-            .expect("set row capacity overflow")
-            .trailing_zeros();
-        let start = self.free[class as usize]
-            .pop()
-            .unwrap_or_else(|| self.append(1 << class));
-        let old = row.start as usize;
-        self.relocate(old..old + row.length as usize, start as usize);
+        let upper = length.next_power_of_two();
+        let band = upper.trailing_zeros() as usize;
+        let preferred = if length - row.len() >= row.len() {
+            (upper - length) / Row::quantum(upper)
+        } else {
+            0
+        };
+        let (class, start) = (0..=preferred)
+            .rev()
+            .find_map(|c| self.free[band][c].pop().map(|start| (c, start)))
+            .unwrap_or_else(|| (preferred, self.append(Row::span(upper, preferred))));
+        let old = row.offset();
+        self.relocate(old..old + row.len(), start as usize);
         self.release(*row);
-        row.start = start;
+        *row = Row::allocated(start, length, class);
     }
 
     /// Merge an ordered batch into a run. Only a set with readers
@@ -163,8 +289,26 @@ impl Pool {
         offered: &[Chunk],
         mut fresh: Option<&mut Vec<Chunk>>,
     ) -> Growth {
-        let start = row.start as usize;
-        let end = start + row.length as usize;
+        if self.extra(*row) != 0 {
+            // Duplicate offers never detach a shared run.
+            let run = self.run(*row);
+            let mut i = 0;
+            let contained = offered.iter().all(|&(key, bits)| {
+                if bits == 0 {
+                    return true;
+                }
+                i += lower(&run.indices[i..], key);
+                run.indices.get(i) == Some(&key) && bits & !run.bits[i] == 0
+            });
+            if contained {
+                return Growth::Unchanged;
+            }
+            let copy = self.duplicate(*row);
+            self.release(*row);
+            *row = copy;
+        }
+        let start = row.offset();
+        let end = start + row.len();
         let known = &self.indices[start..end];
         let data = &mut self.bits[start..end];
         let mut at = 0;
@@ -211,10 +355,9 @@ impl Pool {
     /// The probe has already ORed every matching word. Insert only the
     /// missing positions. Each old span moves once, back to front.
     fn extend(&mut self, mut row: Row, added: &[Chunk], mut holes: usize) -> Row {
-        let length = row.length as usize;
+        let length = row.len();
         self.reserve(&mut row, length + holes);
-        row.length = u32::try_from(length + holes).expect("set row length overflow");
-        let start = row.start as usize;
+        let start = row.offset();
         // Before first delivery we insert directly from the offered
         // batch. Zero words occupy no slot, just as in the probe.
         let additions = added.iter().copied().filter(|&(_, bits)| bits != 0);
@@ -250,7 +393,11 @@ impl Pool {
     }
 
     fn bytes(&self) -> usize {
-        self.indices.capacity() * size_of::<u32>() + self.bits.capacity() * size_of::<u64>()
+        (self.indices.capacity()
+            + self.extra_owners.capacity()
+            + self.free.iter().flatten().map(Vec::capacity).sum::<usize>())
+            * size_of::<u32>()
+            + self.bits.capacity() * size_of::<u64>()
     }
 }
 
@@ -263,8 +410,53 @@ enum Pending {
     Since(Row),
 }
 
+/// An owned snapshot includes the reader's delivery history. First
+/// borrows the full run. Only Since owns a second pool allocation.
+struct Snapshot {
+    full: Row,
+    pending: Pending,
+}
+
+impl Snapshot {
+    fn acquire(pool: &mut Pool, full: Row, pending: Pending) -> Self {
+        Self {
+            full: pool.retain(full),
+            pending: match pending {
+                Pending::First => Pending::First,
+                Pending::Since(r) => Pending::Since(pool.retain(r)),
+            },
+        }
+    }
+
+    fn matches(&self, pool: &Pool, full: Row, pending: Pending, words: usize) -> bool {
+        pool.matches(self.full, full, words)
+            && match (self.pending, pending) {
+                (Pending::First, Pending::First) => true,
+                (Pending::Since(a), Pending::Since(b)) => pool.matches(a, b, words),
+                _ => false,
+            }
+    }
+
+    fn release(self, pool: &mut Pool) {
+        pool.release(self.full);
+        if let Pending::Since(r) = self.pending {
+            pool.release(r);
+        }
+    }
+}
+
+struct Transition {
+    before: Snapshot,
+    after: Snapshot,
+    growth: Growth,
+}
+
 #[derive(Default)]
 pub struct Sets {
+    // One owned transition for the whole solver. A second witness
+    // could pin an input and be mistaken for another logical reader.
+    recent: Option<Transition>,
+    offered: Vec<Chunk>,
     pool: Pool,
     full: Vec<Row>,
     /// The members of `full` that no edge and no constraint has seen.
@@ -313,7 +505,7 @@ impl Sets {
         entries
     }
 
-    /// Take a private row apart before changing its representation.
+    /// Take one reader's row apart before changing its representation.
     /// Keep delivered members separate from the next queued delivery.
     pub(super) fn drain_partition(&mut self, value: u32) -> (Vec<Chunk>, Vec<Chunk>) {
         let mut seen = Vec::new();
@@ -327,6 +519,62 @@ impl Sets {
     pub fn join(&mut self, value: u32, added: &[Chunk]) -> Growth {
         self.words_joined += added.len() as u64;
         let id = value as usize;
+        let full = self.full[id];
+        let pending = self.delta[id];
+        let words = added.len();
+        if words == 0 || (words <= BLOCK / 2 && full.owner_slot().is_none()) {
+            return self.apply(id, added);
+        }
+        if full.len() > words
+            && self.pool.extra(full) == 0
+            && !matches!(pending, Pending::Since(p) if self.pool.extra(p) != 0)
+        {
+            return self.apply(id, added);
+        }
+        if let Some(last) = &self.recent
+            && self.offered == added
+            && last.before.matches(&self.pool, full, pending, words)
+        {
+            let result = Snapshot::acquire(&mut self.pool, last.after.full, last.after.pending);
+            self.pool.release(full);
+            self.full[id] = result.full;
+            let growth = last.growth;
+            self.reset_pending(value, result.pending);
+            return growth;
+        }
+        // Evict before checking for other live readers. A saved
+        // result alone cannot justify copying a private run.
+        self.evict_transition();
+        if !self.pool.admits(full, words)
+            || matches!(pending, Pending::Since(p) if !self.pool.admits(p, words))
+        {
+            return self.apply(id, added);
+        }
+        let before = Snapshot::acquire(&mut self.pool, full, pending);
+        let growth = self.apply(id, added);
+        if growth == Growth::Unchanged {
+            before.release(&mut self.pool);
+        } else {
+            self.offered.clear();
+            self.offered.extend_from_slice(added);
+            let after = Snapshot::acquire(&mut self.pool, self.full[id], self.delta[id]);
+            self.recent = Some(Transition {
+                before,
+                after,
+                growth,
+            });
+        }
+        growth
+    }
+
+    fn evict_transition(&mut self) {
+        if let Some(last) = self.recent.take() {
+            last.before.release(&mut self.pool);
+            last.after.release(&mut self.pool);
+        }
+    }
+
+    fn apply(&mut self, id: usize, added: &[Chunk]) -> Growth {
         let row = &mut self.full[id];
         match &mut self.delta[id] {
             // The full row itself is the first delivery.
@@ -397,12 +645,13 @@ impl Sets {
     }
 
     pub fn is_empty(&self, value: u32) -> bool {
-        self.full[value as usize].length == 0
+        self.full[value as usize].len() == 0
     }
 
     /// The bytes of the pool and of the rows.
     pub fn bytes(&self) -> usize {
         self.pool.bytes()
+            + (self.fresh.capacity() + self.offered.capacity()) * size_of::<Chunk>()
             + self.full.capacity() * size_of::<Row>()
             + self.delta.capacity() * size_of::<Pending>()
     }
@@ -651,15 +900,226 @@ mod tests {
             assert_eq!(sent, chunks((more_left | more_right) & !(left | right)));
             assert_eq!(sets.drain(0), chunks(left | right | more_left | more_right));
         }
+        assert_reclaimed(sets);
+    }
+
+    fn assert_reclaimed(mut sets: Sets) {
+        sets.evict_transition();
+        for value in 0..sets.full.len() {
+            sets.clear(value as u32);
+        }
+        assert!(sets.pool.extra_owners.iter().all(|&n| n == 0));
         let mut released = Vec::new();
-        for (class, starts) in sets.pool.free.iter().enumerate() {
-            for &start in starts {
-                released.extend(start..start + (1 << class));
+        for (band, bins) in sets.pool.free.iter().enumerate() {
+            for (class, starts) in bins.iter().enumerate() {
+                for &start in starts {
+                    released.extend(start..start + Row::span(1 << band, class) as u32);
+                }
             }
         }
         released.sort_unstable();
         assert_eq!(sets.pool.indices.len(), sets.pool.bits.len());
         assert!(released.into_iter().eq(0..sets.pool.indices.len() as u32));
+    }
+
+    fn run(first: u32, length: usize, bits: u64) -> Vec<Chunk> {
+        (first..first + length as u32).map(|i| (i, bits)).collect()
+    }
+
+    #[test]
+    fn unaligned_wide_runs_never_count_their_short_neighbors() {
+        let mut sets = Sets::default();
+        sets.grow(6);
+        let short = run(0, BLOCK / 2, 2);
+        let wide = run(0, BLOCK / 2 + 1, 4);
+        sets.join(0, &short);
+        sets.join(1, &wide);
+        sets.join(2, &wide);
+        assert_eq!(sets.full[1].offset(), BLOCK / 2);
+        assert_eq!(sets.full[1].start, sets.full[2].start);
+        assert_eq!(sets.drain(0), short);
+        assert_eq!(sets.join(1, &wide), Growth::Unchanged);
+        assert_eq!(sets.full[1].start, sets.full[2].start);
+        assert_eq!(sets.join(1, &[(0, 1)]), Growth::Opened);
+        assert!(!sets.full(2).is_open());
+        assert_eq!(sets.drain(2), wide);
+        for id in 3..6 {
+            sets.join(id, &short);
+            assert_eq!(sets.full(id).to_vec(), short);
+        }
+        assert_reclaimed(sets);
+    }
+
+    #[test]
+    fn a_matching_full_set_does_not_supply_another_readers_delta() {
+        let mut sets = Sets::default();
+        sets.grow(4);
+        let mut sent = Vec::new();
+        let old = run(1, BLOCK, 1);
+        let next = run(1, BLOCK, 2);
+        let both = run(1, BLOCK, 3);
+        for id in 0..4 {
+            sets.join(id, &old);
+        }
+        sets.take_delta(0, &mut sent);
+        sets.take_delta(1, &mut sent);
+        sets.take_delta(2, &mut sent);
+        for id in 0..4 {
+            sets.join(id, &next);
+        }
+        sets.take_delta(2, &mut sent);
+        assert_eq!(sent, next);
+        let more = run(1, BLOCK, 4);
+        for id in 0..4 {
+            sets.join(id, &more);
+            assert_eq!(sets.full(id).to_vec(), run(1, BLOCK, 7));
+        }
+        assert_eq!(sets.drain_partition(0), (old.clone(), run(1, BLOCK, 6)));
+        assert_eq!(sets.drain_partition(1), (old, run(1, BLOCK, 6)));
+        assert_eq!(sets.drain_partition(2), (both, more));
+        assert_eq!(sets.drain_partition(3), (Vec::new(), run(1, BLOCK, 7)));
+        assert_reclaimed(sets);
+    }
+
+    #[test]
+    fn narrow_offers_must_leave_a_predecessor_for_each_wide_run() {
+        let mut sets = Sets::default();
+        sets.grow(3);
+        let mut sent = Vec::new();
+        let base = run(0, BLOCK, 4);
+        for id in 0..3 {
+            sets.take_delta(id, &mut sent);
+            sets.join(id, &base);
+        }
+        sets.take_delta(2, &mut sent);
+        assert_eq!(sent, base);
+        // A third full owner remains, but the second pending owner
+        // is the last one. A hit would allow perpetual re-sharing.
+        let more = [(BLOCK as u32, 2)];
+        sets.join(0, &more);
+        sets.join(1, &more);
+        assert_ne!(sets.full[0].start, sets.full[1].start);
+        assert_eq!(sets.delta(0), sets.delta(1));
+        assert!(sets.delta(2).is_empty());
+        assert_eq!(sets.full(2).to_vec(), base);
+        for index in BLOCK + 1..BLOCK * 8 {
+            for id in 0..2 {
+                sets.join(id, &[(index as u32, 2)]);
+            }
+            assert_ne!(sets.full[0].start, sets.full[1].start);
+            assert_eq!(sets.full(0), sets.full(1));
+            assert!(sets.recent.is_none());
+        }
+        assert_reclaimed(sets);
+    }
+
+    #[test]
+    fn shared_transitions_keep_merge_and_dequeue_histories_independent() {
+        let mut sets = Sets::default();
+        sets.grow(5);
+        let mut sent = Vec::new();
+        let base = run(1, BLOCK + 1, 2);
+        let change = [(0, 1)];
+        for id in 0..5 {
+            sets.join(id, &base);
+        }
+        for id in 0..4 {
+            assert_eq!(sets.join(id, &change), Growth::Opened);
+            assert_eq!(sets.full[id as usize].start, sets.full[0].start);
+        }
+        sets.take_delta(1, &mut sent);
+        let mut union = change.to_vec();
+        union.extend(&base);
+        assert_eq!(sent, union);
+        let (from_gone, from_keep) = sets.merge(0, 1);
+        assert_eq!(from_gone, union);
+        assert!(from_keep.is_empty() && sets.delta(0).is_empty());
+        assert!(sets.full(1).is_empty());
+        assert_eq!(sets.drain(2), union);
+        assert_eq!(sets.delta(3).to_vec(), union);
+        assert_eq!(sets.delta(4).to_vec(), base);
+        assert_reclaimed(sets);
+    }
+
+    #[test]
+    fn pool_addresses_and_the_empty_delivery_have_distinct_encodings() {
+        for offset in [0, BLOCK as u32 - 1, BLOCK as u32, u32::MAX - 1] {
+            let row = Row::allocated(offset, 1, 0);
+            assert_eq!(row.offset(), offset as usize);
+        }
+        let mut sets = Sets::default();
+        sets.grow(2);
+        sets.take_delta(1, &mut Vec::new());
+        assert!(matches!(sets.delta[0], Pending::First));
+        assert!(matches!(sets.delta[1], Pending::Since(row) if row.len()==0));
+    }
+
+    #[test]
+    #[should_panic(expected = "set allocation outside pool")]
+    fn an_unaddressable_start_cannot_become_an_empty_delivery() {
+        Row::allocated(u32::MAX, 1, 0);
+    }
+
+    #[test]
+    fn recycled_storage_keeps_its_width_when_a_run_moves_or_forks() {
+        assert_eq!(size_of::<Row>(), 8);
+        assert_eq!(size_of::<Pending>(), 8);
+        for band in 0..=12 {
+            let upper = 1usize << band;
+            let quantum = Row::quantum(upper);
+            for class in 0..=(upper - upper / 2 - 1) / quantum {
+                let mut pool = Pool::default();
+                let cap = upper - quantum * class;
+                let mut source = Row::default();
+                pool.reserve(&mut source, cap);
+                assert_eq!(source.capacity(), cap);
+                assert_eq!(source.len(), cap);
+                pool.release(source);
+
+                // Ask for the smallest row in the band. Its class
+                // must reflect the actual span taken from the free list.
+                let need = upper / 2 + 1;
+                let mut reused = Row::default();
+                pool.reserve(&mut reused, need);
+                assert_eq!(reused.start, source.start);
+                assert_eq!(reused.capacity(), cap);
+                let copy = pool.duplicate(reused);
+                assert_eq!(copy.capacity(), need.div_ceil(quantum) * quantum);
+                assert_eq!(copy.len(), need);
+                pool.reserve(&mut reused, cap);
+                assert_eq!(reused.start, source.start);
+                assert_eq!(reused.class(), class);
+                assert_eq!(reused.len(), cap);
+                pool.release(reused);
+                pool.release(copy);
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "set row length overflow")]
+    fn packed_length_is_checked_before_allocating() {
+        Pool::default().reserve(&mut Row::default(), Row::LEN_MASK as usize + 1);
+    }
+
+    #[test]
+    fn retained_runs_survive_replacement_of_every_reader() {
+        let mut sets = Sets::default();
+        sets.grow(4);
+        let mut seen = Vec::new();
+        let wide = run(1, 4 * BLOCK + 1, 1);
+        for id in 0..4 {
+            sets.take_delta(id, &mut seen);
+            assert_eq!(sets.join(id, &wide), Growth::Members);
+            assert_eq!(sets.drain(id), wide);
+        }
+        // The saved result now has no current reader. A later
+        // subscriber still acquires both independent runs.
+        sets.take_delta(0, &mut seen);
+        sets.join(0, &wide);
+        assert_eq!(sets.delta(0).to_vec(), wide);
+        assert_eq!(sets.full(0).to_vec(), wide);
+        assert_reclaimed(sets);
     }
 
     #[test]
