@@ -1,6 +1,7 @@
 # MOLT_META: backends=native,wasm
 """Purpose: warnings carry CPython's location: stacklevel, file, line, module, registry."""
 
+import functools
 import os
 import warnings
 
@@ -120,6 +121,22 @@ with warnings.catch_warnings(record=True) as records:
     support.warn_skipping(())
     support.warn_skipping((), 2)
     support.warn_skipping(("no such directory",))
+show(records)
+
+
+class Holder:
+    held = functools.partial(int)
+
+
+def read_held():
+    return Holder().held
+
+
+# Only 3.13 warns about a partial read through an instance, at the read.
+print("partial attribute")
+with warnings.catch_warnings(record=True) as records:
+    warnings.simplefilter("always")
+    read_held()
 show(records)
 
 print("refused arguments")
