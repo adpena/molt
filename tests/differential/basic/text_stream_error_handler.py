@@ -60,3 +60,27 @@ everything("own")
 everything("backslashreplace")
 codecs.register_error("backslashreplace", own)
 everything("backslashreplace")
+
+# A handler can give the stream another codec while the first one decodes. The
+# chunk ends with the old codec, and the next one uses the new codec. These
+# streams translate no line ends: CPython frees a newline decoder that runs.
+CHANGES = {
+    "encoding": lambda s: s.reconfigure(encoding="latin-1"),
+    "errors": lambda s: s.reconfigure(errors="replace"),
+    "init": lambda s: s.__init__(io.BytesIO(b"\xe9z\r\n"), "latin-1", newline="\n"),
+    "read": lambda s: print("   inner", ascii(s.read(2))),
+}
+for title, change in CHANGES.items():
+
+    def install(error):
+        if changes:
+            changes.pop()(stream)
+        return "?", error.end
+
+    codecs.register_error("install", install)
+    changes = [change]
+    data = b"\xe9" * 8191 + b"\r\xe9\xe9\r\n"
+    newline = None if title == "read" else "\n"
+    stream = io.TextIOWrapper(io.BytesIO(data), "ascii", "install", newline)
+    print(title, len(stream.read(8191)), stream.encoding, stream.errors)
+    print("  ", attempt("rest", lambda: ascii(stream.read())), stream.newlines)

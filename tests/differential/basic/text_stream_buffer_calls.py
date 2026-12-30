@@ -230,6 +230,76 @@ for encoding in ("utf-8", "utf-8-sig", "utf-16", "utf-16-le", "utf-32"):
             data=text.encode(encoding),
         )
 
+# `tell` searches with the decoder of the stream, which can forget line ends.
+ENDS = b"a\r\nb\nc\rd"
+for newline in (None, ""):
+    for title, use in {
+        "tell": lambda s: s.tell(),
+        "seek current": lambda s: s.seek(0, 1),
+    }.items():
+        run(
+            "newlines %s %r" % (title, newline),
+            lambda s: (s.readline(), s.newlines, use(s), s.newlines, s.read(), s.newlines),
+            newline=newline,
+            data=ENDS,
+        )
+    run(
+        "newlines read tell %r" % newline,
+        lambda s: tuple((s.read(1), s.tell(), s.newlines) for _ in range(6)),
+        newline=newline,
+        data=ENDS,
+    )
+
+
+class Refusing(Buffer1):
+    """A buffer that raises when a new codec asks it."""
+
+    refused = None
+
+    def readable(self):
+        if self.refused == "readable":
+            raise ValueError("readable")
+        return super().readable()
+
+    def writable(self):
+        if self.refused == "writable":
+            raise ValueError("writable")
+        return super().writable()
+
+
+def refuse(stream, method, **options):
+    buffer = stream.buffer
+    buffer.refused = method
+    try:
+        stream.reconfigure(**options)
+    except (ValueError, LookupError) as error:
+        print("  ", type(error).__name__, error)
+    buffer.refused = None
+    found = [stream.encoding, stream.errors]
+    for call in (lambda: stream.write("\xe9"), stream.readline, stream.read):
+        try:
+            found.append(call())
+        except UnicodeError as error:
+            found.append(type(error).__name__)
+    return tuple(found)
+
+
+for method in ("readable", "writable", None):
+    for options in (
+        {"encoding": "latin-1"},
+        {"errors": "replace"},
+        {"encoding": "latin-1", "newline": ""},
+        {"encoding": "no-codec", "newline": ""},
+    ):
+        run(
+            "refuse %s %s" % (method, sorted(options)),
+            lambda s: refuse(s, method, **options),
+            encoding="ascii",
+            newline="\n",
+            data=b"\xe9b\r\nc",
+            make=Refusing,
+        )
+
 run("reconfigure lines", lambda s: (s.write("abc"), s.reconfigure(line_buffering=True)))
 run(
     "reconfigure codec",
