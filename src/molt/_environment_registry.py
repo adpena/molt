@@ -3786,6 +3786,16 @@ _REGISTRY_JSON = r"""{
       "values": []
     },
     {
+      "audience": "internal",
+      "default": "",
+      "kind": "string",
+      "name": "MOLT_GENERATED_OBJECT_ABI_SYMBOL",
+      "output_neutral": false,
+      "owner": "runtime/molt-runtime/src/lib.rs",
+      "summary": "Compile-time name of the link witness that the runtime exports, set by the runtime build script. molt-codegen-abi computes it from the generated-object ABI facts and the execution mode.",
+      "values": []
+    },
+    {
       "audience": "developer",
       "default": "0",
       "kind": "bool",

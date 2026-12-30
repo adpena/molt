@@ -2368,6 +2368,14 @@ owner = "src/molt/disk_capacity.py"
 summary = "Estimated Cargo growth for one farm gate on its mounted slot, in bytes. Nested builds share the gate estimate."
 
 [[variable]]
+name = "MOLT_GENERATED_OBJECT_ABI_SYMBOL"
+audience = "internal"
+kind = "string"
+default = ""
+owner = "runtime/molt-runtime/src/lib.rs"
+summary = "Compile-time name of the link witness that the runtime exports, set by the runtime build script. molt-codegen-abi computes it from the generated-object ABI facts and the execution mode."
+
+[[variable]]
 name = "MOLT_GIT_GUARD_OVERRIDE"
 audience = "developer"
 kind = "bool"
