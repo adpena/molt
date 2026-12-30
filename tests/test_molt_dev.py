@@ -163,6 +163,7 @@ from tools.driver_errors import (  # noqa: E402
     PublicationUnconfirmed,
 )
 from tools.molt_dev_common import _run_fast_captured_command  # noqa: E402
+from tools.molt_dev_try_run import TryPlace  # noqa: E402
 from tests.integration_driver_fixture import (  # noqa: E402
     _git,
     _init_repo,
@@ -329,7 +330,12 @@ def test_integrate_maintenance_retains_cwd_before_command_changes_it(
         drv.molt_dev_controller, "integration_controller", lambda _a: "fixture"
     )
 
-    def exclusive(_args, *, progress):
+    def exclusive(
+        _args: argparse.Namespace,
+        *,
+        progress: molt_dev._IntegrationProgress,
+        place: TryPlace | None = None,
+    ) -> int:
         progress.environments = {
             (): GateEnvironment(selected, None, False),
             ("duplicate",): GateEnvironment(duplicate, None, False),
@@ -7555,7 +7561,7 @@ from tools import molt_dev
 from tools.driver_errors import DriverError
 
 assert Path(molt_dev.__file__).resolve() == Path(sys.argv[3]).resolve()
-def exclusive(args, *, progress):
+def exclusive(args, *, progress, place=None):
     Path(sys.argv[2]).write_text("entered", encoding="utf-8")
     return 73
 molt_dev._integrate_exclusive = exclusive
@@ -7591,7 +7597,12 @@ print(json.dumps(result))
         assert result.returncode == 0, result.stdout + result.stderr
         return json.loads(result.stdout.splitlines()[-1])
 
-    def exclusive(args, *, progress):
+    def exclusive(
+        args: argparse.Namespace,
+        *,
+        progress: molt_dev._IntegrationProgress,
+        place: TryPlace | None = None,
+    ) -> int:
         assert Path(args.repo) == work
         observed = contend()
         assert observed["busy"] is True
@@ -13437,7 +13448,12 @@ def test_integrate_lock_released_on_every_exclusive_exit(
 
     monkeypatch.setattr(drv._IntegrationProgress, "emit", observe_acquisition)
 
-    def exclusive(args, *, progress):
+    def exclusive(
+        args: argparse.Namespace,
+        *,
+        progress: molt_dev._IntegrationProgress,
+        place: TryPlace | None = None,
+    ) -> int:
         nonlocal held_identity
         assert Path(args.repo) == work
         stat = lock_path.stat()
@@ -14912,7 +14928,6 @@ def test_development_work_waits_for_the_base_replay_on_this_host(
     from dataclasses import replace
 
     from molt import host_capacity
-    from tools.molt_dev_try_run import TryPlace
 
     queue = tmp_path / "host-work" / "development.queue"
     development: list[tuple[Path, BinaryIO]] = []
