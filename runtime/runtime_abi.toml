@@ -5453,9 +5453,21 @@ runtime_name = "molt_heapq_heapify"
 callable_arity = 1
 
 [[import]]
+name = "heapq_heapify_max"
+type = 2
+runtime_name = "molt_heapq_heapify_max"
+callable_arity = 1
+
+[[import]]
 name = "heapq_heappop"
 type = 2
 runtime_name = "molt_heapq_heappop"
+callable_arity = 1
+
+[[import]]
+name = "heapq_heappop_max"
+type = 2
+runtime_name = "molt_heapq_heappop_max"
 callable_arity = 1
 
 [[import]]
@@ -5465,15 +5477,33 @@ runtime_name = "molt_heapq_heappush"
 callable_arity = 2
 
 [[import]]
+name = "heapq_heappush_max"
+type = 3
+runtime_name = "molt_heapq_heappush_max"
+callable_arity = 2
+
+[[import]]
 name = "heapq_heappushpop"
 type = 3
 runtime_name = "molt_heapq_heappushpop"
 callable_arity = 2
 
 [[import]]
+name = "heapq_heappushpop_max"
+type = 3
+runtime_name = "molt_heapq_heappushpop_max"
+callable_arity = 2
+
+[[import]]
 name = "heapq_heapreplace"
 type = 3
 runtime_name = "molt_heapq_heapreplace"
+callable_arity = 2
+
+[[import]]
+name = "heapq_heapreplace_max"
+type = 3
+runtime_name = "molt_heapq_heapreplace_max"
 callable_arity = 2
 
 [[import]]

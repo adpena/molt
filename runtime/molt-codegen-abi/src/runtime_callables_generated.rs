@@ -1527,13 +1527,15 @@ pub enum RuntimeCallable {
     molt_hash_new = 0xFFFFFF4BED91B7AE,
     molt_hash_update = 0xFFFFFFC20B1066AC,
     molt_heapq_heapify = 0xFFFFFF7FB9397DA2,
+    molt_heapq_heapify_max = 0xFFFFFF20E614F7B7,
     molt_heapq_heappop = 0xFFFFFFA3690BBF04,
+    molt_heapq_heappop_max = 0xFFFFFFDE59ABE113,
     molt_heapq_heappush = 0xFFFFFFAC44DFABBF,
+    molt_heapq_heappush_max = 0xFFFFFF5A7CBD9E5B,
     molt_heapq_heappushpop = 0xFFFFFF269D421C88,
+    molt_heapq_heappushpop_max = 0xFFFFFFDCF3585634,
     molt_heapq_heapreplace = 0xFFFFFFC7C140E54C,
-    molt_heapq_merge = 0xFFFFFF240DA2B6B2,
-    molt_heapq_nlargest = 0xFFFFFF9299575490,
-    molt_heapq_nsmallest = 0xFFFFFF3444D8C9A0,
+    molt_heapq_heapreplace_max = 0xFFFFFF160D9AC49E,
     molt_hex_builtin = 0xFFFFFF0977FC12A6,
     molt_hmac_copy = 0xFFFFFFB4D773F528,
     molt_hmac_digest = 0xFFFFFFDE08191C34,
@@ -4968,13 +4970,15 @@ const _: () = {
     assert!(RuntimeCallable::molt_hash_new.key() == runtime_callable_key("molt_hash_new"));
     assert!(RuntimeCallable::molt_hash_update.key() == runtime_callable_key("molt_hash_update"));
     assert!(RuntimeCallable::molt_heapq_heapify.key() == runtime_callable_key("molt_heapq_heapify"));
+    assert!(RuntimeCallable::molt_heapq_heapify_max.key() == runtime_callable_key("molt_heapq_heapify_max"));
     assert!(RuntimeCallable::molt_heapq_heappop.key() == runtime_callable_key("molt_heapq_heappop"));
+    assert!(RuntimeCallable::molt_heapq_heappop_max.key() == runtime_callable_key("molt_heapq_heappop_max"));
     assert!(RuntimeCallable::molt_heapq_heappush.key() == runtime_callable_key("molt_heapq_heappush"));
+    assert!(RuntimeCallable::molt_heapq_heappush_max.key() == runtime_callable_key("molt_heapq_heappush_max"));
     assert!(RuntimeCallable::molt_heapq_heappushpop.key() == runtime_callable_key("molt_heapq_heappushpop"));
+    assert!(RuntimeCallable::molt_heapq_heappushpop_max.key() == runtime_callable_key("molt_heapq_heappushpop_max"));
     assert!(RuntimeCallable::molt_heapq_heapreplace.key() == runtime_callable_key("molt_heapq_heapreplace"));
-    assert!(RuntimeCallable::molt_heapq_merge.key() == runtime_callable_key("molt_heapq_merge"));
-    assert!(RuntimeCallable::molt_heapq_nlargest.key() == runtime_callable_key("molt_heapq_nlargest"));
-    assert!(RuntimeCallable::molt_heapq_nsmallest.key() == runtime_callable_key("molt_heapq_nsmallest"));
+    assert!(RuntimeCallable::molt_heapq_heapreplace_max.key() == runtime_callable_key("molt_heapq_heapreplace_max"));
     assert!(RuntimeCallable::molt_hex_builtin.key() == runtime_callable_key("molt_hex_builtin"));
     assert!(RuntimeCallable::molt_hmac_copy.key() == runtime_callable_key("molt_hmac_copy"));
     assert!(RuntimeCallable::molt_hmac_digest.key() == runtime_callable_key("molt_hmac_digest"));

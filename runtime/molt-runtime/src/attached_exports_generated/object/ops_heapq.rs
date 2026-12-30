@@ -51,42 +51,61 @@ pub unsafe extern "C" fn molt_heapq_heappushpop(
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_heapq_heappushpop_attached_body(_py, list_bits, item_bits)
 }
-#[unsafe(export_name = "molt_heapq_nsmallest__molt_context_afedb655e4762d16")]
+#[unsafe(export_name = "molt_heapq_heapify_max__molt_context_afedb655e4762d16")]
 #[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_heapq_nsmallest(
-    __context: u64,
-    n_bits: u64,
-    iterable_bits: u64,
-    key_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_heapq_nsmallest);
+pub unsafe extern "C" fn molt_heapq_heapify_max(__context: u64, list_bits: u64) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_heapq_heapify_max);
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_heapq_nsmallest_attached_body(_py, n_bits, iterable_bits, key_bits)
+    molt_heapq_heapify_max_attached_body(_py, list_bits)
 }
-#[unsafe(export_name = "molt_heapq_nlargest__molt_context_afedb655e4762d16")]
+#[unsafe(export_name = "molt_heapq_heappush_max__molt_context_afedb655e4762d16")]
 #[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_heapq_nlargest(
+pub unsafe extern "C" fn molt_heapq_heappush_max(
     __context: u64,
-    n_bits: u64,
-    iterable_bits: u64,
-    key_bits: u64,
+    list_bits: u64,
+    item_bits: u64,
 ) -> u64 {
-    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_heapq_nlargest);
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_heapq_heappush_max,
+    );
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_heapq_nlargest_attached_body(_py, n_bits, iterable_bits, key_bits)
+    molt_heapq_heappush_max_attached_body(_py, list_bits, item_bits)
 }
-#[unsafe(export_name = "molt_heapq_merge__molt_context_afedb655e4762d16")]
+#[unsafe(export_name = "molt_heapq_heappop_max__molt_context_afedb655e4762d16")]
 #[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_heapq_merge(
-    __context: u64,
-    iterables_bits: u64,
-    key_bits: u64,
-    reverse_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_heapq_merge);
+pub unsafe extern "C" fn molt_heapq_heappop_max(__context: u64, list_bits: u64) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_heapq_heappop_max);
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_heapq_merge_attached_body(_py, iterables_bits, key_bits, reverse_bits)
+    molt_heapq_heappop_max_attached_body(_py, list_bits)
+}
+#[unsafe(export_name = "molt_heapq_heapreplace_max__molt_context_afedb655e4762d16")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_heapq_heapreplace_max(
+    __context: u64,
+    list_bits: u64,
+    item_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_heapq_heapreplace_max,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_heapq_heapreplace_max_attached_body(_py, list_bits, item_bits)
+}
+#[unsafe(export_name = "molt_heapq_heappushpop_max__molt_context_afedb655e4762d16")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_heapq_heappushpop_max(
+    __context: u64,
+    list_bits: u64,
+    item_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_heapq_heappushpop_max,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_heapq_heappushpop_max_attached_body(_py, list_bits, item_bits)
 }

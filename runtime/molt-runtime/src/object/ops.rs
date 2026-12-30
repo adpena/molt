@@ -19,9 +19,6 @@ pub(crate) use crate::object::ops_iter::{
     zip_new_impl,
 };
 
-// Re-export compare functions for backward compatibility with crate::object::ops::* paths
-pub(crate) use crate::object::ops_compare::{CompareOutcome, compare_objects};
-
 // Re-export format functions for backward compatibility with crate::object::ops::* paths
 pub(crate) use crate::object::ops_format::{
     FormatSpec, decode_value_list, format_obj, format_obj_str, format_with_spec, parse_format_spec,

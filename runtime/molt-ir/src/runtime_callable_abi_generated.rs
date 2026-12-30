@@ -4703,7 +4703,17 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_heapq_heapify_max",
+        arity: 1,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_heapq_heappop",
+        arity: 1,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_heapq_heappop_max",
         arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
@@ -4713,7 +4723,17 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_heapq_heappush_max",
+        arity: 2,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_heapq_heappushpop",
+        arity: 2,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_heapq_heappushpop_max",
         arity: 2,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
@@ -4723,18 +4743,8 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_heapq_merge",
-        arity: 3,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_heapq_nlargest",
-        arity: 3,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_heapq_nsmallest",
-        arity: 3,
+        symbol: "molt_heapq_heapreplace_max",
+        arity: 2,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -19480,33 +19490,41 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_heapq_heapify__molt_context_afedb655e4762d16",
         },
+        "molt_heapq_heapify_max" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_heapq_heapify_max__molt_context_afedb655e4762d16",
+        },
         "molt_heapq_heappop" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_heapq_heappop__molt_context_afedb655e4762d16",
+        },
+        "molt_heapq_heappop_max" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_heapq_heappop_max__molt_context_afedb655e4762d16",
         },
         "molt_heapq_heappush" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_heapq_heappush__molt_context_afedb655e4762d16",
         },
+        "molt_heapq_heappush_max" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_heapq_heappush_max__molt_context_afedb655e4762d16",
+        },
         "molt_heapq_heappushpop" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_heapq_heappushpop__molt_context_afedb655e4762d16",
+        },
+        "molt_heapq_heappushpop_max" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_heapq_heappushpop_max__molt_context_afedb655e4762d16",
         },
         "molt_heapq_heapreplace" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_heapq_heapreplace__molt_context_afedb655e4762d16",
         },
-        "molt_heapq_merge" => RuntimeExecutionAbi {
+        "molt_heapq_heapreplace_max" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_heapq_merge__molt_context_afedb655e4762d16",
-        },
-        "molt_heapq_nlargest" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_heapq_nlargest__molt_context_afedb655e4762d16",
-        },
-        "molt_heapq_nsmallest" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_heapq_nsmallest__molt_context_afedb655e4762d16",
+            physical_symbol: "molt_heapq_heapreplace_max__molt_context_afedb655e4762d16",
         },
         "molt_hex_builtin" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,

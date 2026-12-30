@@ -9112,33 +9112,41 @@
       "context": "Attached",
       "physical_symbol": "molt_heapq_heapify__molt_context_afedb655e4762d16"
     },
+    "molt_heapq_heapify_max": {
+      "context": "Attached",
+      "physical_symbol": "molt_heapq_heapify_max__molt_context_afedb655e4762d16"
+    },
     "molt_heapq_heappop": {
       "context": "Attached",
       "physical_symbol": "molt_heapq_heappop__molt_context_afedb655e4762d16"
+    },
+    "molt_heapq_heappop_max": {
+      "context": "Attached",
+      "physical_symbol": "molt_heapq_heappop_max__molt_context_afedb655e4762d16"
     },
     "molt_heapq_heappush": {
       "context": "Attached",
       "physical_symbol": "molt_heapq_heappush__molt_context_afedb655e4762d16"
     },
+    "molt_heapq_heappush_max": {
+      "context": "Attached",
+      "physical_symbol": "molt_heapq_heappush_max__molt_context_afedb655e4762d16"
+    },
     "molt_heapq_heappushpop": {
       "context": "Attached",
       "physical_symbol": "molt_heapq_heappushpop__molt_context_afedb655e4762d16"
+    },
+    "molt_heapq_heappushpop_max": {
+      "context": "Attached",
+      "physical_symbol": "molt_heapq_heappushpop_max__molt_context_afedb655e4762d16"
     },
     "molt_heapq_heapreplace": {
       "context": "Attached",
       "physical_symbol": "molt_heapq_heapreplace__molt_context_afedb655e4762d16"
     },
-    "molt_heapq_merge": {
+    "molt_heapq_heapreplace_max": {
       "context": "Attached",
-      "physical_symbol": "molt_heapq_merge__molt_context_afedb655e4762d16"
-    },
-    "molt_heapq_nlargest": {
-      "context": "Attached",
-      "physical_symbol": "molt_heapq_nlargest__molt_context_afedb655e4762d16"
-    },
-    "molt_heapq_nsmallest": {
-      "context": "Attached",
-      "physical_symbol": "molt_heapq_nsmallest__molt_context_afedb655e4762d16"
+      "physical_symbol": "molt_heapq_heapreplace_max__molt_context_afedb655e4762d16"
     },
     "molt_hex_builtin": {
       "context": "Attached",
@@ -19688,13 +19696,15 @@
     "heap_alloc": "molt_heap_alloc__molt_context_afedb655e4762d16",
     "heap_free": "molt_heap_free__molt_context_afedb655e4762d16",
     "heapq_heapify": "molt_heapq_heapify__molt_context_afedb655e4762d16",
+    "heapq_heapify_max": "molt_heapq_heapify_max__molt_context_afedb655e4762d16",
     "heapq_heappop": "molt_heapq_heappop__molt_context_afedb655e4762d16",
+    "heapq_heappop_max": "molt_heapq_heappop_max__molt_context_afedb655e4762d16",
     "heapq_heappush": "molt_heapq_heappush__molt_context_afedb655e4762d16",
+    "heapq_heappush_max": "molt_heapq_heappush_max__molt_context_afedb655e4762d16",
     "heapq_heappushpop": "molt_heapq_heappushpop__molt_context_afedb655e4762d16",
+    "heapq_heappushpop_max": "molt_heapq_heappushpop_max__molt_context_afedb655e4762d16",
     "heapq_heapreplace": "molt_heapq_heapreplace__molt_context_afedb655e4762d16",
-    "heapq_merge": "molt_heapq_merge__molt_context_afedb655e4762d16",
-    "heapq_nlargest": "molt_heapq_nlargest__molt_context_afedb655e4762d16",
-    "heapq_nsmallest": "molt_heapq_nsmallest__molt_context_afedb655e4762d16",
+    "heapq_heapreplace_max": "molt_heapq_heapreplace_max__molt_context_afedb655e4762d16",
     "hex_builtin": "molt_hex_builtin__molt_context_afedb655e4762d16",
     "hmac_copy": "molt_hmac_copy__molt_context_afedb655e4762d16",
     "hmac_digest": "molt_hmac_digest__molt_context_afedb655e4762d16",
@@ -22638,13 +22648,15 @@
     "molt_heap_alloc__molt_context_afedb655e4762d16": "molt_heap_alloc__molt_context_afedb655e4762d16",
     "molt_heap_free__molt_context_afedb655e4762d16": "molt_heap_free__molt_context_afedb655e4762d16",
     "molt_heapq_heapify__molt_context_afedb655e4762d16": "molt_heapq_heapify__molt_context_afedb655e4762d16",
+    "molt_heapq_heapify_max__molt_context_afedb655e4762d16": "molt_heapq_heapify_max__molt_context_afedb655e4762d16",
     "molt_heapq_heappop__molt_context_afedb655e4762d16": "molt_heapq_heappop__molt_context_afedb655e4762d16",
+    "molt_heapq_heappop_max__molt_context_afedb655e4762d16": "molt_heapq_heappop_max__molt_context_afedb655e4762d16",
     "molt_heapq_heappush__molt_context_afedb655e4762d16": "molt_heapq_heappush__molt_context_afedb655e4762d16",
+    "molt_heapq_heappush_max__molt_context_afedb655e4762d16": "molt_heapq_heappush_max__molt_context_afedb655e4762d16",
     "molt_heapq_heappushpop__molt_context_afedb655e4762d16": "molt_heapq_heappushpop__molt_context_afedb655e4762d16",
+    "molt_heapq_heappushpop_max__molt_context_afedb655e4762d16": "molt_heapq_heappushpop_max__molt_context_afedb655e4762d16",
     "molt_heapq_heapreplace__molt_context_afedb655e4762d16": "molt_heapq_heapreplace__molt_context_afedb655e4762d16",
-    "molt_heapq_merge__molt_context_afedb655e4762d16": "molt_heapq_merge__molt_context_afedb655e4762d16",
-    "molt_heapq_nlargest__molt_context_afedb655e4762d16": "molt_heapq_nlargest__molt_context_afedb655e4762d16",
-    "molt_heapq_nsmallest__molt_context_afedb655e4762d16": "molt_heapq_nsmallest__molt_context_afedb655e4762d16",
+    "molt_heapq_heapreplace_max__molt_context_afedb655e4762d16": "molt_heapq_heapreplace_max__molt_context_afedb655e4762d16",
     "molt_hex_builtin__molt_context_afedb655e4762d16": "molt_hex_builtin__molt_context_afedb655e4762d16",
     "molt_hmac_copy__molt_context_afedb655e4762d16": "molt_hmac_copy__molt_context_afedb655e4762d16",
     "molt_hmac_digest__molt_context_afedb655e4762d16": "molt_hmac_digest__molt_context_afedb655e4762d16",

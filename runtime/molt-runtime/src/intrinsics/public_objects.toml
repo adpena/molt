@@ -2981,3 +2981,98 @@ bindings = ["_imp._set_lazy_attributes"]
 min_python_minor = 15
 [object.molt_imp_set_lazy_attributes.call]
 posonly = ["modobj", "name"]
+
+[object.molt_heapq_heapify]
+kind = "builtin_function_or_method"
+name = "heapify"
+qualname = "heapify"
+module = "_heapq"
+bindings = ["_heapq.heapify"]
+[object.molt_heapq_heapify.call]
+posonly = ["heap"]
+
+[object.molt_heapq_heappush]
+kind = "builtin_function_or_method"
+name = "heappush"
+qualname = "heappush"
+module = "_heapq"
+bindings = ["_heapq.heappush"]
+[object.molt_heapq_heappush.call]
+posonly = ["heap", "item"]
+
+[object.molt_heapq_heappop]
+kind = "builtin_function_or_method"
+name = "heappop"
+qualname = "heappop"
+module = "_heapq"
+bindings = ["_heapq.heappop"]
+[object.molt_heapq_heappop.call]
+posonly = ["heap"]
+
+[object.molt_heapq_heapreplace]
+kind = "builtin_function_or_method"
+name = "heapreplace"
+qualname = "heapreplace"
+module = "_heapq"
+bindings = ["_heapq.heapreplace"]
+[object.molt_heapq_heapreplace.call]
+posonly = ["heap", "item"]
+
+[object.molt_heapq_heappushpop]
+kind = "builtin_function_or_method"
+name = "heappushpop"
+qualname = "heappushpop"
+module = "_heapq"
+bindings = ["_heapq.heappushpop"]
+[object.molt_heapq_heappushpop.call]
+posonly = ["heap", "item"]
+
+[object.molt_heapq_heapify_max]
+min_python_minor = 14
+kind = "builtin_function_or_method"
+name = "heapify_max"
+qualname = "heapify_max"
+module = "_heapq"
+bindings = ["_heapq.heapify_max"]
+[object.molt_heapq_heapify_max.call]
+posonly = ["heap"]
+
+[object.molt_heapq_heappush_max]
+min_python_minor = 14
+kind = "builtin_function_or_method"
+name = "heappush_max"
+qualname = "heappush_max"
+module = "_heapq"
+bindings = ["_heapq.heappush_max"]
+[object.molt_heapq_heappush_max.call]
+posonly = ["heap", "item"]
+
+[object.molt_heapq_heappop_max]
+min_python_minor = 14
+kind = "builtin_function_or_method"
+name = "heappop_max"
+qualname = "heappop_max"
+module = "_heapq"
+bindings = ["_heapq.heappop_max"]
+[object.molt_heapq_heappop_max.call]
+posonly = ["heap"]
+
+[object.molt_heapq_heapreplace_max]
+min_python_minor = 14
+kind = "builtin_function_or_method"
+name = "heapreplace_max"
+qualname = "heapreplace_max"
+module = "_heapq"
+bindings = ["_heapq.heapreplace_max"]
+[object.molt_heapq_heapreplace_max.call]
+posonly = ["heap", "item"]
+
+[object.molt_heapq_heappushpop_max]
+min_python_minor = 14
+kind = "builtin_function_or_method"
+name = "heappushpop_max"
+qualname = "heappushpop_max"
+module = "_heapq"
+bindings = ["_heapq.heappushpop_max"]
+[object.molt_heapq_heappushpop_max.call]
+posonly = ["heap", "item"]

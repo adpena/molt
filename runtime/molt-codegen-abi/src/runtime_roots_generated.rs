@@ -2,7 +2,7 @@
 // DO NOT EDIT BY HAND.
 
 pub const RUNTIME_ROOTS_FINGERPRINT: u64 = 0x4c27e236044c1505;
-pub const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0xd7e36b03ba980169;
+pub const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x4a811fe9c7e02bf6;
 
 runtime_roots! {
     PrivateFrozenImportlib => "_frozen_importlib" [molt_importlib_bootstrap_function],

@@ -1412,6 +1412,57 @@ PUBLIC_OBJECTS: dict[str, PublicObjectIdentity] = {
         "_set_lazy_attributes",
         "_imp",
     ),
+    "molt_heapq_heapify": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "heapify", "heapify", "_heapq"
+    ),
+    "molt_heapq_heappush": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "heappush", "heappush", "_heapq"
+    ),
+    "molt_heapq_heappop": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "heappop", "heappop", "_heapq"
+    ),
+    "molt_heapq_heapreplace": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "heapreplace",
+        "heapreplace",
+        "_heapq",
+    ),
+    "molt_heapq_heappushpop": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "heappushpop",
+        "heappushpop",
+        "_heapq",
+    ),
+    "molt_heapq_heapify_max": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "heapify_max",
+        "heapify_max",
+        "_heapq",
+    ),
+    "molt_heapq_heappush_max": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "heappush_max",
+        "heappush_max",
+        "_heapq",
+    ),
+    "molt_heapq_heappop_max": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "heappop_max",
+        "heappop_max",
+        "_heapq",
+    ),
+    "molt_heapq_heapreplace_max": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "heapreplace_max",
+        "heapreplace_max",
+        "_heapq",
+    ),
+    "molt_heapq_heappushpop_max": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "heappushpop_max",
+        "heappushpop_max",
+        "_heapq",
+    ),
 }
 
 # Public bindings whose call with exactly the intrinsic's positional arity is a
@@ -1796,5 +1847,31 @@ PUBLIC_CALL_SIGNATURES: dict[str, PublicCallSignature] = {
     ),
     "molt_imp_set_lazy_attributes": PublicCallSignature(
         ("modobj", "name"), (), (), (), (), None, None
+    ),
+    "molt_heapq_heapify": PublicCallSignature(("heap",), (), (), (), (), None, None),
+    "molt_heapq_heappush": PublicCallSignature(
+        ("heap", "item"), (), (), (), (), None, None
+    ),
+    "molt_heapq_heappop": PublicCallSignature(("heap",), (), (), (), (), None, None),
+    "molt_heapq_heapreplace": PublicCallSignature(
+        ("heap", "item"), (), (), (), (), None, None
+    ),
+    "molt_heapq_heappushpop": PublicCallSignature(
+        ("heap", "item"), (), (), (), (), None, None
+    ),
+    "molt_heapq_heapify_max": PublicCallSignature(
+        ("heap",), (), (), (), (), None, None
+    ),
+    "molt_heapq_heappush_max": PublicCallSignature(
+        ("heap", "item"), (), (), (), (), None, None
+    ),
+    "molt_heapq_heappop_max": PublicCallSignature(
+        ("heap",), (), (), (), (), None, None
+    ),
+    "molt_heapq_heapreplace_max": PublicCallSignature(
+        ("heap", "item"), (), (), (), (), None, None
+    ),
+    "molt_heapq_heappushpop_max": PublicCallSignature(
+        ("heap", "item"), (), (), (), (), None, None
     ),
 }

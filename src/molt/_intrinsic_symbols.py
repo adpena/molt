@@ -446,13 +446,15 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_time_timegm": ("molt_time_timegm", 1),
     "molt_time_get_clock_info": ("molt_time_get_clock_info", 1),
     "molt_heapq_heapify": ("molt_heapq_heapify", 1),
+    "molt_heapq_heapify_max": ("molt_heapq_heapify_max", 1),
     "molt_heapq_heappush": ("molt_heapq_heappush", 2),
+    "molt_heapq_heappush_max": ("molt_heapq_heappush_max", 2),
     "molt_heapq_heappop": ("molt_heapq_heappop", 1),
+    "molt_heapq_heappop_max": ("molt_heapq_heappop_max", 1),
     "molt_heapq_heapreplace": ("molt_heapq_heapreplace", 2),
+    "molt_heapq_heapreplace_max": ("molt_heapq_heapreplace_max", 2),
     "molt_heapq_heappushpop": ("molt_heapq_heappushpop", 2),
-    "molt_heapq_nsmallest": ("molt_heapq_nsmallest", 3),
-    "molt_heapq_nlargest": ("molt_heapq_nlargest", 3),
-    "molt_heapq_merge": ("molt_heapq_merge", 3),
+    "molt_heapq_heappushpop_max": ("molt_heapq_heappushpop_max", 2),
     "molt_math_log": ("molt_math_log", 1),
     "molt_math_log2": ("molt_math_log2", 1),
     "molt_math_log10": ("molt_math_log10", 1),
@@ -2443,7 +2445,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "union_ror": ("typing",),
 }
 RUNTIME_ROOTS_FINGERPRINT = 0x4c27e236044c1505
-INTRINSIC_MANIFEST_FINGERPRINT = 0xd7e36b03ba980169
+INTRINSIC_MANIFEST_FINGERPRINT = 0x4a811fe9c7e02bf6
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

@@ -1287,13 +1287,15 @@ pub enum RuntimeFn {
     HeapAlloc,
     HeapFree,
     HeapqHeapify,
+    HeapqHeapifyMax,
     HeapqHeappop,
+    HeapqHeappopMax,
     HeapqHeappush,
+    HeapqHeappushMax,
     HeapqHeappushpop,
+    HeapqHeappushpopMax,
     HeapqHeapreplace,
-    HeapqMerge,
-    HeapqNlargest,
-    HeapqNsmallest,
+    HeapqHeapreplaceMax,
     HexBuiltin,
     HmacCopy,
     HmacDigest,
@@ -4138,13 +4140,15 @@ impl RuntimeFn {
         Self::HeapAlloc,
         Self::HeapFree,
         Self::HeapqHeapify,
+        Self::HeapqHeapifyMax,
         Self::HeapqHeappop,
+        Self::HeapqHeappopMax,
         Self::HeapqHeappush,
+        Self::HeapqHeappushMax,
         Self::HeapqHeappushpop,
+        Self::HeapqHeappushpopMax,
         Self::HeapqHeapreplace,
-        Self::HeapqMerge,
-        Self::HeapqNlargest,
-        Self::HeapqNsmallest,
+        Self::HeapqHeapreplaceMax,
         Self::HexBuiltin,
         Self::HmacCopy,
         Self::HmacDigest,
@@ -5833,7 +5837,7 @@ impl RuntimeFn {
     ];
 
     /// The number of identities: the length of a dense side table.
-    pub const COUNT: usize = 2847;
+    pub const COUNT: usize = 2849;
 
     pub const fn abi(self) -> &'static RuntimeFnAbi {
         &RUNTIME_FN_ABIS[self as usize]
@@ -25050,6 +25054,23 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
+        symbol: "molt_heapq_heapify_max",
+        linker_symbol: "molt_heapq_heapify_max__molt_context_afedb655e4762d16",
+        context: RuntimeExecutionContext::Attached,
+        params: 1,
+        param_types: PARAMS_W,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFF20E614F7B7,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
         symbol: "molt_heapq_heappop",
         linker_symbol: "molt_heapq_heappop__molt_context_afedb655e4762d16",
         context: RuntimeExecutionContext::Attached,
@@ -25058,6 +25079,23 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
             key: 0xFFFFFFA3690BBF04,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_heapq_heappop_max",
+        linker_symbol: "molt_heapq_heappop_max__molt_context_afedb655e4762d16",
+        context: RuntimeExecutionContext::Attached,
+        params: 1,
+        param_types: PARAMS_W,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFFDE59ABE113,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -25084,6 +25122,23 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
+        symbol: "molt_heapq_heappush_max",
+        linker_symbol: "molt_heapq_heappush_max__molt_context_afedb655e4762d16",
+        context: RuntimeExecutionContext::Attached,
+        params: 2,
+        param_types: PARAMS_WW,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFF5A7CBD9E5B,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
         symbol: "molt_heapq_heappushpop",
         linker_symbol: "molt_heapq_heappushpop__molt_context_afedb655e4762d16",
         context: RuntimeExecutionContext::Attached,
@@ -25092,6 +25147,23 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
             key: 0xFFFFFF269D421C88,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_heapq_heappushpop_max",
+        linker_symbol: "molt_heapq_heappushpop_max__molt_context_afedb655e4762d16",
+        context: RuntimeExecutionContext::Attached,
+        params: 2,
+        param_types: PARAMS_WW,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFFDCF3585634,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -25118,48 +25190,14 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
-        symbol: "molt_heapq_merge",
-        linker_symbol: "molt_heapq_merge__molt_context_afedb655e4762d16",
+        symbol: "molt_heapq_heapreplace_max",
+        linker_symbol: "molt_heapq_heapreplace_max__molt_context_afedb655e4762d16",
         context: RuntimeExecutionContext::Attached,
-        params: 3,
-        param_types: PARAMS_WWW,
+        params: 2,
+        param_types: PARAMS_WW,
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
-            key: 0xFFFFFF240DA2B6B2,
-            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
-        }),
-        result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
-        effects: RuntimeEffects::Impure,
-        release_observer: None,
-        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
-    },
-    RuntimeFnAbi {
-        symbol: "molt_heapq_nlargest",
-        linker_symbol: "molt_heapq_nlargest__molt_context_afedb655e4762d16",
-        context: RuntimeExecutionContext::Attached,
-        params: 3,
-        param_types: PARAMS_WWW,
-        result_type: Some(RuntimeMachineType::Word),
-        callable: Some(RuntimeCallableFacts {
-            key: 0xFFFFFF9299575490,
-            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
-        }),
-        result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
-        effects: RuntimeEffects::Impure,
-        release_observer: None,
-        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
-    },
-    RuntimeFnAbi {
-        symbol: "molt_heapq_nsmallest",
-        linker_symbol: "molt_heapq_nsmallest__molt_context_afedb655e4762d16",
-        context: RuntimeExecutionContext::Attached,
-        params: 3,
-        param_types: PARAMS_WWW,
-        result_type: Some(RuntimeMachineType::Word),
-        callable: Some(RuntimeCallableFacts {
-            key: 0xFFFFFF3444D8C9A0,
+            key: 0xFFFFFF160D9AC49E,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -53325,7 +53363,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "dd5189a7deb0945b164da0b89bd12101853822c2b89ce99c27b85e525fa95a67";
+    "6eabb1fc2be89ae8e11fc799908b3a75321d8e1dd01229e6affbb6d2425942d2";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {
