@@ -1,4 +1,5 @@
 use super::*;
+use crate::object::layout::generic_alias_is_unpacked;
 use crate::object::ops::{range_components_bigint, range_len_bigint};
 use molt_scalar::comparison::{SequenceCompareContext, SequenceKind, compare_sequences};
 
@@ -123,6 +124,9 @@ pub(super) fn generic_alias(
     unsafe {
         let left = left.as_ptr().unwrap();
         let right = right.as_ptr().unwrap();
+        if generic_alias_is_unpacked(left) != generic_alias_is_unpacked(right) {
+            return equality(Ok(false), op);
+        }
         match element_equal(
             py,
             generic_alias_origin_bits(left),
@@ -156,47 +160,4 @@ pub(super) fn generic_alias(
             outcome => outcome,
         }
     }
-}
-
-pub(super) fn union(
-    py: &PyToken<'_>,
-    left: MoltObject,
-    right: MoltObject,
-    op: RichCompareOp,
-) -> CompareValueOutcome {
-    if !op.is_equality() || physical_type(right) != Some(TYPE_ID_UNION) {
-        return CompareValueOutcome::NotComparable;
-    }
-    let Some(_guard) = crate::state::recursion::RecursionGuard::enter_with_message(
-        py,
-        "maximum recursion depth exceeded in comparison",
-    ) else {
-        return CompareValueOutcome::Error;
-    };
-    let as_set = |value: MoltObject| -> Option<Pin<'_, '_>> {
-        unsafe {
-            let args = obj_from_bits(union_type_args_bits(value.as_ptr()?)).as_ptr()?;
-            let args = crate::object::seq_access::pin_tuple(py, args)?;
-            let set =
-                crate::object::builders::alloc_set_like_with_entries(py, &args, TYPE_ID_FROZENSET);
-            if set.is_null() {
-                return None;
-            }
-            Some(Pin::adopt(py, MoltObject::from_ptr(set).bits()))
-        }
-    };
-    let Some(left) = as_set(left) else {
-        return CompareValueOutcome::Error;
-    };
-    let Some(right) = as_set(right) else {
-        return CompareValueOutcome::Error;
-    };
-    // Union members are unordered. Reuse the hashed set contract, including
-    // member hash failures, instead of treating the argument tuple as ordered.
-    BuiltinComparison::Frozenset.compare(
-        py,
-        obj_from_bits(left.bits),
-        obj_from_bits(right.bits),
-        op,
-    )
 }

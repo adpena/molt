@@ -7,6 +7,8 @@
 use super::class_storage::{ClassDeclaration, class_declares};
 use super::layout::{ClassSlotDeclaration, class_slot_declaration};
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::{class_type_name, object_type_name};
 use crate::object::ops_compare::string_storage_equal;
 use crate::*;
 use molt_codegen_abi::SEQUENCE_STORAGE_WORD_BYTES;
@@ -160,7 +162,7 @@ impl<'guard> SlotAdmission<'guard> {
             if let Some(names) = names {
                 if !managed_variable && !names.is_empty() && self.inherited.variable_sized {
                     let base = self.base.expect("variable layout has a base");
-                    let name = class_name_for_error(base.direct);
+                    let name = class_type_name(py, TypeNameForm::TpName, base.direct);
                     raise_exception::<()>(
                         py,
                         BuiltinExc::TypeError,
@@ -178,7 +180,7 @@ impl<'guard> SlotAdmission<'guard> {
                             BuiltinExc::TypeError,
                             &format!(
                                 "__slots__ items must be strings, not '{}'",
-                                type_name(py, obj_from_bits(name)),
+                                object_type_name(py, TypeNameForm::TpName200, name),
                             ),
                         );
                         return Err(());
@@ -252,7 +254,7 @@ impl<'guard> SlotAdmission<'guard> {
         if unsafe { is_real_subtype(py, base.direct, builtin_classes(py).tuple) } {
             return Ok(());
         }
-        let name = class_name_for_error(base.direct);
+        let name = class_type_name(py, TypeNameForm::TpName, base.direct);
         raise_exception::<()>(
             py,
             BuiltinExc::TypeError,
@@ -530,13 +532,7 @@ impl BaseSelection {
             let has_slots = introduces_slots(py, class)?;
             let bases = class_bases_vec(class_bases_bits(class));
             let best = self.select(py, &bases)?;
-            let inherited = NativeLayout::inherited(best);
-            let introduces = class_declares(class, ClassDeclaration::IntrinsicLayout)
-                || class_declares(class, ClassDeclaration::IntValue)
-                || class_declares(class, ClassDeclaration::FloatValue)
-                || NativeLayout::of(class) != inherited
-                || has_slots;
-            let owner = if introduces {
+            let owner = if has_slots || class_declares(class, ClassDeclaration::NativeState) {
                 bits
             } else {
                 best.map_or(bits, |base| base.owner)
@@ -616,6 +612,31 @@ pub(crate) unsafe fn class_best_base(
     class: *mut u8,
 ) -> Result<Option<BestBase>, ()> {
     unsafe { select_best_base(py, &class_bases_vec(class_bases_bits(class))) }
+}
+
+/// CPython's `tp_base`. One base needs no selection and no allocation.
+pub(crate) unsafe fn class_layout_base(
+    py: &PyToken<'_>,
+    class: *mut u8,
+) -> Result<Option<*mut u8>, ()> {
+    unsafe {
+        let bases = obj_from_bits(class_bases_bits(class)).as_ptr();
+        let sole = match bases {
+            Some(base) if object_type_id(base) == TYPE_ID_TYPE => Some(base),
+            Some(bases) if object_type_id(bases) == crate::TYPE_ID_TUPLE => {
+                super::seq_access::with_immutable_tuple_slice(bases, |bases| match *bases {
+                    [base] => obj_from_bits(base).as_ptr(),
+                    _ => None,
+                })
+                .flatten()
+            }
+            _ => None,
+        };
+        if sole.is_some() {
+            return Ok(sole);
+        }
+        Ok(class_best_base(py, class)?.and_then(|base| obj_from_bits(base.direct).as_ptr()))
+    }
 }
 
 /// The class owns this exact immutable tuple. Its two edges are the frozen

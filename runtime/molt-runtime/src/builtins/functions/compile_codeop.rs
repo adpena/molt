@@ -790,16 +790,17 @@ fn compile_validate_nonlocal_semantics(parsed: &pyast::Mod) -> Result<(), String
 fn compile_validate_source(
     source: &str,
     filename: &str,
-    mode: &str,
+    mode: CompileMode,
 ) -> Result<(), (crate::BuiltinExc, String)> {
     let parse_mode = match mode {
-        "exec" => ParseMode::Module,
-        "eval" => ParseMode::Expression,
-        "single" => ParseMode::Interactive,
-        _ => {
+        CompileMode::Exec => ParseMode::Module,
+        CompileMode::Eval => ParseMode::Expression,
+        CompileMode::Single => ParseMode::Interactive,
+        // The parser has no start symbol for the comment of a function type.
+        CompileMode::FuncType => {
             return Err((
-                crate::BuiltinExc::ValueError,
-                "compile() mode must be 'exec', 'eval' or 'single'".to_string(),
+                crate::BuiltinExc::NotImplementedError,
+                "compile() mode 'func_type' is not supported".to_string(),
             ));
         }
     };
@@ -812,9 +813,10 @@ fn compile_validate_source(
     }
 }
 
-/// CPython's `_Py_SourceAsString`: the text of a `str`, or of a bytes-like
-/// object decoded by its byte order mark and coding cookie.
+/// CPython's `_Py_SourceAsString`: the text of a `str`, or of an object with a
+/// contiguous buffer, decoded by its byte order mark and coding cookie.
 fn compile_source_text(py: &PyToken<'_>, source_bits: u64) -> Option<String> {
+    use crate::object::buffer_exports::ScopedBuffer;
     let null_byte = || {
         raise_exception(
             py,
@@ -823,37 +825,127 @@ fn compile_source_text(py: &PyToken<'_>, source_bits: u64) -> Option<String> {
         )
     };
     let source = obj_from_bits(source_bits);
-    let pointer = source.as_ptr();
-    let text = if pointer.is_some_and(|ptr| unsafe { object_type_id(ptr) } == TYPE_ID_STRING) {
+    if source
+        .as_ptr()
+        .is_some_and(|ptr| unsafe { object_type_id(ptr) } == TYPE_ID_STRING)
+    {
         if !crate::object::ops_string::require_strict_utf8(py, source_bits) {
             return None;
         }
         let text = string_obj_to_owned(source)?;
-        if text.contains('\0') {
-            return null_byte();
+        return if text.contains('\0') {
+            null_byte()
+        } else {
+            Some(text)
+        };
+    }
+    // The bytes of a `bytes` or `bytearray` subclass are its own storage. Any
+    // failure of another exporter becomes the one refusal.
+    let buffer = match source.as_ptr() {
+        Some(ptr)
+            if matches!(
+                unsafe { object_type_id(ptr) },
+                crate::TYPE_ID_BYTES | crate::TYPE_ID_BYTEARRAY
+            ) =>
+        unsafe { ScopedBuffer::physical_byte_storage(py, ptr) },
+        _ => ScopedBuffer::simple(py, source_bits),
+    };
+    let Ok(buffer) = buffer else {
+        if exception_pending(py) {
+            crate::clear_exception(py);
         }
-        text
-    } else if let Some(bytes) =
-        pointer.and_then(|ptr| unsafe { crate::object::memoryview::bytes_like_slice(ptr) })
-    {
-        // The null byte is found before the text is decoded.
-        if bytes.contains(&0) {
-            return null_byte();
-        }
-        match molt_stdlib_text::tokenize::decode_source(&mut bytes.to_vec()) {
-            Ok((text, _)) => text,
-            Err(error) => {
-                return raise_exception(py, BuiltinExc::SyntaxError, &error.to_string());
-            }
-        }
-    } else {
         return raise_exception(
             py,
             BuiltinExc::TypeError,
             "compile() arg 1 must be a string, bytes or AST object",
         );
     };
-    Some(text)
+    // The null byte is found before the text is decoded.
+    if buffer.as_slice().contains(&0) {
+        return null_byte();
+    }
+    match molt_stdlib_text::tokenize::decode_source(&mut buffer.as_slice().to_vec()) {
+        Ok((text, _)) => Some(text),
+        Err(error) => raise_exception(py, BuiltinExc::SyntaxError, &error.to_string()),
+    }
+}
+
+/// CPython's `PyUnicode_FSDecoder`: a `str` as it is, and the text of `bytes`.
+/// The answer is owned.
+fn filename_argument(py: &PyToken<'_>, bits: u64) -> Option<u64> {
+    use crate::builtins::io::{PathFlavor, filesystem_decode, fspath_bits_with_flavor};
+    let (path, flavor) = fspath_bits_with_flavor(py, bits).ok()?;
+    let owner = crate::PtrDropGuard::new(py, obj_from_bits(path).as_ptr()?);
+    let (name, text) = if flavor == PathFlavor::Str {
+        let ptr = obj_from_bits(path).as_ptr()?;
+        let text =
+            unsafe { std::slice::from_raw_parts(crate::string_bytes(ptr), crate::string_len(ptr)) };
+        inc_ref_bits(py, path);
+        (path, text.to_vec())
+    } else {
+        let ptr = obj_from_bits(path).as_ptr()?;
+        let raw =
+            unsafe { std::slice::from_raw_parts(crate::bytes_data(ptr), crate::bytes_len(ptr)) };
+        let text = filesystem_decode(py, raw).ok()?;
+        let name = alloc_string(py, &text);
+        if name.is_null() {
+            return None;
+        }
+        (MoltObject::from_ptr(name).bits(), text)
+    };
+    drop(owner);
+    if text.contains(&0) {
+        dec_ref_bits(py, name);
+        return raise_exception(py, BuiltinExc::ValueError, "embedded null character");
+    }
+    Some(name)
+}
+
+/// The start symbol that the `mode` argument of `compile()` names.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CompileMode {
+    Exec,
+    Eval,
+    Single,
+    FuncType,
+}
+
+const PYCF_ONLY_AST: i32 = 0x400;
+
+/// The bits that `compile()` accepts in `flags`: the future features, the old
+/// `nested_scopes` bit and the `PyCF_*` options.
+fn compile_flags_mask(py: &PyToken<'_>) -> i32 {
+    const FUTURE_FEATURES: i32 = 0x1fe_0000;
+    const NESTED_SCOPES: i32 = 0x10;
+    const OPTIONS: i32 = 0x7600;
+    const OPTIMIZED_AST: i32 = 0x8000;
+    let mask = FUTURE_FEATURES | NESTED_SCOPES | OPTIONS;
+    if crate::object::ops_sys::runtime_target_at_least(py, 3, 13) {
+        mask | OPTIMIZED_AST
+    } else {
+        mask
+    }
+}
+
+/// The checks of `builtin_compile_impl` before it reads the source.
+fn compile_mode(py: &PyToken<'_>, flags: i32, optimize: i32, mode: &str) -> Option<CompileMode> {
+    let tree = flags & PYCF_ONLY_AST != 0;
+    let refusal = if flags & !compile_flags_mask(py) != 0 {
+        "compile(): unrecognised flags"
+    } else if !(-1..=2).contains(&optimize) {
+        "compile(): invalid optimize value"
+    } else {
+        match mode {
+            "exec" => return Some(CompileMode::Exec),
+            "eval" => return Some(CompileMode::Eval),
+            "single" => return Some(CompileMode::Single),
+            "func_type" if tree => return Some(CompileMode::FuncType),
+            "func_type" => "compile() mode 'func_type' requires flag PyCF_ONLY_AST",
+            _ if tree => "compile() mode must be 'exec', 'eval', 'single' or 'func_type'",
+            _ => "compile() mode must be 'exec', 'eval' or 'single'",
+        }
+    };
+    raise_exception(py, BuiltinExc::ValueError, refusal)
 }
 
 pub(crate) fn molt_compile_builtin_attached_body(
@@ -866,51 +958,49 @@ pub(crate) fn molt_compile_builtin_attached_body(
     optimize_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let filename = match string_obj_to_owned(obj_from_bits(filename_bits)) {
-            Some(val) => val,
-            None => {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "compile() arg 2 must be a string",
-                );
-            }
+        use crate::builtins::numbers::index_c_int_from_obj;
+        // Each argument converts in the order of the signature. Then the range
+        // checks run, and the source comes last.
+        let Some(filename) = filename_argument(_py, filename_bits) else {
+            return MoltObject::none().bits();
         };
-        let mode = match string_obj_to_owned(obj_from_bits(mode_bits)) {
-            Some(val) => val,
-            None => {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "compile() arg 3 must be a string",
-                );
-            }
+        let filename_ptr = obj_from_bits(filename).as_ptr().expect("a str");
+        let _filename = crate::PtrDropGuard::new(_py, filename_ptr);
+        let Some(mode) = crate::object::ops_string::utf8_argument(
+            _py,
+            mode_bits,
+            "compile() argument 'mode'",
+            "str",
+        ) else {
+            return MoltObject::none().bits();
         };
-        if mode != "exec" && mode != "eval" && mode != "single" {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::ValueError,
-                "compile() mode must be 'exec', 'eval' or 'single'",
-            );
-        }
-        if to_i64(obj_from_bits(flags_bits)).is_none() {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "compile() arg 4 must be int");
-        }
-        if to_i64(obj_from_bits(dont_inherit_bits)).is_none() {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "compile() arg 5 must be int");
-        }
-        if to_i64(obj_from_bits(optimize_bits)).is_none() {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "compile() arg 6 must be int");
-        }
-        // CPython reads the source after it has checked every other argument.
-        let source = match compile_source_text(_py, source_bits) {
-            Some(value) => value,
-            None => return MoltObject::none().bits(),
+        let Some(flags) = index_c_int_from_obj(_py, flags_bits) else {
+            return MoltObject::none().bits();
         };
-        if let Err((error_type, message)) = compile_validate_source(&source, &filename, &mode) {
+        is_truthy(_py, obj_from_bits(dont_inherit_bits));
+        if exception_pending(_py) {
+            return MoltObject::none().bits();
+        }
+        let Some(optimize) = index_c_int_from_obj(_py, optimize_bits) else {
+            return MoltObject::none().bits();
+        };
+        let Some(mode) = compile_mode(_py, flags, optimize, &mode) else {
+            return MoltObject::none().bits();
+        };
+        let Some(source) = compile_source_text(_py, source_bits) else {
+            return MoltObject::none().bits();
+        };
+        let name = unsafe {
+            std::slice::from_raw_parts(
+                crate::string_bytes(filename_ptr),
+                crate::string_len(filename_ptr),
+            )
+        };
+        let name = String::from_utf8_lossy(name);
+        if let Err((error_type, message)) = compile_validate_source(&source, &name, mode) {
             return raise_exception::<_>(_py, error_type, &message);
         }
-        codeobj_from_filename_bits(_py, filename_bits)
+        codeobj_from_filename_bits(_py, filename)
     })
 }
 

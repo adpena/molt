@@ -28,7 +28,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::PythonString;
-use molt_codegen_abi::RuntimeCallable;
+use molt_codegen_abi::{RuntimeCallable, RuntimeRoot};
 use molt_python_identity::PythonIdentity;
 use ruff_python_ast::ConversionFlag;
 
@@ -137,7 +137,7 @@ impl Known {
 #[derive(Clone, Copy)]
 enum Loader {
     Unrooted,
-    Pending(RuntimeCallable),
+    Pending(&'static [RuntimeRoot]),
     Active,
 }
 
@@ -1053,6 +1053,8 @@ pub struct Solver<'a> {
     runtime_imports: IntMap<u32, Loader>,
     /// Selector to qualified method for a provider-confirmed open receiver.
     rooted_methods: IntMap<u32, u32>,
+    /// The reductions of the runtime objects that live code makes.
+    reductions: Vec<u32>,
     /// Independent activation witness for the coverage oracle only.
     observed: Option<IntSet<u32>>,
 
@@ -1401,6 +1403,7 @@ impl<'a> Solver<'a> {
             native_dispatch: Incidences::default(),
             runtime_imports: IntMap::default(),
             rooted_methods: IntMap::default(),
+            reductions: Vec::new(),
             observed: None,
             qualified: IntMap::default(),
             void: 0,
@@ -1507,7 +1510,7 @@ impl<'a> Solver<'a> {
         {
             let method = self.member_name(read, selector);
             self.runtime_imports
-                .insert(method, Loader::Pending(callable));
+                .insert(method, Loader::Pending(callable.runtime_roots()));
             self.rooted_methods.insert(selector, method);
         }
         Ok(())

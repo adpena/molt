@@ -2,13 +2,17 @@
 //! ordinary managed object's traversal and retirement.
 
 use super::NativeDescriptorSelector;
-use super::native_descriptors::{AttributeCallbacks, NativeDescriptorFlavor, publish_attribute};
+use super::native_descriptors::{
+    AttributeCallbacks, NativeAttribute, NativeDescriptorFlavor, publish_attribute,
+};
 use super::{
     ClassSemanticPolicy, RuntimeClassLayout, RuntimeClassMethodSpec as Method,
     configure_runtime_class_methods, init_cached_runtime_class_configured, types_state,
 };
+use crate::TypeNameForm;
 use crate::builtins::functions::native_callable::{NativeCallableKind as Kind, NativeCallableSpec};
 use crate::builtins::native_arguments::{NativeArguments, bind_named};
+use crate::builtins::type_names::object_type_name;
 use crate::object::ObjectShapeId;
 use crate::object::class_storage::ClassSlotPolicy;
 use crate::object::layout::native_descriptor_operation;
@@ -43,13 +47,16 @@ fn install_member(py: &PyToken<'_>, owner: u64, dict: *mut u8, member: SentinelM
         py,
         owner,
         dict,
-        name,
-        NativeDescriptorFlavor::Member,
-        NativeDescriptorSelector::Sentinel(member),
-        AttributeCallbacks {
-            getter: fn_ref!(sentinel_get),
-            writers: matches!(member, SentinelMember::Module)
-                .then_some([fn_ref!(sentinel_set), fn_ref!(sentinel_delete)]),
+        NativeAttribute {
+            name,
+            flavor: NativeDescriptorFlavor::Member,
+            operation: NativeDescriptorSelector::Sentinel(member),
+            doc: None,
+            callbacks: AttributeCallbacks {
+                getter: fn_ref!(sentinel_get),
+                writers: matches!(member, SentinelMember::Module)
+                    .then_some([fn_ref!(sentinel_set), fn_ref!(sentinel_delete)]),
+            },
         },
     )
 }
@@ -59,13 +66,13 @@ pub(crate) fn sentinel_class(py: &PyToken<'_>) -> u64 {
         Method::fixed(
             NameId::DunderOr,
             Kind::WrapperDescriptor,
-            fn_ref!(sentinel_or),
+            fn_ref!(union_or),
             2,
         ),
         Method::fixed(
             NameId::DunderRor,
             Kind::WrapperDescriptor,
-            fn_ref!(sentinel_ror),
+            fn_ref!(union_ror),
             2,
         ),
         Method::fixed(
@@ -101,7 +108,7 @@ pub(crate) fn sentinel_class(py: &PyToken<'_>) -> u64 {
             semantics: ClassSemanticPolicy::static_type(false),
             native_module: None,
             layout_size: SentinelPayload::INSTANCE_BYTES as i64,
-            instance_shape: Some(ObjectShapeId::TypesSentinel),
+            native_state: Some(ObjectShapeId::TypesSentinel),
             native_slots: Some(ClassSlotPolicy::default()),
         },
         |owner, dict| {
@@ -173,12 +180,7 @@ pub(crate) extern "C" fn sentinel_new(context: u64, args: u64, kwargs: u64) -> u
             return none;
         };
         if !is_string(*name) {
-            let given = obj_from_bits(*name);
-            let given = if given.is_none() {
-                "None".into()
-            } else {
-                type_name(py, given)
-            };
+            let given = object_type_name(py, TypeNameForm::BadArgument, *name);
             return raise_exception(
                 py,
                 BuiltinExc::TypeError,
@@ -192,7 +194,7 @@ pub(crate) extern "C" fn sentinel_new(context: u64, args: u64, kwargs: u64) -> u
                 BuiltinExc::TypeError,
                 &format!(
                     "sentinel() argument 'repr' must be str or None, not {}",
-                    type_name(py, obj_from_bits(representation))
+                    object_type_name(py, TypeNameForm::TpName50, representation)
                 ),
             );
         }
@@ -342,15 +344,4 @@ pub(crate) extern "C" fn sentinel_delete(context: u64, _descriptor: u64, value: 
         }
         MoltObject::none().bits()
     })
-}
-
-pub(crate) extern "C" fn sentinel_or(context: u64, value: u64, other: u64) -> u64 {
-    let py = unsafe { PyToken::from_attached_context(context) };
-    crate::with_attached_entry_nopanic!(py, py, {
-        crate::object::ops_arith::union_slot_result(py, value, other)
-    })
-}
-
-pub(crate) extern "C" fn sentinel_ror(context: u64, value: u64, other: u64) -> u64 {
-    sentinel_or(context, other, value)
 }

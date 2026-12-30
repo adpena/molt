@@ -259,17 +259,14 @@ pub extern "C" fn molt_object_type_id(ptr: *mut u8) -> u32 {
 }
 
 /// index_i64_from_obj — exposed for the itertools crate.
-pub(crate) fn molt_index_i64_from_obj_attached_body(
-    _py: &PyToken<'_>,
-    obj_bits: u64,
-    err_ptr: *const u8,
-    err_len: usize,
-) -> i64 {
+pub(crate) fn molt_index_i64_from_obj_attached_body(_py: &PyToken<'_>, obj_bits: u64) -> i64 {
     {
         let _py = unsafe { crate::PyToken::from_attached_context(_py.attached_context()) };
-        let err =
-            unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(err_ptr, err_len)) };
-        builtins::numbers::index_i64_from_obj(_py, obj_bits, err)
+        builtins::numbers::index_i64_from_obj(
+            _py,
+            obj_bits,
+            crate::builtins::numbers::not_an_integer(_py, obj_bits),
+        )
     }
 }
 

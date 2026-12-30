@@ -1,3 +1,5 @@
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 #[cfg(test)]
 pub(crate) use specialized_list::molt_list_int_getitem_raw_checked_attached_body;
 // Re-export iter impl functions for backward compatibility with crate::object::ops::* paths
@@ -13,7 +15,8 @@ mod sequence_protocol_tests;
 mod unpack_transaction_tests;
 
 pub(crate) use crate::object::ops_iter::{
-    enumerate_new_impl, filter_new_impl, map_new_impl, reversed_new_impl, zip_new_impl,
+    enumerate_new_impl, filter_new_impl, map_arity_error, map_new_impl, reversed_new_impl,
+    zip_new_impl,
 };
 
 // Re-export compare functions for backward compatibility with crate::object::ops::* paths
@@ -33,8 +36,8 @@ pub(crate) use crate::object::ops_hash::{
 
 // Re-export encoding functions for backward compatibility with crate::object::ops::* paths
 pub(crate) use crate::object::ops_encoding::{
-    DecodeTextError, EncodeError, decode_bytes_text, encode_string_with_errors, encoding_kind_name,
-    is_surrogate, normalize_encoding, unicode_escape,
+    DecodeTextError, EncodeError, decode_bytes_text, encode_string_with_errors, is_surrogate,
+    unicode_escape,
 };
 
 mod ascii_bytes;
@@ -44,9 +47,9 @@ mod fast_compare;
 mod specialized_list;
 mod subscript;
 
+pub(crate) use super::ops_sys::codec_arguments;
 #[cfg(target_os = "windows")]
 pub use super::ops_sys::molt_set_argv_utf16;
-pub(crate) use super::ops_sys::parse_codec_arg;
 pub(crate) use ascii_bytes::{
     bytes_ascii_capitalize, bytes_ascii_lower, bytes_ascii_swapcase, bytes_ascii_title,
     bytes_ascii_upper, simd_has_any_ascii_lower, simd_has_any_ascii_upper, simd_is_all_ascii_alnum,
@@ -183,7 +186,6 @@ use molt_obj_model::MoltObject;
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{Signed, Zero};
-use std::borrow::Cow;
 use std::sync::atomic::Ordering as AtomicOrdering;
 use std::sync::{Mutex, OnceLock};
 
@@ -399,11 +401,11 @@ pub(super) fn range_lookup_candidate(_py: &PyToken<'_>, val_bits: u64) -> Option
         }
         return Some(bigint_from_f64_trunc(f));
     }
-    let type_err = format!(
-        "'{}' object cannot be interpreted as an integer",
-        type_name(_py, val)
+    let candidate = index_bigint_from_obj(
+        _py,
+        val_bits,
+        crate::builtins::numbers::not_an_integer(_py, val_bits),
     );
-    let candidate = index_bigint_from_obj(_py, val_bits, &type_err);
     if candidate.is_none() && exception_pending(_py) {
         molt_exception_clear_attached_body(_py);
     }
@@ -1512,7 +1514,7 @@ fn unpack_too_many_message(_py: &PyToken<'_>, expected: usize, actual: usize) ->
 /// A class with an `__iter__` that is absent on the object keeps the text of
 /// `iter`. None when the look at the class raised.
 fn unpack_non_iterable_message(_py: &PyToken<'_>, seq_bits: u64) -> Option<String> {
-    let name = crate::builtins::classes::class_c_message_name(_py, type_of_bits(_py, seq_bits));
+    let name = object_type_name(_py, TypeNameForm::TpName200, seq_bits);
     let iter = crate::NameId::DunderIter;
     let declared = unsafe { crate::builtins::attr::has_special_method(_py, seq_bits, iter) };
     Some(if declared.ok()? {
@@ -1990,24 +1992,6 @@ pub(crate) fn tuple_from_isize_slice(_py: &PyToken<'_>, values: &[isize]) -> u64
     }
 }
 
-/// CPython protocol diagnostics use raw type-name byte precision. Resolve the
-/// name only on the error path, without publishing a managed C type projection.
-pub(crate) fn protocol_type_name(py: &PyToken<'_>, bits: u64, precision: usize) -> String {
-    if let Some(ptr) = obj_from_bits(bits)
-        .as_ptr()
-        .filter(|&ptr| unsafe { object_type_id(ptr) == crate::TYPE_ID_FOREIGN })
-    {
-        let native = std::ptr::with_exposed_provenance_mut(unsafe {
-            crate::object::foreign::foreign_ptr_from_obj(ptr)
-        });
-        return unsafe {
-            molt_cpython_abi::api::typeobj::object_type_name_with_precision(native, precision)
-        };
-    }
-    let name = crate::object::ops_format::format_class_name_bytes(type_of_bits(py, bits));
-    molt_cpython_abi::api::typeobj::native_name_bytes_with_precision(&name, precision)
-}
-
 fn truthy_from_special(_py: &PyToken<'_>, obj: MoltObject) -> Result<bool, ()> {
     use crate::builtins::attr::{DescriptorCallPolicy, SlotMethod, lookup_slot_method};
     unsafe {
@@ -2033,7 +2017,7 @@ fn truthy_from_special(_py: &PyToken<'_>, obj: MoltObject) -> Result<bool, ()> {
                 let minor = runtime_target_minor(_py);
                 if minor >= 14 && obj_from_bits(call_bits).is_none() {
                     drop(method);
-                    let name = protocol_type_name(_py, obj.bits(), 200);
+                    let name = object_type_name(_py, TypeNameForm::TpName200, obj.bits());
                     let _ = raise_exception::<u64>(
                         _py,
                         BuiltinExc::TypeError,
@@ -2244,125 +2228,6 @@ pub(crate) fn truth_value(_py: &PyToken<'_>, obj: MoltObject) -> Result<bool, ()
         }
     }
     Ok(false)
-}
-
-pub(crate) fn type_name(_py: &PyToken<'_>, obj: MoltObject) -> Cow<'static, str> {
-    if obj.is_int() {
-        return Cow::Borrowed("int");
-    }
-    if obj.is_float() {
-        return Cow::Borrowed("float");
-    }
-    if obj.is_bool() {
-        return Cow::Borrowed("bool");
-    }
-    if obj.is_none() {
-        return Cow::Borrowed("NoneType");
-    }
-    if let Some(ptr) = obj.as_ptr() {
-        unsafe {
-            if !crate::object::iterable::builtin_receiver(_py, ptr) {
-                return Cow::Owned(crate::builtins::classes::class_tp_name_text(
-                    _py,
-                    type_of_bits(_py, obj.bits()),
-                ));
-            }
-            return match object_type_id(ptr) {
-                TYPE_ID_FLOAT => Cow::Borrowed("float"),
-                TYPE_ID_STRING => Cow::Borrowed("str"),
-                TYPE_ID_BYTES => Cow::Borrowed("bytes"),
-                TYPE_ID_BYTEARRAY => Cow::Borrowed("bytearray"),
-                TYPE_ID_LIST | TYPE_ID_LIST_INT | TYPE_ID_LIST_BOOL => Cow::Borrowed("list"),
-                TYPE_ID_TUPLE => Cow::Borrowed("tuple"),
-                TYPE_ID_DICT => Cow::Borrowed("dict"),
-                TYPE_ID_FROZENDICT => Cow::Borrowed(crate::builtins::classes::FROZENDICT_NAME),
-                TYPE_ID_DICT_KEYS_VIEW => Cow::Borrowed("dict_keys"),
-                TYPE_ID_DICT_VALUES_VIEW => Cow::Borrowed("dict_values"),
-                TYPE_ID_DICT_ITEMS_VIEW => Cow::Borrowed("dict_items"),
-                TYPE_ID_SET => Cow::Borrowed("set"),
-                TYPE_ID_FROZENSET => Cow::Borrowed("frozenset"),
-                TYPE_ID_BIGINT => Cow::Borrowed("int"),
-                TYPE_ID_COMPLEX => Cow::Borrowed("complex"),
-                TYPE_ID_RANGE => Cow::Borrowed("range"),
-                TYPE_ID_SLICE => Cow::Borrowed("slice"),
-                TYPE_ID_MEMORYVIEW => Cow::Borrowed("memoryview"),
-                TYPE_ID_NOT_IMPLEMENTED => Cow::Borrowed("NotImplementedType"),
-                TYPE_ID_ELLIPSIS => Cow::Borrowed("ellipsis"),
-                TYPE_ID_EXCEPTION => Cow::Borrowed("Exception"),
-
-                TYPE_ID_BUFFER2D => Cow::Borrowed("buffer2d"),
-                TYPE_ID_FILE_HANDLE => Cow::Owned(crate::builtins::classes::class_tp_name_text(
-                    _py,
-                    type_of_bits(_py, obj.bits()),
-                )),
-                TYPE_ID_FUNCTION => Cow::Owned(crate::builtins::classes::class_tp_name_text(
-                    _py,
-                    type_of_bits(_py, obj.bits()),
-                )),
-                TYPE_ID_BOUND_METHOD => Cow::Borrowed("method"),
-                TYPE_ID_CODE => Cow::Borrowed("code"),
-                TYPE_ID_MODULE => Cow::Borrowed("module"),
-                TYPE_ID_TYPE => Cow::Borrowed("type"),
-                crate::TYPE_ID_LAZY_IMPORT => Cow::Borrowed("lazy_import"),
-                TYPE_ID_GENERIC_ALIAS => Cow::Borrowed("types.GenericAlias"),
-                TYPE_ID_UNION => Cow::Owned(crate::builtins::classes::class_tp_name_text(
-                    _py,
-                    builtin_classes(_py).union_type,
-                )),
-                TYPE_ID_GENERATOR => Cow::Borrowed("generator"),
-                TYPE_ID_ASYNC_GENERATOR => Cow::Borrowed("async_generator"),
-                TYPE_ID_ENUMERATE => Cow::Borrowed("enumerate"),
-                TYPE_ID_ITER => Cow::Owned(crate::builtins::classes::class_tp_name_text(
-                    _py,
-                    type_of_bits(_py, obj.bits()),
-                )),
-                TYPE_ID_CALL_ITER => Cow::Borrowed("callable_iterator"),
-                TYPE_ID_REVERSED => Cow::Owned(crate::builtins::classes::class_tp_name_text(
-                    _py,
-                    type_of_bits(_py, obj.bits()),
-                )),
-                TYPE_ID_ZIP => Cow::Borrowed("zip"),
-                TYPE_ID_MAP => Cow::Borrowed("map"),
-                TYPE_ID_FILTER => Cow::Borrowed("filter"),
-                TYPE_ID_NATIVE_HANDLE => Cow::Borrowed("native_handle"),
-                crate::TYPE_ID_FOREIGN => {
-                    // Honest type name: the wrapped C object's `tp_name`.
-                    let c_ptr = crate::object::foreign::foreign_ptr_from_obj(ptr);
-                    let name_ptr = molt_cpython_abi::bridge::molt_foreign_type_name(c_ptr);
-                    if name_ptr.is_null() {
-                        Cow::Borrowed("foreign_object")
-                    } else {
-                        Cow::Owned(
-                            std::ffi::CStr::from_ptr(name_ptr)
-                                .to_string_lossy()
-                                .into_owned(),
-                        )
-                    }
-                }
-                TYPE_ID_CLASSMETHOD => Cow::Borrowed("classmethod"),
-                TYPE_ID_STATICMETHOD => Cow::Borrowed("staticmethod"),
-                TYPE_ID_PROPERTY => Cow::Borrowed("property"),
-                TYPE_ID_SUPER => Cow::Borrowed("super"),
-                TYPE_ID_OBJECT => Cow::Owned(crate::builtins::classes::class_tp_name_text(
-                    _py,
-                    type_of_bits(_py, obj.bits()),
-                )),
-                _ => {
-                    // For unknown type_ids (custom class instances that aren't
-                    // TYPE_ID_OBJECT), try to resolve the class name via
-                    // type_of_bits. Falls back to "object" if lookup fails.
-                    let class_bits = type_of_bits(_py, obj.bits());
-                    let name = crate::builtins::classes::class_tp_name_text(_py, class_bits);
-                    if name != "<class>" {
-                        Cow::Owned(name)
-                    } else {
-                        Cow::Borrowed("object")
-                    }
-                }
-            };
-        }
-    }
-    Cow::Borrowed("object")
 }
 
 /// Outlined class definition helper.  Replaces the multi-op inline sequence
@@ -2601,8 +2466,8 @@ pub(crate) unsafe fn molt_guarded_class_def_attached_body(
                 for pair in attrs_vec.as_chunks::<2>().0 {
                     eprintln!(
                         "molt class_def attr key_type={} val_type={} val_bits=0x{:x}",
-                        type_name(_py, obj_from_bits(pair[0])),
-                        type_name(_py, obj_from_bits(pair[1])),
+                        object_type_name(_py, TypeNameForm::TpName, pair[0]),
+                        object_type_name(_py, TypeNameForm::TpName, pair[1]),
                         pair[1]
                     );
                 }

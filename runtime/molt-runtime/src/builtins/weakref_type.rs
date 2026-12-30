@@ -1,6 +1,8 @@
 //! Native weak reference and weak proxy constructors and reference descriptors.
 
 use crate::RuntimeName;
+use crate::TypeNameForm;
+use crate::builtins::type_names::{full_name_from, object_type_name};
 use crate::{BuiltinExc, NameId};
 use molt_obj_model::MoltObject;
 
@@ -11,7 +13,6 @@ use crate::call::class_init::alloc_native_instance_for_class;
 use crate::{
     TYPE_ID_STRING, TYPE_ID_WEAKREF, alloc_string, dec_ref_bits, exception_pending, inc_ref_bits,
     int_bits_from_i64, obj_from_bits, object_type_id, raise_exception, string_obj_to_owned,
-    type_name,
 };
 
 fn referent_name(_py: &crate::PyToken<'_>, target_ptr: *mut u8) -> Result<Option<String>, ()> {
@@ -37,7 +38,7 @@ fn weakref_receiver(_py: &crate::PyToken<'_>, self_bits: u64, method: NameId) ->
     {
         return Some(ptr);
     }
-    let self_type = type_name(_py, self_obj);
+    let self_type = object_type_name(_py, TypeNameForm::TpName100, self_obj.bits());
     let message = format!(
         "descriptor '{}' requires a 'weakref.ReferenceType' object but received a '{self_type}'",
         method.as_str(),
@@ -66,7 +67,7 @@ pub(crate) extern "C" fn weakref_new_method(__context: u64, args: u64, kwargs: u
         ) else {
             return MoltObject::none().bits();
         };
-        let Some((class, _)) = crate::builtins::type_ops::native_constructor_receiver(
+        let Some((class, _)) = crate::builtins::type_ops::native_subtype(
             py,
             builtin_classes(py).reference_type,
             call.positional.first().copied(),
@@ -225,11 +226,7 @@ pub(crate) fn molt_weakref_remove_dead_attached_body(
                     BuiltinExc::TypeError,
                     &format!(
                         "_remove_dead_weakref() argument 1 must be dict, not {}",
-                        if obj_from_bits(dict).is_none() {
-                            "None".to_owned()
-                        } else {
-                            crate::object::ops::protocol_type_name(py, dict, 50)
-                        }
+                        object_type_name(py, TypeNameForm::BadArgument, dict)
                     ),
                 );
             }
@@ -407,12 +404,16 @@ pub(crate) fn molt_weakref_repr_attached_body(_py: &crate::PyToken<'_>, self_bit
             let target_ptr = obj_from_bits(target_bits)
                 .as_ptr()
                 .unwrap_or_else(|| std::process::abort());
-            let target_type = type_name(_py, obj_from_bits(target_bits));
+            let target_type = object_type_name(
+                _py,
+                full_name_from(_py, 13, TypeNameForm::TpName),
+                target_bits,
+            );
             let target_class = type_of_bits(_py, target_bits);
             let target_name = if target_class == builtin_classes(_py).type_obj {
                 "type".to_string()
             } else {
-                target_type.into_owned()
+                target_type
             };
             let mut text = format!(
                 "<weakref at 0x{:x}; to '{}' at 0x{:x}>",

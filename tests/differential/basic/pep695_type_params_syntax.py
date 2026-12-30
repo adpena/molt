@@ -151,3 +151,32 @@ def scoped_alias():
 
 
 scoped_alias()
+
+
+# Applied aliases: repr lists the arguments; parameters are the residual ones.
+type Pair[T] = tuple[T, T]
+type Two[K, V] = dict[K, V]
+print("applied repr", repr(Pair[int]), repr(Two[int, str]))
+(parameter,) = Pair.__type_params__
+print("applied parameters", Pair.__type_params__ == (parameter,), Pair[int].__parameters__,
+      Pair[parameter].__parameters__ == (parameter,))
+
+
+# A value that reads its own alias: the error is not cached and the next read retries.
+depth = 0
+
+
+def self_reading():
+    global depth
+    depth += 1
+    if depth == 1:
+        return SelfAlias.__value__
+    return "recovered"
+
+
+type SelfAlias = self_reading()
+for index in range(2):
+    try:
+        print("reentrant read evaluates twice", index, SelfAlias.__value__, depth)
+    except RecursionError:
+        print("self read", index, "RecursionError")

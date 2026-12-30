@@ -591,13 +591,12 @@ fn keyword_mapping_keeps_the_exception_a_name_callback_raised() {
             let namespace_bits = MoltObject::from_ptr(namespace).bits();
             let class_name = MoltObject::from_ptr(crate::alloc_string(_py, b"Name")).bits();
             // `class Name(str): __hash__ = raising_hash`
-            let class_bits = crate::builtins::types::molt_type_new_attached_body(
+            let class_bits = crate::test_support::new_class(
                 _py,
                 builtins.type_obj,
                 class_name,
-                builtins.str,
+                &[builtins.str],
                 namespace_bits,
-                MoltObject::none().bits(),
             );
             assert!(!obj_from_bits(class_bits).is_none() && !crate::exception_pending(_py));
             // A `Name("key")` instance: string storage of the subclass.
@@ -794,13 +793,12 @@ fn capi_arguments_keep_forward_value_release_across_target_versions_and_binding_
             let namespace = alloc_dict_with_pairs(_py, &[del_name, finalizer_bits]);
             let namespace_bits = MoltObject::from_ptr(namespace).bits();
             let builtins = crate::builtin_classes(_py);
-            let key_class = crate::builtins::types::molt_type_new_attached_body(
+            let key_class = crate::test_support::new_class(
                 _py,
                 builtins.type_obj,
                 class_name,
-                builtins.str,
+                &[builtins.str],
                 namespace_bits,
-                MoltObject::none().bits(),
             );
             assert!(!crate::exception_pending(_py));
             for minor in [12, 13, 14] {

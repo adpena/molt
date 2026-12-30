@@ -8,7 +8,9 @@
 //! minor selects the argument protocol and messages (`PyTimeRules`).
 
 use crate::BuiltinExc;
-use crate::{PyToken, obj_from_bits, raise_exception, type_name};
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
+use crate::{PyToken, obj_from_bits, raise_exception};
 
 const NANOS_PER_SECOND: i64 = 1_000_000_000;
 const NANOS_PER_MICRO: i64 = 1_000;
@@ -17,6 +19,8 @@ const MICROS_PER_SECOND: i64 = 1_000_000;
 /// CPython `_PyTime_round_t`, restricted to the modes Molt callers use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PyTimeRound {
+    /// `_PyTime_ROUND_FLOOR`: toward -inf (`time.gmtime`, `time.localtime`).
+    Floor,
     /// `_PyTime_ROUND_CEILING`: toward +inf (`signal.setitimer`).
     Ceiling,
     /// `_PyTime_ROUND_TIMEOUT` (= `_PyTime_ROUND_UP`): away from zero, so a
@@ -27,6 +31,7 @@ pub(crate) enum PyTimeRound {
 impl PyTimeRound {
     fn round(self, value: f64) -> f64 {
         match self {
+            Self::Floor => value.floor(),
             Self::Ceiling => value.ceil(),
             Self::Timeout if value >= 0.0 => value.ceil(),
             Self::Timeout => value.floor(),
@@ -39,6 +44,7 @@ impl PyTimeRound {
         let quotient = value / unit;
         let remainder = value % unit;
         match self {
+            Self::Floor if remainder < 0 => quotient - 1,
             Self::Ceiling if remainder > 0 => quotient + 1,
             Self::Timeout if remainder > 0 => quotient + 1,
             Self::Timeout if remainder < 0 => quotient - 1,
@@ -126,11 +132,7 @@ fn float_nanoseconds(
     rules: PyTimeRules,
 ) -> Result<i64, u64> {
     if seconds.is_nan() {
-        return Err(raise_exception::<u64>(
-            py,
-            BuiltinExc::ValueError,
-            "Invalid value NaN (not a number)",
-        ));
+        return Err(invalid_nan(py));
     }
     // Round in nanoseconds, then check the signed range before any cast.
     let nanos = round.round(seconds * NANOS_PER_SECOND as f64);
@@ -147,7 +149,11 @@ fn float_nanoseconds(
 fn integer_nanoseconds(py: &PyToken<'_>, bits: u64, rules: PyTimeRules) -> Result<i64, u64> {
     use num_traits::ToPrimitive;
     let message = crate::builtins::numbers::LazyMessage(|| {
-        let name = type_name(py, obj_from_bits(bits));
+        let form = match rules.refusal {
+            PyTimeRefusal::Integer => TypeNameForm::TpName200,
+            PyTimeRefusal::IntegerOrFloat | PyTimeRefusal::RealNumber => TypeNameForm::FullName,
+        };
+        let name = object_type_name(py, form, bits);
         match rules.refusal {
             PyTimeRefusal::Integer => {
                 format!("'{name}' object cannot be interpreted as an integer")
@@ -168,6 +174,57 @@ fn integer_nanoseconds(py: &PyToken<'_>, bits: u64, rules: PyTimeRules) -> Resul
         .ok_or_else(|| {
             raise_exception::<u64>(py, BuiltinExc::OverflowError, rules.integer_overflow)
         })
+}
+
+/// CPython `_PyTime_ObjectToTime_t`: seconds as a `time_t`, a fraction rounded
+/// in `round`.
+pub(crate) fn time_t_from_object(
+    py: &PyToken<'_>,
+    bits: u64,
+    round: PyTimeRound,
+) -> Result<i64, u64> {
+    use crate::builtins::numbers::{float_as_double, has_index_protocol};
+    use num_traits::ToPrimitive;
+    let rules = PyTimeRules::for_minor(crate::object::ops_sys::runtime_target_minor(py));
+    let pending = || crate::MoltObject::none().bits();
+    let out_of_range = || {
+        let message = "timestamp out of range for platform time_t";
+        raise_exception::<u64>(py, BuiltinExc::OverflowError, message)
+    };
+    let (min, max) = crate::object::ops_sys::time_t_bounds();
+    let float = if !rules.index_first {
+        crate::as_float_extended(obj_from_bits(bits))
+    } else if has_index_protocol(py, bits).map_err(|()| pending())? {
+        None
+    } else {
+        Some(float_as_double(py, bits).ok_or_else(pending)?)
+    };
+    let Some(seconds) = float else {
+        let message = crate::builtins::numbers::not_an_integer(py, bits);
+        let seconds = crate::builtins::numbers::index_bigint_from_obj(py, bits, message)
+            .ok_or_else(pending)?;
+        return seconds
+            .to_i64()
+            .filter(|&value| (min..=max).contains(&i128::from(value)))
+            .ok_or_else(out_of_range);
+    };
+    if seconds.is_nan() {
+        return Err(invalid_nan(py));
+    }
+    let seconds = round.round(seconds);
+    // `-min` is `max + 1`, which a double holds exactly.
+    if !(seconds >= min as f64 && seconds < -(min as f64)) {
+        return Err(out_of_range());
+    }
+    Ok(seconds as i64)
+}
+
+fn invalid_nan(py: &PyToken<'_>) -> u64 {
+    raise_exception::<u64>(
+        py,
+        BuiltinExc::ValueError,
+        "Invalid value NaN (not a number)",
+    )
 }
 
 /// CPython `_PyTime_AsTimeval`: nanoseconds as a `timeval`, the

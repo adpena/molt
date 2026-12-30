@@ -434,9 +434,7 @@ fn published_native_constructors_own_raw_admission_and_argument_custody() {
                 ("memoryview", builtins.memoryview),
             ] {
                 assert!(
-                    crate::builtins::types::native_constructors::owns_constructor_descriptors(
-                        py, class
-                    )
+                    crate::builtins::types::native_constructors::call_runs_phases(builtins, class)
                 );
                 let function = crate::molt_get_attr_name_attached_body(py, class, key);
                 assert!(!exception_pending(py), "{name}.__new__ lookup");
@@ -447,8 +445,12 @@ fn published_native_constructors_own_raw_admission_and_argument_custody() {
                     builtins.builtin_function_or_method
                 );
                 assert_eq!(
-                    class_attr_lookup_raw_mro(py, obj_from_bits(class).as_ptr().unwrap(), key)
-                        .expect("operation succeeds"),
+                    crate::class_attr_lookup_raw_mro(
+                        py,
+                        obj_from_bits(class).as_ptr().unwrap(),
+                        key
+                    )
+                    .expect("operation succeeds"),
                     Some(function),
                     "{name}.__new__ must use the published callable"
                 );

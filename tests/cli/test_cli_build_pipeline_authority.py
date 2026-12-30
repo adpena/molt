@@ -9,6 +9,7 @@ import pytest
 import molt.cli as cli
 from molt.cli import build_pipeline
 from molt.cli.backend_ir import _PreparedBackendIR
+from molt.cli.models import _EMPTY_EXTERNAL_PACKAGE_NATIVE_ARTIFACT_PLAN
 from molt.target_python import _SUPPORTED_TARGET_PYTHON_BY_SHORT
 
 _BUILD_PIPELINE_NAMES = ("_run_build_pipeline",)
@@ -98,7 +99,7 @@ def _capture_pipeline(
         prepared_frontend_pipeline_bundle=SimpleNamespace(
             output_layout=layout,
             prepared_frontend_run_ticket=None,
-            native_artifact_plan=None,
+            native_artifact_plan=_EMPTY_EXTERNAL_PACKAGE_NATIVE_ARTIFACT_PLAN,
             syntax_facts=None,
             build_diagnostics_payload=None,
         ),

@@ -1809,7 +1809,7 @@ def _select_demanded_bodies(
     catalog = frontend.module_source_catalog
     metadata = context.module_graph_metadata
     scoped = context.scoped_lowering_inputs
-    if scoped is None or frontend.native_artifact_plan.artifacts:
+    if scoped is None or frontend.native_artifact_plan.links_native_code:
         return
 
     redirects = frontend.integration_state.import_redirects

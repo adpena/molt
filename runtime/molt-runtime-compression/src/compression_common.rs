@@ -24,7 +24,7 @@ pub(crate) fn validate_clinic_buffer(
     if molt_runtime_core::rt_target_at_least(py, 3, 13) || input.is_c_contiguous() {
         return true;
     }
-    let name = type_name(py, obj_from_bits(bits));
+    let name = type_name(py, TypeNameForm::BadArgument, bits);
     let message = format!("{function}() {argument} must be contiguous buffer, not {name}");
     raise_exception(py, BuiltinExc::TypeError, &message);
     false

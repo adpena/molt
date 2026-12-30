@@ -45,25 +45,9 @@ pub(super) unsafe fn memory_backend_bytes(
     unsafe { memory_backend_bytes_from_bits(py, memory_backend_bits(handle)) }
 }
 
+/// The memory of the stream at the end of the chain.
 pub(super) unsafe fn memory_backend_bits(handle: &MoltFileHandle) -> u64 {
-    if handle.mem_bits != 0 {
-        return handle.mem_bits;
-    }
-    if handle.buffer_bits == 0 {
-        return 0;
-    }
-    let buffer_obj = obj_from_bits(handle.buffer_bits);
-    let Some(buffer_ptr) = buffer_obj.as_ptr() else {
-        return 0;
-    };
-    if unsafe { object_type_id(buffer_ptr) } != TYPE_ID_FILE_HANDLE {
-        return 0;
-    }
-    let buffer_handle_ptr = unsafe { file_handle_ptr(buffer_ptr) };
-    if buffer_handle_ptr.is_null() {
-        return 0;
-    }
-    unsafe { (*buffer_handle_ptr).mem_bits }
+    super::lifecycle::leaf(handle).mem_bits
 }
 
 /// Copy into an admitted destination which may alias a memory backend. Callers
@@ -77,9 +61,86 @@ impl BackendReadError {
     pub(super) fn raise(self, py: &PyToken<'_>) -> u64 {
         match self {
             Self::Pending(error) => error,
-            Self::Io(error) => raise_os_error(py, error, "read"),
+            Self::Io(error) => PathIoError::from_native(error).raise_errno(py, None),
         }
     }
+}
+
+/// The stream that owns the raw stream which `handle` uses. The text stream of
+/// `open` reads and writes the file in the place of its buffer.
+fn buffered_layer(handle: &mut MoltFileHandle) -> &mut MoltFileHandle {
+    if handle.text
+        && let Some(buffer) = obj_from_bits(handle.buffer_bits).as_ptr()
+        && unsafe { object_type_id(buffer) } == TYPE_ID_FILE_HANDLE
+        && let Some(buffer) = unsafe { file_handle_ptr(buffer).as_mut() }
+    {
+        return buffer;
+    }
+    handle
+}
+
+/// The buffer below a text stream, while it holds bytes that nobody took. The
+/// text stream takes these before it reads the file, as CPython's one does with
+/// `buffer.read1()`. A move of the file drops them.
+fn unread_below(handle: &mut MoltFileHandle) -> Option<&mut MoltFileHandle> {
+    if !handle.text {
+        return None;
+    }
+    let layer = buffered_layer(handle);
+    (!layer.text && unread_bytes(layer) != 0).then_some(layer)
+}
+
+fn count_below(handle: &mut MoltFileHandle) -> usize {
+    unread_below(handle).map_or(0, |layer| unread_bytes(layer))
+}
+
+/// The raw stream now stands at `position`.
+pub(super) fn raw_stands_at(handle: &mut MoltFileHandle, position: i64) {
+    buffered_layer(handle).buffered_raw_position = position;
+}
+
+/// The raw stream read or wrote `count` bytes.
+pub(super) fn raw_moved(handle: &mut MoltFileHandle, count: usize) {
+    let position = &mut buffered_layer(handle).buffered_raw_position;
+    *position = position.saturating_add(count as i64);
+}
+
+/// One read of the raw stream.
+unsafe fn raw_read_bytes(
+    py: &PyToken<'_>,
+    handle: &mut MoltFileHandle,
+    backend: &mut MoltFileBackend,
+    destination: *mut u8,
+    capacity: usize,
+) -> Result<usize, u64> {
+    if let Some(layer) = unread_below(handle) {
+        let count = unread_bytes(layer).min(capacity);
+        let source = unsafe { layer.read_buf.as_ptr().add(layer.read_pos) };
+        unsafe { std::ptr::copy_nonoverlapping(source, destination, count) };
+        layer.read_pos += count;
+        return Ok(count);
+    }
+    let memory = unsafe { memory_backend_bits(handle) };
+    let count = unsafe { backend_read_bytes(py, memory, backend, destination, capacity) }
+        .map_err(|error| error.raise(py))?;
+    raw_moved(handle, count);
+    Ok(count)
+}
+
+/// Fill the empty read buffer with one read of the raw stream.
+pub(super) unsafe fn fill_read_buffer(
+    py: &PyToken<'_>,
+    handle: &mut MoltFileHandle,
+    backend: &mut MoltFileBackend,
+) -> Result<usize, u64> {
+    debug_assert_eq!(unread_bytes(handle), 0);
+    let mut buffer = std::mem::take(&mut handle.read_buf);
+    buffer.resize(handle.buffer_size.max(1) as usize, 0);
+    let count = unsafe { raw_read_bytes(py, handle, backend, buffer.as_mut_ptr(), buffer.len()) };
+    buffer.truncate(*count.as_ref().unwrap_or(&0));
+    handle.read_buf = buffer;
+    handle.read_pos = 0;
+    count
 }
 
 pub(super) unsafe fn backend_read_bytes(
@@ -98,6 +159,7 @@ pub(super) unsafe fn backend_read_bytes(
                 let (data, len) = {
                     let bytes = memory_backend_bytes_from_bits(_py, mem_bits)
                         .map_err(BackendReadError::Pending)?;
+                    let bytes = mem.content(bytes);
                     (bytes.as_ptr(), bytes.len())
                 };
                 if mem.pos >= len {
@@ -143,7 +205,10 @@ pub(super) unsafe fn buffered_read_reserve_hint(
             MoltFileBackend::Memory(mem) => {
                 memory_backend_bytes_from_bits(_py, memory_backend_bits(handle))
                     .ok()
-                    .map(|data| data.len().saturating_sub(mem.pos).saturating_add(unread))
+                    .map(|data| {
+                        let length = mem.content(data).len();
+                        length.saturating_sub(mem.pos).saturating_add(unread)
+                    })
             }
             MoltFileBackend::Text(_) => None,
         }
@@ -160,7 +225,7 @@ impl BackendWriteError {
     pub(super) fn raise(self, py: &PyToken<'_>) -> u64 {
         match self {
             Self::Pending(error) => error,
-            Self::Io(error) => raise_os_error(py, error, "write"),
+            Self::Io(error) => PathIoError::from_native(error).raise_errno(py, None),
         }
     }
 }
@@ -177,6 +242,9 @@ pub(super) unsafe fn backend_write_bytes(
             MoltFileBackend::Memory(mem) => (|| -> Result<usize, u64> {
                 let ptr = memory_backend_ptr_from_bits(_py, mem_bits)?;
                 crate::object::buffer_exports::bytearray_require_unexported(_py, ptr)?;
+                if mem.emptied {
+                    drop_emptied(_py, mem, ptr)?;
+                }
                 let end = mem.pos.checked_add(bytes.len()).ok_or_else(|| {
                     raise_exception::<u64>(
                         _py,
@@ -203,6 +271,19 @@ pub(super) unsafe fn backend_write_bytes(
     }
 }
 
+/// Empty the storage of a stream that lost its content. No view exports it.
+#[cold]
+pub(super) unsafe fn drop_emptied(
+    py: &PyToken<'_>,
+    memory: &mut MoltMemoryBackend,
+    storage: *mut u8,
+) -> Result<(), u64> {
+    unsafe { crate::object::buffer_exports::bytearray_mutate(py, storage, 0, |data| data.clear()) }
+        .ok_or_else(|| MoltObject::none().bits())?;
+    memory.emptied = false;
+    Ok(())
+}
+
 pub(super) unsafe fn backend_flush(
     _py: &PyToken<'_>,
     backend: &mut MoltFileBackend,
@@ -210,11 +291,7 @@ pub(super) unsafe fn backend_flush(
     match backend {
         MoltFileBackend::File(file) => match file.flush() {
             Ok(()) => Ok(()),
-            Err(_) => Err(raise_exception::<_>(
-                _py,
-                BuiltinExc::OSError,
-                "flush failed",
-            )),
+            Err(error) => Err(PathIoError::from_native(error).raise_errno(_py, None)),
         },
         MoltFileBackend::Memory(_) | MoltFileBackend::Text(_) => Ok(()),
     }
@@ -223,6 +300,50 @@ pub(super) unsafe fn backend_flush(
 /// Host file positions use errno-based offsets, including the owned CRT fd on
 /// Windows. Do not reinterpret a Win32 last-error value as a CRT errno.
 pub(super) fn host_file_seek(
+    state: &MoltFileState,
+    file: &mut std::fs::File,
+    from: std::io::SeekFrom,
+) -> std::io::Result<u64> {
+    let position = host_file_move(state, file, from);
+    note_seekable(state, position.as_ref().err());
+    position
+}
+
+/// Keep the first answer of the host about positions. An error other than
+/// ESPIPE says nothing about the file.
+fn note_seekable(state: &MoltFileState, error: Option<&std::io::Error>) {
+    if state.seekable.get().is_none() && error.is_none_or(is_nonseekable) {
+        let _ = state.seekable.set(error.is_none());
+    }
+}
+
+/// Whether the file has a position. Only the first call asks the host.
+pub(super) fn file_seekable(
+    state: &MoltFileState,
+    file: &mut std::fs::File,
+) -> std::io::Result<bool> {
+    if let Some(&answer) = state.seekable.get() {
+        return Ok(answer);
+    }
+    match host_file_seek(state, file, std::io::SeekFrom::Current(0)) {
+        Ok(_) => Ok(true),
+        Err(error) if is_nonseekable(&error) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Where a new stream stands. A stream without positions answers `None`.
+pub(super) fn first_position(state: &MoltFileState) -> Option<u64> {
+    match state.backend.lock().unwrap().as_mut()? {
+        MoltFileBackend::File(file) => {
+            host_file_seek(state, file, std::io::SeekFrom::Current(0)).ok()
+        }
+        MoltFileBackend::Memory(memory) => Some(memory.pos as u64),
+        MoltFileBackend::Text(_) => None,
+    }
+}
+
+fn host_file_move(
     _state: &MoltFileState,
     _file: &mut std::fs::File,
     from: std::io::SeekFrom,
@@ -258,66 +379,141 @@ pub(super) fn host_file_seek(
     }
 }
 
-pub(super) unsafe fn backend_seek(
-    _py: &PyToken<'_>,
-    handle: &mut MoltFileHandle,
-    backend: &mut MoltFileBackend,
-    from: std::io::SeekFrom,
-) -> Result<u64, u64> {
-    unsafe {
-        match backend {
-            MoltFileBackend::File(file) => {
-                match host_file_seek(file_handle_physical_state(_py, handle)?, file, from) {
-                    Ok(pos) => Ok(pos),
-                    Err(error) => Err(raise_os_error::<_>(_py, error, "seek")),
-                }
-            }
-            MoltFileBackend::Memory(mem) => {
-                // Memory stream positions are target Py_ssize_t values, not
-                // OS file offsets. Widen before adding and commit only after
-                // checking the target bound; negative relative seeks clamp.
-                let pos = match from {
-                    std::io::SeekFrom::Start(pos) => i128::from(pos),
-                    std::io::SeekFrom::Current(delta) => mem.pos as i128 + i128::from(delta),
-                    std::io::SeekFrom::End(delta) => {
-                        memory_backend_bytes(_py, handle)?.len() as i128 + i128::from(delta)
-                    }
-                }
-                .max(0);
-                let pos = isize::try_from(pos).map_err(|_| {
-                    raise_exception::<u64>(_py, BuiltinExc::OverflowError, "new position too large")
-                })?;
-                mem.pos = pos as usize;
-                Ok(mem.pos as u64)
-            }
-            MoltFileBackend::Text(_) => Err(raise_exception::<_>(
-                _py,
-                BuiltinExc::UnsupportedOperation,
-                "seek on text backend",
-            )),
-        }
+/// A pipe or another stream that has no position.
+pub(super) fn is_nonseekable(error: &std::io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        error.raw_os_error() == Some(libc::ESPIPE)
+    }
+    #[cfg(not(windows))]
+    {
+        error.kind() == ErrorKind::NotSeekable
     }
 }
 
-pub(super) unsafe fn backend_tell(
-    _py: &PyToken<'_>,
+/// The errno of a failed seek. Windows seeks through its C library, whose
+/// errors are errno values already.
+pub(super) fn seek_error(error: std::io::Error) -> PathIoError {
+    #[cfg(windows)]
+    if let Some(errno) = error.raw_os_error() {
+        return PathIoError::canonical(errno, "");
+    }
+    PathIoError::from_native(error)
+}
+
+/// `lseek`. The operating system judges the origin and the position.
+fn host_file_lseek(
     state: &MoltFileState,
+    file: &mut std::fs::File,
+    offset: i64,
+    whence: libc::c_int,
+) -> Result<u64, PathIoError> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        let position = unsafe { libc::lseek(file.as_raw_fd(), offset as libc::off_t, whence) };
+        let position = u64::try_from(position).map_err(|_| std::io::Error::last_os_error());
+        note_seekable(state, position.as_ref().err());
+        position.map_err(seek_error)
+    }
+    #[cfg(not(unix))]
+    {
+        use std::io::SeekFrom;
+        let from = match whence {
+            0 => u64::try_from(offset).ok().map(SeekFrom::Start),
+            1 => Some(SeekFrom::Current(offset)),
+            2 => Some(SeekFrom::End(offset)),
+            _ => None,
+        };
+        let from = from.ok_or_else(|| PathIoError::canonical(libc::EINVAL, "Invalid argument"))?;
+        host_file_seek(state, file, from).map_err(seek_error)
+    }
+}
+
+/// Move the position of a file of the host or of the virtual file system. A
+/// buffered `handle` then knows where its raw stream stands.
+pub(super) unsafe fn backend_seek(
+    py: &PyToken<'_>,
+    handle: &mut MoltFileHandle,
+    backend: &mut MoltFileBackend,
+    offset: i64,
+    whence: libc::c_int,
+) -> Result<u64, u64> {
+    let below = count_below(handle);
+    let offset = if whence == 1 {
+        offset.saturating_sub(below as i64)
+    } else {
+        offset
+    };
+    let position = match backend {
+        MoltFileBackend::File(file) => {
+            let state = file_handle_physical_state(py, handle)?;
+            host_file_lseek(state, file, offset, whence)
+                .map_err(|error| error.raise_errno(py, None))?
+        }
+        MoltFileBackend::Memory(memory) => {
+            let base = match whence {
+                0 => Some(0),
+                1 => Some(memory.pos),
+                2 => Some(
+                    memory
+                        .content(unsafe { memory_backend_bytes(py, handle) }?)
+                        .len(),
+                ),
+                _ => None,
+            };
+            let position = base
+                .map(|base| base as i128 + i128::from(offset))
+                .and_then(|position| usize::try_from(position).ok())
+                .filter(|&position| isize::try_from(position).is_ok());
+            let Some(position) = position else {
+                let error = PathIoError::canonical(libc::EINVAL, "Invalid argument");
+                return Err(error.raise_errno(py, None));
+            };
+            memory.pos = position;
+            position as u64
+        }
+        MoltFileBackend::Text(_) => {
+            let message = "seek on text backend";
+            return Err(raise_exception(
+                py,
+                BuiltinExc::UnsupportedOperation,
+                message,
+            ));
+        }
+    };
+    if let Some(layer) = unread_below(handle) {
+        clear_read_buffer(layer);
+    }
+    raw_stands_at(handle, position as i64);
+    Ok(position)
+}
+
+/// Ask for the position. A buffered `handle` then knows where its raw stream
+/// stands.
+pub(super) unsafe fn backend_tell(
+    py: &PyToken<'_>,
+    handle: &mut MoltFileHandle,
     backend: &mut MoltFileBackend,
 ) -> Result<u64, u64> {
-    match backend {
+    let position = match backend {
         MoltFileBackend::File(file) => {
-            match host_file_seek(state, file, std::io::SeekFrom::Current(0)) {
-                Ok(pos) => Ok(pos),
-                Err(error) => Err(raise_os_error::<_>(_py, error, "tell")),
-            }
+            let state = file_handle_physical_state(py, handle)?;
+            host_file_seek(state, file, std::io::SeekFrom::Current(0))
+                .map_err(|error| seek_error(error).raise_errno(py, None))?
         }
-        MoltFileBackend::Memory(mem) => Ok(mem.pos as u64),
-        MoltFileBackend::Text(_) => Err(raise_exception::<_>(
-            _py,
-            BuiltinExc::UnsupportedOperation,
-            "tell on text backend",
-        )),
-    }
+        MoltFileBackend::Memory(memory) => memory.pos as u64,
+        MoltFileBackend::Text(_) => {
+            let message = "tell on text backend";
+            return Err(raise_exception(
+                py,
+                BuiltinExc::UnsupportedOperation,
+                message,
+            ));
+        }
+    };
+    raw_stands_at(handle, position as i64);
+    Ok(position.saturating_sub(count_below(handle) as u64))
 }
 
 pub(super) unsafe fn backend_truncate(
@@ -330,15 +526,14 @@ pub(super) unsafe fn backend_truncate(
         match backend {
             MoltFileBackend::File(file) => match file.set_len(size) {
                 Ok(()) => Ok(()),
-                Err(_) => Err(raise_exception::<_>(
-                    _py,
-                    BuiltinExc::OSError,
-                    "truncate failed",
-                )),
+                Err(error) => Err(PathIoError::from_native(error).raise_errno(_py, None)),
             },
-            MoltFileBackend::Memory(mem) => {
+            MoltFileBackend::Memory(memory) => {
                 let ptr = memory_backend_ptr_from_bits(_py, memory_backend_bits(handle))?;
                 crate::object::buffer_exports::bytearray_require_unexported(_py, ptr)?;
+                if memory.emptied {
+                    drop_emptied(_py, memory, ptr)?;
+                }
                 let size_usize = usize::try_from(size).map_err(|_| {
                     raise_exception::<u64>(
                         _py,
@@ -350,9 +545,6 @@ pub(super) unsafe fn backend_truncate(
                     data.resize(size_usize, 0);
                 })
                 .ok_or_else(|| MoltObject::none().bits())?;
-                if mem.pos > size_usize {
-                    mem.pos = size_usize;
-                }
                 Ok(())
             }
             MoltFileBackend::Text(_) => Err(raise_exception::<_>(
@@ -394,41 +586,44 @@ pub(super) fn unread_bytes(handle: &MoltFileHandle) -> usize {
     handle.read_buf.len().saturating_sub(handle.read_pos)
 }
 
+/// Give the unread bytes back, so that the raw stream stands at the position of
+/// `handle`. A stream that reads and writes does this before each read of its
+/// raw stream, also without unread bytes: that is how CPython's one learns that
+/// a program moved the raw stream. A stream that only reads never asks.
 pub(super) unsafe fn rewind_read_buffer(
-    _py: &PyToken<'_>,
+    py: &PyToken<'_>,
     handle: &mut MoltFileHandle,
     backend: &mut MoltFileBackend,
 ) -> Result<(), u64> {
     let unread = unread_bytes(handle);
-    if unread == 0 {
-        clear_read_buffer(handle);
+    let below = count_below(handle);
+    clear_read_buffer(handle);
+    let layer = buffered_layer(handle);
+    if unread + below == 0 && !(layer.readable && layer.writable && layer.buffer_size > 0) {
         return Ok(());
     }
-    match backend {
-        MoltFileBackend::File(file) => {
-            let offset = -(unread as i64);
-            match host_file_seek(
-                file_handle_physical_state(_py, handle)?,
-                file,
-                std::io::SeekFrom::Current(offset),
-            ) {
-                Ok(_) => {
-                    clear_read_buffer(handle);
-                    Ok(())
-                }
-                Err(error) => Err(raise_os_error::<_>(_py, error, "seek")),
-            }
+    if let MoltFileBackend::Memory(memory) = backend {
+        memory.pos = memory.pos.saturating_sub(unread + below);
+        if let Some(layer) = unread_below(handle) {
+            clear_read_buffer(layer);
         }
-        MoltFileBackend::Memory(mem) => {
-            mem.pos = mem.pos.saturating_sub(unread);
-            clear_read_buffer(handle);
-            Ok(())
-        }
-        MoltFileBackend::Text(_) => {
-            clear_read_buffer(handle);
-            Ok(())
-        }
+        raw_stands_at(handle, memory.pos as i64);
+        return Ok(());
     }
+    unsafe { backend_seek(py, handle, backend, -(unread as i64), 1) }.map(|_| ())
+}
+
+/// What a stream does before a read of its raw stream. Bytes that the buffer
+/// below a text stream holds come first, and need no position.
+unsafe fn before_raw_read(
+    py: &PyToken<'_>,
+    handle: &mut MoltFileHandle,
+    backend: &mut MoltFileBackend,
+) -> Result<(), u64> {
+    if count_below(handle) != 0 {
+        return Ok(());
+    }
+    unsafe { rewind_read_buffer(py, handle, backend) }
 }
 
 pub(super) unsafe fn flush_write_buffer(
@@ -440,6 +635,9 @@ pub(super) unsafe fn flush_write_buffer(
         if handle.write_start == handle.write_buf.len() {
             clear_write_buffer(handle);
             return Ok(());
+        }
+        if count_below(handle) != 0 {
+            rewind_read_buffer(_py, handle, backend)?;
         }
         // Move the existing allocation, never clone pending bytes. Failed
         // partial writes preserve an offset instead of shifting on each retry.
@@ -457,7 +655,10 @@ pub(super) unsafe fn flush_write_buffer(
                     ));
                     break;
                 }
-                Ok(count) => written += count,
+                Ok(count) => {
+                    raw_moved(handle, count);
+                    written += count;
+                }
                 Err(error) => {
                     result = Err(error.raise(_py));
                     break;
@@ -497,15 +698,18 @@ pub(super) unsafe fn buffered_read_bytes(
                     out.extend_from_slice(&handle.read_buf[start..]);
                     clear_read_buffer(handle);
                 }
+                if let Some(layer) = unread_below(handle) {
+                    out.extend_from_slice(&layer.read_buf[layer.read_pos..]);
+                    clear_read_buffer(layer);
+                }
+                before_raw_read(_py, handle, backend)?;
+                let MoltFileBackend::File(file) = backend else {
+                    unreachable!("the storage of an open stream does not change");
+                };
+                // CPython calls `raw.readall()` here, and does not count it.
                 match file.read_to_end(&mut out) {
                     Ok(_) => return Ok((out, true)),
-                    Err(_) => {
-                        return Err(raise_exception::<_>(
-                            _py,
-                            BuiltinExc::OSError,
-                            "read failed",
-                        ));
-                    }
+                    Err(error) => return Err(BackendReadError::Io(error).raise(_py)),
                 }
             }
         }
@@ -521,14 +725,7 @@ pub(super) unsafe fn buffered_read_bytes(
                 Some(mut remaining) => {
                     while remaining > 0 {
                         let to_read = remaining.min(tmp.len());
-                        let n = backend_read_bytes(
-                            _py,
-                            memory_backend_bits(handle),
-                            backend,
-                            tmp.as_mut_ptr(),
-                            to_read,
-                        )
-                        .map_err(|error| error.raise(_py))?;
+                        let n = raw_read_bytes(_py, handle, backend, tmp.as_mut_ptr(), to_read)?;
                         if n == 0 {
                             at_eof = true;
                             break;
@@ -538,14 +735,7 @@ pub(super) unsafe fn buffered_read_bytes(
                     }
                 }
                 None => loop {
-                    let n = backend_read_bytes(
-                        _py,
-                        memory_backend_bits(handle),
-                        backend,
-                        tmp.as_mut_ptr(),
-                        tmp.len(),
-                    )
-                    .map_err(|error| error.raise(_py))?;
+                    let n = raw_read_bytes(_py, handle, backend, tmp.as_mut_ptr(), tmp.len())?;
                     if n == 0 {
                         at_eof = true;
                         break;
@@ -560,6 +750,7 @@ pub(super) unsafe fn buffered_read_bytes(
             Vec::with_capacity(buffered_read_reserve_hint(_py, handle, backend, size).unwrap_or(0));
         let mut at_eof = false;
         let mut remaining = size;
+        let mut rewound = false;
         if let Some(rem) = remaining
             && rem == 0
         {
@@ -586,69 +777,61 @@ pub(super) unsafe fn buffered_read_bytes(
                 }
                 continue;
             }
-            let buf_size = handle.buffer_size.max(1) as usize;
-            let mut buf = std::mem::take(&mut handle.read_buf);
-            buf.resize(buf_size, 0);
-            let n = backend_read_bytes(
-                _py,
-                memory_backend_bits(handle),
-                backend,
-                buf.as_mut_ptr(),
-                buf.len(),
-            )
-            .map_err(|error| error.raise(_py))?;
-            if n == 0 {
+            if !rewound {
+                before_raw_read(_py, handle, backend)?;
+                rewound = true;
+            }
+            if fill_read_buffer(_py, handle, backend)? == 0 {
                 at_eof = true;
-                handle.read_buf = buf;
-                clear_read_buffer(handle);
                 break;
             }
-            buf.truncate(n);
-            handle.read_buf = buf;
-            handle.read_pos = 0;
         }
         Ok((out, at_eof))
     }
 }
 
+/// `_buffered_readinto_generic`, and the one read of a stream with no buffer.
+/// `once` stops after one read of the raw stream.
 pub(super) unsafe fn buffered_read_into(
-    _py: &PyToken<'_>,
+    py: &PyToken<'_>,
     handle: &mut MoltFileHandle,
     backend: &mut MoltFileBackend,
-    buf: &crate::object::buffer_exports::ScopedWritableBuffer<'_, '_>,
+    target: &crate::object::buffer_exports::ScopedWritableBuffer<'_, '_>,
+    once: bool,
 ) -> Result<usize, u64> {
     unsafe {
-        if buf.len() == 0 {
-            return Ok(0);
-        }
         if !handle.write_buf.is_empty() {
-            flush_write_buffer(_py, handle, backend)?;
+            flush_write_buffer(py, handle, backend)?;
         }
-        let mut written = 0usize;
-        let avail = unread_bytes(handle);
-        if avail > 0 {
-            let take = avail.min(buf.len());
-            let start = handle.read_pos;
-            let end = start + take;
-            std::ptr::copy(handle.read_buf.as_ptr().add(start), buf.as_mut_ptr(), take);
-            handle.read_pos = end;
-            if handle.read_pos >= handle.read_buf.len() {
-                clear_read_buffer(handle);
-            }
-            written += take;
-        }
-        if written >= buf.len() {
+        let take = |handle: &mut MoltFileHandle, written: usize| {
+            let count = unread_bytes(handle).min(target.len() - written);
+            let source = handle.read_buf.as_ptr().add(handle.read_pos);
+            std::ptr::copy(source, target.as_mut_ptr().add(written), count);
+            handle.read_pos += count;
+            count
+        };
+        let mut written = take(handle, 0);
+        if written == target.len() {
             return Ok(written);
         }
-        let n = backend_read_bytes(
-            _py,
-            memory_backend_bits(handle),
-            backend,
-            buf.as_mut_ptr().add(written),
-            buf.len() - written,
-        )
-        .map_err(|error| error.raise(_py))?;
-        written += n;
+        before_raw_read(py, handle, backend)?;
+        let size = handle.buffer_size.max(0) as usize;
+        while written < target.len() {
+            let remaining = target.len() - written;
+            let count = if remaining > size {
+                let destination = target.as_mut_ptr().add(written);
+                raw_read_bytes(py, handle, backend, destination, remaining)?
+            } else if once && written != 0 {
+                break;
+            } else {
+                fill_read_buffer(py, handle, backend)?;
+                take(handle, written)
+            };
+            written += count;
+            if count == 0 || once || size == 0 {
+                break;
+            }
+        }
         Ok(written)
     }
 }
@@ -688,15 +871,9 @@ pub(super) unsafe fn file_read1_bytes(
         if read_size == 0 {
             return Ok((Vec::new(), false));
         }
+        before_raw_read(_py, handle, backend)?;
         let mut buf = vec![0u8; read_size];
-        let n = backend_read_bytes(
-            _py,
-            memory_backend_bits(handle),
-            backend,
-            buf.as_mut_ptr(),
-            buf.len(),
-        )
-        .map_err(|error| error.raise(_py))?;
+        let n = raw_read_bytes(_py, handle, backend, buf.as_mut_ptr(), buf.len())?;
         buf.truncate(n);
         Ok((buf, n == 0))
     }
@@ -717,25 +894,8 @@ pub(super) unsafe fn handle_read_byte(
         }
         if handle.buffer_size > 0 {
             if unread_bytes(handle) == 0 {
-                let buf_size = handle.buffer_size.max(1) as usize;
-                let mut buf = std::mem::take(&mut handle.read_buf);
-                buf.resize(buf_size, 0);
-                let n = backend_read_bytes(
-                    _py,
-                    memory_backend_bits(handle),
-                    backend,
-                    buf.as_mut_ptr(),
-                    buf.len(),
-                )
-                .map_err(|error| error.raise(_py))?;
-                if n == 0 {
-                    handle.read_buf = buf;
-                    clear_read_buffer(handle);
-                    return Ok(None);
-                }
-                buf.truncate(n);
-                handle.read_buf = buf;
-                handle.read_pos = 0;
+                before_raw_read(_py, handle, backend)?;
+                fill_read_buffer(_py, handle, backend)?;
             }
             if unread_bytes(handle) == 0 {
                 return Ok(None);
@@ -748,14 +908,7 @@ pub(super) unsafe fn handle_read_byte(
             Ok(Some(byte))
         } else {
             let mut buf = [0u8; 1];
-            let n = backend_read_bytes(
-                _py,
-                memory_backend_bits(handle),
-                backend,
-                buf.as_mut_ptr(),
-                buf.len(),
-            )
-            .map_err(|error| error.raise(_py))?;
+            let n = raw_read_bytes(_py, handle, backend, buf.as_mut_ptr(), buf.len())?;
             if n == 0 { Ok(None) } else { Ok(Some(buf[0])) }
         }
     }

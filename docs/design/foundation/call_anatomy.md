@@ -2000,7 +2000,12 @@ mutation authority, and lets the runtime and compiled code act on it with plain 
 `__del__`), `PLAIN` (instances are `TYPE_ID_OBJECT` with shape `Plain`, no native prefix, no
 intrinsic layout owner, fields contiguous from offset 0, a dictionary word at the tail),
 `UNTRACKED` (instances are never GC members: exact `object` only), `INLINE_ALLOC` (`PLAIN`, sealed,
-not abstract, small size class), plus the size class and the field word count. The word is
+not abstract, small size class), `NATIVE_NEW` (the class ends in a native constructor other
+than `object`'s, so `object.__new__` refuses the class while that constructor still allocates from
+the plan). The class word `constructor` (`ClassConstructor`, CPython's `tp_new`) decides it: class
+creation and each write or delete of `__new__` set that word, and `type.__call__` and the safety
+check of a native `__new__` read it. The plan also holds the
+size class and the field word count. The word is
 computed at the end of `class_finish_definition` and recomputed for the class and every descendant
 inside `class_bump_layout_version`, the HF-812 authority every class mutation already calls (a
 `__del__` store refreshes the declaration flag before its `TypeMutation` publishes the bump; a

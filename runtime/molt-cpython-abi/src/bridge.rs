@@ -22,7 +22,9 @@ use crate::abi_types::{
     PyTraceBack_Type, PyTuple_Type, PyType_Type, PyTypeObject, PyUnicodeErrorObject,
 };
 use molt_lang_obj_model::address_hash::RegistryAddressHash;
-use molt_lang_obj_model::{ExceptionLayoutKind, MAX_EXCEPTION_TYPED_FIELDS, MoltObject};
+use molt_lang_obj_model::{
+    ExceptionLayoutKind, MAX_EXCEPTION_TYPED_FIELDS, MoltObject, TypeNameForm,
+};
 use parking_lot::{Condvar, Mutex, MutexGuard};
 use std::cell::{RefCell, UnsafeCell};
 use std::collections::{HashMap, HashSet};
@@ -127,7 +129,7 @@ impl ListAllocation {
         items.resize(len, std::ptr::null_mut());
         shadow.resize(len, std::ptr::null_mut());
         initialized.resize(len, true);
-        let ob_item = if items.is_empty() {
+        let ob_item = if items.capacity() == 0 {
             std::ptr::null_mut()
         } else {
             items.as_mut_ptr()
@@ -159,7 +161,7 @@ impl ListAllocation {
     fn publish_storage(&mut self) {
         let object = unsafe { &mut *self.object.get() };
         object.ob_base.ob_size = self.items.len() as crate::abi_types::Py_ssize_t;
-        object.ob_item = if self.items.is_empty() {
+        object.ob_item = if self.items.capacity() == 0 {
             std::ptr::null_mut()
         } else {
             self.items.as_mut_ptr()
@@ -2442,7 +2444,7 @@ pub unsafe fn molt_foreign_type_setattr(
             molt_codegen_abi::NameId::DunderDelattr
         };
         let name =
-            unsafe { crate::api::typeobj::object_type_name_with_precision(receiver, usize::MAX) };
+            unsafe { crate::api::typeobj::object_type_name(receiver, TypeNameForm::TpName100) };
         let message = std::ffi::CString::new(format!(
             "descriptor '{operation}' requires a 'type' object but received a '{name}'"
         ))

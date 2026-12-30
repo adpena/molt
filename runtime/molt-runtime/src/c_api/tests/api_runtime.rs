@@ -584,16 +584,18 @@ fn buffer_export_contract_bytesio_strict_policy_and_flush_retry() {
     let _guard = CApiTestGuard::new();
     crate::with_gil_entry_nopanic!(py, {
         use crate::builtins::io::{
-            file_handle_is_closed, molt_buffered_new_attached_body, molt_bytesio_new_attached_body,
-            molt_file_close_attached_body, molt_file_flush_attached_body,
+            file_handle_is_closed, molt_file_close_attached_body, molt_file_flush_attached_body,
             molt_file_getbuffer_attached_body, molt_file_getvalue_attached_body,
             molt_file_truncate_attached_body, molt_file_write_attached_body,
         };
         let initial = unsafe { molt_bytes_from_attached_body(py, b"abc".as_ptr(), 3) };
         let payload = unsafe { molt_bytes_from_attached_body(py, b"Z".as_ptr(), 1) };
         let empty = unsafe { molt_bytes_from_attached_body(py, std::ptr::null(), 0) };
-        let stream =
-            molt_bytesio_new_attached_body(py, crate::builtin_classes(py).bytes_io, initial);
+        let stream = crate::builtins::io::call_stream_class(
+            py,
+            crate::builtins::io::StreamClass::BytesIO,
+            &[initial],
+        );
         let view = molt_file_getbuffer_attached_body(py, stream);
         assert!(!exception_pending(py));
         for bytes in [payload, empty] {
@@ -608,11 +610,9 @@ fn buffer_export_contract_bytesio_strict_policy_and_flush_retry() {
         assert!(!file_handle_is_closed(unsafe { &*handle }));
         // Construct the real BufferedWriter receiver over this BytesIO. Changing
         // BytesIO's buffer_size does not change its semantic export policy.
-        let buffered = molt_buffered_new_attached_body(
+        let buffered = crate::molt_object_new_bound_attached_body(
             py,
             crate::builtin_classes(py).buffered_writer,
-            stream,
-            MoltObject::from_int(8).bits(),
         );
         crate::builtins::io::molt_buffered_init_attached_body(
             py,
@@ -694,9 +694,7 @@ fn buffer_export_contract_array_root_and_lease_survive_source_drop() {
 fn buffer_export_contract_writable_consumer_uses_typed_shaped_byte_capacity() {
     let _guard = CApiTestGuard::new();
     crate::with_gil_entry_nopanic!(py, {
-        use crate::builtins::io::{
-            molt_bytesio_new_attached_body, molt_file_readinto_attached_body,
-        };
+        use crate::builtins::io::molt_file_readinto_attached_body;
         use crate::object::buffer_exports::ScopedWritableBuffer;
         for (format_bytes, itemsize, shape, strides, expected_len) in [
             (b"H".as_slice(), 2, vec![4], vec![2], 8),
@@ -714,8 +712,11 @@ fn buffer_export_contract_writable_consumer_uses_typed_shaped_byte_capacity() {
             assert!(!view_ptr.is_null());
             let view = MoltObject::from_ptr(view_ptr).bits();
             let source = unsafe { molt_bytes_from_attached_body(py, b"abcdefgh".as_ptr(), 8) };
-            let stream =
-                molt_bytesio_new_attached_body(py, crate::builtin_classes(py).bytes_io, source);
+            let stream = crate::builtins::io::call_stream_class(
+                py,
+                crate::builtins::io::StreamClass::BytesIO,
+                &[source],
+            );
             {
                 let buffer = ScopedWritableBuffer::new(py, view).expect("writable byte span");
                 assert_eq!(buffer.len(), expected_len);
@@ -755,9 +756,8 @@ fn buffer_export_contract_bytesio_readinto_accepts_overlapping_exports() {
     let _guard = CApiTestGuard::new();
     crate::with_gil_entry_nopanic!(py, {
         use crate::builtins::io::{
-            molt_bytesio_new_attached_body, molt_file_getbuffer_attached_body,
-            molt_file_getvalue_attached_body, molt_file_readinto_attached_body,
-            molt_file_seek_attached_body,
+            molt_file_getbuffer_attached_body, molt_file_getvalue_attached_body,
+            molt_file_readinto_attached_body, molt_file_seek_attached_body,
         };
         for (source_offset, destination_offset, count, expected) in [
             (0, 1, 5, b"aabcde".as_slice()),
@@ -765,8 +765,11 @@ fn buffer_export_contract_bytesio_readinto_accepts_overlapping_exports() {
             (0, 0, 6, b"abcdef".as_slice()),
         ] {
             let initial = unsafe { molt_bytes_from_attached_body(py, b"abcdef".as_ptr(), 6) };
-            let stream =
-                molt_bytesio_new_attached_body(py, crate::builtin_classes(py).bytes_io, initial);
+            let stream = crate::builtins::io::call_stream_class(
+                py,
+                crate::builtins::io::StreamClass::BytesIO,
+                &[initial],
+            );
             let root = molt_file_getbuffer_attached_body(py, stream);
             let root_ptr = obj_from_bits(root).as_ptr().unwrap();
             let base = unsafe { crate::memoryview_base_bits(root_ptr) };
@@ -815,9 +818,7 @@ fn buffer_export_contract_writable_consumer_array_pin_and_source_drop() {
             molt_array_append_attached_body, molt_array_new_attached_body,
             molt_array_tobytes_attached_body,
         };
-        use crate::builtins::io::{
-            molt_bytesio_new_attached_body, molt_file_readinto_attached_body,
-        };
+        use crate::builtins::io::molt_file_readinto_attached_body;
         use crate::object::buffer_exports::ScopedWritableBuffer;
         let format = MoltObject::from_ptr(alloc_string(py, b"H")).bits();
         let handle = molt_array_new_attached_body(py, format);
@@ -826,8 +827,11 @@ fn buffer_export_contract_writable_consumer_array_pin_and_source_drop() {
         }
         let owner = crate::test_support::declared_array_buffer_instance(py, handle);
         let source = unsafe { molt_bytes_from_attached_body(py, b"abcdefgh".as_ptr(), 8) };
-        let stream =
-            molt_bytesio_new_attached_body(py, crate::builtin_classes(py).bytes_io, source);
+        let stream = crate::builtins::io::call_stream_class(
+            py,
+            crate::builtins::io::StreamClass::BytesIO,
+            &[source],
+        );
         {
             let buffer = ScopedWritableBuffer::new(py, owner).expect("typed array byte span");
             assert_eq!(buffer.len(), 8);

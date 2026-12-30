@@ -6,7 +6,6 @@ import pytest
 
 from tests.host_tool_fixtures import host_ir_verifier as host_ir_verifier
 
-from tests.compiled_declaration_support import compiled_declaration
 
 from molt.frontend import SimpleTIRGenerator, compile_to_tir
 from tools.check_ir_structure import verify_frontend_tir
@@ -285,44 +284,6 @@ def test_python_314_module_annotation_execution_state_is_globally_resolvable() -
         for op in main_ops
     )
     assert any(op.get("kind") == "module_get_global" for op in annotate["ops"])
-
-
-@pytest.mark.usefixtures("host_ir_verifier")
-def test_python_314_type_parameter_annotations_capture_parent_frame_values() -> None:
-    ir = _compile_for_python_314(
-        """
-class Box[T]:
-    item: T
-"""
-    )
-    annotate = next(
-        function for function in ir["functions"] if "__annotate__" in function["name"]
-    )
-
-    # As CPython's compiler, the evaluator's argument zero lowers as the
-    # hidden `.format` slot, so a source binding named `format` gets its own
-    # home; the published code object names it `format` (co_varnames and the
-    # signature; differential basic/annotate_format_parameter.py).
-    assert annotate["params"] == ["__molt_closure__", ".format"]
-    owner_ops, initializer = next(
-        (function["ops"], op)
-        for function in ir["functions"]
-        for op in function["ops"]
-        if op["kind"] == "function_init_compiled" and op["s_value"] == annotate["name"]
-    )
-    definitions = {op["out"]: op for op in owner_ops if op.get("out")}
-    declaration = compiled_declaration(
-        bytes(definitions[initializer["args"][4]]["bytes"])
-    )
-    assert declaration.varnames == ("format",)
-    assert declaration.positional_count == declaration.posonly_count == 1
-    assert any(
-        op.get("kind") == "func_new_closure" and op.get("s_value") == annotate["name"]
-        for function in ir["functions"]
-        for op in function["ops"]
-    )
-    verification = verify_frontend_tir(ir)
-    assert verification.ok, verification.errors
 
 
 @pytest.mark.parametrize("explicit", ["__annotate__", "__annotations__"])

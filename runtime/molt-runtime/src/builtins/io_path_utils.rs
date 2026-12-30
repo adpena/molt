@@ -2,14 +2,14 @@
 // Extracted from io.rs for compilation-unit size reduction and tree shaking.
 
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::*;
 use molt_obj_model::MoltObject;
 pub(crate) use molt_runtime_platform::path_text::{
     glob_translate_text, path_as_uri_text, path_basename_text, path_dirname_text,
     path_glob_matches, path_isabs_text, path_match_text, path_normpath_raw, path_splitext_text,
 };
-use num_bigint::Sign;
-use num_traits::ToPrimitive;
 #[cfg(not(any(unix, windows)))]
 use std::io::ErrorKind;
 
@@ -162,7 +162,7 @@ pub(crate) fn fspath_bits_with_flavor(
 ) -> Result<(u64, PathFlavor), u64> {
     let obj = obj_from_bits(file_bits);
     let Some(ptr) = obj.as_ptr() else {
-        let obj_type = class_name_for_error(type_of_bits(_py, file_bits));
+        let obj_type = object_type_name(_py, TypeNameForm::ShortName200, file_bits);
         let msg = format!("expected str, bytes or os.PathLike object, not {obj_type}");
         return Err(raise_exception::<_>(_py, BuiltinExc::TypeError, &msg));
     };
@@ -192,7 +192,7 @@ pub(crate) fn fspath_bits_with_flavor(
                 && crate::object::ops_sys::runtime_target_at_least(_py, 3, 13)
             {
                 dec_ref_bits(_py, call_bits);
-                let obj_type = class_name_for_error(type_of_bits(_py, file_bits));
+                let obj_type = object_type_name(_py, TypeNameForm::ShortName200, file_bits);
                 let msg = format!("expected str, bytes or os.PathLike object, not {obj_type}");
                 return Err(raise_exception::<u64>(_py, BuiltinExc::TypeError, &msg));
             }
@@ -213,8 +213,8 @@ pub(crate) fn fspath_bits_with_flavor(
                     return Ok((res_bits, PathFlavor::Bytes));
                 }
             }
-            let res_type = class_name_for_error(type_of_bits(_py, res_bits));
-            let obj_type = class_name_for_error(type_of_bits(_py, file_bits));
+            let res_type = object_type_name(_py, TypeNameForm::ShortName200, res_bits);
+            let obj_type = object_type_name(_py, TypeNameForm::ShortName200, file_bits);
             let msg =
                 format!("expected {obj_type}.__fspath__() to return str or bytes, not {res_type}");
             let error = raise_exception::<u64>(_py, BuiltinExc::TypeError, &msg);
@@ -223,7 +223,7 @@ pub(crate) fn fspath_bits_with_flavor(
         }
     }
 
-    let obj_type = class_name_for_error(type_of_bits(_py, file_bits));
+    let obj_type = object_type_name(_py, TypeNameForm::ShortName200, file_bits);
     let msg = format!("expected str, bytes or os.PathLike object, not {obj_type}");
     Err(raise_exception::<_>(_py, BuiltinExc::TypeError, &msg))
 }
@@ -427,7 +427,7 @@ pub(crate) fn path_str_arg_from_bits(
     if let Some(text) = string_obj_to_owned(obj_from_bits(bits)) {
         return Ok(text);
     }
-    let type_name = class_name_for_error(type_of_bits(_py, bits));
+    let type_name = object_type_name(_py, TypeNameForm::TpName200, bits);
     let msg = format!("{label} must be str, not {type_name}");
     Err(raise_exception::<_>(_py, BuiltinExc::TypeError, &msg))
 }
@@ -540,22 +540,13 @@ pub(crate) fn glob_dir_fd_arg_from_bits(
     if obj_from_bits(dir_fd_bits).is_none() {
         return Ok(GlobDirFdArg::None);
     }
-    let type_name = class_name_for_error(type_of_bits(_py, dir_fd_bits));
-    let err = format!("argument should be integer or None, not {type_name}");
-    if let Some(value) = index_bigint_from_obj(_py, dir_fd_bits, &err) {
-        if let Some(fd) = value.to_i64() {
-            return Ok(GlobDirFdArg::Int(fd));
-        }
-        let msg = if value.sign() == Sign::Minus {
-            "fd is less than minimum"
-        } else {
-            "fd is greater than maximum"
-        };
-        return Err(raise_exception::<_>(_py, BuiltinExc::OverflowError, msg));
+    // `os.scandir`, `os.open` and `os.lstat` read a descriptor the same way.
+    match crate::builtins::numbers::descriptor_of_path_argument(_py, dir_fd_bits) {
+        Ok(Some(fd)) => return Ok(GlobDirFdArg::Int(i64::from(fd))),
+        Ok(None) => {}
+        Err(()) => return Err(MoltObject::none().bits()),
     }
-    if exception_pending(_py) {
-        clear_exception(_py);
-    }
+    let type_name = object_type_name(_py, TypeNameForm::ShortName200, dir_fd_bits);
     match path_value_with_flavor_from_bits(_py, dir_fd_bits) {
         Ok((path, flavor)) => {
             #[cfg(windows)]

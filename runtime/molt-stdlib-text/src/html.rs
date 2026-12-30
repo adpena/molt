@@ -989,7 +989,7 @@ pub fn molt_html_escape_attached_body(
 ) -> u64 {
     molt_runtime_core::with_attached_entry!(_py, _py, {
         let Some(text) = string_obj_to_owned(obj_from_bits(text_bits)) else {
-            let tn = type_name(_py, obj_from_bits(text_bits));
+            let tn = type_name(_py, TypeNameForm::BadArgument, text_bits);
             let msg = format!("html.escape() argument must be str, not {tn}");
             return raise_exception::<u64>(_py, BuiltinExc::TypeError, &msg);
         };
@@ -1010,7 +1010,7 @@ pub fn molt_html_escape_attached_body(
 pub fn molt_html_unescape_attached_body(_py: &molt_runtime_core::PyToken, text_bits: u64) -> u64 {
     molt_runtime_core::with_attached_entry!(_py, _py, {
         let Some(text) = string_obj_to_owned(obj_from_bits(text_bits)) else {
-            let tn = type_name(_py, obj_from_bits(text_bits));
+            let tn = type_name(_py, TypeNameForm::BadArgument, text_bits);
             let msg = format!("html.unescape() argument must be str, not {tn}");
             return raise_exception::<u64>(_py, BuiltinExc::TypeError, &msg);
         };

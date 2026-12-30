@@ -67,6 +67,8 @@
 //! generated heap-kind authority tracks every cycle-capable owner; exact dicts and
 //! tuples are dynamically projected with CPython-compatible timing.
 
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::runtime_flags::{self, RuntimeFlag};
 use molt_obj_model::address_hash::{RegistryAddressHash, address_word_hash};
 #[cfg(any(target_arch = "wasm32", not(feature = "free-threaded")))]
@@ -3988,7 +3990,10 @@ pub(crate) unsafe fn collect_generation(py: &PyToken<'_>, generation: u8) -> Col
                     match scratch.candidates[candidate_index].node {
                         GcNode::Runtime(ptr) => {
                             let object = MoltObject::from_ptr(ptr.0);
-                            eprintln!("gc: collectable <{}>", crate::type_name(py, object));
+                            eprintln!(
+                                "gc: collectable <{}>",
+                                object_type_name(py, TypeNameForm::TpName, object.bits())
+                            );
                         }
                         GcNode::Native(address) => {
                             eprintln!("gc: collectable <native 0x{address:x}>");

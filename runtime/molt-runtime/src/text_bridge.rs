@@ -4,39 +4,9 @@
 //! internal `pub(crate)` function.  The text crate declares matching
 //! `extern "C"` imports and they are resolved at link time.
 
-use crate::BuiltinExc;
+use crate::builtins::type_names::object_type_name;
 use crate::object::ops::string_obj_to_owned as _string_obj_to_owned;
-use crate::object::ops::type_name as _type_name;
 use crate::*;
-
-#[unsafe(export_name = molt_codegen_abi::attached_symbol!("__molt_text_east_asian_width"))]
-pub extern "C" fn __molt_text_east_asian_width(__molt_context: u64, bits: u64) -> u64 {
-    {
-        let _py = unsafe { crate::PyToken::from_attached_context(__molt_context) };
-        let Some(ptr) = obj_from_bits(bits)
-            .as_ptr()
-            .filter(|ptr| unsafe { object_type_id(*ptr) == TYPE_ID_STRING })
-        else {
-            return raise_exception::<u64>(_py, BuiltinExc::TypeError, "argument must be str");
-        };
-        let bytes = unsafe { std::slice::from_raw_parts(string_bytes(ptr), string_len(ptr)) };
-        let mut codes = molt_obj_model::text_storage::code_points(bytes);
-        let Some(code) = codes.next().filter(|_| codes.next().is_none()) else {
-            return raise_exception::<u64>(
-                _py,
-                BuiltinExc::TypeError,
-                "need a single Unicode character as parameter",
-            );
-        };
-        let width = crate::object::ops::unicode_data(_py).east_asian_width(code);
-        let ptr = alloc_string(_py, width.as_bytes());
-        if ptr.is_null() {
-            MoltObject::none().bits()
-        } else {
-            MoltObject::from_ptr(ptr).bits()
-        }
-    }
-}
 
 #[unsafe(export_name = molt_codegen_abi::attached_symbol!("__molt_text_unidata_version"))]
 pub extern "C" fn __molt_text_unidata_version(__molt_context: u64) -> u64 {
@@ -166,15 +136,16 @@ pub extern "C" fn __molt_text_is_truthy(__molt_context: u64, bits: u64) -> i32 {
 #[unsafe(export_name = molt_codegen_abi::attached_symbol!("__molt_text_type_name"))]
 pub extern "C" fn __molt_text_type_name(
     __molt_context: u64,
+    form: u32,
     bits: u64,
     out_ptr: *mut *const u8,
     out_len: *mut usize,
 ) -> i32 {
     {
         let _py = unsafe { crate::PyToken::from_attached_context(__molt_context) };
-        let obj = obj_from_bits(bits);
-        let name = _type_name(_py, obj);
-        let bytes = name.into_owned().into_bytes().into_boxed_slice();
+        let form = TypeNameForm::from_code(form).expect("a code that a runtime crate sent");
+        let name = object_type_name(_py, form, bits);
+        let bytes = name.into_bytes().into_boxed_slice();
         unsafe { crate::resource::bridge_buffer::export_u8_box(bytes, out_ptr, out_len) }
     }
 }

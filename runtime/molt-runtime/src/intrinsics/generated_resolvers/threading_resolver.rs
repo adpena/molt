@@ -14,7 +14,6 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_thread_current_ident" => Some(crate::molt_thread_current_ident as *const ()),
         "molt_thread_current_native_id" => Some(crate::molt_thread_current_native_id as *const ()),
         "molt_thread_drop" => Some(crate::molt_thread_drop as *const ()),
-        "molt_thread_stack_size_get" => Some(crate::molt_thread_stack_size_get as *const ()),
         "molt_thread_stack_size_set" => Some(crate::molt_thread_stack_size_set as *const ()),
         "molt_thread_registry_set_main" => Some(crate::molt_thread_registry_set_main as *const ()),
         "molt_thread_registry_register" => Some(crate::molt_thread_registry_register as *const ()),

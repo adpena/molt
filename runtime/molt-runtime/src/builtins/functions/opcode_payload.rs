@@ -354,14 +354,10 @@ pub(crate) fn molt_opcode_stack_effect_attached_body(
     oparg_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let opcode_obj = obj_from_bits(opcode_bits);
-        let Some(opcode) = to_i64(opcode_obj) else {
-            let msg = format!(
-                "'{}' object cannot be interpreted as an integer",
-                type_name(_py, opcode_obj)
-            );
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
+        let Some(opcode) = crate::builtins::numbers::index_c_int_from_obj(_py, opcode_bits) else {
+            return MoltObject::none().bits();
         };
+        let opcode = i64::from(opcode);
 
         let oparg_obj = obj_from_bits(oparg_bits);
         let opcode_noarg = opcode_is_noarg_312(opcode);
@@ -388,13 +384,10 @@ pub(crate) fn molt_opcode_stack_effect_attached_body(
             );
         }
 
-        let Some(oparg) = to_i64(oparg_obj) else {
-            let msg = format!(
-                "'{}' object cannot be interpreted as an integer",
-                type_name(_py, oparg_obj)
-            );
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
+        let Some(oparg) = crate::builtins::numbers::index_c_int_from_obj(_py, oparg_bits) else {
+            return MoltObject::none().bits();
         };
+        let oparg = i64::from(oparg);
 
         let Some(effect) = opcode_stack_effect_core_312(opcode, oparg) else {
             return raise_exception::<_>(_py, BuiltinExc::ValueError, "invalid opcode or oparg");

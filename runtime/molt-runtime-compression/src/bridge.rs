@@ -18,15 +18,9 @@ unsafe extern "C" {
     #[link_name = molt_runtime_core::attached_symbol!("molt_bridge_to_i64") ]
     pub fn molt_bridge_to_i64(__molt_context: u64, obj_bits: u64, ok: *mut bool) -> i64;
 
-    /// `index_i64_from_obj(_py, bits, err) -> i64`
-    /// `err_ptr`/`err_len` are a UTF-8 string slice for the error message.
+    /// `index_i64_from_obj(_py, bits) -> i64`
     #[link_name = molt_runtime_core::attached_symbol!("molt_bridge_index_i64_from_obj") ]
-    pub fn molt_bridge_index_i64_from_obj(
-        __molt_context: u64,
-        obj_bits: u64,
-        err_ptr: *const u8,
-        err_len: usize,
-    ) -> i64;
+    pub fn molt_bridge_index_i64_from_obj(__molt_context: u64, obj_bits: u64) -> i64;
 
     // -- Exceptions -----------------------------------------------------------
     /// `exception_pending(_py) -> bool`
@@ -70,6 +64,7 @@ unsafe extern "C" {
     #[link_name = molt_runtime_core::attached_symbol!("molt_bridge_type_name") ]
     pub fn molt_bridge_type_name(
         __molt_context: u64,
+        form: u32,
         obj_bits: u64,
         out_len: *mut usize,
     ) -> *const u8;
@@ -173,8 +168,8 @@ pub fn int_bits_from_i64(_py: &PyToken, val: i64) -> u64 {
 
 /// Extract i64 from a MoltObject, raising TypeError on failure.
 #[inline]
-pub fn index_i64_from_obj(_py: &PyToken, bits: u64, err: &str) -> i64 {
-    unsafe { molt_bridge_index_i64_from_obj(_py.attached_context(), bits, err.as_ptr(), err.len()) }
+pub fn index_i64_from_obj(_py: &PyToken, bits: u64) -> i64 {
+    unsafe { molt_bridge_index_i64_from_obj(_py.attached_context(), bits) }
 }
 
 /// Try to extract i64 from a MoltObject.
@@ -209,9 +204,9 @@ pub fn string_obj_to_owned(_py: &PyToken, obj: MoltObject) -> Option<String> {
 
 /// Get the type name of an object.
 #[inline]
-pub fn type_name(_py: &PyToken, obj: MoltObject) -> String {
+pub fn type_name(_py: &PyToken, form: TypeNameForm, bits: u64) -> String {
     let mut len: usize = 0;
-    let ptr = unsafe { molt_bridge_type_name(_py.attached_context(), obj.bits(), &mut len) };
+    let ptr = unsafe { molt_bridge_type_name(_py.attached_context(), form.code(), bits, &mut len) };
     if ptr.is_null() {
         "object".to_string()
     } else {

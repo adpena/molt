@@ -7,6 +7,8 @@
 use super::ClassScalarStorage;
 use crate::BuiltinExc;
 use crate::RuntimeName;
+use crate::TypeNameForm;
+use crate::builtins::type_names::class_type_name;
 use crate::{MoltObject, PyToken, dec_ref_bits, inc_ref_bits};
 use molt_codegen_abi::{
     CLASS_STATE_ABSTRACT, CLASS_STATE_HAS_SUBCLASS, class_builtin_exception_code,
@@ -57,7 +59,8 @@ impl ClassSemanticPolicy {
         }
     }
 
-    /// `Py_TPFLAGS_DISALLOW_INSTANTIATION`: the type has no `__new__`.
+    /// `Py_TPFLAGS_DISALLOW_INSTANTIATION` in the spec of a heap type. The
+    /// seal derives the same fact for a static type.
     pub(crate) const fn without_instances(mut self) -> Self {
         self.disallow_instantiation = true;
         self
@@ -89,6 +92,19 @@ impl ClassSemanticPolicy {
         unsafe { self.apply_with_static_module(py, class, None) }
     }
 
+    /// Seal a class of the builtin family or a builtin exception. Its namespace
+    /// is published later, so the constructor declarations answer whether it
+    /// has a `__new__`.
+    pub(crate) unsafe fn apply_builtin(
+        self,
+        py: &PyToken<'_>,
+        class: *mut u8,
+        declares_new: bool,
+    ) -> bool {
+        let own = declares_new.then(|| MoltObject::from_ptr(class).bits());
+        unsafe { self.seal(py, class, None, |_| Ok(own)) }
+    }
+
     /// A static type's module can coexist with an instance __module__
     /// descriptor. In that case the class factory supplies the declaration
     /// directly, without ever replacing the descriptor in its namespace.
@@ -97,6 +113,23 @@ impl ClassSemanticPolicy {
         py: &PyToken<'_>,
         class: *mut u8,
         module: Option<&str>,
+    ) -> bool {
+        unsafe {
+            self.seal(py, class, module, |namespace| {
+                let name = crate::NameId::DunderNew.owned_bits(py).ok_or(())?;
+                let found = crate::dict_get_in_place(py, namespace, name);
+                dec_ref_bits(py, name);
+                found
+            })
+        }
+    }
+
+    unsafe fn seal(
+        self,
+        py: &PyToken<'_>,
+        class: *mut u8,
+        module: Option<&str>,
+        own_new: impl FnOnce(*mut u8) -> Result<Option<u64>, ()>,
     ) -> bool {
         unsafe {
             if class.is_null() || crate::object_type_id(class) != crate::TYPE_ID_TYPE {
@@ -125,6 +158,37 @@ impl ClassSemanticPolicy {
                     }
                 }
             }
+            // CPython's `type_ready_set_new`: a static type whose base is
+            // `object` does not inherit `tp_new`. A subtype of a type without
+            // `tp_new` inherits its absence. `object` is the root of both facts.
+            let namespace = crate::obj_from_bits(crate::class_dict_bits(class))
+                .as_ptr()
+                .unwrap();
+            let Ok(own_new) = own_new(namespace) else {
+                return false;
+            };
+            let (root, without_new) = {
+                let mro = crate::builtins::type_ops::class_mro_view(py, class);
+                let inherits_none = mro.get(1).is_some_and(|&base| {
+                    self.origin == ClassOrigin::Static && mro.len() == 2
+                        || class_declares(
+                            crate::obj_from_bits(base).as_ptr().unwrap(),
+                            ClassDeclaration::DisallowInstantiation,
+                        )
+                });
+                (
+                    mro.len() == 1,
+                    self.disallow_instantiation || inherits_none && own_new.is_none(),
+                )
+            };
+            let constructor = match own_new {
+                _ if root => ClassConstructor::Object,
+                Some(new) => ClassConstructor::Native(new),
+                None => match ClassConstructor::inherited(py, class) {
+                    Ok(constructor) => constructor,
+                    Err(()) => return false,
+                },
+            };
             let retired_module = if let Some(module) = module {
                 assert_eq!(self.origin, ClassOrigin::Static);
                 let Some(bits) = crate::dynamic_attr_name_bits(py, module.as_bytes()) else {
@@ -145,10 +209,11 @@ impl ClassSemanticPolicy {
             if self.origin == ClassOrigin::Static {
                 class_declare(class, ClassDeclaration::StaticType);
             }
-            if self.disallow_instantiation {
+            if without_new {
                 class_declare(class, ClassDeclaration::DisallowInstantiation);
-                super::lifecycle_plan::refresh(class);
             }
+            ClassReferenceSlot::Constructor.replace_borrowed(py, class, constructor.word());
+            super::lifecycle_plan::refresh(class);
             if (!self.immutable || super::class_set_immutable(py, class))
                 && (self.basetype || super::class_set_not_base(py, class))
             {
@@ -173,10 +238,16 @@ impl ClassSemanticPolicy {
                 immutable: super::class_is_immutable(py, class),
                 basetype: !super::class_is_not_base(py, class),
                 abstract_type: class_is_abstract(class),
+                // The flag is a type's own; a subtype inherits only the NULL.
                 disallow_instantiation: class_declares(
                     class,
                     ClassDeclaration::DisallowInstantiation,
-                ),
+                ) && !crate::builtins::type_ops::class_mro_view(py, class)
+                    .get(1)
+                    .and_then(|&base| crate::obj_from_bits(base).as_ptr())
+                    .is_some_and(|base| {
+                        class_declares(base, ClassDeclaration::DisallowInstantiation)
+                    }),
             }
         }
     }
@@ -209,6 +280,16 @@ impl ClassSemanticPolicy {
         } else {
             0
         })
+    }
+}
+
+/// CPython gives `Py_TPFLAGS_HAVE_GC` to each native type whose instances hold
+/// references. A native class declares the shape of its state, and its family
+/// declares the type whose state holds none.
+pub(crate) unsafe fn class_instances_are_tracked(class: *mut u8) -> bool {
+    unsafe {
+        super::class_declares_instance_shape(class)
+            && !class_declares(class, ClassDeclaration::UntrackedInstances)
     }
 }
 
@@ -553,34 +634,309 @@ unsafe fn uninstantiable_name(py: &PyToken<'_>, class: *mut u8) -> String {
     }
 }
 
+/// CPython's `tp_new`: what makes the instances of a class. The creation of the
+/// class and each write or delete of `__new__` set it, so it can differ from the
+/// `__new__` that an attribute read finds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ClassConstructor {
+    /// `object`'s own.
+    Object,
+    /// Another native constructor: its callable, or the class of the builtin
+    /// family that publishes the callable on demand.
+    Native(u64),
+    /// CPython's `slot_tp_new`: a call reads `__new__`.
+    Python,
+}
+
+impl ClassConstructor {
+    #[inline]
+    pub(crate) unsafe fn of(class: *mut u8) -> Self {
+        unsafe {
+            if crate::object_type_id(class) != crate::TYPE_ID_TYPE {
+                return Self::Python;
+            }
+            match ClassReferenceSlot::Constructor.load(class) {
+                0 => Self::Object,
+                bits if crate::obj_from_bits(bits).is_none() => Self::Python,
+                bits => Self::Native(bits),
+            }
+        }
+    }
+
+    /// The constructor of a class that may still have to seal.
+    #[inline]
+    pub(crate) unsafe fn sealed(py: &PyToken<'_>, class: *mut u8) -> Result<Self, ()> {
+        unsafe {
+            super::class_finish_definition(py, class)?;
+            Ok(Self::of(class))
+        }
+    }
+
+    fn word(self) -> u64 {
+        match self {
+            Self::Object => 0,
+            Self::Native(bits) => bits,
+            Self::Python => MoltObject::none().bits(),
+        }
+    }
+
+    /// The borrowed callable that `type.__call__` runs for `class`. None is the
+    /// allocator of `object`.
+    pub(crate) unsafe fn callable(
+        self,
+        py: &PyToken<'_>,
+        class: *mut u8,
+    ) -> Result<Option<u64>, ()> {
+        unsafe {
+            let owner = match self {
+                Self::Object => return Ok(None),
+                Self::Python => class,
+                Self::Native(new) => {
+                    let native = crate::obj_from_bits(new).as_ptr().expect("a constructor");
+                    if crate::object_type_id(native) != crate::TYPE_ID_TYPE {
+                        return Ok(Some(new));
+                    }
+                    native
+                }
+            };
+            crate::class_attr_lookup_raw_mro(py, owner, crate::NameId::DunderNew.bits(py))
+        }
+    }
+
+    /// CPython's `type_ready_set_new`: a class starts with the constructor of
+    /// its best base.
+    unsafe fn inherited(py: &PyToken<'_>, class: *mut u8) -> Result<Self, ()> {
+        unsafe {
+            let best = super::class_layout::class_layout_base(py, class)?;
+            Ok(best.map_or(Self::Object, |base| Self::of(base)))
+        }
+    }
+
+    /// Set the constructor of a class that a program or a native factory just
+    /// defined. `ClassSemanticPolicy::seal` sets that of a declared native type.
+    pub(crate) unsafe fn capture(py: &PyToken<'_>, class: *mut u8) -> Result<(), ()> {
+        unsafe {
+            let bits = MoltObject::from_ptr(class).bits();
+            let constructor = match own_new(py, class) {
+                Some(new) if native_new_declarer(py, new) == Some(bits) => Self::Native(new),
+                _ => Self::inherited(py, class)?,
+            };
+            ClassReferenceSlot::Constructor.replace_borrowed(py, class, constructor.word());
+            for displaced in Self::refresh(py, class) {
+                dec_ref_bits(py, displaced);
+            }
+            Ok(())
+        }
+    }
+
+    /// CPython's `update_slot` for `__new__`: the class and each descendant
+    /// that inherits its `__new__` move to the Python constructor when lookup
+    /// finds one. A native `__new__` changes nothing, so the move is final. The
+    /// caller releases the displaced owners after it publishes the mutation.
+    pub(crate) unsafe fn refresh(py: &PyToken<'_>, class: *mut u8) -> Vec<u64> {
+        let mut displaced = Vec::new();
+        let mut update = |class| unsafe {
+            if Self::of(class) != Self::Python && finds_python_new(py, class) {
+                displaced.push(ClassReferenceSlot::Constructor.take(class));
+            }
+        };
+        update(class);
+        super::class_subclasses::walk_descendants(class, |subclass| {
+            let inherits = unsafe { own_new(py, subclass) }.is_none();
+            if inherits {
+                update(subclass);
+            }
+            inherits
+        });
+        displaced
+    }
+}
+
+/// The `__new__` in the namespace of `class`, without a callback.
+unsafe fn own_new(py: &PyToken<'_>, class: *mut u8) -> Option<u64> {
+    let name = crate::NameId::DunderNew.as_c_str().to_bytes();
+    unsafe {
+        let namespace = crate::obj_from_bits(crate::class_dict_bits(class)).as_ptr()?;
+        crate::object::ops::dict_get_str_bytes_borrowed(py, namespace, name)
+    }
+}
+
+/// The class that a native `__new__` belongs to. None for any other value.
+pub(crate) unsafe fn native_new_declarer(py: &PyToken<'_>, new: u64) -> Option<u64> {
+    unsafe { crate::cpython_abi_hooks::builtin_slot_owner(py, new, crate::NameId::DunderNew) }
+}
+
+/// Whether the MRO lookup of `__new__` finds anything but a native one. A
+/// static type ends the walk: it and its bases have only native constructors.
+unsafe fn finds_python_new(py: &PyToken<'_>, class: *mut u8) -> bool {
+    unsafe {
+        for &base in crate::builtins::type_ops::class_mro_view(py, class).iter() {
+            let base = crate::obj_from_bits(base).as_ptr().expect("an MRO class");
+            if crate::object_type_id(base) != crate::TYPE_ID_TYPE {
+                return true;
+            }
+            if let Some(new) = own_new(py, base) {
+                return native_new_declarer(py, new).is_none();
+            }
+            if class_declares(base, ClassDeclaration::StaticType) {
+                return false;
+            }
+        }
+        false
+    }
+}
+
+/// The builtin `__new__` body of an exception class: that of the nearest
+/// builtin exception along the best bases, as CPython's `tp_new_wrapper` walks
+/// `tp_base`.
+pub(crate) unsafe fn exception_new_slot(
+    py: &PyToken<'_>,
+    class: *mut u8,
+) -> Result<Option<molt_obj_model::ExceptionNewSlot>, ()> {
+    let mut current = class;
+    unsafe {
+        loop {
+            if let Some(kind) = class_builtin_exception_kind(current) {
+                return Ok(Some(kind.spec().effective_new_slot()));
+            }
+            let Some(base) = super::class_layout::class_layout_base(py, current)? else {
+                return Ok(None);
+            };
+            current = base;
+        }
+    }
+}
+
+/// The first class of the MRO whose constructor is native, when that is not
+/// `object`'s. CPython finds it along `tp_base`. The MRO gives the same one: a
+/// type with its own `tp_new` has its own storage, so it is on that chain.
+pub(crate) unsafe fn native_constructor_class(class: *mut u8) -> Option<*mut u8> {
+    unsafe {
+        match ClassConstructor::of(class) {
+            ClassConstructor::Object => None,
+            ClassConstructor::Native(_) => Some(class),
+            ClassConstructor::Python if crate::object_type_id(class) != crate::TYPE_ID_TYPE => None,
+            ClassConstructor::Python => {
+                let mro = crate::obj_from_bits(crate::class_mro_bits(class)).as_ptr()?;
+                super::seq_access::with_immutable_tuple_slice(mro, |mro| {
+                    mro.iter()
+                        .filter_map(|&base| crate::obj_from_bits(base).as_ptr())
+                        .find(|&base| {
+                            matches!(ClassConstructor::of(base), ClassConstructor::Native(_))
+                        })
+                })
+                .flatten()
+            }
+        }
+    }
+}
+
+/// Whether two classes have one native `tp_new`. The builtin exceptions share a
+/// few constructor bodies.
+unsafe fn same_native_new(class: *mut u8, declaring: *mut u8) -> bool {
+    unsafe {
+        let (own, declared) = (ClassConstructor::of(class), ClassConstructor::of(declaring));
+        let shared = |constructor| match constructor {
+            ClassConstructor::Native(new) => crate::obj_from_bits(new)
+                .as_ptr()
+                .filter(|&native| crate::object_type_id(native) == crate::TYPE_ID_TYPE)
+                .and_then(|native| class_builtin_exception_kind(native))
+                .map(|kind| kind.spec().effective_new_slot()),
+            _ => None,
+        };
+        declared != ClassConstructor::Python
+            && (own == declared || shared(own).is_some_and(|new| shared(declared) == Some(new)))
+    }
+}
+
+/// A proof without a walk of the layout bases, which several bases make slow. An
+/// immutable `declaring` keeps its constructor and is on that walk. When no class
+/// of the MRO has another native constructor, the walk can find only this one.
+unsafe fn sole_native_new(py: &PyToken<'_>, class: *mut u8, declaring: *mut u8) -> bool {
+    unsafe {
+        super::class_is_immutable(py, declaring)
+            && crate::builtins::type_ops::class_mro_view(py, class)
+                .iter()
+                .all(|&base| {
+                    let constructor = ClassConstructor::of(crate::ptr_from_bits(base));
+                    !matches!(constructor, ClassConstructor::Native(_))
+                        || constructor == ClassConstructor::of(declaring)
+                })
+    }
+}
+
+/// The nearest class, from `class` along its layout bases, whose constructor is
+/// native, as CPython's `tp_new_wrapper` finds its `staticbase`.
+unsafe fn native_new_base(py: &PyToken<'_>, class: *mut u8) -> Result<*mut u8, ()> {
+    unsafe {
+        let mut current = class;
+        while ClassConstructor::of(current) == ClassConstructor::Python {
+            match super::class_layout::class_layout_base(py, current)? {
+                Some(base) if crate::object_type_id(base) == crate::TYPE_ID_TYPE => current = base,
+                _ => break,
+            }
+        }
+        Ok(current)
+    }
+}
+
 /// Refuse `declaring.__new__(class)` for a class that `declaring` cannot make:
-/// a type that has no `__new__`, or a structure sequence reached through its
-/// base. The text for the first is the text of a call since 3.13 (gh-78465),
-/// and the unsafe-base text on 3.12.
+/// a type that has no `__new__`, or one whose instances another body makes. The
+/// text for the first is the text of a call since 3.13 (gh-78465).
 pub(crate) unsafe fn refuse_inherited_new(
     py: &PyToken<'_>,
     declaring: u64,
     class: *mut u8,
 ) -> bool {
     unsafe {
-        let refused = class_declares(class, ClassDeclaration::DisallowInstantiation);
-        if refused && crate::object::ops_sys::runtime_target_at_least(py, 3, 13) {
-            return refuse_instantiation(py, class);
+        if super::class_finish_definition(py, class).is_err() {
+            return true;
         }
-        if !refused
-            && (!class_declares(class, ClassDeclaration::StructSequence)
-                || declaring == MoltObject::from_ptr(class).bits())
-        {
-            return false;
+        if class_declares(class, ClassDeclaration::DisallowInstantiation) {
+            if crate::object::ops_sys::runtime_target_at_least(py, 3, 13) {
+                return refuse_instantiation(py, class);
+            }
+        } else {
+            let declaring = crate::obj_from_bits(declaring).as_ptr().expect("a class");
+            if ClassConstructor::of(declaring) != ClassConstructor::Object
+                && sole_native_new(py, class, declaring)
+            {
+                return false;
+            }
+            match native_new_base(py, class) {
+                Ok(base) if same_native_new(base, declaring) => return false,
+                Ok(_) => {}
+                Err(()) => return true,
+            }
         }
-        let base = crate::builtins::classes::class_tp_name_text(py, declaring);
-        let name = uninstantiable_name(py, class);
+        refuse_unsafe_new(py, declaring, class)
+    }
+}
+
+/// CPython's `tp_new_wrapper` text.
+pub(crate) unsafe fn refuse_unsafe_new(py: &PyToken<'_>, declaring: u64, class: *mut u8) -> bool {
+    unsafe {
+        let Ok(maker) = native_new_base(py, class) else {
+            return true;
+        };
+        let base = class_type_name(py, TypeNameForm::TpName, declaring);
+        let name = unsafe_new_name(py, class);
+        let maker = unsafe_new_name(py, maker);
         crate::raise_exception::<u64>(
             py,
             crate::BuiltinExc::TypeError,
-            &format!("{base}.__new__({name}) is not safe, use {name}.__new__()"),
+            &format!("{base}.__new__({name}) is not safe, use {maker}.__new__()"),
         );
         true
+    }
+}
+
+unsafe fn unsafe_new_name(py: &PyToken<'_>, class: *mut u8) -> String {
+    let bits = MoltObject::from_ptr(class).bits();
+    if unsafe { class_declares(class, ClassDeclaration::StructSequence) } {
+        crate::builtins::structseq::native_name(py, bits)
+    } else {
+        class_type_name(py, TypeNameForm::TpName, bits)
     }
 }
 
@@ -802,7 +1158,8 @@ impl ClassReferenceSlot {
             Self::Mro
             | Self::Dictionary
             | Self::InstanceDictionary
-            | Self::DataclassInitTemplate => true,
+            | Self::DataclassInitTemplate
+            | Self::Constructor => true,
             Self::Name
             | Self::Qualname
             | Self::Bases
@@ -952,9 +1309,11 @@ pub(crate) unsafe fn clear_class_runtime_contents(py: &PyToken<'_>, ptr: *mut u8
                     .expect("runtime class dictionary must be mutable storage")
             })
         });
+        let constructor = ClassReferenceSlot::Constructor.take(ptr);
         super::class_refresh_declared_finalizer_flag(py, ptr);
         super::layout::class_bump_layout_version(ptr);
         drop(dictionaries);
+        dec_ref_bits(py, constructor);
     }
 }
 
@@ -964,7 +1323,9 @@ pub(crate) unsafe fn class_runtime_contents_empty(ptr: *mut u8) -> bool {
             crate::obj_from_bits(slot.load(ptr))
                 .as_ptr()
                 .is_none_or(|dict| crate::dict_len(dict) == 0)
-        })
+        }) && crate::obj_from_bits(ClassReferenceSlot::Constructor.load(ptr))
+            .as_ptr()
+            .is_none_or(|new| crate::object_type_id(new) == crate::TYPE_ID_TYPE)
     }
 }
 
@@ -1185,6 +1546,12 @@ impl<'guard> RuntimeClassRetirement<'guard> {
                         ClassReferenceSlot::Dictionary | ClassReferenceSlot::InstanceDictionary => {
                             let dict = self.assert_exact_metadata(py, bits, crate::TYPE_ID_DICT);
                             assert!(crate::dict_len(dict) == 0);
+                        }
+                        ClassReferenceSlot::Constructor => {
+                            assert!(
+                                self.contains(bits),
+                                "retiring constructor escapes pinned cohort"
+                            );
                         }
                         ClassReferenceSlot::Bases | ClassReferenceSlot::Mro => {
                             let tuple = self.assert_exact_metadata(py, bits, crate::TYPE_ID_TUPLE);
@@ -1781,7 +2148,7 @@ mod tests {
             assert_eq!(ClassScalarSlot::Definition as usize, 14);
             assert_eq!(ClassScalarSlot::NativeNext as usize, 15);
             assert_eq!(ClassScalarSlot::LifecyclePlan as usize, 16);
-            assert_eq!(molt_codegen_abi::CLASS_PAYLOAD_WORDS, 18);
+            assert_eq!(molt_codegen_abi::CLASS_PAYLOAD_WORDS, 19);
             assert_eq!(
                 ClassReferenceSlot::StructSequence as usize,
                 molt_codegen_abi::CLASS_PAYLOAD_WORDS

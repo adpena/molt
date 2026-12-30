@@ -1219,13 +1219,12 @@ fn capi_dictionary_transport_does_not_rehash_subclass_keys_but_vector_constructi
         let namespace_bits = MoltObject::from_ptr(namespace).bits();
         let class_name = MoltObject::from_ptr(alloc_string(py, b"IngressName")).bits();
         let builtins = crate::builtin_classes(py);
-        let class = crate::builtins::types::molt_type_new_attached_body(
+        let class = crate::test_support::new_class(
             py,
             builtins.type_obj,
             class_name,
-            builtins.str,
+            &[builtins.str],
             namespace_bits,
-            MoltObject::none().bits(),
         );
         assert!(!crate::exception_pending(py));
         let keys = [b"first".as_slice(), b"second".as_slice()].map(|text| {
@@ -1322,13 +1321,12 @@ fn capi_dictionary_transport_does_not_rehash_subclass_keys_but_vector_constructi
         ))
         .bits();
         let callable_name = MoltObject::from_ptr(alloc_string(py, b"NonVectorCallable")).bits();
-        let callable_class = crate::builtins::types::molt_type_new_attached_body(
+        let callable_class = crate::test_support::new_class(
             py,
             builtins.type_obj,
             callable_name,
-            builtins.object,
+            &[builtins.object],
             callable_namespace,
-            MoltObject::none().bits(),
         );
         assert!(!crate::exception_pending(py));
         let callable_instance = crate::call::class_init::alloc_instance_for_class(
@@ -1659,13 +1657,12 @@ fn constructor_phases_preserve_original_mapping_and_observe_new_mutation() {
         .bits();
         let name = MoltObject::from_ptr(alloc_string(py, b"MappingConstructor")).bits();
         let builtins = crate::builtin_classes(py);
-        let class = crate::builtins::types::molt_type_new_attached_body(
+        let class = crate::test_support::new_class(
             py,
             builtins.type_obj,
             name,
-            builtins.object,
+            &[builtins.object],
             namespace,
-            MoltObject::none().bits(),
         );
         // The real metaclass, rather than a helper-only target, owns type_call.
         assert!(!crate::exception_pending(py));

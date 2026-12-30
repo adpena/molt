@@ -1277,6 +1277,11 @@ impl ModuleExecutionGuard {
         Self::enter(py, key.lock_key())
     }
 
+    /// This thread already held the lock when it acquired this guard.
+    pub(crate) fn is_nested(&self) -> bool {
+        self.record.depth.load(Ordering::Relaxed) > 1
+    }
+
     /// The caller pins the declaration until the guard drops. Unlike module
     /// imports, a recursive force cannot return a partially initialized object.
     pub(super) fn force(py: &PyToken<'_>, declaration: u64) -> Result<Self, ModuleLockFailure> {

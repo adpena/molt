@@ -499,7 +499,7 @@ def _emit_backend_pipeline_outputs(
     if not capture_link_inputs and _link_pipeline._links_shared_runtime_image(
         profile=profile,
         target=native_target,
-        external_native_artifacts=bool(native_artifact_plan.artifacts),
+        external_native_artifacts=native_artifact_plan.links_native_code,
         bolt_requested=bolt_requested,
     ):
         try:

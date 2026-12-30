@@ -1,6 +1,8 @@
 // Compiled entries take the attached context before their logical Python arguments.
 // Dispatch arities below count logical arguments; C callbacks use their separate ABI.
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::call::ExceptionBaselineGuard;
 use crate::object::layout::{
     CodeExecutionKind, EntryCustody, code_execution_kind, function_call_target_ptr,
@@ -13,7 +15,7 @@ use crate::{
     TYPE_ID_FUNCTION, exception_pending, function_arity, function_execution_closure_bits,
     function_fn_ptr, function_name_bits, function_trampoline_ptr, header_from_obj_ptr,
     molt_exception_clear_attached_body, obj_from_bits, object_type_id, profile_hit,
-    raise_exception, type_name,
+    raise_exception,
 };
 
 /// The executable target of a function object's fixed-arity entry: the target
@@ -99,7 +101,7 @@ unsafe fn trace_function_vec_call(_py: &PyToken<'_>, func_ptr: *mut u8, args: &[
         let arg_obj = obj_from_bits(arg_bits);
         eprintln!(
             "  arg[{idx}] type={} bits=0x{:x}",
-            crate::type_name(_py, arg_obj),
+            object_type_name(_py, TypeNameForm::TpName, arg_obj.bits()),
             arg_bits
         );
     }
@@ -430,7 +432,7 @@ unsafe fn call_function_obj_bound0(_py: &PyToken<'_>, func_bits: u64) -> u64 {
             eprintln!(
                 "[molt call_return0] name={} type={} bits=0x{:x}",
                 name,
-                type_name(_py, obj_from_bits(res)),
+                object_type_name(_py, TypeNameForm::TpName, res),
                 res
             );
         }

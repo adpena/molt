@@ -4,7 +4,9 @@
 use super::buffered::{call, owned, trap_eintr};
 use super::*;
 use crate::BuiltinExc;
+use crate::TypeNameForm;
 use crate::builtins::compatibility_error::CompatibilityError;
+use crate::builtins::type_names::object_type_name;
 use crate::object::buffer_exports::{bytearray_require_unexported, bytearray_resize};
 use molt_runtime_core::OwnedRuntimeValue;
 use num_traits::ToPrimitive;
@@ -24,11 +26,12 @@ pub(super) fn count(py: &PyToken<'_>, result: u64) -> Option<i64> {
     let converted = if let Some(value) = crate::builtins::numbers::index_i64_integral_bits(result) {
         isize::try_from(value).ok()
     } else {
-        let message = format!(
-            "'{}' object cannot be interpreted as an integer",
-            crate::type_name(py, obj_from_bits(result))
-        );
-        crate::builtins::numbers::index_bigint_from_obj(py, result, &message)?.to_isize()
+        crate::builtins::numbers::index_bigint_from_obj(
+            py,
+            result,
+            crate::builtins::numbers::not_an_integer(py, result),
+        )?
+        .to_isize()
     };
     match converted {
         Some(value) => Some(value as i64),
@@ -38,7 +41,7 @@ pub(super) fn count(py: &PyToken<'_>, result: u64) -> Option<i64> {
                 BuiltinExc::ValueError,
                 &format!(
                     "cannot fit '{}' into an index-sized integer",
-                    crate::type_name(py, obj_from_bits(result))
+                    object_type_name(py, TypeNameForm::TpName200, result)
                 ),
             );
             None

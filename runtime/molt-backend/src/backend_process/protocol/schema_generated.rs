@@ -320,13 +320,14 @@ pub(crate) enum ProgramInitializerMode {
     MainUnlessSpawning,
 }
 
-/// The authority for a provider without an admitted source body. The build's target policy fixes runtime_only, policy_excluded and native_artifact before lookup; discovery finds namespace and refused_source.
+/// The authority for a provider without an admitted source body. The build's target policy fixes runtime_only, policy_excluded, native_artifact and pinned_c before lookup; discovery finds namespace and refused_source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ProgramProviderKind {
     RuntimeOnly,
     PolicyExcluded,
     NativeArtifact,
+    PinnedC,
     RefusedNativeArtifact,
     Namespace,
     RefusedSource,
@@ -1095,7 +1096,7 @@ pub(crate) struct ProgramSdkMember {
     pub(crate) sha256: Vec<u8>,
 }
 
-/// One provider the build's target policy selects before lookup: runtime_only, policy_excluded or native_artifact. A native artifact carries its admitted digest and the imports its manifest declares.
+/// One provider the build's target policy selects before lookup: runtime_only, policy_excluded, native_artifact or pinned_c. A native artifact carries its admitted digest and the imports its manifest declares. A pinned C module carries the digest of its pinned sources and the imports that its C text makes by name.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProgramFixedProvider {

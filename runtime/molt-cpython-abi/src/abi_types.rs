@@ -10,7 +10,7 @@
 pub use molt_codegen_abi::{CLongDigit, CLongSign, CObjectRefcount, IMMORTAL_REFCNT};
 use molt_codegen_abi::{CPYTHON_LONG_SMALL_BIT, CPYTHON_LONG_TAG_BITS};
 use molt_lang_obj_model::python_version_generated::DEFAULT_TARGET_PYTHON_VERSION;
-use molt_lang_obj_model::{BuiltinExc, ExceptionBaseSpec};
+use molt_lang_obj_model::{BuiltinExc, ExceptionBaseSpec, TypeNameForm};
 use std::ffi::c_void;
 use std::os::raw::{c_char, c_double, c_int, c_uint, c_ulong};
 
@@ -751,7 +751,7 @@ unsafe fn tuple_slot_copy(
 
 unsafe extern "C" fn tuple_slot_concat(left: *mut PyObject, right: *mut PyObject) -> *mut PyObject {
     if unsafe { crate::api::sequences::PyTuple_Check(right) } == 0 {
-        let name = unsafe { crate::api::object::type_name_lossy(right) };
+        let name = unsafe { crate::api::typeobj::object_type_name(right, TypeNameForm::TpName200) };
         return unsafe {
             tuple_slot_error(format!(
                 "can only concatenate tuple (not \"{}\") to tuple",
@@ -896,7 +896,7 @@ unsafe extern "C" fn tuple_slot_subscript(
         }
         return result;
     }
-    let name = unsafe { crate::api::object::type_name_lossy(key) };
+    let name = unsafe { crate::api::typeobj::object_type_name(key, TypeNameForm::TpName200) };
     unsafe {
         tuple_slot_error(format!(
             "tuple indices must be integers or slices, not {}",
@@ -1385,6 +1385,8 @@ pub(crate) unsafe fn initialize_static_type_storage() {
         // numpy's `_DTypeMeta` (tp_base = &PyType_Type) inherits this via
         // PyType_Ready slot inheritance.
         PyType_Type.tp_hash = Some(crate::api::typeobj::molt_type_identity_hash);
+        // Without this slot a C class shows the text of `object.__repr__`.
+        PyType_Type.tp_repr = Some(crate::api::typeobj::type_repr);
         // CPython `type.tp_is_gc = type_is_gc`: only heap type objects are GC
         // candidates, even though the static `type` object itself carries
         // HAVE_GC. numpy's `dtypemeta_is_gc` calls this slot directly through

@@ -717,7 +717,7 @@ fn write_row_to_string(
         if type_id != TYPE_ID_LIST && type_id != TYPE_ID_TUPLE {
             let msg = format!(
                 "writerow() argument must be a sequence, not {}",
-                type_name(_py, obj)
+                type_name(_py, TypeNameForm::TpName200, row_bits)
             );
             return Err(raise_exception::<u64>(_py, BuiltinExc::TypeError, &msg));
         }
@@ -1655,7 +1655,7 @@ pub fn molt_csv_writer_writerows_attached_body(
             if type_id != TYPE_ID_LIST && type_id != TYPE_ID_TUPLE {
                 let msg = format!(
                     "writerows() argument must be a sequence, not {}",
-                    type_name(_py, rows_obj)
+                    type_name(_py, TypeNameForm::TpName200, rows_bits)
                 );
                 return raise_exception::<u64>(_py, BuiltinExc::TypeError, &msg);
             }
@@ -1966,7 +1966,11 @@ fn dialect_char(
         return Ok(None);
     }
     let Some(text) = string_obj_to_owned(obj) else {
-        let kind = type_name(py, obj);
+        let kind = type_name(
+            py,
+            TypeNameForm::TpName200.or_full_name(python_minor >= 14),
+            bits,
+        );
         let expected = match (python_minor >= 14, optional) {
             (true, true) => "a unicode character or None",
             (true, false) => "a unicode character",
@@ -2043,7 +2047,7 @@ pub fn molt_csv_validate_dialect_attached_body(
             let message = if python_minor >= 14 {
                 format!(
                     "\"lineterminator\" must be a string, not {}",
-                    type_name(_py, lineterminator_obj)
+                    type_name(_py, TypeNameForm::FullName, lineterminator_bits)
                 )
             } else {
                 "\"lineterminator\" must be a string".to_owned()
@@ -2059,7 +2063,7 @@ pub fn molt_csv_validate_dialect_attached_body(
             let message = if python_minor >= 14 {
                 format!(
                     "\"quoting\" must be an integer, not {}",
-                    type_name(_py, quoting_obj)
+                    type_name(_py, TypeNameForm::FullName, quoting_bits)
                 )
             } else {
                 "\"quoting\" must be an integer".to_owned()

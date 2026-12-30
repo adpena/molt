@@ -276,7 +276,7 @@ fn partial_class(_py: &PyToken<'_>) -> u64 {
             semantics: ClassSemanticPolicy::heap(true, true),
             native_module: Some(identity.module.as_str()),
             layout_size: FunctoolsPartialPayload::INSTANCE_BYTES as i64,
-            instance_shape: Some(crate::object::ObjectShapeId::FunctoolsPartial),
+            native_state: Some(crate::object::ObjectShapeId::FunctoolsPartial),
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy {
                 allows_dict: true,
                 allows_weakref: true,
@@ -336,10 +336,10 @@ fn cmpkey_class(_py: &PyToken<'_>) -> u64 {
         &functools.cmpkey_class,
         crate::NameId::CmpKey.as_str(),
         crate::builtins::types::RuntimeClassLayout {
-            semantics: ClassSemanticPolicy::heap(true, false),
+            semantics: ClassSemanticPolicy::heap(true, false).without_instances(),
             native_module: Some(crate::NameId::PublicFunctools.as_str()),
             layout_size: FunctoolsCmpKeyPayload::INSTANCE_BYTES as i64,
-            instance_shape: Some(crate::object::ObjectShapeId::FunctoolsCmpKey),
+            native_state: Some(crate::object::ObjectShapeId::FunctoolsCmpKey),
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy::default()),
         },
         &methods,
@@ -383,7 +383,7 @@ fn lru_wrapper_class(_py: &PyToken<'_>) -> u64 {
             semantics: ClassSemanticPolicy::heap(true, false),
             native_module: Some(crate::NameId::PublicFunctools.as_str()),
             layout_size: FunctoolsLruPayload::<LruOrderState>::INSTANCE_BYTES as i64,
-            instance_shape: Some(crate::object::ObjectShapeId::FunctoolsLruWrapper),
+            native_state: Some(crate::object::ObjectShapeId::FunctoolsLruWrapper),
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy {
                 allows_dict: true,
                 allows_weakref: true,

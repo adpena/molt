@@ -1,11 +1,14 @@
 //! collections._tuplegetter owns a nullable doc reference and a signed ordinal.
 //! Its instance is a data descriptor; its type's __doc__ is a member descriptor.
+use crate::TypeNameForm;
 use crate::builtins::functions::native_callable::NativeCallableKind;
 use crate::builtins::native_arguments::NativeArguments;
+use crate::builtins::type_names::object_type_name;
 use crate::builtins::types::{
-    AttributeCallbacks, ClassSemanticPolicy, NO_RUNTIME_ARGUMENT_NAMES, NativeDescriptorFlavor,
-    NativeDescriptorSelector, RuntimeClassLayout, RuntimeClassMethodSpec, RuntimeMethodSignature,
-    configure_runtime_class_methods, init_cached_runtime_class_configured, publish_attribute,
+    AttributeCallbacks, ClassSemanticPolicy, NO_RUNTIME_ARGUMENT_NAMES, NativeAttribute,
+    NativeDescriptorFlavor, NativeDescriptorSelector, RuntimeClassLayout, RuntimeClassMethodSpec,
+    RuntimeMethodSignature, configure_runtime_class_methods, init_cached_runtime_class_configured,
+    publish_attribute,
 };
 use crate::*;
 
@@ -100,7 +103,7 @@ pub(crate) fn class(py: &PyToken<'_>) -> u64 {
             semantics: ClassSemanticPolicy::heap(true, false),
             native_module: Some("collections"),
             layout_size: size_of::<TupleGetterPayload>() as i64,
-            instance_shape: Some(ObjectShapeId::CollectionsTupleGetter),
+            native_state: Some(ObjectShapeId::CollectionsTupleGetter),
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy::default()),
         },
         |class, dict| {
@@ -109,15 +112,18 @@ pub(crate) fn class(py: &PyToken<'_>) -> u64 {
                     py,
                     class,
                     dict,
-                    NameId::DunderDoc,
-                    NativeDescriptorFlavor::Member,
-                    NativeDescriptorSelector::NoSelector,
-                    AttributeCallbacks {
-                        getter: fn_ref!(tuplegetter_doc_get),
-                        writers: Some([
-                            fn_ref!(tuplegetter_doc_set),
-                            fn_ref!(tuplegetter_doc_delete),
-                        ]),
+                    NativeAttribute {
+                        name: NameId::DunderDoc,
+                        flavor: NativeDescriptorFlavor::Member,
+                        operation: NativeDescriptorSelector::NoSelector,
+                        doc: None,
+                        callbacks: AttributeCallbacks {
+                            getter: fn_ref!(tuplegetter_doc_get),
+                            writers: Some([
+                                fn_ref!(tuplegetter_doc_set),
+                                fn_ref!(tuplegetter_doc_delete),
+                            ]),
+                        },
                     },
                 )
         },
@@ -240,7 +246,7 @@ pub(crate) extern "C" fn tuplegetter_get(context: u64, args: u64, kwargs: u64) -
                 BuiltinExc::TypeError,
                 &format!(
                     "descriptor for index '{index}' for tuple subclasses doesn't apply to '{}' object",
-                    crate::object::ops::type_name(py, obj_from_bits(instance))
+                    object_type_name(py, TypeNameForm::TpName, instance)
                 ),
             );
         };
