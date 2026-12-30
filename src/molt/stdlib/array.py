@@ -128,10 +128,10 @@ class array:
         return self
 
     def __mul__(self, count):
-        return type(self)._from_handle(_MOLT_ARRAY_REPEAT(self._handle, count))
+        return array._from_handle(_MOLT_ARRAY_REPEAT(self._handle, count))
 
     def __rmul__(self, count):
-        return type(self)._from_handle(_MOLT_ARRAY_REPEAT(self._handle, count))
+        return array._from_handle(_MOLT_ARRAY_REPEAT(self._handle, count))
 
     def __imul__(self, count):
         _MOLT_ARRAY_REPEAT_IN_PLACE(self._handle, count)
@@ -190,7 +190,7 @@ class array:
     def __getitem__(self, index):
         out = _MOLT_ARRAY_GETITEM(self._handle, index)
         if isinstance(index, slice):
-            return type(self)._from_handle(out)
+            return array._from_handle(out)
         return out
 
     def __setitem__(self, index, value) -> None:

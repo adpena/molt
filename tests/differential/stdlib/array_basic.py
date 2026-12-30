@@ -255,3 +255,4 @@ with memoryview(exported):
     print("concat_exported_empty", operator.iadd(exported, array("i")).tolist())
     show_error("concat_exported", lambda: operator.iadd(exported, left))
 print("concat_exported_after", exported.tolist())
+print("exact_results", *(type(made) is array for made in (sub * 2, 2 * sub, sub[:1], sub + sub)))
