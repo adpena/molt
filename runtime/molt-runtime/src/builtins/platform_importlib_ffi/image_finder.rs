@@ -5,9 +5,8 @@
 //! files the build did not see. The finder keeps no state but its `path`.
 
 use super::path_finder::{
-    ImportRootFlavor, attribute, checked, disk_finder, external_global,
-    import_probe, import_root_is_absolute, is_none, namespace_spec, none_bits, set_attribute,
-    truth,
+    ImportRootFlavor, attribute, checked, disk_finder, external_global, import_probe,
+    import_root_is_absolute, is_none, namespace_spec, none_bits, set_attribute, truth,
 };
 use super::*;
 use crate::BuiltinExc;
@@ -120,15 +119,13 @@ fn listing(py: &PyToken<'_>, directory: &str) -> Result<Vec<String>, u64> {
     Ok(listed)
 }
 
-fn find_in_image(
+pub(crate) fn find_in_image(
     py: &PyToken<'_>,
+    registry: &ModuleRegistry,
     directory: &str,
     fullname: u64,
     target: u64,
 ) -> Result<u64, u64> {
-    let Some(registry) = module_registry() else {
-        return Ok(none_bits());
-    };
     let name = string_arg_from_bits(py, fullname, "module name")?;
     let tail = name.rsplit('.').next().unwrap_or(&name);
     let file = if tail == crate::NameId::DunderInit.as_str() {
@@ -170,8 +167,10 @@ fn find_in_image(
     let base = child_path(directory, tail);
     let holds_rows = registry
         .at_place(directory, tail)
-        .any(|(placement, _)| placement.kind == PlacementKind::Portion)
-        || registry.in_directory(&base).next().is_some();
+        .any(|(placement, row)| placement.kind == PlacementKind::Portion && program_sees(py, &row))
+        || registry
+            .in_directory(&base)
+            .any(|(_, row)| program_sees(py, &row));
     if !holds_rows {
         return Ok(none_bits());
     }
@@ -361,6 +360,9 @@ fn discover(py: &PyToken<'_>, finder: u64, parent: u64) -> Result<u64, u64> {
     } else {
         String::new()
     };
+    let Some(registry) = module_registry() else {
+        return owned_list(py, &[]);
+    };
     let mut seen = HashSet::new();
     let mut found = Vec::new();
     for child in children(py, &directory)? {
@@ -369,7 +371,7 @@ fn discover(py: &PyToken<'_>, finder: u64, parent: u64) -> Result<u64, u64> {
         }
         let name =
             ExceptionValue::adopt(py, alloc_str_bits(py, &format!("{prefix}{}", child.name))?);
-        let spec = find_in_image(py, &directory, name.bits(), none_bits())?;
+        let spec = find_in_image(py, registry, &directory, name.bits(), none_bits())?;
         if !is_none(spec) {
             found.push(ExceptionValue::adopt(py, spec));
         }
@@ -384,7 +386,10 @@ pub(super) fn find_spec(
     target: u64,
 ) -> Result<u64, u64> {
     let directory = directory_of(py, finder)?;
-    find_in_image(py, &directory, fullname, target)
+    match module_registry() {
+        Some(registry) => find_in_image(py, registry, &directory, fullname, target),
+        None => Ok(none_bits()),
+    }
 }
 
 /// Whether `finder.find_spec` is the native body above.

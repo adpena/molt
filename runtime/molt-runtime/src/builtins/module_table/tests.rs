@@ -4055,3 +4055,52 @@ fn image_hook_asks_the_exact_spelling() {
         }
     });
 }
+
+/// A library package that this version of Python lacks is no module, and its
+/// directory is no namespace package.
+#[test]
+fn image_finder_hides_a_package_of_another_version() {
+    let file = RegistryFlag::HasBody.mask()
+        | RegistryFlag::HasLocation.mask()
+        | RegistryFlag::StdlibProvider.mask();
+    let registry = registry_of_files(&[
+        (
+            "compression",
+            RegistryKind::Source,
+            file | RegistryFlag::Package.mask(),
+            "/__molt__/stdlib/compression/__init__.py",
+        ),
+        (
+            "compression.zstd",
+            RegistryKind::Source,
+            file,
+            "/__molt__/stdlib/compression/zstd.py",
+        ),
+        (
+            "sys",
+            RegistryKind::RuntimeBuiltin,
+            file,
+            "/__molt__/stdlib/sys.py",
+        ),
+    ]);
+    let transaction = crate::test_support::RuntimeTestTransaction::new();
+    crate::with_gil_entry_nopanic!(py, {
+        for (minor, found) in [(12, false), (14, true)] {
+            transaction.with_target_python_minor(py, minor, || {
+                let name = crate::dynamic_attr_name_bits(py, b"compression").expect("module name");
+                let spec = crate::builtins::platform::find_in_image(
+                    py,
+                    &registry,
+                    "/__molt__/stdlib",
+                    name,
+                    none_bits(),
+                )
+                .expect("no error");
+                assert_eq!(!is_none_bits(spec), found, "3.{minor}");
+                for bits in [spec, name] {
+                    dec_ref_bits(py, bits);
+                }
+            });
+        }
+    });
+}
