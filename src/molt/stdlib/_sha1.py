@@ -1,24 +1,17 @@
 """Intrinsic-backed `_sha1` compatibility surface."""
 
-from __future__ import annotations
-
-from typing import Any
-
-import hashlib as _hashlib
+from _hashlib import _Hash, _type_constructor
 
 
 _GIL_MINSIZE = 2048
 
 
-class sha1(_hashlib._Hash):
-    def __init__(self, data: Any = b"", *, usedforsecurity: bool = True) -> None:
-        super().__init__(
-            "sha1",
-            data,
-            {"usedforsecurity": usedforsecurity},
-        )
+# CPython gives the type the name of its constructor function.
+class sha1(_Hash):
+    __slots__ = ()
 
 
 SHA1Type = sha1
+sha1 = _type_constructor(SHA1Type, "sha1")
 
 __all__ = ["SHA1Type", "_GIL_MINSIZE", "sha1"]

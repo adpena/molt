@@ -558,6 +558,11 @@ pub struct UnitBody {
     pub read_opaque: bool,
     /// The module-level export proof shared by its initializer and owner scans.
     pub all_exports: SourceAllExports,
+    /// The list that a package's initializer itself leaves (its own unit). A
+    /// star import runs with it unless other code replaced it, so its names are
+    /// files that the program can need. `all_exports` is the proof that no other
+    /// code replaces it.
+    pub initializer_exports: Option<Arc<[Box<str>]>>,
     pub star_modules: Vec<String>,
     /// The module globals that can only hold a class whose creation facts
     /// hold, in name-table order (a module initializer's unit).
@@ -937,6 +942,17 @@ pub fn scan_unit(
     }
     let mut out = projector.out;
     out.all_exports = evaluation.all_exports();
+    if unit == ScanUnit::Module && context.is_package {
+        let left = match &out.all_exports {
+            SourceAllExports::Unknown(super::exports::ExportUncertainty::ForeignWrite) => {
+                super::exports::initializer(tree, table, evaluation)
+            }
+            proven => proven.clone(),
+        };
+        if let SourceAllExports::Known(names) = left {
+            out.initializer_exports = Some(names);
+        }
+    }
     if unit == ScanUnit::Module {
         out.classes_exported = evaluation.exported_classes();
     }

@@ -2878,7 +2878,7 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     IntrinsicSpec {
         name: "molt_compile_builtin",
         symbol: "molt_compile_builtin",
-        arity: 6,
+        arity: 8,
         defaults: &[],
         public: Some(super::public_objects_generated::PublicObjectId::CompileBuiltin),
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_compile_builtin),
@@ -8036,14 +8036,6 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_importlib_builtin_importer_type),
     },
     IntrinsicSpec {
-        name: "molt_importlib_coerce_module_name",
-        symbol: "molt_importlib_coerce_module_name",
-        arity: 3,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_importlib_coerce_module_name),
-    },
-    IntrinsicSpec {
         name: "molt_importlib_extension_loader_create_module",
         symbol: "molt_importlib_extension_loader_create_module",
         arity: 3,
@@ -8066,6 +8058,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         defaults: &[],
         public: None,
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_importlib_extension_loader_payload),
+    },
+    IntrinsicSpec {
+        name: "molt_importlib_file_loader_type",
+        symbol: "molt_importlib_file_loader_type",
+        arity: 0,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_importlib_file_loader_type),
     },
     IntrinsicSpec {
         name: "molt_importlib_find_spec",
@@ -8572,12 +8572,28 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_importlib_resources_resource_path_from_package_parts),
     },
     IntrinsicSpec {
+        name: "molt_importlib_source_file_loader_type",
+        symbol: "molt_importlib_source_file_loader_type",
+        arity: 0,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_importlib_source_file_loader_type),
+    },
+    IntrinsicSpec {
         name: "molt_importlib_source_hash",
         symbol: "molt_importlib_source_hash",
         arity: 1,
         defaults: &[],
         public: None,
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_importlib_source_hash),
+    },
+    IntrinsicSpec {
+        name: "molt_importlib_source_loader_type",
+        symbol: "molt_importlib_source_loader_type",
+        arity: 0,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_importlib_source_loader_type),
     },
     IntrinsicSpec {
         name: "molt_importlib_sourcefileloader_exec_module",

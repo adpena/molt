@@ -687,6 +687,8 @@ module = "importlib._bootstrap_external"
 [object.molt_importlib_path_finder_type.pinned_class.native]
 find_spec = "stdlib/importlib_native_class_members.py"
 _get_spec = "stdlib/importlib_native_class_members.py"
+_path_hooks = "stdlib/importlib_native_class_members.py"
+_path_importer_cache = "stdlib/importlib_native_class_members.py"
 invalidate_caches = "stdlib/importlib_native_class_members.py"
 
 [object.molt_importlib_loader_basics_type]
@@ -699,10 +701,53 @@ class_factory = "loader_basics_class"
 
 [object.molt_importlib_loader_basics_type.pinned_class]
 module = "importlib._bootstrap_external"
-issued_early = false
 
 [object.molt_importlib_loader_basics_type.pinned_class.native]
+create_module = "stdlib/importlib_native_class_members.py"
 exec_module = "stdlib/importlib_source_the_build_never_saw.py"
+
+[object.molt_importlib_source_loader_type]
+kind = "type"
+name = "SourceLoader"
+qualname = "SourceLoader"
+module = "_frozen_importlib_external"
+bindings = ["importlib._bootstrap_external.SourceLoader"]
+class_factory = "source_loader_class"
+
+[object.molt_importlib_source_loader_type.pinned_class]
+module = "importlib._bootstrap_external"
+
+[object.molt_importlib_source_loader_type.pinned_class.native]
+get_code = "stdlib/importlib_native_class_members.py"
+
+[object.molt_importlib_file_loader_type]
+kind = "type"
+name = "FileLoader"
+qualname = "FileLoader"
+module = "_frozen_importlib_external"
+bindings = ["importlib._bootstrap_external.FileLoader"]
+class_factory = "file_loader_class"
+
+[object.molt_importlib_file_loader_type.pinned_class]
+module = "importlib._bootstrap_external"
+
+[object.molt_importlib_file_loader_type.pinned_class.native]
+__init__ = "stdlib/importlib_native_class_members.py"
+__eq__ = "stdlib/importlib_native_class_members.py"
+__hash__ = "stdlib/importlib_native_class_members.py"
+get_filename = "stdlib/importlib_native_class_members.py"
+
+[object.molt_importlib_source_file_loader_type]
+kind = "type"
+name = "SourceFileLoader"
+qualname = "SourceFileLoader"
+module = "_frozen_importlib_external"
+bindings = ["importlib._bootstrap_external.SourceFileLoader"]
+class_factory = "source_file_loader_class"
+
+[object.molt_importlib_source_file_loader_type.pinned_class]
+module = "importlib._bootstrap_external"
+native = {}
 
 [object.molt_importlib_import_transaction]
 kind = "builtin_function_or_method"

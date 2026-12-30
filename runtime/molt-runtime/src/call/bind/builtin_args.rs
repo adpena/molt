@@ -544,19 +544,7 @@ pub(super) unsafe fn bind_positional_builtin_call<'a>(
             )
             .is_some()
             {
-                let Ok(mut message) =
-                    crate::builtins::functions::native_callable::native_function_error_name(
-                        _py, func_ptr,
-                    )
-                else {
-                    return None;
-                };
-                message.extend_from_slice(b"() takes no keyword arguments");
-                crate::builtins::exceptions::raise_exception_bytes::<()>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    &message,
-                );
+                crate::builtins::functions::native_callable::refuse_native_keywords(_py, func_ptr);
                 return None;
             }
             return raise_exception::<_>(
@@ -1039,6 +1027,10 @@ unsafe fn bind_builtin_named<'guard>(
                 BuiltinExc::SystemError,
                 "invalid fixed named builtin metadata",
             );
+        }
+        if !args.kw_names.is_empty() && positional_only == Some(names.len()) {
+            crate::builtins::functions::native_callable::refuse_native_keywords(py, func_ptr);
+            return None;
         }
         // A method descriptor's receiver is its first ABI slot, admitted with
         // the call; Argument Clinic counts and names only the parameters

@@ -1465,6 +1465,17 @@ def _python_builtin_global_callables(data: dict) -> list[dict]:
                 f"private runtime spelling {python_name!r} is not a Python builtin; "
                 "bind intrinsics through the runtime resolver"
             )
+        if spec.added_keyword is not None and (
+            spec.text_signature_312 is not None
+            or dict(zip(spec.kwonly_params, spec.kw_defaults)).get(
+                spec.added_keyword.name
+            )
+            is None
+        ):
+            raise ValueError(
+                f"builtin {python_name!r}: an added keyword needs a default and "
+                "one signature text before its version"
+            )
         arity = builtin_func_declared_arity(spec)
         import_entry = callable_imports.get(spec.runtime)
         if import_entry is None:
@@ -1494,6 +1505,8 @@ def _python_builtin_global_callables(data: dict) -> list[dict]:
                 "python_module": spec.module,
                 "text_signature": spec.text_signature,
                 "text_signature_312": spec.text_signature_312,
+                "added_keyword": spec.added_keyword,
+                "keyword_parser": spec.keyword_parser,
                 "runtime_name": spec.runtime,
                 "arity": arity,
                 "posonly_params": list(spec.params),
@@ -1521,6 +1534,17 @@ def _rust_str_lit(value: str) -> str:
 
 def _rust_bool_lit(value: bool) -> str:
     return "true" if value else "false"
+
+
+def _rust_added_keyword(entry: dict) -> str:
+    added = entry["added_keyword"]
+    if added is None:
+        return "None"
+    return (
+        f"Some(AddedKeyword {{ index: {entry['kwonly_params'].index(added.name)}, "
+        f"since_minor: {added.since_minor}, "
+        f"text_signature_before: {_rust_str_lit(added.text_signature_before)} }})"
+    )
 
 
 def _rust_optional_str(value: str | None) -> str:
@@ -1743,6 +1767,14 @@ def render_runtime_callables_rs(data: dict) -> str:
             "    }\n",
             "}\n\n",
             *_builtin_default_enum("pub(crate)"),
+            "/// A keyword-only parameter that CPython added after 3.12.\n",
+            "#[derive(Clone, Copy)]\n",
+            "pub(crate) struct AddedKeyword {\n",
+            "    /// Its place in `kwonly_params`.\n",
+            "    pub(crate) index: usize,\n",
+            "    pub(crate) since_minor: i64,\n",
+            "    pub(crate) text_signature_before: &'static str,\n",
+            "}\n\n",
             "#[derive(Clone, Copy)]\n",
             "pub(crate) struct PythonBuiltinFunctionInfo {\n",
             "    pub(crate) public: crate::intrinsics::public_objects_generated::PublicObjectId,\n",
@@ -1750,6 +1782,9 @@ def render_runtime_callables_rs(data: dict) -> str:
             "    pub(crate) text_signature: Option<&'static str>,\n",
             "    /// Set when every positional parameter is positional-only before 3.13.\n",
             "    pub(crate) text_signature_312: Option<&'static str>,\n",
+            "    pub(crate) added_keyword: Option<AddedKeyword>,\n",
+            "    /// The function that parses the keywords, if this one passes them on.\n",
+            "    pub(crate) keyword_parser: Option<&'static str>,\n",
             "    pub(crate) runtime_name: &'static str,\n",
             "    pub(crate) arity: u64,\n",
             "    pub(crate) since_minor: i64,\n",
@@ -1780,6 +1815,8 @@ def render_runtime_callables_rs(data: dict) -> str:
                 f"            callable: RuntimeCallable::{variants[entry['runtime_name']]},\n",
                 f"            text_signature: {_rust_optional_str(entry['text_signature'])},\n",
                 f"            text_signature_312: {_rust_optional_str(entry['text_signature_312'])},\n",
+                f"            added_keyword: {_rust_added_keyword(entry)},\n",
+                f"            keyword_parser: {_rust_optional_str(entry['keyword_parser'])},\n",
                 f'            runtime_name: "{entry["runtime_name"]}",\n',
                 f"            arity: {entry['arity']},\n",
                 f"            since_minor: {entry['since_minor']},\n",

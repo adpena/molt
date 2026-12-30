@@ -1443,33 +1443,51 @@ fn set_positive_converter_error() {
     }
 }
 
-fn unsigned_converter_value(
+/// The body of each `_PyLong_*_Converter` of an unsigned C type. From 3.14 it
+/// is `PyLong_AsNativeBytes`: it takes `__index__`, and it writes the low bytes
+/// of an int that is too large. Before, it is the int-only conversion of
+/// `through`, with a range check of its own for a narrower type.
+unsafe fn unsigned_converter<T: TryFrom<u64>>(
     op: *mut PyObject,
-    max: u64,
-    overflow_message: &'static std::ffi::CStr,
-) -> Option<u64> {
-    let value = unsigned_native_value(op, UnsignedLongType::Long, true)?;
-    if value > max {
-        set_long_overflow_msg(overflow_message);
-        None
-    } else {
-        Some(value)
-    }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn _PyLong_Size_t_Converter(op: *mut PyObject, out: *mut c_void) -> c_int {
+    out: *mut c_void,
+    through: UnsignedLongType,
+    too_large: &'static std::ffi::CStr,
+) -> c_int {
     if out.is_null() {
         unsafe { crate::api::errors::PyErr_BadInternalCall() };
         return 0;
     }
-    let Some(value) = unsigned_native_value(op, UnsignedLongType::Size, true) else {
+    if crate::hooks::target_python_version().at_least(3, 14) {
+        // Native byte order, unsigned, no negative value, `__index__`.
+        const FLAGS: c_int = 3 | 4 | 8 | 16;
+        let size = size_of::<T>() as Py_ssize_t;
+        let needed = unsafe { PyLong_AsNativeBytes(op, out, size, FLAGS) };
+        if needed > size {
+            set_long_overflow_msg(too_large);
+        }
+        return c_int::from((0..=size).contains(&needed));
+    }
+    let Some(value) = unsigned_native_value(op, through, true) else {
         return 0;
     };
-    let value =
-        usize::try_from(value).expect("unsigned_native_value enforced the active size_t width");
-    unsafe { out.cast::<usize>().write(value) };
+    let Ok(value) = T::try_from(value) else {
+        set_long_overflow_msg(too_large);
+        return 0;
+    };
+    unsafe { out.cast::<T>().write(value) };
     1
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _PyLong_Size_t_Converter(op: *mut PyObject, out: *mut c_void) -> c_int {
+    unsafe {
+        unsigned_converter::<usize>(
+            op,
+            out,
+            UnsignedLongType::Size,
+            c"Python int too large for C size_t",
+        )
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -1477,19 +1495,14 @@ pub unsafe extern "C" fn _PyLong_UnsignedShort_Converter(
     op: *mut PyObject,
     out: *mut c_void,
 ) -> c_int {
-    if out.is_null() {
-        unsafe { crate::api::errors::PyErr_BadInternalCall() };
-        return 0;
+    unsafe {
+        unsigned_converter::<std::os::raw::c_ushort>(
+            op,
+            out,
+            UnsignedLongType::Long,
+            c"Python int too large for C unsigned short",
+        )
     }
-    let Some(value) = unsigned_converter_value(
-        op,
-        std::os::raw::c_ushort::MAX as u64,
-        c"Python int too large for C unsigned short",
-    ) else {
-        return 0;
-    };
-    unsafe { out.cast::<std::os::raw::c_ushort>().write(value as _) };
-    1
 }
 
 #[unsafe(no_mangle)]
@@ -1497,19 +1510,14 @@ pub unsafe extern "C" fn _PyLong_UnsignedInt_Converter(
     op: *mut PyObject,
     out: *mut c_void,
 ) -> c_int {
-    if out.is_null() {
-        unsafe { crate::api::errors::PyErr_BadInternalCall() };
-        return 0;
+    unsafe {
+        unsigned_converter::<std::os::raw::c_uint>(
+            op,
+            out,
+            UnsignedLongType::Long,
+            c"Python int too large for C unsigned int",
+        )
     }
-    let Some(value) = unsigned_converter_value(
-        op,
-        std::os::raw::c_uint::MAX as u64,
-        c"Python int too large for C unsigned int",
-    ) else {
-        return 0;
-    };
-    unsafe { out.cast::<std::os::raw::c_uint>().write(value as _) };
-    1
 }
 
 #[unsafe(no_mangle)]
@@ -1517,15 +1525,14 @@ pub unsafe extern "C" fn _PyLong_UnsignedLong_Converter(
     op: *mut PyObject,
     out: *mut c_void,
 ) -> c_int {
-    if out.is_null() {
-        unsafe { crate::api::errors::PyErr_BadInternalCall() };
-        return 0;
+    unsafe {
+        unsigned_converter::<c_ulong>(
+            op,
+            out,
+            UnsignedLongType::Long,
+            c"Python int too large for C unsigned long",
+        )
     }
-    let Some(value) = unsigned_native_value(op, UnsignedLongType::Long, true) else {
-        return 0;
-    };
-    unsafe { out.cast::<c_ulong>().write(value as c_ulong) };
-    1
 }
 
 #[unsafe(no_mangle)]
@@ -1533,15 +1540,14 @@ pub unsafe extern "C" fn _PyLong_UnsignedLongLong_Converter(
     op: *mut PyObject,
     out: *mut c_void,
 ) -> c_int {
-    if out.is_null() {
-        unsafe { crate::api::errors::PyErr_BadInternalCall() };
-        return 0;
+    unsafe {
+        unsigned_converter::<c_ulonglong>(
+            op,
+            out,
+            UnsignedLongType::LongLong,
+            c"Python int too large for C unsigned long long",
+        )
     }
-    let Some(value) = unsigned_native_value(op, UnsignedLongType::LongLong, true) else {
-        return 0;
-    };
-    unsafe { out.cast::<c_ulonglong>().write(value as c_ulonglong) };
-    1
 }
 
 #[unsafe(no_mangle)]

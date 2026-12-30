@@ -408,7 +408,9 @@ pub(crate) fn alloc_python_builtin_function_bits(
     }
     let spec = super::native_callable::NativeCallableSpec {
         identity: Some(info.public.identity()),
-        text_signature: signature_312(_py, info).or(info.text_signature),
+        text_signature: signature_312(_py, info)
+            .or_else(|| absent_keyword(_py, info).map(|added| added.text_signature_before))
+            .or(info.text_signature),
         self_bits: Some(module_bits),
         ..super::native_callable::NativeCallableSpec::uncached_function()
     };
@@ -443,6 +445,24 @@ impl runtime_callables::PythonBuiltinFunctionInfo {
         )
         .filter(|convention| only_required_positional && convention.arity() == self.arity)
     }
+}
+
+/// The keyword that this program's Python version does not have yet.
+fn absent_keyword(
+    py: &crate::PyToken<'_>,
+    info: runtime_callables::PythonBuiltinFunctionInfo,
+) -> Option<runtime_callables::AddedKeyword> {
+    info.added_keyword
+        .filter(|added| crate::object::ops_sys::runtime_target_minor(py) < added.since_minor)
+}
+
+/// The function that receives the keywords of the builtin at `key`, when the
+/// builtin does not parse them itself. Only a refusal reads it.
+pub(crate) fn builtin_keyword_parser(key: RuntimeCallableKey) -> Option<&'static str> {
+    runtime_callables::PYTHON_BUILTIN_FUNCTIONS
+        .iter()
+        .find(|info| info.callable.key() == key.get())?
+        .keyword_parser
 }
 
 fn init_python_builtin_function_metadata(
@@ -522,12 +542,25 @@ fn alloc_python_builtin_metadata_tuple_bits(
         posonly += info.pos_or_kw_params.len();
     }
     let posonly_bits = MoltObject::from_int(posonly as i64).bits();
-    let kwonly_bits =
-        alloc_static_str_tuple_bits(_py, info.kwonly_params.iter().copied(), &mut owned)?;
+    // An absent keyword keeps its ABI slot and its default under the key None,
+    // which no call can spell.
+    let absent = absent_keyword(_py, info).map(|added| info.kwonly_params[added.index]);
+    let keyword = |name: &'static str| (Some(name) != absent).then_some(name);
+    let kwonly_bits = alloc_optional_str_tuple_bits(
+        _py,
+        info.kwonly_params.iter().map(|name| keyword(name)),
+        &mut owned,
+    )?;
     let vararg_bits = alloc_optional_static_str_bits(_py, info.vararg, &mut owned)?;
     let varkw_bits = alloc_optional_static_str_bits(_py, info.varkw, &mut owned)?;
     let defaults_bits = alloc_generated_defaults_tuple_bits(_py, info.defaults, &mut owned)?;
-    let kwdefaults_bits = alloc_generated_kwdefaults_dict_bits(_py, info.kw_defaults, &mut owned)?;
+    let kwdefaults_bits = alloc_generated_kwdefaults_dict_bits(
+        _py,
+        info.kw_defaults
+            .iter()
+            .map(|&(name, value)| (keyword(name), value)),
+        &mut owned,
+    )?;
     let doc_bits = MoltObject::none().bits();
     let execution_kind_bits =
         MoltObject::from_int(crate::object::layout::CodeExecutionKind::Direct as i64).bits();
@@ -575,7 +608,7 @@ fn alloc_owned_static_str_bits(
 
 fn alloc_optional_static_str_bits(
     _py: &crate::PyToken<'_>,
-    value: Option<&'static str>,
+    value: Option<&str>,
     owned: &mut OwnedMetadataBits<'_, '_>,
 ) -> Option<u64> {
     match value {
@@ -589,9 +622,17 @@ fn alloc_static_str_tuple_bits<'a>(
     values: impl Iterator<Item = &'a str>,
     owned: &mut OwnedMetadataBits<'_, '_>,
 ) -> Option<u64> {
+    alloc_optional_str_tuple_bits(_py, values.map(Some), owned)
+}
+
+fn alloc_optional_str_tuple_bits<'a>(
+    _py: &crate::PyToken<'_>,
+    values: impl Iterator<Item = Option<&'a str>>,
+    owned: &mut OwnedMetadataBits<'_, '_>,
+) -> Option<u64> {
     let mut elems: Vec<u64> = Vec::new();
     for value in values {
-        elems.push(alloc_owned_static_str_bits(_py, value, owned)?);
+        elems.push(alloc_optional_static_str_bits(_py, value, owned)?);
     }
     let ptr = alloc_tuple(_py, &elems);
     if ptr.is_null() {
@@ -648,19 +689,21 @@ fn alloc_generated_defaults_tuple_bits(
 
 fn alloc_generated_kwdefaults_dict_bits(
     _py: &crate::PyToken<'_>,
-    defaults: &[(
-        &'static str,
-        runtime_callables::GeneratedBuiltinDefaultValue,
-    )],
+    defaults: impl ExactSizeIterator<
+        Item = (
+            Option<&'static str>,
+            runtime_callables::GeneratedBuiltinDefaultValue,
+        ),
+    >,
     owned: &mut OwnedMetadataBits<'_, '_>,
 ) -> Option<u64> {
-    if defaults.is_empty() {
+    if defaults.len() == 0 {
         return Some(MoltObject::none().bits());
     }
     let mut pairs: Vec<u64> = Vec::with_capacity(defaults.len() * 2);
     for (name, value) in defaults {
-        pairs.push(alloc_owned_static_str_bits(_py, name, owned)?);
-        pairs.push(generated_default_value_bits(_py, *value, owned)?);
+        pairs.push(alloc_optional_static_str_bits(_py, name, owned)?);
+        pairs.push(generated_default_value_bits(_py, value, owned)?);
     }
     let ptr = alloc_dict_with_pairs(_py, &pairs);
     if ptr.is_null() {

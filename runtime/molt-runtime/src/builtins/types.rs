@@ -33,6 +33,7 @@ pub(crate) mod compiled_loader;
 pub(crate) mod concrete_types;
 pub(crate) mod dataclasses;
 pub(crate) mod descriptor_objects;
+mod direct_member;
 pub(crate) mod dynamic_class_attr;
 pub(crate) mod keyword_metadata;
 pub(crate) mod module_spec;
@@ -43,6 +44,7 @@ mod pinned_members;
 #[cfg(test)]
 mod runtime_class_policy_tests;
 pub(crate) mod sentinel;
+mod source_loader;
 pub(crate) mod template;
 pub(crate) mod typing;
 pub(crate) mod union_type;
@@ -63,6 +65,7 @@ pub(crate) use concrete_types::{
 };
 pub use dataclasses::*;
 pub use descriptor_objects::*;
+pub(crate) use direct_member::{class_runs, instance_runs};
 pub(crate) use dynamic_class_attr::dynamic_class_attribute_class;
 pub use dynamic_class_attr::*;
 pub use keyword_metadata::*;
@@ -74,6 +77,8 @@ pub(crate) use pinned_members::complete_pinned_function;
 pub use pinned_members::{
     molt_importlib_bootstrap_external_function, molt_importlib_bootstrap_function,
 };
+pub use source_loader::*;
+pub(crate) use source_loader::{runs_native_create, runs_native_exec, source_file_loader};
 pub use wrappers::*;
 pub use {
     module_spec::molt_importlib_module_spec_cached_get,
@@ -163,10 +168,17 @@ define_types_runtime_state! {
     module_spec_class,
     compiled_loader_builtin_class,
     compiled_loader_frozen_class,
-    compiled_loader_singleton,
     compiled_extension_loader_class,
     path_finder_class,
+    image_finder_class,
     loader_basics_class,
+    source_loader_class,
+    file_loader_class,
+    source_file_loader_class,
+    source_to_code,
+    source_to_code_code,
+    file_get_data,
+    file_get_data_code,
     pinned_functions,
 }
 
@@ -277,14 +289,14 @@ pub(crate) fn init_cached_runtime_class_configured(
     configure: impl FnOnce(u64, *mut u8) -> bool,
 ) -> u64 {
     let base = builtin_classes(_py).object;
-    init_cached_runtime_class_with_base(_py, slot, name, base, layout, configure)
+    init_cached_runtime_class_with_bases(_py, slot, name, &[base], layout, configure)
 }
 
-pub(crate) fn init_cached_runtime_class_with_base(
+pub(crate) fn init_cached_runtime_class_with_bases(
     _py: &PyToken<'_>,
     slot: &AtomicU64,
     name: &str,
-    base: u64,
+    bases: &[u64],
     layout: RuntimeClassLayout,
     configure: impl FnOnce(u64, *mut u8) -> bool,
 ) -> u64 {
@@ -330,10 +342,21 @@ pub(crate) fn init_cached_runtime_class_with_base(
             return runtime_class_init_failed(_py, class_bits, name);
         }
 
-        let base_result = molt_class_set_base_attached_body(_py, class_bits, base);
+        let base_result = if let [base] = *bases {
+            molt_class_set_base_attached_body(_py, class_bits, base)
+        } else {
+            let tuple = alloc_tuple(_py, bases);
+            if tuple.is_null() {
+                return runtime_class_init_failed(_py, class_bits, name);
+            }
+            let tuple = MoltObject::from_ptr(tuple).bits();
+            let result = molt_class_set_base_attached_body(_py, class_bits, tuple);
+            dec_ref_bits(_py, tuple);
+            result
+        };
         dec_ref_bits(_py, base_result);
-        let bases = class_bases_vec(unsafe { class_bases_bits(class_ptr) });
-        if exception_pending(_py) || bases.as_slice() != [base] {
+        let published = class_bases_vec(unsafe { class_bases_bits(class_ptr) });
+        if exception_pending(_py) || published.as_slice() != bases {
             return runtime_class_init_failed(_py, class_bits, name);
         }
 

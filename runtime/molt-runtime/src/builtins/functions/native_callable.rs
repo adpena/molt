@@ -800,6 +800,45 @@ pub(crate) unsafe fn fixed_builtin_convention(
     }
 }
 
+/// The name in the refusals of the argument parser of a native `__new__` or
+/// `__init__`: the name of its class. `None` for any other callable.
+///
+/// # Safety
+/// `pointer` is a live function under the GIL.
+pub(crate) unsafe fn constructor_parser_name(py: &PyToken<'_>, pointer: *mut u8) -> Option<String> {
+    unsafe {
+        NativeCallableKind::from_class(py, object_class_bits(pointer))?;
+        let name = crate::NameId::from_bits(py, Field::Name.load(pointer)?)?;
+        if !matches!(name, crate::NameId::DunderNew | crate::NameId::DunderInit) {
+            return None;
+        }
+        let owner = obj_from_bits(Field::Owner.load(pointer)?)
+            .as_ptr()
+            .filter(|&owner| object_type_id(owner) == TYPE_ID_TYPE)?;
+        string_obj_to_owned(obj_from_bits(crate::class_name_bits(owner)))
+    }
+}
+
+/// Refuse every keyword of a native function whose parameters have none.
+///
+/// # Safety
+/// `pointer` is a live native function under the GIL.
+pub(crate) unsafe fn refuse_native_keywords(py: &PyToken<'_>, pointer: *mut u8) {
+    use molt_obj_model::argument_diagnostics::ArgumentDiagnostics;
+    let message = unsafe {
+        if let Some(class) = constructor_parser_name(py, pointer) {
+            ArgumentDiagnostics::no_keywords(class.as_bytes())
+        } else if let Some(message) = slot_wrapper_argument_error(py, pointer, 0, 0, true) {
+            message
+        } else if let Ok(name) = native_function_error_name(py, pointer) {
+            ArgumentDiagnostics::no_keywords(&name)
+        } else {
+            return;
+        }
+    };
+    crate::builtins::exceptions::raise_exception_bytes::<()>(py, BuiltinExc::TypeError, &message);
+}
+
 /// CPython's _PyObject_FunctionStr module prefix belongs to diagnostic display,
 /// independently of __qualname__ and the executable convention. Read the native
 /// metadata owner and preserve Python string bytes through the exception writer.

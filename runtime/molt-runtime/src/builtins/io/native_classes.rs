@@ -17,7 +17,7 @@ use crate::builtins::types::native_descriptors::publish_getter;
 use crate::builtins::types::{
     ClassSemanticPolicy, NO_RUNTIME_ARGUMENT_NAMES, RuntimeClassLayout,
     RuntimeClassMethodSpec as Method, RuntimeMethodSignature, SELF_RUNTIME_ARGUMENT_NAMES,
-    configure_runtime_class_methods, init_cached_runtime_class_with_base,
+    configure_runtime_class_methods, init_cached_runtime_class_with_bases,
 };
 use crate::object::ObjectShapeId;
 use molt_runtime_core::OwnedRuntimeValue;
@@ -154,13 +154,13 @@ pub(super) fn rw_pair_class(py: &PyToken<'_>) -> u64 {
         fixed(NameId::Close, fn_ref!(rw_pair_close)),
         fixed(NameId::Isatty, fn_ref!(rw_pair_isatty)),
     ];
-    init_cached_runtime_class_with_base(
+    init_cached_runtime_class_with_bases(
         py,
         &crate::state::runtime_state::runtime_state(py)
             .types
             .io_rw_pair_class,
         "BufferedRWPair",
-        builtin_classes(py).buffered_io_base,
+        &[builtin_classes(py).buffered_io_base],
         layout::<RwPair>(ObjectShapeId::IoRwPair, true),
         |owner, dict| {
             configure_runtime_class_methods(py, owner, dict, &methods)
@@ -200,13 +200,13 @@ pub(super) fn newline_decoder_class(py: &PyToken<'_>) -> u64 {
             1,
         ),
     ];
-    init_cached_runtime_class_with_base(
+    init_cached_runtime_class_with_bases(
         py,
         &crate::state::runtime_state::runtime_state(py)
             .types
             .io_newline_decoder_class,
         "IncrementalNewlineDecoder",
-        builtin_classes(py).object,
+        &[builtin_classes(py).object],
         layout::<NewlineDecoder>(ObjectShapeId::IoNewlineDecoder, false),
         |owner, dict| {
             configure_runtime_class_methods(py, owner, dict, &methods)

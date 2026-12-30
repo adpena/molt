@@ -664,45 +664,56 @@ fn warning_location<'a, 'py>(
             registry: none(),
         });
     };
-    let name_key = NameId::DunderName.bits(py);
-    if name_key == 0 {
-        return None;
-    }
-    let module = match unsafe { dict_get_in_place(py, dict, name_key) }.ok()? {
-        Some(bits)
-            if obj_from_bits(bits).is_none()
-                || obj_from_bits(bits)
-                    .as_ptr()
-                    .is_some_and(|ptr| unsafe { object_type_id(ptr) } == TYPE_ID_STRING) =>
-        {
-            ExceptionValue::pin(py, bits)
-        }
-        _ => owned_str(py, "<string>")?,
-    };
-    let registry_key = NameId::DunderWarningregistry.bits(py);
-    if registry_key == 0 {
-        return None;
-    }
-    let registry = match unsafe { dict_get_in_place(py, dict, registry_key) }.ok()? {
-        Some(bits) => ExceptionValue::pin(py, bits),
-        None => {
-            let ptr = alloc_dict_with_pairs(py, &[]);
-            if ptr.is_null() {
-                return None;
-            }
-            let registry = ExceptionValue::adopt(py, MoltObject::from_ptr(ptr).bits());
-            if !unsafe { dict_set_in_place(py, dict, registry_key, registry.bits()) } {
-                return None;
-            }
-            registry
-        }
-    };
+    let module = globals_module_name(py, dict)?;
+    let registry = globals_registry(py, dict)?;
     Some(WarningLocation {
         filename,
         lineno,
         module,
         registry,
     })
+}
+
+/// The `__name__` of a module's globals, as the warning filters read it.
+fn globals_module_name<'a, 'py>(
+    py: &'a PyToken<'py>,
+    globals: *mut u8,
+) -> Option<ExceptionValue<'a, 'py>> {
+    let key = NameId::DunderName.bits(py);
+    if key == 0 {
+        return None;
+    }
+    match unsafe { dict_get_in_place(py, globals, key) }.ok()? {
+        Some(bits)
+            if obj_from_bits(bits).is_none()
+                || obj_from_bits(bits)
+                    .as_ptr()
+                    .is_some_and(|ptr| unsafe { object_type_id(ptr) } == TYPE_ID_STRING) =>
+        {
+            Some(ExceptionValue::pin(py, bits))
+        }
+        _ => owned_str(py, "<string>"),
+    }
+}
+
+/// The `__warningregistry__` of a module's globals, made on the first use.
+fn globals_registry<'a, 'py>(
+    py: &'a PyToken<'py>,
+    globals: *mut u8,
+) -> Option<ExceptionValue<'a, 'py>> {
+    let key = NameId::DunderWarningregistry.bits(py);
+    if key == 0 {
+        return None;
+    }
+    if let Some(bits) = unsafe { dict_get_in_place(py, globals, key) }.ok()? {
+        return Some(ExceptionValue::pin(py, bits));
+    }
+    let ptr = alloc_dict_with_pairs(py, &[]);
+    if ptr.is_null() {
+        return None;
+    }
+    let registry = ExceptionValue::adopt(py, MoltObject::from_ptr(ptr).bits());
+    unsafe { dict_set_in_place(py, globals, key, registry.bits()) }.then_some(registry)
 }
 
 /// Python's `str.strip()` whitespace, which differs from Unicode `White_Space`
@@ -1129,6 +1140,66 @@ pub(crate) fn emit_warning_object(
         location.lineno,
         location.module.bits(),
         location.registry.bits(),
+    )
+}
+
+/// The `_warnings.warn` statement of a pinned module whose function has a
+/// native body. No Python frame of that module exists, so the site states what
+/// the frame would give.
+pub(crate) struct PinnedWarnSite {
+    pub root: molt_runtime_core::RuntimeRoot,
+    pub filename: &'static str,
+    pub lineno: i64,
+}
+
+/// Emit a warning from `site`. The module's own globals give its name and its
+/// registry. Before it runs, the module table keeps the registry for it.
+pub(crate) fn emit_pinned_warning(
+    py: &PyToken<'_>,
+    site: &PinnedWarnSite,
+    category: BuiltinExc,
+    message: &str,
+) -> bool {
+    use crate::builtins::module_table::{completed_globals, early_warning_registry};
+    let location = || -> Option<_> {
+        let (module, registry) = match completed_globals(py, site.root) {
+            Some(globals) => {
+                let globals = obj_from_bits(globals).as_ptr()?;
+                (
+                    globals_module_name(py, globals)?,
+                    globals_registry(py, globals)?,
+                )
+            }
+            None => {
+                let registry = early_warning_registry(py, site.root);
+                if exception_pending(py) {
+                    return None;
+                }
+                (
+                    owned_str(py, site.root.name())?,
+                    ExceptionValue::pin(py, registry.unwrap_or(MoltObject::none().bits())),
+                )
+            }
+        };
+        Some((
+            exception_class(py, category)?,
+            owned_str(py, message)?,
+            owned_str(py, site.filename)?,
+            module,
+            registry,
+        ))
+    };
+    let Some((category, message, filename, module, registry)) = location() else {
+        return false;
+    };
+    warn_explicit(
+        py,
+        category,
+        message.bits(),
+        filename.bits(),
+        site.lineno,
+        module.bits(),
+        registry.bits(),
     )
 }
 

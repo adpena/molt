@@ -1368,7 +1368,6 @@ pub enum RuntimeFn {
     ImpSetLazyAttributes,
     ImportlibBootstrapPayload,
     ImportlibBuiltinImporterType,
-    ImportlibCoerceModuleName,
     ImportlibCompiledLoaderCreateModule,
     ImportlibCompiledLoaderExecModule,
     ImportlibCompiledLoaderFindSpec,
@@ -1376,6 +1375,7 @@ pub enum RuntimeFn {
     ImportlibExtensionLoaderCreateModule,
     ImportlibExtensionLoaderExecModule,
     ImportlibExtensionLoaderPayload,
+    ImportlibFileLoaderType,
     ImportlibFindSpec,
     ImportlibFrozenImporterType,
     ImportlibImportModule,
@@ -1446,7 +1446,9 @@ pub enum RuntimeFn {
     ImportlibResourcesReaderRoots,
     ImportlibResourcesResourcePathFromPackage,
     ImportlibResourcesResourcePathFromPackageParts,
+    ImportlibSourceFileLoaderType,
     ImportlibSourceHash,
+    ImportlibSourceLoaderType,
     ImportlibSourcefileloaderExecModule,
     ImportlibSourcelessLoaderExecModule,
     ImportlibValidateResourceName,
@@ -4217,7 +4219,6 @@ impl RuntimeFn {
         Self::ImpSetLazyAttributes,
         Self::ImportlibBootstrapPayload,
         Self::ImportlibBuiltinImporterType,
-        Self::ImportlibCoerceModuleName,
         Self::ImportlibCompiledLoaderCreateModule,
         Self::ImportlibCompiledLoaderExecModule,
         Self::ImportlibCompiledLoaderFindSpec,
@@ -4225,6 +4226,7 @@ impl RuntimeFn {
         Self::ImportlibExtensionLoaderCreateModule,
         Self::ImportlibExtensionLoaderExecModule,
         Self::ImportlibExtensionLoaderPayload,
+        Self::ImportlibFileLoaderType,
         Self::ImportlibFindSpec,
         Self::ImportlibFrozenImporterType,
         Self::ImportlibImportModule,
@@ -4295,7 +4297,9 @@ impl RuntimeFn {
         Self::ImportlibResourcesReaderRoots,
         Self::ImportlibResourcesResourcePathFromPackage,
         Self::ImportlibResourcesResourcePathFromPackageParts,
+        Self::ImportlibSourceFileLoaderType,
         Self::ImportlibSourceHash,
+        Self::ImportlibSourceLoaderType,
         Self::ImportlibSourcefileloaderExecModule,
         Self::ImportlibSourcelessLoaderExecModule,
         Self::ImportlibValidateResourceName,
@@ -5829,7 +5833,7 @@ impl RuntimeFn {
     ];
 
     /// The number of identities: the length of a dense side table.
-    pub const COUNT: usize = 2845;
+    pub const COUNT: usize = 2847;
 
     pub const fn abi(self) -> &'static RuntimeFnAbi {
         &RUNTIME_FN_ABIS[self as usize]
@@ -13726,8 +13730,8 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         symbol: "molt_compile_builtin",
         linker_symbol: "molt_compile_builtin__molt_context_afedb655e4762d16",
         context: RuntimeExecutionContext::Attached,
-        params: 6,
-        param_types: PARAMS_WWWWWW,
+        params: 8,
+        param_types: PARAMS_WWWWWWWW,
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
             key: 0xFFFFFF93BE68727C,
@@ -26423,23 +26427,6 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
-        symbol: "molt_importlib_coerce_module_name",
-        linker_symbol: "molt_importlib_coerce_module_name__molt_context_afedb655e4762d16",
-        context: RuntimeExecutionContext::Attached,
-        params: 3,
-        param_types: PARAMS_WWW,
-        result_type: Some(RuntimeMachineType::Word),
-        callable: Some(RuntimeCallableFacts {
-            key: 0xFFFFFFF8726F82AB,
-            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
-        }),
-        result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
-        effects: RuntimeEffects::Impure,
-        release_observer: None,
-        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
-    },
-    RuntimeFnAbi {
         symbol: "molt_importlib_compiled_loader_create_module",
         linker_symbol: "molt_importlib_compiled_loader_create_module__molt_context_afedb655e4762d16",
         context: RuntimeExecutionContext::Attached,
@@ -26550,6 +26537,23 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
             key: 0xFFFFFF29F8645F4A,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_importlib_file_loader_type",
+        linker_symbol: "molt_importlib_file_loader_type__molt_context_afedb655e4762d16",
+        context: RuntimeExecutionContext::Attached,
+        params: 0,
+        param_types: PARAMS_NONE,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFF7D2F33D032,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -27749,6 +27753,23 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
+        symbol: "molt_importlib_source_file_loader_type",
+        linker_symbol: "molt_importlib_source_file_loader_type__molt_context_afedb655e4762d16",
+        context: RuntimeExecutionContext::Attached,
+        params: 0,
+        param_types: PARAMS_NONE,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFF5ED85302BF,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
         symbol: "molt_importlib_source_hash",
         linker_symbol: "molt_importlib_source_hash__molt_context_afedb655e4762d16",
         context: RuntimeExecutionContext::Attached,
@@ -27757,6 +27778,23 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
             key: 0xFFFFFFA180B936E0,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_importlib_source_loader_type",
+        linker_symbol: "molt_importlib_source_loader_type__molt_context_afedb655e4762d16",
+        context: RuntimeExecutionContext::Attached,
+        params: 0,
+        param_types: PARAMS_NONE,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFFC028B29EE5,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -53287,7 +53325,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "a10a5cc3659c2aa21e9d9048241508f8595c175b9956e3159980b460c2ed1a1d";
+    "b96d54f0b1765da5907fb5fe468d0a9e86733c239f4333201c1ef74ff936f8c6";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {

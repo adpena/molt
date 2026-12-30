@@ -1796,13 +1796,38 @@ def _compiled_doc(node: ast.ClassDef | ast.FunctionDef, minor: int) -> str | Non
     return "\n".join([first.lstrip(" "), *(line[margin:] for line in rest)])
 
 
+_DESCRIPTOR_KINDS = {
+    "classmethod": "ClassMethod",
+    "staticmethod": "StaticMethod",
+    "property": "Property",
+}
+
+
+def _shared_function(
+    value: ast.expr, definitions: Mapping[str, ast.ClassDef | ast.FunctionDef]
+) -> tuple[str, ast.FunctionDef] | None:
+    """The kind and function of ``name = function`` or ``name = classmethod(function)``."""
+    kind = "Function"
+    if (
+        isinstance(value, ast.Call)
+        and isinstance(value.func, ast.Name)
+        and value.func.id in _DESCRIPTOR_KINDS
+        and len(value.args) == 1
+        and not value.keywords
+    ):
+        kind, value = _DESCRIPTOR_KINDS[value.func.id], value.args[0]
+    function = definitions.get(value.id) if isinstance(value, ast.Name) else None
+    return (kind, function) if isinstance(function, ast.FunctionDef) else None
+
+
 def _pinned_class_facts(
     data: bytes, qualname: str, native: Collection[str], minor: int
 ) -> dict[str, object]:
     """What a read of the class can see before the module body runs.
 
-    Data is complete here. A function is its descriptor kind and docstring;
-    its body stays in the module.
+    Data is complete here. A function is its descriptor kind, its docstring and
+    the module function that the statement stores, if it defines none itself.
+    The body stays in the module.
     """
     module = ast.parse(data)
     definitions = {
@@ -1815,8 +1840,19 @@ def _pinned_class_facts(
     functions = {}
     stored = set()
     for member in node.body:
-        if isinstance(member, ast.Assign) and member.targets[0].id not in native:
-            constants[member.targets[0].id] = ast.literal_eval(member.value)
+        if isinstance(member, ast.Assign):
+            name = member.targets[0].id
+            shared = _shared_function(member.value, definitions)
+            if (shared is not None) is not (name in native):
+                raise ValueError(
+                    f"{qualname}.{name}: a stored function needs a native body, "
+                    "and other data has none"
+                )
+            if shared is None:
+                constants[name] = ast.literal_eval(member.value)
+            else:
+                kind, function = shared
+                functions[name] = [kind, _compiled_doc(function, minor), function.name]
         if not isinstance(member, ast.FunctionDef):
             continue
         stored.update(
@@ -1830,8 +1866,8 @@ def _pinned_class_facts(
         kind = "Function"
         for position, decorator in enumerate(member.decorator_list):
             name = ast.unparse(decorator)
-            if position == 0 and name in ("classmethod", "staticmethod", "property"):
-                kind = name.capitalize().replace("method", "Method")
+            if position == 0 and name in _DESCRIPTOR_KINDS:
+                kind = _DESCRIPTOR_KINDS[name]
             elif name == f"{member.name}.setter" and member.name in functions:
                 kind = "Setter"
             elif name not in definitions or "_wrap(" not in ast.unparse(
@@ -1842,8 +1878,12 @@ def _pinned_class_facts(
         if kind == "Setter":
             # The property and its docstring come from the getter.
             continue
-        functions[member.name] = [kind, _compiled_doc(member, minor)]
-    if bad := [name for name, value in constants.items() if type(value) is not str]:
+        functions[member.name] = [kind, _compiled_doc(member, minor), None]
+    if bad := [
+        name
+        for name, value in constants.items()
+        if type(value) is not str and (name, value) != ("__doc__", None)
+    ]:
         raise ValueError(f"{qualname}: only text constants are supported, not {bad}")
     return {
         "constants": constants,
@@ -1943,8 +1983,6 @@ def _pinned_function_rows(entries: Mapping[str, str]) -> dict[str, list[str]]:
 
     rows: dict[str, set[str]] = {}
     for identity in _pinned_class_objects().values():
-        if not identity.pinned_class.issued_early:
-            continue
         receipt = json.loads(
             (PINNED_CLASS_RECEIPTS / f"{identity.pinned_class.module}.json").read_text(
                 encoding="utf-8"
@@ -2017,7 +2055,7 @@ def _render_pinned_members(registry: _Registry) -> str:
             for minor, row in zip(minors, rows, strict=True)
         )
         constants = ", ".join(
-            f"({mask}, crate::NameId::{variants[name]}, {json.dumps(value)})"
+            f"({mask}, crate::NameId::{variants[name]}, {text(value)})"
             for mask, (name, value) in _shared_rows(
                 [
                     (bit, list(row["constants"].items()))
@@ -2035,8 +2073,9 @@ def _render_pinned_members(registry: _Registry) -> str:
         lines.extend(
             f"PinnedFunction {{ releases: {mask}, name: crate::NameId::{variants[name]}, "
             f"kind: {kind}, doc: {text(doc)}, "
+            f"shared: {f'Some(crate::NameId::{variants[shared]})' if shared else 'None'}, "
             f"native: {str(name in identity.pinned_class.native).lower()} }},\n"
-            for mask, (name, (kind, doc)) in _shared_rows(
+            for mask, (name, (kind, doc, shared)) in _shared_rows(
                 [
                     (bit, list(row["functions"].items()))
                     for bit, row in zip(bits, rows, strict=True)

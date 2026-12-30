@@ -1768,14 +1768,14 @@ object_tag = 0x41
 type_tag = 0x54
 
 [generated_object_identity]
-fingerprint = "500a70407ef55921"
+fingerprint = "a49dd397d6621788"
 
 [namespace_storage]
 bindings = ["slots", "cells", "ready"]
 index_bytes = 4
 
 [class_shaped_storage]
-module_prefix = ["name_bits"]
+module_prefix = ["name_bits", "body"]
 instance_tail = ["dict_bits"]
 dict_subclass_tail = ["backing_bits", "instance"]
 typing_parameter_prefix = ["name", "covariant", "contravariant", "infer_variance", "bound", "constraints", "default_value", "evaluate_bound", "evaluate_constraints", "evaluate_default"]
@@ -5018,9 +5018,9 @@ callable_arity = 1
 
 [[import]]
 name = "compile_builtin"
-type = 8
+type = 22
 runtime_name = "molt_compile_builtin"
-callable_arity = 6
+callable_arity = 8
 
 [[import]]
 name = "eval_builtin"
@@ -5821,10 +5821,6 @@ runtime_poll = true
 [[import]]
 name = "importlib_bootstrap_payload"
 type = 3
-
-[[import]]
-name = "importlib_coerce_module_name"
-type = 4
 
 [[import]]
 name = "importlib_extension_loader_payload"
@@ -12699,6 +12695,29 @@ name = "molt_importlib_frozen_importer_create_module"
 name = "molt_importlib_frozen_importer_find_spec"
 
 [[runtime_callable]]
+name = "molt_importlib_image_finder_discover"
+runtime_roots = ["_frozen_importlib_external"]
+importer = { member = "discover", reached_by = ["sys.path_hooks", "sys.path_importer_cache", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
+
+[[runtime_callable]]
+name = "molt_importlib_image_finder_find_children"
+runtime_roots = ["_frozen_importlib_external"]
+importer = { member = "_find_children", reached_by = ["sys.path_hooks", "sys.path_importer_cache", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
+
+[[runtime_callable]]
+name = "molt_importlib_image_finder_find_spec"
+runtime_roots = ["_frozen_importlib_external"]
+importer = { member = "find_spec", reached_by = ["sys.path_hooks", "sys.path_importer_cache", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
+
+[[runtime_callable]]
+name = "molt_importlib_image_finder_invalidate_caches"
+
+[[runtime_callable]]
+name = "molt_importlib_image_finder_iter_modules"
+runtime_roots = ["_frozen_importlib_external"]
+importer = { member = "iter_modules", reached_by = ["sys.path_hooks", "sys.path_importer_cache", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
+
+[[runtime_callable]]
 name = "molt_importlib_importer_create_module"
 
 [[runtime_callable]]
@@ -12713,7 +12732,7 @@ name = "molt_importlib_module_spec_parent"
 [[runtime_callable]]
 name = "molt_importlib_bootstrap_external_function"
 path = "crate::builtins::types::molt_importlib_bootstrap_external_function"
-importer = { members = "pinned", reached_by = ["sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
+importer = { members = "pinned", reached_by = ["*.__loader__", "*.__spec__", "sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
 runtime_roots = ["_frozen_importlib_external"]
 
 [[runtime_callable]]
@@ -12734,6 +12753,38 @@ name = "molt_importlib_loader_basics_exec_module"
 path = "crate::builtins::types::molt_importlib_loader_basics_exec_module"
 
 [[runtime_callable]]
+name = "molt_importlib_loader_basics_create_module"
+path = "crate::builtins::types::molt_importlib_loader_basics_create_module"
+
+[[runtime_callable]]
+name = "molt_importlib_source_loader_get_code"
+path = "crate::builtins::types::molt_importlib_source_loader_get_code"
+
+[[runtime_callable]]
+name = "molt_importlib_file_loader_init"
+path = "crate::builtins::types::molt_importlib_file_loader_init"
+
+[[runtime_callable]]
+name = "molt_importlib_file_loader_eq"
+path = "crate::builtins::types::molt_importlib_file_loader_eq"
+
+[[runtime_callable]]
+name = "molt_importlib_file_loader_hash"
+path = "crate::builtins::types::molt_importlib_file_loader_hash"
+
+[[runtime_callable]]
+name = "molt_importlib_file_loader_get_filename"
+path = "crate::builtins::types::molt_importlib_file_loader_get_filename"
+
+[[runtime_callable]]
+name = "molt_importlib_importer_load_module"
+path = "crate::builtins::types::molt_importlib_importer_load_module"
+
+[[runtime_callable]]
+name = "molt_importlib_frozen_importer_exec_module"
+path = "crate::builtins::types::molt_importlib_frozen_importer_exec_module"
+
+[[runtime_callable]]
 name = "molt_importlib_path_finder_find_spec"
 runtime_roots = ["_frozen_importlib_external"]
 importer = { member = "find_spec", reached_by = ["sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
@@ -12747,6 +12798,16 @@ importer = { member = "_get_spec", reached_by = ["sys.meta_path", "object.__subc
 name = "molt_importlib_path_finder_invalidate_caches"
 runtime_roots = ["_frozen_importlib_external"]
 importer = { member = "invalidate_caches", reached_by = ["sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
+
+[[runtime_callable]]
+name = "molt_importlib_path_finder_path_hooks"
+runtime_roots = ["_frozen_importlib_external", "_warnings"]
+importer = { member = "_path_hooks", reached_by = ["sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
+
+[[runtime_callable]]
+name = "molt_importlib_path_finder_path_importer_cache"
+runtime_roots = ["_frozen_importlib_external", "_warnings"]
+importer = { member = "_path_importer_cache", reached_by = ["sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
 
 [[runtime_callable]]
 name = "molt_importlib_zip_path_hook"

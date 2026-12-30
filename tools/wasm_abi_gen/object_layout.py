@@ -2242,7 +2242,11 @@ def render_rust_class_shaped_storage(data: dict) -> str:
     ):
         raise WasmAbiManifestError("invalid LRU payload field types")
     records = (
-        ("ModulePayload", layout["module_prefix"], {"name_bits": "u64"}),
+        (
+            "ModulePayload",
+            layout["module_prefix"],
+            {"name_bits": "u64", "body": "ModuleBody"},
+        ),
         ("InstanceDictTail", layout["instance_tail"], {"dict_bits": "u64"}),
         (
             "DictSubclassTail",
@@ -2267,7 +2271,24 @@ def render_rust_class_shaped_storage(data: dict) -> str:
         ("FunctoolsCmpKeyPayload", cmpkey_fields, dict.fromkeys(cmpkey_fields, "u64")),
     )
     word = data["sequence_storage"]["word_bytes"]
-    lines = []
+    lines = [
+        "/// The registry row whose body fills a module, as `md_def` of CPython.",
+        f"#[repr(C, align({word}))]",
+        "#[derive(Clone, Copy, Debug, PartialEq, Eq)]",
+        "pub struct ModuleBody {",
+        "    pub row: NamespaceRegistryRow,",
+        "    /// The body has started, as a non-null `md_state` of CPython.",
+        "    pub entered: bool,",
+        "}",
+        "impl ModuleBody {",
+        "    pub const EMPTY: Self = Self {",
+        "        row: NamespaceRegistryRow::EMPTY,",
+        "        entered: false,",
+        "    };",
+        "}",
+        f"const _: () = assert!(::core::mem::size_of::<ModuleBody>() == {word});",
+        "",
+    ]
     for name, fields, types in records:
         if set(fields) != types.keys() or len(fields) != len(types):
             raise WasmAbiManifestError(f"invalid class-shaped record: {name}")

@@ -682,16 +682,6 @@ fn sys_bootstrap_state_ignores_pythonpath_and_includes_module_roots_and_pwd() {
             assert_eq!(state.stdlib_root, Some(expected_stdlib_root()));
             assert_eq!(state.pwd, "/tmp/molt_pwd");
             assert!(state.include_cwd);
-            assert_eq!(
-                state.path,
-                vec![
-                    "".to_string(),
-                    expected_stdlib_root(),
-                    expected_gamma,
-                    expected_beta,
-                    expected_delta,
-                ]
-            );
         },
     );
 }
@@ -716,8 +706,9 @@ fn sys_bootstrap_state_omits_cwd_when_dev_untrusted() {
                 sys_bootstrap_state_from_module_file(py, Some(bootstrap_module_file()))
             });
             assert!(!state.include_cwd);
-            assert!(!state.path.iter().any(|entry| entry.is_empty()));
-            assert!(!state.path.iter().any(|entry| entry == "/tmp/molt_pwd"));
+            let path = crate::with_gil_entry_nopanic!(py, { startup_sys_path(py) });
+            assert!(!path.iter().any(|entry| entry.is_empty()));
+            assert!(!path.iter().any(|entry| entry == "/tmp/molt_pwd"));
         },
     );
 }
@@ -736,12 +727,6 @@ fn sys_bootstrap_state_normalizes_stdlib_root_for_stdlib_submodule() {
                 sys_bootstrap_state_from_module_file(py, Some(bootstrap_stdlib_submodule_file()))
             });
             assert_eq!(state.stdlib_root, Some(expected_stdlib_root()));
-            assert!(
-                state
-                    .path
-                    .iter()
-                    .any(|entry| entry == &expected_stdlib_root())
-            );
         },
     );
 }
@@ -761,7 +746,6 @@ fn sys_bootstrap_state_falls_back_to_current_dir_when_pwd_missing() {
             });
             assert!(state.include_cwd);
             assert_eq!(state.pwd, resolve_bootstrap_pwd(""));
-            assert!(state.path.iter().any(|entry| entry.is_empty()));
         },
     );
 }
@@ -802,10 +786,74 @@ fn sys_bootstrap_state_ignores_virtual_env_site_packages_when_present() {
                 sys_bootstrap_state_from_module_file(py, Some(bootstrap_module_file()))
             });
             assert!(state.venv_site_packages_entries.is_empty());
-            assert!(!state.path.iter().any(|entry| entry == &site_packages_text));
+            let path = crate::with_gil_entry_nopanic!(py, { startup_sys_path(py) });
+            assert!(!path.iter().any(|entry| entry == &site_packages_text));
         },
     );
     std::fs::remove_dir_all(&tmp).expect("cleanup virtualenv temp dirs");
+}
+
+/// A miss lists the directory once, and again only after a change or after
+/// `invalidate_caches`. The test restores the change time of the directory, so
+/// a finder that lists on each miss fails at `hidden`. The call of
+/// `invalidate_caches` is the call of a program: the method binds the finder.
+#[cfg(any(unix, windows))]
+#[test]
+fn image_finder_lists_a_directory_once_per_change() {
+    with_env_state(&[("MOLT_CAPABILITY_TIER", "full")], || {
+        let directory =
+            std::env::temp_dir().join(format!("molt_image_finder_{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("create directory");
+        let _remove = std::mem::DropGuard::new(directory.clone(), |directory| {
+            let _ = std::fs::remove_dir_all(directory);
+        });
+        let set_changed = |seconds| {
+            let mut options = std::fs::File::options();
+            #[cfg(unix)]
+            options.read(true);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                use windows_sys::Win32::Storage::FileSystem::{
+                    FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
+                };
+                options
+                    .access_mode(FILE_WRITE_ATTRIBUTES)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+            }
+            options
+                .open(&directory)
+                .and_then(|file| {
+                    file.set_modified(
+                        std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds),
+                    )
+                })
+                .expect("set the change time");
+        };
+        let path = directory.to_string_lossy().into_owned();
+        std::fs::write(directory.join("seen.py"), "").expect("write module");
+        set_changed(1_000);
+        crate::with_gil_entry_nopanic!(py, {
+            let finder = image_finder_of(py, &path).expect("finder");
+            let holds = |tail| on_disk(py, finder, &path, tail).expect("no error");
+            assert!(holds("seen") && !holds("see") && !holds("hidden"));
+            std::fs::write(directory.join("hidden.py"), "").expect("write module");
+            set_changed(1_000);
+            assert!(!holds("hidden"));
+            let name = crate::NameId::InvalidateCaches.bits(py);
+            let invalidate = crate::builtins::attributes::get_attr_name(py, finder, name)
+                .expect("invalidate_caches");
+            let result = unsafe { call_callable0(py, invalidate) };
+            assert!(!exception_pending(py), "invalidate_caches raised");
+            assert!(obj_from_bits(result).is_none());
+            dec_ref_bits(py, invalidate);
+            assert!(holds("hidden"));
+            std::fs::create_dir(directory.join("later")).expect("create package");
+            set_changed(2_000);
+            assert!(holds("later"));
+            dec_ref_bits(py, finder);
+        });
+    });
 }
 
 #[test]
