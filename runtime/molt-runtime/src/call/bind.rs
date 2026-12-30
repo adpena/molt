@@ -64,7 +64,7 @@ use frame_binding::{
 };
 pub(crate) use frame_binding::{
     function_raw_positional_call_needs_binding, function_requires_binder_flag,
-    refresh_function_requires_binder_flag,
+    positional_default_count, refresh_function_requires_binder_flag,
 };
 pub(crate) use {
     arguments::molt_callargs_expand_kwstar_attached_body,

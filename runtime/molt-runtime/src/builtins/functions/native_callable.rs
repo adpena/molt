@@ -1245,12 +1245,13 @@ pub(crate) unsafe fn admit_native_call(
     }
 }
 
-/// Fixed native method descriptors whose only ABI slot is the receiver use
-/// CPython's METH_NOARGS contract. Call admission has already validated the
+/// A native method descriptor without a signature and without defaults uses
+/// CPython's METH_NOARGS contract when its only ABI slot is the receiver, and
+/// METH_O when it has one more. Call admission has already validated the
 /// receiver. Preserve boundness separately: a bound subtype reports its own
 /// qualified name, while an explicit descriptor reports its declaring owner.
 /// Only errors read names or allocate; success borrows the existing ABI slots.
-pub(crate) unsafe fn admit_native_noargs(
+pub(crate) unsafe fn admit_native_fixed_method(
     py: &PyToken<'_>,
     function: *mut u8,
     receiver_origin: crate::call::bind::ReceiverOrigin,
@@ -1258,14 +1259,19 @@ pub(crate) unsafe fn admit_native_noargs(
     keyword_count: usize,
 ) -> Option<bool> {
     unsafe {
-        if function_arity_usize(function) != Some(1)
+        let slots = function_arity_usize(function)?;
+        if !matches!(slots, 1 | 2)
             || NativeCallableKind::from_class(py, object_class_bits(function))
                 != Some(NativeCallableKind::MethodDescriptor)
         {
             return None;
         }
-        if keyword_count == 0 && positional.len() == 1 {
+        if keyword_count == 0 && positional.len() == slots {
             return Some(true);
+        }
+        // A default fills an absent slot, so the generic binder decides.
+        if slots == 2 && crate::call::bind::positional_default_count(py, function) != Some(0) {
+            return None;
         }
         let owner = match receiver_origin {
             crate::call::bind::ReceiverOrigin::Explicit
@@ -1311,7 +1317,12 @@ pub(crate) unsafe fn admit_native_noargs(
         } else {
             message.extend_from_slice(
                 format!(
-                    "() takes no arguments ({} given)",
+                    "() takes {} ({} given)",
+                    if slots == 1 {
+                        "no arguments"
+                    } else {
+                        "exactly one argument"
+                    },
                     positional.len().saturating_sub(1)
                 )
                 .as_bytes(),

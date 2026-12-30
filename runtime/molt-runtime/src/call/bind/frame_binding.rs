@@ -255,7 +255,7 @@ pub(super) unsafe fn function_binding_meta(
 /// Read current positional defaults without retaining a second derived fact.
 /// Missing/None and an empty tuple have count zero; malformed metadata has no
 /// count and must be admitted by the full binder for its existing diagnostic.
-pub(super) unsafe fn positional_default_count(
+pub(crate) unsafe fn positional_default_count(
     py: &PyToken<'_>,
     func_ptr: *mut u8,
 ) -> Option<usize> {
@@ -497,11 +497,12 @@ pub(super) unsafe fn call_function_with_arguments(
         let arg_names = match python_argument_names(_py, func_ptr) {
             Ok(Some(names)) => names,
             Ok(None) => {
-                // A fixed one-slot method descriptor takes only its receiver.
+                // A fixed method descriptor takes its receiver and at most one
+                // argument.
                 // C-extension, specialized and Python named binders already had
                 // their opportunity; no argument packing is needed here.
                 if let Some(admitted) =
-                    crate::builtins::functions::native_callable::admit_native_noargs(
+                    crate::builtins::functions::native_callable::admit_native_fixed_method(
                         _py,
                         func_ptr,
                         receiver_origin,
