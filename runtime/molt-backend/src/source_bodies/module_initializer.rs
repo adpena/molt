@@ -14,6 +14,7 @@ use molt_discovery::{Constant, Node, NodeId, Position, SourceKey, Tree};
 use molt_ir::addressed_program::AddressedProgram;
 use molt_ir::call_binding::{KeywordNames, PythonSignature};
 use molt_ir::compiled_declaration::{CodeExecutionKind, CompiledDeclaration};
+use molt_ir::function_table::FunctionId;
 use molt_ir::ir::{BackendIrDocument, CodeTemperature, GlobalSlotRef, SimpleIR};
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::tir::op_kinds_generated::{
@@ -194,7 +195,7 @@ enum ModuleCallableEntry {
 #[derive(Clone, Copy)]
 pub enum EntryOrigin {
     Definition {
-        body: molt_ir::function_table::FunctionId,
+        body: FunctionId,
         decorated: bool,
         execution: CodeExecutionKind,
         captures: bool,
@@ -235,6 +236,8 @@ struct ModuleCallableDeclaration {
     owner: Option<(u32, u32, u32, u32, &'static str)>,
     #[serde(skip)]
     symbol: String,
+    #[serde(skip)]
+    body: FunctionId,
     signature: PythonSignature,
     #[serde(skip_serializing_if = "Option::is_none")]
     vararg: Option<String>,
@@ -279,7 +282,7 @@ impl ModuleInitializer {
         &self.function
     }
 
-    pub fn declared_body(&self, id: molt_ir::function_table::FunctionId) -> Option<&FunctionIR> {
+    pub fn declared_body(&self, id: FunctionId) -> Option<&FunctionIR> {
         self.declared_functions.get(id.index().checked_sub(1)?)
     }
 
@@ -617,13 +620,6 @@ fn lower_initializer(
         entry: entry_origins,
         ..
     } = declarations;
-    if callable_declarations
-        .ordered_bindings()
-        .windows(2)
-        .any(|pair| pair[0].0 == pair[1].0)
-    {
-        return Err(refused(Tree::ROOT, BodyRefusal::DuplicateDeclaration));
-    }
     let (ops, _) = class::publish_locations(ops, class_regions, |rows, locations| {
         rows[location_index].op.bytes = Some(locations.code_table(first_line));
     });

@@ -120,7 +120,6 @@ pub(crate) enum BodyRefusalKind {
     CellLayout,
     ClassPlan,
     CodeEncoding,
-    DuplicateDeclaration,
     EvaluatorPlan,
     GlobalLayout,
     IndexOverflow,

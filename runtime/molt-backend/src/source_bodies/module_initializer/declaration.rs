@@ -15,6 +15,7 @@ use molt_discovery::{Constant, Node, NodeId, Position};
 use molt_ir::call_binding::PythonSignature;
 use molt_ir::compiled_declaration::{CodeExecutionKind, CompiledDeclaration};
 use molt_ir::frame_entry::FrameShape;
+use molt_ir::function_table::FunctionId;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::{
     ExecutionContextPolicy, FunctionIR, FunctionReturnAbi, OpIR, OpKind, ParameterCustody,
@@ -49,6 +50,13 @@ struct CallablePublication<'a> {
     declaration: Vec<u8>,
     location: Position,
     execution: CodeExecutionKind,
+}
+
+/// One function object, and the published body that it runs.
+struct PublishedCallable {
+    function: String,
+    closure: Option<String>,
+    body: FunctionId,
 }
 
 /// Physical implementation of an issued source callable. The namespace
@@ -432,17 +440,15 @@ impl Emitter<'_> {
             [defaults, keyword_defaults],
             captures,
             task.as_ref(),
+            executable.body,
             context.declarations,
         );
         self.namespace = Some(context);
-        let (mut function, closure) = published?;
-        let declarations = &mut self
-            .namespace
-            .as_mut()
-            .expect("restored namespace")
-            .declarations;
-        declarations.functions.push(executable.body);
-        let body = molt_ir::function_table::FunctionId::from_index(declarations.functions.len());
+        let PublishedCallable {
+            mut function,
+            closure,
+            body,
+        } = published?;
         if let Node::GeneratorExp { generators, .. } = tree.node(id) {
             // This fresh function cannot be replaced by evaluating the
             // iterable. Construct its task directly with the admitted layout.
@@ -624,6 +630,9 @@ impl Emitter<'_> {
         })
     }
 
+    /// Make one function object of a source callable. Lowering copies a
+    /// `finally` suite for each exit through it, so one callable can come here
+    /// more than once. The first copy publishes the body.
     fn publish_source_callable(
         &mut self,
         publication: CallablePublication<'_>,
@@ -631,8 +640,9 @@ impl Emitter<'_> {
         defaults: [String; 2],
         captures: Vec<String>,
         task: Option<&TaskLayout>,
+        body: FunctionIR,
         declarations: &mut super::class::NamespaceDeclarations,
-    ) -> Lowered<(String, Option<String>)> {
+    ) -> Lowered<PublishedCallable> {
         let CallablePublication {
             entry,
             freevars,
@@ -671,12 +681,15 @@ impl Emitter<'_> {
         if let Some(task) = task {
             task.stamp_constructor(&mut make);
         }
-        if declarations
+        let functions = &mut declarations.functions;
+        let body = declarations
             .published
             .0
-            .insert(
-                entry,
+            .entry(entry)
+            .or_insert_with(|| {
+                functions.push(body);
                 ModuleCallableDeclaration {
+                    body: FunctionId::from_index(functions.len()),
                     owner: match entry {
                         ModuleCallableEntry::Body(owner) => {
                             Some(self.tree.source_key(owner).coordinates())
@@ -692,12 +705,9 @@ impl Emitter<'_> {
                     freevars: freevars.iter().copied().map(String::from).collect(),
                     cellvars: cellvars.iter().copied().map(String::from).collect(),
                     execution_kind: execution,
-                },
-            )
-            .is_some()
-        {
-            return Err(BodyRefusal::DuplicateDeclaration);
-        }
+                }
+            })
+            .body;
         let function = self.value(make, position).name;
         self.check(self.exception_label);
         let globals = self.runtime_call(RuntimeFn::GlobalsBuiltin, [], position);
@@ -743,7 +753,11 @@ impl Emitter<'_> {
             }
             self.check(self.exception_label);
         }
-        Ok((function, closure))
+        Ok(PublishedCallable {
+            function,
+            closure,
+            body,
+        })
     }
 
     fn type_qualname(&self, name: &str) -> Lowered<String> {
@@ -1164,17 +1178,8 @@ impl Emitter<'_> {
             [defaults, none],
             captures,
             None,
-            ctx.declarations,
-        );
-        self.namespace = Some(ctx);
-        let (function, _) = published?;
-        self.namespace
-            .as_mut()
-            .expect("restored namespace")
-            .declarations
-            .functions
-            .push(FunctionIR {
-                name: symbol,
+            FunctionIR {
+                name: symbol.clone(),
                 module: input.owner().map(str::to_owned),
                 source_file: Some(input.filename.to_owned()),
                 return_abi: FunctionReturnAbi::Value,
@@ -1185,8 +1190,11 @@ impl Emitter<'_> {
                 params,
                 ops,
                 ..FunctionIR::default()
-            });
-        Ok(function)
+            },
+            ctx.declarations,
+        );
+        self.namespace = Some(ctx);
+        Ok(published?.function)
     }
 
     /// The symbol the source's reservation issued for the evaluator code

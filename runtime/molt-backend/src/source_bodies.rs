@@ -168,7 +168,6 @@ macro_rules! refusal_kinds {
             CellLayout,
             ClassPlan,
             CodeEncoding,
-            DuplicateDeclaration,
             EvaluatorPlan,
             GlobalLayout,
             IndexOverflow,
@@ -218,7 +217,6 @@ macro_rules! refusal_kinds {
                     Self::CellLayout |
                     Self::ClassPlan |
                     Self::CodeEncoding |
-                    Self::DuplicateDeclaration |
                     Self::EvaluatorPlan |
                     Self::GlobalLayout |
                     Self::IndexOverflow |

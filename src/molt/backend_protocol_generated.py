@@ -112,7 +112,6 @@ type BodyRefusalKind = Literal[
     "cell_layout",
     "class_plan",
     "code_encoding",
-    "duplicate_declaration",
     "evaluator_plan",
     "global_layout",
     "index_overflow",
