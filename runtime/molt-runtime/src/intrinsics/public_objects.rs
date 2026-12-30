@@ -32,6 +32,9 @@ pub(crate) struct PinnedFunction {
     pub(crate) name: crate::NameId,
     pub(crate) kind: PinnedFunctionKind,
     pub(crate) doc: Option<&'static str>,
+    /// The module function that `name = classmethod(function)` stores. The
+    /// member then has the names of that function.
+    pub(crate) shared: Option<crate::NameId>,
     pub(crate) native: bool,
 }
 

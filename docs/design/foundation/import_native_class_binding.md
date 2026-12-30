@@ -54,6 +54,10 @@ and the name, module and docstring of each function come from the receipt. The g
 them from the pinned source, and the runtime builds the class with them. A native body moves into
 the same Python function object, so `type(vars(cls)[name])` and `__doc__` match CPython.
 
+A class body can also store a function of its module: to 3.14 `BuiltinImporter` has
+`load_module = classmethod(_load_module_shim)`. The receipt then names that function, and the
+member has its name, qualified name and docstring. Such a member needs a native body.
+
 In 3.15.2 the eight classes hold 46 functions. The runtime supplies 24 of them, and `cached` has a
 setter too. 22 stay Python: `get_code`, `get_source` and `is_package` of both importers;
 `_fix_up_module` and `_resolve_filename` of `FrozenImporter`; `discover` and `find_distributions` of `PathFinder`; `is_package` of `_LoaderBasics`; all of

@@ -42,27 +42,33 @@
     "functions": {
      "invalidate_caches": [
       "StaticMethod",
-      "Call the invalidate_caches() method on all path entry finders\n        stored in sys.path_importer_caches (where implemented)."
+      "Call the invalidate_caches() method on all path entry finders\n        stored in sys.path_importer_caches (where implemented).",
+      null
      ],
      "_path_hooks": [
       "StaticMethod",
-      "Search sys.path_hooks for a finder for 'path'."
+      "Search sys.path_hooks for a finder for 'path'.",
+      null
      ],
      "_path_importer_cache": [
       "ClassMethod",
-      "Get the finder for the path entry from sys.path_importer_cache.\n\n        If the path entry is not in the cache, find the appropriate finder\n        and cache it. If no finder is available, store None.\n\n        "
+      "Get the finder for the path entry from sys.path_importer_cache.\n\n        If the path entry is not in the cache, find the appropriate finder\n        and cache it. If no finder is available, store None.\n\n        ",
+      null
      ],
      "_get_spec": [
       "ClassMethod",
-      "Find the loader or namespace_path for this module/package name."
+      "Find the loader or namespace_path for this module/package name.",
+      null
      ],
      "find_spec": [
       "ClassMethod",
-      "Try to find a spec for 'fullname' on sys.path or 'path'.\n\n        The search is based on sys.path_hooks and sys.path_importer_cache.\n        "
+      "Try to find a spec for 'fullname' on sys.path or 'path'.\n\n        The search is based on sys.path_hooks and sys.path_importer_cache.\n        ",
+      null
      ],
      "find_distributions": [
       "StaticMethod",
-      "\n        Find distributions.\n\n        Return an iterable of all Distribution instances capable of\n        loading the metadata for packages matching ``context.name``\n        (or all names if ``None`` indicated) along the paths in the list\n        of directories ``context.path``.\n        "
+      "\n        Find distributions.\n\n        Return an iterable of all Distribution instances capable of\n        loading the metadata for packages matching ``context.name``\n        (or all names if ``None`` indicated) along the paths in the list\n        of directories ``context.path``.\n        ",
+      null
      ]
     }
    },
@@ -98,19 +104,23 @@
     "functions": {
      "is_package": [
       "Function",
-      "Concrete implementation of InspectLoader.is_package by checking if\n        the path returned by get_filename has a filename of '__init__.py'."
+      "Concrete implementation of InspectLoader.is_package by checking if\n        the path returned by get_filename has a filename of '__init__.py'.",
+      null
      ],
      "create_module": [
       "Function",
-      "Use default semantics for module creation."
+      "Use default semantics for module creation.",
+      null
      ],
      "exec_module": [
       "Function",
-      "Execute the module."
+      "Execute the module.",
+      null
      ],
      "load_module": [
       "Function",
-      "This method is deprecated."
+      "This method is deprecated.",
+      null
      ]
     }
    },
@@ -154,31 +164,38 @@
     "functions": {
      "path_mtime": [
       "Function",
-      "Optional method that returns the modification time (an int) for the\n        specified path (a str).\n\n        Raises OSError when the path cannot be handled.\n        "
+      "Optional method that returns the modification time (an int) for the\n        specified path (a str).\n\n        Raises OSError when the path cannot be handled.\n        ",
+      null
      ],
      "path_stats": [
       "Function",
-      "Optional method returning a metadata dict for the specified\n        path (a str).\n\n        Possible keys:\n        - 'mtime' (mandatory) is the numeric timestamp of last source\n          code modification;\n        - 'size' (optional) is the size in bytes of the source code.\n\n        Implementing this method allows the loader to read bytecode files.\n        Raises OSError when the path cannot be handled.\n        "
+      "Optional method returning a metadata dict for the specified\n        path (a str).\n\n        Possible keys:\n        - 'mtime' (mandatory) is the numeric timestamp of last source\n          code modification;\n        - 'size' (optional) is the size in bytes of the source code.\n\n        Implementing this method allows the loader to read bytecode files.\n        Raises OSError when the path cannot be handled.\n        ",
+      null
      ],
      "_cache_bytecode": [
       "Function",
-      "Optional method which writes data (bytes) to a file path (a str).\n\n        Implementing this method allows for the writing of bytecode files.\n\n        The source path is needed in order to correctly transfer permissions\n        "
+      "Optional method which writes data (bytes) to a file path (a str).\n\n        Implementing this method allows for the writing of bytecode files.\n\n        The source path is needed in order to correctly transfer permissions\n        ",
+      null
      ],
      "set_data": [
       "Function",
-      "Optional method which writes data (bytes) to a file path (a str).\n\n        Implementing this method allows for the writing of bytecode files.\n        "
+      "Optional method which writes data (bytes) to a file path (a str).\n\n        Implementing this method allows for the writing of bytecode files.\n        ",
+      null
      ],
      "get_source": [
       "Function",
-      "Concrete implementation of InspectLoader.get_source."
+      "Concrete implementation of InspectLoader.get_source.",
+      null
      ],
      "source_to_code": [
       "Function",
-      "Return the code object compiled from source.\n\n        The 'data' argument can be any object type that compile() supports.\n        "
+      "Return the code object compiled from source.\n\n        The 'data' argument can be any object type that compile() supports.\n        ",
+      null
      ],
      "get_code": [
       "Function",
-      "Concrete implementation of InspectLoader.get_code.\n\n        Reading of bytecode requires path_stats to be implemented. To write\n        bytecode, set_data must also be implemented.\n\n        "
+      "Concrete implementation of InspectLoader.get_code.\n\n        Reading of bytecode requires path_stats to be implemented. To write\n        bytecode, set_data must also be implemented.\n\n        ",
+      null
      ]
     }
    },
@@ -229,30 +246,37 @@
     "functions": {
      "__init__": [
       "Function",
-      "Cache the module name and the path to the file found by the\n        finder."
+      "Cache the module name and the path to the file found by the\n        finder.",
+      null
      ],
      "__eq__": [
       "Function",
+      null,
       null
      ],
      "__hash__": [
       "Function",
+      null,
       null
      ],
      "load_module": [
       "Function",
-      "Load a module from a file.\n\n        This method is deprecated.  Use exec_module() instead.\n\n        "
+      "Load a module from a file.\n\n        This method is deprecated.  Use exec_module() instead.\n\n        ",
+      null
      ],
      "get_filename": [
       "Function",
-      "Return the path to the source file as found by the finder."
+      "Return the path to the source file as found by the finder.",
+      null
      ],
      "get_data": [
       "Function",
-      "Return the data from path as raw bytes."
+      "Return the data from path as raw bytes.",
+      null
      ],
      "get_resource_reader": [
       "Function",
+      null,
       null
      ]
     }
@@ -285,15 +309,18 @@
     "functions": {
      "path_stats": [
       "Function",
-      "Return the metadata for the path."
+      "Return the metadata for the path.",
+      null
      ],
      "_cache_bytecode": [
       "Function",
+      null,
       null
      ],
      "set_data": [
       "Function",
-      "Write bytes data to a file."
+      "Write bytes data to a file.",
+      null
      ]
     }
    }
@@ -342,27 +369,33 @@
     "functions": {
      "invalidate_caches": [
       "StaticMethod",
-      "Call the invalidate_caches() method on all path entry finders\nstored in sys.path_importer_cache (where implemented)."
+      "Call the invalidate_caches() method on all path entry finders\nstored in sys.path_importer_cache (where implemented).",
+      null
      ],
      "_path_hooks": [
       "StaticMethod",
-      "Search sys.path_hooks for a finder for 'path'."
+      "Search sys.path_hooks for a finder for 'path'.",
+      null
      ],
      "_path_importer_cache": [
       "ClassMethod",
-      "Get the finder for the path entry from sys.path_importer_cache.\n\nIf the path entry is not in the cache, find the appropriate finder\nand cache it. If no finder is available, store None.\n\n"
+      "Get the finder for the path entry from sys.path_importer_cache.\n\nIf the path entry is not in the cache, find the appropriate finder\nand cache it. If no finder is available, store None.\n\n",
+      null
      ],
      "_get_spec": [
       "ClassMethod",
-      "Find the loader or namespace_path for this module/package name."
+      "Find the loader or namespace_path for this module/package name.",
+      null
      ],
      "find_spec": [
       "ClassMethod",
-      "Try to find a spec for 'fullname' on sys.path or 'path'.\n\nThe search is based on sys.path_hooks and sys.path_importer_cache.\n"
+      "Try to find a spec for 'fullname' on sys.path or 'path'.\n\nThe search is based on sys.path_hooks and sys.path_importer_cache.\n",
+      null
      ],
      "find_distributions": [
       "StaticMethod",
-      "\nFind distributions.\n\nReturn an iterable of all Distribution instances capable of\nloading the metadata for packages matching ``context.name``\n(or all names if ``None`` indicated) along the paths in the list\nof directories ``context.path``.\n"
+      "\nFind distributions.\n\nReturn an iterable of all Distribution instances capable of\nloading the metadata for packages matching ``context.name``\n(or all names if ``None`` indicated) along the paths in the list\nof directories ``context.path``.\n",
+      null
      ]
     }
    },
@@ -398,19 +431,23 @@
     "functions": {
      "is_package": [
       "Function",
-      "Concrete implementation of InspectLoader.is_package by checking if\nthe path returned by get_filename has a filename of '__init__.py'."
+      "Concrete implementation of InspectLoader.is_package by checking if\nthe path returned by get_filename has a filename of '__init__.py'.",
+      null
      ],
      "create_module": [
       "Function",
-      "Use default semantics for module creation."
+      "Use default semantics for module creation.",
+      null
      ],
      "exec_module": [
       "Function",
-      "Execute the module."
+      "Execute the module.",
+      null
      ],
      "load_module": [
       "Function",
-      "This method is deprecated."
+      "This method is deprecated.",
+      null
      ]
     }
    },
@@ -454,31 +491,38 @@
     "functions": {
      "path_mtime": [
       "Function",
-      "Optional method that returns the modification time (an int) for the\nspecified path (a str).\n\nRaises OSError when the path cannot be handled.\n"
+      "Optional method that returns the modification time (an int) for the\nspecified path (a str).\n\nRaises OSError when the path cannot be handled.\n",
+      null
      ],
      "path_stats": [
       "Function",
-      "Optional method returning a metadata dict for the specified\npath (a str).\n\nPossible keys:\n- 'mtime' (mandatory) is the numeric timestamp of last source\n  code modification;\n- 'size' (optional) is the size in bytes of the source code.\n\nImplementing this method allows the loader to read bytecode files.\nRaises OSError when the path cannot be handled.\n"
+      "Optional method returning a metadata dict for the specified\npath (a str).\n\nPossible keys:\n- 'mtime' (mandatory) is the numeric timestamp of last source\n  code modification;\n- 'size' (optional) is the size in bytes of the source code.\n\nImplementing this method allows the loader to read bytecode files.\nRaises OSError when the path cannot be handled.\n",
+      null
      ],
      "_cache_bytecode": [
       "Function",
-      "Optional method which writes data (bytes) to a file path (a str).\n\nImplementing this method allows for the writing of bytecode files.\n\nThe source path is needed in order to correctly transfer permissions\n"
+      "Optional method which writes data (bytes) to a file path (a str).\n\nImplementing this method allows for the writing of bytecode files.\n\nThe source path is needed in order to correctly transfer permissions\n",
+      null
      ],
      "set_data": [
       "Function",
-      "Optional method which writes data (bytes) to a file path (a str).\n\nImplementing this method allows for the writing of bytecode files.\n"
+      "Optional method which writes data (bytes) to a file path (a str).\n\nImplementing this method allows for the writing of bytecode files.\n",
+      null
      ],
      "get_source": [
       "Function",
-      "Concrete implementation of InspectLoader.get_source."
+      "Concrete implementation of InspectLoader.get_source.",
+      null
      ],
      "source_to_code": [
       "Function",
-      "Return the code object compiled from source.\n\nThe 'data' argument can be any object type that compile() supports.\n"
+      "Return the code object compiled from source.\n\nThe 'data' argument can be any object type that compile() supports.\n",
+      null
      ],
      "get_code": [
       "Function",
-      "Concrete implementation of InspectLoader.get_code.\n\nReading of bytecode requires path_stats to be implemented. To write\nbytecode, set_data must also be implemented.\n\n"
+      "Concrete implementation of InspectLoader.get_code.\n\nReading of bytecode requires path_stats to be implemented. To write\nbytecode, set_data must also be implemented.\n\n",
+      null
      ]
     }
    },
@@ -529,30 +573,37 @@
     "functions": {
      "__init__": [
       "Function",
-      "Cache the module name and the path to the file found by the\nfinder."
+      "Cache the module name and the path to the file found by the\nfinder.",
+      null
      ],
      "__eq__": [
       "Function",
+      null,
       null
      ],
      "__hash__": [
       "Function",
+      null,
       null
      ],
      "load_module": [
       "Function",
-      "Load a module from a file.\n\nThis method is deprecated.  Use exec_module() instead.\n\n"
+      "Load a module from a file.\n\nThis method is deprecated.  Use exec_module() instead.\n\n",
+      null
      ],
      "get_filename": [
       "Function",
-      "Return the path to the source file as found by the finder."
+      "Return the path to the source file as found by the finder.",
+      null
      ],
      "get_data": [
       "Function",
-      "Return the data from path as raw bytes."
+      "Return the data from path as raw bytes.",
+      null
      ],
      "get_resource_reader": [
       "Function",
+      null,
       null
      ]
     }
@@ -585,15 +636,18 @@
     "functions": {
      "path_stats": [
       "Function",
-      "Return the metadata for the path."
+      "Return the metadata for the path.",
+      null
      ],
      "_cache_bytecode": [
       "Function",
+      null,
       null
      ],
      "set_data": [
       "Function",
-      "Write bytes data to a file."
+      "Write bytes data to a file.",
+      null
      ]
     }
    }
@@ -642,27 +696,33 @@
     "functions": {
      "invalidate_caches": [
       "StaticMethod",
-      "Call the invalidate_caches() method on all path entry finders\nstored in sys.path_importer_cache (where implemented)."
+      "Call the invalidate_caches() method on all path entry finders\nstored in sys.path_importer_cache (where implemented).",
+      null
      ],
      "_path_hooks": [
       "StaticMethod",
-      "Search sys.path_hooks for a finder for 'path'."
+      "Search sys.path_hooks for a finder for 'path'.",
+      null
      ],
      "_path_importer_cache": [
       "ClassMethod",
-      "Get the finder for the path entry from sys.path_importer_cache.\n\nIf the path entry is not in the cache, find the appropriate finder\nand cache it. If no finder is available, store None.\n\n"
+      "Get the finder for the path entry from sys.path_importer_cache.\n\nIf the path entry is not in the cache, find the appropriate finder\nand cache it. If no finder is available, store None.\n\n",
+      null
      ],
      "_get_spec": [
       "ClassMethod",
-      "Find the loader or namespace_path for this module/package name."
+      "Find the loader or namespace_path for this module/package name.",
+      null
      ],
      "find_spec": [
       "ClassMethod",
-      "Try to find a spec for 'fullname' on sys.path or 'path'.\n\nThe search is based on sys.path_hooks and sys.path_importer_cache.\n"
+      "Try to find a spec for 'fullname' on sys.path or 'path'.\n\nThe search is based on sys.path_hooks and sys.path_importer_cache.\n",
+      null
      ],
      "find_distributions": [
       "StaticMethod",
-      "\nFind distributions.\n\nReturn an iterable of all Distribution instances capable of\nloading the metadata for packages matching ``context.name``\n(or all names if ``None`` indicated) along the paths in the list\nof directories ``context.path``.\n"
+      "\nFind distributions.\n\nReturn an iterable of all Distribution instances capable of\nloading the metadata for packages matching ``context.name``\n(or all names if ``None`` indicated) along the paths in the list\nof directories ``context.path``.\n",
+      null
      ]
     }
    },
@@ -698,19 +758,23 @@
     "functions": {
      "is_package": [
       "Function",
-      "Concrete implementation of InspectLoader.is_package by checking if\nthe path returned by get_filename has a filename of '__init__.py'."
+      "Concrete implementation of InspectLoader.is_package by checking if\nthe path returned by get_filename has a filename of '__init__.py'.",
+      null
      ],
      "create_module": [
       "Function",
-      "Use default semantics for module creation."
+      "Use default semantics for module creation.",
+      null
      ],
      "exec_module": [
       "Function",
-      "Execute the module."
+      "Execute the module.",
+      null
      ],
      "load_module": [
       "Function",
-      "This method is deprecated."
+      "This method is deprecated.",
+      null
      ]
     }
    },
@@ -754,31 +818,38 @@
     "functions": {
      "path_mtime": [
       "Function",
-      "Optional method that returns the modification time (an int) for the\nspecified path (a str).\n\nRaises OSError when the path cannot be handled.\n"
+      "Optional method that returns the modification time (an int) for the\nspecified path (a str).\n\nRaises OSError when the path cannot be handled.\n",
+      null
      ],
      "path_stats": [
       "Function",
-      "Optional method returning a metadata dict for the specified\npath (a str).\n\nPossible keys:\n- 'mtime' (mandatory) is the numeric timestamp of last source\n  code modification;\n- 'size' (optional) is the size in bytes of the source code.\n\nImplementing this method allows the loader to read bytecode files.\nRaises OSError when the path cannot be handled.\n"
+      "Optional method returning a metadata dict for the specified\npath (a str).\n\nPossible keys:\n- 'mtime' (mandatory) is the numeric timestamp of last source\n  code modification;\n- 'size' (optional) is the size in bytes of the source code.\n\nImplementing this method allows the loader to read bytecode files.\nRaises OSError when the path cannot be handled.\n",
+      null
      ],
      "_cache_bytecode": [
       "Function",
-      "Optional method which writes data (bytes) to a file path (a str).\n\nImplementing this method allows for the writing of bytecode files.\n\nThe source path is needed in order to correctly transfer permissions\n"
+      "Optional method which writes data (bytes) to a file path (a str).\n\nImplementing this method allows for the writing of bytecode files.\n\nThe source path is needed in order to correctly transfer permissions\n",
+      null
      ],
      "set_data": [
       "Function",
-      "Optional method which writes data (bytes) to a file path (a str).\n\nImplementing this method allows for the writing of bytecode files.\n"
+      "Optional method which writes data (bytes) to a file path (a str).\n\nImplementing this method allows for the writing of bytecode files.\n",
+      null
      ],
      "get_source": [
       "Function",
-      "Concrete implementation of InspectLoader.get_source."
+      "Concrete implementation of InspectLoader.get_source.",
+      null
      ],
      "source_to_code": [
       "Function",
-      "Return the code object compiled from source.\n\nThe 'data' argument can be any object type that compile() supports.\n"
+      "Return the code object compiled from source.\n\nThe 'data' argument can be any object type that compile() supports.\n",
+      null
      ],
      "get_code": [
       "Function",
-      "Concrete implementation of InspectLoader.get_code.\n\nReading of bytecode requires path_stats to be implemented. To write\nbytecode, set_data must also be implemented.\n\n"
+      "Concrete implementation of InspectLoader.get_code.\n\nReading of bytecode requires path_stats to be implemented. To write\nbytecode, set_data must also be implemented.\n\n",
+      null
      ]
     }
    },
@@ -829,30 +900,37 @@
     "functions": {
      "__init__": [
       "Function",
-      "Cache the module name and the path to the file found by the\nfinder."
+      "Cache the module name and the path to the file found by the\nfinder.",
+      null
      ],
      "__eq__": [
       "Function",
+      null,
       null
      ],
      "__hash__": [
       "Function",
+      null,
       null
      ],
      "load_module": [
       "Function",
-      "Load a module from a file.\n\nThis method is deprecated.  Use exec_module() instead.\n\n"
+      "Load a module from a file.\n\nThis method is deprecated.  Use exec_module() instead.\n\n",
+      null
      ],
      "get_filename": [
       "Function",
-      "Return the path to the source file as found by the finder."
+      "Return the path to the source file as found by the finder.",
+      null
      ],
      "get_data": [
       "Function",
-      "Return the data from path as raw bytes."
+      "Return the data from path as raw bytes.",
+      null
      ],
      "get_resource_reader": [
       "Function",
+      null,
       null
      ]
     }
@@ -885,15 +963,18 @@
     "functions": {
      "path_stats": [
       "Function",
-      "Return the metadata for the path."
+      "Return the metadata for the path.",
+      null
      ],
      "_cache_bytecode": [
       "Function",
+      null,
       null
      ],
      "set_data": [
       "Function",
-      "Write bytes data to a file."
+      "Write bytes data to a file.",
+      null
      ]
     }
    }
@@ -946,31 +1027,38 @@
     "functions": {
      "invalidate_caches": [
       "StaticMethod",
-      "Call the invalidate_caches() method on all path entry finders\nstored in sys.path_importer_cache (where implemented)."
+      "Call the invalidate_caches() method on all path entry finders\nstored in sys.path_importer_cache (where implemented).",
+      null
      ],
      "_path_hooks": [
       "StaticMethod",
-      "Search sys.path_hooks for a finder for 'path'."
+      "Search sys.path_hooks for a finder for 'path'.",
+      null
      ],
      "_path_importer_cache": [
       "ClassMethod",
-      "Get the finder for the path entry from sys.path_importer_cache.\n\nIf the path entry is not in the cache, find the appropriate finder\nand cache it. If no finder is available, store None.\n\n"
+      "Get the finder for the path entry from sys.path_importer_cache.\n\nIf the path entry is not in the cache, find the appropriate finder\nand cache it. If no finder is available, store None.\n\n",
+      null
      ],
      "_get_spec": [
       "ClassMethod",
-      "Find the loader or namespace_path for this module/package name."
+      "Find the loader or namespace_path for this module/package name.",
+      null
      ],
      "find_spec": [
       "ClassMethod",
-      "Try to find a spec for 'fullname' on sys.path or 'path'.\n\nThe search is based on sys.path_hooks and sys.path_importer_cache.\n"
+      "Try to find a spec for 'fullname' on sys.path or 'path'.\n\nThe search is based on sys.path_hooks and sys.path_importer_cache.\n",
+      null
      ],
      "discover": [
       "ClassMethod",
+      null,
       null
      ],
      "find_distributions": [
       "StaticMethod",
-      "\nFind distributions.\n\nReturn an iterable of all Distribution instances capable of\nloading the metadata for packages matching ``context.name``\n(or all names if ``None`` indicated) along the paths in the list\nof directories ``context.path``.\n"
+      "\nFind distributions.\n\nReturn an iterable of all Distribution instances capable of\nloading the metadata for packages matching ``context.name``\n(or all names if ``None`` indicated) along the paths in the list\nof directories ``context.path``.\n",
+      null
      ]
     }
    },
@@ -1002,15 +1090,18 @@
     "functions": {
      "is_package": [
       "Function",
-      "Concrete implementation of InspectLoader.is_package by checking if\nthe path returned by get_filename has a filename of '__init__.py'."
+      "Concrete implementation of InspectLoader.is_package by checking if\nthe path returned by get_filename has a filename of '__init__.py'.",
+      null
      ],
      "create_module": [
       "Function",
-      "Use default semantics for module creation."
+      "Use default semantics for module creation.",
+      null
      ],
      "exec_module": [
       "Function",
-      "Execute the module."
+      "Execute the module.",
+      null
      ]
     }
    },
@@ -1054,31 +1145,38 @@
     "functions": {
      "path_mtime": [
       "Function",
-      "Optional method that returns the modification time (an int) for the\nspecified path (a str).\n\nRaises OSError when the path cannot be handled.\n"
+      "Optional method that returns the modification time (an int) for the\nspecified path (a str).\n\nRaises OSError when the path cannot be handled.\n",
+      null
      ],
      "path_stats": [
       "Function",
-      "Optional method returning a metadata dict for the specified\npath (a str).\n\nPossible keys:\n- 'mtime' (mandatory) is the numeric timestamp of last source\n  code modification;\n- 'size' (optional) is the size in bytes of the source code.\n\nImplementing this method allows the loader to read bytecode files.\nRaises OSError when the path cannot be handled.\n"
+      "Optional method returning a metadata dict for the specified\npath (a str).\n\nPossible keys:\n- 'mtime' (mandatory) is the numeric timestamp of last source\n  code modification;\n- 'size' (optional) is the size in bytes of the source code.\n\nImplementing this method allows the loader to read bytecode files.\nRaises OSError when the path cannot be handled.\n",
+      null
      ],
      "_cache_bytecode": [
       "Function",
-      "Optional method which writes data (bytes) to a file path (a str).\n\nImplementing this method allows for the writing of bytecode files.\n\nThe source path is needed in order to correctly transfer permissions\n"
+      "Optional method which writes data (bytes) to a file path (a str).\n\nImplementing this method allows for the writing of bytecode files.\n\nThe source path is needed in order to correctly transfer permissions\n",
+      null
      ],
      "set_data": [
       "Function",
-      "Optional method which writes data (bytes) to a file path (a str).\n\nImplementing this method allows for the writing of bytecode files.\n"
+      "Optional method which writes data (bytes) to a file path (a str).\n\nImplementing this method allows for the writing of bytecode files.\n",
+      null
      ],
      "get_source": [
       "Function",
-      "Concrete implementation of InspectLoader.get_source."
+      "Concrete implementation of InspectLoader.get_source.",
+      null
      ],
      "source_to_code": [
       "Function",
-      "Return the code object compiled from source.\n\nThe 'data' argument can be any object type that compile() supports.\n"
+      "Return the code object compiled from source.\n\nThe 'data' argument can be any object type that compile() supports.\n",
+      null
      ],
      "get_code": [
       "Function",
-      "Concrete implementation of InspectLoader.get_code.\n\nReading of bytecode requires path_stats to be implemented. To write\nbytecode, set_data must also be implemented.\n\n"
+      "Concrete implementation of InspectLoader.get_code.\n\nReading of bytecode requires path_stats to be implemented. To write\nbytecode, set_data must also be implemented.\n\n",
+      null
      ]
     }
    },
@@ -1125,26 +1223,32 @@
     "functions": {
      "__init__": [
       "Function",
-      "Cache the module name and the path to the file found by the\nfinder."
+      "Cache the module name and the path to the file found by the\nfinder.",
+      null
      ],
      "__eq__": [
       "Function",
+      null,
       null
      ],
      "__hash__": [
       "Function",
+      null,
       null
      ],
      "get_filename": [
       "Function",
-      "Return the path to the source file as found by the finder."
+      "Return the path to the source file as found by the finder.",
+      null
      ],
      "get_data": [
       "Function",
-      "Return the data from path as raw bytes."
+      "Return the data from path as raw bytes.",
+      null
      ],
      "get_resource_reader": [
       "Function",
+      null,
       null
      ]
     }
@@ -1177,15 +1281,18 @@
     "functions": {
      "path_stats": [
       "Function",
-      "Return the metadata for the path."
+      "Return the metadata for the path.",
+      null
      ],
      "_cache_bytecode": [
       "Function",
+      null,
       null
      ],
      "set_data": [
       "Function",
-      "Write bytes data to a file."
+      "Write bytes data to a file.",
+      null
      ]
     }
    }

@@ -112,7 +112,11 @@ fn compiled_loader_derived_class(py: &PyToken<'_>, frozen: bool) -> u64 {
                         NativeBody::new(
                             crate::NameId::LoadModule,
                             fn_ref!(molt_importlib_importer_load_module),
-                            positional(&[b"cls", b"fullname"]),
+                            positional(if frozen {
+                                &[b"cls", b"fullname"]
+                            } else {
+                                &[b"self", b"fullname"]
+                            }),
                         ),
                     ],
                 )

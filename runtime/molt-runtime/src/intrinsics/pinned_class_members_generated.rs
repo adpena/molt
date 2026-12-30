@@ -54,6 +54,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::FindSpec,
                 kind: ClassMethod,
                 doc: None,
+                shared: None,
                 native: true,
             },
             PinnedFunction {
@@ -61,6 +62,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::CreateModule,
                 kind: StaticMethod,
                 doc: Some("Create a built-in module"),
+                shared: None,
                 native: true,
             },
             PinnedFunction {
@@ -68,6 +70,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::ExecModule,
                 kind: StaticMethod,
                 doc: Some("Exec a built-in module"),
+                shared: None,
                 native: true,
             },
             PinnedFunction {
@@ -75,6 +78,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::GetCode,
                 kind: ClassMethod,
                 doc: Some("Return None as built-in modules do not have code objects."),
+                shared: None,
                 native: false,
             },
             PinnedFunction {
@@ -82,6 +86,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::GetSource,
                 kind: ClassMethod,
                 doc: Some("Return None as built-in modules do not have source code."),
+                shared: None,
                 native: false,
             },
             PinnedFunction {
@@ -89,7 +94,28 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::IsPackage,
                 kind: ClassMethod,
                 doc: Some("Return False as built-in modules are never packages."),
+                shared: None,
                 native: false,
+            },
+            PinnedFunction {
+                releases: 6,
+                name: crate::NameId::LoadModule,
+                kind: ClassMethod,
+                doc: Some(
+                    "Load the specified module into sys.modules and return it.\n\nThis method is deprecated.  Use loader.exec_module() instead.\n\n",
+                ),
+                shared: Some(crate::NameId::LoadModuleShim),
+                native: true,
+            },
+            PinnedFunction {
+                releases: 1,
+                name: crate::NameId::LoadModule,
+                kind: ClassMethod,
+                doc: Some(
+                    "Load the specified module into sys.modules and return it.\n\n    This method is deprecated.  Use loader.exec_module() instead.\n\n    ",
+                ),
+                shared: Some(crate::NameId::LoadModuleShim),
+                native: true,
             },
         ],
     },
@@ -143,6 +169,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::PrivateFixUpModule,
                 kind: ClassMethod,
                 doc: None,
+                shared: None,
                 native: false,
             },
             PinnedFunction {
@@ -150,6 +177,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::PrivateResolveFilename,
                 kind: ClassMethod,
                 doc: None,
+                shared: None,
                 native: false,
             },
             PinnedFunction {
@@ -157,6 +185,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::FindSpec,
                 kind: ClassMethod,
                 doc: None,
+                shared: None,
                 native: true,
             },
             PinnedFunction {
@@ -164,6 +193,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::CreateModule,
                 kind: StaticMethod,
                 doc: Some("Set __file__, if able."),
+                shared: None,
                 native: true,
             },
             PinnedFunction {
@@ -171,6 +201,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::ExecModule,
                 kind: StaticMethod,
                 doc: None,
+                shared: None,
                 native: true,
             },
             PinnedFunction {
@@ -180,6 +211,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 doc: Some(
                     "Load a frozen module.\n\nThis method is deprecated.  Use exec_module() instead.\n\n",
                 ),
+                shared: None,
                 native: true,
             },
             PinnedFunction {
@@ -189,6 +221,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 doc: Some(
                     "Load a frozen module.\n\n        This method is deprecated.  Use exec_module() instead.\n\n        ",
                 ),
+                shared: None,
                 native: true,
             },
             PinnedFunction {
@@ -196,6 +229,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::GetCode,
                 kind: ClassMethod,
                 doc: Some("Return the code object for the frozen module."),
+                shared: None,
                 native: false,
             },
             PinnedFunction {
@@ -203,6 +237,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::GetSource,
                 kind: ClassMethod,
                 doc: Some("Return None as frozen modules do not have source code."),
+                shared: None,
                 native: false,
             },
             PinnedFunction {
@@ -210,6 +245,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::IsPackage,
                 kind: ClassMethod,
                 doc: Some("Return True if the frozen module is a package."),
+                shared: None,
                 native: false,
             },
         ],
@@ -306,6 +342,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::DunderInit,
                 kind: Function,
                 doc: None,
+                shared: None,
                 native: true,
             },
             PinnedFunction {
@@ -313,6 +350,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::DunderRepr,
                 kind: Function,
                 doc: None,
+                shared: None,
                 native: true,
             },
             PinnedFunction {
@@ -320,6 +358,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::DunderEq,
                 kind: Function,
                 doc: None,
+                shared: None,
                 native: true,
             },
             PinnedFunction {
@@ -327,6 +366,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::Cached,
                 kind: Property,
                 doc: None,
+                shared: None,
                 native: true,
             },
             PinnedFunction {
@@ -334,6 +374,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::Parent,
                 kind: Property,
                 doc: Some("The name of the module's parent."),
+                shared: None,
                 native: true,
             },
             PinnedFunction {
@@ -341,6 +382,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::HasLocation,
                 kind: Property,
                 doc: None,
+                shared: None,
                 native: true,
             },
         ],
@@ -385,6 +427,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 doc: Some(
                     "Call the invalidate_caches() method on all path entry finders\nstored in sys.path_importer_cache (where implemented).",
                 ),
+                shared: None,
                 native: true,
             },
             PinnedFunction {
@@ -394,6 +437,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 doc: Some(
                     "Call the invalidate_caches() method on all path entry finders\n        stored in sys.path_importer_caches (where implemented).",
                 ),
+                shared: None,
                 native: true,
             },
             PinnedFunction {
@@ -401,6 +445,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::PrivatePathHooks,
                 kind: StaticMethod,
                 doc: Some("Search sys.path_hooks for a finder for 'path'."),
+                shared: None,
                 native: true,
             },
             PinnedFunction {
@@ -410,6 +455,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 doc: Some(
                     "Get the finder for the path entry from sys.path_importer_cache.\n\nIf the path entry is not in the cache, find the appropriate finder\nand cache it. If no finder is available, store None.\n\n",
                 ),
+                shared: None,
                 native: true,
             },
             PinnedFunction {
@@ -419,6 +465,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 doc: Some(
                     "Get the finder for the path entry from sys.path_importer_cache.\n\n        If the path entry is not in the cache, find the appropriate finder\n        and cache it. If no finder is available, store None.\n\n        ",
                 ),
+                shared: None,
                 native: true,
             },
             PinnedFunction {
@@ -426,6 +473,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::PrivateGetSpec,
                 kind: ClassMethod,
                 doc: Some("Find the loader or namespace_path for this module/package name."),
+                shared: None,
                 native: true,
             },
             PinnedFunction {
@@ -435,6 +483,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 doc: Some(
                     "Try to find a spec for 'fullname' on sys.path or 'path'.\n\nThe search is based on sys.path_hooks and sys.path_importer_cache.\n",
                 ),
+                shared: None,
                 native: true,
             },
             PinnedFunction {
@@ -442,6 +491,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::Discover,
                 kind: ClassMethod,
                 doc: None,
+                shared: None,
                 native: false,
             },
             PinnedFunction {
@@ -451,6 +501,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 doc: Some(
                     "\nFind distributions.\n\nReturn an iterable of all Distribution instances capable of\nloading the metadata for packages matching ``context.name``\n(or all names if ``None`` indicated) along the paths in the list\nof directories ``context.path``.\n",
                 ),
+                shared: None,
                 native: false,
             },
             PinnedFunction {
@@ -460,6 +511,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 doc: Some(
                     "Try to find a spec for 'fullname' on sys.path or 'path'.\n\n        The search is based on sys.path_hooks and sys.path_importer_cache.\n        ",
                 ),
+                shared: None,
                 native: true,
             },
             PinnedFunction {
@@ -469,6 +521,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 doc: Some(
                     "\n        Find distributions.\n\n        Return an iterable of all Distribution instances capable of\n        loading the metadata for packages matching ``context.name``\n        (or all names if ``None`` indicated) along the paths in the list\n        of directories ``context.path``.\n        ",
                 ),
+                shared: None,
                 native: false,
             },
         ],
@@ -524,6 +577,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 doc: Some(
                     "Concrete implementation of InspectLoader.is_package by checking if\nthe path returned by get_filename has a filename of '__init__.py'.",
                 ),
+                shared: None,
                 native: false,
             },
             PinnedFunction {
@@ -533,6 +587,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 doc: Some(
                     "Concrete implementation of InspectLoader.is_package by checking if\n        the path returned by get_filename has a filename of '__init__.py'.",
                 ),
+                shared: None,
                 native: false,
             },
             PinnedFunction {
@@ -540,6 +595,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::CreateModule,
                 kind: Function,
                 doc: Some("Use default semantics for module creation."),
+                shared: None,
                 native: true,
             },
             PinnedFunction {
@@ -547,6 +603,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::ExecModule,
                 kind: Function,
                 doc: Some("Execute the module."),
+                shared: None,
                 native: true,
             },
             PinnedFunction {
@@ -554,6 +611,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::LoadModule,
                 kind: Function,
                 doc: Some("This method is deprecated."),
+                shared: None,
                 native: false,
             },
         ],
@@ -594,6 +652,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 doc: Some(
                     "Optional method that returns the modification time (an int) for the\nspecified path (a str).\n\nRaises OSError when the path cannot be handled.\n",
                 ),
+                shared: None,
                 native: false,
             },
             PinnedFunction {
@@ -603,6 +662,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 doc: Some(
                     "Optional method returning a metadata dict for the specified\npath (a str).\n\nPossible keys:\n- 'mtime' (mandatory) is the numeric timestamp of last source\n  code modification;\n- 'size' (optional) is the size in bytes of the source code.\n\nImplementing this method allows the loader to read bytecode files.\nRaises OSError when the path cannot be handled.\n",
                 ),
+                shared: None,
                 native: false,
             },
             PinnedFunction {
@@ -612,6 +672,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 doc: Some(
                     "Optional method which writes data (bytes) to a file path (a str).\n\nImplementing this method allows for the writing of bytecode files.\n\nThe source path is needed in order to correctly transfer permissions\n",
                 ),
+                shared: None,
                 native: false,
             },
             PinnedFunction {
@@ -621,6 +682,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 doc: Some(
                     "Optional method which writes data (bytes) to a file path (a str).\n\nImplementing this method allows for the writing of bytecode files.\n",
                 ),
+                shared: None,
                 native: false,
             },
             PinnedFunction {
@@ -630,6 +692,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 doc: Some(
                     "Optional method that returns the modification time (an int) for the\n        specified path (a str).\n\n        Raises OSError when the path cannot be handled.\n        ",
                 ),
+                shared: None,
                 native: false,
             },
             PinnedFunction {
@@ -639,6 +702,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 doc: Some(
                     "Optional method returning a metadata dict for the specified\n        path (a str).\n\n        Possible keys:\n        - 'mtime' (mandatory) is the numeric timestamp of last source\n          code modification;\n        - 'size' (optional) is the size in bytes of the source code.\n\n        Implementing this method allows the loader to read bytecode files.\n        Raises OSError when the path cannot be handled.\n        ",
                 ),
+                shared: None,
                 native: false,
             },
             PinnedFunction {
@@ -648,6 +712,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 doc: Some(
                     "Optional method which writes data (bytes) to a file path (a str).\n\n        Implementing this method allows for the writing of bytecode files.\n\n        The source path is needed in order to correctly transfer permissions\n        ",
                 ),
+                shared: None,
                 native: false,
             },
             PinnedFunction {
@@ -657,6 +722,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 doc: Some(
                     "Optional method which writes data (bytes) to a file path (a str).\n\n        Implementing this method allows for the writing of bytecode files.\n        ",
                 ),
+                shared: None,
                 native: false,
             },
             PinnedFunction {
@@ -664,6 +730,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::GetSource,
                 kind: Function,
                 doc: Some("Concrete implementation of InspectLoader.get_source."),
+                shared: None,
                 native: false,
             },
             PinnedFunction {
@@ -673,6 +740,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 doc: Some(
                     "Return the code object compiled from source.\n\nThe 'data' argument can be any object type that compile() supports.\n",
                 ),
+                shared: None,
                 native: false,
             },
             PinnedFunction {
@@ -682,6 +750,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 doc: Some(
                     "Concrete implementation of InspectLoader.get_code.\n\nReading of bytecode requires path_stats to be implemented. To write\nbytecode, set_data must also be implemented.\n\n",
                 ),
+                shared: None,
                 native: true,
             },
             PinnedFunction {
@@ -691,6 +760,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 doc: Some(
                     "Return the code object compiled from source.\n\n        The 'data' argument can be any object type that compile() supports.\n        ",
                 ),
+                shared: None,
                 native: false,
             },
             PinnedFunction {
@@ -700,6 +770,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 doc: Some(
                     "Concrete implementation of InspectLoader.get_code.\n\n        Reading of bytecode requires path_stats to be implemented. To write\n        bytecode, set_data must also be implemented.\n\n        ",
                 ),
+                shared: None,
                 native: true,
             },
         ],
@@ -753,6 +824,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::DunderInit,
                 kind: Function,
                 doc: Some("Cache the module name and the path to the file found by the\nfinder."),
+                shared: None,
                 native: true,
             },
             PinnedFunction {
@@ -762,6 +834,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 doc: Some(
                     "Cache the module name and the path to the file found by the\n        finder.",
                 ),
+                shared: None,
                 native: true,
             },
             PinnedFunction {
@@ -769,6 +842,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::DunderEq,
                 kind: Function,
                 doc: None,
+                shared: None,
                 native: true,
             },
             PinnedFunction {
@@ -776,6 +850,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::DunderHash,
                 kind: Function,
                 doc: None,
+                shared: None,
                 native: true,
             },
             PinnedFunction {
@@ -785,6 +860,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 doc: Some(
                     "Load a module from a file.\n\nThis method is deprecated.  Use exec_module() instead.\n\n",
                 ),
+                shared: None,
                 native: false,
             },
             PinnedFunction {
@@ -794,6 +870,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 doc: Some(
                     "Load a module from a file.\n\n        This method is deprecated.  Use exec_module() instead.\n\n        ",
                 ),
+                shared: None,
                 native: false,
             },
             PinnedFunction {
@@ -801,6 +878,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::GetFilename,
                 kind: Function,
                 doc: Some("Return the path to the source file as found by the finder."),
+                shared: None,
                 native: true,
             },
             PinnedFunction {
@@ -808,6 +886,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::GetData,
                 kind: Function,
                 doc: Some("Return the data from path as raw bytes."),
+                shared: None,
                 native: false,
             },
             PinnedFunction {
@@ -815,6 +894,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::GetResourceReader,
                 kind: Function,
                 doc: None,
+                shared: None,
                 native: false,
             },
         ],
@@ -857,6 +937,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::PathStats,
                 kind: Function,
                 doc: Some("Return the metadata for the path."),
+                shared: None,
                 native: false,
             },
             PinnedFunction {
@@ -864,6 +945,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::PrivateCacheBytecode,
                 kind: Function,
                 doc: None,
+                shared: None,
                 native: false,
             },
             PinnedFunction {
@@ -871,6 +953,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::SetData,
                 kind: Function,
                 doc: Some("Write bytes data to a file."),
+                shared: None,
                 native: false,
             },
         ],

@@ -176,12 +176,13 @@ fn name_function(
     doc: Option<&str>,
     function: *mut u8,
 ) -> Option<()> {
+    let qualname = match row.shared {
+        Some(function) => function.owned_bits(py)?,
+        None => owned_text(py, &format!("{}.{}", members.qualname, row.name.as_str()))?,
+    };
     for (field, value) in [
-        (Field::Name, row.name.owned_bits(py)?),
-        (
-            Field::QualName,
-            owned_text(py, &format!("{}.{}", members.qualname, row.name.as_str()))?,
-        ),
+        (Field::Name, row.shared.unwrap_or(row.name).owned_bits(py)?),
+        (Field::QualName, qualname),
         (
             Field::Doc,
             match doc {
