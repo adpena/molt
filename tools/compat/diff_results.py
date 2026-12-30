@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from molt.exact_json import ExactJsonError, loads_exact
-from tools.compat.item_outcome import ItemOutcome, ItemStatus
+from tools.compat.item_outcome import FirstRun, ItemOutcome, ItemStatus
 
 RESULTS_ENV = "MOLT_DIFF_RESULTS_JSONL"
 _DETAIL_CHARS = 160
@@ -23,14 +23,16 @@ _DETAIL_CHARS = 160
 def load_rows(path: Path) -> tuple[Mapping[str, Any], ...]:
     """The rows of a result log, in write order; any malformed line fails.
 
-    A program that ran again alone has one verdict, its second. The rows of its
-    first run stay in the file, and the second row names that first result.
+    A program has a second run only where the gate turned that on
+    (``RERUN_ENV``). Its rows here are those of the run that decided, and the
+    file keeps both. The writer says which run decided (``decides``).
     """
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeError) as exc:
         raise ValueError(f"differential result log is unreadable: {exc}") from exc
     rows: list[Mapping[str, Any]] = []
+    undecided: set[str] = set()
     for line_number, line in enumerate(lines, 1):
         if not line.strip():
             continue
@@ -43,14 +45,29 @@ def load_rows(path: Path) -> tuple[Mapping[str, Any], ...]:
         if not isinstance(row, Mapping):
             raise ValueError(f"differential result line {line_number} is not an object")
         if row.get("record_type") == "test" and row.get("first_run") is not None:
-            rows = [earlier for earlier in rows if earlier.get("file") != row["file"]]
-        rows.append(row)
+            if row.get("decides") is True:
+                rows = [old for old in rows if old.get("file") != row["file"]]
+            else:
+                undecided.add(row["file"])
+        # A program's test row precedes its backend rows.
+        if row.get("file") not in undecided:
+            rows.append(row)
     return tuple(rows)
 
 
-# The failures that load alone can cause: the two runs of a program printed
-# different text, or a deadline expired.
-RERUN_REASONS = frozenset({"mismatch", "timeout"})
+# The presubmit differential gate sets this to its own deadline in seconds.
+# Only then does a mismatched program run once more, at one job.
+RERUN_ENV = "MOLT_DIFF_RERUN_WITHIN_S"
+# CPython and Molt both finished, and their results differ. Nothing else has
+# this reason, so nothing else runs again.
+MISMATCH = "mismatch"
+
+
+def decides(status: object, reason: str | None) -> bool:
+    """Whether the run at one job replaces the first result: it compared the two."""
+    return status == "pass" or (
+        status == "fail" and reason not in {"timeout", "infrastructure", "resources"}
+    )
 
 
 def failure_reason(test: Mapping[str, Any], backends: list[Mapping[str, Any]]) -> str:
@@ -76,7 +93,10 @@ def failure_reason(test: Mapping[str, Any], backends: list[Mapping[str, Any]]) -
         return "resources"
     if any(row.get("build_failed") for row in backends):
         return "build"
-    return "mismatch"
+    if isinstance(tag, str):
+        # Two backends that disagree, or a pinned outcome that did not hold.
+        return tag
+    return MISMATCH if test.get("resolved_status") == "fail" else "unavailable"
 
 
 def outcomes(rows: Iterable[Mapping[str, Any]]) -> dict[str, ItemOutcome]:
@@ -117,5 +137,12 @@ def outcomes(rows: Iterable[Mapping[str, Any]]) -> dict[str, ItemOutcome]:
             status, reason = "failed", failure_reason(test, rows_for_test)
         else:
             status, reason = "errors", failure_reason(test, rows_for_test)
-        result[path] = ItemOutcome(status, reason, detail, duration)
+        first = test.get("first_run")
+        result[path] = ItemOutcome(
+            status,
+            reason,
+            detail,
+            duration,
+            None if first is None else FirstRun.from_row(first),
+        )
     return result

@@ -1893,6 +1893,14 @@ owner = "tests/molt_diff.py"
 summary = "Explicit CPython interpreter the differential harness uses as the reference side when a --python-version target is given, and the first candidate baseline interpreter for the Rust correctness tests; it must report the exact release the version names (a dotted patch, or the target's pinned release). tools/verified_subset.py sets it to its own interpreter, and when unset the harness resolves that exact release itself."
 
 [[variable]]
+name = "MOLT_DIFF_RERUN_WITHIN_S"
+audience = "internal"
+kind = "float"
+default = ""
+owner = "tools/compat/diff_results.py"
+summary = "Set only by the presubmit differential gate (tools/molt_dev_gates.py) to its own deadline in seconds from the start of the harness, or inf where it has none. A program whose output differed from CPython at more than one job then runs once more, at one job, if that run fits before the deadline; unset, no program runs again."
+
+[[variable]]
 name = "MOLT_DIFF_RESULTS_JSONL"
 audience = "internal"
 kind = "path"

@@ -7,6 +7,7 @@ from molt.target_python import _parse_target_python_version
 import concurrent.futures
 import gc
 import json
+import math
 import os
 import platform
 import sys
@@ -27,6 +28,7 @@ for _path in (_ROOT, _ROOT / "tests", _ROOT / "src"):
         sys.path.insert(0, str(_path))
 
 import molt_diff  # noqa: E402
+from tools.compat.item_outcome import FirstRun  # noqa: E402
 from tests.process_guard_common import (  # noqa: E402
     install_module_view,
     run_guarded_test_process,
@@ -514,15 +516,29 @@ def test_parallel_success_replenishes_bounded_workers(suite, tmp_path):
     assert summary["failed"] == 0
 
 
-@pytest.mark.parametrize("alone", ("fail", "pass"))
-def test_a_mismatch_beside_other_jobs_is_decided_by_one_run_alone(
+@pytest.mark.parametrize(
+    ("second", "within", "status"),
+    (
+        (("fail", "mismatch"), math.inf, "fail"),
+        (("pass", None), math.inf, "pass"),
+        # A second run that compared nothing leaves the first verdict.
+        (("uncalibrated", "infrastructure"), math.inf, "fail"),
+        # No second run without the gate's switch, or past the gate's deadline.
+        (None, None, "fail"),
+        (None, 1.0, "fail"),
+    ),
+)
+def test_a_mismatch_at_more_jobs_is_decided_by_one_run_at_one_job(
     suite: SimpleNamespace,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    alone: str,
+    second: tuple[str, str | None] | None,
+    within: float | None,
+    status: str,
 ) -> None:
-    """Load can change a text. A mismatch that also occurs alone must fail."""
-    reasons = ["mismatch", "build", None, None, None]
+    """Load can change a text. A mismatch that also occurs at one job must fail."""
+    monkeypatch.setenv("MOLT_DIFF_TIMEOUT", "240")
+    reasons = ["mismatch", "timeout", "build", None, None]
     ran = []
 
     def completions(
@@ -541,10 +557,11 @@ def test_a_mismatch_beside_other_jobs_is_decided_by_one_run_alone(
 
     def serial(path: str, *_args: object, **kwargs: object) -> dict[str, object]:
         ran.append((path, kwargs["first_run"]))
+        assert second is not None
         return {
             "path": path,
-            "status": alone,
-            "failure_reason": "mismatch" if alone == "fail" else None,
+            "status": second[0],
+            "failure_reason": second[1],
             "guard_signal": None,
             "duration_s": 0.5,
             "stdout": "",
@@ -558,16 +575,19 @@ def test_a_mismatch_beside_other_jobs_is_decided_by_one_run_alone(
         sys.executable,
         jobs=2,
         failures_output=tmp_path / "failures.txt",
+        rerun_within_s=within,
     )
-    # One run, of the mismatch only: a failed build is a verdict.
-    mismatched, broken = (str(path) for path in suite.files[:2])
-    assert ran == [(mismatched, molt_diff._FirstRun("fail", "mismatch", 2))]
+    # One run, of the mismatch only: a timeout and a failed build are verdicts.
+    mismatched, *verdicts = (str(path) for path in suite.files[:3])
+    first = FirstRun("fail", "mismatch", 2)
+    assert ran == ([] if second is None else [(mismatched, first)])
     assert summary["failed_files"] == (
-        [mismatched, broken] if alone == "fail" else [broken]
+        [mismatched, *verdicts] if status == "fail" else verdicts
     )
     row = summary["item_results"][0]
-    assert row["status"] == alone
-    assert row["first_run"] == {"status": "fail", "reason": "mismatch", "jobs": 2}
+    assert row["status"] == status
+    decided = second is not None and second[0] in {"fail", "pass"}
+    assert row.get("first_run") == (first.row() if decided else None)
 
 
 @pytest.mark.parametrize("live", (False, True))

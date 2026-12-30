@@ -6956,6 +6956,18 @@ def test_landing_gate_memory_uses_its_own_envelope(
         demand = molt_dev_gates._gate_work_demand(several, tmp_path, limit)
         assert demand.cpus == jobs
         assert demand.memory_for(jobs) == jobs * molt_dev_gates.NATIVE_SHARD_BYTES
+    # Only the presubmit comparison lets a mismatch run once more, at one job.
+    for mode, bound in (
+        (LandingMode.PRESUBMIT, "90.0"),
+        (LandingMode.POSTSUBMIT, None),
+    ):
+        compared = molt_dev_gates.gate_result_environment(
+            changed_differential_gate(["p.py"], mode),
+            GateEnvironment(ProcessEnvironment({}), None, False),
+            tmp_path / f"{mode.value}.stdout.log",
+            deadline_s=90.0,
+        )
+        assert compared.environment.get("MOLT_DIFF_RERUN_WITHIN_S") == bound
     # Such a controller still states the size that a Linux farm host gives it.
     placed = molt_dev_gates._gate_work_demand(
         several, tmp_path, 12, starvation_read=True

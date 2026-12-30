@@ -467,6 +467,25 @@ def gate_logs(gate: SelectedGate, stdout: Path) -> dict[str, Path]:
     return logs
 
 
+def programs_passed_at_one_job(gate: SelectedGate, stdout: Path) -> dict[str, str]:
+    """The programs of ``gate`` that failed at more jobs and passed at one
+    job, with what each did. The rows hold both results; the gate's exit does not."""
+    if not gate.differential:
+        return {}
+    from tools.compat import diff_results
+
+    path = gate_logs(gate, stdout)["results.jsonl"]
+    if not path.is_file():
+        return {}
+    return {
+        program: outcome.first_run.passed_at_one_job()
+        for program, outcome in diff_results.outcomes(
+            diff_results.load_rows(path)
+        ).items()
+        if outcome.status == "passed" and outcome.first_run is not None
+    }
+
+
 def differential_workers(
     gate: SelectedGate, limit: int, *, starvation_read: bool | None = None
 ) -> int:
@@ -493,12 +512,14 @@ def gate_result_environment(
     stdout: Path | None,
     *,
     workers: int = 1,
+    deadline_s: float = math.inf,
 ) -> GateEnvironment:
+    """``deadline_s`` is how long the gate may still run once it starts."""
     if not gate.differential:
         return environment
     if stdout is None:
         raise DriverError("differential gate requires a result log")
-    from tools.compat.diff_results import RESULTS_ENV
+    from tools.compat.diff_results import RERUN_ENV, RESULTS_ENV
 
     path = gate_logs(gate, stdout)["results.jsonl"]
     # The harness appends from its workers. Each attempt starts empty.
@@ -517,6 +538,9 @@ def gate_result_environment(
         "MOLT_BACKEND_DAEMON": "0",
         "MOLT_DIFF_TIMEOUT": str(timeout),
     }
+    if gate.changed_differential:
+        # Only this gate runs a mismatched program once more, at one job.
+        outputs[RERUN_ENV] = str(deadline_s)
     if gate.native_corpus:
         outputs["MOLT_DIFF_GLOB"] = "**/*.py"
     outputs["MOLT_DIFF_MAX_JOBS"] = str(differential_workers(gate, workers))
@@ -634,6 +658,14 @@ class GateRuntime:
         self, gate: SelectedGate
     ) -> LandingBackendCargoProfile | None:
         return backend_cargo_profile(gate, self.mode)
+
+    def gate_deadline_s(self) -> float:
+        """How long a gate that starts now may run: its guard's bound, and what
+        is left of the try that owns this run."""
+        return min(
+            math.inf if self.admission_timeout is None else self.admission_timeout,
+            math.inf if self.try_run is None else self.try_run.remaining(),
+        )
 
     def environment_for(
         self, gate: SelectedGate, profile: LandingBackendCargoProfile | None
@@ -2662,6 +2694,22 @@ def _isolate_cargo_tests(
     runtime.ok(f"gate passed after a test-level retry: {shown}")
 
 
+def _record_programs_passed_at_one_job(
+    runtime: GateRuntime, gate: SelectedGate, stdout: Path
+) -> None:
+    """The harness reran them inside the gate, so no retry here names them."""
+    try:
+        programs = programs_passed_at_one_job(gate, stdout)
+    except ValueError as exc:
+        # A failed gate can leave a torn log. Its own verdict stands.
+        runtime.say(f"    no record of runs at one job: {exc}")
+        return
+    for program, result in programs.items():
+        runtime.say(f"    flaky: {program} {result}")
+    if programs:
+        _record_flake(runtime, gate, tuple(programs), evidence=stdout)
+
+
 def _record_flake(
     runtime: GateRuntime, gate: SelectedGate, nodes: Sequence[str], *, evidence: Path
 ) -> None:
@@ -2801,7 +2849,10 @@ def _run_serial_gate(
     )
     record = stream_record(streams, stream_error)
     environment = gate_result_environment(
-        gate, environment, streams[0] if streams else None
+        gate,
+        environment,
+        streams[0] if streams else None,
+        deadline_s=runtime.gate_deadline_s(),
     )
     try:
         outcome = _run_gate_workspace(
@@ -2893,6 +2944,8 @@ def _run_serial_gate(
         )
     if verdict not in (GateVerdict.PASSED, GateVerdict.FAILED):
         raise DriverError(f"gate runner stopped: {classified['failure_reason']}")
+    if streams is not None:
+        _record_programs_passed_at_one_job(runtime, gate, streams[0])
     if verdict is GateVerdict.FAILED:
         runtime.say(f"    gate: {shown}")
         sys.stderr.write(gate_failure_report(outcome, record))
@@ -3447,6 +3500,7 @@ def _run_executor_block(
                 environment,
                 streams[0] if streams else None,
                 workers=worker_share,
+                deadline_s=runtime.gate_deadline_s(),
             )
             if command.gate.differential:
                 record["differential_jobs"] = int(
@@ -3717,6 +3771,13 @@ def _run_executor_block(
         # that changed it reports the canonical clean-source refusal.
         if record.get("source_changed") is True:
             runtime.check_source()
+        if (
+            verdict in (GateVerdict.PASSED, GateVerdict.FAILED)
+            and "stdout_path" in record
+        ):
+            _record_programs_passed_at_one_job(
+                runtime, command.gate, Path(record["stdout_path"])
+            )
         if verdict in (GateVerdict.REFUSED, GateVerdict.FAILED):
             if verdict is GateVerdict.REFUSED:
                 control_failures.append(f"at {shown}: {record.get('failure_reason')}")

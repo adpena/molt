@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from tools.compat import diff_results
+from tools.compat.item_outcome import FirstRun
 
 
 def _test(path: str, resolved: str, **extra: object) -> dict[str, object]:
@@ -48,6 +49,10 @@ def test_outcomes_name_why_each_test_did_not_pass() -> None:
             cpython_stdout_sha256="0" * 64,
         ),
         _test("infra.py", "uncalibrated", tag="infrastructure_error"),
+        # Only a CPython-vs-Molt difference may have the reason that runs again.
+        _test("fork.py", "fail", tag="cross_backend_divergence"),
+        _test("pin.py", "fail", tag="pinned_outcome_mismatch"),
+        _test("absent.py", "uncalibrated"),
         _test("skip.py", "skip", exclusion_reason="platform"),
     ]
     got = {
@@ -65,6 +70,9 @@ def test_outcomes_name_why_each_test_did_not_pass() -> None:
         "oracle.py": ("errors", "no_oracle", ""),
         "rejected.py": ("errors", "oracle_exit", ""),
         "infra.py": ("errors", "infrastructure", ""),
+        "fork.py": ("failed", "cross_backend_divergence", ""),
+        "pin.py": ("failed", "pinned_outcome_mismatch", ""),
+        "absent.py": ("errors", "unavailable", ""),
         "skip.py": ("skipped", "platform", ""),
     }
 
@@ -75,24 +83,41 @@ def test_a_retried_test_keeps_its_last_outcome() -> None:
     assert (outcome.status, outcome.duration_s) == ("passed", 2.0)
 
 
-def test_the_run_alone_replaces_the_rows_of_the_first_run(tmp_path: Path) -> None:
-    """The backend rows of a first run would make its timeout the reason of the
-    second, and a second row per program is no complete corpus."""
-    first = {"status": "fail", "reason": "timeout", "jobs": 5}
-    slow = {"record_type": "backend", "file": "a.py", "timed_out": True}
+@pytest.mark.parametrize(
+    ("status", "tag", "expected"),
+    [
+        ("pass", None, ("passed", "", "second")),
+        ("fail", None, ("failed", "mismatch", "second")),
+        # A second run that compared nothing cannot clear the first result.
+        ("fail", "timeout", ("failed", "mismatch", "first")),
+        ("oom", None, ("failed", "mismatch", "first")),
+        ("uncalibrated", "guard_interrupted", ("failed", "mismatch", "first")),
+    ],
+)
+def test_one_run_of_a_program_decides(
+    tmp_path: Path, status: str, tag: str | None, expected: tuple[str, str, str]
+) -> None:
+    """A second row per program is no complete corpus, and the backend rows of
+    one run must not explain the result of the other."""
+    first = FirstRun("fail", "mismatch", 5)
+    again = _test("a.py", status, tag=tag, first_run=first.row())
+    reason = None if status == "pass" else diff_results.failure_reason(again, [])
+    again["decides"] = diff_results.decides(status, reason)
     rows = [
-        _test("a.py", "fail", reason_tag="timeout"),
-        slow,
+        _test("a.py", "fail"),
+        _backend("a.py", detail="first"),
         _test("b.py", "pass"),
-        _test("a.py", "fail", jobs=1, first_run=first),
-        {"record_type": "backend", "file": "a.py", "detail": "stdout differs"},
+        again,
+        _backend("a.py", detail="second"),
     ]
     log = tmp_path / "results.jsonl"
     log.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     kept = diff_results.load_rows(log)
-    assert [row["file"] for row in kept] == ["b.py", "a.py", "a.py"]
+    assert sorted(str(row["file"]) for row in kept) == ["a.py", "a.py", "b.py"]
     outcome = diff_results.outcomes(kept)["a.py"]
-    assert (outcome.status, outcome.reason) == ("failed", "mismatch")
+    assert (outcome.status, outcome.reason, outcome.detail) == expected
+    # The landing still sees what the first run did.
+    assert outcome.first_run == (first if again["decides"] else None)
 
 
 def test_load_rows_refuses_a_malformed_line(tmp_path: Path) -> None:

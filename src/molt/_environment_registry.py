@@ -3190,6 +3190,16 @@ _REGISTRY_JSON = r"""{
     {
       "audience": "internal",
       "default": "",
+      "kind": "float",
+      "name": "MOLT_DIFF_RERUN_WITHIN_S",
+      "output_neutral": false,
+      "owner": "tools/compat/diff_results.py",
+      "summary": "Set only by the presubmit differential gate (tools/molt_dev_gates.py) to its own deadline in seconds from the start of the harness, or inf where it has none. A program whose output differed from CPython at more than one job then runs once more, at one job, if that run fits before the deadline; unset, no program runs again.",
+      "values": []
+    },
+    {
+      "audience": "internal",
+      "default": "",
       "kind": "path",
       "name": "MOLT_DIFF_RESULTS_JSONL",
       "output_neutral": false,
