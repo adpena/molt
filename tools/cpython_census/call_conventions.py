@@ -615,7 +615,9 @@ def load_conventions() -> dict[str, dict[str, CallConvention]]:
     for runtime, captured in shapes_of.items():
         for release, shapes in _with_releases_between(captured).items():
             signature = signatures[runtime].get(release)
-            if signature and any(shape.admits(signature) for shape in shapes or ()):
+            if shapes is None or signature is None:
+                continue
+            if any(shape.admits(signature) for shape in shapes):
                 result.setdefault(runtime, {})[release] = shapes[0].convention
     return result
 
