@@ -56,8 +56,10 @@ owns the current work and evidence.
   through import discovery, binding and emission. [Expanded import names](docs/design/discovery_value_flow.md#wide-calls-and-expanded-import-names-hf-1445)
   now survive forwarded packs. [Keyword projections](docs/design/discovery_value_flow.md#sparse-keyword-projections-hf-1445)
   follow actual dictionary writes and preserve per-key diagnostics.
-  Resolve the other import arguments and check forwarded calls, callbacks
-  and edits against the linked program before removing a dependency.
+  [Expanded import arguments](docs/design/discovery_value_flow.md#expanded-import-arguments-hf-1445)
+  now follow fixed tuple positions through Rust image construction. Prove
+  package context and the effects of callbacks and later writes before
+  removing dependencies from forwarded calls.
   See [whole-program type flow](docs/design/foundation/78_whole_program_type_flow.md)
   and [call anatomy](docs/design/foundation/call_anatomy.md).
 - **Switch the frontend once.** The [Rust pipeline](docs/design/rust_compiler_pipeline.md#the-switch-adopted-2026-12-23)
@@ -70,6 +72,9 @@ owns the current work and evidence.
   Require the unchanged SQLGlot driver to reach them through splitting,
   unpacking and stripping. [Demand for formatted strings](docs/design/discovery_value_flow.md#demand-for-formatted-strings-hf-1445)
   now controls when the solver assembles exact names.
+  [Metaclass method binding](docs/design/discovery_value_flow.md#metaclass-method-binding-hf-1445)
+  now keeps the class at each method read. Follow the actual decorator
+  provider and the retained function through the SQLGlot loader.
   [Caller-specific results](docs/design/discovery_value_flow.md#caller-specific-results-hf-1445)
   preserve the selected provider through copies and one-field formats.
   [Copy cycle discovery](docs/design/discovery_value_flow.md#copy-cycles-in-a-region-hf-1445)

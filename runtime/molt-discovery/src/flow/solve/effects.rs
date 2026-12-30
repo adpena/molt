@@ -377,6 +377,11 @@ impl Solver<'_> {
                 // The sink only retains values. It executes no operation on STAR.
                 Constraint::Hold
                 | Constraint::ExportSequence { .. }
+                | Constraint::PackagePath { .. }
+                | Constraint::PackageContext { .. }
+                | Constraint::PackageParent { .. }
+                | Constraint::ImportPack(..)
+                | Constraint::ImportSpread(_)
                 | Constraint::ImportArgument { .. } => (),
                 Constraint::Relative { .. }
                 | Constraint::Level { .. }
