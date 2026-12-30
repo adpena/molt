@@ -1066,26 +1066,13 @@ def _pytest_target_parts(target: str) -> tuple[str, ...]:
     )
 
 
-@dataclass(slots=True, eq=False)
-class _PytestMemoryNode:
-    children: dict[str, _PytestMemoryNode] = dataclass_field(default_factory=dict)
-    owned_gb: float | None = None
-    maximum_gb: float = 0.0
-    cargo: bool | None = None
-    subtree_cargo: bool = False
-
-
 class PytestMemoryUnits:
-    """Derived command-target envelopes, indexed once without test collection.
-
-    Whole-file/directory owners cover descendants; a node owner covers only
-    that node. A broader request includes its known descendants and the ad hoc
-    default for uncovered members. Selectors keep their declared file envelope;
-    no finer memory measurement is inferred from a -k or -m expression.
+    """Index declared units without collection. Keep the default for uncovered
+    members and the full file budget for opaque -k and -m filters.
     """
 
     def __init__(self, commands: Iterable[Mapping[str, Any]], *, root: Path) -> None:
-        self._root = _PytestMemoryNode()
+        self._owners: dict[str, tuple[float, bool]] = {}
         root = root.resolve()
         listings: dict[Path, frozenset[str]] = {}
         for command in commands:
@@ -1093,55 +1080,48 @@ class PytestMemoryUnits:
                 "pytest memory owner", command, root=root, listings=listings
             ):
                 raise ValueError("\n".join(errors))
-            # A row declares its targets and measured unit as data (HF-179);
-            # nothing reads them back from argv, and no test is collected.
-            unit = command.get("pytest_worker_memory_gb")
             if not command.get("pytest"):
                 continue
-            unit = float(unit or 0)
-            cargo = not command.get("toolchains") or (
-                CargoTargetAccess.resolve(
-                    command.get("toolchains", ()), command.get("cargo_target_access")
-                )
+            unit = float(command.get("pytest_worker_memory_gb") or 0)
+            tools = command.get("toolchains")
+            cargo = (
+                not tools
+                or CargoTargetAccess.resolve(tools, command.get("cargo_target_access"))
                 is not CargoTargetAccess.NONE
             )
             for target in command["pytest"]:
-                node = self._root
-                node.maximum_gb = max(node.maximum_gb, unit)
-                for component in _pytest_target_parts(target):
-                    child = node.children.get(component)
-                    if child is None:
-                        child = node.children[component] = _PytestMemoryNode()
-                    node = child
-                    node.maximum_gb = max(node.maximum_gb, unit)
-                    node.subtree_cargo |= cargo
-                node.cargo = cargo or bool(node.cargo)
-                if unit:
-                    node.owned_gb = max(node.owned_gb or 0.0, unit)
+                previous, builds = self._owners.get(target, (0.0, False))
+                self._owners[target] = max(previous, unit), builds or cargo
+        self._scope = PytestScope(self._owners)
 
-    def memory_gb(self, targets: Iterable[str], *, build_floor_gb: float = 0) -> float:
-        """A replay must budget a build per worker unless all owners rule it out."""
+    def memory_gb(
+        self,
+        targets: Iterable[str],
+        *,
+        build_floor_gb: float = 0,
+        excluded: Collection[str] = (),
+    ) -> float:
+        """Only literal exclusions can discharge descendant owners (HF-1116)."""
         maximum = 0.0
         default = host_capacity.DEFAULT_PYTEST_WORKER_MEMORY_GB
+        skipped = PytestScope(excluded) if excluded else None
         for target in targets:
-            node = self._root
-            owned = node.owned_gb
-            cargo = node.cargo
-            for component in _pytest_target_parts(target):
-                child = node.children.get(component)
-                if child is None:
-                    maximum = max(maximum, default if owned is None else owned)
-                    break
-                node = child
-                if node.cargo is not None:
-                    cargo = cargo or node.cargo
-                if node.owned_gb is not None:
-                    owned = max(owned or 0.0, node.owned_gb)
-            else:
-                maximum = max(
-                    maximum, default if owned is None else owned, node.maximum_gb
-                )
-                if node.subtree_cargo:
+            owned = 0.0
+            cargo: bool | None = None
+            covering, descendants = self._scope.partition(target)
+            for owner in covering:
+                unit, builds = self._owners[owner]
+                owned = max(owned, unit)
+                cargo = cargo or builds
+            maximum = max(maximum, owned or default)
+            for child in descendants:
+                if skipped and any(
+                    child.startswith(s) for s in skipped.covering(child)
+                ):
+                    continue
+                unit, builds = self._owners[child]
+                maximum = max(maximum, unit)
+                if builds:
                     cargo = True
             if cargo is not False:
                 maximum = max(maximum, build_floor_gb)
@@ -1170,15 +1150,25 @@ class PytestScope:
             for n in range(1, len(parts)):
                 self._below.setdefault(parts[:n], []).append(target)
 
-    def covering(self, target: str) -> Iterator[str]:
+    def partition(self, target: str) -> tuple[Iterator[str], Sequence[str]]:
+        """Split literal owners into covering and strictly nested declarations."""
         parts = _pytest_target_parts(target)
-        for n in range(1, len(parts) + 1):
-            if owner := self._exact.get(parts[:n]):
-                yield owner
+        covering = (
+            owner
+            for n in range(1, len(parts) + 1)
+            if (owner := self._exact.get(parts[:n]))
+        )
+        return covering, self._below.get(parts, ()) if parts else tuple(
+            self._exact.values()
+        )
+
+    def covering(self, target: str) -> Iterator[str]:
+        return self.partition(target)[0]
 
     def overlapping(self, target: str) -> Iterator[str]:
-        yield from self.covering(target)
-        yield from self._below.get(_pytest_target_parts(target), ())
+        covering, descendants = self.partition(target)
+        yield from covering
+        yield from descendants
 
 
 def local_pytest_argv(
@@ -1188,15 +1178,13 @@ def local_pytest_argv(
     memory_units: PytestMemoryUnits,
     build_floor_gb: float = 0,
 ) -> tuple[str, ...]:
-    """Format one local pytest cohort with its declared resource envelope.
-
-    Integration groups independent requests by prerequisites.
-    ``-n auto`` sizes workers from the host and this cohort's envelope. A
-    selection (``-k`` or ``-m``) applies
-    to every target of its run, so each one runs on its own.
-    """
+    """Size one cohort. Its selection applies to every target in the run."""
     targets = tuple(targets)
-    unit = memory_units.memory_gb(targets, build_floor_gb=build_floor_gb)
+    skip = "--molt-skip-selection="
+    excluded = [a[len(skip) :] for a in select if a.startswith(skip) and "::" in a]
+    unit = memory_units.memory_gb(
+        targets, build_floor_gb=build_floor_gb, excluded=excluded
+    )
     return (
         *_LOCAL_PYTEST_PREFIX,
         "-n",

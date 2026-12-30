@@ -845,22 +845,19 @@ def test_local_pytest_units_preserve_path_and_node_ownership_boundaries(
     (tmp_path / "tests/light").mkdir(parents=True)
     for name in ("nodes.py", "sibling.py", "partial.py", "light/child.py"):
         (tmp_path / "tests" / name).touch()
+    nodes = "tests/nodes.py"
+    special_case = "tests/nodes.py::test_special[x::y & 'quotes' {value} [nested]]"
     commands = [
-        {"pytest": ["tests/light"], "pytest_worker_memory_gb": 0.5},
-        {"pytest": ["tests/nodes.py"], "pytest_worker_memory_gb": 0.75},
-        {
-            "pytest": ["tests/nodes.py::Case::test_heavy"],
-            "pytest_worker_memory_gb": 6.25,
-        },
-        {
-            "pytest": [
-                "tests/nodes.py::test_special[x::y & 'quotes' {value} [nested]]"
-            ],
-            "pytest_worker_memory_gb": 4.0,
-        },
-        {"pytest": ["tests/sibling.py"], "pytest_worker_memory_gb": 1.0},
-        {"pytest": ["tests/sibling.py"], "pytest_worker_memory_gb": 0.5},
-        {"pytest": ["tests/partial.py::test_one"], "pytest_worker_memory_gb": 0.5},
+        {"pytest": [target], "pytest_worker_memory_gb": unit}
+        for target, unit in (
+            ("tests/light", 0.5),
+            (nodes, 0.75),
+            (f"{nodes}::Case::test_heavy", 6.25),
+            (special_case, 4.0),
+            ("tests/sibling.py", 1.0),
+            ("tests/sibling.py", 0.5),
+            ("tests/partial.py::test_one", 0.5),
+        )
     ]
     units = proof_plan.PytestMemoryUnits(iter(commands), root=tmp_path)
     cases = [
@@ -896,6 +893,17 @@ def test_local_pytest_units_preserve_path_and_node_ownership_boundaries(
         patch.setattr(Path, "lstat", unexpected_probe)
         for targets, expected in cases:
             assert units.memory_gb(iter(targets)) == expected
+        heavy = "--molt-skip-selection=tests/nodes.py::Case::test_heavy"
+        special = "--molt-skip-selection=tests/nodes.py::test_special"
+        for select, expected in (
+            ((heavy,), 4.0),
+            ((heavy, special), 0.75),
+            ((heavy + "[one]",), 6.25),
+            ((heavy.replace("tests/", "./tests/"),), 6.25),
+            (("-k", "not test_heavy"), 6.25),
+        ):
+            argv = proof_plan.local_pytest_argv([nodes], select, memory_units=units)
+            assert argv[6:] == (f"--molt-worker-memory-gb={expected}", *select, nodes)
         # Ancestor requests keep all overlapping literal children in the same
         # collection, even when the ancestor appears after a requested child.
         for requests, expected in (
