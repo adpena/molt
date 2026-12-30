@@ -7207,7 +7207,9 @@ def test_a_comparison_shares_its_batch_only_with_gates_that_fit_at_full_width(
         batch_cpus=7,
     )
 
-    def batches(total_gib: int, selected: list[SelectedGate], *, collect: bool = True):
+    def batches(
+        total_gib: int, selected: list[SelectedGate], *, collect: bool = True
+    ) -> list[tuple[list[SelectedGate], host_capacity.Demand | None]]:
         monkeypatch.setattr(
             host_capacity,
             "_probe_memory_bytes",
@@ -7220,7 +7222,9 @@ def test_a_comparison_shares_its_batch_only_with_gates_that_fit_at_full_width(
             )
         ]
 
-    def alone(found) -> bool:
+    def alone(
+        found: list[tuple[list[SelectedGate], host_capacity.Demand | None]],
+    ) -> bool:
         return all(len(batch) == 1 or compared not in batch for batch, _ in found)
 
     found = batches(80, gates)

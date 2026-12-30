@@ -814,7 +814,9 @@ def test_compiler_frontend_refuses_an_oracle_off_the_selected_release(
     assert "--python-version" in message
 
 
-def test_compiler_environment_projects_the_image_only(tmp_path, monkeypatch):
+def test_compiler_environment_projects_the_image_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from molt.uv_environment import bytecode_prefix as environment_bytecode_prefix
 
     module = _load_diff_module()
