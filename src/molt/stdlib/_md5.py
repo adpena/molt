@@ -1,17 +1,13 @@
 """Intrinsic-backed `_md5` compatibility surface."""
 
-from __future__ import annotations
-
-from typing import Any
-
-import hashlib as _hashlib
+from _hashlib import _Hash
 
 
 _GIL_MINSIZE = 2048
 
 
-class md5(_hashlib._Hash):
-    def __init__(self, data: Any = b"", *, usedforsecurity: bool = True) -> None:
+class md5(_Hash):
+    def __init__(self, data=b"", *, usedforsecurity=True):
         super().__init__(
             "md5",
             data,

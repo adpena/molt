@@ -1,12 +1,6 @@
 """Intrinsic-backed `_blake2` compatibility surface."""
 
-from __future__ import annotations
-
-import hashlib as _hashlib
-from typing import Any
-
-
-_Hash = _hashlib._Hash
+from _hashlib import _Hash
 
 _GIL_MINSIZE = 2048
 
@@ -24,21 +18,21 @@ BLAKE2S_PERSON_SIZE = 8
 class blake2b(_Hash):
     def __init__(
         self,
-        data: Any = b"",
+        data=b"",
         *,
-        digest_size: int = BLAKE2B_MAX_DIGEST_SIZE,
-        key: Any = b"",
-        salt: Any = b"",
-        person: Any = b"",
-        fanout: int = 1,
-        depth: int = 1,
-        leaf_size: int = 0,
-        node_offset: int = 0,
-        node_depth: int = 0,
-        inner_size: int = 0,
-        last_node: bool = False,
-        usedforsecurity: bool = True,
-    ) -> None:
+        digest_size=BLAKE2B_MAX_DIGEST_SIZE,
+        key=b"",
+        salt=b"",
+        person=b"",
+        fanout=1,
+        depth=1,
+        leaf_size=0,
+        node_offset=0,
+        node_depth=0,
+        inner_size=0,
+        last_node=False,
+        usedforsecurity=True,
+    ):
         options = {
             "digest_size": digest_size,
             "key": key,
@@ -59,21 +53,21 @@ class blake2b(_Hash):
 class blake2s(_Hash):
     def __init__(
         self,
-        data: Any = b"",
+        data=b"",
         *,
-        digest_size: int = BLAKE2S_MAX_DIGEST_SIZE,
-        key: Any = b"",
-        salt: Any = b"",
-        person: Any = b"",
-        fanout: int = 1,
-        depth: int = 1,
-        leaf_size: int = 0,
-        node_offset: int = 0,
-        node_depth: int = 0,
-        inner_size: int = 0,
-        last_node: bool = False,
-        usedforsecurity: bool = True,
-    ) -> None:
+        digest_size=BLAKE2S_MAX_DIGEST_SIZE,
+        key=b"",
+        salt=b"",
+        person=b"",
+        fanout=1,
+        depth=1,
+        leaf_size=0,
+        node_offset=0,
+        node_depth=0,
+        inner_size=0,
+        last_node=False,
+        usedforsecurity=True,
+    ):
         options = {
             "digest_size": digest_size,
             "key": key,

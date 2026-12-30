@@ -1,17 +1,13 @@
 """Intrinsic-backed `_sha1` compatibility surface."""
 
-from __future__ import annotations
-
-from typing import Any
-
-import hashlib as _hashlib
+from _hashlib import _Hash
 
 
 _GIL_MINSIZE = 2048
 
 
-class sha1(_hashlib._Hash):
-    def __init__(self, data: Any = b"", *, usedforsecurity: bool = True) -> None:
+class sha1(_Hash):
+    def __init__(self, data=b"", *, usedforsecurity=True):
         super().__init__(
             "sha1",
             data,

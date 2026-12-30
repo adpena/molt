@@ -1,10 +1,13 @@
 """Intrinsic-backed `_hmac` compatibility surface."""
 
-from __future__ import annotations
-
-from typing import Any
-
-import hmac as _hmac
+from _hashlib import (
+    _BUILTIN_NEW,
+    _BUILTIN_SINGLESHOT,
+    _MISSING,
+    _Hmac,
+    _hmac_object,
+    _molt_hmac_new,
+)
 
 
 class UnknownHashError(ValueError):
@@ -14,74 +17,79 @@ class UnknownHashError(ValueError):
 _UnknownHashError = UnknownHashError
 
 
-HMAC = _hmac.HMAC
+class HMAC(_Hmac):
+    __slots__ = ()
+
+
 _GIL_MINSIZE = 2048
 
 
-_MISSING = object()
-
-
-def new(key: Any, msg: Any = None, digestmod: Any = _MISSING) -> HMAC:
-    state = _hmac._molt_hmac_new(
-        key, msg, digestmod, None, _hmac._BUILTIN_NEW, _UnknownHashError,
-        digestmod is not _MISSING,
-    )
-    result = object.__new__(HMAC)
-    result._set_native(state)
-    return result
-
-
-def compute_digest(key: Any, msg: Any, digest: Any) -> bytes:
-    return _hmac._molt_hmac_new(
-        key, msg, digest, None, _hmac._BUILTIN_SINGLESHOT, _UnknownHashError, True,
+def new(key, msg=None, digestmod=_MISSING):
+    return _hmac_object(
+        HMAC,
+        _molt_hmac_new(
+            key,
+            msg,
+            digestmod,
+            None,
+            _BUILTIN_NEW,
+            _UnknownHashError,
+            digestmod is not _MISSING,
+        ),
     )
 
 
-def compute_md5(key: Any, msg: Any) -> bytes:
+def compute_digest(key, msg, digest):
+    return _molt_hmac_new(
+        key, msg, digest, None, _BUILTIN_SINGLESHOT, _UnknownHashError, True
+    )
+
+
+def compute_md5(key, msg):
     return compute_digest(key, msg, "md5")
 
 
-def compute_sha1(key: Any, msg: Any) -> bytes:
+def compute_sha1(key, msg):
     return compute_digest(key, msg, "sha1")
 
 
-def compute_sha224(key: Any, msg: Any) -> bytes:
+def compute_sha224(key, msg):
     return compute_digest(key, msg, "sha224")
 
 
-def compute_sha256(key: Any, msg: Any) -> bytes:
+def compute_sha256(key, msg):
     return compute_digest(key, msg, "sha256")
 
 
-def compute_sha384(key: Any, msg: Any) -> bytes:
+def compute_sha384(key, msg):
     return compute_digest(key, msg, "sha384")
 
 
-def compute_sha512(key: Any, msg: Any) -> bytes:
+def compute_sha512(key, msg):
     return compute_digest(key, msg, "sha512")
 
 
-def compute_sha3_224(key: Any, msg: Any) -> bytes:
+def compute_sha3_224(key, msg):
     return compute_digest(key, msg, "sha3_224")
 
 
-def compute_sha3_256(key: Any, msg: Any) -> bytes:
+def compute_sha3_256(key, msg):
     return compute_digest(key, msg, "sha3_256")
 
 
-def compute_sha3_384(key: Any, msg: Any) -> bytes:
+def compute_sha3_384(key, msg):
     return compute_digest(key, msg, "sha3_384")
 
 
-def compute_sha3_512(key: Any, msg: Any) -> bytes:
+def compute_sha3_512(key, msg):
     return compute_digest(key, msg, "sha3_512")
 
 
-def compute_blake2b_32(key: Any, msg: Any) -> bytes:
+def compute_blake2b_32(key, msg):
     return compute_digest(key, msg, "blake2b")
 
 
-def compute_blake2s_32(key: Any, msg: Any) -> bytes:
+def compute_blake2s_32(key, msg):
     return compute_digest(key, msg, "blake2s")
 
 

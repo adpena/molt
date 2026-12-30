@@ -1,18 +1,14 @@
 """Intrinsic-backed `_sha3` compatibility surface."""
 
-from __future__ import annotations
-
-from typing import Any
-
-import hashlib as _hashlib
+from _hashlib import _ExtendableHash, _Hash
 
 
 _GIL_MINSIZE = 2048
 implementation = "molt"
 
 
-class sha3_224(_hashlib._Hash):
-    def __init__(self, data: Any = b"", *, usedforsecurity: bool = True) -> None:
+class sha3_224(_Hash):
+    def __init__(self, data=b"", *, usedforsecurity=True):
         super().__init__(
             "sha3_224",
             data,
@@ -20,8 +16,8 @@ class sha3_224(_hashlib._Hash):
         )
 
 
-class sha3_256(_hashlib._Hash):
-    def __init__(self, data: Any = b"", *, usedforsecurity: bool = True) -> None:
+class sha3_256(_Hash):
+    def __init__(self, data=b"", *, usedforsecurity=True):
         super().__init__(
             "sha3_256",
             data,
@@ -29,8 +25,8 @@ class sha3_256(_hashlib._Hash):
         )
 
 
-class sha3_384(_hashlib._Hash):
-    def __init__(self, data: Any = b"", *, usedforsecurity: bool = True) -> None:
+class sha3_384(_Hash):
+    def __init__(self, data=b"", *, usedforsecurity=True):
         super().__init__(
             "sha3_384",
             data,
@@ -38,8 +34,8 @@ class sha3_384(_hashlib._Hash):
         )
 
 
-class sha3_512(_hashlib._Hash):
-    def __init__(self, data: Any = b"", *, usedforsecurity: bool = True) -> None:
+class sha3_512(_Hash):
+    def __init__(self, data=b"", *, usedforsecurity=True):
         super().__init__(
             "sha3_512",
             data,
@@ -47,8 +43,8 @@ class sha3_512(_hashlib._Hash):
         )
 
 
-class shake_128(_hashlib._Hash):
-    def __init__(self, data: Any = b"", *, usedforsecurity: bool = True) -> None:
+class shake_128(_ExtendableHash):
+    def __init__(self, data=b"", *, usedforsecurity=True):
         super().__init__(
             "shake_128",
             data,
@@ -56,8 +52,8 @@ class shake_128(_hashlib._Hash):
         )
 
 
-class shake_256(_hashlib._Hash):
-    def __init__(self, data: Any = b"", *, usedforsecurity: bool = True) -> None:
+class shake_256(_ExtendableHash):
+    def __init__(self, data=b"", *, usedforsecurity=True):
         super().__init__(
             "shake_256",
             data,

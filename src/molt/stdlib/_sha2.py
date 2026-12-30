@@ -1,17 +1,13 @@
 """Intrinsic-backed `_sha2` compatibility surface."""
 
-from __future__ import annotations
-
-from typing import Any
-
-import hashlib as _hashlib
+from _hashlib import _Hash
 
 
 _GIL_MINSIZE = 2048
 
 
-class sha224(_hashlib._Hash):
-    def __init__(self, data: Any = b"", *, usedforsecurity: bool = True) -> None:
+class sha224(_Hash):
+    def __init__(self, data=b"", *, usedforsecurity=True):
         super().__init__(
             "sha224",
             data,
@@ -19,8 +15,8 @@ class sha224(_hashlib._Hash):
         )
 
 
-class sha256(_hashlib._Hash):
-    def __init__(self, data: Any = b"", *, usedforsecurity: bool = True) -> None:
+class sha256(_Hash):
+    def __init__(self, data=b"", *, usedforsecurity=True):
         super().__init__(
             "sha256",
             data,
@@ -28,8 +24,8 @@ class sha256(_hashlib._Hash):
         )
 
 
-class sha384(_hashlib._Hash):
-    def __init__(self, data: Any = b"", *, usedforsecurity: bool = True) -> None:
+class sha384(_Hash):
+    def __init__(self, data=b"", *, usedforsecurity=True):
         super().__init__(
             "sha384",
             data,
@@ -37,8 +33,8 @@ class sha384(_hashlib._Hash):
         )
 
 
-class sha512(_hashlib._Hash):
-    def __init__(self, data: Any = b"", *, usedforsecurity: bool = True) -> None:
+class sha512(_Hash):
+    def __init__(self, data=b"", *, usedforsecurity=True):
         super().__init__(
             "sha512",
             data,
