@@ -355,14 +355,10 @@ impl Compiler<'_> {
             });
         }
         let entry = plan.entry();
-        let spawn = plan.spawn();
-        let policy = request.filesystem.as_ref().expect("held filesystem");
-        let script = policy.selectors[0].kind == wire::ProgramEntrySelectorKind::File;
-        let entry_mode = match (script, spawn) {
-            (true, true) => wire::ProgramInitializerMode::ScriptUnlessSpawning,
-            (true, false) => wire::ProgramInitializerMode::Script,
-            (false, true) => wire::ProgramInitializerMode::MainUnlessSpawning,
-            (false, false) => wire::ProgramInitializerMode::Main,
+        let entry_mode = if plan.spawn() {
+            wire::ProgramInitializerMode::MainUnlessSpawning
+        } else {
+            wire::ProgramInitializerMode::Main
         };
         let units = program
             .plan
@@ -494,6 +490,7 @@ impl Compiler<'_> {
                 imports,
                 self.target_sys_platform.as_deref(),
                 &row.deletes,
+                row.pinned_classes,
             );
             let frame_writer = input.frame_locals_may_be_written;
             let is_entry = context.mode != wire::ProgramInitializerMode::Imported;
@@ -651,17 +648,6 @@ fn context(
 ) -> Result<wire::ProgramInitializerContext, String> {
     let filename = row.filename();
     let premise = row.premise;
-    let package_directory = if row.package() {
-        Some(
-            Path::new(filename)
-                .parent()
-                .and_then(Path::to_str)
-                .ok_or("invalid package directory")?
-                .to_owned(),
-        )
-    } else {
-        None
-    };
     let spelling: String = row
         .name
         .chars()
@@ -685,7 +671,6 @@ fn context(
         filename: filename.to_owned(),
         mode,
         requires_app_bindings: false,
-        package_directory,
         symbol: format!("pyinit.{spelling}"),
         function_prefix: format!("py.{spelling}."),
         global_layout: globals.into_iter().map(str::to_owned).collect(),

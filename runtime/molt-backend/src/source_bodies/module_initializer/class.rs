@@ -8,6 +8,7 @@ use crate::source_bodies::ClassBinding;
 use crate::source_bodies::ClassNamespace;
 use molt_discovery::closed_world::program::{ClassStatementPlan, ProgramSource};
 use molt_discovery::closed_world::scope::{ScopeId, Storage};
+use molt_discovery::pinned_class::{MemberSource, PinnedClass};
 use molt_discovery::{Node, NodeId, Position};
 use molt_ir::compiled_declaration::{CodeExecutionKind, CompiledDeclaration};
 use molt_ir::runtime_fn_generated::RuntimeFn;
@@ -31,6 +32,17 @@ pub(super) struct ClassRegion {
     first_line: i64,
 }
 
+/// The statements that the Python class body supplies. The runtime class
+/// already has every other member.
+fn pinned_statements(class: &PinnedClass) -> Vec<NodeId> {
+    class
+        .members
+        .iter()
+        .filter(|(_, source)| *source == MemberSource::Pinned)
+        .map(|(statement, _)| *statement)
+        .collect()
+}
+
 impl<'t> Emitter<'t> {
     pub(super) fn emit_class_definition(
         &mut self,
@@ -40,6 +52,10 @@ impl<'t> Emitter<'t> {
     ) -> Lowered<()> {
         let tree = self.tree;
         let plan = source.class_statement(id).ok_or(BodyRefusal::ClassPlan)?;
+        let pinned = input
+            .pinned_classes
+            .iter()
+            .find_map(|(statement, class)| (*statement == id).then_some(class));
         let ClassStatementPlan {
             source: class_key,
             owner,
@@ -63,6 +79,15 @@ impl<'t> Emitter<'t> {
         }
         if layout.class_cells.conditional_annotations {
             return Err(BodyRefusal::ConditionalAnnotations);
+        }
+        // A runtime class has its bases and its type already.
+        if pinned.is_some()
+            && !(bases.is_empty()
+                && keywords.is_empty()
+                && decorator_list.is_empty()
+                && parameters.is_empty())
+        {
+            return Err(BodyRefusal::ClassPlan);
         }
         let symbol = input
             .code_symbols
@@ -319,7 +344,14 @@ impl<'t> Emitter<'t> {
             if layout.setup_annotations {
                 self.setup_annotation_mapping(namespace.clone(), Some(position));
             }
-            let mut statements = body;
+            let supplied: Vec<NodeId>;
+            let mut statements = match pinned {
+                Some(class) => {
+                    supplied = pinned_statements(class);
+                    &supplied
+                }
+                None => body,
+            };
             if let Some((&first, rest)) = statements.split_first()
                 && let Some(doc) = tree.statement_docstring(first)
             {
@@ -394,11 +426,22 @@ impl<'t> Emitter<'t> {
         self.class_label(OpKind::Jump, outer_failure, true);
         self.class_label(OpKind::Label, done, false);
 
-        let mut class = self.runtime_call(
-            RuntimeFn::ClassFinishStatement,
-            [name_value.clone(), bases, prepared],
-            Some(position),
-        );
+        let mut class = if let Some(pinned) = pinned {
+            let entry =
+                RuntimeFn::from_callable_key(pinned.class.key()).ok_or(BodyRefusal::CallBinding)?;
+            let class = self.runtime_call(entry, [], Some(position));
+            self.runtime_call(
+                RuntimeFn::ClassPublishStatement,
+                [class, namespace],
+                Some(position),
+            )
+        } else {
+            self.runtime_call(
+                RuntimeFn::ClassFinishStatement,
+                [name_value.clone(), bases, prepared],
+                Some(position),
+            )
+        };
         if let Some(cell) = class_cell {
             self.runtime_call(
                 RuntimeFn::ClassVerifyCell,

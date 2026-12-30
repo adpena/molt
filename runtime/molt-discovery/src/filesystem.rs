@@ -636,9 +636,25 @@ impl<'db> PlannedSearch<'db> {
     fn resolve_alias(&self, name: &str) -> Result<FilesystemProvider, LookupError> {
         for prefix in package_prefixes(name) {
             if let Some(search) = self.aliases.get(prefix) {
+                let provider = search.root_provider(&search.roots[0], ProviderCheck::Metadata)?;
+                // A module file is no search root and has no submodule.
+                // Only a package directory has an environment.
+                if matches!(
+                    provider,
+                    FilesystemProvider::Source {
+                        is_package: false,
+                        ..
+                    }
+                ) {
+                    return Ok(if prefix == name {
+                        provider
+                    } else {
+                        FilesystemProvider::Absent
+                    });
+                }
                 return if prefix == name {
                     search.register_roots()?;
-                    search.root_provider(&search.roots[0], ProviderCheck::Metadata)
+                    Ok(provider)
                 } else {
                     search.resolve(&name[prefix.len() + 1..])
                 };
@@ -1222,6 +1238,9 @@ mod tests {
         plan.alias_package("logical.vendor", "narrow source".into())
             .unwrap();
         plan.alias_package("logical.vendor", broad).unwrap();
+        // One alias can name a single module file.
+        plan.alias_package("frozen_data", vendor.join("data"))
+            .unwrap();
         let mut resolver = FilesystemResolver::new(&cwd, TargetMinor::Py315).unwrap();
         let resolve = |resolver: &mut FilesystemResolver, name: &str| {
             resolver.search_plan(&plan).resolve(name).unwrap()
@@ -1246,6 +1265,14 @@ mod tests {
         assert_eq!(
             resolve(&mut resolver, "logical.vendor.data"),
             source(&alias_child, false)
+        );
+        assert_eq!(
+            resolve(&mut resolver, "frozen_data"),
+            source(&alias_child, false)
+        );
+        assert_eq!(
+            resolve(&mut resolver, "frozen_data.value"),
+            FilesystemProvider::Absent
         );
 
         fs::remove_file(&alias_child).unwrap();

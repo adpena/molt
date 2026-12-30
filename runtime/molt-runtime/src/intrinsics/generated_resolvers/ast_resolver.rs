@@ -13,6 +13,8 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_ast_iter_fields" => Some(crate::molt_ast_iter_fields as *const ()),
         #[cfg(feature = "stdlib_ast")]
         "molt_ast_iter_child_nodes" => Some(crate::molt_ast_iter_child_nodes as *const ()),
+        "molt_ast_node_types" => Some(crate::molt_ast_node_types as *const ()),
+        "molt_ast_is_abstract" => Some(crate::molt_ast_is_abstract as *const ()),
         _ => None,
     }
 }

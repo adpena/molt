@@ -1,6 +1,7 @@
 # Native default import finders (HF-737)
 
-**Status:** implemented; integration qualification remains open (section 13). Reviewed 2026-11-04 (one round, two reviewers; record in section 11).
+**Status:** implemented; integration qualification remains open (section 13). The pinned bootstrap
+modules now own the file finder and the file loaders (section 14).
 **Owner contract:** [import system contract](../../spec/areas/compat/contracts/import_system_contract.md), section 1.
 **Related:** [frozen module layer](import_bedrock_frozen_module_layer.md), HF-693 (finder code size), HF-297 (loader details).
 
@@ -72,20 +73,19 @@ native, so seeding them runs no script.
 
 ### 3.1 Classes
 
-The runtime owns two more heap classes. Their method bodies live in
+The runtime owns one more heap class, `PathFinder`. `FileFinder` is the class of the
+pinned `_bootstrap_external` (section 14). The method bodies live in
 `runtime/molt-runtime/src/builtins/platform_importlib_ffi/path_finder.rs`, next
-to the helpers they call (`importlib_resolve_spec_in_paths`,
-`importlib_find_spec_object_bits`, `importlib_enforce_extension_spec_object_boundary`).
-The classes are built in `builtins/types/compiled_loader.rs`, beside
-`BuiltinImporter`, and cached in two new slots of the `types` runtime state
-(`path_finder_class`, `file_finder_class`), built once by
+to the helper they call (`importlib_enforce_extension_spec_object_boundary`).
+The class is built in `builtins/types/compiled_loader.rs`, beside
+`BuiltinImporter`, and cached in one new slot of the `types` runtime state
+(`path_finder_class`), built once by
 `init_cached_runtime_class_configured` with `ClassSemanticPolicy::heap(false, true)`
 (mutable, subclassable, instances carry a `__dict__`), as `BuiltinImporter` is.
 
 | Class | `__module__` | Members |
 | --- | --- | --- |
 | `PathFinder` | `_frozen_importlib_external` | `find_spec`, `_get_spec` (`classmethod` objects), `invalidate_caches` (`staticmethod` object) |
-| `FileFinder` | `_frozen_importlib_external` | `__init__(self, path, *loader_details)`, `__repr__`, `find_spec(self, fullname, target=None)`, `invalidate_caches(self)` (method descriptors); `path_hook` (`classmethod` object) |
 
 Each `classmethod`/`staticmethod` member wraps a `Function`-kind native callable
 in a real `classmethod`/`staticmethod` object (`alloc_classmethod_obj`,
@@ -96,16 +96,15 @@ in a real `classmethod`/`staticmethod` object (`alloc_classmethod_obj`,
 `None`: Molt has no frozen bytecode, and the catalog serves CPython's frozen
 names through `BuiltinImporter`.
 
-A new intrinsic `molt_importlib_path_finder_types()` returns
-`(PathFinder, FileFinder)`. `importlib.machinery` binds both from it, as it binds
-`BuiltinImporter` from `molt_importlib_compiled_loader_types`.
+The pinned `class` statements of `_bootstrap.py` and `_bootstrap_external.py` bind these classes
+([native classes in pinned modules](import_native_class_binding.md)).
 
 ### 3.2 Bootstrap seeding
 
 `sys_populate_bootstrap_metadata` seeds, in CPython order:
 
 - `sys.meta_path = [BuiltinImporter, FrozenImporter, PathFinder]`
-- `sys.path_hooks = [zip_hook, FileFinder.path_hook()]`
+- `sys.path_hooks = [zip_hook, file_hook]`
 
 **`zip_hook`** is a native function (`__name__` `_zip_path_hook`). For a `str`
 path it applies today's rule: lower-case the path, map `\` to `/`, and raise
@@ -116,24 +115,13 @@ An archive path imports `zipimport` through the ordinary import transaction
 (`importlib_import_module_impl` in `import_transaction.rs`) and returns
 `zipimporter(path)`. `machinery.py:598` was the compiler's only static edge to
 `zipimport`, so `zipimport` joins `_RUNTIME_IMPORT_SUPPORT_ROOT_MODULES`
-(`src/molt/cli/module_import_scanner.py:32`). The closure of an importing
+(`src/molt/cli/module_graph.py`). The closure of an importing
 program keeps the same module set as today.
 
-**`FileFinder.path_hook(*details)`** returns a native function
-(`__name__` `path_hook_for_FileFinder`) whose owner-context slot
-(`FunctionCallAbi::OpaqueContextFirst`) holds the tuple `(cls, details)`. It
-raises `ImportError("only directories are supported", path=path)` unless `path`
-is a `str` for which `molt_path_isdir` returns `True`, and otherwise returns
-`cls(path, *details)`. `molt_path_isdir` is the same native predicate that
-today's `os.path.isdir` call reaches: it admits operation `OsStat`, a refusal
-propagates as `PermissionError`, and an ordinary OS error means "not a
-directory".
-
-The seeded default hook passes no details, so cached default finders have
-`_loader_details == ()` (today a 3-tuple of Python loader classes, which do not
-exist at bootstrap). `_loader_details` is a Molt-private attribute and lookup
-ignores it today. When HF-297 makes lookup honor explicit details, an empty
-tuple means "the declared default loaders" (section 3.4).
+**`file_hook`** is a native function (`__name__` `path_hook_for_FileFinder`). A call
+runs `FileFinder.path_hook(*_get_supported_file_loaders())(path)` of the pinned
+`_bootstrap_external`, as CPython's `_install` builds its hook, and loads that module
+when no import has (section 14).
 
 ### 3.3 Method bodies
 
@@ -150,8 +138,9 @@ below is explicit because a port can lose it silently.
 - **`PathFinder._get_spec(cls, fullname, path, target=None)`.** For each
   entry: skip non-`str`. Map `""` to the current directory: admit operation
   `OsGetcwd`, then read the directory; a `NotFound` error skips the entry and
-  caches nothing, and any other error raises the `OSError` that `os.getcwd`
-  raises. Look up `sys.path_importer_cache[entry]` with a generic subscription
+  caches nothing. From 3.14 a `PermissionError`, also the one of a denied
+  capability, does the same. Any other error raises the `OSError` that
+  `os.getcwd` raises. Look up `sys.path_importer_cache[entry]` with a generic subscription
   that catches only `KeyError` (`lookup_namespace_item`). On a miss, call each
   hook in order; only `ImportError` rejects a hook; store the result, `None`
   included, with a generic item assignment. Skip a `None` finder. Call
@@ -183,59 +172,15 @@ below is explicit because a port can lose it silently.
   ending in a separator; bytes and str both). The flavor comes from the runtime
   value of `sys.platform == "win32"`, not from `cfg`, so a macOS unit test covers
   both.
-- **`FileFinder.__init__(self, path, *loader_details)`** stores
-  `self.path = str(path)` and `self._loader_details = tuple(loader_details)`.
-  `__repr__` returns `<MoltFileFinder path=...>` as today.
-- **`FileFinder.find_spec(self, fullname, target=None)`** reads `self.path`,
-  requires `str` arguments as today, admits operation
-  `ImportlibFilefinderFindSpec`, and calls `importlib_resolve_spec_in_paths`.
-  Only a physical hit builds a spec, through `importlib_find_spec_object_bits`
-  with the declared loader classes (section 3.4). `invalidate_caches` returns
-  `None`.
 
 ### 3.4 Loader classes and `_NamespacePath`
 
-The file loader classes (`ExtensionFileLoader`, `SourceFileLoader`,
-`SourcelessFileLoader`, `_ZipSourceLoader`) and `_NamespacePath` stay Python
-classes in `importlib.machinery`. CPython's `FileFinder` captures its loaders
-from its defining module, and today's Molt passes the defining `globals()`. A
-public `sys.modules` lookup would break that rule (`platform.rs:1336`: "A public
-sys.modules spelling is never rediscovered"). So the defining body declares
-them:
-
-- The machinery body calls
-  `molt_importlib_file_loader_types_declare(ExtensionFileLoader, SourceFileLoader,
-  SourcelessFileLoader, _ZipSourceLoader, _NamespacePath)` once. It passes the
-  class values, not `globals()`, so its registry row can be Fixed; a namespace
-  read would miss a global the compiler keeps in a static cell (a Fixed row's
-  globals may live there). The intrinsic requires that this thread runs the
-  admitted body (`module_body_globals`: its private execution, else its
-  initializing row). It stores an owned 5-tuple in one platform
-  slot (a later execution of the body replaces it, releasing the old tuple),
-  and marks `ExtensionFileLoader` with `ClassDeclaration::ExtensionLoader`. It
-  replaces `molt_importlib_extension_loader_type_declare`, so that fact keeps
-  one authority.
-- A consumer that needs the tuple (`FileFinder.find_spec` after a physical hit;
-  `PathFinder.find_spec` for a namespace result; `compiled_namespace_spec` for a
-  catalog namespace package) reads the slot. When it is empty, it runs the
-  admitted machinery body with the sequence that `importlib_complete_initial_defaults`
-  uses today: hold `ModuleExecutionGuard` for the provider; when the public
-  cache has no entry, ensure the typed root `RuntimeRoot::ImportlibMachinery`; when the slot is
-  still empty (the public entry is `None` or a stand-in), execute the body
-  privately (`execute_compiled_module`). Either execution declares. If the
-  catalog has no machinery provider, or the slot is still empty, the consumer
-  raises the existing `RuntimeError("runtime support module unavailable:
-  importlib.machinery")`.
-
-So a catalog hit of an ordinary module, a cached hit, a miss and any custom
-finder never run the machinery body. A catalog namespace package does, as today.
-
-The namespace epoch moves to one native counter in the platform state
-(`AtomicU64`, `Relaxed`: the GIL orders every reader and writer).
-`_NamespacePath` reads it through the new intrinsic
-`molt_importlib_namespace_path_epoch()` in `__init__` and `_recalculate`. The
-`_NamespacePath._epoch` class attribute goes away; it is a CPython-private
-counter (bpo-45703), recorded as a deviation in section 4.
+The loader classes, `NamespaceLoader`, `_NamespacePath` and `FileFinder` are the classes of the
+pinned `_bootstrap_external`. A native body that needs one reads it from the completed
+globals of `_frozen_importlib_external` (`external_global`), as CPython's code reads its own
+globals. It loads the module when no import has. The support root of
+`importlib_import_transaction` names that module, so the build holds it whenever a program can
+reach a dynamic import. `PathFinder.invalidate_caches` adds 1 to `_NamespacePath._epoch`.
 
 ### 3.5 Retirement
 
@@ -265,23 +210,24 @@ loader tuple does.
 - Known deviations that this change keeps: `sys.path_hooks[0]` is Molt's lazy
   archive hook, not `zipimport.zipimporter`; `PathFinder` lacks
   `find_distributions`, `_path_hooks` and `_path_importer_cache`; the empty
-  `sys.path_hooks` warning is not emitted; `FileFinder` ignores explicit
-  `loader_details` in lookup (HF-297) and keeps Molt's `repr`.
+  `sys.path_hooks` warning is not emitted; `importlib.machinery.FileFinder`
+  has CPython's own body.
 - Known deviations that this change adds, each Molt-private or cosmetic: the
   native hook functions are `builtin_function_or_method` objects, not Python
   functions (their `__name__` matches CPython; `__qualname__` and `repr` follow
-  Molt's native callables); cached default finders have
-  `_loader_details == ()`; `_NamespacePath._epoch` is gone.
+  Molt's native callables); the `sys.path_hooks[1]` hook has no
+  closure.
 - Gained: `FrozenImporter.find_spec` exists; programs that mutate the finder
   lists before their first import keep `PathFinder` and the default hooks;
   microbinaries have `PathFinder`.
 
 **What `importlib.machinery` imports and re-exports.** It binds `PathFinder`
-and `FileFinder` from `molt_importlib_path_finder_types()`. It deletes
+and `FileFinder` from `_frozen_importlib_external`, whose class statements bind the native
+classes. The first form of this change deleted
 `_default_path_hooks`, `_zip_path_hook`, its own `PathFinder` and `FileFinder`
 bodies, the `_MOLT_IMPORTLIB_ADMIT_SPEC`, `_MOLT_IMPORTLIB_FILEFINDER_FIND_SPEC`
 and `_MOLT_PATH_SPLITROOT` bindings, and the call to
-`molt_importlib_ensure_default_meta_path`. It declares its loaders (section 3.4).
+`molt_importlib_ensure_default_meta_path`.
 `__all__` is unchanged. `_frozen_importlib_external` receives both classes from
 the runtime through its existing payload (`payloads.rs`), which now reads the
 runtime classes instead of the facade; `_frozen_importlib_external.py` itself
@@ -297,14 +243,9 @@ unavailable", "admitted machinery body did not complete initial finders",
 "default finder producer has no admitted source body", "default finder producer
 does not own its defining globals", "default path hooks must be a list",
 "default path hooks snapshot allocation failed"). It adds no user-facing error.
-Three internal refusals guard runtime invariants that no Python program can
-violate through the public API: the declare intrinsic refuses a caller that is
-not the admitted machinery body (it replaces the deleted "does not own its
-defining globals" refusal) or a declared name that is not a class, and the
-Windows root rule refuses a malformed split. One existing user-reachable site
-stays: `RuntimeError("runtime support module unavailable:
-importlib.machinery")` when a consumer in section 3.4 needs the loaders and the
-catalog has no machinery body. The compiler admits machinery whenever reached
+Two internal refusals guard runtime invariants that no Python program can
+violate through the public API: a read of `_frozen_importlib_external` before its body
+completed, and a malformed split in the Windows root rule. The compiler admits machinery whenever reached
 Python code imports or calls an import entry point
 (`_RUNTIME_IMPORT_SUPPORT_ROOT_MODULES`). The public import transaction is
 reached only from compiled import sites and import calls (both scanned) and from
@@ -313,11 +254,8 @@ site-naming error for excluded finder code belongs to HF-693, which owns droppin
 that code. No new authority is needed.
 
 **Capability outcomes.** A catalog miss now reaches `PathFinder` in every
-program. Its hook calls `molt_path_isdir`, so under a tier that refuses `os.stat`
-a miss raises `PermissionError` instead of `ModuleNotFoundError`. Every program
-that admits machinery has this behavior today. A program with no import
-statement gains it; its earlier `ModuleNotFoundError` came from the missing
-`PathFinder`, not from a decision about capabilities.
+program. Under a tier that refuses `os.stat` its hook refuses each entry, and the
+miss is a `ModuleNotFoundError`, by the rule of the import contract.
 
 ## 5. Invariants
 
@@ -333,88 +271,6 @@ statement gains it; its earlier `ModuleNotFoundError` came from the missing
    at the consumer's point, after the finder that produced the hit returned.
 5. Every path-entry, cache and hook operation happens in the order of today's
    Python body; each user callback runs once per visit.
-
-## 6. Consumers changed
-
-Paths are relative to the repository root; `R` is `runtime/molt-runtime/src`.
-
-Deleted with the replaced lane, in the same change:
-- `R/builtins/platform_importlib_ffi/reload_bootstrap.rs`:
-  `importlib_seed_default_generation`, `importlib_take_default_generation`,
-  `importlib_retire_default_generation`, `importlib_complete_initial_defaults`,
-  `importlib_finish_initial_defaults`, `pending_default_owners`,
-  `release_default_owners`, `initial_machinery_capability` (its provider lookup
-  moves to section 3.4), `molt_importlib_ensure_default_meta_path`.
-- `R/builtins/platform_importlib_ffi.rs`: their re-exports.
-- `R/builtins/platform.rs`: `DefaultFinderGeneration`, `PendingDefaultFinders`,
-  `import_defaults`, `ImportDefaultsTestSnapshot`, `importlib_machinery_member`,
-  `importlib_machinery_loader_instance`; their users in `R/test_support.rs`
-  (`EmptyImportResolver`) and `R/builtins/module_table.rs`
-  (`InterpreterSysTestSnapshot`).
-- `R/object/list_mutation.rs`: `extend_if_epoch` (its only caller is deleted).
-- `R/builtins/platform_importlib_ffi/find_spec.rs`: the completion call,
-  `molt_importlib_filefinder_find_spec` and `molt_importlib_admit_spec`.
-- `R/builtins/platform_importlib_ffi/bootstrap_loader.rs`:
-  `molt_importlib_extension_loader_type_declare` (folded into the new declare).
-- `runtime/molt-ir/src/tir/runtime_names.toml`: `PrivateDefaultPathHooks`.
-- `R/intrinsics/manifest.pyi`: entries for the four deleted intrinsics; every
-  generated projection through `tools/generators.py write` (runtime resolvers and
-  `generated.rs`, `src/molt/_intrinsics.pyi`, `src/molt/_intrinsic_symbols.py`,
-  `runtime/runtime_abi.toml` and its generated
-  tables, `src/molt/_wasm_abi_generated.py`, `wasm/wasm_abi_generated.json`,
-  the `molt-ir` runtime callable ABI, `runtime/molt-codegen-abi/src/names_generated.rs`).
-
-Changed:
-- `R/builtins/modules.rs`: bootstrap seeding.
-- `R/builtins/types/compiled_loader.rs`: `FrozenImporter.find_spec`; the
-  `PathFinder` and `FileFinder` classes; `__module__` values by `NameId`.
-- `R/builtins/types.rs`: two state slots.
-- `R/builtins/platform_importlib_ffi/path_finder.rs` (new): the method bodies,
-  both hooks, the epoch, types and declare intrinsics, the loader-tuple
-  acquisition and the import-root rule.
-- `R/builtins/platform.rs`: `importlib_find_spec_object_bits` takes the typed
-  loader tuple and builds `ModuleSpec` from the runtime class;
-  `compiled_namespace_spec` uses the tuple and the runtime `PathFinder`;
-  platform state gains `import_retired`, `namespace_path_epoch` and the loader
-  slot.
-- `R/builtins/platform_importlib_ffi/payloads.rs`: the frozen-external payload
-  reads the runtime classes.
-- `R/builtins/platform_tests.rs`: the default-generation test is deleted; the
-  two import-lock retirement tests read `import_retired`; new unit tests for the
-  root rule (both flavors, the cases of today's pytest) and seeding.
-- `R/builtins/types/runtime_class_policy_tests.rs`: lists the two classes.
-- `R/builtins/modules/tests.rs`: the bootstrap test asserts the seeded lists.
-- `src/molt/stdlib/importlib/machinery.py`: section 4.
-- `src/molt/cli/module_import_scanner.py`: `zipimport` support root; its
-  fixture in `tests/cli/test_source_scan_authority_closure.py`.
-- `src/molt/stdlib/importlib/_bootstrap_external.py`: forwards attribute reads
-  to `_frozen_importlib_external` (PEP 562) instead of star-importing it. The
-  eager completion used to import `importlib` before user code, which hid an
-  import cycle: `_frozen_importlib_external` imports `importlib.machinery`,
-  whose package imports `importlib._bootstrap_external`. Found by the existing
-  `importlib_module_spec` differential; `importlib_frozen_external_first` pins
-  it.
-- `runtime/molt-ir/src/tir/runtime_names.toml`: new names
-  (`importlib.machinery`, `_frozen_importlib_external`, `path_importer_cache`,
-  `invalidate_caches`, `_loader_details`, `path_hook`, `path_hook_for_FileFinder`,
-  `_zip_path_hook`, `zipimport`, `zipimporter`).
-- `tests/test_stdlib_importlib_machinery.py`: the stand-in intrinsics change;
-  the Python `PathFinder.invalidate_caches` test moves to the Rust unit test.
-- `tests/differential/stdlib/importlib_cached_module_identity.py`: its
-  `_default_path_hooks` stand-in property goes dead and is removed.
-- `tests/differential/stdlib/TESTS.txt`: regenerated with
-  `tools/gen_diff_lanes.py --write`.
-- `docs/spec/areas/compat/contracts/import_system_contract.md`: the cold-miss
-  sentence ("pays admitted initial finder completion") and the completion
-  paragraph become the bootstrap-seeding rule.
-
-Each new native method is a `[[runtime_callable]]` row in `runtime/runtime_abi.toml`:
-its identity is its catalog key (HF-881), never its code address, as for the
-`types` module classes.
-
-Not changed: HF-693's size work, the loader classes, `importlib.util`,
-`importlib/__init__.py` (it still imports machinery eagerly, as before; a
-separate step).
 
 ## 7. Cost
 
@@ -469,7 +325,7 @@ Required existing passes: `importlib_namespace_path_protocol.py` (epoch),
 `importlib_find_spec_invalidate_caches_intrinsic.py`,
 `importlib_cached_module_identity.py`, `importlib_find_spec_zip_source_intrinsic.py`
 and the other importlib differentials on native and WASM; the Rust unit tests
-of section 6; pytest of the direct readers of every changed file.
+of this change; pytest of the direct readers of every changed file.
 
 Performance: instructions retired and peak RSS for `import tiny` and hello world,
 base and head scratch checkouts built with identical settings, five interleaved
@@ -493,34 +349,6 @@ pairs with `/usr/bin/time -l`; binary size recorded.
 The inline-cache flush on every `def` (revisit after HF-747), `json` through
 `marshal` (HF-744), the eager machinery import in `importlib/__init__.py`, and
 HF-693's removal of finder code from microbinaries.
-
-## 11. Review record
-
-Round 1, 2026-11-04. Two fresh-context Goldfish reviewers read only this file
-(first version): `egm-design` and `egm-implementation-readiness`.
-
-| Finding | Disposition |
-| --- | --- |
-| Both, blocker: loaders and `_NamespacePath` read through public `sys.modules` | Fixed: the machinery body declares them; acquisition runs the admitted body (section 3.4). |
-| Both, blocker: native `isdir` and `getcwd` bypass capability admission | Fixed: `molt_path_isdir` (operation `OsStat`) and operation `OsGetcwd`; outcomes stated (sections 3.2, 3.3, 4). |
-| Readiness, blocker: deleting `_zip_path_hook` drops the compiler's edge to `zipimport` | Fixed: `zipimport` joins the support roots; import entry and non-`str` behavior named (section 3.2). |
-| Readiness, blocker: `types/` cannot reach private helpers | Fixed: bodies live in `platform_importlib_ffi/path_finder.rs` (section 3.1). |
-| Design: catalog namespace packages run machinery (`compiled_namespace_spec`) | Fixed: consumer listed; invariant 2 narrowed (sections 3.4, 5, 6). |
-| Design: stale cost attribution; mixed-commit numbers | Fixed: attribution corrected; A/B on one base; pass criterion added (sections 1, 7). |
-| Design: "no closed-world program reaches it" unproven | Answered: entry points listed; capability outcome stated (section 4). |
-| Design and readiness: default hook drops `_loader_details` | Answered: listed as a deviation; HF-297 meaning of `()` stated (sections 3.2, 4). |
-| Both: classmethod/staticmethod identity | Fixed: real wrapper objects (section 3.1). |
-| Design: implicit port rules | Fixed: fresh reads, live iterators, KeyError-only lookup, no borrows, epoch on success only, `None` from `_get_spec` (section 3.3). |
-| Design: test gaps | Partly fixed: subclass/monkeypatch test and required existing passes added; the cut cases are listed in section 9. |
-| Readiness: new intrinsic unnamed; WASM reservations | Fixed: `molt_importlib_path_finder_types`; reservations answered (sections 3.1, 6). |
-| Readiness: retirement tests and ordering | Fixed: section 3.5; tests rewritten, not deleted (section 6). |
-| Readiness: Windows coverage would be lost | Fixed: flavor-parameterized root rule with a macOS unit test (section 3.3). |
-| Readiness: no phases; incomplete file list | Fixed: sections 6 and 8. |
-| Nits (status line, dead name, atomics, hook names, error count, line number) | Fixed. |
-
-Scope cut after round 1 (section 9): the `""`-with-deleted-cwd, refused-tier and
-machinery-stand-in-before-a-filesystem-hit differentials, and the 3.13/3.14
-targets. No second round: no finding was left open as a blocker.
 
 ## 12. Discovery correction after native finder admission
 
@@ -645,109 +473,43 @@ Extension. The parent must settle the typed C create/exec connection; a generic
 cache lookup or missing-body fallback would hide that boundary. Native finder
 bootstrap does not qualify this path.
 
-## 14. Sheet: the questions the file finder asks (HF-1418, 2026-12-24)
+## 14. The file finder is CPython's own (HF-1418, HF-297, 2026-12-24)
 
-**End state.** `FileFinder` holds the names of its directory and an ordered table of (suffix, loader), as CPython's does. A search
-asks the host for the directory's time, for its listing when that time has changed, and for the kind of a path that the rules below
-name. It never opens a candidate. Opening, hashing and manifest checks belong to the load.
+**End state.** Molt has no file finder of its own. `importlib.machinery.FileFinder` is the class
+statement of the pinned `_bootstrap_external`, compiled. So the questions it asks the host, their
+order, its loader table, its caches, its `repr` and its errors are CPython's by construction.
 
-**Which imports it serves.** The catalog finder runs first and answers each module that is in the image, without a file call. This
-finder serves the rest: names that the build did not see, changed paths, and direct calls.
+**Which imports it serves.** The catalog finder runs first and answers each module that is in the
+image, without a file call. The file finder serves the rest: names that the build did not see, changed
+paths, and direct calls.
 
-**What refutes it.** A spec, exception or loaded module that differs from CPython's in the matrix below; or more host calls than
-CPython's finder makes for the same search, counted apart for a first and a repeated search.
+**What refutes it.** A spec, exception or loaded module that differs from CPython's in the programs
+below.
 
-**First, a hole that is larger than this row.** A hit needs loader classes. `importlib_file_loader_types` reads them from a slot
-that only `molt_importlib_file_loader_types_declare` fills, and commit 6997c9ea0d deleted its Python caller. Only a Rust test
-calls it (`platform_tests.rs:2786`). The refutation run
-(native, 3.15.2, `20261224T031445Z-5489b84d428657e9e48acbe0e68a4a42`, exit 1) stopped before any search: `import importlib.util`
-raises AttributeError at `importlib/_bootstrap_external.py:224`, because `_imp` has no `pyc_magic_number_token`. So no compiled
-program reaches this finder through `importlib` today, and the matrix below has no Molt column yet. The `_imp` provider comes first.
+**What it replaced.** A Rust `FileFinder` that probed candidate files and never listed the directory,
+tried source before extension, hashed an extension during the search and ignored `loader_details`. Its
+loader classes came from a declaration that commit 6997c9ea0d left without a caller, so each hit
+raised `RuntimeError: runtime support module unavailable: importlib.machinery` (HF-1058).
 
-**What is wrong now** (`platform_importlib_support.rs`, read; CPython lines are 3.15.2 `importlib/_bootstrap_external.py`):
-
-| Question | CPython | Molt |
-| --- | --- | --- |
-| Which names does the directory hold? | `_fill_cache` lists it; unreadable is empty (`:1407`) | Never asked; `metadata` of each candidate |
-| In what order? | Extension, source, bytecode, for `__init__` and for the module (`:1563`) | Package source, package bytecode, source, extension, bytecode |
-| Which names are extensions? | The exact suffixes of the table | Two name patterns: `importlib_is_extension_filename`, `importlib_path_has_extension_suffix` |
-| Is it a file? | `stat`, through a symbolic link; an error is "no" | Extension: the entry's own type, so a link is skipped; another error raises, so mode 0600 raises |
-| May the candidate be opened? | Not asked | Hash and manifest check at `:881`, and again in `importlib_enforce_extension_spec_object_boundary` at `path_finder.rs:404`, `find_spec.rs:166`, `platform.rs:1959`; canonical path at `:914` |
-| Which loaders? | The `loader_details` of the finder | Ignored (HF-297) |
-
-**The rules of one search**, in order. `tail` is the last part of the name.
-
-1. The `fs.read` check comes first. A denied entry is a miss with its audit line. **Nothing is stored**, so a later grant sees the directory.
-2. `stat` of the directory. Any error gives the time -1. A changed time lists the directory. Not found, no permission and not a directory
-   give an empty listing; **any other error goes to the caller.**
-3. If the listing holds `tail`: for each suffix in table order, is `tail/__init__` + suffix a file? The first one is the package. If none is,
-   and `tail` is a directory, remember a namespace portion.
-4. For each suffix in table order: if the listing holds `tail` + suffix and it is a file, it is the module. **A module wins over a namespace
-   portion** in the same directory.
-5. Else the namespace portion, else a miss.
-
-The name must match the listing exactly. Under `PYTHONCASEOK`, on macOS and Windows and with `-E` absent, it matches without case. Today
-`import Foo` can find `foo.py` on such a disk.
-
-**Mechanism.** One native record per `FileFinder`: `path`, `mtime`, `names`, and a table that is one of two kinds.
-
-- `Default`: typed loader kinds, resolved to classes on a hit. The default hooks build finders with it, and no class is needed when a
-  finder is made (section 3.4).
-- `Given`: the pairs of the caller's `loader_details`. **An empty tuple is `Given` with no pair** and finds namespace portions only, as in CPython.
+**Why not a repaired Rust finder.** An earlier sheet chose one, because CPython's class would run
+Python for each path entry before the first import. That premise is false: `file_hook` loads the
+module only when `PathFinder` asks it for an entry, which is after the catalog missed. A second
+implementation of these rules also had seven differences from the first.
 
 | Fact | One owner |
 | --- | --- |
-| Source and bytecode suffixes | `module_spec_suffix_value` |
-| Extension suffixes for the target | One typed list by target, empty where the target loads no extension, WASM among them. `_imp.extension_suffixes()`, `EXTENSION_SUFFIXES`, `sysconfig` and the default table read it. **This closes HF-569** (`_imp` gives `[]` today). Both name patterns go |
-| Loader classes | The pinned `_frozen_importlib_external`, whose classes exist when the frozen modules load. The declare entry and its slot go |
-| The extension check | `create_module` and `exec_module` (`bootstrap_loader.rs:214`, `:344`). The copy at `:881` and the three calls of the boundary function go, with the function |
-| A listing | Its `FileFinder`. One listing; a changed time or `invalidate_caches` replaces it |
+| The search, its caches, its order | The pinned `FileFinder` |
+| The default loader table | The pinned `_get_supported_file_loaders` |
+| Extension suffixes | `_imp.extension_suffixes()`. It is empty today, as `_imp.create_dynamic` refuses each load. HF-569 owns the list |
+| Permission | The operations of `os.stat` and `os.listdir`. A refusal is an `OSError`, which the pinned code takes as an unreadable directory. The operation `importlib.filefinder.find_spec` is gone |
+| The extension check | The load (`importlib_require_extension_metadata`) and the boundary check of a spec whose origin is an extension |
+| Archives | `zipimport`, through `zip_hook` |
 
-- **What the extension check then covers:** `ExtensionFileLoader`, and nothing else. Today the boundary function also refuses a custom loader
-  whose origin ends in `.so`. CPython has no such rule, and such a loader opens files under `fs.read` like any program.
-- **The provider exclusion** compares paths. It asks for a canonical path only of the one catalog provider that is absent, and takes a refusal
-  as "not that provider".
-- **Archives leave this function.** `zipimport` is CPython's own source with its own hook. `FileLoaderKind::ZipSource`, the `zip_source` payloads and
-  `_ZipSourceLoader` go if the census of step 1 finds no caller. `payload.rs:198` is one: it serves `molt_importlib_resources_*`, and I find no
-  caller of these outside generated tables and tests. If that holds they go too, before the search changes.
-- `molt_importlib_zip_archive_path` has its own row, HF-1419.
+**Still open here.** `importlib_find_in_path` has one caller left, the native resources payload, which
+no program is known to reach. It ends with that payload. The boundary check
+finds an extension by its file name. The cost of a missed import is not measured.
 
-**Options rejected.** (a) Open the directory before today's `metadata` calls: it repairs mode 0311 only and adds a call to
-each search. (b) Run CPython's `FileFinder` source: the smallest text, but its class would run Python for every path
-entry before the program's first import, the cost that section 7 removed. (c) Keep the order and document it: a wrong module.
-
-**Steps.** 1. The producer of the loader classes, with a plain source hit as its witness, and the census of dead callers. 2. The extension suffix list
-(HF-569). 3. The search and the deletions. Each lands with its program.
-
-**Acceptance.** One differential program that builds its own directories, on CPython 3.12.16, 3.13, 3.14 where the farm has them and 3.15.2, then
-Molt native and linked WASM at 3.15.2:
-
-| Group | Rows |
-| --- | --- |
-| Permissions | Mode 0311 with a module; mode 0600 with `m.so`; mode 000 extension, `find_spec` and import, through `FileFinder` and `importlib.util` |
-| Order | `m.so` beside `m.py`; `__init__.pyc` beside `m.py`; a package beside a module; a namespace directory beside a module, and alone |
-| Table | A custom `loader_details`; an empty one; the default hook |
-| Names | A link to a module; a name with other case, with and without `PYTHONCASEOK` |
-| Time | A file added after a search, before and after `invalidate_caches`; a directory replaced by a file |
-| Capability | Denied, then granted: a miss with an audit line, then a hit |
-| Catalog | A module of the image: no file call |
-
-Observed on 3.15.2 already: mode 0311 gives `ModuleNotFoundError`, a mode 000 extension gives a spec (`20261223T225301Z-c4836ad4aeafcbdaa47e99243d2fd818`).
-`importlib_filefinder_custom_loader_details.py` loses its expected failure. **Tests that lose their subject:** the search refusals in
-`platform_tests.rs:1101-1300`, the boundary function at `:1318`, `:1361`, `:2693-2715`, the archive searches at `:1893-1978` and the declare at `:2786`.
-The refusals at load stay tested at `:1381-1525`. Each goes by a ledger row with its exact ID, after its program has run.
-
-**Prediction, before code.** Host calls, by the rules above, with a table of k extension suffixes, source and bytecode:
-
-| Search | Today | After | CPython |
-| --- | --- | --- | --- |
-| Miss, first | 5 `stat`, 1 listing | 1 `stat`, 1 listing | The same as after |
-| Miss, repeated | 5 `stat`, 1 listing | 1 `stat` | The same |
-| Source package, first | 1 `stat` | 1 `stat`, 1 listing, k + 1 `stat` | The same |
-| Source package, repeated | 1 `stat` | k + 2 `stat` | The same |
-
-A hit on a package costs more than today, because an extension package wins over a source package. That is CPython's order, and the row is a wrong result today.
-Lines: about 250 deleted in `platform_importlib_support.rs`, about 120 added.
-
-**Not known.** Whether a program on main depends on source before extension. The time resolution of a host, WASM hosts among them: CPython has
-the same window, so a file added inside it may be missed by both.
+**Programs.** `importlib_filefinder_custom_loader_details`, `importlib_default_finders_identity`,
+`importlib_default_finders_subclass`, `import_namespace_packages` and
+`import_namespace_packages_pep420`, and the two capability tests of
+`tests/test_native_importlib_public_api_regressions.py`.

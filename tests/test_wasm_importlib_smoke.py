@@ -117,11 +117,20 @@ def test_wasm_importlib_package_main_alias_identity_smoke(
     """
     require_wasm_toolchain()
     root = Path(__file__).resolve().parents[1]
-    _write_package_main_probe(tmp_path / "src")
+    main = _write_package_main_probe(tmp_path / "src")
+    main.write_text(
+        "ENTRY = [name for name in globals() if name.startswith('__')]\n"
+        + main.read_text(encoding="utf-8")
+        + "print(ENTRY, __loader__ is None, __file__.rpartition('/')[2])\n"
+        "print(__spec__.name, __spec__.parent, __spec__.has_location)\n"
+        "print(getattr(__spec__, '_initializing', 'absent'))\n",
+        encoding="utf-8",
+    )
     entry = ModuleEntry("probe_pkg", tmp_path / "src")
 
     expected = run_cpython_reference(entry)
-    assert expected.stdout.splitlines() == [
+    # The last three lines hold the metadata the entry module starts with.
+    assert expected.stdout.splitlines()[:-3] == [
         "__main__",
         "probe_pkg",
         "True",

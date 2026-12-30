@@ -552,7 +552,9 @@ def test_module_registry_file_provenance_uses_existing_namespace_plan() -> None:
         "sys": Path("/virtual/sys.py"),
     }
     registry = backend_ir._build_module_registry(
+        target_python=_DEFAULT_TARGET_PYTHON_VERSION,
         entry_module="entry",
+        entry_execution_kind="script",
         module_graph=graph,
         logical_source_path_by_module={name: str(path) for name, path in graph.items()},
         module_source_role_by_module={name: "user" for name in graph},
@@ -600,7 +602,9 @@ def test_registry_provider_role_comes_from_resolved_source_not_module_or_path_sp
             namespace_portions_by_module={},
         )
         registry = backend_ir._build_module_registry(
+            target_python=_DEFAULT_TARGET_PYTHON_VERSION,
             entry_module="msilib",
+            entry_execution_kind="script",
             module_graph=graph,
             logical_source_path_by_module=metadata.logical_source_path_by_module,
             module_source_role_by_module=metadata.module_source_role_by_module,
@@ -725,6 +729,7 @@ def _prepare_binary_ir(
         ),
         validate_inputs=lambda: None,
         entry_module="demo",
+        entry_execution_kind="script",
         module_graph=module_graph,
         logical_source_path_by_module={
             name: str(path) for name, path in module_graph.items()
@@ -1227,7 +1232,9 @@ def test_closed_from_import_uses_early_namespace_proof_for_path_probe() -> None:
     }
     graph = {name: Path(f"/virtual/{name}.py") for name in facts}
     registry = backend_ir._build_module_registry(
+        target_python=_DEFAULT_TARGET_PYTHON_VERSION,
         entry_module="plain",
+        entry_execution_kind="script",
         module_graph=graph,
         logical_source_path_by_module={name: str(path) for name, path in graph.items()},
         namespace_portions_by_module={},

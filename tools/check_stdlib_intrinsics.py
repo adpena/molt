@@ -307,6 +307,12 @@ def _provider_sources(target: TargetPythonVersion) -> Iterator[tuple[Path, Path]
                 f"multiple stdlib providers for {_module_entry(logical)[0]}"
             )
         yield logical, source
+    # CPython freezes these under a second name, so no Lib path spells them.
+    for name, source_module in index.frozen.items():
+        yield (
+            STDLIB_ROOT / f"{name}.py",
+            lib / index.upstream[source_module].relative,
+        )
 
 
 def provider_paths(

@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, OnceLock, Weak};
 
 use crate::closed_world::evaluated_text::TextMode;
+use molt_codegen_abi::RuntimeRoot;
+
 use crate::closed_world::premise::{PolicyReadLog, PolicyReads};
 use crate::closed_world::program_texts::{TextSite, text_sites};
 use crate::closed_world::scan::{
@@ -1031,6 +1033,9 @@ pub struct ModuleDiscovery {
     /// An indirect importer can require runtime machinery even if no
     /// module name was statically bound at the call.
     indirect: Option<IndirectImports>,
+    /// The modules the runtime imports when this body completes
+    /// (`RuntimeRoot::completion`).
+    completion: Vec<(&'static str, SourceAdmission)>,
 }
 
 /// Pending star owners must survive the first, unresolved catalog read.
@@ -1070,6 +1075,7 @@ impl ModuleDiscovery {
                     .flat_map(|indirect| &indirect.modules)
                     .map(|(name, admission)| (name.as_str(), *admission)),
             )
+            .chain(self.completion.iter().copied())
     }
 
     /// The admitted providers the reached units import, including those a
@@ -1767,6 +1773,20 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
             .indirect = Some(admitted);
     }
 
+    /// The runtime runs `root`'s completion steps after the body of `module`.
+    fn admit_completion(&mut self, module: ModuleId, root: RuntimeRoot) {
+        let admitted = root
+            .completion()
+            .iter()
+            .flat_map(|step| step.modules())
+            .map(|target| (target.name(), self.admit_import(module, target.name())))
+            .collect();
+        self.discovered
+            .get_mut(&module)
+            .expect("reached module")
+            .completion = admitted;
+    }
+
     fn admit_indirect_star(
         &mut self,
         importer: ModuleId,
@@ -1890,6 +1910,7 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
                     contextual_calls,
                     demanded: BTreeMap::new(),
                     indirect: None,
+                    completion: Vec::new(),
                 },
             );
         }
@@ -2048,6 +2069,85 @@ mod tests {
                 .into_initialization();
             assert_eq!(init.immediate, providers, "{statement}");
             assert!(init.deferred.is_empty(), "{statement}");
+        }
+    }
+
+    /// A start runs the functions that it calls. The table names what a call can
+    /// reach, not every function with the same spelling.
+    #[test]
+    fn a_start_needs_the_files_of_the_functions_that_it_calls() {
+        let context = ModuleContext {
+            module_name: Some("entry"),
+            is_package: false,
+        };
+        let callback = closed_callback();
+        let policy = premise_policy(&callback);
+        for (text, files, stars) in [
+            (
+                "def load(name): __import__('pkg', fromlist=('*',))\nload('x')\n",
+                &["pkg"][..],
+                &["pkg"][..],
+            ),
+            (
+                "class C:\n    def load(self): import method\ndef load(): import leaf\nload()\n",
+                &["leaf"],
+                &[],
+            ),
+            (
+                "def load():\n    def inner(): import nested\n    inner()\ndef inner(): import leaf\nload()\n",
+                &["nested"],
+                &[],
+            ),
+            (
+                "def inner(): import leaf\ndef load(): inner()\nload()\n",
+                &["leaf"],
+                &[],
+            ),
+            (
+                "class C:\n    def load(): import leaf\n    load()\n",
+                &["leaf"],
+                &[],
+            ),
+            (
+                "def load(): import leaf\nclass C:\n    load()\n    def load(self): pass\n",
+                &["leaf"],
+                &[],
+            ),
+            (
+                "def load():\n    global late\n    def late(): import leaf\nload()\nlate()\n",
+                &["leaf"],
+                &[],
+            ),
+            (
+                "class C:\n    def load():\n        import leaf\n        return int\n    class D[T](load()): pass\n",
+                &["leaf"],
+                &[],
+            ),
+            // A class body reads a name of the function that encloses it.
+            (
+                "def outer():\n    def load(): import leaf\n    class C:\n        load()\nouter()\n",
+                &["leaf"],
+                &[],
+            ),
+            (
+                "def outer():\n    def setup():\n        nonlocal late\n        def late(): import leaf\n    late = None\n    setup()\n    late()\nouter()\n",
+                &["leaf"],
+                &[],
+            ),
+            // A header reads the global before the class binds the name.
+            (
+                "def load():\n    import leaf\n    return int\nclass C:\n    class D[T](load()): pass\n    def load(self): pass\n",
+                &["leaf"],
+                &[],
+            ),
+        ] {
+            let source = ProgramSource::parse(text, TargetMinor::Py312).unwrap();
+            let init = source
+                .initialization_import_inventory(&context, &policy)
+                .into_initialization();
+            assert_eq!(init.immediate, files, "{text}");
+            let owners: Vec<_> = init.stars.iter().map(|star| star.owner.as_str()).collect();
+            assert_eq!(owners, stars, "{text}");
         }
     }
 
@@ -3360,6 +3460,38 @@ mod tests {
                 true,
             ),
             ("ref = object().__reduce__", false),
+            // A name with a known part can exclude the object methods. The
+            // right operand of `+` can answer with `__radd__`, so only a
+            // format proves the part. A method has no member outside the
+            // `__x__` names.
+            (
+                "def f(x, name): return getattr(x, f'do_{name}')()\nf(object(), input())",
+                false,
+            ),
+            (
+                "def f(x, name): return getattr(x, 'do_' + name)()\nf(object(), input())",
+                true,
+            ),
+            (
+                "def f(x, name): return getattr(x, f'__{name}')()\nf(object(), input())",
+                true,
+            ),
+            (
+                "def f(x, name): return getattr(x, name).run()\nf(object(), input())",
+                false,
+            ),
+            (
+                "def f(x, name): return getattr(x, name)\nf(object(), input()).run()",
+                false,
+            ),
+            (
+                "def f(x, name): return getattr(x, name)\nfor name, member in f(object(), input()).items(): member(object())",
+                true,
+            ),
+            (
+                "def f(x, name): return getattr(x, name).__call__()\nf(object(), input())",
+                true,
+            ),
             ("object().__reduce_ex__(2)", true),
             (
                 "def f(obj): return obj.__reduce__()
@@ -3374,6 +3506,44 @@ ref()",
             ),
             (
                 "def f(name): return getattr(object(), name)()\nf(input())",
+                true,
+            ),
+            // A namespace read demands nothing until its value is called,
+            // escapes, or is copied out of the flow.
+            ("ref = vars(object)[input()]", false),
+            ("for name in vars(object): print(name)", false),
+            ("vars(object)['__init__'](object())", false),
+            ("vars(object).get('__init__')(object())", false),
+            ("vars(object)[input()](object())", true),
+            ("object.__dict__.get('__reduce__')(object())", true),
+            (
+                "for name, member in object.__dict__.items(): member(object())",
+                true,
+            ),
+            (
+                "def f(space): return space[input()]
+f(vars(object))(object())",
+                true,
+            ),
+            ("dict(vars(object))[input()](object())", true),
+            ("list(vars(object).values()).pop()(object())", true),
+            (
+                "def f(x): list(vars(x).values()).pop()(object())\nf(object)",
+                true,
+            ),
+            ("{**vars(object)}[input()](object())", true),
+            ("getattr(object.__dict__, input())(input())(object())", true),
+            ("ref = object.__getattribute__(object(), input())", false),
+            ("object.__getattribute__(object(), '__init__')()", false),
+            ("object.__getattribute__(object(), input())()", true),
+            ("object().__getattribute__('__reduce__')()", true),
+            (
+                "object.__getattribute__(object, '__dict__')[input()](object())",
+                true,
+            ),
+            (
+                "def f(get): return get(object(), input())
+f(getattr)()",
                 true,
             ),
         ].map(|(text, expected)| (&closed, text, expected)))
@@ -3407,6 +3577,92 @@ ref()",
 
     /// The fixture name of a text, whose caller passes its globals.
     const TEXT: &str = "<string>";
+
+    /// A native import object runs a pinned module only in a program that such
+    /// an object reaches.
+    #[test]
+    fn importer_dependencies_follow_the_native_import_objects() {
+        use molt_codegen_abi::RuntimeRoot::{
+            PrivateFrozenImportlib as Core, PrivateFrozenImportlibExternal as External, Zipimport,
+        };
+        let finders =
+            |call: &str| format!("import sys\nfor finder in sys.meta_path: finder.{call}");
+        let roots = |text: &str, evaluated: &[(&str, &str)]| {
+            let answer = closed_demands(
+                &[&[("app", text), ("other", "def f(): pass\n")], evaluated].concat(),
+            );
+            let mut roots: Vec<molt_codegen_abi::RuntimeRoot> = answer
+                .runtime_calls
+                .iter()
+                .flat_map(|entry| entry.runtime_roots())
+                .copied()
+                .filter(|root| [Core, External, Zipimport].contains(root))
+                .collect();
+            roots.sort_by_key(|root| root.name());
+            roots.dedup();
+            roots
+        };
+        for (text, expected) in [
+            (
+                "def f(x): x.get_source('m')\nf(object())".to_owned(),
+                vec![],
+            ),
+            (
+                "def f(x, name): getattr(x, name)()\nf(object(), input())".to_owned(),
+                vec![],
+            ),
+            (
+                "import other\nother.f\ndef f(x): x.find_spec('m')\nf(object())".to_owned(),
+                vec![],
+            ),
+            ("import sys\nsys.meta_path".to_owned(), vec![]),
+            (finders("get_source('m')"), vec![Core]),
+            (finders("find_distributions()"), vec![External]),
+            (finders("find_spec('m')"), vec![External]),
+            (
+                "import sys\nsys.path_hooks[1]('.')".to_owned(),
+                vec![External, Zipimport],
+            ),
+            ("__spec__.loader.get_source('m')".to_owned(), vec![Core]),
+            (
+                "globals()['__loader__'].get_source('m')".to_owned(),
+                vec![Core],
+            ),
+            ("globals()[input()].get_source('m')".to_owned(), vec![Core]),
+            (
+                "for value in globals().values(): value.get_source('m')".to_owned(),
+                vec![Core],
+            ),
+            (
+                "import other\nmatch other:\n  case object(__spec__=s): s.loader.get_source('m')"
+                    .to_owned(),
+                vec![Core],
+            ),
+            ("globals().get('x').get_source('m')".to_owned(), vec![]),
+            (
+                "import other\ngetattr(other, input()).get_source('m')".to_owned(),
+                vec![Core],
+            ),
+            (
+                "import other\nm = [other, 1][len(input())]\ngetattr(m, input()).get_source('m')"
+                    .to_owned(),
+                vec![Core],
+            ),
+        ] {
+            assert_eq!(roots(&text, &[]), expected, "{text}");
+        }
+        // The globals of a text hold the builtins under `__builtins__`.
+        let held = concat!(
+            "d = {}\n",
+            "exec('x = 1', d)\n",
+            "for value in d['__builtins__'].values():\n",
+            "    if type(value) is type and value.__name__ == 'BuiltinImporter':\n",
+            "        print(value.is_package('sys'))\n",
+        );
+        let evaluated = [(TEXT, "x = 1")];
+        assert_eq!(roots(held, &evaluated), [Core]);
+        assert_eq!(roots("d = {}\nexec('x = 1', d)", &evaluated), []);
+    }
 
     fn closed_demands(texts: &[(&str, &str)]) -> DemandDiscovery {
         demands_with_activation(texts, None)
@@ -3446,8 +3702,13 @@ ref()",
                 opaque_activation_sources: opaque,
             })
             .collect();
+        // The build admits each text as a root of its own.
+        let evaluated = (1..texts.len())
+            .filter(|&index| texts[index].0 == TEXT)
+            .map(ModuleId);
+        let roots: Vec<_> = std::iter::once(ENTRY).chain(evaluated).collect();
         ProgramScanCache::default()
-            .discover_demands(&modules, &[ENTRY])
+            .discover_demands(&modules, &roots)
             .unwrap()
     }
 

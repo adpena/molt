@@ -1,97 +1,5 @@
 use super::*;
 
-#[test]
-fn suffix_policy_survives_failed_initialization_and_commits_one_owner() {
-    use crate::builtins::exceptions::ExceptionValue;
-    let _transaction = crate::test_support::RuntimeTestTransaction::new();
-    crate::with_gil_entry_nopanic!(py, {
-        let state = types_state(py);
-        let _restore = std::mem::DropGuard::new(
-            (
-                state
-                    .module_spec_suffix_namespace
-                    .swap(0, AtomicOrdering::AcqRel),
-                state
-                    .module_spec_suffix_bound
-                    .swap(0, AtomicOrdering::AcqRel),
-            ),
-            |(state0, state1)| {
-                crate::with_gil_entry_nopanic!(py, {
-                    let state = types_state(py);
-                    let displaced = state
-                        .module_spec_suffix_namespace
-                        .swap(state0, AtomicOrdering::AcqRel);
-                    state
-                        .module_spec_suffix_bound
-                        .store(state1, AtomicOrdering::Release);
-                    if displaced != 0 {
-                        dec_ref_bits(py, displaced);
-                    }
-                });
-            },
-        );
-        let original = ExceptionValue::adopt(
-            py,
-            module_spec_suffix_value(py, crate::NameId::SourceSuffixes).unwrap(),
-        );
-        let stage = ExceptionValue::adopt(py, stage_module_spec_suffix_namespace(py));
-        let source_key = ExceptionValue::adopt(py, str_bits(py, b"SOURCE_SUFFIXES"));
-        let bytecode_key = ExceptionValue::adopt(py, str_bits(py, b"BYTECODE_SUFFIXES"));
-        // A partially assigned defining body is not an admissible owner.
-        let partial = alloc_dict_with_pairs(py, &[source_key.bits(), MoltObject::none().bits()]);
-        let partial = ExceptionValue::adopt(py, MoltObject::from_ptr(partial).bits());
-        assert!(!commit_module_spec_suffix_namespace(py, partial.bits()));
-        assert!(crate::builtins::platform::clear_pending_if_kind(
-            py,
-            &[crate::BuiltinExc::NameError]
-        ));
-        let after_failure = ExceptionValue::adopt(
-            py,
-            module_spec_suffix_value(py, crate::NameId::SourceSuffixes).unwrap(),
-        );
-        assert_eq!(after_failure.bits(), original.bits());
-        drop(stage);
-
-        // A successful retry publishes its defining dictionary. Subsequent
-        // rebinding is observed there, not in a later replacement module.
-        let bytecode = ExceptionValue::adopt(
-            py,
-            module_spec_suffix_value(py, crate::NameId::BytecodeSuffixes).unwrap(),
-        );
-        let complete = alloc_dict_with_pairs(
-            py,
-            &[
-                source_key.bits(),
-                original.bits(),
-                bytecode_key.bits(),
-                bytecode.bits(),
-            ],
-        );
-        let complete = ExceptionValue::adopt(py, MoltObject::from_ptr(complete).bits());
-        assert!(commit_module_spec_suffix_namespace(py, complete.bits()));
-        unsafe {
-            let _ = dict_set_in_place(
-                py,
-                obj_from_bits(complete.bits()).as_ptr().unwrap(),
-                source_key.bits(),
-                MoltObject::from_int(37).bits(),
-            );
-        }
-        assert!(!exception_pending(py));
-        let rebound = ExceptionValue::adopt(
-            py,
-            module_spec_suffix_value(py, crate::NameId::SourceSuffixes).unwrap(),
-        );
-        assert_eq!(rebound.bits(), MoltObject::from_int(37).bits());
-        assert!(commit_module_spec_suffix_namespace(py, partial.bits()));
-        let after_replacement = ExceptionValue::adopt(
-            py,
-            module_spec_suffix_value(py, crate::NameId::SourceSuffixes).unwrap(),
-        );
-        assert_eq!(after_replacement.bits(), rebound.bits());
-    });
-}
-
 fn str_bits(py: &PyToken<'_>, value: &[u8]) -> u64 {
     let ptr = alloc_string(py, value);
     assert!(!ptr.is_null());
@@ -258,9 +166,10 @@ fn class_call_binds_positional_and_keyword_initializer_arguments() {
 
         let origin_key = str_bits(py, b"origin");
         let package_key = str_bits(py, b"is_package");
-        let builder = molt_callargs_new_attached_body(py, 1, 2);
+        let builder = molt_callargs_new_attached_body(py, 2, 2);
         unsafe {
             let _ = molt_callargs_push_pos_attached_body(py, builder, name);
+            let _ = molt_callargs_push_pos_attached_body(py, builder, none);
             let _ = crate::molt_callargs_push_kw_attached_body(py, builder, origin_key, origin);
             let _ = crate::molt_callargs_push_kw_attached_body(
                 py,

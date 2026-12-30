@@ -4,12 +4,32 @@ use crate::BuiltinExc;
 use crate::object::function_metadata::CallableMetadata;
 use crate::object::function_metadata::FunctionMetadataField as Field;
 
+/// These facts belong to the body of a function.
+unsafe fn require_body(
+    py: &PyToken<'_>,
+    function: *mut u8,
+    declared: CallableMetadata,
+) -> Result<(), ()> {
+    let body = matches!(
+        declared,
+        CallableMetadata::Code
+            | CallableMetadata::Globals
+            | CallableMetadata::Builtins
+            | CallableMetadata::Stored(Field::Defaults | Field::KeywordDefaults)
+    );
+    if body && unsafe { object_type_id(function) } == TYPE_ID_FUNCTION {
+        crate::builtins::types::complete_pinned_function(py, function)?;
+    }
+    Ok(())
+}
+
 pub(crate) unsafe fn read(
     py: &PyToken<'_>,
     public: *mut u8,
     declared: CallableMetadata,
 ) -> Result<Option<u64>, ()> {
     unsafe {
+        require_body(py, public, declared)?;
         let kind = NativeCallableKind::from_class(py, object_class_bits(public));
         let field = match declared {
             CallableMetadata::Stored(field) => field,
@@ -136,6 +156,7 @@ pub(crate) unsafe fn write(
     value: Option<u64>,
 ) -> Result<(), ()> {
     unsafe {
+        require_body(py, object, declared)?;
         if declared == CallableMetadata::Code {
             return super::mutation::replace_function_code(py, object, value);
         }

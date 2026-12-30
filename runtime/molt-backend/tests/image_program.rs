@@ -242,6 +242,28 @@ fn module_entry_cannot_skip_parent_initialization() {
     );
 }
 
+/// `-m` runs the module as `__main__`, and a second row describes the module
+/// that the import system found. A script has no such row. The unit tests of
+/// the image builder check that the first row names the second.
+#[test]
+fn a_module_selector_adds_one_row() {
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().canonicalize().unwrap();
+    let mut req = with_lib(request(&cwd, "print('ran')\n"));
+    let script = report(&req);
+    req["filesystem"]["selectors"] = json!([{"kind":"module","value":"app"}]);
+    let module = report(&req);
+    // The registry was packed before this refusal, so each row has its target.
+    for reply in [&script, &module] {
+        assert_eq!(reply["refusals"][0]["kind"], "runtime_entries", "{reply}");
+    }
+    assert_eq!(module["modules"], script["modules"]);
+    assert_eq!(
+        module["registry_rows"].as_u64().unwrap(),
+        script["registry_rows"].as_u64().unwrap() + 1
+    );
+}
+
 #[test]
 fn external_import_requires_the_same_admission_in_either_order() {
     let root = tempfile::tempdir().unwrap();

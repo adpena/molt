@@ -2652,6 +2652,12 @@ pub(crate) fn alloc_class_obj_with_spec(
                 ptr,
                 super::class_storage::ClassDeclaration::StructSequence,
             );
+            if crate::builtins::structseq::spec_forbids_instances(spec) {
+                super::class_storage::class_declare(
+                    ptr,
+                    super::class_storage::ClassDeclaration::DisallowInstantiation,
+                );
+            }
             inc_ref_bits(_py, spec);
         }
         inc_ref_bits(_py, name_bits);

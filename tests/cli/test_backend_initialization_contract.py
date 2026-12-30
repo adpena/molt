@@ -195,6 +195,7 @@ def test_materialization_requests_completed_application_bodies_once(
                     logical_source_path_by_module={"__main__": "main.py"},
                     namespace_portions_by_module={},
                     module_source_role_by_module={"__main__": "user"},
+                    module_execution_kind_by_module={"__main__": "script"},
                 ),
             ),
         ),
@@ -364,6 +365,7 @@ def test_module_initializers_solely_own_code_and_globals_publication(
         ),
         validate_inputs=lambda: None,
         entry_module=entry_module,
+        entry_execution_kind="script",
         module_graph=module_graph,
         logical_source_path_by_module={
             name: str(path) for name, path in module_graph.items()

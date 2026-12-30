@@ -394,6 +394,14 @@ pub(crate) fn sys_cache_tag(name: &str, info: &PythonVersionInfo) -> String {
     format!("{name}-{}{}", info.major, info.minor)
 }
 
+/// The tag that the `sys` body publishes as `sys.implementation.cache_tag`.
+pub(crate) fn runtime_cache_tag(state: &RuntimeState) -> String {
+    sys_cache_tag(
+        sys_implementation_name(),
+        &runtime_target_python_info(state),
+    )
+}
+
 pub(crate) const DEFAULT_SYS_FLAGS_INT_MAX_STR_DIGITS: i64 = 0;
 
 pub(crate) fn env_flag_level(var: &str) -> Option<i64> {
@@ -433,19 +441,13 @@ pub(crate) fn sys_flags_hash_randomization(_py: &PyToken<'_>) -> i64 {
     }
 }
 
-fn project_sys_version_info<T>(
-    state: &RuntimeState,
-    project: impl FnOnce(&PythonVersionInfo, bool) -> T,
-) -> T {
-    let guard = state.sys_version_info.lock().unwrap();
-    project(
-        guard.as_ref().unwrap_or_else(|| default_sys_version_info()),
-        guard.is_none(),
-    )
-}
-
+/// The target and whether it is provisional. A read commits nothing.
+#[inline]
 pub(crate) fn current_sys_version_info(state: &RuntimeState) -> (PythonVersionInfo, bool) {
-    project_sys_version_info(state, |info, provisional| (*info, provisional))
+    match state.sys_version_info.get() {
+        Some(info) => (info, false),
+        None => (*default_sys_version_info(), true),
+    }
 }
 
 pub(crate) fn runtime_target_python_info(state: &RuntimeState) -> PythonVersionInfo {
@@ -457,8 +459,7 @@ pub(crate) fn runtime_target_version(_py: &PyToken<'_>) -> (i64, i64) {
 }
 
 pub(crate) fn runtime_target_minor(_py: &PyToken<'_>) -> i64 {
-    // Reading the minor does not commit the provisional bootstrap target.
-    project_sys_version_info(runtime_state(_py), |info, _| info.minor)
+    runtime_target_python_info(runtime_state(_py)).minor
 }
 
 pub(crate) fn runtime_target_at_least(_py: &PyToken<'_>, major: i64, minor: i64) -> bool {
@@ -1072,6 +1073,11 @@ fn len_impl(val: u64, builtin_only: bool) -> u64 {
                         |len| int_bits_from_i64(_py, len as i64),
                     );
                 }
+                if builtin_only
+                    && let Some(len) = crate::builtins::collections::deque::native_len(val)
+                {
+                    return int_bits_from_i64(_py, len as i64);
+                }
                 if builtin_only || crate::object::iterable::builtin_receiver(_py, ptr) {
                     if type_id == TYPE_ID_STRING {
                         let bytes = std::slice::from_raw_parts(string_bytes(ptr), string_len(ptr));
@@ -1179,7 +1185,7 @@ fn len_impl(val: u64, builtin_only: bool) -> u64 {
                 }
             }
         }
-        let type_name = class_name_for_error(type_of_bits(_py, val));
+        let type_name = crate::builtins::classes::class_c_message_name(_py, type_of_bits(_py, val));
         let msg = format!("object of type '{type_name}' has no len()");
         raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
     })
@@ -1859,16 +1865,17 @@ pub(crate) fn molt_sys_set_version_info_attached_body(
             releaselevel,
             serial,
         };
+        if PythonVersionInfo::from_hex(info.hex()) != Some(info) {
+            return raise_exception::<_>(
+                _py,
+                BuiltinExc::ValueError,
+                "sys.version_info micro and serial must fit the version word",
+            );
+        }
         let state = runtime_state(_py);
-        let committed = state
-            .sys_version_info
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|existing| existing == &info);
-        match committed {
-            Some(true) => return MoltObject::none().bits(),
-            Some(false) => {
+        match state.sys_version_info.get() {
+            Some(existing) if existing == info => return MoltObject::none().bits(),
+            Some(_) => {
                 return raise_exception::<_>(
                     _py,
                     BuiltinExc::RuntimeError,
@@ -1907,24 +1914,13 @@ pub(crate) fn molt_sys_set_version_info_attached_body(
         else {
             return MoltObject::none().bits();
         };
-        let published = {
-            let mut guard = state.sys_version_info.lock().unwrap();
-            match guard.as_ref() {
-                Some(existing) if existing == &info => Ok(false),
-                Some(_) => Err(()),
-                None => {
-                    *guard = Some(info);
-                    Ok(true)
-                }
-            }
-        };
-        match published {
-            Ok(true) => {}
-            Ok(false) => {
+        match state.sys_version_info.commit(info) {
+            None => {}
+            Some(existing) if existing == info => {
                 drop(publication);
                 return MoltObject::none().bits();
             }
-            Err(()) => {
+            Some(_) => {
                 drop(publication);
                 return raise_exception::<_>(
                     _py,
@@ -1934,7 +1930,7 @@ pub(crate) fn molt_sys_set_version_info_attached_body(
             }
         }
         // Infallible publication advances all class versions before displaced
-        // values can run finalizers. The target mutex is not held across a release.
+        // values can run finalizers.
         publication.commit(_py);
         // The collector starts with the committed target's defaults, as
         // CPython initializes them per interpreter.
@@ -2050,7 +2046,7 @@ pub(crate) fn molt_sys_implementation_attached_body(
         let state = runtime_state(_py);
         let (info, _) = current_sys_version_info(state);
         let name = sys_implementation_name();
-        let cache_tag = sys_cache_tag(name, &info);
+        let cache_tag = runtime_cache_tag(state);
         let hexversion_bits = MoltObject::from_int(i64::from(info.hex())).bits();
 
         let name_ptr = alloc_string(_py, name.as_bytes());

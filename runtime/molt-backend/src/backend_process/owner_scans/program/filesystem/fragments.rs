@@ -2,9 +2,9 @@
 //! clients need a closure schedule, provider locations or serialized facts.
 use super::*;
 
-use molt_discovery::SourceKey;
-use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::namespace_graph::NamespacePremise;
+use molt_discovery::pinned_class::PinnedClass;
+use molt_discovery::{NodeId, SourceKey};
 use molt_python_identity::PythonIdentity;
 use std::cell::OnceCell;
 
@@ -306,6 +306,7 @@ pub(in crate::backend_process::owner_scans) struct FragmentInput<'a> {
     pub initializer_bindings: &'a [String],
     pub binding_writers: Option<Vec<&'a str>>,
     pub deletes: Vec<SourceKey>,
+    pub pinned_classes: &'a [(NodeId, PinnedClass)],
     admitted: &'a AdmittedSource,
 }
 
@@ -319,9 +320,6 @@ impl FragmentInput<'_> {
             .path()
             .to_str()
             .expect("admitted UTF-8 path")
-    }
-    pub fn package(&self) -> bool {
-        self.admitted.input.package
     }
     pub fn identity(&self) -> wire::SyntaxFactsSource {
         self.admitted.body_source()
@@ -433,6 +431,7 @@ impl Fragments {
                     initializer_bindings: &source.products.declarations.initializer_bindings,
                     binding_writers: source.binding_writers(),
                     deletes: graph.deletes(source, globals_proven).0,
+                    pinned_classes: &module.pinned_classes,
                     admitted: module,
                 }
             })

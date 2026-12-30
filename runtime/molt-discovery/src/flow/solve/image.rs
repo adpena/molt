@@ -1475,6 +1475,52 @@ pub(super) mod tests {
         NativeMember::attribute(owner, name, NativeRead::Descriptor(definer))
     }
 
+    /// No statement asks for these modules. The runtime takes them after the
+    /// body of the bootstrap, and it raises when the image lacks one.
+    #[test]
+    fn an_image_with_the_bootstrap_holds_the_modules_of_its_completion() {
+        struct Bootstrap;
+        const MODULES: [&str; 9] = [
+            "__main__",
+            "builtins",
+            "sys",
+            "_imp",
+            "_thread",
+            "_warnings",
+            "_weakref",
+            "_frozen_importlib",
+            "_frozen_importlib_external",
+        ];
+        impl Sources for Bootstrap {
+            fn load(&mut self, name: &str, _: Use) -> Load {
+                let Some(id) = MODULES.iter().position(|module| *module == name) else {
+                    return Load::Absent;
+                };
+                let text = match name {
+                    "__main__" => "import _frozen_importlib\n",
+                    "_frozen_importlib" => "def _setup(sys_module, _imp_module): pass\n",
+                    "_frozen_importlib_external" => "def _set_bootstrap_module(module): pass\n",
+                    _ => "",
+                };
+                Load::Source(Loaded {
+                    source: Arc::new(ProgramSource::parse(text, TargetMinor::Py315).unwrap()),
+                    is_package: false,
+                    id: SourceId(id as u32),
+                })
+            }
+        }
+        let mut sources = Bootstrap;
+        let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
+        solver.solve(&["__main__".to_owned()]);
+        let image = solver.seal().unwrap();
+        for name in MODULES {
+            assert!(
+                image.modules().any(|module| image.name(module) == name),
+                "the image lacks {name}"
+            );
+        }
+    }
+
     // Inspect the acquisition before calling a native can expose the
     // frame to arbitrary writes. Merely checking the root set would
     // miss a second, unused native acquired from the namespace argument.

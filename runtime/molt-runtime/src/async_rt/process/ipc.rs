@@ -274,7 +274,7 @@ fn pull_handle(
 ) -> io::Result<ChildPipeDescriptor> {
     use molt_runtime_platform::windows_abi::{
         DUPLICATE_SAME_ACCESS, DuplicateHandle, FILE_TYPE_PIPE, GetCurrentProcess, GetFileType,
-        HANDLE_FLAG_INHERIT, SetHandleInformation,
+        clear_descriptor_inheritance,
     };
     use std::os::windows::io::{AsRawHandle, FromRawHandle, IntoRawHandle, OwnedHandle};
     let mut handle = std::ptr::null_mut();
@@ -320,10 +320,7 @@ fn pull_handle(
     }
     // CRT dup need not preserve O_NOINHERIT. The transferred endpoint must
     // remain private even when it had to move out of a closed stdio slot.
-    let raw = unsafe { libc::get_osfhandle(descriptor.0) };
-    if raw == -1 || unsafe { SetHandleInformation(raw as *mut _, HANDLE_FLAG_INHERIT, 0) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
+    clear_descriptor_inheritance(descriptor.0)?;
     Ok(descriptor)
 }
 

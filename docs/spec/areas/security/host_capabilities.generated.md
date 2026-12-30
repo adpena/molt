@@ -198,8 +198,6 @@ This is the generated human projection of the canonical built-in host permission
 | `env.unsetenv` | `env.write` | all | all | all | all |
 | `ffi.bridge` | `python.bridge` | all | all | all | all |
 | `importlib.extension_loader_payload` | `fs.read` | all | all | all | all |
-| `importlib.filefinder.find_spec` | `fs.read` | all | all | all | all |
-| `importlib.find.in_path_payload` | `fs.read` | all | all | all | all |
 | `importlib.metadata.dist_paths` | `fs.read` | all | all | all | all |
 | `importlib.metadata.distributions_payload` | `fs.read` | all | all | all | all |
 | `importlib.metadata.entry_points_filter_payload` | `fs.read` | all | all | all | all |
@@ -207,7 +205,6 @@ This is the generated human projection of the canonical built-in host permission
 | `importlib.metadata.packages_distributions_payload` | `fs.read` | all | all | all | all |
 | `importlib.metadata.payload` | `fs.read` | all | all | all | all |
 | `importlib.metadata.record_payload` | `fs.read` | all | all | all | all |
-| `importlib.namespace_paths` | `fs.read` | all | all | all | all |
 | `importlib.read_file` | `fs.read` | all | all | all | all |
 | `importlib.resources.contents_from_package` | `fs.read` | all | all | all | all |
 | `importlib.resources.contents_from_package_parts` | `fs.read` | all | all | all | all |

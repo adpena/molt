@@ -332,7 +332,16 @@ struct LoweringSource {
     source: Arc<ProgramSource>,
     namespace: Arc<OwnerNamespace>,
     parsed: bool,
+    pinned_classes: PinnedClasses,
 }
+
+/// Resolved once, at source admission. Later stages carry the typed class.
+type PinnedClasses = Arc<
+    [(
+        molt_discovery::NodeId,
+        molt_discovery::pinned_class::PinnedClass,
+    )],
+>;
 
 impl OwnerSession {
     fn lowering_source(
@@ -356,6 +365,7 @@ impl OwnerSession {
             namespace: revision.namespace(input.package.as_deref(), target),
             source: revision.source.clone(),
             parsed,
+            pinned_classes: PinnedClasses::default(),
         })
     }
 

@@ -1323,3 +1323,27 @@ family = "collections"
 resource_slot0 = "none"
 class_fields = false
 object_new = false
+
+[[object_shape]]
+name = "TYPES_TYPING_PARAMETER"
+id = 127
+family = "types"
+resource_slot0 = "none"
+class_fields = true
+object_new = false
+
+[[object_shape]]
+name = "TYPES_TYPING_ALIAS"
+id = 128
+family = "types"
+resource_slot0 = "none"
+class_fields = true
+object_new = false
+
+[[object_shape]]
+name = "TYPES_TYPING_SINGLE"
+id = 129
+family = "types"
+resource_slot0 = "none"
+class_fields = true
+object_new = false

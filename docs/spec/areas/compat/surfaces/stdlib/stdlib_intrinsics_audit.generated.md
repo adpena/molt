@@ -19,9 +19,9 @@
 ## Progress Summary (Generated)
 - Total audited modules: `786`
 - `intrinsic-backed`: `16`
-- `intrinsic-partial`: `35`
+- `intrinsic-partial`: `33`
 - `intrinsic-support`: `0`
-- `python-compiled`: `735`
+- `python-compiled`: `737`
 - `stub`: `0`
 - `policy-gate`: `0`
 
@@ -89,10 +89,9 @@
 - `time`
 
 ### Intrinsic-backed modules (partial lowering pending)
+- `_ast`
 - `_compatibility_errors`
 - `_contextvars`
-- `_frozen_importlib`
-- `_frozen_importlib_external`
 - `_functools`
 - `_imp`
 - `_intrinsics`
@@ -121,7 +120,6 @@
 - `marshal`
 - `posix`
 - `sys`
-- `typing_extensions`
 - `unicodedata`
 - `zlib`
 
@@ -132,7 +130,6 @@
 - `_aix_support`
 - `_android_support`
 - `_apple_support`
-- `_ast`
 - `_ast_unparse`
 - `_blake2`
 - `_bz2`
@@ -150,6 +147,8 @@
 - `_datetime`
 - `_decimal`
 - `_elementtree`
+- `_frozen_importlib`
+- `_frozen_importlib_external`
 - `_hashlib`
 - `_heapq`
 - `_hmac`
@@ -793,6 +792,7 @@
 - `turtledemo.yinyang`
 - `types`
 - `typing`
+- `typing_extensions`
 - `unittest`
 - `unittest.__main__`
 - `unittest._log`

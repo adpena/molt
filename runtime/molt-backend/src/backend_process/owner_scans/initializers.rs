@@ -3,11 +3,12 @@
 use super::{OwnerSession, source_bodies::refusal_kind, wire};
 use crate::backend_process::syntax_facts::{is_sha256, text_key, write_record_bytes};
 use molt_backend::source_bodies::{
-    FixedImportRow, ImportDependencies, ImportHook, ModuleCallableDeclarations, ModuleImportPolicy,
-    ModuleInitializerInput, ModuleInvocation, NamedEntry, SourceOperationFacts,
-    lower_module_initializer, reserve_code_symbols,
+    FixedImportRow, ImportDependencies, ImportHook, ModuleCallableDeclarations, ModuleEntry,
+    ModuleImportPolicy, ModuleInitializerInput, SourceOperationFacts, lower_module_initializer,
+    reserve_code_symbols,
 };
 use molt_discovery::TargetMinor;
+use molt_discovery::tree::Tree;
 use molt_ir::addressed_program::{AddressedProgram, FunctionDigest};
 use molt_ir::content_digest::bytes_to_lower_hex;
 use molt_ir::ir::validate_function_transport_execution;
@@ -47,23 +48,15 @@ pub(super) fn lowering_input<'a>(
     imports: ModuleImportPolicy<'a>,
     target_sys_platform: Option<&'a str>,
     own_namespace_deletes: &'a [molt_discovery::SourceKey],
+    pinned_classes: &'a [(
+        molt_discovery::NodeId,
+        molt_discovery::pinned_class::PinnedClass,
+    )],
 ) -> ModuleInitializerInput<'a> {
-    let invocation = match module.mode {
-        wire::ProgramInitializerMode::Script => ModuleInvocation::Script,
-        wire::ProgramInitializerMode::ScriptUnlessSpawning => {
-            ModuleInvocation::ScriptUnlessSpawning
-        }
-        mode => ModuleInvocation::Named {
-            spec_name: &module.module,
-            package_directory: module.package_directory.as_deref(),
-            entry: match mode {
-                wire::ProgramInitializerMode::Imported => NamedEntry::Imported,
-                wire::ProgramInitializerMode::Main => NamedEntry::Main,
-                wire::ProgramInitializerMode::MainUnlessSpawning => NamedEntry::MainUnlessSpawning,
-                wire::ProgramInitializerMode::Script
-                | wire::ProgramInitializerMode::ScriptUnlessSpawning => unreachable!(),
-            },
-        },
+    let entry = match module.mode {
+        wire::ProgramInitializerMode::Imported => ModuleEntry::Imported,
+        wire::ProgramInitializerMode::Main => ModuleEntry::Main,
+        wire::ProgramInitializerMode::MainUnlessSpawning => ModuleEntry::MainUnlessSpawning,
     };
 
     ModuleInitializerInput {
@@ -71,12 +64,13 @@ pub(super) fn lowering_input<'a>(
         module: &module.module,
         symbol: &module.symbol,
         filename: &module.filename,
-        invocation,
+        entry,
         code_symbols,
         imports,
         global_layout: &module.global_layout,
         frame_locals_may_be_written: module.frame_locals == wire::ProgramFrameLocals::MayWrite,
         own_namespace_deletes,
+        pinned_classes,
     }
 }
 
@@ -570,8 +564,14 @@ impl OwnerSession {
                         .map(|(site, symbol)| (*site, symbol.as_str()))
                         .collect();
                     let deletes = own_namespace_deletes(module)?;
-                    let lowering =
-                        lowering_input(module, &code_symbols, imports, platform, &deletes);
+                    let lowering = lowering_input(
+                        module,
+                        &code_symbols,
+                        imports,
+                        platform,
+                        &deletes,
+                        &selected.pinned_classes,
+                    );
                     lower_module_initializer(&source, lowering).map_err(|refusal| {
                         wire::ProgramModuleRefusal {
                             reason: refusal_kind(refusal.reason),
@@ -596,6 +596,25 @@ impl OwnerSession {
             let mut initializer = match lowered {
                 Ok(initializer) => initializer,
                 Err(refusal) => {
+                    // The transitional lowering creates its own class. The
+                    // program would then hold two classes with one name.
+                    if let Some((_, class)) = selected.pinned_classes.first() {
+                        let tree = source.tree();
+                        let construct = tree
+                            .walk(Tree::ROOT)
+                            .into_iter()
+                            .filter(|&id| tree.node(id).is_stmt())
+                            .map(|id| tree.source_key(id))
+                            .rfind(|key| key.line == refusal.line)
+                            .map_or("the module body".to_owned(), |key| {
+                                format!("{:?}", key.kind)
+                            });
+                        return Err(format!(
+                            "module {}, line {}: {construct} is refused ({:?}). The runtime \
+                             supplies {:?} to this module, so it has no other lowering",
+                            module.module, refusal.line, refusal.reason, class.class
+                        ));
+                    }
                     if request.hold_for_link {
                         *selected
                             .products
@@ -729,7 +748,6 @@ mod tests {
                 filename: format!("{module}.py"),
                 mode: wire::ProgramInitializerMode::Imported,
                 requires_app_bindings: false,
-                package_directory: None,
                 global_layout: vec!["value".to_owned()],
                 import_hook: wire::ProgramImportHook::ObserveFrame,
                 frame_locals: wire::ProgramFrameLocals::MayWrite,
@@ -757,7 +775,7 @@ mod tests {
         };
         let symbols = BTreeMap::new();
         for platform in [Some("darwin"), Some("win32"), None] {
-            let input = lowering_input(&row.context, &symbols, imports, platform, &[]);
+            let input = lowering_input(&row.context, &symbols, imports, platform, &[], &[]);
             let lowered = lower_module_initializer(&source, input).unwrap();
             let (document, _) = lowered
                 .into_document(imports, &row.context.global_layout, true)
@@ -811,7 +829,7 @@ mod tests {
             .collect();
         let lowered = lower_module_initializer(
             &source,
-            lowering_input(&row.context, &symbols, imports, None, &[]),
+            lowering_input(&row.context, &symbols, imports, None, &[], &[]),
         )
         .unwrap();
         let namespace = lowered.namespace.clone();
@@ -949,7 +967,7 @@ mod tests {
             "provider",
             "def advance(value): return value + 1\nadvance = 0\n",
         );
-        request.modules[0].context.mode = wire::ProgramInitializerMode::Script;
+        request.modules[0].context.mode = wire::ProgramInitializerMode::Main;
         let _ = callable(&mut owners, &request);
         request.modules[0].context.requires_app_bindings = true;
         let result = owners

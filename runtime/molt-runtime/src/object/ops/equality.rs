@@ -1,4 +1,5 @@
 use super::*;
+use crate::builtins::attr::{DescriptorArguments, DescriptorCallPolicy, descriptor_invoke};
 
 #[cfg(test)]
 mod tests;
@@ -33,26 +34,21 @@ unsafe fn call_dunder_raw(
     instance_bits: u64,
     arg_bits: u64,
     modulus: Option<u64>,
+    policy: DescriptorCallPolicy,
 ) -> BinaryDunderOutcome {
     unsafe {
-        let result = match modulus {
-            Some(modulus) => crate::builtins::attr::descriptor_call2(
-                _py,
-                raw_bits,
-                owner_ptr,
-                Some(instance_bits),
-                arg_bits,
-                modulus,
-            ),
-            None => crate::builtins::attr::descriptor_special_call1(
-                _py,
-                raw_bits,
-                owner_ptr,
-                Some(instance_bits),
-                arg_bits,
-                crate::builtins::attr::DescriptorCallPolicy::Optional,
-            ),
+        let arguments = match modulus {
+            Some(modulus) => DescriptorArguments::Two(arg_bits, modulus),
+            None => DescriptorArguments::One(arg_bits),
         };
+        let result = descriptor_invoke(
+            _py,
+            raw_bits,
+            owner_ptr,
+            Some(instance_bits),
+            arguments,
+            policy,
+        );
         let res_bits = match result {
             Ok(Some(bits)) => bits,
             Ok(None) => return BinaryDunderOutcome::Missing,
@@ -82,6 +78,7 @@ unsafe fn call_current_dunder(
     name: u64,
     modulus: Option<u64>,
     phase: DunderPhase,
+    policy: DescriptorCallPolicy,
 ) -> BinaryDunderOutcome {
     unsafe {
         let owner = type_of_bits(py, receiver);
@@ -101,7 +98,7 @@ unsafe fn call_current_dunder(
                 {
                     BinaryDunderOutcome::Missing
                 } else {
-                    call_dunder_raw(py, raw, owner_ptr, receiver, argument, modulus)
+                    call_dunder_raw(py, raw, owner_ptr, receiver, argument, modulus, policy)
                 }
             }
             Err(()) => BinaryDunderOutcome::Error,
@@ -126,6 +123,7 @@ pub(in crate::object) unsafe fn call_sequence_dunder(
             name,
             None,
             DunderPhase::Sequence,
+            DescriptorCallPolicy::Optional,
         ))
     }
 }
@@ -212,6 +210,7 @@ pub(in crate::object) unsafe fn call_numeric_dunder_sides(
                 rop_name_bits,
                 modulus,
                 DunderPhase::Numeric,
+                DescriptorCallPolicy::Optional,
             ) {
                 BinaryDunderOutcome::Value(bits) => return Some(bits),
                 BinaryDunderOutcome::Error => return Some(MoltObject::none().bits()),
@@ -227,6 +226,7 @@ pub(in crate::object) unsafe fn call_numeric_dunder_sides(
                 op_name_bits,
                 modulus,
                 DunderPhase::Numeric,
+                DescriptorCallPolicy::Optional,
             ) {
                 BinaryDunderOutcome::Value(bits) => return Some(bits),
                 BinaryDunderOutcome::Error => return Some(MoltObject::none().bits()),
@@ -242,6 +242,7 @@ pub(in crate::object) unsafe fn call_numeric_dunder_sides(
                 rop_name_bits,
                 modulus,
                 DunderPhase::Numeric,
+                DescriptorCallPolicy::Optional,
             ) {
                 BinaryDunderOutcome::Value(bits) => return Some(bits),
                 BinaryDunderOutcome::Error => return Some(MoltObject::none().bits()),
@@ -266,6 +267,8 @@ pub(in crate::object) unsafe fn call_inplace_dunder(
             op_name_bits,
             None,
             DunderPhase::Numeric,
+            // `a += b` calls `vectorcall_method`, which requires the binding.
+            DescriptorCallPolicy::Required,
         ) {
             BinaryDunderOutcome::Value(bits) => Some(bits),
             BinaryDunderOutcome::Error => Some(MoltObject::none().bits()),

@@ -616,6 +616,7 @@ pub use crate::builtins::abc::*;
 pub use crate::builtins::array_mod::*;
 #[cfg(feature = "stdlib_ast")]
 pub use crate::builtins::ast::*;
+pub use crate::builtins::ast_nodes::{molt_ast_is_abstract, molt_ast_node_types};
 pub use crate::builtins::atexit::*;
 pub(crate) use crate::builtins::attr::{
     AttributeLookup, attr_error, attr_error_with_message, attr_error_with_obj,
@@ -702,7 +703,6 @@ pub use crate::builtins::json::*;
 #[cfg(all(feature = "stdlib_compression", target_arch = "wasm32"))]
 pub use crate::builtins::lzma::*;
 pub(crate) use crate::builtins::methods::*;
-pub use crate::builtins::module_table::molt_module_initialization_spec;
 pub use crate::builtins::modules::*;
 pub use crate::builtins::namespace_slots::{
     molt_global_slot_base, molt_global_slot_set, molt_static_cells_bind,

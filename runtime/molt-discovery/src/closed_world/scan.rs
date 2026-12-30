@@ -16,6 +16,7 @@
 //! definer's unit.
 
 use crate::SourceKind;
+use crate::symtable::BindingId;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
@@ -30,15 +31,16 @@ use crate::closed_world::partitions::{CallEvidence, ParameterClass, activation_p
 use crate::closed_world::regions::{
     RegionExtent, RegionPhase, execution_regions, visit_import_regions,
 };
-use crate::closed_world::scope::{ScopeId, ScopeKind};
+use crate::closed_world::scope::{ScopeId, ScopeKind, ScopeTree};
 use crate::closed_world::table::ModuleTable;
 use crate::closed_world::transfer::{
-    FromList, LoaderImportAnchor, MemberCall, ModuleEvaluation, SourceAttribute, SourceCall,
-    SourceClass, SourceElement, decorator_application, is_loaded,
+    FromList, LoaderImportAnchor, MemberCall, ModuleEvaluation, RuntimeValue, SourceAttribute,
+    SourceCall, SourceClass, SourceElement, decorator_application, is_loaded,
 };
 use crate::facts::result::DemandPhase;
 use crate::tree::{ImportMode, Node, NodeId, SourceKey, Tree};
 use crate::value::Scalar;
+use molt_codegen_abi::NameId;
 use molt_python_identity::{IdentityMask, PythonIdentity};
 
 /// The import context of the scanned module (`ModuleImportContext`).
@@ -569,7 +571,9 @@ pub struct UnitBody {
     /// Member reads of source values in the unit's region, in key order
     /// (`source_values.attributes`).
     pub attributes: Vec<SourceAttribute>,
-    pub(super) runtime_values: Vec<(SourceKey, molt_codegen_abi::RuntimeCallable)>,
+    pub(super) runtime_values: Vec<(SourceKey, RuntimeValue)>,
+    /// The imported names that can give a native import object.
+    pub(super) importer_names: Vec<NameId>,
     /// The member facts of each class statement executed in the unit's
     /// region, in key order.
     pub classes: Vec<SourceClass>,
@@ -1129,9 +1133,29 @@ pub fn scan_unit(
     // Execution admits providers only for reached syntax. The lowering
     // inventory below uses the same rules over all emitted regions.
     let mut providers = SyntaxProviders::default();
+    let mut pattern_reads = Vec::new();
     for node in executed {
-        providers.observe(tree.node(node));
+        let data = tree.node(node);
+        providers.observe(data);
+        // A class pattern reads each attribute that it names.
+        if let Node::MatchClass { kwd_attrs, .. } = data {
+            pattern_reads.extend(
+                kwd_attrs
+                    .iter()
+                    .filter_map(|name| super::importer_source(name)),
+            );
+        }
     }
+    pattern_reads.sort_unstable_by_key(|name| name.as_str());
+    out.importer_names = out
+        .bindings
+        .iter()
+        .filter_map(|binding| match &binding.member {
+            ImportedMember::Name(name) => super::importer_source(name),
+            ImportedMember::Module | ImportedMember::All => None,
+        })
+        .chain(pattern_reads)
+        .collect();
     out.imports.extend(providers.names());
     Some(UnitScan {
         body: Arc::new(out),
@@ -1177,6 +1201,8 @@ impl SyntaxProviders {
 pub struct ImportInventory {
     /// Additional candidates for packaging only. They never authorize a static import.
     witnesses: Vec<String>,
+    /// The packages whose `__all__` a called function reads.
+    witnessed_stars: Vec<String>,
     deferred: BTreeSet<SourceKey>,
     star_children: Option<Vec<String>>,
     pub sites: Vec<ImportSite>,
@@ -1208,7 +1234,15 @@ impl ImportInventory {
         let mut immediate = self.witnesses;
         let mut deferred = Vec::new();
         let mut statements = ImportPlan::proven(Vec::new());
-        let mut stars = Vec::new();
+        let mut stars: Vec<_> = self
+            .witnessed_stars
+            .into_iter()
+            .map(|owner| StarDemand {
+                owner,
+                statement: false,
+                deferred: false,
+            })
+            .collect();
         for site in self.sites {
             let dormant = self.deferred.contains(&site.source);
             if let Some(owners) = site.star_owners() {
@@ -1289,6 +1323,7 @@ impl ImportInventory {
         };
         let mut nodes = Vec::new();
         let mut reads = Vec::new();
+        let mut definitions = Vec::new();
         let track_lazy =
             extent == RegionExtent::ExecutedUnit && !table.scopes.deferred_globals.is_empty();
         visit_import_regions(
@@ -1301,6 +1336,9 @@ impl ImportInventory {
                 Node::Import { .. } | Node::ImportFrom { .. } | Node::Call { .. } => {
                     nodes.push(node)
                 }
+                Node::FunctionDef {
+                    is_async: false, ..
+                } if extent == RegionExtent::ExecutedUnit => definitions.push(node),
                 // The CFG distinguishes loads (including augmented targets) from stores.
                 Node::Name { id, .. }
                     if track_lazy && table.scopes.deferred_globals.contains(id.as_ref()) =>
@@ -1314,6 +1352,7 @@ impl ImportInventory {
         for read in reads {
             evaluation.reaching_imports(read, &mut forced);
         }
+        let called = called_bodies(tree, &mut evaluation, &table.scopes, definitions, &nodes);
         let mut projector = Projector {
             tree,
             projection: Projection::Inventory(extent),
@@ -1354,26 +1393,25 @@ impl ImportInventory {
                 }
                 continue;
             }
-            match tree.node(node) {
-                Node::Import { names, .. } => projector.import(names),
-                Node::ImportFrom {
-                    module,
-                    names,
-                    level,
-                    ..
-                } => {
-                    projector.import_from(node, module.as_deref(), names, *level);
-                }
-                Node::Call { .. } => projector.call_import(node),
-                _ => unreachable!("only import candidates were selected"),
-            }
+            projector.import_node(node);
         }
-        let mut sites = projector.out.sites;
+        let mut sites = std::mem::take(&mut projector.out.sites);
+        // A call can run its function's imports. They are files that the
+        // initializer may need, never a proof of what its names bind.
+        for node in called {
+            projector.import_node(node);
+        }
+        let mut witnessed_stars = Vec::new();
+        for site in std::mem::take(&mut projector.out.sites) {
+            witnessed_stars.extend(site.star_owners().unwrap_or_default().iter().cloned());
+            projector.out.imports.extend(site.plan.modules);
+        }
         // Evaluation order differs from spelling order for defaults, class
         // bodies and assignments. A stable sort keeps same-statement aliases.
         sites.sort_by_key(|site| (site.source.line, site.source.col));
         Self {
             witnesses: projector.out.imports,
+            witnessed_stars,
             deferred,
             sites,
             star_children: if extent == RegionExtent::ExecutedUnit
@@ -1397,6 +1435,85 @@ impl ImportInventory {
             },
         }
     }
+}
+
+/// The import candidates in the functions that the calls of an initializer can
+/// run, through the calls of those functions in turn. A call of a plain name is
+/// followed to each `def` that can be the value of that name, whichever scope
+/// binds it. The order of the statements is not read, so a rebound name gives
+/// all its definitions.
+///
+/// These calls run imports too, and are not followed:
+/// - a method, or any other callee that is not a plain name;
+/// - a `def` under a second name: an assignment, a parameter or a result;
+/// - the construction of a class;
+/// - a decorator, and a special method that an operation calls;
+/// - a lambda, and the body of an `async def`.
+///
+/// The result says which files a start can need. [`Ssa::initializer_call`]
+/// proves which definition a call reads, but only for a module-scope call
+/// without arguments, so it cannot give all these files.
+///
+/// [`Ssa::initializer_call`]: super::ssa::Ssa::initializer_call
+fn called_bodies(
+    tree: &Tree,
+    evaluation: &mut ModuleEvaluation<'_>,
+    scopes: &ScopeTree,
+    mut pending: Vec<NodeId>,
+    initializer: &[NodeId],
+) -> Vec<NodeId> {
+    let mut called: Vec<NodeId> = Vec::new();
+    // A called body can define a name that an earlier call reads, so each side
+    // of the join waits for the other.
+    let mut definitions: HashMap<BindingId, Vec<NodeId>> = HashMap::new();
+    let mut reads: HashSet<BindingId> = HashSet::new();
+    pending.extend_from_slice(initializer);
+    while let Some(node) = pending.pop() {
+        let mut bodies = Vec::new();
+        match tree.node(node) {
+            Node::FunctionDef { .. } => {
+                let Some(name) = scopes.symbols().written(node) else {
+                    continue;
+                };
+                if reads.contains(&name) {
+                    bodies.push(node);
+                } else {
+                    definitions.entry(name).or_default().push(node);
+                }
+            }
+            Node::Call { func, .. } if matches!(tree.node(*func), Node::Name { .. }) => {
+                for name in scopes.symbols().readable(*func) {
+                    reads.insert(name);
+                    bodies.extend(definitions.remove(&name).unwrap_or_default());
+                }
+            }
+            _ => {}
+        }
+        for definition in bodies {
+            let Node::FunctionDef { body, .. } = tree.node(definition) else {
+                unreachable!("only function definitions were selected");
+            };
+            let region =
+                execution_regions(tree, evaluation, body, false, scopes.annotation_execution);
+            for (node, phase) in region {
+                if phase != RegionPhase::Evaluate {
+                    continue;
+                }
+                match tree.node(node) {
+                    Node::Import { .. } | Node::ImportFrom { .. } => called.push(node),
+                    Node::Call { .. } => {
+                        called.push(node);
+                        pending.push(node);
+                    }
+                    Node::FunctionDef {
+                        is_async: false, ..
+                    } => pending.push(node),
+                    _ => {}
+                }
+            }
+        }
+    }
+    called
 }
 
 /// Possible module reads while lowering the selected source. These sites do
@@ -2948,6 +3065,22 @@ impl Projector<'_, '_, '_> {
                 bases: vec![base.clone()],
                 member: ImportedMember::of(member),
             });
+        }
+    }
+
+    fn import_node(&mut self, node: NodeId) {
+        match self.tree.node(node) {
+            Node::Import { names, .. } => self.import(names),
+            Node::ImportFrom {
+                module,
+                names,
+                level,
+                ..
+            } => {
+                self.import_from(node, module.as_deref(), names, *level);
+            }
+            Node::Call { .. } => self.call_import(node),
+            _ => unreachable!("only import candidates were selected"),
         }
     }
 

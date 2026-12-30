@@ -2,7 +2,9 @@
 #![allow(clippy::items_after_test_module)]
 
 use crate::BuiltinExc;
-use crate::builtins::attr::lookup_special_method;
+use crate::builtins::attr::{
+    DescriptorCallPolicy, SlotMethod, lookup_slot_method, lookup_special_method,
+};
 use crate::builtins::numbers::{index_bigint_integral_bits, index_integral_payload_bits};
 use crate::object::ops::as_float_extended;
 use crate::*;
@@ -557,6 +559,34 @@ fn typing_qualified_name(py: &PyToken<'_>, bits: u64) -> Result<Option<FormatOut
     rendered
 }
 
+/// Constant evaluators use the same type spelling as GenericAlias. A tuple
+/// here represents multiple constraints, including the empty tuple.
+pub(crate) fn format_typing_constant(py: &PyToken<'_>, bits: u64) -> u64 {
+    let Some(ptr) = obj_from_bits(bits)
+        .as_ptr()
+        .filter(|&ptr| unsafe { object_type_id(ptr) == TYPE_ID_TUPLE })
+    else {
+        return format_typing_argument(py, bits, true).into_bits(py);
+    };
+    let mut out = FormatBuffer::new();
+    out.push('(');
+    unsafe {
+        let _ = crate::object::seq_access::with_immutable_tuple_slice(ptr, |items| {
+            for (i, &item) in items.iter().enumerate() {
+                if i != 0 {
+                    out.push_str(", ");
+                }
+                out.push_output(py, format_typing_argument(py, item, true));
+                if exception_pending(py) {
+                    break;
+                }
+            }
+        });
+    }
+    out.push(')');
+    FormatOutput::from(out).into_bits(py)
+}
+
 fn format_generic_alias(_py: &PyToken<'_>, ptr: *mut u8) -> FormatOutput {
     unsafe {
         let origin_bits = generic_alias_origin_bits(ptr);
@@ -975,6 +1005,16 @@ pub(crate) unsafe fn invoke_format_method(
     }
 }
 
+/// The text of `slot_tp_repr` for a method that is absent on the object. It
+/// has the C name of the class, where `object.__repr__` adds the module.
+unsafe fn absent_repr(py: &PyToken<'_>, ptr: *mut u8) -> u64 {
+    let class = type_of_bits(py, MoltObject::from_ptr(ptr).bits());
+    let mut out = FormatBuffer::from("<");
+    out.push_bytes(&format_class_name_bytes(class));
+    out.push_str(&format!(" object at 0x{:x}>", ptr as usize));
+    FormatOutput::from(out).into_bits(py)
+}
+
 /// Resolve a formatting slot on the type and preserve binding/call failures.
 pub(crate) unsafe fn try_format_special_method_bits(
     py: &PyToken<'_>,
@@ -982,24 +1022,14 @@ pub(crate) unsafe fn try_format_special_method_bits(
     slot: crate::NameId,
 ) -> Option<u64> {
     unsafe {
-        let method =
-            match lookup_special_method(py, MoltObject::from_ptr(ptr).bits(), slot).into_result() {
-                Ok(Some(method)) => method,
-                Ok(None) => return None,
-                Err(()) => {
-                    // Only failed descriptor binding is suppressed by the pre-3.14 repr rule.
-                    if slot == crate::NameId::DunderRepr
-                        && !super::ops_sys::runtime_target_at_least(py, 3, 14)
-                    {
-                        clear_exception(py);
-                        return Some(object_repr_slot(
-                            py.attached_context(),
-                            MoltObject::from_ptr(ptr).bits(),
-                        ));
-                    }
-                    return Some(MoltObject::none().bits());
-                }
-            };
+        let receiver = MoltObject::from_ptr(ptr).bits();
+        let policy = DescriptorCallPolicy::of_slot(slot);
+        let method = match lookup_slot_method(py, receiver, slot, policy) {
+            Ok(SlotMethod::Found(method)) => method,
+            Ok(SlotMethod::Undeclared) => return None,
+            Ok(SlotMethod::Absent) => return Some(absent_repr(py, ptr)),
+            Err(()) => return Some(MoltObject::none().bits()),
+        };
         let slot = match slot {
             crate::NameId::DunderStr => molt_cpython_abi::slot_result::SlotResult::Str,
             crate::NameId::DunderRepr => molt_cpython_abi::slot_result::SlotResult::Repr,
@@ -1306,6 +1336,44 @@ unsafe fn try_subclass_str_or_repr_override(
     }
 }
 
+/// `_bootstrap._module_repr_from_spec` for a spec that has an origin but no
+/// location: a built-in module. The origin stands in parentheses.
+unsafe fn module_origin_repr(py: &PyToken<'_>, dictionary: *mut u8) -> Option<FormatOutput> {
+    use crate::builtins::exceptions::ExceptionValue;
+    let failed = || Some("".into());
+    let key = crate::NameId::DunderSpec.bits(py);
+    let spec = match unsafe { dict_get_in_place(py, dictionary, key) } {
+        Ok(Some(spec)) if !obj_from_bits(spec).is_none() => ExceptionValue::pin(py, spec),
+        Ok(_) => return None,
+        Err(()) => return failed(),
+    };
+    let read = |name: crate::NameId| {
+        crate::builtins::attributes::get_attr_name(py, spec.bits(), name.bits(py))
+            .map(|bits| ExceptionValue::adopt(py, bits))
+    };
+    let Ok(origin) = read(crate::NameId::Origin) else {
+        return failed();
+    };
+    if obj_from_bits(origin.bits()).is_none() {
+        return None;
+    }
+    let Ok(located) = read(crate::NameId::HasLocation) else {
+        return failed();
+    };
+    if is_truthy(py, obj_from_bits(located.bits())) {
+        return None;
+    }
+    let Ok(name) = read(crate::NameId::Name) else {
+        return failed();
+    };
+    let mut out = FormatBuffer::from("<module ");
+    out.push_str(&format_obj(py, obj_from_bits(name.bits())));
+    out.push_str(" (");
+    out.push_str(&format_obj_str(py, obj_from_bits(origin.bits())));
+    out.push_str(")>");
+    Some(out.into())
+}
+
 pub(crate) unsafe fn format_module_default(py: &PyToken<'_>, ptr: *mut u8) -> FormatOutput {
     unsafe {
         let Some(dictionary) = obj_from_bits(module_dict_bits(ptr)).as_ptr() else {
@@ -1315,6 +1383,11 @@ pub(crate) unsafe fn format_module_default(py: &PyToken<'_>, ptr: *mut u8) -> Fo
             Ok(name) => name.unwrap_or_else(|| b"?".to_vec()),
             Err(()) => return "".into(),
         };
+        if !exception_pending(py)
+            && let Some(text) = module_origin_repr(py, dictionary)
+        {
+            return text;
+        }
         let mut out = FormatBuffer::from("<module '");
         out.push_bytes(&name);
         out.push('\'');

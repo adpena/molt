@@ -5,8 +5,10 @@ use super::{
     SourceInputError, SourceRevisions, SourceSearch, SourceView,
 };
 use crate::backend_process::syntax_facts::bind_image_source;
+use molt_discovery::NodeId;
 use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::flow::solve::{Access, Load, Loaded, SourceId, Sources, Use};
+use molt_discovery::pinned_class::PinnedClass;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -26,6 +28,10 @@ impl SourceDemand for ImageInput {
             package: self.package,
             analysis: &self.analysis,
         }
+    }
+
+    fn source(&self) -> &ProgramSource {
+        &self.source
     }
 
     fn reuse(
@@ -77,6 +83,7 @@ pub(crate) enum ImageProvider<'a> {
         support_roots: &'a [String],
         is_package: bool,
         stdlib: bool,
+        pinned_classes: &'a [(NodeId, PinnedClass)],
     },
     Namespace(&'a [PathBuf]),
     RuntimeOnly,
@@ -113,6 +120,7 @@ where
                 support_roots: &source.view.support_roots,
                 filename: source.view.logical_filename.as_deref().unwrap_or(path),
                 is_package: source.input.package,
+                pinned_classes: &source.pinned_classes,
                 stdlib: stage
                     .sdk_sources
                     .source_root()

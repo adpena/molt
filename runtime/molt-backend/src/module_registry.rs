@@ -349,9 +349,13 @@ fn admit_catalog(catalog: ModuleRegistryCatalog) -> Result<ModuleRegistryIR, Reg
         });
         let has_body = row.init_symbol.is_some();
         let is_alias = matches!(kind, RegistryKind::Alias);
+        // `-m` gives the entry a target: the module that it runs by name.
+        let is_program_entry = matches!(kind, RegistryKind::Source)
+            && row.name == molt_codegen_abi::NameId::DunderMain.as_str();
         if parent != row.parent
             || flags.contains(RegistryFlag::HasBody) != has_body
-            || is_alias != row.alias_target.is_some()
+            || is_alias && row.alias_target.is_none()
+            || !is_alias && row.alias_target.is_some() && !is_program_entry
             || is_alias && has_body
             || matches!(kind, RegistryKind::NamespaceParent) && has_body
             || matches!(kind, RegistryKind::RuntimeBuiltin) && !has_body

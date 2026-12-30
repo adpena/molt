@@ -425,7 +425,7 @@ enter it:
 | --- | ---: | --- |
 | Locks (`_ModuleLock`, `_BlockingOnManager`, `_ImportLockContext`, `KeyedRef`) | 14 | `run_init_transaction` in `module_table.rs` |
 | Load steps (`_find_and_load`, `_load_unlocked`, `module_from_spec`, ...) | 10 | `molt_module_ensure`, then `dispatch_module_body` |
-| `ModuleSpec`, `spec_from_loader`, `spec_from_file_location` | 5 | `molt_module_initialization_spec` |
+| `ModuleSpec`, `spec_from_loader`, `spec_from_file_location` | 5 | `compiled_module_spec`, from the row of the module table |
 | `_handle_fromlist` | 1 | `molt_module_import_from` |
 | `BuiltinImporter`, `FrozenImporter`, `_requires_builtin` | 9 | A row of the module table, made at build time |
 | Path finder, file loaders and path helpers | 27 | The same row. The build finds and compiles the source. |
@@ -450,6 +450,20 @@ Each row closes when its program passes on the new solver.
 | `transfer/creation.rs:242-298` and `677-745`: `bound_class`, `bound_entry`, `module_may_bind`, `exported_classes`; `header_class` at `205` | The same store; the old class comes back |
 | `transfer/values.rs:1253-1275` | The same store |
 | `premise.rs:294-297`, `replaced_hooks` | `None` means "not stated", but reads as "not replaced"; the owner-scan path (`owner_scans/mod.rs:592-598`) never states it |
+| `namespace_graph.rs`, `premise` and the `ComputedMemberStore` arm of `add` | A store of a computed name on a receiver it cannot name: `def put(t): setattr(t, input(), 1)`, then `put(victim)`. It joins only the stores with a known name to the names that others write into `victim` |
+
+The last row is HF-1508: read on main b2a1de724c on 2026-12-25, not run. `verified_namespace_premises.md`
+puts a module object handed to a generic writer outside the contract, so the owner decides first whether it is a defect.
+`lane/discovery-cut` tried a repair. That lane also found routes that a flow of modules must follow. Main was not
+checked for them, so they are cases for the new solver's tests, not known defects. In each one `m` is a module, and code
+stores on it or calls it at the far end.
+
+- Inside another object: `put([m])`, a default `def f(t=[m])`, `use(*[m])`, `yield m`, `yield from`, `g.send(m)`.
+- Out of a globals mapping: `globals().get('m')`, `globals()[input()]`, `dict(globals())['m']`,
+  `for v in list(globals().values())`, `f.__globals__['m']`, `getattr(f, '__globals__')['m']`.
+- Writes through `f.__globals__`: `.update(...)`, `g |= {...}`, `.setdefault`, a saved `.__setitem__` or `.update`,
+  `dict.__setitem__(f.__globals__, ...)`.
+- A module that another module imports: `holder.held.load()`, `getattr(holder, input()).load()`.
 
 ### The first code, and what the review changed
 

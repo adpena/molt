@@ -1425,7 +1425,6 @@ fn module_export_projection_keeps_literal_order_and_rejects_exposure() {
     };
     use super::transfer::{CodeRebinding, ModuleEvaluation, UnitEntry, UnitPolicy};
 
-    let bootstrap = include_str!("../../../../src/molt/stdlib/_frozen_importlib_external.py");
     let known = |names: &[&str]| Known(names.iter().copied().map(Box::<str>::from).collect());
     let cases = [
         (
@@ -1436,7 +1435,10 @@ fn module_export_projection_keeps_literal_order_and_rejects_exposure() {
             "a=1\nb=2\n[(__all__ := ['a']) for _ in [1]]",
             Unknown(NonliteralOrConditionalBinding),
         ),
-        (bootstrap, Unknown(ObservableNamespace)),
+        (
+            "__all__ = ['a']\ncommit(globals())",
+            Unknown(ObservableNamespace),
+        ),
         ("pass", Absent),
         ("__all__ = ()", known(&[])),
         (
@@ -1511,11 +1513,12 @@ fn scan_uses_runtime_import_protocol_for_reached_canonical_calls() {
     use super::scan::{ModuleContext, ScanUnit, scan_unit};
     use super::transfer::{CodeRebinding, ModuleEvaluation, UnitEntry, UnitPolicy};
 
-    // The recorded Python module-init scan finds the source-owned
-    // __import__ call in the frozen bootstrap at module scope.
-    let bootstrap = include_str!("../../../../src/molt/stdlib/_frozen_importlib_external.py");
     let examples = [
-        (bootstrap, None, true),
+        (
+            "machinery = __import__('importlib.machinery', fromlist=('ModuleSpec',))",
+            None,
+            true,
+        ),
         ("import lib", None, false),
         ("def load(name):\n    return __import__(name)", None, false),
         (
@@ -1893,6 +1896,10 @@ fn contextual_import_witnesses_keep_runtime_binding() {
         (
             "    if gate:\n        leaf = replacement\n    loaded = importlib.import_module(f'x.{leaf}')\n    [leaf for item in replacement]\n    return loaded\n",
             &["x.y"][..],
+        ),
+        (
+            "    if gate:\n        leaf = replacement\n    return __import__(f'x.{leaf}', fromlist=['part'])\n",
+            &["x.y", "x.y.part"][..],
         ),
         (
             "    leaf = replacement\n    return importlib.import_module(f'x.{leaf}')\n",

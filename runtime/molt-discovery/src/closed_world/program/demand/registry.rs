@@ -105,7 +105,7 @@ impl SourceDemands {
         }
     }
 
-    fn bind_alias(&mut self, base: &str, target: Value, member: Option<Symbol>) {
+    pub(super) fn bind_alias(&mut self, base: &str, target: Value, member: Option<Symbol>) {
         let name = self.names.intern(base);
         // A reached registration can supply an import before or after its
         // static provider arrives. Keep both positive origins.

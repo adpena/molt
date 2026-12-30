@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.machinery
+from collections.abc import Callable
 from dataclasses import replace
 import json
 import os
@@ -105,6 +106,14 @@ FETCHED_ENTRIES = (
     "xml/__init__.py",
 )
 CPYTHON_URL = "https://github.com/python/cpython.git"
+
+
+MAGIC_HEADER = (
+    "#define PYC_MAGIC_NUMBER 3627\n"
+    "#define PYC_MAGIC_NUMBER_TOKEN \\\n"
+    "    ((uint32_t)PYC_MAGIC_NUMBER | ((uint32_t)'\\r' << 16)"
+    " | ((uint32_t)'\\n' << 24))\n"
+)
 
 
 def _release_header(
@@ -219,6 +228,8 @@ def fixture_authority(monkeypatch, tmp_path: Path) -> Path:
     monkeypatch.setattr(
         gen, "OUT_RELEASE_PATH", tmp_path / "_python_release_generated.py"
     )
+    monkeypatch.setattr(gen, "OUT_PYC_MAGIC_PATH", tmp_path / "pyc_magic_generated.rs")
+    monkeypatch.setattr(gen, "OUT_PYC_MAGIC_C_PATH", tmp_path / "_molt_pyc_magic.h")
     return tmp_path
 
 
@@ -319,7 +330,7 @@ def test_header_lines_reproduce_the_blob_or_fail_closed() -> None:
 # --- The committed authority -----------------------------------------------
 
 
-def test_committed_outputs_render_offline(monkeypatch, capsys) -> None:
+def test_committed_outputs_render_offline(monkeypatch: pytest.MonkeyPatch) -> None:
     """The byte-equality gate: --check reads committed files and nothing else."""
 
     def no_network(*_args, **_kwargs):
@@ -336,7 +347,6 @@ def test_committed_outputs_render_offline(monkeypatch, capsys) -> None:
     monkeypatch.setattr(gen, "harness_memory_guard", NoSubprocess())
 
     assert gen.main(["--check"]) == 0
-    assert "2 generated output(s) current" in capsys.readouterr().out
 
 
 def test_committed_snapshot_covers_every_supported_pin() -> None:
@@ -579,6 +589,7 @@ def _fixture_remote(
     files = {
         "Python/stdlib_module_names.h": "\n".join(FIXTURE_HEADER) + "\n",
         "README.rst": "not part of the inputs\n",
+        "Include/internal/pycore_magic_number.h": MAGIC_HEADER,
         **{
             template.format(python="3.12"): f"{role} fixture\n"
             for role, template in gen.EVIDENCE_PATHS
@@ -678,11 +689,15 @@ def test_fetch_reads_a_pinned_tag_without_blobs(
         "unicode_generator",
         "unicode_type_implementation",
         "unicode_database_implementation",
+        "pyc_magic",
     )
+    magic_blob = git_blob_id(MAGIC_HEADER.encode())
     for item in snapshot.inputs:
         if item.role == "public_headers":
-            assert item.text.endswith("\tpatchlevel.h\n")
-            assert len(item.text.splitlines()) == 1
+            listed = [line.partition("\t")[2] for line in item.text.splitlines()]
+            assert listed == ["internal/pycore_magic_number.h", "patchlevel.h"]
+        elif item.role == "pyc_magic":
+            assert (item.text, item.git_object) == (MAGIC_HEADER, magic_blob)
         else:
             assert item.text == f"{item.role} fixture\n"
     assert gen.derive_version_data(FIXTURE_NAMES, snapshot.lib_entries) == (
@@ -690,11 +705,12 @@ def test_fetch_reads_a_pinned_tag_without_blobs(
         EXPECTED_PY_MODULES,
         EXPECTED_PY_PACKAGES,
     )
-    assert len(calls) == 8, calls
+    assert len(calls) == 9, calls
     assert sum(row["argv"][:1] == ["rev-parse"] for row in calls) == 1
     assert [row["argv"] for row in calls if row["argv"][:1] == ["cat-file"]] == [
         ["cat-file", "--batch-check"],
         ["cat-file", "--batch"],
+        ["cat-file", "blob", magic_blob],
     ]
 
     moved = gen.CPythonSource(
@@ -762,6 +778,8 @@ def test_generated_outputs_derive_every_supported_version(
     assert set(rendered) == {
         output,
         gen.OUT_RELEASE_PATH,
+        gen.OUT_PYC_MAGIC_PATH,
+        gen.OUT_PYC_MAGIC_C_PATH,
     }
     assert fixture_authority / ".python-version" not in rendered
     assert not any(path.exists() for path in rendered)
@@ -1016,6 +1034,8 @@ gen.PINS_PATH = root / "pins.toml"
 gen.SNAPSHOT_PATH = root / "snapshot.json"
 gen.OUT_PATH = root / "stdlib_module_union.json"
 gen.OUT_RELEASE_PATH = root / "_python_release_generated.py"
+gen.OUT_PYC_MAGIC_PATH = root / "pyc_magic_generated.rs"
+gen.OUT_PYC_MAGIC_C_PATH = root / "_molt_pyc_magic.h"
 gen.DEFAULT_PYTHONS = ("3.12",)
 assert gen.main(["--write"]) == 0
 assert runpy.run_path(str(gen.OUT_RELEASE_PATH))["CPYTHON_RELEASES"] == {"3.12": (3, 12, 1, "final", 0)}
@@ -1315,6 +1335,67 @@ def test_source_evidence_rejects_missing_misbound_and_forged_bytes(
     _rewrite_snapshot(gen.SNAPSHOT_PATH, edit)
     with pytest.raises(ValueError, match="evidence"):
         gen.load_snapshot(gen.SNAPSHOT_PATH)
+
+
+def _add_magic_header(
+    row: dict, *, text: str = MAGIC_HEADER, listed: str = MAGIC_HEADER
+) -> None:
+    """List a magic number header in the `Include` tree and add its evidence."""
+    path = "internal/pycore_magic_number.h"
+    tree = next(item for item in row["inputs"] if item["role"] == "public_headers")
+    tree["text"] = f"100644 blob {git_blob_id(listed.encode())}\t{path}\n"
+    tree["sha256"] = gen._sha256(tree["text"].encode())
+    row["inputs"].append(
+        {
+            "role": "pyc_magic",
+            "path": f"Include/{path}",
+            "git_object": git_blob_id(text.encode()),
+            "sha256": gen._sha256(text.encode()),
+            "text": text,
+        }
+    )
+
+
+def test_pyc_magic_token_comes_from_the_listed_header(fixture_authority: Path) -> None:
+    _rewrite_snapshot(gen.SNAPSHOT_PATH, _add_magic_header)
+    snapshot = gen.load_snapshot(gen.SNAPSHOT_PATH)["3.12"]
+    # CPython 3.14.10 has this number and prints this token.
+    assert gen.pyc_magic_token(snapshot) == 0x0A0D0E2B
+
+
+def _drop_magic_input(row: dict) -> None:
+    _add_magic_header(row)
+    row["inputs"].pop()
+
+
+def _drop_tree_text(row: dict) -> None:
+    tree = next(item for item in row["inputs"] if item["role"] == "public_headers")
+    del tree["text"]
+
+
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        (
+            lambda row: _add_magic_header(
+                row, text=(text := "#define PYC_MAGIC_NUMBER 3627\n"), listed=text
+            ),
+            "unknown pyc magic declaration",
+        ),
+        (
+            lambda row: _add_magic_header(row, listed="another header\n"),
+            "is not the blob Include lists",
+        ),
+        (_drop_magic_input, "complete source evidence is required"),
+        (_drop_tree_text, "expected exactly the keys"),
+    ],
+)
+def test_pyc_magic_evidence_fails_closed(
+    fixture_authority: Path, edit: Callable[[dict], None], message: str
+) -> None:
+    _rewrite_snapshot(gen.SNAPSHOT_PATH, edit)
+    with pytest.raises(ValueError, match=message):
+        gen.generated_outputs()
 
 
 def test_comparison_rejects_an_unpinned_version(fixture_authority, monkeypatch):

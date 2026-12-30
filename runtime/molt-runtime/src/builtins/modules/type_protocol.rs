@@ -156,7 +156,6 @@ pub(crate) fn molt_module_type_new_attached_body(
             py,
             builtin_classes(py).module,
             args.first().copied(),
-            "module",
         ) else {
             return MoltObject::none().bits();
         };

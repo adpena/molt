@@ -1,0 +1,470 @@
+{
+ "3.12.16": {
+  "source_sha256": "e6ad72f3f0f9b65c99ab52598cd02ab748511dcdce1dd51f18dace9be9a680c6",
+  "classes": {
+   "PathFinder": {
+    "header": "ccaaa145b7d02fd8eef98132036be4c58474c79f25cc344f64879409c990bc85",
+    "members": [
+     [
+      "__doc__",
+      "9747013211ccd677fbb96dcb2aeff6b0c37436c2bd518ba7630974db682c9b31"
+     ],
+     [
+      "invalidate_caches",
+      "aef44ab59c110c596499f5a6d123b102756a189325fc8c78ed5e034a9985b756"
+     ],
+     [
+      "_path_hooks",
+      "abfc34d95162b8dadd9a9150d791f88490817304f21349253388a7b58c495903"
+     ],
+     [
+      "_path_importer_cache",
+      "8723c467bcb029b60b09e3085c970c38eacb57387e4b5e17de532123fe9fc89e"
+     ],
+     [
+      "_get_spec",
+      "749093a884f71f989ccfd6ba93ba975cf83713fb4d578918ea96bf52f763866c"
+     ],
+     [
+      "find_spec",
+      "66afcd76ff37abf798c281408866d20c769a69035ee743c94c07a56261d0147c"
+     ],
+     [
+      "find_distributions",
+      "a4fb7e0544233358c887670afe7b8da6e94380a71d10bd817a21010628263fe0"
+     ]
+    ],
+    "constants": {
+     "__doc__": "Meta path finder for sys.path and package __path__ attributes."
+    },
+    "first_line": 1438,
+    "static_attributes": [],
+    "functions": {
+     "invalidate_caches": [
+      "StaticMethod",
+      "Call the invalidate_caches() method on all path entry finders\n        stored in sys.path_importer_caches (where implemented)."
+     ],
+     "_path_hooks": [
+      "StaticMethod",
+      "Search sys.path_hooks for a finder for 'path'."
+     ],
+     "_path_importer_cache": [
+      "ClassMethod",
+      "Get the finder for the path entry from sys.path_importer_cache.\n\n        If the path entry is not in the cache, find the appropriate finder\n        and cache it. If no finder is available, store None.\n\n        "
+     ],
+     "_get_spec": [
+      "ClassMethod",
+      "Find the loader or namespace_path for this module/package name."
+     ],
+     "find_spec": [
+      "ClassMethod",
+      "Try to find a spec for 'fullname' on sys.path or 'path'.\n\n        The search is based on sys.path_hooks and sys.path_importer_cache.\n        "
+     ],
+     "find_distributions": [
+      "StaticMethod",
+      "\n        Find distributions.\n\n        Return an iterable of all Distribution instances capable of\n        loading the metadata for packages matching ``context.name``\n        (or all names if ``None`` indicated) along the paths in the list\n        of directories ``context.path``.\n        "
+     ]
+    }
+   },
+   "_LoaderBasics": {
+    "header": "e47a9fc8d1c7b43703621569e738d782dfdda109a2448f47537004a5fdb3bd42",
+    "members": [
+     [
+      "__doc__",
+      "63ca9083334e1f17f42607e94b0c3f06a44010c4024815adddd0410c2080dbd7"
+     ],
+     [
+      "is_package",
+      "068b91747c8cb410db8ccd2320d08b60279c7929832f7cb77b4307469bcb5f10"
+     ],
+     [
+      "create_module",
+      "18a01d68a9ff229dbfb0a605d3db969bc428f50041749b38e2b8222414f5c805"
+     ],
+     [
+      "exec_module",
+      "a863a7016c2ff237b3a5a007e46a2c52bff6b13d45b59d57ea3b58797898ba2e"
+     ],
+     [
+      "load_module",
+      "f5c40fa646062d11632e4ae24dfb73f86c12df4eabfb5cef86bd522f9d1ac9fa"
+     ]
+    ],
+    "constants": {
+     "__doc__": "Base class of common code needed by both SourceLoader and\n    SourcelessFileLoader."
+    },
+    "first_line": 977,
+    "static_attributes": [],
+    "functions": {
+     "is_package": [
+      "Function",
+      "Concrete implementation of InspectLoader.is_package by checking if\n        the path returned by get_filename has a filename of '__init__.py'."
+     ],
+     "create_module": [
+      "Function",
+      "Use default semantics for module creation."
+     ],
+     "exec_module": [
+      "Function",
+      "Execute the module."
+     ],
+     "load_module": [
+      "Function",
+      "This method is deprecated."
+     ]
+    }
+   }
+  }
+ },
+ "3.13.18": {
+  "source_sha256": "283ca9ae00bd7758aa006df9be93f4b6b8d3228e3509f662cf54b1518797fbde",
+  "classes": {
+   "PathFinder": {
+    "header": "ccaaa145b7d02fd8eef98132036be4c58474c79f25cc344f64879409c990bc85",
+    "members": [
+     [
+      "__doc__",
+      "9747013211ccd677fbb96dcb2aeff6b0c37436c2bd518ba7630974db682c9b31"
+     ],
+     [
+      "invalidate_caches",
+      "0e31d21a5568b0d08d1f66b509e5060c7eff72ee9229f171e67781eaac33bf5d"
+     ],
+     [
+      "_path_hooks",
+      "abfc34d95162b8dadd9a9150d791f88490817304f21349253388a7b58c495903"
+     ],
+     [
+      "_path_importer_cache",
+      "8723c467bcb029b60b09e3085c970c38eacb57387e4b5e17de532123fe9fc89e"
+     ],
+     [
+      "_get_spec",
+      "749093a884f71f989ccfd6ba93ba975cf83713fb4d578918ea96bf52f763866c"
+     ],
+     [
+      "find_spec",
+      "66afcd76ff37abf798c281408866d20c769a69035ee743c94c07a56261d0147c"
+     ],
+     [
+      "find_distributions",
+      "a4fb7e0544233358c887670afe7b8da6e94380a71d10bd817a21010628263fe0"
+     ]
+    ],
+    "constants": {
+     "__doc__": "Meta path finder for sys.path and package __path__ attributes."
+    },
+    "first_line": 1466,
+    "static_attributes": [],
+    "functions": {
+     "invalidate_caches": [
+      "StaticMethod",
+      "Call the invalidate_caches() method on all path entry finders\nstored in sys.path_importer_cache (where implemented)."
+     ],
+     "_path_hooks": [
+      "StaticMethod",
+      "Search sys.path_hooks for a finder for 'path'."
+     ],
+     "_path_importer_cache": [
+      "ClassMethod",
+      "Get the finder for the path entry from sys.path_importer_cache.\n\nIf the path entry is not in the cache, find the appropriate finder\nand cache it. If no finder is available, store None.\n\n"
+     ],
+     "_get_spec": [
+      "ClassMethod",
+      "Find the loader or namespace_path for this module/package name."
+     ],
+     "find_spec": [
+      "ClassMethod",
+      "Try to find a spec for 'fullname' on sys.path or 'path'.\n\nThe search is based on sys.path_hooks and sys.path_importer_cache.\n"
+     ],
+     "find_distributions": [
+      "StaticMethod",
+      "\nFind distributions.\n\nReturn an iterable of all Distribution instances capable of\nloading the metadata for packages matching ``context.name``\n(or all names if ``None`` indicated) along the paths in the list\nof directories ``context.path``.\n"
+     ]
+    }
+   },
+   "_LoaderBasics": {
+    "header": "e47a9fc8d1c7b43703621569e738d782dfdda109a2448f47537004a5fdb3bd42",
+    "members": [
+     [
+      "__doc__",
+      "63ca9083334e1f17f42607e94b0c3f06a44010c4024815adddd0410c2080dbd7"
+     ],
+     [
+      "is_package",
+      "068b91747c8cb410db8ccd2320d08b60279c7929832f7cb77b4307469bcb5f10"
+     ],
+     [
+      "create_module",
+      "18a01d68a9ff229dbfb0a605d3db969bc428f50041749b38e2b8222414f5c805"
+     ],
+     [
+      "exec_module",
+      "a863a7016c2ff237b3a5a007e46a2c52bff6b13d45b59d57ea3b58797898ba2e"
+     ],
+     [
+      "load_module",
+      "f5c40fa646062d11632e4ae24dfb73f86c12df4eabfb5cef86bd522f9d1ac9fa"
+     ]
+    ],
+    "constants": {
+     "__doc__": "Base class of common code needed by both SourceLoader and\nSourcelessFileLoader."
+    },
+    "first_line": 1005,
+    "static_attributes": [],
+    "functions": {
+     "is_package": [
+      "Function",
+      "Concrete implementation of InspectLoader.is_package by checking if\nthe path returned by get_filename has a filename of '__init__.py'."
+     ],
+     "create_module": [
+      "Function",
+      "Use default semantics for module creation."
+     ],
+     "exec_module": [
+      "Function",
+      "Execute the module."
+     ],
+     "load_module": [
+      "Function",
+      "This method is deprecated."
+     ]
+    }
+   }
+  }
+ },
+ "3.14.10": {
+  "source_sha256": "2740a0b98f64ebee8347fb723b3863a7851161e1f136a6e968f010a9321ed90e",
+  "classes": {
+   "PathFinder": {
+    "header": "ccaaa145b7d02fd8eef98132036be4c58474c79f25cc344f64879409c990bc85",
+    "members": [
+     [
+      "__doc__",
+      "9747013211ccd677fbb96dcb2aeff6b0c37436c2bd518ba7630974db682c9b31"
+     ],
+     [
+      "invalidate_caches",
+      "0e31d21a5568b0d08d1f66b509e5060c7eff72ee9229f171e67781eaac33bf5d"
+     ],
+     [
+      "_path_hooks",
+      "abfc34d95162b8dadd9a9150d791f88490817304f21349253388a7b58c495903"
+     ],
+     [
+      "_path_importer_cache",
+      "0e922106f525354566e08480787e43ad86f82b22d535b6088a2f29a17a5cb1e6"
+     ],
+     [
+      "_get_spec",
+      "749093a884f71f989ccfd6ba93ba975cf83713fb4d578918ea96bf52f763866c"
+     ],
+     [
+      "find_spec",
+      "66afcd76ff37abf798c281408866d20c769a69035ee743c94c07a56261d0147c"
+     ],
+     [
+      "find_distributions",
+      "a4fb7e0544233358c887670afe7b8da6e94380a71d10bd817a21010628263fe0"
+     ]
+    ],
+    "constants": {
+     "__doc__": "Meta path finder for sys.path and package __path__ attributes."
+    },
+    "first_line": 1202,
+    "static_attributes": [],
+    "functions": {
+     "invalidate_caches": [
+      "StaticMethod",
+      "Call the invalidate_caches() method on all path entry finders\nstored in sys.path_importer_cache (where implemented)."
+     ],
+     "_path_hooks": [
+      "StaticMethod",
+      "Search sys.path_hooks for a finder for 'path'."
+     ],
+     "_path_importer_cache": [
+      "ClassMethod",
+      "Get the finder for the path entry from sys.path_importer_cache.\n\nIf the path entry is not in the cache, find the appropriate finder\nand cache it. If no finder is available, store None.\n\n"
+     ],
+     "_get_spec": [
+      "ClassMethod",
+      "Find the loader or namespace_path for this module/package name."
+     ],
+     "find_spec": [
+      "ClassMethod",
+      "Try to find a spec for 'fullname' on sys.path or 'path'.\n\nThe search is based on sys.path_hooks and sys.path_importer_cache.\n"
+     ],
+     "find_distributions": [
+      "StaticMethod",
+      "\nFind distributions.\n\nReturn an iterable of all Distribution instances capable of\nloading the metadata for packages matching ``context.name``\n(or all names if ``None`` indicated) along the paths in the list\nof directories ``context.path``.\n"
+     ]
+    }
+   },
+   "_LoaderBasics": {
+    "header": "e47a9fc8d1c7b43703621569e738d782dfdda109a2448f47537004a5fdb3bd42",
+    "members": [
+     [
+      "__doc__",
+      "63ca9083334e1f17f42607e94b0c3f06a44010c4024815adddd0410c2080dbd7"
+     ],
+     [
+      "is_package",
+      "068b91747c8cb410db8ccd2320d08b60279c7929832f7cb77b4307469bcb5f10"
+     ],
+     [
+      "create_module",
+      "18a01d68a9ff229dbfb0a605d3db969bc428f50041749b38e2b8222414f5c805"
+     ],
+     [
+      "exec_module",
+      "a863a7016c2ff237b3a5a007e46a2c52bff6b13d45b59d57ea3b58797898ba2e"
+     ],
+     [
+      "load_module",
+      "f5c40fa646062d11632e4ae24dfb73f86c12df4eabfb5cef86bd522f9d1ac9fa"
+     ]
+    ],
+    "constants": {
+     "__doc__": "Base class of common code needed by both SourceLoader and\nSourcelessFileLoader."
+    },
+    "first_line": 741,
+    "static_attributes": [],
+    "functions": {
+     "is_package": [
+      "Function",
+      "Concrete implementation of InspectLoader.is_package by checking if\nthe path returned by get_filename has a filename of '__init__.py'."
+     ],
+     "create_module": [
+      "Function",
+      "Use default semantics for module creation."
+     ],
+     "exec_module": [
+      "Function",
+      "Execute the module."
+     ],
+     "load_module": [
+      "Function",
+      "This method is deprecated."
+     ]
+    }
+   }
+  }
+ },
+ "3.15.2": {
+  "source_sha256": "12645e50f67f8743825adc03c129429c9e4ee99e7d679c2410e6d2fc045327ac",
+  "classes": {
+   "PathFinder": {
+    "header": "ccaaa145b7d02fd8eef98132036be4c58474c79f25cc344f64879409c990bc85",
+    "members": [
+     [
+      "__doc__",
+      "9747013211ccd677fbb96dcb2aeff6b0c37436c2bd518ba7630974db682c9b31"
+     ],
+     [
+      "invalidate_caches",
+      "5d22d5756e0cc59e09053edbc7bec3b898580a00a6049a1ef679ceed230ea24f"
+     ],
+     [
+      "_path_hooks",
+      "abfc34d95162b8dadd9a9150d791f88490817304f21349253388a7b58c495903"
+     ],
+     [
+      "_path_importer_cache",
+      "0e922106f525354566e08480787e43ad86f82b22d535b6088a2f29a17a5cb1e6"
+     ],
+     [
+      "_get_spec",
+      "749093a884f71f989ccfd6ba93ba975cf83713fb4d578918ea96bf52f763866c"
+     ],
+     [
+      "find_spec",
+      "8f6f620bbaafa5bd31f11b61e727f35edc42e79aa7d31d8e65530534f537a428"
+     ],
+     [
+      "discover",
+      "9973fc5f2cb08d1df06830ab953233b286e43c3fe1cdb8918ef5f99d40e4a5a6"
+     ],
+     [
+      "find_distributions",
+      "a4fb7e0544233358c887670afe7b8da6e94380a71d10bd817a21010628263fe0"
+     ]
+    ],
+    "constants": {
+     "__doc__": "Meta path finder for sys.path and package __path__ attributes."
+    },
+    "first_line": 1180,
+    "static_attributes": [],
+    "functions": {
+     "invalidate_caches": [
+      "StaticMethod",
+      "Call the invalidate_caches() method on all path entry finders\nstored in sys.path_importer_cache (where implemented)."
+     ],
+     "_path_hooks": [
+      "StaticMethod",
+      "Search sys.path_hooks for a finder for 'path'."
+     ],
+     "_path_importer_cache": [
+      "ClassMethod",
+      "Get the finder for the path entry from sys.path_importer_cache.\n\nIf the path entry is not in the cache, find the appropriate finder\nand cache it. If no finder is available, store None.\n\n"
+     ],
+     "_get_spec": [
+      "ClassMethod",
+      "Find the loader or namespace_path for this module/package name."
+     ],
+     "find_spec": [
+      "ClassMethod",
+      "Try to find a spec for 'fullname' on sys.path or 'path'.\n\nThe search is based on sys.path_hooks and sys.path_importer_cache.\n"
+     ],
+     "discover": [
+      "ClassMethod",
+      null
+     ],
+     "find_distributions": [
+      "StaticMethod",
+      "\nFind distributions.\n\nReturn an iterable of all Distribution instances capable of\nloading the metadata for packages matching ``context.name``\n(or all names if ``None`` indicated) along the paths in the list\nof directories ``context.path``.\n"
+     ]
+    }
+   },
+   "_LoaderBasics": {
+    "header": "e47a9fc8d1c7b43703621569e738d782dfdda109a2448f47537004a5fdb3bd42",
+    "members": [
+     [
+      "__doc__",
+      "63ca9083334e1f17f42607e94b0c3f06a44010c4024815adddd0410c2080dbd7"
+     ],
+     [
+      "is_package",
+      "068b91747c8cb410db8ccd2320d08b60279c7929832f7cb77b4307469bcb5f10"
+     ],
+     [
+      "create_module",
+      "18a01d68a9ff229dbfb0a605d3db969bc428f50041749b38e2b8222414f5c805"
+     ],
+     [
+      "exec_module",
+      "a863a7016c2ff237b3a5a007e46a2c52bff6b13d45b59d57ea3b58797898ba2e"
+     ]
+    ],
+    "constants": {
+     "__doc__": "Base class of common code needed by both SourceLoader and\nSourcelessFileLoader."
+    },
+    "first_line": 729,
+    "static_attributes": [],
+    "functions": {
+     "is_package": [
+      "Function",
+      "Concrete implementation of InspectLoader.is_package by checking if\nthe path returned by get_filename has a filename of '__init__.py'."
+     ],
+     "create_module": [
+      "Function",
+      "Use default semantics for module creation."
+     ],
+     "exec_module": [
+      "Function",
+      "Execute the module."
+     ]
+    }
+   }
+  }
+ }
+}

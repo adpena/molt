@@ -10,8 +10,15 @@ use registry::ModuleSelections;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
+mod runtime_reach;
+mod sites;
+
+use molt_codegen_abi::RuntimeRoot;
+
+use self::runtime_reach::ImporterReach;
+use self::sites::{Selectors, Site, SiteCall, SiteKey, Sites};
 use super::ProgramSource;
-use super::demand_flow::{Callable, CallableFlow, Contribution, Origin, Use, Value};
+use super::demand_flow::{Callable, CallableFlow, Contribution, NamespaceView, Origin, Use, Value};
 use super::publication::InitializerPublication;
 use super::{
     CatalogModules, CatalogReads, LocalScans, ModuleDiscovery, ModuleId, OwnedSourceIdentity,
@@ -19,7 +26,9 @@ use super::{
     ProgramScanCache, ReachedProgram, ReachedState,
 };
 use crate::SourceKey;
-use crate::catalog_generated::{DemandPhase, ElementProtocol, IMPORT_CALLABLE_IDENTITIES};
+use crate::catalog_generated::{
+    BUILTINS_MODULE_NAME, DemandPhase, ElementProtocol, IMPORT_CALLABLE_IDENTITIES,
+};
 use crate::closed_world::partitions::{ParameterClass, UNMATCHED_ARGUMENT};
 use crate::closed_world::premise::{CallbackWritable, PolicyReads};
 use crate::closed_world::scan::{
@@ -238,149 +247,6 @@ pub(super) struct MemberDispatch {
     /// `super()` of this class: a class that comes after it supplies the
     /// member, never the class itself.
     after: Option<Callable>,
-}
-
-/// Keep the scan's canonical argument row, including the member name
-/// for descriptor dispatch. A direct call never aliases a member call.
-#[derive(PartialEq, Eq, Hash)]
-enum SiteCall {
-    Direct(Arc<SourceCall>),
-    Member(Arc<MemberCall>),
-}
-
-impl std::ops::Deref for SiteCall {
-    type Target = SourceCall;
-    fn deref(&self) -> &Self::Target {
-        match self {
-            Self::Direct(call) => call,
-            Self::Member(row) => &row.call,
-        }
-    }
-}
-
-/// A call site: one syntactic call in one module, as a direct or a
-/// member call. Every scan of the enclosing body, ordinary or contextual,
-/// finds the same site.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct SiteKey {
-    module: ModuleId,
-    owner: SourceKey,
-    member: bool,
-}
-
-/// What one scan of the enclosing body found at a site: its argument
-/// facts and import effects. Scans under different contexts may differ.
-#[derive(PartialEq, Eq, Hash)]
-struct Variant {
-    call: SiteCall,
-    imports: Box<[Arc<ImportEffect>]>,
-}
-
-type Selectors = Box<[Option<Selector>]>;
-
-struct Site {
-    module: ModuleId,
-    owner: SourceKey,
-    callee: Value,
-    /// The argument syntax, the same in every variant.
-    selectors: Id<Selectors>,
-    variants: indexmap::IndexSet<Variant>,
-    /// The callees the site entered, with their binding, in order.
-    edges: Vec<(Callable, Binding)>,
-    /// The imported identities the site's callee value delivered.
-    imported: Vec<PythonIdentity>,
-}
-
-impl Site {
-    fn variant(&self, variant: usize) -> &Variant {
-        self.variants.get_index(variant).expect("site variant")
-    }
-
-    /// Any variant: for the facts every variant shares.
-    fn call(&self) -> &SiteCall {
-        &self.variant(0).call
-    }
-}
-
-/// What `Sites::register` found new.
-struct Registered {
-    site: usize,
-    variant: usize,
-    new_site: bool,
-}
-
-#[derive(Default)]
-struct Sites {
-    rows: indexmap::IndexMap<SiteKey, Site>,
-    selectors: Interner<Selectors>,
-}
-
-impl Sites {
-    /// Join a scan's row to its site. `None` when the scan did not reach
-    /// the call or the site already holds the same variant.
-    fn register(
-        &mut self,
-        module: ModuleId,
-        call: SiteCall,
-        scan: &DemandInput,
-        callee: impl FnOnce(usize) -> Value,
-    ) -> Option<Registered> {
-        if scan.reached_call_sites.binary_search(&call.owner).is_err() {
-            return None;
-        }
-        let imports = scan
-            .call_imports
-            .iter()
-            .filter(|row| row.source == call.owner)
-            .cloned()
-            .collect();
-        let key = SiteKey {
-            module,
-            owner: call.owner,
-            member: matches!(call, SiteCall::Member(_)),
-        };
-        let selectors = self.selectors.intern(
-            call.arguments
-                .iter()
-                .map(|(selector, _, _)| selector.clone())
-                .collect(),
-        );
-        let entry = self.rows.entry(key);
-        let site = entry.index();
-        let new_site = matches!(entry, indexmap::map::Entry::Vacant(_));
-        let row = entry.or_insert_with(|| Site {
-            module,
-            owner: key.owner,
-            callee: callee(site),
-            selectors,
-            variants: indexmap::IndexSet::new(),
-            edges: Vec::new(),
-            imported: Vec::new(),
-        });
-        debug_assert!(row.selectors == selectors, "a site's argument syntax");
-        let (variant, new_variant) = row.variants.insert_full(Variant { call, imports });
-        new_variant.then_some(Registered {
-            site,
-            variant,
-            new_site,
-        })
-    }
-
-    fn binding(&self, id: usize, target: Callable, binding: Binding) -> BindingKey {
-        BindingKey {
-            target,
-            binding,
-            selectors: self.get(id).selectors,
-        }
-    }
-
-    fn get(&self, id: usize) -> &Site {
-        self.rows.get_index(id).expect("registered call site").1
-    }
-
-    fn get_mut(&mut self, id: usize) -> &mut Site {
-        self.rows.get_index_mut(id).expect("registered call site").1
-    }
 }
 
 /// Why a class may have instances the pass does not see.
@@ -682,6 +548,8 @@ struct SourceDemands {
         Option<crate::string_set::StringSet>,
     )>,
     has_mapping_source: bool,
+    /// Element reads of unknown source values, each a row of its scan.
+    elements: Vec<(ModuleId, Arc<UnitBody>, usize)>,
     names: Symbols,
     /// Join module slots to program identities once as each immutable
     /// initializer enters this solve. Demand grows only by adding modules.
@@ -741,6 +609,10 @@ struct SourceDemands {
     /// Classes available for dispatch at reached member calls.
     live: HashSet<Callable>,
     escaped_modules: HashSet<ModuleId>,
+    /// Called importer entries whose object does not reach the program yet.
+    withheld: HashSet<molt_codegen_abi::RuntimeCallable>,
+    /// How a native import object can reach the program.
+    importer_reach: ImporterReach,
     opened_modules: HashSet<ModuleId>,
     module_implementers: HashMap<Symbol, HashSet<Callable>>,
     stores: Vec<(Symbol, Callable)>,
@@ -752,6 +624,10 @@ struct SourceDemands {
     /// reached later binds to them (`collect`).
     module_selects: ModuleSelections,
     registry_demands: BTreeMap<DemandPhase, SourceKey>,
+    /// Reached modules whose completion steps the runtime runs, and the
+    /// ones the program has not admitted the imports of yet.
+    completed: HashSet<RuntimeRoot>,
+    completions: Vec<(ModuleId, RuntimeRoot)>,
     /// Origins code the pass cannot follow may receive.
     escaped: HashSet<Callable>,
     /// Live classes some live class inherits from.
@@ -772,6 +648,7 @@ impl SourceDemands {
         providers: &HashMap<Symbol, ModuleId>,
     ) {
         self.unit_visits += 1;
+        self.observe_importers(scan);
         for &(call, effect) in &scan.unary_invocations {
             self.unary_invocations
                 .entry((module, call))
@@ -790,10 +667,7 @@ impl SourceDemands {
                     .register(Value::Source(module, source), Use::Forward(result));
             }
         }
-        for &(site, entry) in &scan.runtime_values {
-            self.flow
-                .produce(Value::Source(module, site), Origin::Runtime(entry));
-        }
+        self.observe_runtime_values(module, scan);
         for &(source, identities) in &scan.callables {
             for &identity in IMPORT_CALLABLE_IDENTITIES {
                 if identities.intersects(identity.mask()) {
@@ -925,7 +799,7 @@ impl SourceDemands {
         }
         // A `classmethod` or `staticmethod` descriptor's element row names
         // the functions it holds; its source is the member's origin.
-        for element in &scan.elements {
+        for (row, element) in scan.elements.iter().enumerate() {
             let binding = match element.protocol {
                 // Preserve mapping capabilities through the same operand
                 // and formal edges as positive callable origins. An unknown
@@ -961,6 +835,17 @@ impl SourceDemands {
                 ElementProtocol::Property => {
                     self.accessors
                         .extend(element.origins.iter().map(|&origin| (module, origin)));
+                    continue;
+                }
+                ElementProtocol::Subscript
+                | ElementProtocol::Iterate
+                | ElementProtocol::AsyncIterate => {
+                    let read = self.elements.len();
+                    self.elements.push((module, Arc::clone(&scan.body), row));
+                    for &owner in &element.origins {
+                        self.flow
+                            .register(Value::Source(module, owner), Use::Element(read));
+                    }
                     continue;
                 }
                 ElementProtocol::ClassMethod => Binding::Class,
@@ -1371,6 +1256,7 @@ impl SourceDemands {
         let row = self.sites.get(site);
         let edges = row.edges.clone();
         let imported = row.imported.clone();
+        let namespaces = row.namespaces.clone();
         for (function, binding) in edges {
             self.bind_operands(site, variant, function, binding);
             let key = self.sites.binding(site, function, binding);
@@ -1380,6 +1266,9 @@ impl SourceDemands {
         }
         for identity in imported {
             self.deliver_imports(site, variant, identity);
+        }
+        for view in namespaces {
+            self.deliver_namespace(site, variant, view);
         }
     }
 
@@ -1688,6 +1577,7 @@ impl SourceDemands {
                 self.hold_text(&members, id);
             }
         }
+        self.complete_fresh(&members, &by_name, &fresh);
         loop {
             self.propagate(&members);
             if self
@@ -1695,6 +1585,7 @@ impl SourceDemands {
                 .iter()
                 .any(|(id, owner)| !graph[id].demanded.contains_key(owner))
                 || !self.imports.is_empty()
+                || !self.completions.is_empty()
             {
                 break;
             }
@@ -1760,11 +1651,15 @@ impl SourceDemands {
                 continue;
             }
             if let Use::BuiltinsEnvironment(module, source) = usage {
+                self.select_unproved_runtime(origin, Value::Source(module, source));
                 // Modules, functions, bound methods and frames carry a
                 // builtins environment. A class or instance has none: an
                 // explicit `__builtins__` member is an ordinary selection.
                 let environment = match origin {
-                    Origin::Instance(_) | Origin::Mapping(..) | Origin::Runtime(_) => false,
+                    Origin::Instance(_)
+                    | Origin::Mapping(..)
+                    | Origin::Runtime(_)
+                    | Origin::Namespace(_) => false,
                     Origin::Callable((owner, key)) => {
                         self.origin_kind(owner, key) != MemberKind::Class
                     }
@@ -1780,14 +1675,18 @@ impl SourceDemands {
             }
             match origin {
                 Origin::Runtime(entry) => {
-                    if matches!(
+                    if let Use::Select(select) = usage {
+                        let Selection { name, target, .. } = self.selects[select];
+                        self.select_runtime(entry, Some(name), target);
+                    } else if matches!(
                         usage,
                         Use::Invoke(_) | Use::InvokeBound(_) | Use::Dispatch(_)
                     ) || matches!(usage, Use::Demand(d) if matches!(d.phase, DemandPhase::Call | DemandPhase::Escape | DemandPhase::Expose | DemandPhase::OpaqueArgument))
                     {
-                        self.runtime_calls.insert(entry);
+                        self.call_runtime(entry);
                     }
                 }
+                Origin::Namespace(view) => self.read_namespace(view, usage),
                 Origin::Import(identity) => {
                     let (Use::Invoke(index) | Use::Dispatch(index)) = usage else {
                         continue;
@@ -2257,7 +2156,9 @@ impl SourceDemands {
                         | Use::SelectMetaclass(_)
                         | Use::SelectSuper(_)
                         | Use::Base
-                        | Use::BuiltinsEnvironment(..) => {}
+                        | Use::BuiltinsEnvironment(..)
+                        | Use::Element(_)
+                        | Use::Copied => {}
                     }
                 }
                 return;
@@ -2371,7 +2272,9 @@ impl SourceDemands {
             | Use::SelectMetaclass(_)
             | Use::SelectSuper(_)
             | Use::Base
-            | Use::BuiltinsEnvironment(..) => {
+            | Use::BuiltinsEnvironment(..)
+            | Use::Element(_)
+            | Use::Copied => {
                 unreachable!("handled above")
             }
         }
@@ -2561,6 +2464,17 @@ struct Members<'a, 'm> {
 }
 
 impl Members<'_, '_> {
+    /// The module whose namespace a holder of this source's globals can read.
+    /// A text has no module: `eval` and `exec` bind `__builtins__` in the
+    /// mapping that the caller passes when the mapping has none. The solve
+    /// does not know the mapping, so the holder can read the builtins.
+    fn shown_module(&self, source: ModuleId) -> &str {
+        self.modules[&source]
+            .identity
+            .module()
+            .unwrap_or(BUILTINS_MODULE_NAME)
+    }
+
     fn root(&self, module: ModuleId) -> Callable {
         (
             module,
@@ -3028,6 +2942,10 @@ impl SourceDemands {
         if !self.escaped_modules.insert(module) {
             return;
         }
+        self.importer_reach
+            .unknown_modules
+            .push(members.shown_module(module).into());
+        self.reach_importers();
         let names = self
             .published
             .get(&module)
@@ -3068,6 +2986,9 @@ impl SourceDemands {
         if !self.opened_modules.insert(module) {
             return;
         }
+        self.importer_reach
+            .read_every_name(members.shown_module(module));
+        self.reach_importers();
         for value in self
             .module_stores
             .get(&module)
@@ -3657,6 +3578,10 @@ impl ProgramScanCache {
                     &mut |module| self.evaluate(module),
                 );
             }
+            let completions = std::mem::take(&mut demands.completions);
+            for &(id, root) in &completions {
+                program.admit_completion(id, root);
+            }
             for (id, owner) in std::mem::take(&mut demands.scheduled) {
                 if program.discovered[&id].demanded.contains_key(&owner) {
                     continue;
@@ -3683,7 +3608,7 @@ impl ProgramScanCache {
                     .demanded
                     .insert(owner, unit.settle());
             }
-            if frontier.units.is_empty() && demands.imports.is_empty() {
+            if frontier.units.is_empty() && demands.imports.is_empty() && completions.is_empty() {
                 break;
             }
         }

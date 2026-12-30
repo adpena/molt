@@ -204,11 +204,14 @@ pub(super) unsafe fn call_type_with_arguments(
             };
 
             if returned_instance {
-                // Call Meta.__init__(new_class, name, bases, namespace, **kwds).
-                // `class_attr_lookup_raw_mro` returns borrowed bits — do
-                // not dec-ref.
-                let init_name_bits = crate::NameId::DunderInit.bits(_py);
-                let init = match class_attr_lookup_raw_mro(_py, call_ptr, init_name_bits) {
+                // The class of the result selects `__init__`, as `type_call` does.
+                let init = match crate::builtins::attr::lookup_special_method(
+                    _py,
+                    new_class_bits,
+                    crate::NameId::DunderInit,
+                )
+                .into_result()
+                {
                     Ok(value) => value,
                     Err(()) => {
                         dec_ref_bits(_py, new_class_bits);
@@ -217,13 +220,13 @@ pub(super) unsafe fn call_type_with_arguments(
                     }
                 };
                 if let Some(init_bits) = init {
-                    let init_result =
-                        match arguments.constructor_child(Some(new_class_bits), pos_args) {
-                            Ok(init_arguments) => {
-                                call_bind_with_arguments(_py, init_bits, init_arguments)
-                            }
-                            Err(err) => err,
-                        };
+                    let init_result = match arguments.constructor_child(None, pos_args) {
+                        Ok(init_arguments) => {
+                            call_bind_with_arguments(_py, init_bits, init_arguments)
+                        }
+                        Err(err) => err,
+                    };
+                    dec_ref_bits(_py, init_bits);
                     // A failed allocation or `__init__` leaves the error pending;
                     // consuming the result reports both the same way.
                     if !crate::call::class_init::consume_init_result(_py, init_result) {

@@ -24,18 +24,19 @@ use std::time::{Duration, Instant};
 
 use molt_backend::module_registry::ApplicationRegistryPacker;
 use molt_backend::source_bodies::{
-    ImportHook, ModuleImportPolicy, ModuleInitializerInput, ModuleInvocation, NamedEntry,
-    emit_tuple_constants, lower_module_initializer, reserve_code_symbols,
+    ImportHook, ModuleEntry, ModuleImportPolicy, ModuleInitializerInput, emit_tuple_constants,
+    lower_module_initializer, reserve_code_symbols,
 };
 use molt_codegen_abi::module_registry::{
     MODULE_REGISTRY_SCHEMA_VERSION, RegistryFlag, RegistryKind,
 };
 use molt_codegen_abi::{INTRINSIC_MANIFEST_FINGERPRINT, RUNTIME_ROOTS_FINGERPRINT, RuntimeRoot};
-use molt_discovery::TargetMinor;
 use molt_discovery::catalog_generated::BUILTINS_MODULE_NAME;
 use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::flow::solve::image::{Image, ImportCause, ImportSites, ProvidersOnly};
 use molt_discovery::flow::solve::{Access, Load, NativeMember, SolveOptions, Solver, Sources, Use};
+use molt_discovery::pinned_class::PinnedClass;
+use molt_discovery::{NodeId, TargetMinor};
 use molt_ir::FunctionIR;
 use molt_ir::addressed_program::{resolve_compiler_document, write_complete_lease};
 use molt_ir::code_slots::{CodeSlotBindings, ProgramSlotKind};
@@ -169,6 +170,9 @@ impl Sources for ExecutionSources<'_> {
 struct Row {
     name: String,
     init_symbol: Option<String>,
+    /// The module that `__main__` runs by name (`-m`). Its row gives
+    /// `__main__` its spec. A script has none.
+    runs: Option<String>,
     flags: u8,
     kind: RegistryKind,
     origin: String,
@@ -212,8 +216,15 @@ struct Unit<'a> {
     capture: Option<&'a [u8; 32]>,
     support_roots: &'a [String],
     stdlib: bool,
+    /// CPython implements the module in C. Its spec and its attributes are
+    /// those of a built-in module.
+    builtin: bool,
     filename: &'a str,
     is_package: bool,
+    /// Class statements that bind a class the runtime already owns. The
+    /// capture, the name and the pinned release select them.
+    #[serde(skip)]
+    pinned_classes: &'a [(NodeId, PinnedClass)],
     /// How the program starts this module, when it is the first one.
     start: Option<Start>,
 }
@@ -222,10 +233,9 @@ struct Unit<'a> {
 fn lower(unit: &Unit<'_>, target: &Target<'_>) -> Result<(String, Vec<FunctionIR>), Refusal> {
     let Unit {
         name,
-        found,
         source,
         filename,
-        is_package,
+        pinned_classes,
         start,
         ..
     } = *unit;
@@ -243,24 +253,6 @@ fn lower(unit: &Unit<'_>, target: &Target<'_>) -> Result<(String, Vec<FunctionIR
         fixed_rows: &fixed_rows,
         hook: ImportHook::ObserveFrame,
     };
-    let package_directory = if is_package {
-        Path::new(filename).parent().and_then(Path::to_str)
-    } else {
-        None
-    };
-    let invocation = match start {
-        Some(Start::Script) => ModuleInvocation::Script,
-        Some(Start::Module) => ModuleInvocation::Named {
-            spec_name: found,
-            package_directory,
-            entry: NamedEntry::Main,
-        },
-        None => ModuleInvocation::Named {
-            spec_name: found,
-            package_directory,
-            entry: NamedEntry::Imported,
-        },
-    };
     // No fact of the image reaches the body: no slot layout, a writer of
     // the frame locals is possible, and no delete of an own name is proved.
     let frame_locals_may_be_written = true;
@@ -271,12 +263,17 @@ fn lower(unit: &Unit<'_>, target: &Target<'_>) -> Result<(String, Vec<FunctionIR
             module: name,
             symbol: &symbol,
             filename,
-            invocation,
+            entry: if start.is_some() {
+                ModuleEntry::Main
+            } else {
+                ModuleEntry::Imported
+            },
             code_symbols: &code_symbols,
             imports,
             global_layout: &[],
             frame_locals_may_be_written,
             own_namespace_deletes: &[],
+            pinned_classes,
         },
     )
     .map_err(|refusal| Refusal::Lowering {
@@ -334,10 +331,21 @@ fn catalogue(mut rows: Vec<Row>) -> ModuleRegistryCatalog {
                 .map(|index| index as u32)
         })
         .collect();
+    let targets: Vec<Option<u32>> = rows
+        .iter()
+        .map(|row| {
+            let runs = row.runs.as_deref()?;
+            let index = rows
+                .binary_search_by(|other| other.name.as_str().cmp(runs))
+                .expect("the entry has its own row");
+            Some(index as u32)
+        })
+        .collect();
     let catalog_rows = rows
         .into_iter()
         .zip(parents)
-        .map(|(row, parent)| {
+        .zip(targets)
+        .map(|((row, parent), alias_target)| {
             let runtime_root = RuntimeRoot::ALL
                 .iter()
                 .find(|root| root.name() == row.name)
@@ -348,6 +356,7 @@ fn catalogue(mut rows: Vec<Row>) -> ModuleRegistryCatalog {
                 b"init",
                 row.init_symbol.as_deref().unwrap_or_default().as_bytes(),
             );
+            digest.field(b"runs", row.runs.as_deref().unwrap_or_default().as_bytes());
             digest.field(b"origin", row.origin.as_bytes());
             for portion in &row.portions {
                 digest.field(b"portion", portion.as_bytes());
@@ -356,7 +365,7 @@ fn catalogue(mut rows: Vec<Row>) -> ModuleRegistryCatalog {
                 name: row.name,
                 init_symbol: row.init_symbol,
                 parent,
-                alias_target: None,
+                alias_target,
                 kind: row.kind.code(),
                 flags: row.flags,
                 runtime_root,
@@ -415,6 +424,7 @@ fn plan<'a>(
     search: &'a dyn ImageSearch,
     entry: &'a str,
     start: Start,
+    c_modules: &[String],
     mut refusals: Vec<Refusal>,
 ) -> Plan<'a> {
     // The registry has no row that can replay a syntax diagnostic.
@@ -445,6 +455,7 @@ fn plan<'a>(
                     filename,
                     is_package,
                     stdlib,
+                    pinned_classes,
                     capture,
                     support_roots,
                 }),
@@ -458,6 +469,10 @@ fn plan<'a>(
                         filename,
                         is_package,
                         stdlib,
+                        builtin: name == RuntimeRoot::Sys.name()
+                            || name == BUILTINS_MODULE_NAME
+                            || stdlib && c_modules.iter().any(|module| module == name),
+                        pinned_classes,
                         start,
                         capture,
                         support_roots,
@@ -589,11 +604,33 @@ fn lower_modules(
                 if unit.stdlib {
                     flags |= RegistryFlag::StdlibProvider.mask();
                 }
+                let runs = match unit.start {
+                    // The row describes the module that runs. The program
+                    // has no second body for it.
+                    Some(Start::Module) if unit.found != unit.name => {
+                        output.rows.push(Row {
+                            name: unit.found.to_owned(),
+                            init_symbol: None,
+                            runs: None,
+                            flags: flags & !RegistryFlag::HasBody.mask(),
+                            kind: RegistryKind::Source,
+                            origin: unit.filename.to_owned(),
+                            portions: Vec::new(),
+                        });
+                        Some(unit.found.to_owned())
+                    }
+                    _ => None,
+                };
                 output.rows.push(Row {
                     name: unit.name.to_owned(),
                     init_symbol: Some(symbol),
+                    runs,
                     flags,
-                    kind: RegistryKind::Source,
+                    kind: if unit.builtin {
+                        RegistryKind::RuntimeBuiltin
+                    } else {
+                        RegistryKind::Source
+                    },
                     origin: unit.filename.to_owned(),
                     portions: Vec::new(),
                 });
@@ -607,6 +644,7 @@ fn lower_modules(
         .extend(plan.namespaces.into_iter().map(|namespace| Row {
             name: namespace.name.to_owned(),
             init_symbol: None,
+            runs: None,
             flags: RegistryFlag::Package.mask(),
             kind: RegistryKind::NamespaceParent,
             origin: String::new(),
@@ -1119,7 +1157,11 @@ fn compile_image(
                     refusals.push(Refusal::Provider((*name).to_owned()));
                 }
             }
-            let inputs = plan(&image, &*search, entry, start, refusals);
+            let c_modules = filesystem
+                .sdk_search
+                .as_ref()
+                .map_or(&[][..], |search| &search.extension_modules);
+            let inputs = plan(&image, &*search, entry, start, c_modules, refusals);
             report.plan_us = micros(started.elapsed());
             let prepared = prepare(inputs, &request.output, &target, &mut report, resources);
             drop(image);
@@ -1236,4 +1278,134 @@ fn source_fault_discards_assembly_and_keeps_later_diagnostics() {
     assert!(matches!(errors.as_slice(),
         [Refusal::InternalFault { module, message }, Refusal::Symbols(other)]
         if module == "broken" && message == "source fault" && other == "later"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use molt_discovery::flow::solve::{Loaded, SourceId};
+    use molt_discovery::pinned_class::MemberSource;
+    use molt_discovery::{Node, Tree};
+    use std::sync::Arc;
+
+    /// A search with one file, `app`.
+    struct App {
+        source: Arc<ProgramSource>,
+        pinned_classes: Vec<(NodeId, PinnedClass)>,
+    }
+
+    impl Sources for App {
+        fn load(&mut self, name: &str, _: Use) -> Load {
+            if name != "app" {
+                return Load::Absent;
+            }
+            Load::Source(Loaded {
+                source: Arc::clone(&self.source),
+                is_package: false,
+                id: SourceId(0),
+            })
+        }
+    }
+
+    impl ImageSearch for App {
+        fn provider(&self, name: &str) -> Option<ImageProvider<'_>> {
+            (name == "app").then_some(ImageProvider::Source {
+                id: SourceId(0),
+                name: "app",
+                filename: Path::new("app.py"),
+                capture: None,
+                support_roots: &[],
+                is_package: false,
+                stdlib: false,
+                pinned_classes: &self.pinned_classes,
+            })
+        }
+
+        fn unchanged(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    /// Solve, plan and lower, as a build does.
+    fn lowered(app: &mut App, start: Start) -> Lowered {
+        let mut sources = ExecutionSources {
+            search: app,
+            entry: "app",
+        };
+        let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
+        solver.solve(&[MAIN.to_owned()]);
+        let image = solver
+            .seal_providers(ImportSites::Required)
+            .expect("the program has an image");
+        let plan = plan(&image, &*app, "app", start, &[], Vec::new());
+        let target = Target {
+            store: "",
+            minor: TargetMinor::Py315,
+            sys_platform: None,
+            version_micro: 2,
+            version_release: "final",
+            version_serial: 0,
+        };
+        lower_modules(plan, &target, &mut 0, &BackendResources::default())
+            .unwrap_or_else(|_| panic!("the program has a lowering"))
+    }
+
+    fn app(text: &str) -> App {
+        App {
+            source: Arc::new(ProgramSource::parse(text, TargetMinor::Py315).unwrap()),
+            pinned_classes: Vec::new(),
+        }
+    }
+
+    /// Only a file with the pinned digest can bind a runtime class, so the
+    /// search of this test gives the binding. The runtime class supplies
+    /// `native`.
+    #[test]
+    fn an_image_leaves_the_native_member_of_a_pinned_class_to_the_runtime() {
+        let mut app =
+            app("class Finder:\n    def native(self): return 1\n    def pinned(self): return 2\n");
+        let bodies = |app: &mut App| {
+            lowered(app, Start::Script)
+                .bodies
+                .into_iter()
+                .map(|function| function.name)
+                .filter(|name| name.contains("native") || name.contains("pinned"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(bodies(&mut app).len(), 2);
+        let tree = app.source.tree();
+        let Node::Module { body } = tree.node(Tree::ROOT) else {
+            unreachable!()
+        };
+        let Node::ClassDef { body: members, .. } = tree.node(body[0]) else {
+            unreachable!()
+        };
+        let class = PinnedClass {
+            class: molt_codegen_abi::RuntimeCallable::molt_importlib_path_finder_type,
+            members: vec![
+                (members[0], MemberSource::Native),
+                (members[1], MemberSource::Pinned),
+            ],
+        };
+        app.pinned_classes = vec![(body[0], class)];
+        let bound = bodies(&mut app);
+        assert!(
+            matches!(bound.as_slice(), [name] if name.contains("pinned")),
+            "{bound:?}"
+        );
+    }
+
+    /// The runtime takes the spec of `__main__` from the row that its
+    /// `alias_target` names.
+    #[test]
+    fn the_main_row_of_a_module_entry_names_the_row_of_its_spec() {
+        for (start, expected) in [(Start::Script, None), (Start::Module, Some("app"))] {
+            let rows = catalogue(lowered(&mut app("x = 1\n"), start).rows).catalog_rows;
+            let main = rows.iter().find(|row| row.name == MAIN).expect("main row");
+            let target = main
+                .alias_target
+                .map(|index| rows[index as usize].name.as_str());
+            assert_eq!(target, expected);
+        }
+    }
 }

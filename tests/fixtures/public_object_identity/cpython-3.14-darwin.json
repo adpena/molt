@@ -5965,6 +5965,15 @@
     },
     "_imp": {
       "objects": {
+        "_override_multi_interp_extensions_check": {
+          "__module__": "_imp",
+          "__name__": "_override_multi_interp_extensions_check",
+          "__qualname__": "_override_multi_interp_extensions_check",
+          "kind": "builtin_function_or_method"
+        },
+        "_set_lazy_attributes": {
+          "error": "AttributeError: module '_imp' has no attribute '_set_lazy_attributes'"
+        },
         "acquire_lock": {
           "__module__": "_imp",
           "__name__": "acquire_lock",
@@ -16769,6 +16778,12 @@
           "__name__": "Union",
           "__qualname__": "Union",
           "kind": "type"
+        },
+        "_idfunc": {
+          "__module__": "_typing",
+          "__name__": "_idfunc",
+          "__qualname__": "_idfunc",
+          "kind": "builtin_function_or_method"
         }
       }
     },
@@ -57671,6 +57686,12 @@
           "__module__": "_frozen_importlib_external",
           "__name__": "WindowsRegistryFinder",
           "__qualname__": "WindowsRegistryFinder",
+          "kind": "type"
+        },
+        "_LoaderBasics": {
+          "__module__": "_frozen_importlib_external",
+          "__name__": "_LoaderBasics",
+          "__qualname__": "_LoaderBasics",
           "kind": "type"
         },
         "cache_from_source": {

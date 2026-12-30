@@ -1,6 +1,7 @@
 //! Source admission and package-relative registry binding.
 
 use super::*;
+use molt_codegen_abi::{CompletionStep, RuntimeRoot};
 
 impl Solver<'_> {
     /// A requested program or support root cannot be deferred to guest
@@ -165,7 +166,71 @@ impl Solver<'_> {
             let cell = self.cell(package, leaf);
             self.add(cell, child);
         }
+        let completed = RuntimeRoot::COMPLETED
+            .iter()
+            .find(|root| root.name() == text);
+        if let Some(root) = completed {
+            self.complete(module, root.completion());
+        }
         Known::Module(module)
+    }
+
+    /// The runtime takes `steps` when the body of `module` completes. No
+    /// statement of the program asks for them, and no native entry does: the
+    /// entry that loaded `module` declares its own roots.
+    fn complete(&mut self, module: u32, steps: &[CompletionStep]) {
+        let outer = (self.origin.take(), self.now, self.site, self.rooted);
+        (self.now, self.site, self.rooted) = (NONE, NONE, NONE);
+        let (object, from) = {
+            let row = &self.modules[module as usize];
+            (row.object, row.frame)
+        };
+        for step in steps {
+            let mut targets = Vec::new();
+            for root in step.modules() {
+                let name = self.names.id(root.name());
+                if !self.require_root(name, Use::Native) {
+                    break;
+                }
+                let Some(target) = self.import_for(name, Some(Use::Native)).module() else {
+                    break;
+                };
+                targets.push(self.modules[target as usize].object);
+            }
+            if targets.len() != step.modules().len() {
+                break;
+            }
+            match step {
+                CompletionStep::Load(_) => {}
+                CompletionStep::Call { function, .. } => {
+                    let name = self.names.id(function.as_str());
+                    let callee = self.value();
+                    self.read(object, name, callee);
+                    let arguments: Vec<_> = targets
+                        .into_iter()
+                        .map(|target| (Pass::Positional, self.only(target)))
+                        .collect();
+                    let arguments = self.pass(&arguments);
+                    let dst = self.void;
+                    self.watch(
+                        callee,
+                        Constraint::Call {
+                            arguments,
+                            dst,
+                            from,
+                        },
+                    );
+                }
+                CompletionStep::Store { name, .. } => {
+                    let name = self.names.id(name.as_str());
+                    let src = self.only(object);
+                    for target in targets {
+                        self.write(target, name, src);
+                    }
+                }
+            }
+        }
+        (self.origin, self.now, self.site, self.rooted) = outer;
     }
 
     /// A denied request never acquires a registry edge. Otherwise a later

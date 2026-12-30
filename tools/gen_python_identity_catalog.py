@@ -1663,7 +1663,7 @@ def render_discovery_rust(schema: Schema) -> str:
     # spellings by constant; a builtin is reached through `BUILTINS` by id.
     registry = load_runtime_names()
     named = list(schema.implicit_module_names)
-    for role in ("Call", "Getattr", "Init", "Class", "Dict"):
+    for role in ("Call", "Getattr", "Init", "Class", "Dict", "Module", "Qualname"):
         spelling = registry["Dunder" + role]
         if spelling not in named:
             named.append(spelling)
@@ -1725,6 +1725,11 @@ def render_discovery_rust(schema: Schema) -> str:
                 "_ => None,\n} }\n}\n",
             ]
         )
+
+    lines.append(
+        "/// The member of a dict view that gives the dict again.\n"
+        'pub const DICT_VIEW_MAPPING: &str = "mapping";\n'
+    )
 
     # Match the bit order consumed by the runtime's active-frame guard.
     identities = {row.name: row.identity for row in schema.builtins}

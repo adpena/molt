@@ -3890,15 +3890,21 @@ unsafe fn run_object_finalizer_in_revival_window(py: &PyToken<'_>, ptr: *mut u8)
             );
             let _exception_scope = crate::builtins::exceptions::ExceptionStackScope::push(py);
             let del_bits = match unsafe {
-                crate::builtins::attr::descriptor_bind(
+                crate::builtins::attr::bind_slot_method(
                     py,
                     raw_del_bits,
-                    Some(MoltObject::from_ptr(class_ptr).bits()),
-                    Some(obj_bits),
+                    MoltObject::from_ptr(class_ptr).bits(),
+                    obj_bits,
+                    crate::builtins::attr::DescriptorCallPolicy::Required,
                 )
             } {
                 Ok(Some(bits)) => bits,
-                Ok(None) | Err(()) => return,
+                Ok(None) => return,
+                Err(()) => {
+                    // `slot_tp_finalize` drops the error of the lookup.
+                    crate::clear_exception(py);
+                    return;
+                }
             };
             let _del_owner = (del_bits != 0)
                 .then(|| obj_from_bits(del_bits).as_ptr())
@@ -3921,7 +3927,7 @@ unsafe fn run_object_finalizer_in_revival_window(py: &PyToken<'_>, ptr: *mut u8)
         },
     );
     // CPython `PyObject_CallFinalizer` tail: an exception raised DURING the
-    // finalizer (`__del__` itself, or the `descriptor_bind` above) is ignored —
+    // finalizer `__del__` itself is ignored —
     // `PyErr_WriteUnraisable` writes it to stderr and clears it — and only THEN is
     // any saved surrounding exception restored (`_PyErr_SetRaisedException`). The
     // prior exception was fetched-and-cleared before the finalizer ran, so any

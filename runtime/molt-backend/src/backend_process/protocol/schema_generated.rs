@@ -317,8 +317,6 @@ pub(crate) enum ProgramImportHook {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ProgramInitializerMode {
-    Script,
-    ScriptUnlessSpawning,
     Imported,
     Main,
     MainUnlessSpawning,
@@ -962,7 +960,6 @@ pub(crate) struct ProgramInitializerContext {
     pub(crate) mode: ProgramInitializerMode,
     /// This entry must publish its final host callable binding decisions.
     pub(crate) requires_app_bindings: bool,
-    pub(crate) package_directory: Option<String>,
     pub(crate) global_layout: Vec<String>,
     pub(crate) import_hook: ProgramImportHook,
     pub(crate) frame_locals: ProgramFrameLocals,

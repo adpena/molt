@@ -65,6 +65,7 @@ from molt.cli.frontend_integration import (
 )
 from molt.cli.models import (
     _FrontendIntegrationState,
+    ModuleExecutionKind,
     ModuleSourceRole,
     _ExternalNativeModuleInitSpec,
     _ExternalPackageNativeArtifactPlan,
@@ -85,7 +86,8 @@ from molt.cli.module_registry import (
     ModuleRegistry,
     ModuleRegistryEntry,
     build_module_registry,
-    runtime_builtin_kind,
+    RUNTIME_BUILTIN_MODULES,
+    compiled_module_kind,
 )
 from molt.cli.output import CliFailure as _CliFailure
 from molt.cli.module_resolution import STDLIB_SUBMODULE_ALIASES
@@ -188,6 +190,7 @@ _MODULE_ENSURE_SYMBOL = "molt_module_ensure"
 def _build_module_registry(
     *,
     entry_module: str,
+    entry_execution_kind: ModuleExecutionKind,
     module_graph: Mapping[str, Path],
     logical_source_path_by_module: Mapping[str, str],
     namespace_portions_by_module: Mapping[str, tuple[str, ...]],
@@ -199,11 +202,12 @@ def _build_module_registry(
     global_layouts: Mapping[str, tuple[str, ...]],
     module_namespace_facts: Mapping[str, ModuleNamespaceFacts],
     import_redirects: ImportRedirects,
+    target_python: TargetPythonVersion,
 ) -> ModuleRegistry:
     """Derive the per-build ModuleRegistry from the binary-image closure plan.
 
-    Runtime builtin kinds own their initialization independently of explicit
-    imports. Other rows acquire an init lane from the admitted import closure
+    ``RUNTIME_BUILTIN_MODULES`` own their initialization independently of
+    explicit imports. Other rows acquire an init lane from the admitted import closure
     or generated entry roots. Rows without an init lane fail closed inside
     ``molt_module_ensure`` with a diagnostic naming the admission channel
     (invariant I11). A row is Fixed when ``import_redirects`` names no writer
@@ -235,16 +239,20 @@ def _build_module_registry(
     entries: list[ModuleRegistryEntry] = []
     module_order_set = set(module_order)
     for name in module_order:
-        kind = runtime_builtin_kind(name)
         has_init = (
-            kind == "runtime_builtin"
+            name in RUNTIME_BUILTIN_MODULES
             or name in runtime_import_dispatch_roots
             or name in forced_init
         )
         entries.append(
             ModuleRegistryEntry(
                 name=name,
-                kind=kind,
+                kind=compiled_module_kind(
+                    name,
+                    source_role=module_source_role_by_module[name],
+                    has_init=has_init,
+                    target_python=target_python,
+                ),
                 has_location=True,
                 is_stdlib_provider=module_source_role_by_module[name] == "stdlib",
                 init_symbol=(
@@ -346,6 +354,7 @@ def _build_module_registry(
                 # no separate trampoline init on the registry lane.
                 init_symbol=compiled_symbols.module_init_symbol(entry_module),
                 origin=logical_source_path_by_module[entry_module],
+                runs_module=entry_module if entry_execution_kind == "module" else "",
                 globals=global_layouts.get(entry_module, ()),
                 fixed=not import_redirects.closed_writers("__main__"),
                 import_path_probe_observable=import_path_probe_observable(entry_module),
@@ -2031,6 +2040,7 @@ def _run_tir_materialization(
             logical_source_path_by_module=metadata.logical_source_path_by_module,
             namespace_portions_by_module=metadata.namespace_portions_by_module,
             module_source_role_by_module=metadata.module_source_role_by_module,
+            entry_execution_kind=metadata.module_execution_kind_by_module[entry_module],
             known_modules=frontend.known_modules,
             stdlib_allowlist=frontend.stdlib_allowlist,
             integration_state=frontend.integration_state,
@@ -2073,6 +2083,7 @@ def _prepare_backend_ir(
     logical_source_path_by_module: Mapping[str, str],
     namespace_portions_by_module: Mapping[str, tuple[str, ...]],
     module_source_role_by_module: Mapping[str, ModuleSourceRole],
+    entry_execution_kind: ModuleExecutionKind,
     known_modules: Collection[str],
     stdlib_allowlist: Collection[str],
     integration_state: _FrontendIntegrationState,
@@ -2106,6 +2117,7 @@ def _prepare_backend_ir(
     try:
         module_registry = _build_module_registry(
             entry_module=entry_module,
+            entry_execution_kind=entry_execution_kind,
             module_graph=module_graph,
             logical_source_path_by_module=logical_source_path_by_module,
             namespace_portions_by_module=namespace_portions_by_module,
@@ -2117,6 +2129,7 @@ def _prepare_backend_ir(
             global_layouts=integration_state.global_layouts,
             module_namespace_facts=integration_state.module_namespace_facts,
             import_redirects=integration_state.import_redirects,
+            target_python=target_python,
         )
     except ValueError as exc:
         registry_failure = exc

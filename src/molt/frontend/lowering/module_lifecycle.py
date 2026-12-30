@@ -8,7 +8,6 @@ Sibling visitor mixins call them through ``self.<method>`` via the generator MRO
 from __future__ import annotations
 
 import ast
-from pathlib import Path
 
 from molt._compiled_declaration_generated import encode as encode_compiled_declaration
 from molt.compiler_analysis.python_function_kind import FunctionKind
@@ -19,7 +18,6 @@ from molt.compiler_analysis.python_imports import (
     ModuleExecutionKind,
     ModuleImportFlow,
     loader_module_import_state,
-    module_spec_parent,
 )
 from molt.frontend._types import (
     _MOLT_MODULE_CHUNK_PARAM,
@@ -151,89 +149,6 @@ class ModuleLifecycleMixin(GeneratorMixinBase):
                     self.emit(MoltOp(kind="END_IF", args=[], result=MoltValue("none")))
         self.module_obj = module_val
 
-    def _emit_module_metadata(self) -> None:
-        if self.module_obj is None:
-            return
-        path_obj: Path | None = None
-        origin_val: MoltValue | None = None
-        path_list_val: MoltValue | None = None
-        if self.source_path:
-            path_obj = Path(self.source_path)
-            normalized = path_obj.as_posix()
-            file_val = MoltValue(self.next_var(), type_hint="str")
-            self.emit(MoltOp(kind="CONST_STR", args=[normalized], result=file_val))
-            self._emit_module_attr_set_on(self.module_obj, "__file__", file_val)
-            origin_val = file_val
-        is_package = self.module_is_package
-        if self.module_execution_kind == "script":
-            metadata_none = MoltValue(self.next_var(), type_hint="None")
-            self.emit(MoltOp(kind="CONST_NONE", args=[], result=metadata_none))
-            self._emit_module_attr_set_on(self.module_obj, "__package__", metadata_none)
-            self._emit_module_attr_set_on(self.module_obj, "__spec__", metadata_none)
-            return
-        spec_name = self.module_spec_name or self.module_name or ""
-        package_name = module_spec_parent(spec_name, is_package)
-        package_val = MoltValue(self.next_var(), type_hint="str")
-        self.emit(MoltOp(kind="CONST_STR", args=[package_name], result=package_val))
-        self._emit_module_attr_set_on(self.module_obj, "__package__", package_val)
-        if is_package and path_obj is not None:
-            package_dir = path_obj.parent.as_posix()
-            path_val = MoltValue(self.next_var(), type_hint="str")
-            self.emit(MoltOp(kind="CONST_STR", args=[package_dir], result=path_val))
-            list_val = MoltValue(self.next_var(), type_hint="list")
-            self.emit(MoltOp(kind="LIST_NEW", args=[path_val], result=list_val))
-            self._emit_module_attr_set_on(self.module_obj, "__path__", list_val)
-            path_list_val = list_val
-        spec_name_val = MoltValue(self.next_var(), type_hint="str")
-        self.emit(
-            MoltOp(kind="CONST_STR", args=[self.module_spec_name], result=spec_name_val)
-        )
-        loader_val = self._emit_runtime_call(
-            "molt_importlib_compiled_loader", [], type_hint="Any"
-        )
-        if origin_val is None:
-            origin_val = MoltValue(self.next_var(), type_hint="None")
-            self.emit(MoltOp(kind="CONST_NONE", args=[], result=origin_val))
-        is_package_val = MoltValue(self.next_var(), type_hint="bool")
-        self.emit(MoltOp(kind="CONST_BOOL", args=[is_package], result=is_package_val))
-        # Generated metadata uses the same runtime-owned class as extension
-        # initialization and the Python facade. It must not read the facade:
-        # machinery's dependencies need specs before its body publishes it.
-        spec_cls = self._emit_runtime_call(
-            "molt_importlib_module_spec_type", [], type_hint="type"
-        )
-        spec_val = MoltValue(self.next_var(), type_hint="Any")
-        self.emit(
-            MoltOp(
-                kind="CALL_FUNC",
-                args=[spec_cls, spec_name_val, loader_val, origin_val, is_package_val],
-                result=spec_val,
-            )
-        )
-        if path_obj is not None:
-            has_location = MoltValue(self.next_var(), type_hint="bool")
-            self.emit(MoltOp(kind="CONST_BOOL", args=[True], result=has_location))
-            self.emit(
-                MoltOp(
-                    kind="SETATTR_GENERIC_OBJ",
-                    args=[spec_val, "has_location", has_location],
-                    result=MoltValue("none"),
-                )
-            )
-        if path_list_val is not None:
-            self.emit(
-                MoltOp(
-                    kind="SETATTR_GENERIC_OBJ",
-                    args=[spec_val, "submodule_search_locations", path_list_val],
-                    result=MoltValue("none"),
-                )
-            )
-        self._emit_runtime_call(
-            "molt_module_initialization_spec",
-            [self.module_obj, spec_val],
-            type_hint="None",
-        )
-
     def _emit_module_frame_enter(self, node: ast.Module) -> None:
         if not self._is_module_entry() or self.module_frame_entered:
             return
@@ -299,7 +214,6 @@ class ModuleLifecycleMixin(GeneratorMixinBase):
         self.module_pre_frame_exception_label = self.function_exception_label
         self.function_exception_label = self.next_label()
         self._emit_checked_frame_entry(code_symbol, self.function_exception_label)
-        self._emit_module_metadata()
         # Prepare missing __builtins__ once and pin module locals as globals.
         # The checked boundary precedes source/native provider execution.
         assert self.function_exception_label is not None

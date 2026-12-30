@@ -1027,6 +1027,43 @@ fn next_probe_slot(slot: usize, perturb: &mut u64, mask: usize) -> usize {
         & mask
 }
 
+/// Two names whose rows do not meet in an 8-slot table under this process's
+/// hash secret: the first six slots of the first name differ, and the second
+/// name starts at none of them. Six slots reach past the five rows, live or
+/// deleted, that the table admits. A probe sequence may return to a slot, and a
+/// deleted row frees one. A lookup then compares one key twice, or misses a key
+/// that its own callback inserted, as in CPython. A test that counts
+/// comparisons must not depend on either.
+#[cfg(test)]
+pub(crate) fn names_with_separate_slots(py: &PyToken<'_>) -> (Vec<u8>, Vec<u8>) {
+    let slots = |name: &[u8]| {
+        let hash = crate::object::ops_hash::hash_string_bytes(py, name) as u64;
+        let (mut slot, mut perturb) = (hash as usize & 7, hash);
+        [0; 6].map(|_| {
+            let current = slot;
+            slot = next_probe_slot(slot, &mut perturb, 7);
+            current
+        })
+    };
+    let name = |stem: &str, accept: &dyn Fn([usize; 6]) -> bool| {
+        (0..)
+            .map(|index| format!("{stem}{index}").into_bytes())
+            .find(|name| accept(slots(name)))
+            .unwrap()
+    };
+    let bound = name("bound", &|slots| {
+        slots
+            .iter()
+            .map(|slot| 1 << slot)
+            .fold(0u8, |a, b| a | b)
+            .count_ones()
+            == 6
+    });
+    let taken = slots(&bound);
+    let other = name("other", &|[first, ..]| !taken.contains(&first));
+    (bound, other)
+}
+
 /// Steps that visit every slot of a power-of-two table: `perturb` reaches zero
 /// within 13 shifts of a 64-bit hash, after which `5i + 1` cycles through all
 /// slots.

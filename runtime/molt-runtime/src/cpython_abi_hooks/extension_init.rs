@@ -1270,7 +1270,7 @@ mod tests {
             for minor in [12, 13, 14] {
                 let mut target = previous;
                 target.minor = minor;
-                *state.sys_version_info.lock().unwrap() = Some(target);
+                state.sys_version_info.replace(Some(target));
                 for size in [-1, 0] {
                     let mut def = single_definition(ptr::null_mut());
                     def.m_size = size;
@@ -1363,7 +1363,7 @@ mod tests {
                     dec_ref_bits(py, name_bits);
                 }
             }
-            *state.sys_version_info.lock().unwrap() = Some(previous);
+            state.sys_version_info.replace(Some(previous));
             for bits in [modules, sys, sys_name] {
                 dec_ref_bits(py, bits);
             }

@@ -376,6 +376,89 @@ name = "__lazy_import__"
 qualname = "__lazy_import__"
 module = "builtins"
 bindings = ["builtins.__lazy_import__"]
+[object.molt_importlib_builtin_importer_type]
+kind = "type"
+name = "BuiltinImporter"
+qualname = "BuiltinImporter"
+module = "_frozen_importlib"
+bindings = ["importlib._bootstrap.BuiltinImporter"]
+class_factory = "compiled_loader_builtin_class"
+
+[object.molt_importlib_builtin_importer_type.pinned_class]
+module = "importlib._bootstrap"
+
+[object.molt_importlib_builtin_importer_type.pinned_class.native]
+find_spec = "stdlib/importlib_native_class_members.py"
+create_module = "stdlib/importlib_native_class_members.py"
+exec_module = "stdlib/importlib_native_class_members.py"
+load_module = "stdlib/importlib_native_class_members.py"
+
+[object.molt_importlib_frozen_importer_type]
+kind = "type"
+name = "FrozenImporter"
+qualname = "FrozenImporter"
+module = "_frozen_importlib"
+bindings = ["importlib._bootstrap.FrozenImporter"]
+class_factory = "compiled_loader_frozen_class"
+
+[object.molt_importlib_frozen_importer_type.pinned_class]
+module = "importlib._bootstrap"
+
+[object.molt_importlib_frozen_importer_type.pinned_class.native]
+find_spec = "stdlib/importlib_native_class_members.py"
+create_module = "stdlib/importlib_native_class_members.py"
+exec_module = "stdlib/importlib_native_class_members.py"
+load_module = "stdlib/importlib_native_class_members.py"
+
+[object.molt_importlib_module_spec_type]
+kind = "type"
+name = "ModuleSpec"
+qualname = "ModuleSpec"
+module = "_frozen_importlib"
+bindings = ["importlib._bootstrap.ModuleSpec"]
+class_factory = "module_spec_class"
+
+[object.molt_importlib_module_spec_type.pinned_class]
+module = "importlib._bootstrap"
+
+[object.molt_importlib_module_spec_type.pinned_class.native]
+__eq__ = "stdlib/importlib_native_class_members.py"
+__init__ = "stdlib/importlib_native_class_members.py"
+__repr__ = "stdlib/importlib_native_class_members.py"
+cached = "stdlib/importlib_native_class_members.py"
+parent = "stdlib/importlib_native_class_members.py"
+has_location = "stdlib/importlib_native_class_members.py"
+
+[object.molt_importlib_path_finder_type]
+kind = "type"
+name = "PathFinder"
+qualname = "PathFinder"
+module = "_frozen_importlib_external"
+bindings = ["importlib._bootstrap_external.PathFinder"]
+class_factory = "path_finder_class"
+
+[object.molt_importlib_path_finder_type.pinned_class]
+module = "importlib._bootstrap_external"
+
+[object.molt_importlib_path_finder_type.pinned_class.native]
+find_spec = "stdlib/importlib_native_class_members.py"
+_get_spec = "stdlib/importlib_native_class_members.py"
+invalidate_caches = "stdlib/importlib_native_class_members.py"
+
+[object.molt_importlib_loader_basics_type]
+kind = "type"
+name = "_LoaderBasics"
+qualname = "_LoaderBasics"
+module = "_frozen_importlib_external"
+bindings = ["importlib._bootstrap_external._LoaderBasics"]
+class_factory = "loader_basics_class"
+
+[object.molt_importlib_loader_basics_type.pinned_class]
+module = "importlib._bootstrap_external"
+issued_early = false
+
+[object.molt_importlib_loader_basics_type.pinned_class.native]
+exec_module = "stdlib/importlib_source_the_build_never_saw.py"
 
 [object.molt_importlib_import_transaction]
 kind = "builtin_function_or_method"
@@ -383,24 +466,6 @@ name = "__import__"
 qualname = "__import__"
 module = "builtins"
 bindings = ["builtins.__import__"]
-
-[object.molt_importlib_module_from_spec]
-signature = "spec"
-arguments = "spec"
-kind = "function"
-name = "module_from_spec"
-qualname = "module_from_spec"
-module = "_frozen_importlib"
-bindings = ["_frozen_importlib.module_from_spec"]
-
-[object.molt_importlib_spec_from_loader]
-signature = "name, loader, *, origin=None, is_package=None"
-arguments = "name, loader, origin, is_package, __import__(\"importlib.machinery\", fromlist=(\"ModuleSpec\",))"
-kind = "function"
-name = "spec_from_loader"
-qualname = "spec_from_loader"
-module = "_frozen_importlib"
-bindings = ["_frozen_importlib.spec_from_loader"]
 
 [object.molt_isinstance]
 kind = "builtin_function_or_method"
@@ -1170,6 +1235,13 @@ name = "countOf"
 qualname = "countOf"
 module = "_operator"
 bindings = ["_operator.countOf"]
+
+[object.molt_operator_indexof]
+kind = "builtin_function_or_method"
+name = "indexOf"
+qualname = "indexOf"
+module = "_operator"
+bindings = ["_operator.indexOf"]
 
 [object.molt_operator_delitem]
 kind = "builtin_function_or_method"
@@ -1972,15 +2044,6 @@ bindings = ["_operator.call"]
 producer = "compiled"
 publisher = "_operator.call"
 
-[object.molt_operator_index_of]
-kind = "builtin_function_or_method"
-name = "indexOf"
-qualname = "indexOf"
-module = "_operator"
-bindings = ["_operator.indexOf"]
-producer = "compiled"
-publisher = "_operator.indexOf"
-
 [object.molt_weakref_count]
 kind = "builtin_function_or_method"
 name = "getweakrefcount"
@@ -2137,6 +2200,14 @@ qualname = "_get_cpu_count_config"
 module = "sys"
 bindings = ["sys._get_cpu_count_config"]
 min_python_minor = 13
+
+[object.molt_ast_is_abstract]
+kind = "builtin_function_or_method"
+name = "_is_abstract"
+qualname = "_is_abstract"
+module = "_ast"
+bindings = ["_ast._is_abstract"]
+min_python_minor = 15
 
 [object.molt_os_setsid]
 kind = "builtin_function_or_method"
@@ -2626,3 +2697,43 @@ module = "posix"
 bindings = ["posix._path_splitroot_ex"]
 min_python_minor = 13
 producer = "compiled"
+
+[object.molt_typing_idfunc]
+kind = "builtin_function_or_method"
+name = "_idfunc"
+qualname = "_idfunc"
+module = "_typing"
+bindings = ["_typing._idfunc"]
+
+[object.molt_typing_idfunc.call]
+posonly = ["x"]
+
+[object.molt_imp_find_frozen]
+kind = "builtin_function_or_method"
+name = "find_frozen"
+qualname = "find_frozen"
+module = "_imp"
+bindings = ["_imp.find_frozen"]
+[object.molt_imp_find_frozen.call]
+posonly = ["name"]
+kwonly = ["withdata"]
+kwdefaults = ["False"]
+
+[object.molt_imp_override_multi_interp_extensions_check]
+kind = "builtin_function_or_method"
+name = "_override_multi_interp_extensions_check"
+qualname = "_override_multi_interp_extensions_check"
+module = "_imp"
+bindings = ["_imp._override_multi_interp_extensions_check"]
+[object.molt_imp_override_multi_interp_extensions_check.call]
+posonly = ["override"]
+
+[object.molt_imp_set_lazy_attributes]
+kind = "builtin_function_or_method"
+name = "_set_lazy_attributes"
+qualname = "_set_lazy_attributes"
+module = "_imp"
+bindings = ["_imp._set_lazy_attributes"]
+min_python_minor = 15
+[object.molt_imp_set_lazy_attributes.call]
+posonly = ["modobj", "name"]

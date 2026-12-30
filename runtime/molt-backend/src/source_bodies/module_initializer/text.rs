@@ -6,8 +6,8 @@
 
 use super::super::{BodyRefusal, CodeSite, Emitter, NO_FRAME_FAILURE};
 use super::{
-    CompiledDeclaration, ImportHook, ModuleImportPolicy, ModuleInitializerInput,
-    ModuleInitializerRefusal, ModuleInvocation, NamespaceEmission, class,
+    CompiledDeclaration, ImportHook, ModuleEntry, ModuleImportPolicy, ModuleInitializerInput,
+    ModuleInitializerRefusal, NamespaceEmission, class,
 };
 use molt_discovery::closed_world::evaluated_text::TextMode;
 use molt_discovery::closed_world::program::ProgramSource;
@@ -109,7 +109,7 @@ pub fn lower_text(
         module: "",
         symbol: text.symbol,
         filename: TEXT_FILE,
-        invocation: ModuleInvocation::Text,
+        entry: ModuleEntry::Text,
         code_symbols: text.code_symbols,
         imports: ModuleImportPolicy {
             fixed_rows: &no_rows,
@@ -118,6 +118,7 @@ pub fn lower_text(
         global_layout: &[],
         frame_locals_may_be_written: text.frame_locals_may_be_written,
         own_namespace_deletes: &[],
+        pinned_classes: &[],
     };
     let mut declarations = class::NamespaceDeclarations::default();
     let mut emit = Emitter::new(

@@ -29,11 +29,7 @@ pub(super) struct ImportlibPathResolution {
     pub(super) origin: Option<String>,
     pub(super) is_package: bool,
     pub(super) submodule_search_locations: Option<Vec<String>>,
-    pub(super) cached: Option<String>,
-    pub(super) has_location: bool,
     pub(super) loader_kind: String,
-    pub(super) zip_archive: Option<String>,
-    pub(super) zip_inner_path: Option<String>,
 }
 
 pub(super) struct ImportlibSpecFromFileLocationPayload {
@@ -487,11 +483,7 @@ pub(super) fn importlib_find_in_path(
                             submodule_search_locations: Some(vec![format!(
                                 "{zip_archive}/{pkg_rel}"
                             )]),
-                            cached: None,
-                            has_location: true,
                             loader_kind: "zip_source".to_string(),
-                            zip_archive: Some(zip_archive),
-                            zip_inner_path: Some(init_entry),
                         });
                     }
                     next_paths = vec![format!("{zip_archive}/{pkg_rel}")];
@@ -516,11 +508,7 @@ pub(super) fn importlib_find_in_path(
                             origin: Some(format!("{zip_archive}/{mod_entry}")),
                             is_package: false,
                             submodule_search_locations: None,
-                            cached: None,
-                            has_location: true,
                             loader_kind: "zip_source".to_string(),
-                            zip_archive: Some(zip_archive),
-                            zip_inner_path: Some(mod_entry),
                         });
                     }
                 }
@@ -544,11 +532,7 @@ pub(super) fn importlib_find_in_path(
                         submodule_search_locations: Some(vec![pkg_dir]),
                         // Source specs derive cached paths lazily from the
                         // current policy on their first property read.
-                        cached: None,
-                        has_location: true,
                         loader_kind: "source".to_string(),
-                        zip_archive: None,
-                        zip_inner_path: None,
                     });
                 }
                 next_paths = vec![pkg_dir];
@@ -565,11 +549,7 @@ pub(super) fn importlib_find_in_path(
                         origin: Some(init_pyc),
                         is_package: true,
                         submodule_search_locations: Some(vec![pkg_dir]),
-                        cached: None,
-                        has_location: true,
                         loader_kind: "bytecode".to_string(),
-                        zip_archive: None,
-                        zip_inner_path: None,
                     });
                 }
                 next_paths = vec![pkg_dir];
@@ -592,11 +572,7 @@ pub(super) fn importlib_find_in_path(
                         origin: Some(mod_file.clone()),
                         is_package: false,
                         submodule_search_locations: None,
-                        cached: None,
-                        has_location: true,
                         loader_kind: "source".to_string(),
-                        zip_archive: None,
-                        zip_inner_path: None,
                     });
                 }
                 if let Some(ext_file) = importlib_find_extension_module(base, part) {
@@ -604,11 +580,7 @@ pub(super) fn importlib_find_in_path(
                         origin: Some(ext_file),
                         is_package: false,
                         submodule_search_locations: None,
-                        cached: None,
-                        has_location: true,
                         loader_kind: "extension".to_string(),
-                        zip_archive: None,
-                        zip_inner_path: None,
                     });
                 }
                 let bytecode_file = path_join_text(root, &format!("{part}.pyc"), sep);
@@ -620,11 +592,7 @@ pub(super) fn importlib_find_in_path(
                         origin: Some(bytecode_file),
                         is_package: false,
                         submodule_search_locations: None,
-                        cached: None,
-                        has_location: true,
                         loader_kind: "bytecode".to_string(),
-                        zip_archive: None,
-                        zip_inner_path: None,
                     });
                 }
             }
@@ -639,11 +607,7 @@ pub(super) fn importlib_find_in_path(
                     origin: None,
                     is_package: true,
                     submodule_search_locations: Some(namespace_paths),
-                    cached: None,
-                    has_location: false,
                     loader_kind: "namespace".to_string(),
-                    zip_archive: None,
-                    zip_inner_path: None,
                 });
             }
             current_paths = namespace_paths;
@@ -876,82 +840,6 @@ pub(super) fn importlib_metadata_entry_points_filter_payload(
         }
     }
     out
-}
-
-pub(super) fn importlib_enforce_extension_spec_boundary(
-    _py: &PyToken<'_>,
-    module_name: &str,
-    resolution: &ImportlibPathResolution,
-) -> Result<(), u64> {
-    if resolution.loader_kind != "extension" {
-        return Ok(());
-    }
-    let Some(origin) = resolution.origin.as_deref() else {
-        return Err(raise_exception::<u64>(
-            _py,
-            BuiltinExc::ImportError,
-            "extension module path must point to a file",
-        ));
-    };
-    match importlib_path_is_file(_py, origin) {
-        Ok(true) => {}
-        Ok(false) => {
-            return Err(raise_exception::<u64>(
-                _py,
-                BuiltinExc::ImportError,
-                "extension module path must point to a file",
-            ));
-        }
-        Err(bits) => return Err(bits),
-    }
-    importlib_require_extension_metadata(_py, module_name, origin)
-}
-
-/// Compare physical target-runtime coordinates, not compiler-host prefixes.
-/// Only a potentially unavailable stdlib catalog provider pays these cold
-/// resolutions. A historical origin unavailable on this target proves nothing;
-/// selected body execution separately enforces its provider role.
-pub(super) fn importlib_catalog_origin_matches(
-    py: &PyToken<'_>,
-    candidate: &str,
-    catalog_origin: &str,
-) -> Result<bool, u64> {
-    if catalog_origin.is_empty() {
-        return Ok(false);
-    }
-    let candidate = match std::fs::canonicalize(candidate) {
-        Ok(path) => path,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(raise_importlib_io_error(py, error)),
-    };
-    Ok(std::fs::canonicalize(catalog_origin).is_ok_and(|origin| origin == candidate))
-}
-
-/// Resolve only the explicitly supplied path entries. Caller-owned bootstrap
-/// search policy must not be injected into a raw path-entry lookup.
-pub(super) fn importlib_resolve_spec_in_paths(
-    py: &PyToken<'_>,
-    fullname: &str,
-    search_paths: &[String],
-    package_context: bool,
-) -> Result<Option<ImportlibPathResolution>, u64> {
-    let Some(resolution) = importlib_find_in_path(fullname, search_paths, package_context) else {
-        return Ok(None);
-    };
-    if let Some(provider) = crate::builtins::module_table::module_registry()
-        .and_then(|registry| registry.provider_spec(fullname))
-        && provider.is_stdlib_provider
-        && matches!(
-            known_import_absence(py, provider.provider_name),
-            Some(KnownImportAbsence::Provider(_))
-        )
-        && let Some(candidate) = resolution.origin.as_deref()
-        && importlib_catalog_origin_matches(py, candidate, provider.origin)?
-    {
-        return Ok(None);
-    }
-    importlib_enforce_extension_spec_boundary(py, fullname, &resolution)?;
-    Ok(Some(resolution))
 }
 
 pub(super) fn importlib_metadata_record_payload(path: &str) -> Vec<ImportlibMetadataRecordEntry> {
@@ -1798,34 +1686,9 @@ pub(super) fn importlib_extension_spec_target(
     let module_name = importlib_spec_attr_string(_py, spec_bits, crate::NameId::Name)?
         .unwrap_or_else(|| expected_module_name.to_string());
     let origin = importlib_spec_attr_string(_py, spec_bits, crate::NameId::Origin)?;
-    let mut has_extension_loader = false;
-
-    let loader_name = crate::NameId::Loader.bits(_py);
-    if let Some(loader_bits) = getattr_optional_bits(_py, spec_bits, loader_name)?
-        && !obj_from_bits(loader_bits).is_none()
-    {
-        has_extension_loader = crate::object::class_storage::object_class_declares(
-            _py,
-            loader_bits,
-            crate::object::class_storage::ClassDeclaration::ExtensionLoader,
-        );
-        dec_ref_bits(_py, loader_bits);
-    }
-
-    let Some(path) = origin else {
-        if has_extension_loader {
-            return Err(raise_exception::<_>(
-                _py,
-                BuiltinExc::ImportError,
-                "extension module path must point to a file",
-            ));
-        }
-        return Ok(None);
-    };
-    if !has_extension_loader && !importlib_path_looks_like_extension(&path) {
-        return Ok(None);
-    }
-    Ok(Some((module_name, path)))
+    Ok(origin
+        .filter(|path| importlib_path_looks_like_extension(path))
+        .map(|path| (module_name, path)))
 }
 
 pub(super) fn importlib_enforce_extension_spec_object_boundary(

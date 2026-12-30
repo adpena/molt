@@ -70,6 +70,11 @@ impl FunctionMetadataField {
         unsafe { self.slot(function).replace(0) }
     }
 
+    /// Trade this field between two functions. No reference count changes.
+    pub(super) unsafe fn exchange(self, left: *mut u8, right: *mut u8) {
+        unsafe { std::ptr::swap(self.slot(left), self.slot(right)) }
+    }
+
     /// Retain and publish before any displaced owner can re-enter Python.
     /// The caller commits binder/cache state before releasing this receipt.
     pub(crate) unsafe fn replace_deferred<'a, 'py>(
