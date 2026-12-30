@@ -3580,6 +3580,7 @@ f(getattr)()",
 
     /// A native import object runs a pinned module only in a program that such
     /// an object reaches.
+    /// The loader of a source module has members of `_bootstrap_external`.
     #[test]
     fn importer_dependencies_follow_the_native_import_objects() {
         use molt_codegen_abi::RuntimeRoot::{
@@ -3616,37 +3617,43 @@ f(getattr)()",
                 vec![],
             ),
             ("import sys\nsys.meta_path".to_owned(), vec![]),
-            (finders("get_source('m')"), vec![Core]),
+            (finders("get_source('m')"), vec![Core, External]),
             (finders("find_distributions()"), vec![External]),
             (finders("find_spec('m')"), vec![External]),
             (
                 "import sys\nsys.path_hooks[1]('.')".to_owned(),
                 vec![External, Zipimport],
             ),
-            ("__spec__.loader.get_source('m')".to_owned(), vec![Core]),
+            (
+                "__spec__.loader.get_source('m')".to_owned(),
+                vec![Core, External],
+            ),
             (
                 "globals()['__loader__'].get_source('m')".to_owned(),
-                vec![Core],
+                vec![Core, External],
             ),
-            ("globals()[input()].get_source('m')".to_owned(), vec![Core]),
+            (
+                "globals()[input()].get_source('m')".to_owned(),
+                vec![Core, External],
+            ),
             (
                 "for value in globals().values(): value.get_source('m')".to_owned(),
-                vec![Core],
+                vec![Core, External],
             ),
             (
                 "import other\nmatch other:\n  case object(__spec__=s): s.loader.get_source('m')"
                     .to_owned(),
-                vec![Core],
+                vec![Core, External],
             ),
             ("globals().get('x').get_source('m')".to_owned(), vec![]),
             (
                 "import other\ngetattr(other, input()).get_source('m')".to_owned(),
-                vec![Core],
+                vec![Core, External],
             ),
             (
                 "import other\nm = [other, 1][len(input())]\ngetattr(m, input()).get_source('m')"
                     .to_owned(),
-                vec![Core],
+                vec![Core, External],
             ),
         ] {
             assert_eq!(roots(&text, &[]), expected, "{text}");
@@ -3660,7 +3667,7 @@ f(getattr)()",
             "        print(value.is_package('sys'))\n",
         );
         let evaluated = [(TEXT, "x = 1")];
-        assert_eq!(roots(held, &evaluated), [Core]);
+        assert_eq!(roots(held, &evaluated), [Core, External]);
         assert_eq!(roots("d = {}\nexec('x = 1', d)", &evaluated), []);
     }
 
