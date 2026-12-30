@@ -2,7 +2,10 @@
  "schema": "molt.pinned-call-conventions.v1",
  "module": "builtins.frozendict",
  "releases": {
-  "3.12": null,
+  "3.12": {
+   "revision": "2c2462afc5d978d31f3d073001fc202d269917ff",
+   "absent": "definition"
+  },
   "3.15": {
    "revision": "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
    "blobs": {"Objects/clinic/dictobject.c.h": "15b8705d9c78e3c14629837a05ff7e8b961ce118", "Objects/dictobject.c": "5caf02f9e0c69fe12e6e25bcbf2e94b8e81e948b"},

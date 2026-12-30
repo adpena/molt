@@ -125,8 +125,10 @@ table and the C functions at the pinned revision, and writes
 `config/pinned_call_conventions/<module>.json`. A file covers the whole method
 table and depends on the pinned source only. The intrinsic generator refuses a
 declared signature that the C function does not have. A file answers for every
-captured release, and `null` says that the release does not define the module or
-type; the reader refuses an absent name that the C sources still spell. A
+captured release. Where a release does not define the module or type, or
+defines a type without a method table, the file states that in `absent`; the
+capture proves it from the C sources, and the loader accepts no other absence.
+A
 release without a captured source takes the parser that the captured releases
 around it agree on. Where they differ, the signature declared for that release
 decides, if it fits one of the two parsers only. Otherwise, and where a C

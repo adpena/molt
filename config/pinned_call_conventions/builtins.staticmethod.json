@@ -4,6 +4,7 @@
  "releases": {
   "3.12": {
    "revision": "2c2462afc5d978d31f3d073001fc202d269917ff",
+   "absent": "method table",
    "blobs": {"Objects/clinic/funcobject.c.h": "c3a3a8edc392784d66fe57d351ba2c1ce8c82ba4", "Objects/funcobject.c": "f43e3a2787b846c7dfe2007d0622035bd71bc327"},
    "functions": {
 

@@ -22,6 +22,7 @@ import json
 from pathlib import Path
 import re
 import sys
+from typing import Any
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
@@ -525,14 +526,33 @@ def _functions(source: str, table: str | None) -> dict[str, list[dict]]:
                 shapes or {CallShape(CallConvention.OWN_TEXT)}, key=repr
             )
         ]
+    if not functions:
+        raise ValueError(f"no method was read from the table {table}")
     return functions
 
 
-def render(module: str, releases: Mapping[str, dict | None]) -> str:
+_NO_DEFINITION = "definition"
+_NO_METHOD_TABLE = "method table"
+
+
+def _stated_absence(captured: Mapping[str, Any]) -> str | None:
+    """What this release lacks; refuse an absence that the file does not state."""
+    stated = captured.get("absent")
+    if "functions" not in captured:
+        expected = _NO_DEFINITION
+    else:
+        expected = None if captured["functions"] else _NO_METHOD_TABLE
+    if stated != expected:
+        raise ValueError(f"the file states absent: {stated}, but has no {expected}")
+    return stated
+
+
+def render(module: str, releases: Mapping[str, Mapping[str, Any]]) -> str:
     """One function on one line, so a text merge joins by function.
 
-    A null release does not define the module or type. An empty `functions`
-    is a definition without a method table.
+    `absent` states what the pinned C source does not have: the definition of
+    the module or type, or its method table. `capture` proves it before it
+    writes the word, and `load_receipts` accepts no other absence.
     """
     lines = [
         "{",
@@ -542,13 +562,19 @@ def render(module: str, releases: Mapping[str, dict | None]) -> str:
     ]
     for index, (release, captured) in enumerate(sorted(releases.items())):
         last = "" if index + 1 == len(releases) else ","
-        if captured is None:
-            lines.append(f"  {json.dumps(release)}: null{last}")
-            continue
-        functions = sorted(captured["functions"].items())
+        absent = _stated_absence(captured)
         lines += [
             f"  {json.dumps(release)}: {{",
             f'   "revision": {json.dumps(captured["revision"])},',
+        ]
+        if absent is not None:
+            comma = "" if absent == _NO_DEFINITION else ","
+            lines.append(f'   "absent": {json.dumps(absent)}{comma}')
+        if absent == _NO_DEFINITION:
+            lines.append("  }" + last)
+            continue
+        functions = sorted(captured["functions"].items())
+        lines += [
             f'   "blobs": {json.dumps(captured["blobs"], sort_keys=True)},',
             '   "functions": {',
             ",\n".join(
@@ -568,16 +594,23 @@ def capture(roots: list[Path], modules: list[str]) -> dict[Path, str]:
     for release in pins:
         wanted |= {row[0] for row in public_rows(_minor(release)).values()}
     wanted |= {type_receipt(c_type) for c_type in load_builtin_type_names().values()}
-    releases: dict[str, dict[str, dict | None]] = {}
+    releases: dict[str, dict[str, dict]] = {}
     for root in roots:
         source = tags.get(root.name)
         if source is None:
             raise ValueError(f"{root}: name the checkout after its pinned tag")
         defined = _capture_release(root, source.revision, wanted)
         for module in wanted:
-            releases.setdefault(module, {})[source.python] = defined.get(module)
+            captured = defined.get(
+                module, {"revision": source.revision, "absent": _NO_DEFINITION}
+            )
+            if captured.get("functions") == {}:
+                captured["absent"] = _NO_METHOD_TABLE
+            releases.setdefault(module, {})[source.python] = captured
     if absent := sorted(
-        module for module, captured in releases.items() if not any(captured.values())
+        module
+        for module, captured in releases.items()
+        if all("functions" not in release for release in captured.values())
     ):
         raise ValueError(f"no C definition of {absent}")
     return {
@@ -602,16 +635,19 @@ def load_receipts() -> dict[str, dict[str, dict | None]]:
         text = path.read_text(encoding="utf-8")
         document = json.loads(text)
         module, releases = document["module"], document["releases"]
+        for release, captured in releases.items():
+            if captured is None:
+                raise ValueError(f"{path}: {release} does not state what is absent")
         if path.stem != module or text != render(module, releases):
             raise ValueError(f"{path}: capture it again")
         for release, captured in releases.items():
-            if release not in pins or (
-                captured is not None and captured["revision"] != pins[release].revision
-            ):
+            if release not in pins or captured["revision"] != pins[release].revision:
                 raise ValueError(
                     f"{path}: {release} is not at its pin; capture it again"
                 )
-            result.setdefault(release, {})[module] = captured
+            result.setdefault(release, {})[module] = (
+                captured if "functions" in captured else None
+            )
     every = set().union(*result.values())
     for release, captured in result.items():
         if missing := sorted(every - captured.keys()):
