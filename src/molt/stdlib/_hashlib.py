@@ -32,9 +32,6 @@ _BUILTIN_SINGLESHOT = 3
 
 _MISSING = object()
 
-if _sys.version_info >= (3, 15):
-    from _warnings import warn as _warn
-
 
 class UnsupportedDigestmodError(ValueError):
     pass
@@ -145,35 +142,32 @@ def _hash_object(cls, name, data, options):
     return _hash_from_state(cls, _molt_hash_new(name, data, options, None))
 
 
+# The frames from the native call to the program's own: one helper of this
+# module, and `__new__` for a type. A builtin function has no frame.
+_FROM_FUNCTION = 2
+_FROM_TYPE = 3
+
+
+def _hash_data(data, string, options, level):
+    """The data operand. The native constructor refuses `string` beside
+    `data`, or warns for it, after it has converted the other arguments."""
+    if string is _MISSING:
+        return b"" if data is _MISSING else data
+    options["string"] = string
+    options["string_level"] = level if data is _MISSING else 0
+    return None
+
+
 # Every constructor takes the bytes to hash as one parameter. 3.12 names it
 # `string`; the types of `_sha3` and `_blake2` take it by position only. 3.13
 # names it `data` and keeps `string` as a keyword. The two forms below state
 # this once for the functions and once for the types.
 if _sys.version_info >= (3, 13):
 
-    def _hash_data(data, string):
-        """`_Py_hashlib_data_argument`, called by the constructor itself."""
-        if string is _MISSING:
-            return b"" if data is _MISSING else data
-        if data is not _MISSING:
-            raise TypeError(
-                "'data' and 'string' are mutually exclusive and support for "
-                "'string' keyword parameter is slated for removal in a future "
-                "version."
-            )
-        if _sys.version_info >= (3, 15):
-            _warn(
-                "the 'string' keyword parameter is deprecated since Python 3.15 "
-                "and slated for removal in Python 3.19; use the 'data' keyword "
-                "parameter or pass the data to hash as a positional argument "
-                "instead",
-                DeprecationWarning,
-                3,
-            )
-        return string
-
     def new(name, data=_MISSING, *, usedforsecurity=True, string=_MISSING):
-        return _openssl_object(name, _hash_data(data, string), usedforsecurity)
+        options = {"usedforsecurity": usedforsecurity}
+        data = _hash_data(data, string, options, _FROM_FUNCTION)
+        return _openssl_object(name, data, options)
 
     new.__text_signature__ = (
         "($module, /, name, data=b'', *, usedforsecurity=True, string=None)"
@@ -181,7 +175,9 @@ if _sys.version_info >= (3, 13):
 
     def _constructor(make, algorithm):
         def constructor(data=_MISSING, *, usedforsecurity=True, string=_MISSING):
-            return make(algorithm, _hash_data(data, string), usedforsecurity)
+            options = {"usedforsecurity": usedforsecurity}
+            data = _hash_data(data, string, options, _FROM_FUNCTION)
+            return make(algorithm, data, options)
 
         return constructor
 
@@ -197,12 +193,13 @@ if _sys.version_info >= (3, 13):
 
         def __new__(cls, data=_MISSING, *, usedforsecurity=True, string=_MISSING):
             options = {"usedforsecurity": usedforsecurity}
-            return _hash_object(cls, cls._algorithm, _hash_data(data, string), options)
+            data = _hash_data(data, string, options, _FROM_TYPE)
+            return _hash_object(cls, cls._algorithm, data, options)
 
 else:
 
     def new(name, string=b"", *, usedforsecurity=True):
-        return _openssl_object(name, string, usedforsecurity)
+        return _openssl_object(name, string, {"usedforsecurity": usedforsecurity})
 
     new.__text_signature__ = (
         "($module, /, name, string=b'', *, usedforsecurity=True)"
@@ -210,7 +207,7 @@ else:
 
     def _constructor(make, algorithm):
         def constructor(string=b"", *, usedforsecurity=True):
-            return make(algorithm, string, usedforsecurity)
+            return make(algorithm, string, {"usedforsecurity": usedforsecurity})
 
         return constructor
 
@@ -240,18 +237,14 @@ def _hash_constructor(name, algorithm, make, module):
 def _type_constructor(cls, name):
     """The builtin function that makes objects of a type without a constructor."""
 
-    def make(algorithm, data, usedforsecurity):
-        return _hash_object(
-            cls, algorithm, data, {"usedforsecurity": usedforsecurity}
-        )
+    def make(algorithm, data, options):
+        return _hash_from_state(cls, _molt_hash_new(algorithm, data, options, None))
 
     return _hash_constructor(name, name, make, cls.__module__)
 
 
-def _openssl_object(name, data, usedforsecurity):
-    state = _molt_hash_new(
-        name, data, {"usedforsecurity": usedforsecurity}, _UnsupportedDigestmodError
-    )
+def _openssl_object(name, data, options):
+    state = _molt_hash_new(name, data, options, _UnsupportedDigestmodError)
     extendable = state[1] in ("shake_128", "shake_256")
     return _hash_from_state(HASHXOF if extendable else HASH, state)
 

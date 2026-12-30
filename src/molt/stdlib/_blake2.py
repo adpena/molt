@@ -2,10 +2,14 @@
 
 import sys as _sys
 
-from _hashlib import _MISSING, _Hash, _hash_object
-
-if _sys.version_info >= (3, 13):
-    from _hashlib import _hash_data
+from _hashlib import (
+    _FROM_TYPE,
+    _MISSING,
+    _Hash,
+    _hash_data,
+    _hash_from_state,
+    _molt_hash_new,
+)
 
 _GIL_MINSIZE = 2048
 
@@ -35,6 +39,7 @@ def _blake2_object(
     inner_size,
     last_node,
     usedforsecurity,
+    string=_MISSING,
 ):
     options = {
         "digest_size": cls.MAX_DIGEST_SIZE if digest_size is _MISSING else digest_size,
@@ -50,7 +55,8 @@ def _blake2_object(
         "last_node": last_node,
         "usedforsecurity": usedforsecurity,
     }
-    return _hash_object(cls, cls._algorithm, data, options)
+    data = _hash_data(data, string, options, _FROM_TYPE)
+    return _hash_from_state(cls, _molt_hash_new(cls._algorithm, data, options, None))
 
 
 class _Blake2(_Hash):
@@ -80,7 +86,7 @@ class _Blake2(_Hash):
         ):
             return _blake2_object(
                 cls,
-                _hash_data(data, string),
+                data,
                 digest_size,
                 key,
                 salt,
@@ -93,6 +99,7 @@ class _Blake2(_Hash):
                 inner_size,
                 last_node,
                 usedforsecurity,
+                string,
             )
 
     else:

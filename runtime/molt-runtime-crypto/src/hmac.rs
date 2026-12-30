@@ -171,7 +171,7 @@ fn build_hmac_handle(
     // same state; custom digest objects are the stdlib's separate PEP 247 role.
     let values: [Option<OwnedRuntimeValue<'_>>; 12] = std::array::from_fn(|_| None);
     let mut inputs = [None, None, None];
-    let mut inner = build_hash_handle(py, name, &values, &mut inputs, Some(error_bits))?;
+    let mut inner = build_hash_handle(py, name, &values, &mut inputs, Some(error_bits), None)?;
     if inner.is_xof && rt_target_at_least(py, 3, 15) {
         let message = format!("unsupported hash algorithm {name}");
         return Err(molt_runtime_core::rt_raise_class(py, error_bits, &message));

@@ -424,6 +424,62 @@ fn hash_options<'py>(
         .collect()
 }
 
+/// The data that a constructor got by the keyword `string` (3.13 and later).
+pub(crate) struct StringKeyword<'py> {
+    value: OwnedRuntimeValue<'py>,
+    /// The frames from the native call to the program's own. Zero: the caller
+    /// gave `data` too.
+    level: i64,
+}
+
+impl<'py> StringKeyword<'py> {
+    /// A constructor passes None as the data and puts the keyword in the
+    /// options. For None from the program the options have no such row.
+    fn read(py: &'py PyToken, data: u64, options: u64) -> Result<Option<Self>, u64> {
+        if !obj_from_bits(data).is_none() {
+            return Ok(None);
+        }
+        let mut row = hash_options(py, options, &["string", "string_level"])?.into_iter();
+        Ok(match (row.next().flatten(), row.next().flatten()) {
+            (Some(value), Some(level)) => Some(Self {
+                value,
+                level: to_i64(obj_from_bits(level.bits())).unwrap_or(0),
+            }),
+            _ => None,
+        })
+    }
+
+    /// `_Py_hashlib_data_argument`. CPython calls it after it has converted
+    /// every other argument.
+    fn admit(&self, py: &PyToken) -> Result<(), u64> {
+        if self.level == 0 {
+            return Err(raise_exception::<u64>(
+                py,
+                BuiltinExc::TypeError,
+                "'data' and 'string' are mutually exclusive and support for 'string' \
+                 keyword parameter is slated for removal in a future version.",
+            ));
+        }
+        if !rt_target_at_least(py, 3, 15) {
+            return Ok(());
+        }
+        let status = unsafe {
+            abi::api::errors::PyErr_WarnEx(
+                (&raw mut abi::abi_types::PyExc_DeprecationWarning).cast(),
+                c"the 'string' keyword parameter is deprecated since Python 3.15 and slated \
+                  for removal in Python 3.19; use the 'data' keyword parameter or pass the \
+                  data to hash as a positional argument instead"
+                    .as_ptr(),
+                self.level as isize,
+            )
+        };
+        if status < 0 {
+            return Err(MoltObject::none().bits());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 struct Blake2Options {
     digest_size: usize,
@@ -467,6 +523,7 @@ fn parse_blake2_options<'py>(
     max_salt: usize,
     max_person: usize,
     inputs: &mut [Option<ByteInput<'py>>; 3],
+    string: Option<&StringKeyword<'_>>,
 ) -> Result<Blake2Options, u64> {
     let integer = |index: usize, default| match &values[index] {
         Some(value) => c_int_from_bits(py, value.bits()),
@@ -505,6 +562,9 @@ fn parse_blake2_options<'py>(
     };
     if let Some(value) = &values[11] {
         truth_from_bits(py, value.bits())?;
+    }
+    if let Some(string) = string {
+        string.admit(py)?;
     }
     // No slices survive conversions. Exports stay live until initial data has
     // been consumed, including the successful constructor's release callbacks.
@@ -594,12 +654,13 @@ fn parse_blake2_options<'py>(
     })
 }
 
-pub fn build_hash_handle<'py>(
+pub(crate) fn build_hash_handle<'py>(
     _py: &'py PyToken,
     name: &str,
     values: &[Option<OwnedRuntimeValue<'py>>],
     inputs: &mut [Option<ByteInput<'py>>; 3],
     unsupported_class: Option<u64>,
+    string: Option<&StringKeyword<'_>>,
 ) -> Result<HashHandle, u64> {
     let normalized = normalize_hash_name(name);
     match normalized.unwrap_or("") {
@@ -718,7 +779,7 @@ pub fn build_hash_handle<'py>(
             is_xof: true,
         }),
         "blake2b" => {
-            let opts = parse_blake2_options(_py, values, 64, 64, 16, 16, inputs)?;
+            let opts = parse_blake2_options(_py, values, 64, 64, 16, 16, inputs, string)?;
             let mut params = Blake2bParams::new();
             params.hash_length(opts.digest_size);
             if !opts.key.is_empty() {
@@ -746,7 +807,7 @@ pub fn build_hash_handle<'py>(
             })
         }
         "blake2s" => {
-            let opts = parse_blake2_options(_py, values, 32, 32, 8, 8, inputs)?;
+            let opts = parse_blake2_options(_py, values, 32, 32, 8, 8, inputs, string)?;
             let mut params = Blake2sParams::new();
             params.hash_length(opts.digest_size);
             if !opts.key.is_empty() {
@@ -855,12 +916,22 @@ pub fn molt_hash_new_attached_body(
                 Err(bits) => return bits,
             }
         };
+        let string = match StringKeyword::read(_py, data_bits, options_bits) {
+            Ok(string) => string,
+            Err(bits) => return bits,
+        };
+        let data_bits = string
+            .as_ref()
+            .map_or(data_bits, |string| string.value.bits());
         let mut option_inputs = [None, None, None];
         let mut data = None;
         if provider_role {
             if let Some(value) = option_values[0].as_ref().filter(|_| !legacy_provider)
                 && let Err(bits) = truth_from_bits(_py, value.bits())
             {
+                return bits;
+            }
+            if let Some(Err(bits)) = string.as_ref().map(|string| string.admit(_py)) {
                 return bits;
             }
             data = Some(match hash_input(_py, data_bits) {
@@ -881,6 +952,7 @@ pub fn molt_hash_new_attached_body(
             &option_values,
             &mut option_inputs,
             unsupported_class,
+            string.as_ref().filter(|_| !provider_role),
         ) {
             Ok(value) => value,
             Err(bits) => return bits,

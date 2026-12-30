@@ -465,6 +465,40 @@ for label, constructor in (
         show(f"data:{label}:{args}:{sorted(kwargs)}", result)
         for item in caught:
             show("warning", (item.category.__name__, str(item.message)))
+# A builtin function has no frame of its own and a type has none in CPython, so
+# the warning names the line that calls the constructor. The constructor reads
+# `string` last, after the conversion of every other argument.
+if sys.version_info >= (3, 13):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        _hashlib.openssl_sha256(string=b"a")
+        _hashlib.new("sha256", string=b"a")
+        hashlib.new("sha256", string=b"a")
+        _md5.md5(string=b"a")
+        _sha3.sha3_256(string=b"a")
+        _blake2.blake2s(string=b"a")
+    for item in caught:
+        show("warning-place", (item.filename.rpartition("/")[2], item.lineno))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        crypto_probe(
+            "string-after-security",
+            lambda: _md5.md5(b"", string=b"", usedforsecurity=CryptoTruth("security", True)),
+        )
+        crypto_probe(
+            "string-after-type-security",
+            lambda: _sha3.sha3_256(string=b"", usedforsecurity=CryptoTruth("security", True)),
+        )
+        crypto_probe("string-after-name", lambda: _hashlib.new(1, string=b""))
+        crypto_probe(
+            "string-after-blake-options",
+            lambda: _blake2.blake2b(
+                b"", string=b"", fanout=CryptoIndex("fanout", 1), last_node=CryptoTruth("last", True)
+            ),
+        )
+        crypto_probe("string-before-blake-range", lambda: _blake2.blake2b(string=b"", inner_size=99))
+        crypto_probe("string-before-algorithm", lambda: _hashlib.new("nope", string=b""))
+    show("string-order-warnings", len(caught))
 for function in (_hashlib.new, _hashlib.openssl_sha1, _hashlib.openssl_sha3_256, _md5.md5):
     show("signature:" + function.__name__, (function.__module__, function.__text_signature__))
 show("blake2-limits", (_blake2.blake2b.MAX_DIGEST_SIZE, _blake2.blake2s.SALT_SIZE))
