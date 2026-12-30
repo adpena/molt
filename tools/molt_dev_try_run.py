@@ -88,11 +88,14 @@ class TryArm:
     def report(self, phase: TryPhase, holder: str = "") -> None:
         self.clock._move(self, phase, holder)
 
+    def close(self) -> None:
+        self.clock._close(self)
+
     def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *_exc: object) -> None:
-        self.clock._close(self)
+        self.close()
 
 
 @dataclass

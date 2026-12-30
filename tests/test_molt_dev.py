@@ -12019,6 +12019,55 @@ def test_land_fast_compares_again_when_main_moves_during_the_base_replay(
     ]
 
 
+def test_a_red_queue_batch_spends_no_run_budget_while_its_base_waits(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The candidate's arm stayed open, so the base replay's farm queue ran
+    the batch's budget down (review of 2026-12-30: 5,301 s of wait as run)."""
+    from tools import landing_verdicts
+    from tools.molt_dev_try_run import TryRunClock
+
+    _, work = origin_and_clone
+    head = _lane(work, "red-wait", {"value.py": "VALUE = 1\n"})
+    _record_red_gate(work, SelectedGate("echo repair", ("lane-tool",)))
+    seen: list[tuple[object, float]] = []
+
+    def queue_for_the_farm(
+        *_args: object, clock: TryRunClock, **_options: object
+    ) -> landing_verdicts.Decision:
+        opened = time.monotonic()
+        now = [opened]
+        clock.clock = lambda: now[0]
+        with clock.arm("base farm run", "postsubmit"):
+            now[0] += clock.seconds + 600
+            seen.append((clock.ended(), clock.waited))
+        return landing_verdicts.Decision(
+            landing_verdicts.Outcome.UNDECIDED, "the base did not run"
+        )
+
+    monkeypatch.setattr(landing_verdicts, "compare_selection", queue_for_the_farm)
+    paths, requests = _enqueue(drv, work, head)
+    _run_queue(drv, work)
+    [(ended, waited)] = seen
+    assert ended is None and waited >= 6000
+    assert _statuses(paths, requests) == ["stopped"]
+    [record] = (
+        json.loads(path.read_text(encoding="utf-8"))
+        for path in (drv._git_common_directory(work) / "molt/landing-receipts").glob(
+            "*.failed.json"
+        )
+    )
+    assert record["admission"]["waits"] == [
+        {
+            "run": "base farm run",
+            "holder": "postsubmit",
+            "seconds": pytest.approx(6000, abs=1),
+        }
+    ]
+
+
 def _moving_try_gate(
     origin: Path, tmp_path: Path, counter: Path, *, path: str | None, label: str
 ) -> str:

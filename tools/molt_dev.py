@@ -143,6 +143,7 @@ from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import TextIO, cast
 
@@ -240,6 +241,7 @@ from tools.molt_dev_policy import (  # noqa: E402
     left_to_postsubmit,
     select_landing_gates,
 )
+from tools.molt_dev_try_run import TryPhase, TryRunClock  # noqa: E402
 from tools.dirty_tree_policy import (  # noqa: E402
     DEFAULT_DIRTY_TREE_IGNORE_GLOBS as DEFAULT_IGNORE_GLOBS,
     is_ignored as _is_ignored,
@@ -1232,6 +1234,7 @@ def _write_queue_receipt(
     status: landing_receipt.ReceiptStatus = landing_receipt.ReceiptStatus.PASSED,
     failures: Sequence[str] = (),
     red: dict[str, object] | None = None,
+    admission: Mapping[str, object] | None = None,
 ) -> dict:
     """Record proven gates. Only a completed selection authorizes publication."""
     from tools.molt_dev_gates import display
@@ -1263,9 +1266,36 @@ def _write_queue_receipt(
         status=status,
         red=red,
         failures=failures,
+        admission=admission,
     )
     _ok(f"landing receipt {landing_receipt.write_receipt(common_dir, receipt)}")
     return receipt
+
+
+def _refuse_ended_batch(
+    repo: Path,
+    git: Git,
+    base: str,
+    commit: str,
+    clock: TryRunClock,
+    progress: _IntegrationProgress,
+) -> GateStopped:
+    """The typed end of a batch whose clock stopped its farm run, recorded."""
+    detail = f"queue batch: {clock.limit_text()}"
+    _write_queue_receipt(
+        repo,
+        git,
+        base=base,
+        commit=commit,
+        gates=[],
+        seconds=[],
+        logs={},
+        controller=progress.controller,
+        status=landing_receipt.ReceiptStatus.FAILED,
+        failures=[detail],
+        admission=clock.record(),
+    )
+    return GateStopped(detail, reason=StopReason.INCOMPLETE)
 
 
 @dataclass
@@ -1731,7 +1761,6 @@ def _integrate_exclusive(
         needs_comparison,
     )
     from tools.molt_dev_policy import FAST_LANDING_BUDGET
-    from tools.molt_dev_try_run import TryPhase, TryRunClock
     from tools.cross_run import FarmPurpose
     from tools.trunk_landing import farm_platform
 
@@ -1740,10 +1769,11 @@ def _integrate_exclusive(
 
     recent_failures = recent_postsubmit_failures(queue_paths(repo))
     keep_going = needs_comparison(git, upstream_before)
-    # This batch runs its candidate here, so its whole time is run time. The
-    # base replay adds its own arms, whose farm waits stay outside the budget.
+    # One clock bounds a red landing. The candidate is its first arm; the base
+    # replay opens its own. A farm wait of either stays outside the run budget.
     comparison = TryRunClock("red landing comparison", FAST_LANDING_BUDGET.seconds)
-    comparison.arm("candidate batch").report(TryPhase.RUNNING)
+    candidate_arm = comparison.arm("candidate batch")
+    candidate_arm.report(TryPhase.RUNNING)
     evidence_roots: list[tuple[Path, str | None]] = []
     policy, config, touched, gate_cmds, matched_rules = select_landing_gates(
         git,
@@ -1797,8 +1827,14 @@ def _integrate_exclusive(
     passed: list[SelectedGate] = []
     remote_seconds: list[tuple[float, str]] = []
     failures: list[str] = []
+    unproved: list[str] = []
     if farm_host and not dry:
-        from tools.trunk_landing import run_remote, run_remote_keep_going
+        from tools.trunk_landing import (
+            RemoteGateSuperseded,
+            RunLimit,
+            run_remote,
+            run_remote_keep_going,
+        )
 
         # Resolve the farm's execution cells before entering its queue.
         # Local admission records any cells neither of these hosts can run.
@@ -1817,14 +1853,25 @@ def _integrate_exclusive(
             )
         if remote_gates:
             _assert_integration_source(git, selected_commit)
-            runner = run_remote_keep_going if keep_going else run_remote
-            farm_run = runner(
-                repo,
-                selected_commit,
-                remote_gates,
-                config=config,
-                purpose=FarmPurpose.LANDING,
+            runner = (
+                partial(run_remote_keep_going, limit=RunLimit(arm=candidate_arm))
+                if keep_going
+                else run_remote
             )
+            try:
+                farm_run = runner(
+                    repo,
+                    selected_commit,
+                    remote_gates,
+                    config=config,
+                    purpose=FarmPurpose.LANDING,
+                )
+            except RemoteGateSuperseded as exc:
+                # Only the comparison's clock stops this run. Its receipt says so.
+                raise _refuse_ended_batch(
+                    repo, git, upstream_before, selected_commit, comparison, progress
+                ) from exc
+            candidate_arm.report(TryPhase.RUNNING)
             evidence_roots.append((farm_run.logs, farm_run.host))
             remote_seconds = list(farm_run.seconds)
             passed = [
@@ -1851,7 +1898,6 @@ def _integrate_exclusive(
     progress.environments = {(): GateEnvironment(ProcessEnvironment(env), None, False)}
     cargo_outputs: dict[tuple[str, ...], tuple[Path, ...]] = {}
     capacity_requirements: dict[tuple[str, ...], int] = {}
-    unproved: list[str] = []
     if not dry and not farm_host:
         _assert_integration_source(git, selected_commit)
         prepared = config.prepare(
@@ -1970,6 +2016,7 @@ def _integrate_exclusive(
         stop_reason = StopReason.INCOMPLETE
         red = None
         if keep_going:
+            candidate_arm.close()
             failed_gates = tuple(g for g in selected_gates if g not in passed)
             with (
                 _watch_landing_base(
@@ -2020,6 +2067,7 @@ def _integrate_exclusive(
             ),
             red=red,
             failures=[*failures, *unproved],
+            admission=comparison.record() if keep_going else None,
         )
         if unproved:
             raise GateStopped("\n".join([*failures, *unproved]), reason=stop_reason)
