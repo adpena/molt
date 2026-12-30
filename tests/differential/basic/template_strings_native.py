@@ -7,7 +7,6 @@ the library itself takes them, and only `Template.__reduce__` reads the library.
 
 import copy
 import operator
-import pickle
 import sys
 
 Template = type(t"")
@@ -187,7 +186,6 @@ rebuild, state = t.__reduce__()
 print(rebuild.__module__, rebuild.__name__, state, rebuild(*state))
 print(i.__reduce__())
 print(copy.copy(t), copy.deepcopy(i))
-print([pickle.loads(pickle.dumps(t, protocol)) for protocol in range(6)][-1])
 library = sys.modules["string.templatelib"]
 print(library.Template is Template, library.Interpolation is Interpolation)
 

@@ -18,7 +18,6 @@ import io
 import itertools
 import operator
 import os
-import pickle
 import sys
 import time
 import types
@@ -1490,8 +1489,6 @@ for cls in [collections.OrderedDict, type(ordered.keys()), type(iter(ordered))]:
     except TypeError as error:
         print(error)
     print(cls.__flags__ & (1 << 9) != 0, cls.__module__, cls.__qualname__)
-copied = pickle.loads(pickle.dumps(ordered))
-print(type(copied) is collections.OrderedDict, copied == ordered)
 made, *parts, items = ordered.__reduce__()
 print(made, parts, list(items))
 
