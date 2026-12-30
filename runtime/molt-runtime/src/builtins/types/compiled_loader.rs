@@ -428,8 +428,8 @@ pub(crate) fn molt_importlib_compiled_loader_find_spec_attached_body(
 
 /// What `PathFinder` finds for a module that the build compiled from a file, a
 /// namespace package or a linked extension (owned). A built-in module is not on
-/// a path, and neither is the program entry: `__main__` is not the name of its
-/// file.
+/// a path. The walk decides for the program entry: its file can have another
+/// name than `__main__`.
 pub(crate) fn path_catalog_spec(
     py: &PyToken<'_>,
     fullname_bits: u64,
