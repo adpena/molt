@@ -138,6 +138,27 @@ def adaptive_memory_budget(
     if available_gb is None:
         available_gb = _gb_from_bytes(capacity.available_bytes)
     accounted_rss_gb = max(0, accounted_rss_kb) / (1024 * 1024)
+    if capacity.kernel_held and (physical_gb, available_gb) == (
+        _gb_from_bytes(capacity.total_bytes),
+        _gb_from_bytes(capacity.available_bytes),
+    ):
+        # The kernel holds this tree to its lease's grant, and every other job
+        # to its own. The host's live memory limits nothing here.
+        limit = capacity.bounded_bytes[0]
+        assert limit is not None
+        total_gb = _below_hard_memory_cap(limit / 1024**3, DEFAULT_HARD_MAX_RSS_GB)
+        return AdaptiveMemoryBudget(
+            max_process_rss_gb=total_gb,
+            max_total_rss_gb=total_gb,
+            max_global_rss_gb=_below_hard_memory_cap(
+                DEFAULT_HARD_MAX_GLOBAL_RSS_GB, DEFAULT_HARD_MAX_GLOBAL_RSS_GB
+            ),
+            reserve_gb=0.0,
+            physical_gb=physical_gb,
+            available_gb=available_gb,
+            source="kernel-held grant",
+            accounted_rss_gb=accounted_rss_gb,
+        )
     if available_gb is not None and accounted_rss_gb > 0:
         available_gb += accounted_rss_gb
     if physical_gb is not None and available_gb is not None:
@@ -267,6 +288,19 @@ def default_child_rlimit_gb(
     return limit_gb
 
 
+def _stop_kb(limit_kb: int, kernel_grant_kb: int | None) -> int:
+    """The RSS at which the guard stops, for a limit that may be the kernel's.
+
+    A limit at the grant is the kernel's. The guard's sum counts a shared page
+    once for each process, so the guard would stop a tree that the kernel lets
+    run. It keeps any other limit, which someone declared. Limits pass through
+    decimal gigabytes, so one MiB beside the grant is still the grant.
+    """
+    if kernel_grant_kb is None or abs(limit_kb - kernel_grant_kb) > 1024:
+        return limit_kb
+    return _HARD_LIMIT_KB
+
+
 def resolve_memory_limits(
     *,
     max_process_rss_kb: int,
@@ -277,7 +311,12 @@ def resolve_memory_limits(
     dynamic_total_rss: bool = False,
     dynamic_global_rss: bool = False,
     accounted_rss_kb: int = 0,
+    kernel_grant_kb: int | None = None,
 ) -> ResolvedMemoryLimits:
+    """The limits that a guard stops at now.
+
+    ``kernel_grant_kb`` is the grant that the kernel holds the tree to, if any.
+    """
     budget = None
     if adaptive_budget_provider is not None and (
         dynamic_process_rss or dynamic_total_rss or dynamic_global_rss
@@ -294,8 +333,10 @@ def resolve_memory_limits(
         if dynamic_global_rss:
             global_kb = max_global_rss_kb_from_gb(budget.max_global_rss_gb)
     return ResolvedMemoryLimits(
-        max_process_rss_kb=process_kb,
-        max_total_rss_kb=total_kb,
+        max_process_rss_kb=_stop_kb(process_kb, kernel_grant_kb),
+        max_total_rss_kb=(
+            None if total_kb is None else _stop_kb(total_kb, kernel_grant_kb)
+        ),
         max_global_rss_kb=global_kb,
         adaptive_budget=budget,
         dynamic_process_rss=dynamic_process_rss,
@@ -317,9 +358,13 @@ class BlockMemoryLedger:
     (``MemoryLease.budget``). A gate over its own share runs on; only when the
     block's trees together exceed the budget is one stopped: the gate furthest
     over its share. Linux and macOS both enforce it through the guard's poll.
+
+    With ``kernel_held`` the kernel stops at the budget, and the ledger only
+    records each gate's peak.
     """
 
-    def __init__(self, budget_bytes: int) -> None:
+    def __init__(self, budget_bytes: int, *, kernel_held: bool = False) -> None:
+        self._kernel_held = kernel_held
         self.budget_kb = max(1, min(budget_bytes // 1024, _HARD_LIMIT_KB))
         self._lock = threading.Lock()
         self._rss_kb: dict[str, int] = {}
@@ -336,7 +381,7 @@ class BlockMemoryLedger:
         with self._lock:
             self._rss_kb[gate] = rss_kb
             total = sum(self._rss_kb.values())
-            if total <= self.budget_kb:
+            if self._kernel_held or total <= self.budget_kb:
                 return None
             worst = max(
                 self._rss_kb, key=lambda name: self._rss_kb[name] - self._share_kb[name]

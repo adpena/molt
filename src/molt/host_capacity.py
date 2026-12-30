@@ -13,12 +13,13 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Generator, Mapping, Sequence
-from contextlib import contextmanager
-from dataclasses import dataclass
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, BinaryIO, cast
+from typing import Any, BinaryIO, NamedTuple, Self, cast
 
+from molt import lease_cgroup
 from molt.host_process_policy import host_process_policy
 
 _CGROUP_ROOT = Path("/sys/fs/cgroup")
@@ -186,6 +187,8 @@ class MemoryCapacity:
     total_bytes: int | None
     available_bytes: int | None
     tree_limit_bytes: int | None = None
+    # Both readings are the grant that the kernel holds this tree to.
+    kernel_held: bool = False
 
     @property
     def bounded_bytes(self) -> tuple[int | None, int | None]:
@@ -206,20 +209,36 @@ def memory_capacity(environ: Mapping[str, str] | None = None) -> MemoryCapacity:
     vm_stat prints; Windows asks GlobalMemoryStatusEx. Keep the exported tree
     limit separate: a nested guard must not reserve host memory again from it.
     """
-    total, available = _probe_memory_bytes()
+    sample = _probe_memory_bytes()
+    total, available = sample
+    held = isinstance(sample, KernelGrant)
     source = os.environ if environ is None else environ
     raw = source.get(MEMORY_SLICE_ENV, "").strip()
     if not raw:
-        return MemoryCapacity(total, available)
+        return MemoryCapacity(total, available, kernel_held=held)
     if not raw.isdigit() or int(raw) <= 0:
         raise ValueError(f"{MEMORY_SLICE_ENV} must be a positive integer, got {raw!r}")
-    return MemoryCapacity(total, available, int(raw))
+    return MemoryCapacity(total, available, int(raw), held)
+
+
+class KernelGrant(NamedTuple):
+    """The memory sample inside a lease's cgroup.
+
+    The kernel holds the tree to its grant and every other job to its own, so
+    the host's live memory decides nothing here.
+    """
+
+    total_bytes: int
+    available_bytes: int
 
 
 def _probe_memory_bytes() -> tuple[int | None, int | None]:
     if os.name == "nt":
         return _windows_memory_bytes()
     if sys.platform.startswith("linux"):
+        grant = lease_cgroup.held_grant(lease_cgroup.own_cgroup())
+        if grant is not None:
+            return KernelGrant(grant, grant)
         total, available = linux_memory_bytes()
         if total is not None or available is not None:
             return total, available
@@ -245,9 +264,10 @@ def headroom_bytes(capacity: MemoryCapacity) -> int:
 
     The machine's reserve, unless a parent exported a memory slice: every
     slice (a guard's tree cap, an executor's per-command share) is cut from
-    memory beyond that reserve, so it already holds it.
+    memory beyond that reserve, so it already holds it. So is a grant that
+    the kernel holds.
     """
-    if capacity.tree_limit_bytes is not None:
+    if capacity.tree_limit_bytes is not None or capacity.kernel_held:
         return 0
     return reserve_bytes(capacity.total_bytes)
 
@@ -652,7 +672,8 @@ class HostWorkClass(StrEnum):
     MEASUREMENT = "measurement"
 
     def conflicts_with(self, other: HostWorkClass | None) -> bool:
-        """A product can consume its entire launch limit after a sibling starts."""
+        """On a ``GUARD`` host a product can consume its entire launch limit
+        after a sibling starts. A ``CGROUP`` host sums grants instead."""
         products = (HostWorkClass.DEVELOPMENT, HostWorkClass.MEASUREMENT)
         return (
             other is None
@@ -662,7 +683,12 @@ class HostWorkClass(StrEnum):
 
     @property
     def queue_rank(self) -> int:
-        """Finite head start for both numbered slots and resource leases."""
+        """Head start in minutes for numbered slots and resource leases.
+
+        On a ``GUARD`` host the start is finite: older work ages past it. On a
+        ``CGROUP`` host a try also passes older waiting work (``try_passes``),
+        so only its service's own limit ends the wait of that work.
+        """
         return {
             HostWorkClass.INTEGRATION: 0,
             HostWorkClass.TRY_RUN: 0,
@@ -670,6 +696,16 @@ class HostWorkClass(StrEnum):
             HostWorkClass.DEVELOPMENT: 2,
             HostWorkClass.MEASUREMENT: 3,
         }[self]
+
+
+class MemoryEnforcement(StrEnum):
+    """Who holds a job on this host to its grant."""
+
+    # The kernel: each lease owns a cgroup. Admission sums the grants.
+    CGROUP = "cgroup"
+    # The memory guard's poll. A grant is all free memory at admission, so a
+    # try and development work never share the host.
+    GUARD = "guard"
 
 
 _HEAVY_LOCK = "heavy.lock"
@@ -724,19 +760,42 @@ class Demand:
     def memory_for(self, cpus: int) -> int:
         return max(cpus * self.bytes_per_cpu, self.memory_floor_bytes)
 
+    def record(self) -> dict[str, int]:
+        """The full demand, as a queue on disk and a farm placement state it.
+
+        It drops ``minimum_cpus``: the room kept for a waiting try is the size
+        it asked for, never the size it could shrink to.
+        """
+        return {
+            "cpus": self.cpus,
+            "bytes_per_cpu": self.bytes_per_cpu,
+            "memory_floor_bytes": self.memory_floor_bytes,
+        }
+
+    @classmethod
+    def from_record(cls, record: Mapping[str, int]) -> Demand:
+        return cls(
+            record["cpus"],
+            record["bytes_per_cpu"],
+            memory_floor_bytes=record["memory_floor_bytes"],
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class Lease:
     """One admitted job's share of the host, fixed for its life.
 
-    ``cpus`` and ``memory_bytes`` are the declared share: admission and
-    worker sizing count them. ``limit_bytes`` is the job's kill limit: the
-    memory free beside the other leases when it was admitted. A job over its
-    share runs on and is recorded (``share_overrun``); it stops only above
-    its limit. Each job's limit counts only the leases held when it was
-    admitted, so jobs admitted later can commit the same memory: nothing
-    arbitrates between jobs until cgroups enforce leases (host_capacity.md,
-    "Host budget", slice 5).
+    ``cpus`` and ``memory_bytes`` are the declared share: worker sizing counts
+    them. ``limit_bytes`` is the job's kill limit, its grant. A job over its
+    share runs on and is recorded (``share_overrun``); it stops only above its
+    limit.
+
+    On a ``CGROUP`` host the kernel holds the lease's ``cgroup`` to that limit
+    and admission counts the limit whole, so grants never sum past the budget.
+    ``used_bytes`` is what the job held when the lease was read. On a
+    ``GUARD`` host the limit is all memory free at admission, admission counts
+    shares, and jobs admitted later can commit the same memory (host_capacity.md,
+    "Kernel-held grants").
     """
 
     cpus: int
@@ -744,9 +803,13 @@ class Lease:
     limit_bytes: int | None
     holder: str = ""
     work: HostWorkClass | None = HostWorkClass.DEVELOPMENT
+    cgroup: str | None = None
+    used_bytes: int = 0
+    # The arrival of the queue place that the job holds, if it holds one.
+    arrival_ns: int | None = None
 
     @classmethod
-    def from_grant(cls, record: Mapping[str, object]) -> Lease:
+    def from_grant(cls, record: Mapping[str, object], used_bytes: int = 0) -> Lease:
         cpus, memory, label = record["workers"], record["memory_bytes"], record["label"]
         if (
             type(cpus) is not int
@@ -759,7 +822,15 @@ class Lease:
         # A grant may outlive the controller that published it. An unknown
         # holder cannot prove it is safe to share with a try run or build.
         work = HostWorkClass(record["work"]) if "work" in record else None
-        return cls(cpus, memory, None, label, work)
+        arrival = record.get("arrival_ns")
+        if arrival is not None and type(arrival) is not int:
+            raise ValueError("invalid host work grant")
+        cgroup, limit = record.get("cgroup"), record.get("limit_bytes")
+        if cgroup is None:
+            return cls(cpus, memory, None, label, work, arrival_ns=arrival)
+        if not isinstance(cgroup, str) or type(limit) is not int or limit < 1:
+            raise ValueError("invalid host work grant")
+        return cls(cpus, memory, limit, label, work, cgroup, used_bytes, arrival)
 
 
 @dataclass(frozen=True, slots=True)
@@ -779,6 +850,7 @@ class HostWorkAdmission:
 
     waited_seconds: float
     lease: Lease | None = None
+    cgroup: lease_cgroup.LeaseCgroup | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -790,6 +862,54 @@ class HostBudget:
     cpus: int
     memory_bytes: int | None
     available_bytes: int | None = None
+    enforcement: MemoryEnforcement = MemoryEnforcement.GUARD
+
+    def uncommitted(self, held: Sequence[Lease]) -> int | None:
+        """The budget less what the ``held`` leases commit."""
+        budget = self.memory_bytes
+        if budget is None:
+            return None
+        return budget - sum(self._committed(lease, budget) for lease in held)
+
+    def free_memory(self, held: Sequence[Lease]) -> int | None:
+        """What the ``held`` leases leave for one more, also in the live sample."""
+        free = self.uncommitted(held)
+        if self.available_bytes is None:
+            return free
+        # The live sample cannot see the part of a grant that is not used yet.
+        available = self.available_bytes - sum(
+            max(0, lease.limit_bytes - lease.used_bytes)
+            for lease in held
+            if lease.cgroup is not None and lease.limit_bytes is not None
+        )
+        return available if free is None else min(free, available)
+
+    def _committed(self, lease: Lease, budget: int) -> int:
+        if lease.cgroup is not None and lease.limit_bytes is not None:
+            return lease.limit_bytes
+        # Nothing holds this job: an older controller, or a run by hand.
+        if self.enforcement is MemoryEnforcement.CGROUP:
+            return budget
+        return lease.memory_bytes
+
+    def grant(self, cpus: int, share: int, free: int | None) -> int | None:
+        """The kill limit of a job with ``cpus`` that declares ``share`` bytes.
+
+        On a ``CGROUP`` host: the larger of its share and its part of the
+        CPUs. The parts never sum past the host, and a job that takes every
+        CPU keeps all of it (owner, 2026-12-30).
+        """
+        if self.enforcement is MemoryEnforcement.GUARD or self.memory_bytes is None:
+            return free
+        part = max(share, self.memory_bytes * cpus // self.cpus)
+        return part if free is None else min(part, free)
+
+    def most_cpus(self, demand: Demand) -> int:
+        """The CPUs of ``demand`` on this host with nothing else on it."""
+        most = min(demand.cpus, self.cpus)
+        if self.memory_bytes is None:
+            return most
+        return max(1, min(most, self.memory_bytes // demand.bytes_per_cpu))
 
     @classmethod
     def observe(cls) -> HostBudget:
@@ -810,17 +930,22 @@ def admit(
     *,
     holder: str = "",
     work: HostWorkClass = HostWorkClass.DEVELOPMENT,
+    reserved: Sequence[Demand] = (),
 ) -> Lease | Refusal:
     """A lease for ``demand`` beside the ``held`` leases, or why it waits.
+
+    ``reserved`` is what waiting tries asked for: it must still fit. On a
+    ``CGROUP`` host a try beside other work gets all that it asked for, or it
+    waits. Its lease holds for a whole batch, so a try that took what other
+    work left ran the batch at that size. Alone, or beside another try, it
+    starts smaller, as any job does.
 
     The class caps a demand: a job asking for more CPUs or memory than the
     class holds gets the class. A demand whose minimum the class can never
     hold raises at once rather than wait without end.
     """
     unit = demand.bytes_per_cpu
-    top = min(demand.cpus, budget.cpus)
-    if budget.memory_bytes is not None:
-        top = max(1, min(top, budget.memory_bytes // unit))
+    top = budget.most_cpus(demand)
     floor = top if demand.minimum_cpus is None else demand.minimum_cpus
     if floor > top or (
         budget.memory_bytes is not None
@@ -831,25 +956,40 @@ def admit(
             f"its class holds {budget.cpus} CPUs and {budget.memory_bytes} bytes"
         )
     free_cpus = budget.cpus - sum(lease.cpus for lease in held)
-    free_memory = budget.memory_bytes
-    if free_memory is not None:
-        free_memory -= sum(lease.memory_bytes for lease in held)
-    if budget.available_bytes is not None:
-        free_memory = (
-            budget.available_bytes
-            if free_memory is None
-            else min(free_memory, budget.available_bytes)
-        )
+    free_memory = budget.free_memory(held)
+    for waiting in reserved:
+        most = budget.most_cpus(waiting)
+        free_cpus -= most
+        if free_memory is not None:
+            share = waiting.memory_for(most)
+            free_memory -= budget.grant(most, share, None) or share
+    squeezed = False
+    if (
+        budget.enforcement is MemoryEnforcement.CGROUP
+        and work is HostWorkClass.TRY_RUN
+        and any(peer.work is not HostWorkClass.TRY_RUN for peer in held)
+    ):
+        floor = top
+        whole = budget.grant(top, demand.memory_for(top), None)
+        left = budget.uncommitted(held)
+        # Memory that no lease owns is the live sample's: it can lower this
+        # grant a little, as it does for a job alone.
+        squeezed = whole is not None and left is not None and left < whole
     cpus = min(top, free_cpus)
     if free_memory is not None:
         cpus = min(cpus, free_memory // unit)
-    if cpus < floor or (
-        free_memory is not None and free_memory < demand.memory_floor_bytes
+    if (
+        squeezed
+        or cpus < floor
+        or (free_memory is not None and free_memory < demand.memory_floor_bytes)
     ):
         return Refusal(demand, free_cpus, free_memory, tuple(held))
-    if any(work.conflicts_with(peer.work) for peer in held):
+    if budget.enforcement is MemoryEnforcement.GUARD and any(
+        work.conflicts_with(peer.work) for peer in held
+    ):
         return Refusal(demand, free_cpus, free_memory, tuple(held))
-    return Lease(cpus, demand.memory_for(cpus), free_memory, holder, work)
+    share = demand.memory_for(cpus)
+    return Lease(cpus, share, budget.grant(cpus, share, free_memory), holder, work)
 
 
 def _try_exclusive(handle: BinaryIO) -> bool:
@@ -912,8 +1052,40 @@ def _holder(lock: Path) -> str:
         return "an unrecorded holder"
 
 
+def _holders(lock: Path) -> str:
+    """Every live share of ``lock``, else the holder of the whole class."""
+    return ", ".join(lease.holder for lease in _live_grants(lock)) or _holder(lock)
+
+
+def _claim(work: HostWorkClass, demand: Demand) -> bytes:
+    """What a waiting job states beside its place: its class and full demand."""
+    import json
+
+    return json.dumps({"work": work, **demand.record()}).encode("utf-8")
+
+
+def _read_claim(path: Path) -> tuple[HostWorkClass, Demand] | None:
+    """The claim in a live ticket or place. A ticket with none states nothing:
+    its job has no demand, or an older controller wrote it."""
+    import json
+
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return None  # its owner went on after the probe
+    if not raw:
+        return None
+    record = json.loads(raw)
+    return HostWorkClass(record["work"]), Demand.from_record(record)
+
+
 def _take_ticket(
-    queue: Path, rank: int, *, arrival_ns: int | None = None, cost_seconds: int = 0
+    queue: Path,
+    rank: int,
+    *,
+    arrival_ns: int | None = None,
+    cost_seconds: int = 0,
+    claim: bytes = b"",
 ) -> tuple[Path, BinaryIO]:
     """Join the slot's queue: a ticket file this process holds locked.
 
@@ -933,11 +1105,23 @@ def _take_ticket(
         while not _try_exclusive(handle):
             time.sleep(0.01)
         return ticket, handle
-    staging = queue / f"{name}.joining"
+    return _publish_locked(ticket, claim)
+
+
+def _publish_locked(ticket: Path, claim: bytes) -> tuple[Path, BinaryIO]:
+    staging = ticket.with_suffix(".joining")
     handle = open(staging, "a+b")  # noqa: SIM115 - held while queued
     if not _try_exclusive(handle):
         raise OSError(f"host-work ticket {staging} is locked by another process")
-    os.replace(staging, ticket)
+    try:
+        handle.write(claim)
+        handle.flush()
+        os.replace(staging, ticket)
+    except BaseException:
+        with suppress(OSError):  # closing repeats the write that failed
+            handle.close()
+        staging.unlink(missing_ok=True)
+        raise
     return ticket, handle
 
 
@@ -946,12 +1130,113 @@ def _drop_ticket(ticket: Path, handle: BinaryIO) -> None:
     ticket.unlink(missing_ok=True)
 
 
-def _first_in_line(queue: Path, ticket: Path) -> bool:
-    return preceding_ticket(queue, ticket) is None
+@dataclass
+class QueuePlace:
+    """One job's place in the development queue, from its first grant to its last.
+
+    A job that releases its grant between its parts keeps its first arrival
+    time. It also queues for its next part before it releases the grant. So a
+    ticket that the first part was ahead of stays behind every later part.
+    With a new arrival for each part, a development run aged past a live try
+    and held the host for 12 minutes between two of its gates (2026-12-30).
+
+    ``arrival_ns`` is the arrival time of a job that began in another process.
+    ``ends_at`` (``time.monotonic``) is its bound. The job checks ``expired``
+    and stops its work there, also when the process that asked for it is gone.
+    The job's process owns the place. Closing it, or the process's death,
+    drops the ticket. A later arrival then takes its turn.
+    """
+
+    arrival_ns: int | None = None
+    ends_at: float | None = None
+    _joined: tuple[Path, HostWorkClass, Demand] | None = field(init=False, default=None)
+    _reserved: tuple[Path, BinaryIO] | None = field(init=False, default=None)
+
+    def expired(self) -> bool:
+        return self.ends_at is not None and time.monotonic() >= self.ends_at
+
+    def take(
+        self, queue: Path, work: HostWorkClass, demand: Demand
+    ) -> tuple[Path, BinaryIO]:
+        """The reserved ticket, or a new one if none states this demand.
+
+        The new ticket exists before the reserved one goes. If it cannot be
+        written, the reserved one goes too: the job then has no ticket and no
+        grant, and the queue moves on.
+        """
+        joined = queue, work, demand
+        reserved = self._reserved
+        if reserved is not None and self._joined == joined:
+            self._reserved = None
+            return reserved
+        self._joined = joined
+        if self.arrival_ns is None:
+            self.arrival_ns = time.time_ns()
+        try:
+            return _take_ticket(
+                queue,
+                work.queue_rank,
+                arrival_ns=self.arrival_ns,
+                claim=_claim(work, demand),
+            )
+        finally:
+            self.close()
+
+    def reserve(self, demand: Demand | None) -> None:
+        """Queue for the next part while the current grant is still live.
+
+        ``demand`` is the next part's, or None if this job does not know it
+        yet. The job calls this inside its slot, after the part's result is
+        final and only when a part follows. An ``OSError`` is the handover's
+        own, and leaves no ticket. A job that runs inside another job's grant
+        has no queue and no ticket.
+        """
+        if self._reserved is None and self._joined is not None:
+            queue, work, last = self._joined
+            self._reserved = self.take(queue, work, demand or last)
+
+    def close(self) -> None:
+        reserved, self._reserved = self._reserved, None
+        if reserved is not None:
+            _drop_ticket(*reserved)
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
 
 
-def preceding_ticket(queue: Path, ticket: Path) -> Path | None:
-    """Return the first live waiter queued before ``ticket``.
+def _first_in_line(
+    queue: Path, ticket: Path, passes: Callable[[Path], bool] | None = None
+) -> bool:
+    return preceding_ticket(queue, ticket, passes) is None
+
+
+def _yields_to_a_try(ticket: Path) -> bool:
+    claim = _read_claim(ticket)
+    return claim is not None and claim[0] is not HostWorkClass.TRY_RUN
+
+
+def try_passes(
+    enforcement: MemoryEnforcement, work: HostWorkClass
+) -> Callable[[Path], bool] | None:
+    """The waiters that ``work`` may pass.
+
+    On a ``CGROUP`` host other work leaves room for each waiting try
+    (``_waiting_tries``). A try that then waited behind that work would stop
+    both, so it passes it.
+    """
+    if enforcement is MemoryEnforcement.CGROUP and work is HostWorkClass.TRY_RUN:
+        return _yields_to_a_try
+    return None
+
+
+def preceding_ticket(
+    queue: Path, ticket: Path, passes: Callable[[Path], bool] | None = None
+) -> Path | None:
+    """Return the first live waiter queued before ``ticket`` that it may not
+    pass.
 
     A waiter is live while it holds its ticket's lock, which the operating
     system drops when the waiter dies, so an abandoned ticket never blocks
@@ -966,6 +1251,8 @@ def preceding_ticket(queue: Path, ticket: Path) -> Path | None:
             continue
         try:
             if not _try_exclusive(probe):
+                if passes is not None and passes(earlier):
+                    continue
                 return earlier
             if os.name != "nt":
                 earlier.unlink(missing_ok=True)
@@ -983,26 +1270,153 @@ def _grants_dir(lock: Path) -> Path:
     return lock.with_suffix(".grants")
 
 
+def try_places(state_dir: Path) -> Path:
+    """Where the tries on a ``CGROUP`` host state that they live here."""
+    return state_dir / "development.places"
+
+
+def try_place(arrival_ns: int, demand: Demand) -> tuple[str, bytes]:
+    """The file that keeps room for one try: its name without a suffix, and
+    its content. Its owner writes it as ``.joining``, locks it and renames it
+    to ``.place``. The lock ends with the owner."""
+    name = f"{arrival_ns:020d}-{os.getpid()}-{secrets.token_hex(4)}"
+    return name, _claim(HostWorkClass.TRY_RUN, demand)
+
+
+@dataclass(slots=True)
+class TryPlaceHold:
+    """Keep room for a try while its run holds no lease and no ticket."""
+
+    state_dir: Path
+    arrival_ns: int
+    demand: Demand
+    _held: tuple[Path, BinaryIO] | None = field(init=False, default=None)
+
+    def take(self) -> None:
+        if self._held is not None:
+            return
+        places = try_places(self.state_dir)
+        places.mkdir(parents=True, exist_ok=True)
+        name, claim = try_place(self.arrival_ns, self.demand)
+        self._held = _publish_locked(places / f"{name}.place", claim)
+
+    def close(self) -> None:
+        held, self._held = self._held, None
+        if held is not None:
+            _drop_ticket(*held)
+
+
+def _live_claims(
+    directory: Path, pattern: str
+) -> Generator[tuple[int, HostWorkClass, Demand]]:
+    """Each claim whose owner still holds its lock, with its arrival time."""
+    for path in sorted(directory.glob(pattern)):
+        try:
+            probe = open(path, "a+b")  # noqa: SIM115 - closed below
+        except FileNotFoundError:
+            continue
+        try:
+            if _try_exclusive(probe):
+                path.unlink(missing_ok=True)
+                continue
+        finally:
+            probe.close()
+        if (claim := _read_claim(path)) is not None:
+            yield int(path.stem.split("-")[-3]), *claim
+
+
+def tries_live(state_dir: Path) -> bool:
+    """Whether a try lives on this ``CGROUP`` host."""
+    return any(_live_claims(try_places(state_dir), "*.place"))
+
+
+class WaitingTry(NamedTuple):
+    arrival_ns: int
+    demand: Demand
+
+
+def _waiting_tries(lock: Path, grants: Sequence[Lease]) -> list[WaitingTry]:
+    """The full demand of each try that lives here and holds no lease.
+
+    A ticket states what its next part needs. A place covers the rest of the
+    try: before its first part, between its parts and between its runs.
+    The caller holds ``lock`` and read ``grants`` under it.
+    """
+    tickets = [
+        WaitingTry(arrival, demand)
+        for arrival, work, demand in _live_claims(
+            lock.with_suffix(".queue"), "*.ticket"
+        )
+        if work is HostWorkClass.TRY_RUN
+    ]
+    present = {waiting.arrival_ns for waiting in tickets}
+    present.update(lease.arrival_ns for lease in grants if lease.arrival_ns is not None)
+    places = {
+        arrival: WaitingTry(arrival, demand)
+        for arrival, _, demand in _live_claims(try_places(lock.parent), "*.place")
+        if arrival not in present
+    }
+    return [*tickets, *places.values()]
+
+
+def _reserved(
+    lock: Path,
+    enforcement: MemoryEnforcement,
+    work: HostWorkClass,
+    grants: Sequence[Lease],
+) -> list[WaitingTry]:
+    """The room that ``work`` must leave: a try leaves none for another."""
+    if enforcement is MemoryEnforcement.GUARD or work is HostWorkClass.TRY_RUN:
+        return []
+    return _waiting_tries(lock, grants)
+
+
+def _kept_for(tries: Sequence[WaitingTry]) -> str:
+    """What a wait line says of the room that ``work`` leaves."""
+    if not tries:
+        return ""
+    since = ", ".join(
+        f"{time.strftime('%H:%M:%S', time.localtime(waiting.arrival_ns / 1e9))} "
+        f"({waiting.demand.cpus} CPUs)"
+        for waiting in sorted(tries, key=lambda waiting: waiting.arrival_ns)
+    )
+    return f" and {len(tries)} waiting tries, here since {since}"
+
+
 @contextmanager
 def development_window(
-    state_dir: Path, work: HostWorkClass, minimum_memory: int
+    state_dir: Path,
+    work: HostWorkClass,
+    minimum_memory: int,
+    enforcement: MemoryEnforcement = MemoryEnforcement.GUARD,
+    on_locked: Callable[[], None] = lambda: None,
 ) -> Generator[str | None]:
     """Check the first worker fits while serializing with live grant publication.
 
     Never wait under the development lock. The caller publishes its slot
     intent before releasing it. Each batch still obtains its own sized lease.
+    ``on_locked`` runs under the lock, before the check.
     """
     state_dir.mkdir(parents=True, exist_ok=True)
-    observed = HostBudget.observe()
+    observed = replace(HostBudget.observe(), enforcement=enforcement)
     lock = state_dir / _DEVELOPMENT_LOCK
     with lock.open("a+b") as handle:
         if not _try_exclusive(handle):
             yield f"{lock} held by {_holder(lock)}"
             return
+        on_locked()
         held = _live_grants(lock)
-        verdict = admit(observed, Demand(1, max(1, minimum_memory)), held, work=work)
+        reserved = _reserved(lock, enforcement, work, held)
+        verdict = admit(
+            observed,
+            Demand(1, max(1, minimum_memory)),
+            held,
+            work=work,
+            reserved=[waiting.demand for waiting in reserved],
+        )
         if isinstance(verdict, Refusal):
             peers = ", ".join(peer.holder for peer in held) or "host pressure"
+            peers += _kept_for(reserved)
             yield f"{lock.with_suffix('.queue')} blocked by {peers} ({verdict.free_cpus} CPUs, {verdict.free_memory_bytes} bytes free)"
             return
         yield None
@@ -1042,7 +1456,9 @@ def _live_grants(lock: Path) -> list[Lease]:
             record = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
         except FileNotFoundError:
             continue  # its holder released it after the probe
-        live.append(Lease.from_grant(record))
+        cgroup = record.get("cgroup")
+        used = 0 if cgroup is None else lease_cgroup.used_bytes(Path(cgroup))
+        live.append(Lease.from_grant(record, used))
     return live
 
 
@@ -1057,12 +1473,16 @@ def _publish_grant(lock: Path, lease: Lease) -> tuple[Path, BinaryIO]:
     name = f"{time.time_ns():020d}-{os.getpid()}-{secrets.token_hex(4)}"
     if lease.work is None:
         raise ValueError("a host work grant needs its work class")
-    record = {
+    record: dict[str, object] = {
         "label": lease.holder,
         "work": lease.work,
         "workers": lease.cpus,
         "memory_bytes": lease.memory_bytes,
     }
+    if lease.arrival_ns is not None:
+        record["arrival_ns"] = lease.arrival_ns
+    if lease.cgroup is not None:
+        record.update(cgroup=lease.cgroup, limit_bytes=lease.limit_bytes)
     from molt.file_publication import atomic_write_bytes
 
     atomic_write_bytes(directory / f"{name}.json", json.dumps(record).encode("utf-8"))
@@ -1081,6 +1501,28 @@ def _publish_grant(lock: Path, lease: Lease) -> tuple[Path, BinaryIO]:
     return path, handle
 
 
+def _hold(
+    lock: Path,
+    lease: Lease,
+    place: QueuePlace | None,
+    custody: lease_cgroup.WorkerCgroup | None,
+) -> tuple[Lease, tuple[Path, BinaryIO], lease_cgroup.LeaseCgroup | None]:
+    """Give an admitted lease its cgroup, then publish its grant."""
+    if place is not None:
+        lease = replace(lease, arrival_ns=place.arrival_ns)
+    if custody is None:
+        return lease, _publish_grant(lock, lease), None
+    if lease.limit_bytes is None:
+        raise ValueError("a kernel-held grant needs the host's memory")
+    cgroup = custody.lease(f"{os.getpid()}-{secrets.token_hex(4)}", lease.limit_bytes)
+    try:
+        lease = replace(lease, cgroup=str(cgroup.path))
+        return lease, _publish_grant(lock, lease), cgroup
+    except BaseException:
+        cgroup.close()
+        raise
+
+
 def _acquire_share(
     lock: Path,
     label: str,
@@ -1090,7 +1532,10 @@ def _acquire_share(
     clock: Callable[[], float],
     work: HostWorkClass,
     check_wait: Callable[[], None] | None,
-) -> tuple[Lease, tuple[Path, BinaryIO]]:
+    on_wait: Callable[[str], None] | None,
+    place: QueuePlace | None,
+    custody: lease_cgroup.WorkerCgroup | None,
+) -> tuple[Lease, tuple[Path, BinaryIO], lease_cgroup.LeaseCgroup | None]:
     """Acquire a fitting lease under the development-class lock.
 
     Waiters use the same ticket queue as slot holders. The head takes the
@@ -1100,8 +1545,15 @@ def _acquire_share(
     every other admission out, as the one slot did.
     """
     queue = lock.with_suffix(".queue")
-    ticket, ticket_handle = _take_ticket(queue, work.queue_rank)
-    holder = f"{label} (pid {os.getpid()}, since {time.strftime('%H:%M:%S')})"
+    enforcement = (
+        MemoryEnforcement.GUARD if custody is None else MemoryEnforcement.CGROUP
+    )
+    passes = try_passes(enforcement, work)
+    ticket, ticket_handle = (
+        _take_ticket(queue, work.queue_rank, claim=_claim(work, demand))
+        if place is None
+        else place.take(queue, work, demand)
+    )
     try:
         started = reported = clock()
         first = True
@@ -1109,30 +1561,46 @@ def _acquire_share(
         while True:
             if check_wait is not None:
                 check_wait()
-            if _first_in_line(queue, ticket):
+            if _first_in_line(queue, ticket, passes):
                 # The queue head owns this attempt. Keep the host probe outside
                 # the lock that serializes the lease ledger and publication.
-                observed = observe_budget()
+                observed = replace(observe_budget(), enforcement=enforcement)
                 handle = open(lock, "a+b")  # noqa: SIM115 - closed below
                 try:
                     if _try_exclusive(handle):
-                        verdict = admit(
-                            observed,
-                            demand,
-                            _live_grants(lock),
-                            holder=holder,
-                            work=work,
-                        )
-                        if isinstance(verdict, Lease):
-                            return verdict, _publish_grant(lock, verdict)
-                        refusal = verdict
+                        # Read the grants before the queue. A holder with more
+                        # parts reserves its ticket before it drops its grant
+                        # (``QueuePlace``), so this order sees one or the other.
+                        grants = _live_grants(lock)
+                        if _first_in_line(queue, ticket, passes):
+                            # The time of the admission, not of the request.
+                            since = time.strftime("%H:%M:%S")
+                            verdict = admit(
+                                observed,
+                                demand,
+                                grants,
+                                holder=f"{label} (pid {os.getpid()}, since {since})",
+                                work=work,
+                                reserved=[
+                                    waiting.demand
+                                    for waiting in _reserved(
+                                        lock, enforcement, work, grants
+                                    )
+                                ],
+                            )
+                            if isinstance(verdict, Lease):
+                                return _hold(lock, verdict, place, custody)
+                            refusal = verdict
                 finally:
                     handle.close()
             now = clock()
             if first or now - reported >= _REPORT_SECONDS:
-                holders = [lease.holder for lease in _live_grants(lock)] or [
-                    _holder(lock)
-                ]
+                grants = _live_grants(lock)
+                holders = _holders(lock) + _kept_for(
+                    _reserved(lock, enforcement, work, grants)
+                )
+                if on_wait is not None:
+                    on_wait(holders)
                 free = (
                     ""
                     if refusal is None
@@ -1142,7 +1610,7 @@ def _acquire_share(
                 say(
                     f"host-work: {label} ({demand.minimum_cpus or demand.cpus}-"
                     f"{demand.cpus} workers of {demand.bytes_per_cpu} bytes) waits "
-                    f"for {', '.join(holders)} on {queue} ({now - started:.0f} s{free})"
+                    f"for {holders} on {queue} ({now - started:.0f} s{free})"
                 )
                 reported, first = now, False
             time.sleep(_POLL_SECONDS)
@@ -1157,10 +1625,12 @@ def _acquire(
     clock: Callable[[], float],
     rank: int,
     check_wait: Callable[[], None] | None = None,
+    on_wait: Callable[[str], None] | None = None,
 ) -> BinaryIO:
-    """Block until this process holds ``lock``; report the holder while waiting.
+    """Block until this process holds ``lock`` and no share of it is live.
 
-    Waiters are admitted in arrival order (a ticket queue beside the lock):
+    The head keeps its ticket, never the lock, while shares are live: a holder
+    of the lock would keep out a waiter whose place is ahead of it. Waiters are admitted in arrival order (a ticket queue beside the lock):
     a polling flock alone admits whoever polls first, so a waiter could
     starve; on 2026-11-14 a try run that had waited 21 minutes longer lost
     the slot to a newer one.
@@ -1171,13 +1641,21 @@ def _acquire(
     try:
         started = reported = clock()
         first = True
-        while not (_first_in_line(queue, ticket) and _try_exclusive(handle)):
+        while True:
+            if _first_in_line(queue, ticket) and _try_exclusive(handle):
+                # Grants before the queue, as in ``_acquire_share``.
+                if not _live_grants(lock) and _first_in_line(queue, ticket):
+                    break
+                _unlock(handle)
             if check_wait is not None:
                 check_wait()
             now = clock()
             if first or now - reported >= _REPORT_SECONDS:
+                holder = _holders(lock)
+                if on_wait is not None:
+                    on_wait(holder)
                 say(
-                    f"host-work: {label} waits for {_holder(lock)} on {queue} "
+                    f"host-work: {label} waits for {holder} on {queue} "
                     f"({now - started:.0f} s)"
                 )
                 reported, first = now, False
@@ -1213,6 +1691,9 @@ def host_work_slot(
     demand: Demand | None = None,
     observe_budget: Callable[[], HostBudget] | None = None,
     check_wait: Callable[[], None] | None = None,
+    on_wait: Callable[[str], None] | None = None,
+    place: QueuePlace | None = None,
+    custody: lease_cgroup.WorkerCgroup | None = None,
 ) -> Generator[HostWorkAdmission]:
     """Hold this host's heavy-work slot of the job's class for the body.
 
@@ -1233,7 +1714,16 @@ def host_work_slot(
     its workers to it and takes its kill limit from it. The head samples ``observe_budget`` on each attempt. Work
     without one waits until no share is live and holds the class alone.
     A caller with a deadline may raise from ``check_wait`` to leave the queue.
+    ``on_wait`` receives the holder's identity each time ``say`` reports it.
+    A job that takes several shares in turn passes the same ``place`` to each,
+    and reserves the next one inside the body (``QueuePlace.reserve``).
+
+    ``custody`` is the farm worker's cgroup on a ``CGROUP`` host. The admission
+    then carries the lease's own cgroup, whose gates the holder starts inside
+    it. The slot's end stops what is left there before it drops the grant.
     """
+    if place is not None and demand is None:
+        raise ValueError("a queue place needs a declared demand")
     state_dir.mkdir(parents=True, exist_ok=True)
     slot = str(state_dir.resolve())
     if slot in _HELD_SLOTS or os.environ.get(HOST_WORK_HELD_ENV) == slot:
@@ -1246,24 +1736,27 @@ def host_work_slot(
     held: list[tuple[Path, BinaryIO]] = []
     share: tuple[Path, BinaryIO] | None = None
     lease: Lease | None = None
+    cgroup: lease_cgroup.LeaseCgroup | None = None
     try:
         rank = work.queue_rank
         if integration:
             held.append(
                 (
                     landing_lock,
-                    _acquire(landing_lock, label, say, clock, rank, check_wait),
+                    _acquire(
+                        landing_lock, label, say, clock, rank, check_wait, on_wait
+                    ),
                 )
             )
         if integration or demand is None:
-            held.append((heavy, _acquire(heavy, label, say, clock, rank, check_wait)))
-            # The whole class: no share may stay live beside it.
-            while not integration and _live_grants(heavy):
-                if check_wait is not None:
-                    check_wait()
-                time.sleep(_POLL_SECONDS)
+            held.append(
+                (
+                    heavy,
+                    _acquire(heavy, label, say, clock, rank, check_wait, on_wait),
+                )
+            )
         else:
-            lease, share = _acquire_share(
+            lease, share, cgroup = _acquire_share(
                 heavy,
                 label,
                 demand,
@@ -1272,18 +1765,25 @@ def host_work_slot(
                 clock,
                 work,
                 check_wait,
+                on_wait,
+                place,
+                custody,
             )
         _HELD_SLOTS.add(slot)
-        yield HostWorkAdmission(clock() - started, lease)
+        yield HostWorkAdmission(clock() - started, lease, cgroup)
     finally:
         _HELD_SLOTS.discard(slot)
-        if share is not None:
-            path, handle = share
-            handle.close()
-            path.unlink(missing_ok=True)
-            path.with_suffix(".json").unlink(missing_ok=True)
-        for lock, handle in reversed(held):
-            _release(lock, handle)
+        try:
+            if cgroup is not None:
+                cgroup.close()
+        finally:
+            if share is not None:
+                path, handle = share
+                handle.close()
+                path.unlink(missing_ok=True)
+                path.with_suffix(".json").unlink(missing_ok=True)
+            for lock, handle in reversed(held):
+                _release(lock, handle)
 
 
 def held_slot_environment() -> dict[str, str]:

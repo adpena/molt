@@ -42,6 +42,7 @@ class StopReason(StrEnum):
     INCOMPLETE = "incomplete"  # the try run did not run every gate
     RED_MAIN = "red_main"  # main's post-submit failures did not all run
     MAIN_MOVED = "main_moved"  # main moved during every attempt
+    LOCK_HELD = "lock_held"  # the integration lock stayed held past its bound
 
 
 class GateStopped(DriverError):

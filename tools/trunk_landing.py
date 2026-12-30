@@ -32,6 +32,7 @@ from tools.import_file import bind_repository_imports  # noqa: E402
 
 bind_repository_imports(__file__)
 
+from molt.host_capacity import MemoryEnforcement  # noqa: E402
 from tools.cross_run import (  # noqa: E402
     ExecutionIdentity,
     SSH_CONNECT_TIMEOUT_S,
@@ -54,11 +55,19 @@ from tools.molt_dev_policy import (  # noqa: E402
     backend_prebuild_command,
 )
 from tools.proof_receipts import SourceTreeState  # noqa: E402
+from tools.molt_dev_try_run import (  # noqa: E402
+    PHASE_RECORD,
+    PhaseRecord,
+    LOCK_HOLDER_WAIT_S,
+    WORKER_SLOT_WAIT_S,
+    TryPhase,
+    ignore_phase,
+)
 from tools.trunk_loop import RunLimit as RunLimit  # noqa: E402
 
 if TYPE_CHECKING:
     from molt.disk_capacity import BatchReservation
-    from molt.host_capacity import HostBudget, Lease
+    from molt.host_capacity import Demand, HostBudget, Lease
     from tools.molt_dev_gates import GateRuntime
 
 SCHEMA = "molt.remote-landing.v2"
@@ -129,6 +138,7 @@ class FarmState:
     leases: tuple[Lease, ...] = ()
     used_bytes: int = 0
     integration_holder: str | None = None
+    enforcement: MemoryEnforcement = MemoryEnforcement.GUARD
 
     def budget(self) -> HostBudget:
         from molt.host_capacity import HostBudget, reserve_bytes
@@ -138,6 +148,7 @@ class FarmState:
             self.cpus,
             max(0, self.memory_bytes - reserve),
             max(0, self.available_bytes - reserve),
+            self.enforcement,
         )
 
     def fits_comparison(self, minimum: int) -> bool:
@@ -150,6 +161,12 @@ class FarmState:
         grant = admit(self.budget(), demand, self.leases, work=HostWorkClass.TRY_RUN)
         return isinstance(grant, Lease) and grant.cpus == 2
 
+    def idle(self) -> FarmState:
+        """This host with every holder gone: what it can ever offer a run."""
+        return replace(
+            self, available_bytes=self.memory_bytes, busy_slots=(), leases=()
+        )
+
     def protects_postsubmit(self) -> bool:
         # A live run can outlast the inventory that placed it. Only a
         # descriptor-bound purpose excludes post-submit on an occupied slot.
@@ -160,17 +177,9 @@ def farm_state(host: Host) -> FarmState:
     """One bounded round trip. Probe only the inventory locks and live tickets."""
     from tools import cross_run, trunk_loop
 
-    from molt.custody_layout import SCRATCH_DIRNAME
-    from molt.host_capacity import (
-        HOST_WORK_DIRNAME,
-        LANDING_LOCK,
-        Lease,
-        development_grants,
-    )
+    from molt.host_capacity import LANDING_LOCK, Lease, development_grants
 
-    if not host.custody_root:
-        raise ValueError(f"{host.name}: no farm custody root")
-    work = Path(host.custody_root) / SCRATCH_DIRNAME / HOST_WORK_DIRNAME
+    work = trunk_loop.farm_work_dir(host)
     grants = development_grants(work)
     locks = trunk_loop.worker_slot_locks(host)
     script = (
@@ -181,6 +190,7 @@ def farm_state(host: Host) -> FarmState:
                 str(grants),
                 trunk_loop.POSTSUBMIT_RUN_LOCK,
                 str(work / LANDING_LOCK),
+                trunk_loop.PRECHECK_RUN_LOCK,
                 *map(str, locks),
             ]
         )
@@ -190,7 +200,8 @@ stage=$1
 grants=$2
 postsubmit=$stage/$3
 integration=$4
-shift 4
+precheck=$stage/$5
+shift 5
 df -B1 --output=avail,used "$stage" | tail -1
 nproc
 awk '{print int($1 * 1000)}' /proc/loadavg
@@ -210,6 +221,7 @@ for f do
   i=$((i+1))
 done
 if test -f "$postsubmit" && ! flock -n "$postsubmit" true; then echo postsubmit; fi
+if test -f "$precheck" && ! flock -n "$precheck" true; then echo precheck; fi
 if test -f "$integration"; then
   (
     flock -n 9 && exit 0
@@ -227,7 +239,16 @@ for f in "$grants"/*.grant; do
   (
     flock -n 9 && exit 0
     row=$(cat "${f%.grant}.json") || exit 1
-    echo "lease $row"
+    # molt.lease_cgroup.used_bytes, for a grant that the kernel holds.
+    group=$(printf %s "$row" | sed -n 's/.*"cgroup": "\\([^"]*\\)".*/\\1/p')
+    used=0
+    if test -n "$group"; then
+      used=$(cat "$group/memory.current" "$group/memory.stat" 2>/dev/null | awk '
+        NR == 1 {used = $1}
+        $1 == "inactive_file" || $1 == "active_file" || $1 == "slab_reclaimable" {used -= $2}
+        END {if (used < 0) used = 0; printf "%.0f", used}')
+    fi
+    echo "lease $used $row"
   ) 9<"$f" || test ! -e "$f"
 done
 """
@@ -242,9 +263,10 @@ done
     held = [row.split() for row in activity if row.startswith("busy ")]
     busy = tuple(int(row[1]) for row in held)
     leases = tuple(
-        Lease.from_grant(json.loads(row[6:]))
-        for row in activity
-        if row.startswith("lease ")
+        Lease.from_grant(json.loads(grant), int(used))
+        for _, used, grant in (
+            row.split(" ", 2) for row in activity if row.startswith("lease ")
+        )
     )
     integration = next(
         (
@@ -254,11 +276,16 @@ done
         ),
         None,
     )
+    services = tuple(
+        purpose
+        for purpose in (FarmPurpose.POSTSUBMIT, FarmPurpose.PRECHECK)
+        if purpose.value in activity
+    )
     expected = (
         int(integration is not None)
         + len(busy)
         + activity.count("queued")
-        + int("postsubmit" in activity)
+        + len(services)
         + len(leases)
     )
     if any(i not in range(len(locks)) for i in busy) or len(activity) != expected:
@@ -272,10 +299,11 @@ done
         busy,
         activity.count("queued"),
         tuple(FarmPurpose(row[2]) if len(row) == 3 else None for row in held)
-        + ((FarmPurpose.POSTSUBMIT,) if "postsubmit" in activity else ()),
+        + services,
         leases,
         used,
         integration,
+        host.memory_enforcement,
     )
 
 
@@ -289,9 +317,12 @@ def placement_score(
     scratch: int,
     memory: int,
     cpus: int,
+    comparison: bool,
+    widest: Demand,
 ) -> tuple[int, ...]:
-    """Prefer immediate admission, then less contention. Name breaks ties."""
-    from molt.host_capacity import Demand, Refusal, admit
+    """Prefer a host that can overlap both arms of a ``comparison``, then
+    immediate admission, then less contention. Name breaks ties."""
+    from molt.host_capacity import Demand, HostWorkClass, Refusal, admit
 
     occupied = len(state.busy_slots) if numbered else 0
     queued = state.queued if numbered else 0
@@ -300,19 +331,32 @@ def placement_score(
     short = int(state.free_bytes < floor)
     budget = state.budget()
     # The largest minimum is the phase every viable host must admit.
+    # Where the kernel holds each grant, a try beside other work gets its
+    # whole demand or waits, so its widest batch decides.
+    phase = (
+        widest
+        if state.enforcement is MemoryEnforcement.CGROUP
+        and purpose.work_class is HostWorkClass.TRY_RUN
+        else Demand(1, max(1, memory))
+    )
     grant = (
-        admit(budget, Demand(1, memory), state.leases, work=purpose.work_class)
-        if memory
-        else None
+        admit(budget, phase, state.leases, work=purpose.work_class) if memory else None
     )
     # A service owns its workspace before the first gate publishes a lease.
-    # Do not pin a pair to a host whose other slot already excludes it.
+    # Do not pin a pair to a host whose other slot already excludes it. A
+    # kernel-held grant excludes no class.
     pressure = isinstance(grant, Refusal) or (
         not purpose.integration
+        and state.enforcement is MemoryEnforcement.GUARD
         and any(
             purpose.work_class.conflicts_with(peer.work_class if peer else None)
             for peer in state.holders
         )
+    )
+    # A holder ends. A host too small for both arms stays too small, and runs
+    # the base after the candidate inside one budget.
+    serial = comparison and not (
+        host.max_workers >= 2 and state.idle().fits_comparison(memory)
     )
     # Compare occupied fractions in thousandths. A large build can fit
     # both hosts yet leave too little room for its parallel reader phases.
@@ -321,15 +365,17 @@ def placement_score(
     cpu_share = (cpu_load + 1000 * cpus) // state.cpus
     memory_share = 0
     if grant is not None and not isinstance(grant, Refusal):
-        assert grant.limit_bytes is not None and budget.memory_bytes
+        free = budget.free_memory(state.leases)
+        assert free is not None and budget.memory_bytes
         memory_share = (
             1000
-            * (budget.memory_bytes - grant.limit_bytes + grant.memory_bytes)
+            * (budget.memory_bytes - free + grant.memory_bytes)
             // budget.memory_bytes
         )
     return (
         short,
         int(state.free_bytes < floor + scratch),
+        int(serial),
         int(pressure),
         blocked,
         wait_integration,
@@ -340,13 +386,11 @@ def placement_score(
     )
 
 
-class FarmHeld(DriverError):
+class FarmHeld(GateStopped):
     """Every eligible host refused only because a run holds it: the refusal
     ends when that run ends, so the client may wait (``place_when_free``)."""
 
 
-# The longest a client waits for holders to finish: one post-submit run.
-FARM_HOLDER_WAIT_SECONDS = 3600
 FARM_HOLDER_POLL_SECONDS = 30
 # A short network break must not pass as an absent host.
 SILENCE_CONFIRM_SECONDS = 5
@@ -399,6 +443,7 @@ def place_when_free(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
     replay_host: str | None = None,
+    comparison: bool = False,
 ) -> tuple[str, dict]:
     """Queue a try run at its executor, including a same-cell replay.
 
@@ -407,47 +452,46 @@ def place_when_free(
     """
 
     def place() -> tuple[str, dict]:
-        return place_run(repo, purpose, gates, config=config, replay_host=replay_host)
+        return place_run(
+            repo,
+            purpose,
+            gates,
+            config=config,
+            replay_host=replay_host,
+            comparison=comparison,
+        )
 
     if purpose is FarmPurpose.PRECHECK:
         if limit.stopped():
             raise RemoteGateSuperseded("controller stopped farm admission")
         return place()
-    return wait_for_holder(place, limit=limit, clock=clock, sleep=sleep)
+    return wait_for_holder(
+        place, purpose=purpose, limit=limit, clock=clock, sleep=sleep
+    )
 
 
 _Result = TypeVar("_Result")
 
 
-def _volume_holders(lock: Path) -> str:
-    """Observe only the contended lock. The kernel decides admission."""
-    from tools.linux_vm import LocalHost, _lsof_processes
-
-    try:
-        result = LocalHost(os.environ).run(
-            ["lsof", "-nP", "-Fpc", str(lock)], timeout=5
-        )
-        names = [
-            f"{process.command} pid {process.pid}"
-            for process in _lsof_processes(result.stdout)
-        ]
-    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
-        return f"{lock} (holder observation failed: {exc})"
-    return ", ".join(names) or f"{lock} (holder no longer visible)"
-
-
 def wait_for_holder(
     admit: Callable[[], _Result],
     *,
+    purpose: FarmPurpose,
     limit: RunLimit = RunLimit(),
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
 ) -> _Result:
-    """Retry only a live holder, never a shortfall or invalid reservation."""
+    """Retry only a live holder, never a shortfall or invalid reservation.
+
+    A try's clock bounds its wait and gives the try its typed end. A client
+    without a clock waits as long, and then gets the holder's refusal. The
+    queue's batch holds the integration lock, so it waits less."""
     from molt.disk_capacity import BuildVolumeHeld
+    from tools.linux_vm import lock_holders
 
     notice = clock()
-    deadline = notice + FARM_HOLDER_WAIT_SECONDS
+    bound = LOCK_HOLDER_WAIT_S if purpose.integration else WORKER_SLOT_WAIT_S
+    deadline = math.inf if limit.arm else notice + bound
     while True:
         if limit.stopped():
             raise RemoteGateSuperseded("controller stopped farm admission")
@@ -459,11 +503,12 @@ def wait_for_holder(
                 raise
             if now >= notice:
                 holder = (
-                    f"{held.message} ({_volume_holders(held.lock)})"
+                    f"{held.message} ({lock_holders(held.lock)})"
                     if isinstance(held, BuildVolumeHeld)
                     else str(held)
                 )
                 print(f"farm: waiting for {holder}", flush=True)
+                limit.report(TryPhase.WAITING, holder)
                 notice = now + 60
             remaining = deadline - clock()
             if remaining <= 0:
@@ -512,11 +557,13 @@ def place_run(
     *,
     config: GateConfig,
     replay_host: str | None = None,
+    comparison: bool = False,
 ) -> tuple[str, dict]:
     """Choose the host for ``gates``: among the hosts ``purpose`` allows that
     admit every gate of the share by full executor identity (a host that
     refuses one gate's cells never takes the share), the best by live
-    resources. The caller removes the gates no host admits with the rest
+    resources. ``comparison`` says a base replay of the share will run beside
+    it. The caller removes the gates no host admits with the rest
     (``GateConfig.whole_share``)."""
     from concurrent.futures import ThreadPoolExecutor
     from molt.disk_capacity import (
@@ -525,7 +572,11 @@ def place_run(
         minimum_headroom_bytes,
         scratch_budget_bytes,
     )
-    from tools.molt_dev_gates import _gate_work_demand
+    from tools.molt_dev_gates import (
+        _gate_work_demand,
+        farm_worker_limit,
+        widest_batch,
+    )
     from molt.dx import artifact_root
     from tools.proof_plan import CargoTargetAccess
     from tools.trunk_loop import (
@@ -657,6 +708,14 @@ def place_run(
             ]
             memory = max((w.memory_for(1) for w in work), default=0)
             cpus = max((w.cpus for w in work), default=1)
+            limit = farm_worker_limit(state.cpus)
+            widest = widest_batch(
+                [
+                    _gate_work_demand(g, repo, limit, seen)
+                    for g, seen in zip(gates, observed, strict=True)
+                ],
+                limit,
+            )
             try:
                 score = placement_score(
                     host,
@@ -667,6 +726,8 @@ def place_run(
                     scratch=transient,
                     memory=memory,
                     cpus=cpus,
+                    comparison=comparison,
+                    widest=widest,
                 )
             except ValueError as exc:
                 facts[host.name] = dict(asdict(state), refused=str(exc))
@@ -677,6 +738,7 @@ def place_run(
                 asdict(state),
                 backing_margin=backing,
                 minimum_memory=memory,
+                widest_batch=widest.record(),
                 parallel_comparison=(
                     purpose is FarmPurpose.PRECHECK
                     and host.max_workers - len(state.busy_slots) >= 2
@@ -686,9 +748,10 @@ def place_run(
                 growth_bytes=growth,
                 reclaim_first=bool(score[0]),
                 guest_margin_after_scratch=state.free_bytes - floor - transient,
-                wait_resources=bool(score[2]),
-                wait_target=bool(score[3]),
-                wait_integration=bool(score[4]),
+                serial_comparison=bool(score[2]),
+                wait_resources=bool(score[3]),
+                wait_target=bool(score[4]),
+                wait_integration=bool(score[5]),
                 score=score,
             )
             scores.append((score, host.name))
@@ -1450,12 +1513,20 @@ def execute(
     *,
     slot_fd: int | None = None,
     reservation: BatchReservation | None = None,
+    ends_at: float | None = None,
 ) -> int:
     from tools import molt_dev as drv, trunk_loop
-    from tools.molt_dev_gates import admit_selected_output_capacity, run_selected_gates
+    from tools.molt_dev_gates import (
+        CancelReason,
+        GateHandoverFailed,
+        admit_selected_output_capacity,
+        run_selected_gates,
+    )
     from tools.proof_command_argv import staged_pytest_timing_directory
     from tools.trunk_loop import TerminalStatus
     from molt.dx import RunContext, bind_repo_src_pythonpath
+    from molt.host_capacity import HostWorkClass, QueuePlace
+    from molt.lease_cgroup import WorkerCgroup
 
     request = record["landing"]
     repo = Path(record["checkout"])
@@ -1545,6 +1616,12 @@ def execute(
                 environment.environment, protected_python_root=environment.python_root
             )
         purpose = FarmPurpose(request["purpose"])
+        # A hand rerun of a record (no arrival) belongs to no try.
+        place = (
+            QueuePlace(trunk_loop.arrival_ns(record), ends_at)
+            if purpose.work_class is HostWorkClass.TRY_RUN and "arrived_at" in record
+            else None
+        )
         result["toolchains"] = prepared.fingerprints
         output.mkdir(parents=True, exist_ok=True)
         with (output / "gate-events.jsonl").open("x", encoding="utf-8") as events:
@@ -1587,6 +1664,9 @@ def execute(
                 receipt_path=output / "proof.json",
                 output_dir=output,
                 base_controller=_replay_controller(record),
+                report_phase=ignore_phase
+                if slot_fd is None
+                else PhaseRecord(output.parent / PHASE_RECORD).report,
                 pytest_timing_dir=staged_pytest_timing_directory(output, env),
                 observations=observations,
                 recover_farm_capacity=recover_farm_capacity
@@ -1602,19 +1682,30 @@ def execute(
                 ),
                 integration=purpose.integration,
                 work_class=purpose.work_class,
+                place=place,
+                worker_cgroup=WorkerCgroup.current()
+                if trunk_loop.record_enforcement(record) is MemoryEnforcement.CGROUP
+                else None,
             )
+            if place is not None:
+                runtime = replace(
+                    runtime,
+                    cancelled=place.expired,
+                    cancel_reason=CancelReason.PLACE_BOUND,
+                )
             reused = _landing_passes(record, runnable, config=config, runtime=runtime)
             if reused:
                 result["reused"] = [i for i, gate in enumerate(gates) if gate in reused]
             remaining = [i for i in admitted if gates[i] not in reused]
             if remaining:
-                run_selected_gates(
-                    [gates[i] for i in remaining],
-                    runtime,
-                    seconds,
-                    keep_going=request["keep_going"],
-                    ordinals=tuple(i + 1 for i in remaining),
-                )
+                with place or contextlib.nullcontext():
+                    run_selected_gates(
+                        [gates[i] for i in remaining],
+                        runtime,
+                        seconds,
+                        keep_going=request["keep_going"],
+                        ordinals=tuple(i + 1 for i in remaining),
+                    )
         if len(runtime.passed) != len(remaining):
             raise DriverError("remote executor omitted selected gates")
         drv._assert_integration_source(git, request["commit"])
@@ -1633,6 +1724,17 @@ def execute(
                 ordinal
                 for ordinal, gate in enumerate(gates)
                 if gate in reused or (runtime is not None and gate in runtime.passed)
+            ],
+        )
+    except GateHandoverFailed as exc:
+        # An infrastructure stop. The gates that finished keep their results.
+        result.update(
+            error=str(exc),
+            failed=exc.failed.shown if exc.failed else (),
+            passed=[
+                ordinal
+                for ordinal, gate in enumerate(gates)
+                if gate in reused or gate in exc.passed
             ],
         )
     except Exception as exc:
@@ -1781,6 +1883,8 @@ def main() -> int:
 
     parser.add_argument("--reserved-bytes", type=int)
     parser.add_argument("--slot-fd", type=int)
+    # The worker's `time.monotonic` value at which the try's bound ends.
+    parser.add_argument("--ends-at", type=float)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     return execute(
@@ -1790,6 +1894,7 @@ def main() -> int:
         reservation=BatchReservation(args.reserved_bytes)
         if args.reserved_bytes is not None
         else None,
+        ends_at=args.ends_at,
     )
 
 

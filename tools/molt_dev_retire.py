@@ -85,10 +85,16 @@ def cleanup_worktree(
     ignore_globs: tuple[str, ...],
     *,
     force_sha: str | None,
+    lease: ExitStack | None = None,
 ) -> int:
     """Remove the worktree at `repo` ONLY when safe (hazard 3).
 
+    The checkout's landing lease is held from the first check until the
+    checkout has left its path. ``lease`` holds it already for a caller that
+    decided earlier.
+
     REFUSES when:
+      * a live landing works in the checkout, OR
       * a commit of upstream_ref..HEAD is not represented on upstream
         (`landing_representation`): merges require actual ancestry; ordinary
         commits also admit Change-Id or patch-id, OR
@@ -98,6 +104,28 @@ def cleanup_worktree(
     --force (force_sha set) overrides all three, but only when force_sha names the
     exact HEAD being abandoned (so an abandon is deliberate + auditable).
     """
+    with ExitStack() as own:
+        if lease is None:
+            lease = own
+            try:
+                own.enter_context(_driver().landing_checkout_lease(repo))
+            except DriverError as exc:
+                _fail(f"REFUSING worktree cleanup: {exc}")
+                return EXIT_FAIL
+        return _cleanup_leased_worktree(
+            git, repo, upstream_ref, ignore_globs, force_sha=force_sha, lease=lease
+        )
+
+
+def _cleanup_leased_worktree(
+    git: Git,
+    repo: Path,
+    upstream_ref: str,
+    ignore_globs: tuple[str, ...],
+    *,
+    force_sha: str | None,
+    lease: ExitStack,
+) -> int:
     drv = _driver()
     head = git.head_sha()
     unpushed = list(landing_representation(git, head, upstream_ref).unrepresented)
@@ -204,6 +232,10 @@ def cleanup_worktree(
                     f"{move.stderr.strip()}"
                 )
                 return EXIT_FAIL
+        # The checkout has left its path, so no landing can start in it. The
+        # lease's file leaves with the admin directory, and Windows deletes no
+        # open file.
+        lease.close()
         remove_args.append(str(retired))
         proc = _run_fast_captured_command(
             ["git", "-C", str(main_repo), *remove_args],

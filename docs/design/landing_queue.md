@@ -174,6 +174,53 @@ the largest one-worker phase, including live grants and reserved memory.
 Changed native comparisons use the same compiler demand as a corpus shard.
 If both arms cannot fit, the verdict owner replays the uncovered base gates
 on the same host after the candidate closes. Each batch still needs its own grant.
+
+A try has one place on each host, from its first admission there to the end of
+its last arm: the candidate, then the base replay when the two are serial. Its
+landing's process owns the place (`TryPlace`, `tools/molt_dev_try_run.py`). It
+ends with the comparison's decision, before publication, or when that process
+dies. Development work then takes its turn. The place has three parts:
+
+| Between | What keeps the place |
+| --- | --- |
+| Two batches of one arm | `host_capacity.QueuePlace`. The next batch queues with the first one's arrival time, before the preceding batch releases its grant. The arm's executor owns this part. |
+| Two arms on a Linux farm host | The landing holds a session there (`FarmHold`). On a host whose kernel holds each grant it holds the try's place: development work enters if the try's full demand still fits ([Kernel-held grants](host_capacity.md#kernel-held-grants-slice-5)). On a `guard` host it shares the lock of a live precheck service, and worker admission refuses development work under that lock. Both admit another try. |
+| Two arms on this host | The candidate's last batch reserves the replay's ticket. That replay runs before a farm host's. If no replay runs here, the ticket ends first. |
+
+Every run of a try records the arrival time of its first run, so the replay
+is ahead of all work that came later. The farm session starts when an arm is
+admitted. It ends while the next arm is queued, because the head of the queue
+must be able to run. On a `guard` host, work that arrived a head start earlier
+than the try is that head. It goes first, also between the arms, and the try
+records that time as wait. On a `cgroup` host the try passes it. A second try can run beside the first, but it passes no head: behind
+an older development run it waits for the first try and then for that run.
+
+The place has the bound its try has: what is left of the run budget and of the
+one wait bound, 16,200 s at most. Each part of it is stopped by its writer. The
+landing's clock ends the arms and closes the place. After a `kill -9` of the
+landing, the farm session ends with its input, and this host's ticket with its
+lock. A farm run goes on alone. The controller sent the seconds that were
+left, and the executor stops its gates there with
+`CancelReason.PLACE_BOUND`: an infrastructure receipt, no verdict. Before, only
+the service limit of 12 hours ended a fail-fast run. Until the end a waiter
+on a `guard` host prints that it waits for `live service under
+trunk-worker.precheck.lock`. On a `cgroup` host it names the waiting tries. Then
+it is admitted in queue order.
+
+An older controller's landing still has a place for one arm at most. If the
+session is lost, development work can enter between the arms, and the landing
+prints one line that says so.
+On 2026-12-30 each batch still took a new ticket. A proof waited six minutes
+behind one gate, so it was older than the new ticket's two-minute head start.
+It held the host for 12 minutes, and the landing charged them to the try's run
+budget. Postsubmit and worker proofs keep no place: they yield between batches.
+
+A gate's result is final when the gate ends. The batch then reserves the next
+ticket, inside its grant and only when a batch follows. If that fails, for
+example on a full disk, the run stops as `GateHandoverFailed`. It is an
+infrastructure stop, and its receipt lists the finished gates' passes and
+failures.
+
 No new arrival can pass an older job after its priority window. A running
 job keeps its grant. The numbered lock budgets concurrent
 builds. The [host capacity transition table](host_capacity.md#farm-placement-and-admission)
@@ -421,17 +468,203 @@ While main is
 red or awaiting a verdict since its last green commit, fast landing and
 the queue select the candidate's affected work once. Static checks must
 pass on the candidate. Run the trials on the candidate and on a detached
-checkout of its exact upstream commit under the same landing deadline.
+checkout of its exact upstream commit on one try clock (see "Wait and run"
+below).
 The same worker controller writes both sides' observations. During pinned
 landing the worker runs the admitted driver's commit. The candidate tip
 supplies the Git bundle containing both revisions. The request explicitly
 marks a base replay, including when the base is the controller itself.
 Replay keeps local gates local and admits remote gates only on the candidate's
-farm host. A busy host waits within the same deadline. An absent host stops
+farm host. A busy host is a wait, outside the run budget. An absent host stops
 the comparison. The verdict still checks the recorded target triple, Python
 version, backend profile and gate cells independently. A cached pass
 can serve a comparison only with its closed observation for the exact
 commit, gate and execution cell. A missing observation requires execution.
+
+#### Wait and run
+
+On 2026-12-30 the owner approved this rule: a landing's wait for a busy
+farm host does not count against its 5,400 s budget. The value stays.
+`TryRunClock` (`tools/molt_dev_try_run.py`) owns the whole try, its base
+replay included. A try is in one phase.
+
+| Phase | Entered when | Bound |
+| --- | --- | --- |
+| waiting | The try is placed, or its host reports the holder it waits for. | 10,800 s in all, the worker queue's own limit |
+| admitted | The worker holds its slot. It prepares the environment. | the run budget |
+| running | The gates run. A later wait for a gate lease returns to waiting. | the run budget |
+
+The host writes the phase and the holder to `try-phase.json` in the stage.
+The collector's read ends when that file changes, so the clock follows a
+transition within about a second plus one SSH round trip. An unreachable
+host keeps its last phase. The two arms of a comparison can overlap.
+Time counts as wait only while every open arm waits, so one arm's queue
+hides no work of the other. Between arms the last phase holds.
+
+The first bound reached ends the try and stays. The receipt's `admission`
+block names the phase at the end, whether a bound was reached, the seconds
+waited and run, both limits, and each wait with its run, holder and seconds.
+A try that a bound ends writes a failed receipt. Only a spent run budget
+sets `comparison_refusal: budget`. The first refusal that an approval can
+cite stays in its own `.refusal.json` for that tree and base. A later try
+on the same merge writes `.failed.json` beside it. Main moves when the
+approval is used or withdrawn, so nothing cites the file again, and the
+receipt store's 30-day limit removes it.
+
+One attempt can last 10,800 s of wait plus 5,400 s of run, 16,200 s in all,
+and the static gates before them. Only an attempt that holds the lock for its
+whole try keeps other landings out that long (see "Parallel tries"). The
+10,800 s is the worker queue's existing limit (`WORKER_SLOT_WAIT_S`), not a
+new number.
+
+A try that waited 7,200 s and then ran 5,401 s is refused. One that waited
+the same and ran 5,399 s is not.
+
+#### Parallel tries
+
+On 2026-12-30 the owner approved this rule: two landings may run their tries
+at the same time, and the integration lock covers the push. A landing that
+loses the race merges the new main and tries again. Its third attempt holds
+the lock for the whole try, so it cannot lose to a local landing forever.
+
+`land --fast` is the only client. The queue runner lands one batch at a time
+and keeps the lock from base selection through publication, so to a fast
+landing it looks like a third attempt. Speculative chains (section 5) stay the
+queue's own next slice. Both paths publish under the one integration lock.
+
+**A queue batch still holds the lock while it waits for the farm.** The lock
+fixes the base for the whole batch. A failed batch splits, a passing half
+lands, and the rest retest on that new tip. The batch has no attempt count and
+no last attempt that holds the lock, so without the lock each fast landing
+could make it start again. The candidate chain of section 5 is what can remove
+the lock from its tests. Until then the batch's wait is shorter than the
+10,800 s of the landings behind it: 3,600 s (`LOCK_HOLDER_WAIT_S`), the bound
+it had before the wait split. On a green main it bounds the wait for a held
+host and for the Lima build volume, and the batch stops with the holder's
+refusal. On a red main it is the wait bound of the batch's clock, candidate and
+base replay together, and a failed receipt names the holder. The green batch's
+run then waits for a worker slot on its host under the worker queue's own
+10,800 s, as before the split. That wait can outlast a landing that waits for
+the lock, which then stops as `lock_held`.
+
+| State | Owner | Ends when |
+| --- | --- | --- |
+| trying, lease `publication` | The attempt. It holds no integration lock. | The try passes, stops the landing, or main moves. |
+| publishing | The attempt, under the integration lock. | The push is confirmed, refused, or main has moved. |
+| published (`Landed`) | The landing. It holds no integration lock. | The primary checkout follows main, postsubmit is started and the lane is retired. |
+| lost the race (`LostRace`) | The landing. The value names the tested base, the new main, the stage and the finished receipt, if any. | The next attempt starts, or the landing stops after its third. |
+| trying, lease `whole-try` | The attempt, under the integration lock from before it reads main until it ends. | As the first two states. Only a push from outside this repository can move main. |
+
+The third attempt takes `whole-try`. So does every attempt under
+`--owner-approval`, because its refusal proof names one base.
+
+**A lost try stops at once.** The base watch ends the gates or the base replay
+within its 30 s interval. The loser then restarts when a landing that waited
+for the lock would have started. Its lost work costs farm time, not latency.
+Publication reads main before it waits for the lock and again under it. So no
+tree is pushed on a main it was not tried on, and a comparison on a red main
+is always against the base it lands on.
+
+**The lock covers the publication check and the push.** Three steps follow the
+push. They run after the lock's release, a third attempt's too. Each needs
+only the lease of the state it moves:
+
+| Step | What it needs | Ends when |
+| --- | --- | --- |
+| The primary checkout follows main (`follow_main`) | `primary-checkout.lock`. Its holder is the process that moves the checkout: a landing, the queue or postsubmit. The older of two landings finds the newer main there and moves nothing back. | The checkout is at main, or one line says why it stays. |
+| Postsubmit starts | Nothing. Two starters can each launch a runner. The runner's own lock admits one, and that one reads main again before it ends. | The runner exits. |
+| The lane retires | The lane's slug lock, its checkout lease and, for the fetch, `tracking-ref.lock`. The landing gives up its checkout lease first. | The branch, the checkout and the record are closed, or one line says what stays. |
+
+**The wait for the lock has an end.** The lock's waiters poll, and no order
+binds them. A third attempt cannot lose a race under the lock, but it could
+wait for the lock without end. So each wait of a fast landing ends at 10,800 s,
+the bound of a try's farm wait. The stop is recorded as `lock_held` and names
+the holder. A finished try keeps its receipt. On a green main the next
+`land --fast` on that same main reuses it and publishes without a new run. On
+a red main nothing is reused: the next landing tries again. A third attempt
+that stops here has no finished try. The queue runner has no other work and
+waits on.
+
+**Network calls.** An attempt on an unmoved main makes 8: two to read main,
+one before it waits for the lock, one under it, the push, and three to confirm
+the push. A `whole-try` attempt makes 7. The base watch adds one each 30 s. A
+check asks the remote for main's commit and fetches only when that differs.
+
+**Two leases say what the global lock used to imply.** Both are OS file locks.
+The writer is the landing process, and the OS ends them when it exits. No
+record can go stale.
+
+- `<git-common-dir>/molt/landing-tries.lock`: every live try holds it shared,
+  a queue batch included. `disk_guard.py` and the storage migration take it
+  exclusively before they move gate evidence, so a live try refuses them. A
+  try that must wait for one of them prints one line with the holder.
+- `<worktree admin dir>/molt-landing.lock`: a landing holds it exclusively
+  until it retires the lane. This is the workspace lease of section 4a. A
+  second landing from the same checkout is refused before it changes anything.
+  Whatever removes a checkout takes the same lease from its first check until
+  the checkout has left its path: `cleanup`, `lane retire`, the sweep after a
+  landing and `drift_harvest.py --prune`, which also takes it to release a
+  slot. So a landing that carries another lane's tip keeps the checkout of
+  that lane's live try. Three removals need no lease, because no landing can
+  try there: a base worktree and the queue's sandbox are detached, and a
+  stopped `lane start` has no lane record yet.
+
+The receipt's `attempt` block records the number, the lease and each lost race
+with its base, new main and stage.
+
+**A try reads main without a shared write.** Git refuses the second of two
+fetches that move one remote-tracking ref. On 2026-12-30, 40 of 40 paired
+fetches in a scratch repository lost one side. So a try, its publication check
+and the pinned controller's launch call `Git.fetch_commit`. The remote names
+the commit, and a fetch with no destination brings its objects. It writes no
+ref and no `FETCH_HEAD`. `Git.fetch` still moves the shared ref for the queue
+and the lane commands. It holds `tracking-ref.lock` for that one Git command.
+A push also updates the ref. If that update fails, the push still succeeds.
+
+A lock-free try writes this state in the shared repository:
+
+| State | Owner and why two tries cannot collide | Ends when |
+| --- | --- | --- |
+| Git objects | Git. An object's name is its content. | Git's own collection finds them unreachable. |
+| The lane's branch, index and `HEAD` | The landing that holds the checkout lease. | The lane retires. |
+| Base worktree `...-base-N` and its record | The comparison that holds the slot's lock. The Git command that makes or removes the worktree inherits the lock, so a killed comparison's Git still holds the slot. | The comparison ends. The next holder of the slot retires an abandoned one. A record in state `adding` or `removing` says that nothing reads the worktree, so the next holder removes whatever part is left. |
+| `landing-receipts/<tree>.<base>*.json` | Each write holds the lock of that tree and base (`landing-receipt-locks/`, a fixed set of stripes). A publication holds it from its receipt's write until its push ends, so a landing of an equal tree cannot replace the receipt before the hook reads it. A push that hangs stops no other tree. | 30 days, by the next receipt's writer. |
+| `gate-results/` | Atomic files under the gate's key. Two writers of one key each store a pass. The base slot checks its logs' digests, so a mixed write is a miss. | Not built for passes: HF-1310. A base slot is replaced in place. |
+| `landing-queue/results/` | One new file for each stop, never replaced. | 30 days, by the queue runner. |
+| `controllers/`, `checkout-provisioning/` | Published by rename, or under the input's own lock. | Their own retirement, which a user's shared lock refuses. |
+
+The evidence root is outside Git. Each farm run and each gate log has its own
+directory. Each precheck's executor record has its own name, because two
+landings can replay one base at once and the executor reads its record back.
+`disk_guard.py` retires them.
+
+**What it gains.** In the seven days to 2026-12-30, fast tries on record ran
+37.3 h. Failed tries took 15.5 h of it and pushed tries 19.6 h. Another landing
+no longer waits behind a try that lands nothing. Behind a try that lands, it
+gains nothing.
+
+**A second try can wait for the farm.** Two tries can need one worker. The
+second then waits in the farm queue under the rule above, for at most 10,800 s.
+That wait does not spend its run budget, and it holds no integration lock. The
+wait for the Lima build volume is part of it: one clock, one bound, one end in
+the receipt. A queue batch on a red main uses one clock for its candidate and
+its base replay, with the lock holder's shorter wait bound.
+
+**What stays open.** A landing carries its finished gates to a new main only
+when that main needs no comparison. `needs_comparison` is true for each main
+that is not itself last green, so the winner of a race always leaves the loser
+a full comparison, on a green main too. To carry the gates that the move
+cannot affect onto a main without a verdict would change admission. The owner
+has not decided it.
+
+A carry is a proof only if the gate's key (`gate_result_cache`) is equal on
+both merged trees and that key names every input the gate reads.
+Root-tree keys (static and unknown gates) are complete for the tree, but any move changes them.
+Pytest and changed-crate keys are narrower. They are not proofs yet: a child
+process can read an undeclared file, and nothing refuses it (HF-1310).
+Today's carry judges by shared test files and Cargo reach. It compares no keys.
+A red main also needs the new main's own result for each failed gate. An equal
+key on both mains could carry that result too. Otherwise the base runs again.
 
 The owner alone may authorize one fundamental compiler fix after an ordinary
 comparison meets the stated refusal condition. Use `land --fast --owner-approval HF-ID`
@@ -442,7 +675,8 @@ quoted JSON object. Record the owner's verbatim `quote`, ISO `date`, named
 `change`, full pre-approval `source` SHA, `reason` and explicit pytest node IDs in `tests`,
 including the `defect` node ID. An integrator or worker cannot grant this.
 Only `budget` qualifies. The ordinary farm comparison must have reached
-its 5,400-second deadline. The forced receipt cites the digest of that
+its 5,400-second run budget. A try that ended while it waited does not
+qualify. The forced receipt cites the digest of that
 failed receipt for this tree and base. Publish the ruling before the attempt.
 The tested commit must be the exact clean merge of that source and this
 base. An ancestor of main has spent its approval, even after a revert.
@@ -528,7 +762,7 @@ eight strides of the sorted base node IDs. Seven known build cases then
 fall into groups of at most two. Each stride closes under its own guard.
 Every attempt recollects the base, and every executed stride checks the
 same inventory digest. All strides must report before comparison. The
-5,400 second deadline applies to each attempt.
+5,400 second run budget applies to each attempt.
 Build one selection for both sides. The base replays the candidate's
 commands. An edited test file stands whole unless the dependency graph
 names single tests of it. The graph does so only when the change is the
@@ -1481,8 +1715,9 @@ exercise real temporary repositories and the committed generated bytes.
   `enqueued_at` records the observed UTC time for age reporting.
   A closing request keeps its place, so it cannot overtake a
   code request that still cites the row, and no citation scan is needed. A
-  fresh batch takes every ready request in order. The queue and fast landing
-  hold the repository lease from base selection through publication.
+  fresh batch takes every ready request in order. The queue holds the
+  repository lease from base selection through publication. A fast landing
+  holds it for publication (see "Parallel tries").
   Postsubmit investigates without it, then takes it and rechecks the red
   head before publishing a confirmed revert.
   Only failure splits a batch. Before fresh selection or replay, Git
@@ -2045,8 +2280,8 @@ and `lane start` provisions it for every later lane.
   defaults appear only as the declared truth unit for a crate no command names.
 - **I4.** A crate named by a declared source that runs 0 tests fails.
 - **I5.** `land --fast` pushes with `--force-with-lease=refs/heads/main:B`
-  under the integration lock; a moved main is re-merged and re-tested; a
-  published `L` is never reset.
+  under the integration lock, and `B` is the main its try ran on; a moved main
+  is re-merged and re-tested; a published `L` is never reset.
 - **I6.** A landing commit's verification and deferral text is a projection of
   its receipt; only the `Change-Id` trailer follows it.
 

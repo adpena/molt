@@ -15,6 +15,7 @@ import sys
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -44,7 +45,11 @@ from molt.custody_layout import (  # noqa: E402
 )
 from molt.dx import canonical_molt_root  # noqa: E402
 from tools import lane_maturity  # noqa: E402
-from tools.molt_dev_retire import prepare_checkout_retirement  # noqa: E402
+from tools.driver_errors import DriverError  # noqa: E402
+from tools.molt_dev_retire import (  # noqa: E402
+    _retired_copy,
+    prepare_checkout_retirement,
+)
 
 from tools.command_execution import CommandExecutor  # noqa: E402
 
@@ -415,12 +420,29 @@ def gate(
     return violations
 
 
+def _remove_worktree(root: Path, path: Path, lease: ExitStack) -> bool:
+    """Move the checkout aside under its landing lease, then remove it, as
+    `cleanup_worktree` does. A refused removal puts it back."""
+    with prepare_checkout_retirement(path) as finish_retirement:
+        retired = _retired_copy(path)
+        if _git(["worktree", "move", str(path), str(retired)], cwd=root).returncode:
+            return False
+        lease.close()
+        if _git(["worktree", "remove", str(retired)], cwd=root).returncode:
+            _git(["worktree", "move", str(retired), str(path)], cwd=root)
+            return False
+        finish_retirement()
+        return True
+
+
 def prune(root: Path, rows: list[Worktree]) -> tuple[int, int]:
     """Retire every SUPERSEDED worktree; return (worktrees, branches) retired.
 
     A slot keeps its path, detached at origin/main, so the next lane inherits
     its Cargo target and environment warm (HF-491); any other worktree goes.
     """
+
+    from tools.molt_dev import landing_checkout_lease
 
     targets = [row for row in rows if row.state is WorktreeState.SUPERSEDED]
     cleanup_cwd = _leave_prune_targets([row.path for row in targets], root)
@@ -434,17 +456,18 @@ def prune(root: Path, rows: list[Worktree]) -> tuple[int, int]:
         path = r.path
         if r.registration not in current or not (path / ".git").is_file():
             continue
-        if _slot_path(r.registration, slots_root):
-            released = (
-                _git(["switch", "--quiet", "--detach", "origin/main"], cwd=path)
-            ).returncode == 0
-        else:
-            with prepare_checkout_retirement(path) as finish_retirement:
+        with ExitStack() as lease:
+            try:
+                lease.enter_context(landing_checkout_lease(path))
+            except DriverError as exc:
+                print(f"kept {path}: {exc}")
+                continue
+            if _slot_path(r.registration, slots_root):
                 released = (
-                    _git(["worktree", "remove", str(path)], cwd=root).returncode == 0
-                )
-                if released:
-                    finish_retirement()
+                    _git(["switch", "--quiet", "--detach", "origin/main"], cwd=path)
+                ).returncode == 0
+            else:
+                released = _remove_worktree(root, path, lease)
         if not released:
             continue
         removed += 1

@@ -481,19 +481,25 @@ def main_health_report(paths: QueuePaths) -> str | None:
     )
 
 
-def follow_main(git: Git, *, remote: str, branch: str) -> None:
-    """Move the primary checkout to ``remote/branch`` after main advances.
+def follow_main(git: Git, target: str, *, remote: str, branch: str) -> None:
+    """Move the primary checkout to ``target``, the main that just advanced.
 
     Sessions start in the primary checkout (the Git common directory's main
     worktree) and run its hooks and queue tools; nothing else moves it. It
     fell 2,446 commits behind (2026-11-07) and 651 behind (2026-12-07).
     Only a clean checkout on a detached HEAD or on ``branch``, with no
-    commit that ``remote/branch`` lacks, moves, and only by fast-forward;
+    commit that ``target`` lacks, moves, and only by fast-forward;
     a dirty, ahead or switched checkout is left untouched, with one line.
+    Landings that follow each other here take the checkout's lease in any
+    order; the older main leaves the newer one in place.
     """
+    with _driver().primary_checkout_lease(git.repo):
+        _follow_main(git, target, remote=remote, branch=branch)
+
+
+def _follow_main(git: Git, target: str, *, remote: str, branch: str) -> None:
     primary = git.worktree_paths()[0]
     mirror = type(git)(primary)
-    target = mirror.rev_parse(f"{remote}/{branch}")
     current = mirror._run(
         ["symbolic-ref", "--quiet", "--short", "HEAD"], check=False
     ).stdout.strip()
@@ -504,6 +510,10 @@ def follow_main(git: Git, *, remote: str, branch: str) -> None:
         reason = "has uncommitted changes"
     elif head == target:
         return
+    elif mirror.is_ancestor(target, head) and mirror.is_ancestor(
+        head, f"refs/remotes/{remote}/{branch}"
+    ):
+        return  # A newer landing already moved it.
     elif not mirror.is_ancestor(head, target):
         reason = f"has commits {remote}/{branch} lacks"
     else:
@@ -1342,7 +1352,7 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
     )
     _request_instruction_signal(git.repo)
     # A direct push advances main with no landing step; the pass start sees it.
-    follow_main(git, remote=args.remote, branch=args.branch)
+    follow_main(git, head, remote=args.remote, branch=args.branch)
     # The postsubmit lock serializes publication even across controller handoff.
     # Reuse the retained history read for last green. Guest UTC can step back.
     retained = postsubmit_results(paths)
@@ -2876,10 +2886,10 @@ def _after_landing(
             provisioning.ensure_input(hooks)
     except provisioning.ProvisioningError as exc:
         _warn(f"managed hooks not refreshed after the landing: {exc}")
-    follow_main(_driver().Git(sandbox), remote=args.remote, branch=args.branch)
+    sandbox_git = _driver().Git(sandbox)
+    follow_main(sandbox_git, landed, remote=args.remote, branch=args.branch)
     from tools import molt_dev_lanes, molt_dev_retire
 
-    sandbox_git = _driver().Git(sandbox)
     upstream = f"{args.remote}/{args.branch}"
     ignore_globs = tuple(_driver().DEFAULT_IGNORE_GLOBS)
     for request in requests:

@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import json
+import secrets
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
@@ -37,13 +38,13 @@ from tools.molt_dev_gates import (
     GateCancellation,
     GateVerdict,
     GateRuntime,
-    TryRunClock,
     admit_selected_output_capacity,
     concurrent_gate_limit,
     display,
     gate_time_summary,
     run_selected_gates,
 )
+from tools.molt_dev_try_run import TryArm, TryPhase, TryRunClock
 
 REPAIR_SUBJECT = "Apply the landing repairs the read-only gates ask for"
 
@@ -285,6 +286,9 @@ class TryRunRefusal:
     # --record): a rerun prepares each gate's interpreter and toolchains
     # exactly as the landing does, so no caller names an interpreter.
     record: Path | None = None
+    # The phase whose bound stopped the try; None when no bound did.
+    ended: TryPhase | None = None
+    # The farm comparison spent its whole run budget. A wait never does.
     exhausted_budget: bool = False
 
 
@@ -314,6 +318,8 @@ class PrecheckResult:
     refusal: TryRunRefusal | None
     budget: PrecheckBudget
     toolchain_root: Path = field(kw_only=True)
+    # The try's phases, waits and bounds, which the red comparison continues.
+    clock: TryRunClock = field(kw_only=True)
     # The executed blocks, for a landing receipt's per-gate logs and counts.
     runs: tuple[GateRun, ...] = ()
     # Seconds per gate, keyed by its displayed command.
@@ -499,6 +505,7 @@ def precheck_landing(
     upstream: str,
     session_id: str,
     budget: PrecheckBudget | None = None,
+    clock: TryRunClock | None = None,
     request: PrecheckMode | Replay,
     approved_tests: tuple[str, ...] = (),
     controller_repo: Path | None = None,
@@ -509,6 +516,8 @@ def precheck_landing(
     upstream_advanced: Callable[[], bool] = lambda: False,
 ) -> PrecheckResult:
     """Run ``head``'s static gates, then its try run within ``budget``.
+
+    A base replay continues its candidate's ``clock``.
 
     When ``upstream_advanced`` turns true, the running gates stop and
     ``GateCancellation(UPSTREAM_ADVANCED)`` propagates (``land --fast``).
@@ -538,6 +547,7 @@ def precheck_landing(
     if isinstance(request, Replay) and request.farm_host and farm_host is None:
         raise DriverError(f"base replay host {request.farm_host} is unavailable")
     budget = budget or molt_dev_policy.PRECHECK_BUDGET
+    clock = clock or TryRunClock(f"landing try run ({git.short(head)})", budget.seconds)
     base = merge_base(head, upstream, run_git=lambda args: git._run(args).stdout)
     recent = recent_postsubmit_failures(queue_paths(repo))
     policy, config, touched, gates, _matched = select_landing_gates(
@@ -620,6 +630,7 @@ def precheck_landing(
             ),
             budget,
             toolchain_root=toolchain_root,
+            clock=clock,
         )
     if not selected:
         return PrecheckResult(
@@ -627,6 +638,7 @@ def precheck_landing(
             None,
             budget,
             toolchain_root=toolchain_root,
+            clock=clock,
             outside_precheck=outside_precheck,
             carried=carried,
             postsubmit_only=postsubmit_only,
@@ -743,7 +755,9 @@ def precheck_landing(
             environments=prepared.environments,
             progress=drv._IntegrationProgress(),
             toolchains=prepared.fingerprints,
-            receipt_kind=kind,
+            # Two landings can replay one base at once, and the executor reads
+            # its record back: each run owns its file.
+            receipt_kind=f"{kind}-{secrets.token_hex(4)}",
             deferred=tuple(deferred),
             **options,
         )
@@ -806,6 +820,7 @@ def precheck_landing(
             tuple(runs),
             tuple((shown, elapsed) for elapsed, shown in gate_seconds),
             toolchain_root=toolchain_root,
+            clock=clock,
             outside_precheck=outside_precheck,
             carried=carried,
             postsubmit_only=postsubmit_only,
@@ -820,11 +835,7 @@ def precheck_landing(
 
     if not trial and not remote:
         return finish()
-    clock = TryRunClock(
-        f"landing try run ({git.short(head)})",
-        budget.seconds,
-        bound_admission=mode is PrecheckMode.REPAIR,
-    )
+    side = "base" if isinstance(request, Replay) else "candidate"
     if farm_host:
         # The farm host runs every try-run gate its OS can admit on the exact
         # commit and returns its gate logs in the same layout. A gate bound only
@@ -874,28 +885,29 @@ def precheck_landing(
                 return cancel.is_set() or upstream_advanced()
 
             def candidate(
-                group: tuple[SelectedGate, ...], host: str | None
+                group: tuple[SelectedGate, ...], host: str | None, arm: TryArm
             ) -> RemoteRun:
-                limit = RunLimit(stopped, clock)
-                if mode.collect_all:
-                    return run_remote_keep_going(
+                limit = RunLimit(stopped, arm)
+                with arm:
+                    if mode.collect_all:
+                        return run_remote_keep_going(
+                            controller_repo,
+                            head,
+                            group,
+                            config=config,
+                            purpose=FarmPurpose.PRECHECK,
+                            limit=limit,
+                            base_replay=isinstance(request, Replay),
+                            replay_host=host,
+                        )
+                    return run_remote(
                         controller_repo,
                         head,
                         group,
                         config=config,
                         purpose=FarmPurpose.PRECHECK,
                         limit=limit,
-                        base_replay=isinstance(request, Replay),
-                        replay_host=host,
                     )
-                return run_remote(
-                    controller_repo,
-                    head,
-                    group,
-                    config=config,
-                    purpose=FarmPurpose.PRECHECK,
-                    limit=limit,
-                )
 
             def parent(parts: tuple[SelectedGate, ...], host: str) -> PrecheckResult:
                 with parent_checkout(git, base) as root:
@@ -905,7 +917,7 @@ def precheck_landing(
                         base,
                         Replay(parts, toolchain_root, host, frozenset()),
                         session_id,
-                        budget.seconds - clock.elapsed(),
+                        clock,
                         stopped,
                     )
 
@@ -920,21 +932,23 @@ def precheck_landing(
                     try:
                         jobs = {}
                         parents = []
-                        for group in groups:
+                        for number, group in enumerate(groups, 1):
+                            arm = clock.arm(f"{side} farm run {number}")
                             host = (
                                 request.farm_host
                                 if isinstance(request, Replay)
                                 else None
                             )
                             if request is PrecheckMode.REPAIR and not approved_tests:
+                                parts = independent_replay(git, base, head, group)
                                 host, placement = place_when_free(
                                     controller_repo,
                                     FarmPurpose.PRECHECK,
                                     group,
                                     config=config,
-                                    limit=RunLimit(stopped, clock),
+                                    limit=RunLimit(stopped, arm),
+                                    comparison=bool(parts),
                                 )
-                                parts = independent_replay(git, base, head, group)
                                 if parts:
                                     if placement["candidates"][host][
                                         "parallel_comparison"
@@ -946,7 +960,7 @@ def precheck_landing(
                                         _say(
                                             f"    {host}: serial comparison, two peak phases do not fit concurrently"
                                         )
-                            jobs[pool.submit(candidate, group, host)] = group
+                            jobs[pool.submit(candidate, group, host, arm)] = group
                         for job in as_completed([*jobs, *parents]):
                             job.result()
                         parallel_base.extend(job.result() for job in parents)
@@ -958,13 +972,14 @@ def precheck_landing(
                 # remote block confers no passes on the landing.
                 if upstream_advanced():
                     raise GateCancellation(CancelReason.UPSTREAM_ADVANCED) from exc
-                if not clock.expired():
+                if (ended := clock.ended()) is None:
                     raise
                 refusal = TryRunRefusal(
                     GateVerdict.CANCELLED,
                     tuple((*remote, *trial)),
-                    f"{budget.seconds:g} s elapsed in farm try run: {exc}",
-                    exhausted_budget=True,
+                    f"farm try run: {clock.limit_text()}: {exc}",
+                    ended=ended,
+                    exhausted_budget=ended is not TryPhase.WAITING,
                 )
                 return finish(refusal)
             for job, group in jobs.items():
@@ -1037,11 +1052,14 @@ def precheck_landing(
             cancel_reason=CancelReason.PRECHECK_BUDGET,
         ),
         try_run=clock,
+        place=clock.place.local() if clock.place is not None else None,
+        arm_follows=mode.collect_all and not isinstance(request, Replay),
         retry_failures=not mode.collect_all,
     )
     refusal = None
     try:
-        run(trial, tried_runtime)
+        with clock.arm(f"{side} gates on this host") as arm:
+            run(trial, replace(tried_runtime, report_phase=arm.report))
     except DiskCapacityError as exc:
         refused = tuple(gate for gate in trial if gate not in tried_runtime.passed)
         refusal = TryRunRefusal(
@@ -1065,7 +1083,7 @@ def precheck_landing(
             refusal = TryRunRefusal(
                 GateVerdict.CANCELLED,
                 refused,
-                f"{budget.seconds:.0f} s ran out after {clock.elapsed():.0f} s of try run"
+                clock.limit_text()
                 + "".join(
                     f"; guard closure unresolved for {item}"
                     for item in cancellation.unresolved
@@ -1073,6 +1091,7 @@ def precheck_landing(
                 record=_write_refused_record(
                     git, repo, head, refused, tried_runtime.output_dir, config=config
                 ),
+                ended=clock.ended(),
             )
     runs.append(
         GateRun(

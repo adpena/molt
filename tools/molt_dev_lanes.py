@@ -1579,21 +1579,26 @@ def cmd_lane_retire(
             locks.enter_context(
                 _lane_slug_lock(Path(args.repo).resolve(), slug, wait_s=lock_wait_s)
             )
-        return _retire_lane(
-            args,
-            expected_tip=expected_tip,
-            expected_worktree=expected_worktree,
-            successor=successor,
-        )
+        with ExitStack() as checkout:
+            return _retire_lane(
+                args,
+                checkout,
+                expected_tip=expected_tip,
+                expected_worktree=expected_worktree,
+                successor=successor,
+            )
 
 
 def _retire_lane(
     args: argparse.Namespace,
+    checkout: ExitStack,
     *,
     expected_tip: str | None,
     expected_worktree: Path | None,
     successor: str | None,
 ) -> int:
+    """``checkout`` takes the lane checkout's landing lease before anything
+    records the retirement. The removal ends it."""
     from tools import agent_coordination, coordination_records
 
     driver = _driver()
@@ -1653,6 +1658,7 @@ def _retire_lane(
     if worktree is not None:
         if worktree.resolve() != recorded_worktree:
             raise DriverError(f"{branch} moved outside its recorded checkout")
+        checkout.enter_context(driver.landing_checkout_lease(worktree))
         validate_lane_handoff(git, branch, worktree, tip, ignore_globs=ignore_globs)
     elif recorded_worktree.exists():
         if not _slot_left_lane(worktrees, recorded_worktree, branch):
@@ -1759,6 +1765,7 @@ def _retire_lane(
             upstream,
             ignore_globs,
             force_sha=None if landed else tip,
+            lease=checkout,
         )
         if rc != EXIT_OK:
             return rc

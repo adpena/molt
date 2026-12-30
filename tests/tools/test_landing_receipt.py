@@ -18,6 +18,7 @@ import pytest
 import tools.install_git_hooks as ig
 from tests.process_guard_common import run_guarded_test_process
 from tools import landing_receipt as lr
+from tools.molt_dev_try_run import TryRunClock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PRE_PUSH = next(h for h in ig.HOOKS if h.name == "pre-push" and not h.retired)
@@ -186,14 +187,54 @@ def test_a_commit_the_receipt_does_not_list_is_refused(pushed) -> None:
     result = _git(repo, "push", "origin", "HEAD:refs/heads/main", check=False)
     assert result.returncode != 0
     assert "does not list this commit" in result.stderr
-    lr.add_commit(
-        repo / ".git",
-        tree=_out(repo, "rev-parse", "HEAD^{tree}"),
-        base=base,
-        commit=_out(repo, "rev-parse", "HEAD"),
+    receipt = lr.read_receipt(
+        repo / ".git", tree=_out(repo, "rev-parse", "HEAD^{tree}"), base=base
     )
-    _git(repo, "push", "-q", "origin", "HEAD:refs/heads/main")
+    assert receipt is not None
+    with lr.publication(repo / ".git", receipt, commit=_out(repo, "rev-parse", "HEAD")):
+        _git(repo, "push", "-q", "origin", "HEAD:refs/heads/main")
     assert _remote_main(remote) == _out(repo, "rev-parse", "HEAD")
+
+
+def test_a_landing_of_the_same_tree_waits_for_a_publication_to_end(
+    pushed: tuple[Path, Path, str],
+) -> None:
+    """Equal trees on one base share a receipt path. Another landing's write
+    between the publisher's receipt and its push made the hook refuse it."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from molt.custody_layout import landing_receipt_lock
+
+    repo, _, base = pushed
+    common = repo / ".git"
+    published = _out(repo, "rev-parse", "HEAD")
+    tree = _out(repo, "rev-parse", "HEAD^{tree}")
+    other = _out(repo, "commit-tree", tree, "-p", base, "-m", "the same tree")
+    path = _receipt(repo, base=base, commit=other)
+    receipt = json.loads(path.read_bytes())
+    update = [f"HEAD {published} refs/heads/main {base}"]
+    assert lr.push_refusals(update, cwd=repo)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        with lr.publication(common, receipt, commit=published):
+            writes = [
+                pool.submit(_receipt, repo, base=base, commit=other),
+                pool.submit(lr.withdraw, common, tree=tree, base=base),
+            ]
+            with pytest.raises(TimeoutError):
+                writes[0].result(timeout=0.5)
+            assert not writes[1].done()
+            # A push that hangs stops no landing of another tree.
+            another = next(
+                name
+                for name in (digit * 40 for digit in "0123456789abcdef")
+                if landing_receipt_lock(common, tree=name, base=base)
+                != landing_receipt_lock(common, tree=tree, base=base)
+            )
+            free = pool.submit(lr.write_receipt, common, {**receipt, "tree": another})
+            assert free.result(timeout=60).is_file()
+            assert not lr.push_refusals(update, cwd=repo)
+        for write in writes:
+            write.result(timeout=60)
 
 
 def test_other_refs_and_tags_pass_and_a_mixed_push_is_refused(pushed) -> None:
@@ -540,6 +581,12 @@ def test_compiler_approval_is_one_exact_change_with_a_closed_pair(
     prior_record["comparison_refusal"] = reason
     lr.write_receipt(common, prior_record)
     decision.forced["prior_receipt_sha256"] = proof()
+    # A later try can end in its wait, fail, or refuse again on this merge.
+    # None of them replaces the refusal that waits for the owner.
+    for later in ({}, {"comparison_refusal": reason}):
+        ended = {k: v for k, v in prior_record.items() if k != "comparison_refusal"}
+        lr.write_receipt(common, {**ended, "failures": ["later try"], **later})
+        assert proof() == decision.forced["prior_receipt_sha256"]
     receipt = lr.build_receipt(
         mode="fast",
         base=base,
@@ -568,16 +615,22 @@ def test_compiler_approval_is_one_exact_change_with_a_closed_pair(
     lr.write_receipt(common, receipt)
     _git(repo, "commit", "--allow-empty", "-qm", "landing")
     published = _out(repo, "rev-parse", "HEAD")
-    lr.add_commit(common, tree=tree, base=base, commit=published)
+    with lr.publication(common, receipt, commit=published):
+        pass
     update = [f"HEAD {published} refs/heads/main {base}"]
     assert not lr.push_refusals(update, cwd=repo)
     edited = json.loads(path.read_bytes())
     edited["forced"]["source"] = initial
     path.write_text(json.dumps(edited), encoding="utf-8")
     assert lr.push_refusals(update, cwd=repo)
-    lr.write_receipt(common, receipt)
-    lr.add_commit(common, tree=tree, base=base, commit=published)
-    lr.write_receipt(common, {**prior_record, "failures": ["different refusal"]})
+    with lr.publication(common, receipt, commit=published):
+        pass
+    lr.receipt_path(common, tree=tree, base=base).with_suffix(
+        ".refusal.json"
+    ).write_text(
+        json.dumps({**prior_record, "failures": ["different refusal"]}),
+        encoding="utf-8",
+    )
     assert lr.push_refusals(update, cwd=repo)
 
 
@@ -639,6 +692,7 @@ def test_each_split_gate_requires_its_own_replay_host(
             PrecheckBudget(seconds=60),
             tuple(runs),
             toolchain_root=tmp_path,
+            clock=TryRunClock("try", 60),
         )
         return verdicts.compare_selection(
             git,
@@ -652,7 +706,7 @@ def test_each_split_gate_requires_its_own_replay_host(
             outputs=outputs,
             incomplete=False,
             advanced=lambda: False,
-            remaining_seconds=60,
+            clock=TryRunClock("comparison", 60),
             parallel_base=(prior,),
         )
 
@@ -801,6 +855,7 @@ def test_a_replay_that_carries_a_settled_list_still_refuses_a_lost_pass(
             PrecheckBudget(seconds=60),
             (GateRun("try-run", before, (part,)),),
             toolchain_root=tmp_path,
+            clock=TryRunClock("try", 60),
         )
         return verdicts.compare_selection(
             git,
@@ -814,7 +869,7 @@ def test_a_replay_that_carries_a_settled_list_still_refuses_a_lost_pass(
             outputs=[(after, None)],
             incomplete=False,
             advanced=lambda: False,
-            remaining_seconds=60,
+            clock=TryRunClock("comparison", 60),
             parallel_base=(prior,),
         )
 
@@ -872,7 +927,7 @@ def test_a_file_of_an_unanswered_gate_must_keep_its_tests(
             outputs=(),
             incomplete=False,
             advanced=lambda: False,
-            remaining_seconds=60,
+            clock=TryRunClock("comparison", 60),
             unanswered=(
                 SelectedGate(
                     ("python", "-m", "pytest", path), ("python",), try_run=True

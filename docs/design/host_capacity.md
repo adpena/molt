@@ -248,8 +248,9 @@ first: on 2026-11-14 a try run that had waited 21 minutes longer lost the
 slot to a newer one. A try run gets a finite head start over other work
 (`HostWorkClass.TRY_RUN`): the same adjusted arrival orders each
 [resource and build queue](landing_queue.md). Postsubmit and consumer
-gates can yield between batches, never mid-gate. A later try run cannot
-pass postsubmit after one minute. On
+gates can yield between batches, never mid-gate. On a `guard` host a later try
+run cannot pass postsubmit after one minute. On a `cgroup` host a try passes
+all waiting development work ([Order](#kernel-held-grants-slice-5)). On
 2026-12-07 a landing's try run waited 568 s for postsubmit and two consumer
 gates, and one 27-file gate took 562.7 s beside them against 72.5 s in
 postsubmit. The operating system releases every lock when its holder dies.
@@ -274,12 +275,30 @@ thousands of tests): two gates of up to 9 files run together on this 18-CPU
 host, a 13-file gate holds 13 CPUs, and a 942-file gate asks for all 18 and
 waits for the class. Work that declares no
 demand (a consumer gate given explicit pytest arguments) waits until no grant is live
-and holds the class lock for its body, as the one slot did. A dead holder's
+and then holds the class lock for its body, as the one slot did. While it waits it
+holds its ticket only: a try's next batch may be ahead of it. A dead holder's
 grant is unlocked, and the first reader removes it. On 2026-11-15 the one
 slot let a 13-file gate hold the class for 69 minutes while 110- and 191-file
 gates waited 30-36 minutes per handoff; the same 13-file gate now holds 13 of
 18 CPUs. Strict arrival order keeps a large job from starving behind a stream
-of small ones (no backfill).
+of small ones (no backfill). On a `cgroup` host that does not hold against
+tries: a stream of them can starve a large development job
+([Not held by the kernel yet](#kernel-held-grants-slice-5)).
+
+A job with several batches can keep one place (`QueuePlace`). A try keeps it
+through its base replay; see
+[Farm priority](landing_queue.md#farm-priority). It reserves its next ticket, with
+the next batch's demand, before it drops its grant. If a ticket cannot be
+written, the job keeps none and stops. An admission reads the grants first and the queue second,
+under the class lock, so it always sees one of the two.
+
+Whether a try and development work share a host depends on who holds a job to
+its grant ([Kernel-held grants](#kernel-held-grants-slice-5)). On a `cgroup`
+host the kernel does. Capacity alone admits there, and a waiting try's room is
+kept. On a `guard` host a job's kill limit is all memory free at its admission,
+so a second job can grow into what the first one was promised. A try and
+development work never share that host, even with CPUs and memory free
+(`HostWorkClass.conflicts_with`).
 
 Work the holder starts belongs to the holder's job. The holder exports
 `MOLT_HOST_WORK_SLOT_HELD` (the resolved slot directory) for its body, and a
@@ -292,10 +311,10 @@ GNU make's jobserver, which its sub-makes inherit through the environment.
 
 ## Host budget (2026-12-11, HF-1116)
 
-Status: slices 1 (0bf47507d1) and 3 (93d36e6513) landed; slice 2 and the
-memory and CPU parts of the type (`src/molt/host_capacity.py`) are on
-`host-budget-20261211`. The type's disk part waits for its first producer
-(slice 6).
+Status: slices 1 (0bf47507d1), 2 (8f38a198ff) and 3 (93d36e6513) landed. The
+type's disk part waits for its first producer (slice 6). Slice 5 is built
+([Kernel-held grants](#kernel-held-grants-slice-5)). It works on the hosts
+whose inventory row says `cgroup`.
 
 ### Problem, measured
 
@@ -380,22 +399,24 @@ Eight collisions:
 - **One job state machine.** requested -> admitted -> running -> released.
 - **The share admits and sizes; the grant is the limit, fixed for its
   life.** A lease's share (its CPUs and their memory) admits it and sizes its
-  workers. Its kill limit is its grant: the memory free beside the other
-  leases at admission, or a block's grant for the gates inside the block. A
+  workers. Its kill limit is its grant, or a block's grant for the gates
+  inside the block. On a `cgroup` host the grant is the larger of the share and
+  the job's part of the CPUs. On a `guard` host it is the memory free beside
+  the other leases at admission. A
   job or gate over its share is recorded (`share_overrun`), never stopped,
   while its grant holds; the record corrects the declaration. Inside one
   block, when the gates together exceed the grant, the gate furthest over its
-  share stops (`BlockMemoryLedger`). Today the guard's poll enforces the grant
-  on every platform; cgroup `memory.max` will enforce it on Linux (slice 5).
-- **Cross-job arbitration is unenforced until slice 5.** Each job's grant
+  share stops (`BlockMemoryLedger`). The kernel enforces the grant on a
+  `cgroup` host (`memory.max`), the guard's poll on a `guard` host.
+- **A `guard` host does not arbitrate between jobs.** Each job's grant there
   counts only the shares of the leases held when it was admitted, so two
   concurrent leases' limits can sum past host memory less the reserve: a job
   admitted alone gets all free memory as its limit, and the next gets that
-  memory less the first's share. Today the guard's per-poll live global read
+  memory less the first's share. The guard's per-poll live global read
   stops the host from running out: each guard caps its tree at the lesser of
   its grant and the host's live usable memory (`memory_limits.py`, collision
-  6), so a tree that grows into memory another job holds is stopped. Slice 5
-  replaces that read with cgroup enforcement.
+  6), so a tree that grows into memory another job holds is stopped. A tree
+  inside a lease's cgroup has no such read.
 - **No wait without a bound.** A wait names its holder and its deadline.
 - **No decision re-derived from a live sample after admission.** Worker
   count, Cargo jobs and the kill limit come from the lease.
@@ -413,6 +434,7 @@ class HostBudget:
     cpus: int
     memory_bytes: int | None
     available_bytes: int | None
+    enforcement: MemoryEnforcement
 
 
 class Lease:
@@ -420,6 +442,10 @@ class Lease:
     memory_bytes: int
     limit_bytes: int | None
     holder: str
+    work: HostWorkClass | None
+    cgroup: str | None
+    used_bytes: int
+    arrival_ns: int | None
 
 
 class Refusal:
@@ -429,7 +455,7 @@ class Refusal:
     held: tuple[Lease, ...]
 
 
-def admit(budget, demand, held, *, holder) -> Lease | Refusal: ...
+def admit(budget, demand, held, *, holder, work, reserved) -> Lease | Refusal: ...
 ```
 
 ### Prior art (recalled, not re-surveyed)
@@ -480,7 +506,7 @@ copy of the memory reserve):
    the share admits and sizes, the block grant is the kill limit, an overrun
    is a `share_overrun` record, the block ledger stops the gate furthest over
    its share.
-2. **Its unmigrated paths** (`host-budget-20261211`): the CI executor
+2. **Its unmigrated paths** (landed, 8f38a198ff): the CI executor
    (`proof_plan.py`) and the consumer gate export their grant, not the share,
    as the tree limit, and the repository sentinel takes a lease's limit.
    Nested guards pass on the limit they enforce, so they need no change, and
@@ -490,11 +516,203 @@ copy of the memory reserve):
 4. **Its second commit** (about 250 lines): one `admit_build_capacity`; the
    requirement-6 budget, with kache's cap and recover point derived and
    recover above the floor by the headroom; profiles from one TOML table.
-5. **CPU slots and Cargo jobs from the lease** (about 300 lines).
+5. **CPU slots, Cargo jobs and `memory.max` from the lease**
+   ([Kernel-held grants](#kernel-held-grants-slice-5)).
 6. **Disk demand per build** (about 200 lines): a build's declared output
    bytes are its demand; the per-launch floor becomes a reservation.
 7. **Delete the build-slot locks and the two unbounded waits** (about 150
    lines removed).
+
+### Kernel-held grants (slice 5)
+
+Built 2026-12-30 (`src/molt/lease_cgroup.py`, `src/molt/host_capacity.py`). On
+a `cgroup` host it replaces the rule that a try and development work never
+share a host.
+
+**How large is a grant?** Admission can sum grants only if a grant is less
+than the whole host. A grant was all the memory free at admission. A lone job
+then left nothing, and a second job waited. The owner chose the last row of the
+table on 2026-12-30.
+
+I read the farm receipts of 25 to 30 December 2026: 2,366 Linux commands with
+a peak, 2,101 of them passed. The peak is the guard's sum of RSS, which counts
+a shared page once per process. The kernel charges it once.
+
+| Grant | Effect |
+|---|---|
+| All free memory (a `guard` host) | No good run stops. No second job enters. |
+| The declared share | 79 passing commands were over their share. The largest ratio was 14 (14.4 GiB against 1 GiB), the largest peak 51.2 GiB against 8 GiB. The guard's sum says that each would stop. |
+| The larger of the share and the job's part of the CPUs (a `cgroup` host) | A job with 6 of the 12 CPUs of `molt-linux` gets half its budget, about 37 GiB, also when it is alone. 3 of 1,423 passing commands there peaked above 37 GiB. |
+
+Only a direct plan cell can ask for all CPUs there, and alone it keeps the whole
+host. Each batch of a landing executor (`precheck`, `exec` and `measurement`
+runs of selected gates) asks for half of the CPUs at most
+(`farm_worker_limit`), also with `-n 12` or a Cargo tree. Its limit is thus the
+larger of its declared share and about 37 GiB. The recorded peak of an earlier
+passing run raises that share. A gate that needs more and has no such record
+stops, and its replay stops too: a replay never asks for more than the grant
+before it.
+
+The grant is `max(share, budget * cpus / host cpus)`, capped by what
+the held grants leave. It adds no constant. Leased CPUs never sum past the
+host, so the proportional parts never do. A share above its part shrinks the
+next job or makes it wait. 46 of the 79 commands are differentials, and 41 of
+those declared one 8 GiB Cargo tree. Their declaration is wrong, and
+`share_overrun` already names it.
+
+**What a lease owns.** One cgroup, from admission to release. The worker's unit
+starts with `Delegate=memory`. The worker moves itself to the leaf `worker` and
+makes one child cgroup per lease, because one unit holds many leases in turn
+and a limit on the unit would also stop the worker. Each gate gets a leaf
+inside the lease's cgroup, and its launcher enters the leaf before `exec`, so
+every descendant is inside. The lease writes `memory.max` once, before its
+first gate. Release writes `cgroup.kill` and removes the directory. Until then
+the gate leaves stay, because a later gate of the lease can use a build daemon
+that an earlier one started. If the
+worker dies, `KillMode=control-group` ends the unit and systemd removes the
+tree. The grant file and the cgroup have the same end.
+
+**What the kernel does at the limit.** It first reclaims clean page cache,
+which `memory.current` counts. It stops a job only when anonymous and shared
+memory do not fit. `memory.oom.group=1` on the gate's leaf makes it stop that
+gate whole. The other gates of the block and the other jobs run on. The unit
+needs `OOMPolicy=continue`, or systemd stops the whole unit for one gate.
+The worker reads `oom_kill` in the leaf's `memory.events` and `memory.peak`,
+and reports the memory stop that the guard reports today. The existing single
+replay with the recorded peak then applies. No new status exists.
+
+The kernel counts `oom_kill` for a host that runs out too. So the worker calls
+it a memory stop only if the lease's own `memory.events` counts an `oom`.
+
+**A direct plan command.** It has no landing executor. Its receipt writer
+(`proof_plan.py`) runs in the leaf `writer` of the lease, with no
+`memory.oom.group`. Each guard that the writer starts gives its command a gate
+beside that leaf (`command_gate`). The kernel stops the command, and the
+writer and the guard live on. The receipt then names the memory stop of that
+command, as it does on a `guard` host. The rest is also the same: the
+executor's global stop ends the run as infrastructure, later cells do not run,
+and the worker's log names them. An older candidate brings its own guard, which
+makes no gate. Its command runs in `writer`, where the kernel stops the largest
+process alone, and the receipt can report a test failure. So the worker reads
+the lease's own count after each cell. A memory stop there ends the run as
+infrastructure, keeps the receipt, and logs the peak.
+
+**What the slice does not set.**
+
+- `memory.high`. It slows a job instead of stopping it. A slow build then
+  looks like a timeout.
+- `cpu.max` and `AllowedCPUs`. The lease sizes pytest workers and Cargo jobs.
+  The kernel's equal shares divide the CPUs when a job starts too many threads.
+
+`memory.swap.max=0` is needed with `memory.max`: with swap, a job over its
+grant swaps and slows its neighbours. The owner approved it on 2026-12-30.
+
+**Admission.** `admit` subtracts the grants of the held leases, not their
+shares. The published grant record gains `limit_bytes`. The live sample alone
+cannot see a held grant that is not used yet, so admission also subtracts, for
+each held lease, the part of its grant that it does not use. Memory that no
+job owns is then counted too. The used part is `memory.current` less clean file
+cache and reclaimable slab: the live sample already counts those as free. A
+grant without a cgroup on a `cgroup` host comes from an older controller or a
+run by hand. Nothing holds that job, so it counts as the whole budget.
+
+**Order.** A try's demand comes first. A development job that is ahead in the
+queue enters only if the full demand of each waiting try still fits beside
+it. Each ticket therefore carries its class and full demand. A development
+job behind a try waits, as today: there is no backfill.
+
+Beside development work a try gets its full demand or it waits. A lease holds
+for a whole batch, and the try's run budget pays for the batch. If a try took
+what development work left, 1 free CPU could size a batch that asked for 6. The
+wait is bounded: no development work enters while the try waits, and each lease
+that is held ends. Alone, or beside another try, a try still starts smaller.
+"Full" is its CPUs and its whole grant, counted against the grants that are
+held. Memory that no lease owns can still lower the grant a little, as it does
+for a job alone. Otherwise two jobs of half the host would never fit: the live
+host is always somewhat smaller than its budget.
+
+A try has times with neither a ticket nor a lease: before its first batch and
+between its runs. A locked file in `development.places` keeps its room then.
+The try's worker writes it, and `FarmHold` writes it between two runs. It is
+there before the executor forms its batches, so it states the bound of every
+batch (`widest_batch`), which placement computes. A place
+counts only while its try has no ticket and no lease.
+
+Two rules stop a try and other work from waiting for each other. A try passes
+tickets of work that leaves it room (`try_passes`). And a try takes its place
+only while a worker slot is free, and other work never takes the last free slot
+from a living try. Otherwise work in every slot could wait for the room of a
+try that waits for a slot. The full reservation does not replace the slot rule.
+It keeps CPUs and memory, not slots, and it makes work in a slot wait more often.
+
+**What goes on a `cgroup` host.** The class rule goes from `admit`, the worker
+slot and `placement_score`. `FarmDemand.needs_admission` keeps it: it only asks
+whether a run must pass admission at all. `FarmHold` holds the try's place, not
+the precheck lock, or the try would still keep development work out. The guard's
+live global read (collision 6) goes for a tree inside a lease's cgroup.
+
+**One authority for the grant.** On a `guard` host the guard's poll stops a tree
+at the grant, and `BlockMemoryLedger` picks the gate that is furthest over its
+share. On a `cgroup` host only the kernel stops at the grant. The guard's sum of
+RSS counts a shared page once for each process, so the guard would stop trees
+that the kernel lets run. There the guard samples, records each peak and each
+`share_overrun`, and reports the kernel's stop. The kernel stops the largest
+process and its whole gate. That gate is not always the one furthest over its
+share, so a sibling that kept its share can be the one that stops.
+
+Inside a lease the guard still ends a command at its timeout, at its silence
+bound or when it is cancelled, and it closes what the command left. It also
+keeps each memory limit that is not the grant: a limit that a command declares
+for its own child, and the guard's hard limit of 112 GiB. It does not guard the
+host's reserve there. Admission keeps it, because the grants never sum past the
+budget. The executor's repository sentinel, which reads the live host, does not
+run beside a gate in a cgroup.
+
+**Platforms.** The inventory states `memory_enforcement = "cgroup"` or
+`"guard"` for each host. Worker preflight checks it once and refuses a host
+that differs. It reads the unit's `DelegateControllers` and `OOMPolicy`. Then
+it runs one small tree over a 16 MiB lease, which the kernel must stop.
+Nothing falls back while a job runs. A `guard` host keeps today's
+class rule and live read. macOS and Windows are `guard`. `molt-linux` has the
+memory controller delegated to the user manager (observed 2026-12-30).
+
+The inventory refuses `cgroup` for a host that takes `landing` or `postsubmit`
+(`CustodyRefused`). Those runs hold no lease, so nothing would hold them to a
+grant and no admission would count them. `molt-gate` takes both and stays
+`guard`. Two things come first there. A landing batch and the read-only checks
+of a post-submit run must take a lease with a cgroup. Then one read of
+`cgroup.controllers` on that guest must show `memory`.
+
+Sources: the kernel's
+[cgroup v2 guide](https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html)
+and systemd's
+[resource control](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html).
+I recalled both and did not read them again. Preflight checks what the build
+takes from them, on each run.
+
+**Not held by the kernel yet.**
+
+- A landing batch, which holds the integration slot and no lease, and the
+  read-only checks of a post-submit run, which take no lease. The inventory
+  refuses `cgroup` for a host that takes either.
+- CPU, beyond the kernel's equal shares, and disk.
+- The wait of development work behind tries. Tries go first, whatever their
+  arrival, and each living try keeps room for its full demand. One try ends
+  within its two bounds, 5,400 s of run and 10,800 s of wait. A stream of tries
+  has no bound. A direct cell that needs all 12 CPUs can then wait until the
+  service limit of 12 hours (`ORPHANED_RUN_AGE`, the unit's `RuntimeMaxSec`)
+  ends its run. No shorter bound exists. The wait line, every 60 s, and the
+  run's phase record name each waiting try, its arrival and its CPUs.
+- The two Molt build slots of the host (`_MAX_CONCURRENT_BUILDS`,
+  `src/molt/cli/cargo_execution.py`). The class rule kept development builds
+  away from a try. Now two development gates can hold both slots, and a try's
+  gate waits for one inside its lease. The try's 5,400 s run budget and the
+  gate's own timeout pay for that wait. It is no deadlock: the holder has its
+  lease and goes on. The rule that takes a try's wait for the host out of its
+  run budget does not cover it. `TryRunClock` counts time as wait only while
+  the whole run waits, and the run's executor reports that. Here one `molt
+  build` inside one gate waits, and the other gates of the block run on.
+  Slice 7 removes the cost: a lease already bounds each build, so the slots go.
 
 ### Open, not measured, and decided against
 
@@ -581,14 +799,25 @@ Choose the lexicographic minimum in this order.
    started at 27,826,110,464 bytes free and a nested Cargo check stopped
    at 26,790,682,624. The queued peer had 38,231,179,264 free. Record
    each margin so a wait for the peer can be distinguished from a refusal.
-2. A CPU and enough memory for the largest one-worker phase beside existing
+2. For a landing try with a base replay, room for both arms once every
+   holder is gone: two numbered slots and twice the largest one-worker
+   phase inside the host's memory budget. A holder's claim ends. This
+   shortfall does not, and it puts two arms one after the other in one
+   budget. On 2026-12-30 landing 201 asked 18 GiB per arm. The idle 25 GB
+   guest outranked the 101 GB guest that two worker runs held, and the
+   candidate alone used the 5,400 s there. A share whose two arms fit both
+   hosts still takes the free one. The try waits at its executor outside its
+   run budget, for at most 10,800 s
+   ([Wait and run](landing_queue.md#wait-and-run)). A worker run declares
+   no end, so that bound is what ends the wait.
+3. A CPU and enough memory for the largest one-worker phase beside existing
    grants and the host reserve.
-3. An available target without a writer queue, then a free integration lock
+4. An available target without a writer queue, then a free integration lock
    for publication, then fewer queued and held writers. Only the live
    flock establishes occupancy. A precheck shares development capacity
    at try-run priority. Precheck `8d6e2c1b` held the integration lock
    ahead of landing `3880a713` for over 600 seconds.
-4. Lower maximum of projected CPU and memory shares, then lower CPU share,
+5. Lower maximum of projected CPU and memory shares, then lower CPU share,
    then inventory name in lexical order. Use thousandths of usable capacity.
    CPU adds the requested workers to the greater of load and live grants.
    Memory adds the minimum request to the greater of occupied and committed
@@ -622,7 +851,10 @@ capacity check remains in force.
 A local build shares a lock with Lima admission only when it uses the
 same backing device. On the Mac the Vertigo target now has a different
 device from the Lima image. On a shared device the queue names a live
-holder each minute, waits up to 3,600 s and rechecks under the lock.
+holder each minute and rechecks under the lock. This is part of a try's one
+wait: its clock ends it at 10,800 s and the receipt names the holder. A client
+without a clock waits as long. A queue batch holds the integration lock and
+waits at most 3,600 s ([Parallel tries](landing_queue.md#parallel-tries)).
 
 **Direct proof cells (2026-12-15).** At 19:29:51 Lima had both numbered
 locks held. Only 0ab292ca held a development grant (1 CPU, 8,589,934,592
@@ -638,15 +870,15 @@ No filesystem quota or CPU isolation follows from a lease.
 
 | State | Transition and independent evidence |
 |---|---|
-| Queued | Projected finish orders the held slot ticket. An unlocked ticket has no claimant. |
+| Queued | Projected finish orders one queue for numbered writers, Linux comparisons and competing products, including private and target-free work. An unlocked ticket has no claimant. Command-free collection can still reclaim space while the queue waits. |
 | Worker admission | Linux checks the projected minimum against live grants and the requested class against occupied slots before taking a numbered lock. It publishes the descriptor-bound class under the development lock. A refusal leaves no numbered slot held. Integration takes its own lock first. |
-| Writer admitted | A numbered lock grants a build workspace through service stop. A target-free service holds the run lock only. |
+| Writer admitted | A numbered lock grants a build workspace through service stop. A private or target-free comparison holds the shared precheck lock. Products without a numbered target hold the run lock. Workers check conflicting service locks and numbered slots under the development lock, closing the gap between grants. They can run with every numbered target occupied by compatible work. |
 | Resource wait | A direct cell requests development capacity. A landing delegates the request to its batch executor. Neither charges the other path. |
 | Running | The OS holds the grant lock. Its adjacent record names the holder and share. The child receives the grant. |
 | Child ended | The parent releases its grant when the executor returns. The next reader removes an unlocked grant after a crash. |
 | Service stopped | The service closes its descriptors. The controller collects a terminal result or reports missing evidence. A free slot never proves a pass. |
 
-Placement accounts for incompatible slot holders even before the first batch grant. A precheck can choose another eligible host before binding the pair. During collection the existing service observation reports the latest active queue wait and holder from the worker or executor log.
+Placement accounts for incompatible slot holders even before the first batch grant. A precheck can choose another eligible host before binding the pair. The worker and then its executor write the current phase and the holder it waits for to `try-phase.json`. The service observation reads that record, never a log.
 
 A probe is advisory. The worker holds the service lifetime lock through
 descendant closure, rechecks actual capacity and acquires live CPU and memory

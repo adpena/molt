@@ -48,6 +48,7 @@ from molt.python_interpreter import readonly_bytecode_arguments
 from molt.python_environment_identity import PYTHON_IDENTITY_PROBE_TIMEOUT_S
 
 import argparse
+import errno
 import json
 import tarfile
 import hashlib
@@ -63,7 +64,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from types import ModuleType
-from typing import Literal
+from typing import BinaryIO, Literal, cast
 from tests.process_guard_common import (
     HUNG_CHILD_SOURCE,
     install_module_os_view,
@@ -2813,6 +2814,34 @@ def test_cleanup_moves_the_checkout_aside_before_removing_it(
         assert retired == []
 
 
+def test_cleanup_keeps_a_checkout_that_a_live_landing_works_in(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A landing can publish another lane's tip while that lane's own try
+    runs (review of 2026-12-30). The sweep must leave its checkout."""
+    _origin, main = origin_and_clone
+    wt = _worktree_off(main, "wt_live_try")
+    _git(wt, "switch", "-q", "-c", "stack/carried")
+
+    def sweep() -> list[str]:
+        return molt_dev_retire.retire_landed_branches(
+            drv.Git(main),
+            "origin/main",
+            drv.DEFAULT_IGNORE_GLOBS,
+            source="stack/carried",
+        )
+
+    with drv.landing_checkout_lease(wt):
+        assert sweep() == [f"stack/carried: checked out in {wt}"]
+        assert (wt / "README.md").exists()
+        assert "landing works in" in capsys.readouterr().err
+        assert _git(main, "branch", "--list", "stack/carried").stdout
+    assert sweep() == []
+    assert not wt.exists()
+
+
 def test_cleanup_finishes_a_retired_copy_where_it_is(
     drv: ModuleType,
     origin_and_clone: tuple[Path, Path],
@@ -4900,16 +4929,13 @@ def test_development_gate_groups_release_their_host_share(
     from molt import host_capacity
     from tools.molt_dev_policy import LandingMode
     from tools.molt_dev_precheck import GateRun
+    from tools.molt_dev_try_run import TryRunClock, ignore_phase
 
     requests: list[tuple[host_capacity.HostWorkClass, host_capacity.Demand | None]] = []
 
     now = 0.0
     waited = 90.0 if mode == "try-run" else 0.0
-    budget = (
-        molt_dev_gates.TryRunClock("try run", 4.0, lambda: now)
-        if mode == "try-run"
-        else None
-    )
+    budget = TryRunClock("try run", 4.0, lambda: now) if mode == "try-run" else None
     admissions: list[tuple[str, int | None]] = []
     active: host_capacity.Demand | None = None
 
@@ -4990,6 +5016,7 @@ def test_development_gate_groups_release_their_host_share(
         ok=lambda message: None,
         mode=LandingMode.POSTSUBMIT if mode == "postsubmit" else LandingMode.PRESUBMIT,
         try_run=budget,
+        report_phase=budget.arm("host").report if budget else ignore_phase,
         cancelled=budget.expired if budget is not None else lambda: False,
         cancel_reason=molt_dev_gates.CancelReason.PRECHECK_BUDGET,
     )
@@ -5048,7 +5075,21 @@ def test_development_gate_groups_release_their_host_share(
         )
         if budget is not None:
             assert now == 182.0
-            assert budget.elapsed() == 2.0
+            assert budget.record() == {
+                "phase": "running",
+                "bound_reached": False,
+                "waited_seconds": 180.0,
+                "wait_limit_seconds": budget.wait_seconds,
+                "ran_seconds": 2.0,
+                "run_limit_seconds": 4.0,
+                "waits": [
+                    {
+                        "run": "host",
+                        "holder": "the host's gate lease",
+                        "seconds": 180.0,
+                    }
+                ],
+            }
             run = GateRun(mode, runtime.output_dir, (heavy, small), runtime.passed_logs)
             assert [run.log(gate) for gate in run.gates] == [first, second]
             from tools.gate_yield import load_receipts
@@ -6666,7 +6707,12 @@ def test_idle_receipts_and_gate_logs_retire_together_in_daily_gc(tmp_path):
     assert (receipts / "recent.gates.d/run/gate-001.stderr.log").is_file()
 
 
-def test_gate_receipts_stay_while_the_integration_lock_is_held(tmp_path):
+# The name is old: the try's own lease keeps the receipts now, and the test
+# shows that the integration lock is free. A landing reads a new name as a
+# lost pass.
+def test_gate_receipts_stay_while_the_integration_lock_is_held(
+    tmp_path: Path,
+) -> None:
     from tools import disk_guard
     from tests.test_dx_run_context import _git
     from molt.checkout_state import INTEGRATION_EVIDENCE_IDLE_S
@@ -6681,13 +6727,14 @@ def test_gate_receipts_stay_while_the_integration_lock_is_held(tmp_path):
     receipt.write_text("{}", encoding="utf-8")
     now = time.time()
     os.utime(receipt, (now - INTEGRATION_EVIDENCE_IDLE_S - 60,) * 2)
-    lock = _try_acquire_file_lock(main / ".git/molt-integrate.lock")
-    assert lock is not None
-    try:
+    with molt_dev.landing_try_lease(main):
+        publisher = _try_acquire_file_lock(main / ".git/molt-integrate.lock")
+        assert publisher is not None, "a try must not hold the integration lock"
+        _release_file_lock(publisher)
         result = disk_guard.gc(root=tmp_path, env={}, now_fn=lambda: now, log=False)
         assert receipt.is_file() and not result.retirements
-    finally:
-        _release_file_lock(lock)
+    result = disk_guard.gc(root=tmp_path, env={}, now_fn=lambda: now, log=False)
+    assert not receipt.exists() and str(receipt) in result.retirements
 
 
 def test_the_keepalive_label_names_only_the_gate_commands_first_words(drv, monkeypatch):
@@ -7872,6 +7919,13 @@ def test_lane_start_and_retire_run_through_mains_controller_by_default(
     code, refusal = lane("dispatch", "--plan")
     assert code and "cannot read interrupted" in refusal, refusal
     pending.unlink()
+
+    # A live landing in the lane's checkout stops its retirement first.
+    before = record_path.read_bytes()
+    with molt_dev.landing_checkout_lease(worktree):
+        code, refusal = lane("retire", "handoff")
+    assert code and "landing works in" in refusal, refusal
+    assert worktree.is_dir() and record_path.read_bytes() == before
 
     returncode, output = lane("retire", "handoff")
     assert returncode == EXIT_OK, output
@@ -10309,6 +10363,7 @@ def test_differential_replay_requires_a_pass_for_each_new_program(
 ) -> None:
     from tools import landing_verdicts as admission
     from tools.molt_dev_policy import LandingMode, changed_differential_gate
+    from tools.molt_dev_try_run import TryRunClock
 
     _, work = origin_and_clone
     git = drv.Git(work)
@@ -10363,7 +10418,7 @@ def test_differential_replay_requires_a_pass_for_each_new_program(
             outputs=[(directory, None)],
             incomplete=False,
             advanced=lambda: False,
-            remaining_seconds=60,
+            clock=TryRunClock("comparison", 60),
         ).outcome
 
     assert verdict("pass") is admission.Outcome.LANDED
@@ -10380,6 +10435,7 @@ def test_base_replay_refuses_toolchain_drift_before_running(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from tools.landing_verdicts import DifferentialChanges, Outcome, compare_selection
+    from tools.molt_dev_try_run import TryRunClock
 
     _, work = origin_and_clone
     counter = tmp_path / "runs"
@@ -10416,7 +10472,7 @@ def test_base_replay_refuses_toolchain_drift_before_running(
         outputs=[],
         incomplete=False,
         advanced=lambda: False,
-        remaining_seconds=60,
+        clock=TryRunClock("comparison", 60),
     )
     assert result.outcome is Outcome.UNDECIDED
     assert "toolchain root mismatch" in result.detail
@@ -10567,6 +10623,7 @@ def test_land_fast_runs_its_try_run_on_the_farm_host_when_set(
     """The scheduler sends the try run to the farm; the static gates,
     the merge, the receipt and the push stay on the Mac."""
     from tools import landing_receipt, trunk_landing
+    from tools.molt_dev_try_run import TryPhase
     from tools.molt_dev_gates import display
 
     _, work = origin_and_clone
@@ -10594,6 +10651,8 @@ def test_land_fast_runs_its_try_run_on_the_farm_host_when_set(
         limit: trunk_landing.RunLimit,
     ) -> trunk_landing.RemoteRun:
         assert not limit.stopped()
+        limit.report(TryPhase.WAITING, "exec pid 42")
+        limit.report(TryPhase.RUNNING)
         assert commit == _git(lane, "rev-parse", "HEAD").stdout.strip()
         sent.extend(display(gate.command) for gate in gates)
         (logs / "gate-001.stdout.log").write_text("ok\n", encoding="utf-8")
@@ -10616,6 +10675,7 @@ def test_land_fast_runs_its_try_run_on_the_farm_host_when_set(
     )
     assert receipt is not None
     assert [gate["phase"] for gate in receipt["gates"]] == ["static", "try-run"]
+    assert receipt["admission"]["phase"] == "running"
 
 
 def test_land_fast_runs_gates_bound_to_this_hosts_cells_here_not_on_the_farm(
@@ -10755,6 +10815,7 @@ def test_land_fast_receipt_reads_counts_from_each_gate_log(
     from tools.molt_dev_land_fast import _receipt_for
     from tools.molt_dev_policy import PRECHECK_BUDGET, SelectedGate
     from tools.molt_dev_precheck import GateRun, PrecheckResult
+    from tools.molt_dev_try_run import TryRunClock
 
     static = SelectedGate("python -m ruff check .", ("python",))
     crates = SelectedGate(
@@ -10782,11 +10843,12 @@ def test_land_fast_receipt_reads_counts_from_each_gate_log(
         (static, crates) if collection_failed else (static, crates, readers),
         None,
         PRECHECK_BUDGET,
-        (
+        clock=TryRunClock("try", PRECHECK_BUDGET.seconds),
+        runs=(
             GateRun("static", tmp_path / "s", (static,)),
             GateRun("try-run", tmp_path / "t", (crates, readers)),
         ),
-        (("python -m ruff check .", 1.5),),
+        seconds=(("python -m ruff check .", 1.5),),
         outside_precheck=(batch,),
         toolchain_root=tmp_path,
     )
@@ -11768,6 +11830,384 @@ def test_land_fast_stops_its_gates_when_main_moves_and_tests_the_new_merge(
     moved = _git(mover, "rev-parse", "HEAD").stdout.strip()
     landed = _remote_main(work)
     assert _git(work, "merge-base", "--is-ancestor", moved, landed).returncode == 0
+
+
+def _publish_empty_landing(origin: Path) -> str:
+    """Publish an empty commit to main, as another landing would."""
+    base = _git(origin, "rev-parse", "refs/heads/main").stdout.strip()
+    moved = _git(
+        origin,
+        "-c",
+        "user.name=Mover",
+        "-c",
+        "user.email=mover@example.test",
+        "commit-tree",
+        f"{base}^{{tree}}",
+        "-p",
+        base,
+        "-m",
+        f"concurrent landing after {base}",
+    ).stdout.strip()
+    _git(origin, "update-ref", "refs/heads/main", moved, base)
+    return moved
+
+
+def _integration_lock_free(drv: ModuleType, work: Path) -> bool:
+    handle = drv._try_acquire_file_lock(drv._integration_lock_path(work))
+    if handle is None:
+        return False
+    drv._release_file_lock(handle)
+    return True
+
+
+def _landed_receipt(drv: ModuleType, work: Path) -> dict:
+    """The receipt of main's tip, for the tree it holds and the main it left."""
+    from tools import landing_receipt
+
+    landed = _remote_main(work)
+    receipt = landing_receipt.read_receipt(
+        drv._git_common_directory(work),
+        tree=_git(work, "rev-parse", f"{landed}^{{tree}}").stdout.strip(),
+        base=_git(work, "rev-parse", f"{landed}^^2").stdout.strip(),
+    )
+    assert receipt is not None and landed in receipt["commits"]
+    return receipt
+
+
+def test_two_landing_tries_read_a_moved_main_at_once(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Git refuses the second of two fetches that move one tracking ref. Two
+    tries start their fetch together while a third holds that ref; both go on."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    origin, work = origin_and_clone
+    tracking = _git(work, "rev-parse", "refs/remotes/origin/main").stdout.strip()
+    checkouts = [work.parent / name for name in ("try-a", "try-b")]
+    for checkout in checkouts:
+        _git(work, "worktree", "add", "-q", "--detach", str(checkout))
+    moved = _publish_empty_landing(origin)
+    ref = drv._git_common_directory(work) / "refs" / "remotes" / "origin" / "main"
+    ref.parent.mkdir(parents=True, exist_ok=True)
+    held = ref.with_name("main.lock")
+    held.touch()
+    together = threading.Barrier(2, timeout=60)
+    run = drv.Git._run
+
+    def start_together(
+        self: molt_dev.Git,
+        args: list[str],
+        *,
+        check: bool = True,
+        input_text: str | None = None,
+        timeout: float | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        if args[0] == "fetch":
+            together.wait()
+        return run(self, args, check=check, input_text=input_text, timeout=timeout)
+
+    monkeypatch.setattr(drv.Git, "_run", start_together)
+
+    def read_main(checkout: Path) -> str:
+        return drv.Git(checkout).fetch_commit("origin", "main")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(pool.map(read_main, checkouts)) == [moved, moved]
+    held.unlink()
+    for checkout in checkouts:
+        _git(checkout, "cat-file", "-e", f"{moved}^{{commit}}")
+    assert (
+        _git(work, "rev-parse", "refs/remotes/origin/main").stdout.strip() == tracking
+    )
+
+
+def test_land_fast_lands_during_another_landings_try_which_records_the_lost_race(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two tries run at once. The first to publish wins; the other merges the
+    main it lost to, tries again and lands on it."""
+    from tools import molt_dev_land_fast as land_fast
+
+    _, work = origin_and_clone
+    counter = tmp_path / "gate-runs.txt"
+    _publish_policy(
+        work,
+        _try_run_policy(counter, try_gate=f"echo try >> {shlex.quote(str(counter))}"),
+    )
+    base = _remote_main(work)
+    slow, quick = work.parent / "lane-slow", work.parent / "lane-quick"
+    _lane(work, "slow", {"slow.py": "slow = 1\n"})
+    _lane(work, "quick", {"quick.py": "quick = 1\n"})
+    receipt_for = cast(Callable[..., dict], land_fast._receipt_for)
+    winners: list[str] = []
+
+    def land_the_other_lane_first(*args: object, **kwargs: object) -> dict:
+        if not winners:
+            winners.append("")  # The nested landing writes a receipt too.
+            assert _integration_lock_free(drv, work)
+            with pytest.raises(DriverError, match="another landing works in"):
+                _land_fast(drv, slow, "--subject", "Land the same checkout twice")
+            assert _land_fast(drv, quick, "--subject", "Land quick") == EXIT_OK
+            winners[0] = _remote_main(work)
+        return receipt_for(*args, **kwargs)
+
+    monkeypatch.setattr(land_fast, "_receipt_for", land_the_other_lane_first)
+    assert _land_fast(drv, slow, "--subject", "Land slow") == EXIT_OK
+
+    assert {"slow.py", "quick.py"} <= _origin_tree(work)
+    receipt = _landed_receipt(drv, work)
+    assert receipt["base"] == winners[0] != base
+    assert receipt["attempt"] == {
+        "number": 2,
+        "lease": "publication",
+        "lost": [{"base": base, "main": winners[0], "stage": "publish"}],
+    }
+
+
+def test_land_fast_tries_again_when_its_push_loses_after_the_check(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another repository can move main between the publication check and the
+    push. Git's lease refuses the push, and the landing records a lost race."""
+    origin, work = origin_and_clone
+    counter = tmp_path / "gate-runs.txt"
+    _publish_policy(
+        work,
+        _try_run_policy(counter, try_gate=f"echo try >> {shlex.quote(str(counter))}"),
+    )
+    base = _remote_main(work)
+    lane = work.parent / "lane-late"
+    _lane(work, "late", {"a.py": "a = 1\n"})
+    run = drv.Git._run
+    moved: list[str] = []
+
+    def move_before_the_first_push(
+        self: molt_dev.Git,
+        args: list[str],
+        *,
+        check: bool = True,
+        input_text: str | None = None,
+        timeout: float | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        if args[0] == "push" and not moved:
+            moved.append(_publish_empty_landing(origin))
+        return run(self, args, check=check, input_text=input_text, timeout=timeout)
+
+    monkeypatch.setattr(drv.Git, "_run", move_before_the_first_push)
+    assert _land_fast(drv, lane, "--subject", "Land late") == EXIT_OK
+
+    receipt = _landed_receipt(drv, work)
+    assert receipt["base"] == moved[0]
+    assert receipt["attempt"] == {
+        "number": 2,
+        "lease": "publication",
+        "lost": [{"base": base, "main": moved[0], "stage": "publish"}],
+    }
+
+
+def test_land_fast_ends_its_wait_for_the_integration_lock(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The lock's queue is not fair, so a landing could wait without end. The
+    stop is typed and recorded, and the finished try publishes later."""
+    from tools import molt_dev_land_fast as land_fast
+    from tools.driver_errors import StopReason
+    from tools.molt_dev_queue import queue_activity, queue_paths
+
+    _, work = origin_and_clone
+    counter = tmp_path / "gate-runs.txt"
+    _publish_policy(
+        work,
+        _try_run_policy(counter, try_gate=f"echo try >> {shlex.quote(str(counter))}"),
+    )
+    base = _remote_main(work)
+    lane = work.parent / "lane-patient"
+    _lane(work, "patient", {"a.py": "a = 1\n"})
+    monkeypatch.setattr(land_fast, "INTEGRATION_LOCK_WAIT_S", 0)
+    handle = drv._try_acquire_file_lock(drv._integration_lock_path(work))
+    assert handle is not None
+    try:
+        with pytest.raises(GateStopped, match="wait bound reached") as stopped:
+            _land_fast(drv, lane, "--subject", "Land patiently")
+    finally:
+        drv._release_file_lock(handle)
+    assert stopped.value.reason is StopReason.LOCK_HELD
+    assert _remote_main(work) == base
+    [stop] = queue_activity(queue_paths(lane)).recent
+    assert stop["stop"] == {"stage": "publish", "reason": "lock_held"}
+
+    ran = counter.read_text(encoding="utf-8")
+    assert _land_fast(drv, lane, "--subject", "Land patiently") == EXIT_OK
+    assert counter.read_text(encoding="utf-8") == ran
+
+
+def test_land_fast_holds_the_integration_lock_through_its_third_try(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tools import molt_dev_land_fast as land_fast, molt_dev_queue as queue
+
+    origin, work = origin_and_clone
+    counter = tmp_path / "gate-runs.txt"
+    _publish_policy(
+        work,
+        _try_run_policy(counter, try_gate=f"echo try >> {shlex.quote(str(counter))}"),
+    )
+    mains = [_remote_main(work)]
+    lane = work.parent / "lane-loser"
+    _lane(work, "loser", {"a.py": "a = 1\n"})
+    receipt_for = cast(Callable[..., dict], land_fast._receipt_for)
+    free: list[bool] = []
+
+    def lose_while_the_lock_is_free(*args: object, **kwargs: object) -> dict:
+        free.append(_integration_lock_free(drv, work))
+        if free[-1]:
+            mains.append(_publish_empty_landing(origin))
+        return receipt_for(*args, **kwargs)
+
+    follow = cast(Callable[..., None], queue.follow_main)
+
+    def follow_after_the_lock(*args: object, **kwargs: object) -> None:
+        followed.append(_integration_lock_free(drv, work))
+        follow(*args, **kwargs)
+
+    followed: list[bool] = []
+    monkeypatch.setattr(queue, "follow_main", follow_after_the_lock)
+    monkeypatch.setattr(land_fast, "_receipt_for", lose_while_the_lock_is_free)
+    assert _land_fast(drv, lane, "--subject", "Land the loser") == EXIT_OK
+
+    assert free == [True, True, False]
+    # The lock covers the try and its push, not what follows them.
+    assert followed == [True]
+    receipt = _landed_receipt(drv, work)
+    assert receipt["base"] == mains[2]
+    assert receipt["attempt"] == {
+        "number": 3,
+        "lease": "whole-try",
+        "lost": [
+            {"base": mains[0], "main": mains[1], "stage": "publish"},
+            {"base": mains[1], "main": mains[2], "stage": "publish"},
+        ],
+    }
+
+
+def test_land_fast_compares_again_when_main_moves_during_the_base_replay(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On a red main a comparison cut short by a move is a lost race, not a
+    refusal; the landing compares against the base it lands on."""
+    from tools import landing_verdicts
+
+    origin, work = origin_and_clone
+    counter = tmp_path / "gate-runs.txt"
+    _publish_policy(
+        work,
+        _try_run_policy(counter, try_gate="test -f a.py || (echo missing && exit 1)"),
+    )
+    base = _remote_main(work)
+    lane = work.parent / "lane-red-race"
+    _lane(work, "red-race", {"a.py": "a = 1\n"})
+    _record_red_gate(work, SelectedGate("echo repair", ("lane-tool",)))
+    watched = drv._watch_landing_base
+    monkeypatch.setattr(
+        drv,
+        "_watch_landing_base",
+        lambda probe, expected: watched(probe, expected, interval=0.05),
+    )
+    compare = cast(
+        Callable[..., landing_verdicts.Decision], landing_verdicts.compare_selection
+    )
+    moved: list[str] = []
+
+    def move_during_the_first(
+        git: molt_dev.Git, *, advanced: Callable[[], bool], **kwargs: object
+    ) -> landing_verdicts.Decision:
+        if moved:
+            return compare(git, advanced=advanced, **kwargs)
+        moved.append(_publish_empty_landing(origin))
+        deadline = time.monotonic() + 30
+        while not advanced():
+            assert time.monotonic() < deadline, "the watch missed main's move"
+            time.sleep(0.01)
+        return landing_verdicts.Decision(
+            landing_verdicts.Outcome.UNDECIDED, "base changed during comparison"
+        )
+
+    monkeypatch.setattr(landing_verdicts, "compare_selection", move_during_the_first)
+    assert _land_fast(drv, lane, "--subject", "Land on a red main") == EXIT_OK
+
+    receipt = _landed_receipt(drv, work)
+    assert receipt["status"] == "passed-on-red"
+    assert receipt["base"] == receipt["red"]["verdict_commit"] == moved[0]
+    assert receipt["attempt"]["lost"] == [
+        {"base": base, "main": moved[0], "stage": "precheck"}
+    ]
+
+
+def test_a_red_queue_batch_spends_no_run_budget_while_its_base_waits(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The candidate's arm stayed open, so the base replay's farm queue ran
+    the batch's budget down (review of 2026-12-30: 5,301 s of wait as run)."""
+    from tools import landing_verdicts
+    from tools.molt_dev_try_run import TryRunClock
+
+    _, work = origin_and_clone
+    head = _lane(work, "red-wait", {"value.py": "VALUE = 1\n"})
+    _record_red_gate(work, SelectedGate("echo repair", ("lane-tool",)))
+    seen: list[tuple[object, float]] = []
+
+    def queue_for_the_farm(
+        *_args: object, clock: TryRunClock, **_options: object
+    ) -> landing_verdicts.Decision:
+        opened = time.monotonic()
+        now = [opened]
+        clock.clock = lambda: now[0]
+        with clock.arm("base farm run", "postsubmit"):
+            now[0] += clock.seconds + 600
+            seen.append((clock.ended(), clock.waited))
+        return landing_verdicts.Decision(
+            landing_verdicts.Outcome.UNDECIDED, "the base did not run"
+        )
+
+    monkeypatch.setattr(landing_verdicts, "compare_selection", queue_for_the_farm)
+    paths, requests = _enqueue(drv, work, head)
+    _run_queue(drv, work)
+    [(ended, waited)] = seen
+    assert ended is None and waited >= 6000
+    assert _statuses(paths, requests) == ["stopped"]
+    [record] = (
+        json.loads(path.read_text(encoding="utf-8"))
+        for path in (drv._git_common_directory(work) / "molt/landing-receipts").glob(
+            "*.failed.json"
+        )
+    )
+    assert record["admission"]["waits"] == [
+        {
+            "run": "base farm run",
+            "holder": "postsubmit",
+            "seconds": pytest.approx(6000, abs=1),
+        }
+    ]
 
 
 def _moving_try_gate(
@@ -14367,18 +14807,214 @@ def test_red_landing_runs_later_serial_gates_after_a_closed_deadline(
     assert _remote_main(work) == base
 
 
+@pytest.mark.skipif(os.name == "nt", reason="flock semantics per open description")
+@pytest.mark.parametrize("demand", ["host_capacity.Demand(1, 1)", "None"])
+@pytest.mark.usefixtures("ample_host_memory")
+def test_aged_development_work_never_runs_between_two_gates_of_a_try(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, demand: str
+) -> None:
+    """2026-12-30: a proof that waited behind one gate of a live try held the
+    host for 12 minutes before the try's next gate."""
+    from dataclasses import replace
+
+    from molt import host_capacity
+    from tests.process_guard_common import (
+        close_owned_test_process,
+        install_module_view,
+        start_owned_test_process,
+    )
+
+    state = tmp_path / "host-work"
+    admitted = tmp_path / "development.txt"
+    development = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from molt import host_capacity\n"
+        "host_capacity._POLL_SECONDS = 0.02\n"
+        "with host_capacity.host_work_slot(Path(sys.argv[1]), label='proof',"
+        " work=host_capacity.HostWorkClass.DEVELOPMENT, say=lambda _: None,"
+        f" demand={demand}):\n"
+        "    Path(sys.argv[2]).write_text('ran', encoding='utf-8')\n"
+    )
+    first = SelectedGate(("cargo", "check"), ("cargo",))
+    second = SelectedGate(("cargo", "test"), ("cargo",))
+    children: list[subprocess.Popen[str]] = []
+    ran: list[str] = []
+    aged = 0
+    monkeypatch.delenv(host_capacity.HOST_WORK_HELD_ENV, raising=False)
+    monkeypatch.setattr(host_capacity, "host_work_dir", lambda _repo: state)
+    monkeypatch.setattr(host_capacity, "_POLL_SECONDS", 0.02)
+    install_module_view(
+        monkeypatch,
+        "time",
+        time,
+        host_capacity,
+        time_ns=lambda: time.time_ns() + aged,
+    )
+
+    def run(
+        command: str | Sequence[str], *_args: object, **_kwargs: object
+    ) -> molt_dev_gates.GateOutcome:
+        nonlocal aged
+        assert not admitted.exists(), "development work ran before the try's last gate"
+        ran.append(command if isinstance(command, str) else shlex.join(command))
+        if not children:
+            children.append(
+                start_owned_test_process(
+                    [sys.executable, "-c", development, str(state), str(admitted)]
+                )
+            )
+            deadline = time.monotonic() + _HANG_BOUND_S
+            # It queues. Before the fix, work with no demand took the class lock.
+            while not (
+                list((state / "development.queue").glob("*.ticket"))
+                or (state / "development.holder").exists()
+            ):
+                assert children[0].poll() is None and time.monotonic() < deadline
+                time.sleep(0.02)
+            # This gate takes longer than the head start of a new try ticket.
+            aged = 400 * 1_000_000_000
+        return _gate_outcome(0, "", "")
+
+    gates = [first, second]
+    # The farm executor's runtime: its class names the try, not a clock.
+    runtime = replace(
+        _heavy_runtime(molt_dev_gates, tmp_path, gates, run),
+        work_class=host_capacity.HostWorkClass.TRY_RUN,
+        integration=False,
+        # Unequal memory puts each gate in a batch of its own.
+        observations={second: molt_dev_gates.GateObservation(20 << 30, None)},
+    )
+    try:
+        molt_dev_gates.run_selected_gates(gates, runtime, [], host_limit=lambda: 1)
+        assert len(ran) == 2
+        assert children[0].wait(timeout=_HANG_BOUND_S) == 0
+        assert admitted.exists()
+        assert not list(state.rglob("*.ticket"))
+    finally:
+        for child in children:
+            close_owned_test_process(child)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="flock semantics per open description")
+@pytest.mark.usefixtures("ample_host_memory")
+def test_development_work_waits_for_the_base_replay_on_this_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The place belonged to one arm. Work that queued during the candidate
+    took the host before the serial base replay."""
+    from dataclasses import replace
+
+    from molt import host_capacity
+    from tools.molt_dev_try_run import TryPlace
+
+    queue = tmp_path / "host-work" / "development.queue"
+    development: list[tuple[Path, BinaryIO]] = []
+    gate = SelectedGate(("cargo", "check"), ("cargo",))
+    monkeypatch.delenv(host_capacity.HOST_WORK_HELD_ENV, raising=False)
+
+    def run(*_args: object, **_kwargs: object) -> molt_dev_gates.GateOutcome:
+        if not development:
+            rank = host_capacity.HostWorkClass.DEVELOPMENT.queue_rank
+            development.append(host_capacity._take_ticket(queue, rank))
+        return _gate_outcome(0, "", "")
+
+    def arm(name: str, place: TryPlace, *, follows: bool) -> None:
+        runtime = replace(
+            _heavy_runtime(molt_dev_gates, tmp_path / name, [gate], run),
+            work_class=host_capacity.HostWorkClass.TRY_RUN,
+            integration=False,
+            admission_timeout=_CALLBACK_BOUND_S,
+            place=place.local(),
+            arm_follows=follows,
+        )
+        molt_dev_gates.run_selected_gates([gate], runtime, [], host_limit=lambda: 1)
+        assert runtime.passed == [gate]
+
+    try:
+        with TryPlace() as place:
+            arm("candidate", place, follows=True)
+            assert host_capacity.preceding_ticket(queue, development[0][0]) is not None
+            arm("base", place, follows=False)
+            assert host_capacity.preceding_ticket(queue, development[0][0]) is None
+            # A comparison that never runs leaves nothing behind either.
+            arm("other", place, follows=True)
+        assert host_capacity.preceding_ticket(queue, development[0][0]) is None
+    finally:
+        for ticket in development:
+            host_capacity._drop_ticket(*ticket)
+
+
+@pytest.mark.usefixtures("ample_host_memory")
+def test_a_failed_handover_keeps_the_result_of_the_finished_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next gate's ticket needs a file. A full disk replaced the finished
+    gate's result with an ``OSError``, even after the last gate."""
+    from dataclasses import replace
+
+    from molt import host_capacity
+
+    gates = [SelectedGate(("cargo", name), ("cargo",)) for name in ("check", "test")]
+    take = host_capacity._take_ticket
+    taken: list[int] = []
+
+    def full_disk(
+        queue: Path, rank: int, *, arrival_ns: int | None = None, claim: bytes = b""
+    ) -> tuple[Path, BinaryIO]:
+        taken.append(rank)
+        if len(taken) > 1:
+            raise OSError(errno.ENOSPC, "no space left on device")
+        return take(queue, rank, arrival_ns=arrival_ns, claim=claim)
+
+    monkeypatch.delenv(host_capacity.HOST_WORK_HELD_ENV, raising=False)
+    monkeypatch.setattr(host_capacity, "_take_ticket", full_disk)
+
+    def runtime(name: str, returncode: int) -> molt_dev_gates.GateRuntime:
+        def run(*_args: object, **_kwargs: object) -> molt_dev_gates.GateOutcome:
+            return _gate_outcome(returncode, "", "")
+
+        return replace(
+            _heavy_runtime(molt_dev_gates, tmp_path / name, gates, run),
+            work_class=host_capacity.HostWorkClass.TRY_RUN,
+            integration=False,
+            retry_failures=False,
+            observations={gates[1]: molt_dev_gates.GateObservation(20 << 30, None)},
+        )
+
+    # No gate follows the last one, so nothing is reserved after it.
+    alone = runtime("alone", 0)
+    molt_dev_gates.run_selected_gates(gates[:1], alone, [], host_limit=lambda: 1)
+    assert alone.passed == gates[:1] and len(taken) == 1
+
+    for returncode in (0, 7):
+        taken.clear()
+        pair = runtime(f"pair-{returncode}", returncode)
+        with pytest.raises(molt_dev_gates.GateHandoverFailed) as stopped:
+            molt_dev_gates.run_selected_gates(
+                gates, pair, [], host_limit=lambda: 1, keep_going=True
+            )
+        assert len(taken) == 2
+        finished, failed = stopped.value.passed, stopped.value.failed
+        if returncode == 0:
+            assert len(finished) == 1 and failed is None
+        else:
+            assert finished == () and failed is not None and len(failed.shown) == 1
+        assert not list((tmp_path / "host-work").rglob("*.ticket"))
+        assert not list((tmp_path / "host-work").rglob("*.grant"))
+
+
 def test_red_fast_try_run_releases_unadmitted_cargo_at_deadline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from dataclasses import replace
 
     from molt import host_capacity
+    from tools.molt_dev_try_run import TryPhase, TryRunClock
 
     gate = SelectedGate(("cargo", "check"), ("cargo",))
     now = 0.0
-    clock = molt_dev_gates.TryRunClock(
-        "red fast try run", 1.0, lambda: now, bound_admission=True
-    )
+    clock = TryRunClock("red fast try run", 60.0, lambda: now, wait_seconds=1.0)
     state = tmp_path / "host-work"
     observed = host_capacity.HostBudget(
         cpus=8, memory_bytes=64 * 1024**3, available_bytes=1
@@ -14399,12 +15035,14 @@ def test_red_fast_try_run_releases_unadmitted_cargo_at_deadline(
     runtime = replace(
         _heavy_runtime(molt_dev_gates, tmp_path, [gate], unexpected_launch),
         try_run=clock,
+        report_phase=clock.arm("host").report,
         cancelled=clock.expired,
         cancel_reason=molt_dev_gates.CancelReason.PRECHECK_BUDGET,
     )
     with pytest.raises(molt_dev_gates.GateCancellation) as caught:
         molt_dev_gates.run_selected_gates([gate], runtime, [], host_limit=lambda: 1)
     assert caught.value.reason is molt_dev_gates.CancelReason.PRECHECK_BUDGET
+    assert clock.ended() is TryPhase.WAITING
     assert not runtime.passed
     assert not list(state.rglob("*.ticket"))
 
@@ -14548,9 +15186,10 @@ def test_farm_client_waits_for_holders_and_refuses_anything_else(
     )
     assert placed == ("molt-linux", {})
     assert slept == [trunk_landing.FARM_HOLDER_POLL_SECONDS] * 2
-    from tools.molt_dev_gates import TryRunClock
+    from tools.molt_dev_try_run import WORKER_SLOT_WAIT_S, TryRunClock
 
-    limit = trunk_landing.RunLimit(budget=TryRunClock("trial", 3, clock=lambda: now[0]))
+    trial = TryRunClock("trial", 60, clock=lambda: now[0], wait_seconds=3)
+    limit = trunk_landing.RunLimit(arm=trial.arm("farm run"))
     outcomes[:] = [trunk_landing.FarmHeld("held")]
     with pytest.raises(trunk_landing.RemoteGateSuperseded):
         trunk_landing.place_when_free(
@@ -14579,7 +15218,9 @@ def test_farm_client_waits_for_holders_and_refuses_anything_else(
             tmp_path, FarmPurpose.EXEC, [], config=config, sleep=sleep
         )
     assert len(slept) == 2
-    outcomes[:] = [trunk_landing.FarmHeld("held")] * 200
+    # Without a try's clock the wait has the same length and the holder's end.
+    waited = now[0]
+    outcomes[:] = [trunk_landing.FarmHeld("held")] * 400
     with pytest.raises(trunk_landing.FarmHeld):
         trunk_landing.place_when_free(
             tmp_path,
@@ -14589,6 +15230,43 @@ def test_farm_client_waits_for_holders_and_refuses_anything_else(
             clock=lambda: now[0],
             sleep=sleep,
         )
+    assert now[0] - waited == WORKER_SLOT_WAIT_S
+
+
+def test_a_held_build_volume_ends_a_try_at_its_one_wait_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The volume wait ended at 3,600 s as a refusal that no receipt held."""
+    from molt.disk_capacity import BuildVolumeHeld
+    from tools import linux_vm, trunk_landing
+    from tools.molt_dev_try_run import WORKER_SLOT_WAIT_S, TryPhase, TryRunClock
+
+    now = [0.0]
+    trial = TryRunClock("trial", 5400, clock=lambda: now[0])
+
+    # One lsof for each reported minute took 37 s; the bound needs none.
+    monkeypatch.setattr(linux_vm, "lock_holders", str)
+
+    def held() -> None:
+        raise BuildVolumeHeld(7, tmp_path / "volume.lock")
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    with trial.arm("candidate farm run 1") as arm:
+        with pytest.raises(trunk_landing.RemoteGateSuperseded):
+            trunk_landing.wait_for_holder(
+                held,
+                purpose=trunk_landing.FarmPurpose.PRECHECK,
+                limit=trunk_landing.RunLimit(arm=arm),
+                clock=lambda: now[0],
+                sleep=sleep,
+            )
+    assert now[0] == WORKER_SLOT_WAIT_S
+    assert trial.ended() is TryPhase.WAITING
+    record = trial.record()
+    assert record is not None and record["ran_seconds"] == 0
+    assert "volume.lock" in trial.limit_text()
 
 
 def test_a_farm_share_goes_only_to_a_host_that_admits_it_whole(
@@ -14764,6 +15442,7 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from molt.host_capacity import Demand
     from tools import trunk_landing
     from tools.cross_run import ExecutionIdentity, FarmPurpose, HostOS
     from tools.molt_dev_policy import SelectedGate
@@ -14920,8 +15599,76 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
         scratch=scratch,
         memory=0,
         cpus=1,
+        comparison=False,
+        widest=Demand(1, 1),
     )
-    assert score[3] == 0
+    assert score[4] == 0
+
+
+def test_a_comparison_waits_for_the_host_that_can_hold_both_arms(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Landing 201, 2026-12-30: two worker leases held the 101 GB guest, so the
+    idle 25 GB guest took a try whose two arms it can never overlap."""
+    from molt.host_capacity import Lease
+    from tools import trunk_landing
+    from tools.cross_run import FarmPurpose
+    from tools.molt_dev_policy import SelectedGate
+
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    host = (
+        '[[host]]\nname = "{}"\nhostname = "h"\nuser = "u"\ntarget = '
+        '"x86_64-unknown-linux-gnu"\nos = "linux"\nmax_workers = {}\n'
+        'gate_purposes = ["precheck"]\n'
+    )
+    (tools / "cross_hosts.toml").write_text(
+        host.format("small", 2) + host.format("large", 4), encoding="utf-8"
+    )
+    (tmp_path / ".python-version").write_text("3.12.16\n", encoding="utf-8")
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.delenv("MOLT_HOST_WORK_SLOT_HELD", raising=False)
+    config = GateConfig.parse('always = ["true"]', "placement", root=tmp_path)
+    held = (Lease(4, 8 << 30, None), Lease(6, 8 << 30, None))
+    states = {
+        "small": trunk_landing.FarmState(
+            80_374_284_288, 24, 460, 25_198_288_896, 24_280_387_584, (), 0
+        ),
+        "large": trunk_landing.FarmState(
+            73_520_185_344,
+            12,
+            4750,
+            101_035_671_552,
+            78_756_839_424,
+            (),
+            0,
+            leases=held,
+        ),
+    }
+    monkeypatch.setattr(trunk_landing, "farm_state", lambda h: states[h.name])
+
+    def pick(gigabytes: float, *, comparison: bool) -> tuple[str, dict]:
+        gate = SelectedGate(
+            f"python -m pytest -q -n auto --molt-worker-memory-gb={gigabytes} "
+            "tests/test_frontend_diagnostics.py",
+            ("python",),
+        )
+        return trunk_landing.place_when_free(
+            tmp_path,
+            FarmPurpose.PRECHECK,
+            [gate],
+            config=config,
+            comparison=comparison,
+            sleep=lambda _: pytest.fail("a try queues on its executor"),
+        )
+
+    selected, report = pick(18.0, comparison=True)
+    assert selected == "large"
+    assert report["candidates"]["small"]["serial_comparison"]
+    assert report["candidates"]["large"]["wait_resources"]
+    # Both arms of a tool-only try fit the small host, and one arm needs no pair.
+    assert pick(0.5, comparison=True)[0] == "small"
+    assert pick(18.0, comparison=False)[0] == "small"
 
 
 def test_a_lima_host_routes_through_lima_ssh_config(
@@ -15026,6 +15773,7 @@ def test_a_deferred_gate_is_not_a_failure_on_a_red_main(tmp_path: Path) -> None:
     )
     from tools.molt_dev_gates import GateVerdict
     from tools.molt_dev_precheck import GateRun, PrecheckResult, keep_going_report
+    from tools.molt_dev_try_run import TryRunClock
     from tools.proof_plan import CellId
 
     ran = SelectedGate("echo ran", ("python",))
@@ -15039,6 +15787,7 @@ def test_a_deferred_gate_is_not_a_failure_on_a_red_main(tmp_path: Path) -> None:
         None,
         PrecheckBudget(60.0),
         (GateRun("static", tmp_path, (ran,)),),
+        clock=TryRunClock("try", 60.0),
         deferred=(deferred,),
         toolchain_root=tmp_path,
     )
@@ -19592,8 +20341,6 @@ def test_land_fast_keeps_the_main_checkout_a_mirror_of_main(tmp_path, state):
     lane = tmp_path / "lane"
     _git(main, "worktree", "add", "-q", "-b", "lane/x", str(lane))
     published = _commit_file(lane, "a.txt", "2\n", "landed")
-    # The lane's landing is what origin/main now names.
-    _git(main, "update-ref", "refs/remotes/origin/main", published)
     if state == "dirty":
         (main / "a.txt").write_text("local edit\n", encoding="utf-8")
     elif state == "other-branch":
@@ -19603,10 +20350,17 @@ def test_land_fast_keeps_the_main_checkout_a_mirror_of_main(tmp_path, state):
     elif state == "ahead":
         base = _commit_file(main, "b.txt", "local\n", "local commit")
 
-    follow_main(drv.Git(lane), remote="origin", branch="main")
+    follow_main(drv.Git(lane), published, remote="origin", branch="main")
 
     head = _git(main, "rev-parse", "HEAD").stdout.strip()
     assert head == (published if state in {"clean", "detached"} else base)
+    if state in {"clean", "detached"}:
+        # Two landings follow main in any order; the older one moves nothing back.
+        newer = _commit_file(lane, "a.txt", "3\n", "landed later")
+        _git(main, "update-ref", "refs/remotes/origin/main", newer)
+        for target in (newer, published):
+            follow_main(drv.Git(lane), target, remote="origin", branch="main")
+            assert _git(main, "rev-parse", "HEAD").stdout.strip() == newer
     if state == "dirty":
         assert (main / "a.txt").read_text(encoding="utf-8") == "local edit\n"
 
@@ -19954,13 +20708,12 @@ def test_named_node_collections_overlap_before_test_execution(
 def test_fast_submit_checks_the_remote_base_while_integration_gates_hold_the_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from tools.molt_dev_land_fast import _publish
+    from tools.molt_dev_land_fast import FastStage, LostRace, _publish
 
     _init_repo(tmp_path)
     base = _commit_file(tmp_path, "README", "base\n", "base")
     moved = _commit_file(tmp_path, "README", "new\n", "main advanced")
-    _git(tmp_path, "update-ref", "refs/remotes/origin/main", moved)
-    monkeypatch.setattr(molt_dev.Git, "fetch", lambda *_args: None)
+    monkeypatch.setattr(molt_dev.Git, "fetch_commit", lambda *_args: moved)
     handle = molt_dev._try_acquire_file_lock(molt_dev._integration_lock_path(tmp_path))
     assert handle is not None
 
@@ -19970,20 +20723,17 @@ def test_fast_submit_checks_the_remote_base_while_integration_gates_hold_the_loc
     monkeypatch.setattr(molt_dev, "_acquire_file_lock", would_wait)
     git = molt_dev.Git(tmp_path)
     try:
-        assert (
-            _publish(
-                git,
-                remote="origin",
-                branch="main",
-                base=base,
-                head=moved,
-                tree=git.rev_parse("HEAD^{tree}"),
-                receipt={},
-                subject="land",
-                common_dir=tmp_path / ".git",
-            )
-            is None
-        )
+        assert _publish(
+            git,
+            remote="origin",
+            branch="main",
+            base=base,
+            head=moved,
+            tree=git.rev_parse("HEAD^{tree}"),
+            receipt={},
+            subject="land",
+            common_dir=tmp_path / ".git",
+        ) == LostRace(base, moved, FastStage.PUBLISH, {})
     finally:
         molt_dev._release_file_lock(handle)
 
@@ -20070,21 +20820,20 @@ def test_fast_submit_confirms_landing_when_main_advances_after_push(
     later = _git(
         tmp_path, "commit-tree", tree, "-p", landing, "-m", "next landing"
     ).stdout.strip()
-    tracking = "refs/remotes/origin/main"
-    _git(tmp_path, "update-ref", tracking, base)
+    remote = [base]
     run_git = git._run
 
     def push_then_advance(
         args: list[str], **kwargs: object
     ) -> subprocess.CompletedProcess[str]:
         if args[0] == "push":
-            _git(tmp_path, "update-ref", tracking, later)
+            remote.append(later)
             return subprocess.CompletedProcess(args, 0, "", "")
         return run_git(args, **kwargs)
 
     monkeypatch.setattr(git, "_run", push_then_advance)
-    monkeypatch.setattr(git, "fetch", lambda *_args: None)
-    monkeypatch.setattr(git, "remote_head", lambda *_args: later)
+    monkeypatch.setattr(git, "fetch_commit", lambda *_args: remote[-1])
+    monkeypatch.setattr(git, "remote_head", lambda *_args: remote[-1])
     assert (
         _publish(
             git,
@@ -20093,7 +20842,13 @@ def test_fast_submit_confirms_landing_when_main_advances_after_push(
             base=base,
             head=landing,
             tree=tree,
-            receipt={"tested_commit": base, "commits": [landing]},
+            receipt={
+                "status": "passed",
+                "base": base,
+                "tree": tree,
+                "tested_commit": base,
+                "commits": [landing],
+            },
             subject="land",
             common_dir=tmp_path / ".git",
         )

@@ -16,6 +16,7 @@ from dataclasses import asdict, dataclass, fields
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
+import math
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
@@ -43,6 +44,17 @@ from tools.import_file import bind_repository_imports  # noqa: E402
 bind_repository_imports(__file__)
 
 from tools.command_execution import CommandExecutor  # noqa: E402
+from tools.molt_dev_try_run import (  # noqa: E402
+    PHASE_RECORD,
+    PLACEMENT_WAIT,
+    WORKER_SLOT_WAIT_S,
+    PhaseObservation,
+    PhaseRecord,
+    ReportPhase,
+    TryArm,
+    TryPhase,
+    ignore_phase,
+)
 from tools.proof_receipts import SourceTreeState  # noqa: E402
 
 _COMMANDS = CommandExecutor(prefix="MOLT_CROSS", repo_root=_REPO_ROOT)
@@ -55,14 +67,17 @@ if TYPE_CHECKING:
         DiskCapacityReceipt,
     )
     from molt.file_locks import _FileLockHandle
+    from molt.host_capacity import Demand, MemoryEnforcement
+    from molt.lease_cgroup import LeaseCgroup, WorkerCgroup
     from tools import cross_run
     from tools.proof_plan import CargoTargetAccess
     from tools.molt_dev_policy import SelectedGate
-    from tools.molt_dev_gates import TryRunClock
 
 # v4: the record's host snapshot carries gate_purposes and lima_vm, not
 # default_gate. A controller reads only its own schema's records: another
-# version's host snapshot does not construct its Host.
+# version's host snapshot does not construct its Host. ``memory_enforcement``
+# stands beside the snapshot, so a version without it reads the record. A
+# record without it is from a controller that knows only the guard.
 SCHEMA = "molt.trunk-run.v4"
 
 
@@ -71,17 +86,141 @@ class RunLimit:
     """One stop condition across admission, launch and collection."""
 
     superseded: Callable[[], bool] | None = None
-    budget: TryRunClock | None = None
+    # The part of a landing try this run is. Its clock separates the wait for
+    # a busy host from the run.
+    arm: TryArm | None = None
 
     def remaining(self, maximum: float) -> float:
-        if self.budget is None:
+        if self.arm is None:
             return maximum
-        return min(maximum, max(0.0, self.budget.seconds - self.budget.elapsed()))
+        return min(maximum, self.arm.clock.remaining())
 
     def stopped(self) -> bool:
-        return (self.budget is not None and self.budget.expired()) or (
+        return (self.arm is not None and self.arm.clock.expired()) or (
             self.superseded is not None and self.superseded()
         )
+
+    def report(self, phase: TryPhase, holder: str = "") -> None:
+        if self.arm is not None:
+            self.arm.report(phase, holder)
+
+    def arrive(self, now: datetime) -> datetime:
+        """The run's arrival time: that of its try's first run."""
+        place = self.arm.clock.place if self.arm is not None else None
+        return now if place is None else place.arrive(now)
+
+    def bound_left(self) -> float | None:
+        """The longest the run's try can still last; None for another client."""
+        return None if self.arm is None else self.arm.clock.bound_left()
+
+    def keep_place(
+        self, transport: cross_run.SSHTransport, phase: TryPhase, record: dict
+    ) -> None:
+        """Keep the try's place on the host that reported ``phase``."""
+        arm = self.arm
+        if arm is not None and (place := arm.clock.place) is not None:
+            place.observe(
+                arm,
+                transport.host.name,
+                phase,
+                lambda: FarmHold(transport, arm.clock.bound_left(), record),
+            )
+
+
+class FarmHold:
+    """One try's hold on a Linux farm host, beside the runs of its arms.
+
+    On a host whose kernel holds each grant, a session there holds the try's
+    place: development work enters beside it only if the try's full demand
+    still fits. On another host it shares the lock that a live precheck
+    service holds: worker admission then refuses all development work. Both
+    admit another try. The session ends when its input closes: by ``close``, or
+    by the death of the landing's process. It also ends after ``seconds``, the
+    try's own bound.
+    """
+
+    def __init__(
+        self, transport: cross_run.SSHTransport, seconds: float, record: dict
+    ) -> None:
+        from molt.host_capacity import MemoryEnforcement
+
+        self.host = transport.host.name
+        bounded = f"timeout {math.ceil(seconds)} cat >/dev/null"
+        if transport.host.memory_enforcement is MemoryEnforcement.CGROUP:
+            script = _try_place_script(transport.host, record, bounded)
+        else:
+            lock = shlex.quote(
+                str(PurePosixPath(transport.host.remote_dir, PRECHECK_RUN_LOCK))
+            )
+            script = f"exec 9>>{lock} && flock -s 9 && exec {bounded}\n"
+        self._process = _COMMANDS.start_owned(
+            transport.input_shell_argv(),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            bufsize=0,
+        )
+        assert self._process.stdin is not None
+        # A session that is already gone shows in ``close``.
+        with contextlib.suppress(BrokenPipeError):
+            self._process.stdin.write(script.encode())
+
+    def close(self) -> None:
+        if (ended := self._process.poll()) is not None:
+            print(
+                f"farm: the try's hold on {self.host} ended early (exit {ended}); "
+                "development work could enter between its runs",
+                flush=True,
+            )
+        assert self._process.stdin is not None
+        self._process.stdin.close()
+        try:
+            self._process.wait(timeout=authorities().SSH_CONNECT_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            self._process.kill()
+            self._process.wait()
+
+
+def farm_work_dir(host: cross_run.Host) -> Path:
+    """The host-work directory that every worker of ``host`` resolves."""
+    from molt.custody_layout import SCRATCH_DIRNAME
+    from molt.host_capacity import HOST_WORK_DIRNAME
+
+    if not host.custody_root:
+        raise ValueError(f"{host.name}: no farm custody root")
+    return Path(host.custody_root) / SCRATCH_DIRNAME / HOST_WORK_DIRNAME
+
+
+def placed_minimum(record: dict, host: str) -> int:
+    """The largest one-worker phase that placement projected for a run."""
+    placement = record.get("placement") or {}
+    return placement.get("candidates", {}).get(host, {}).get("minimum_memory", 0)
+
+
+def placed_batch(record: dict, host: str) -> Demand:
+    """The widest batch that placement projected for a run."""
+    from molt.host_capacity import Demand
+
+    placement = record.get("placement") or {}
+    widest = placement.get("candidates", {}).get(host, {}).get("widest_batch")
+    return Demand(1, 1) if widest is None else Demand.from_record(widest)
+
+
+def _try_place_script(host: cross_run.Host, record: dict, bounded: str) -> str:
+    """``host_capacity.TryPlaceHold`` from a shell, while ``bounded`` runs."""
+    from molt.host_capacity import try_place, try_places
+
+    name, claim = try_place(arrival_ns(record), placed_batch(record, host.name))
+    places = try_places(farm_work_dir(host))
+    directory, joining, place = (
+        shlex.quote(path.as_posix())
+        for path in (places, places / f"{name}.joining", places / f"{name}.place")
+    )
+    # One line: the shell reads its script from the input that ends ``cat``.
+    return (
+        f"mkdir -p {directory} && exec 9>>{joining} && flock -n 9 && "
+        f"printf %s {shlex.quote(claim.decode())} >&9 && mv {joining} {place} && "
+        f"{bounded}; status=$?; rm -f {joining} {place}; exit $status\n"
+    )
 
 
 class RunState(StrEnum):
@@ -1302,6 +1441,15 @@ exec {shlex.join(argv)}
     # observes the service stop, then retries an interrupted retirement.
     finish = f"set -eu; {finish}; {slot_retirement(host, stage)}"
     publish = shlex.join(["/bin/sh", "-c", finish])
+    from molt.host_capacity import MemoryEnforcement
+
+    # The worker makes one cgroup for each lease below its own. The kernel can
+    # stop one gate there, and the unit must go on (systemd.service(5)).
+    delegation = (
+        ("--property=Delegate=memory", "--property=OOMPolicy=continue")
+        if host.memory_enforcement is MemoryEnforcement.CGROUP
+        else ()
+    )
     return [
         "systemd-run",
         "--user",
@@ -1319,6 +1467,7 @@ exec {shlex.join(argv)}
         "--property=NotifyAccess=all",
         "--property=FileDescriptorStoreMax=1",
         "--property=FileDescriptorStorePreserve=no",
+        *delegation,
         f"--property=ExecStopPost={publish}",
         "/bin/sh",
         "-c",
@@ -1689,7 +1838,8 @@ def host_status(
     transport = transport or cross.SSHTransport(host)
     locks = [path.as_posix() for path in worker_slot_locks(host)]
     locks.extend(
-        str(Path(host.remote_dir) / name) for name in (RUN_LOCK, POSTSUBMIT_RUN_LOCK)
+        str(Path(host.remote_dir) / name)
+        for name in (RUN_LOCK, PRECHECK_RUN_LOCK, POSTSUBMIT_RUN_LOCK)
     )
     output = transport.shell_command(
         "set -- "
@@ -1861,6 +2011,19 @@ class FarmDemand:
     def shared(self) -> bool:
         return self.access.shares_target
 
+    def needs_admission(self, purpose: cross_run.FarmPurpose) -> bool:
+        """Private targets still compete with comparisons for the host."""
+        from molt.host_capacity import HostWorkClass
+
+        work = purpose.work_class
+        return self.shared or (
+            self.reclaim_bytes is None
+            and (
+                work is HostWorkClass.TRY_RUN
+                or work.conflicts_with(HostWorkClass.TRY_RUN)
+            )
+        )
+
     @property
     def storage_kind(self) -> Literal["cargo-target", "integration-receipts"]:
         return "cargo-target" if self.builds else "integration-receipts"
@@ -1979,23 +2142,32 @@ def start(
         (owner if owner is not None else starter).enter_context(
             collector_lease(run_root / "run.json", lease=STARTER_LEASE)
         )
+        created = datetime.now(UTC)
+        snapshot = asdict(host)
+        enforcement = snapshot.pop("memory_enforcement")
         record = {
             "schema": SCHEMA,
             "commit": subject,
             "base_commit": base,
             "controller_commit": controller,
-            "host": asdict(host),
+            "host": snapshot,
+            "memory_enforcement": enforcement,
             "nonce": transport._nonce,
             "stage": transport.execution_dir,
             "checkout": checkout,
             "controller": control,
             "cells": args.cell,
             "run_id": run_id,
-            "created_at": datetime.now(UTC).isoformat(),
+            "created_at": created.isoformat(),
+            "arrived_at": getattr(args, "limit", RunLimit())
+            .arrive(created)
+            .isoformat(),
             "state": RunState.PREPARING,
         }
         if (estimate := getattr(args, "expected_seconds", None)) is not None:
             record["cost_seconds"] = estimate
+        if (bound := getattr(args, "limit", RunLimit()).bound_left()) is not None:
+            record["try_seconds_left"] = bound
         record_path = run_root / "run.json"
         if landing is not None:
             record["landing"] = landing
@@ -2025,7 +2197,11 @@ def start(
 
                 def reserve() -> None:
                     wait_for_holder(
-                        try_reserve, limit=getattr(args, "limit", RunLimit())
+                        try_reserve,
+                        purpose=cross.FarmPurpose(landing["purpose"])
+                        if landing is not None
+                        else cross.FarmPurpose.EXEC,
+                        limit=getattr(args, "limit", RunLimit()),
                     )
 
                 def try_reserve() -> None:
@@ -2053,6 +2229,7 @@ def start(
             # Transfer custody before even the first worktree can be created.
             if owner is not None:
                 start_retirement(record_path, inventory_path=args.inventory_path)
+            getattr(args, "limit", RunLimit()).report(TryPhase.WAITING, PLACEMENT_WAIT)
             script = _prepare_launch(
                 args,
                 host,
@@ -2250,6 +2427,18 @@ def _prepare_launch(
     return script
 
 
+def arrival_ns(record: Mapping[str, str]) -> int:
+    """When the run's work asked for the host. A base replay of a try asked
+    when its candidate did."""
+    return int(datetime.fromisoformat(record["arrived_at"]).timestamp() * 1e9)
+
+
+def record_enforcement(record: dict) -> MemoryEnforcement:
+    from molt.host_capacity import MemoryEnforcement
+
+    return MemoryEnforcement(record.get("memory_enforcement", MemoryEnforcement.GUARD))
+
+
 def record_host(record: dict):
     cross = authorities()
     data = dict(record["host"])
@@ -2257,6 +2446,7 @@ def record_host(record: dict):
     data["launcher"] = cross.DetachedLauncher(data["launcher"])
     data["proof_cells"] = tuple(data["proof_cells"])
     data["gate_purposes"] = tuple(map(cross.FarmPurpose, data["gate_purposes"]))
+    data["memory_enforcement"] = record_enforcement(record)
     return cross.Host(**data)
 
 
@@ -2642,17 +2832,27 @@ def lima_launch_lock(stage: str) -> str:
     return f"test ! -L {owner}\nexec 9<{owner}\nflock -x 9\n"
 
 
+class FarmObservation(NamedTuple):
+    """One read of a farm service: whether it lives, how it ended, what it does."""
+
+    alive: bool
+    terminal: dict | None
+    phase: PhaseObservation | None
+
+
 def observe_farm_service(
     transport: cross_run.SSHTransport,
     stage: str,
     *,
     wait_s: int,
     fence_nonce: str | None = None,
-) -> tuple[bool, dict | None]:
-    """Read the Linux cgroup's lifetime and the terminal receipt in one trip."""
+    known: PhaseObservation | None = None,
+) -> FarmObservation:
+    """Read the Linux cgroup's lifetime, the run's phase and the terminal
+    receipt in one trip. The wait ends early when the phase is not ``known``."""
     unit = shlex.quote(farm_service(stage))
-    worker_log = shlex.quote(str(PurePosixPath(stage) / "worker.log"))
-    executor_log = shlex.quote(str(PurePosixPath(stage) / "landing/run.log"))
+    phase = shlex.quote(str(PurePosixPath(stage) / PHASE_RECORD))
+    seen = shlex.quote(known.text if known is not None else "")
     marker = shlex.quote(transport.remote_path(TERMINAL_RECORD))
     fence, close = "", ""
     if fence_nonce is not None:
@@ -2685,25 +2885,20 @@ while :; do
   *) echo "unknown farm service state: $state" >&2; exit 1;;
  esac
  if test "$waited" -ge {int(wait_s)}; then break; fi
+ if test "$(cat {phase} 2>/dev/null || :)" != {seen}; then break; fi
  sleep 1
  waited=$((waited+1))
 done
 printf '%s\\n' "$state"
-# Only the last complete admission line is current. Never stream arbitrary
-# gate output, scan the run log, or reuse a notice from a prior phase.
-log={worker_log}
-if test -e {executor_log}; then log={executor_log}; fi
-if test -r "$log"; then
-    LC_ALL=C tail -c 4096 "$log" 2>/dev/null | tail -n 1 | LC_ALL=C grep -E '^(farm wait: |host-work: .* waits for )' || :
-fi
+cat {phase} 2>/dev/null || :
 """,
         timeout=60 + wait_s,
     )
     state, _, body = reply.partition("\n")
     if state == "terminal":
-        return False, json.loads(body)
+        return FarmObservation(False, json.loads(body), known)
     if state in {"inactive", "failed"}:
-        return False, None
+        return FarmObservation(False, None, known)
     if state in {
         "activating",
         "active",
@@ -2712,9 +2907,10 @@ fi
         "refreshing",
         "maintenance",
     }:
-        if body.strip():
-            print(f"trunk-loop: {farm_service(stage)} {body.strip()}", flush=True)
-        return True, None
+        text = body.strip()
+        return FarmObservation(
+            True, None, PhaseObservation.decode(text) if text else known
+        )
     raise ValueError(f"farm service observation omitted its state: {state!r}")
 
 
@@ -2951,6 +3147,7 @@ def _collect_live(
         else None
     )
     blind_since: float | None = None
+    phase: PhaseObservation | None = None
 
     def check_cancellation() -> None:
         if not record_path.is_file():
@@ -2972,16 +3169,22 @@ def _collect_live(
             try:
                 wait_s = int(limit.remaining(REMOTE_WAIT_S)) if wait else 0
                 if linux:
-                    if fence_nonce is None:
-                        alive, terminal = observe_farm_service(
-                            transport, record["stage"], wait_s=wait_s
-                        )
-                    else:
-                        alive, terminal = observe_farm_service(
-                            transport,
-                            record["stage"],
-                            wait_s=wait_s,
-                            fence_nonce=fence_nonce,
+                    alive, terminal, seen = observe_farm_service(
+                        transport,
+                        record["stage"],
+                        wait_s=wait_s,
+                        fence_nonce=fence_nonce,
+                        known=phase,
+                    )
+                    if seen is not None and seen != phase:
+                        phase = seen
+                        limit.report(phase.phase, phase.holder)
+                        limit.keep_place(transport, phase.phase, record)
+                        print(
+                            f"trunk-loop: {farm_service(record['stage'])} "
+                            f"{phase.phase}"
+                            + (f" for {phase.holder}" if phase.holder else ""),
+                            flush=True,
                         )
                     current = None
                 else:
@@ -2994,6 +3197,9 @@ def _collect_live(
                         and current is not None
                         and current.identity == launched.identity
                     )
+                    # Only a Linux stage is read for its phase. Elsewhere a
+                    # live worker counts as admitted, never as a wait.
+                    limit.report(TryPhase.ADMITTED)
             except (authorities().HostUnreachable, subprocess.TimeoutExpired) as exc:
                 # An observation only reads, and the run is detached: a failed
                 # round trip says nothing about it (2026-12-08: one dropped SSH
@@ -4431,10 +4637,10 @@ def bind_standard_streams(
 
 
 # A run waits this long for a free worker slot before it reports the host busy.
-WORKER_SLOT_WAIT_S = 3 * 3600
 
 
 RUN_LOCK = "trunk-worker.run.lock"
+PRECHECK_RUN_LOCK = "trunk-worker.precheck.lock"
 POSTSUBMIT_RUN_LOCK = "trunk-worker.postsubmit.lock"
 
 
@@ -4442,6 +4648,7 @@ class WorkerAdmission(NamedTuple):
     work_dir: Path
     minimum_memory: int
     commitment: int
+    enforcement: MemoryEnforcement
 
 
 def _worker_marker(path: Path) -> tuple[cross_run.FarmPurpose, int, int]:
@@ -4470,6 +4677,8 @@ def _acquire_worker_slot(
     cost_seconds: int = 0,
     retire_idle: Callable[[int], None] = lambda _index: None,
     admission: WorkerAdmission | None = None,
+    report_phase: ReportPhase = ignore_phase,
+    keep_room: Callable[[], None] | None = None,
 ) -> WorkerSlot:
     """Take one of the host's worker locks, waiting for a free one.
 
@@ -4483,6 +4692,11 @@ def _acquire_worker_slot(
 
     The holder retires the old target under its own lock. Capacity is
     checked once the lease is held by require_worker_capacity.
+
+    ``keep_room`` takes a try's place on a host whose kernel holds each grant.
+    It runs while a slot is free, and other work never takes the last free slot
+    from a living try. Work that holds a slot therefore never waits for a try
+    that waits for its slot.
     """
     from molt.file_locks import (
         FileLockTimeout,
@@ -4490,30 +4704,47 @@ def _acquire_worker_slot(
         _try_acquire_file_lock,
     )
     from molt.host_capacity import (
+        Demand,
+        HostWorkClass,
+        MemoryEnforcement,
+        _claim,
         _drop_ticket,
         _take_ticket,
         development_window,
         preceding_ticket,
+        tries_live,
+        try_passes,
     )
 
     deadline = time.monotonic() + WORKER_SLOT_WAIT_S
-    if not numbered:
-        # Disk maintenance probes this flock exclusively. The collector
-        # serializes separately and can retire only unlocked numbered targets.
-        # A target-free postsubmit has no numbered slot to advertise its
-        # purpose. Its service owns the shared lifetime lock for that purpose.
-        name = (
-            POSTSUBMIT_RUN_LOCK
-            if purpose is authorities().FarmPurpose.POSTSUBMIT
-            else RUN_LOCK
+
+    def service_lock() -> WorkerSlot | str:
+        # Maintenance probes these locks exclusively. A target-free
+        # postsubmit must remain visible to the placement probe.
+        name = {
+            authorities().FarmPurpose.POSTSUBMIT: POSTSUBMIT_RUN_LOCK,
+            authorities().FarmPurpose.PRECHECK: PRECHECK_RUN_LOCK,
+        }.get(purpose, RUN_LOCK)
+        handle = _try_acquire_file_lock(stage_root / name, shared=True)
+        return (
+            WorkerSlot(handle, None)
+            if handle is not None
+            else "farm host in maintenance"
         )
-        while (
-            handle := _try_acquire_file_lock(stage_root / name, shared=True)
-        ) is None:
+
+    if not numbered and admission is None:
+        # In particular, reclamation must be able to unblock queued writers.
+        while isinstance(result := service_lock(), str):
             if time.monotonic() >= deadline:
-                raise FileLockTimeout("farm host stayed in maintenance")
+                raise FileLockTimeout(result)
             time.sleep(1)
-        return WorkerSlot(handle, None)
+        return result
+    enforcement = (
+        MemoryEnforcement.GUARD if admission is None else admission.enforcement
+    )
+    # Where the kernel holds each grant, admission sums them. Elsewhere no
+    # service of one class may start beside the other.
+    exclusive = admission is not None and enforcement is MemoryEnforcement.GUARD
     queue = stage_root / "trunk-worker.queue"
     if type(cost_seconds) is not int or cost_seconds < 0:
         raise ValueError("invalid farm work estimate")
@@ -4527,14 +4758,32 @@ def _acquire_worker_slot(
         cost_seconds=0
         if purpose is authorities().FarmPurpose.PRECHECK
         else min(cost_seconds, int(ORPHANED_RUN_AGE.total_seconds())),
+        claim=b""
+        if admission is None
+        else _claim(purpose.work_class, Demand(1, max(1, admission.minimum_memory))),
     )
+    passes = try_passes(enforcement, purpose.work_class)
+
+    def is_free(path: Path) -> bool:
+        probe = _try_acquire_file_lock(path)
+        if probe is not None:
+            _release_file_lock(probe)
+        return probe is not None
+
+    def on_locked() -> None:
+        if keep_room is not None and (not numbered or any(map(is_free, locks))):
+            keep_room()
 
     def claim() -> WorkerSlot | str:
         # Serialize the check and publication with both competing workers
         # and the first gate lease. Never retain a slot on a refusal.
         window = (
             development_window(
-                admission.work_dir, purpose.work_class, admission.minimum_memory
+                admission.work_dir,
+                purpose.work_class,
+                admission.minimum_memory,
+                enforcement,
+                on_locked,
             )
             if admission is not None and not purpose.integration
             else contextlib.nullcontext()
@@ -4542,39 +4791,56 @@ def _acquire_worker_slot(
         with window as refusal:
             if refusal is not None:
                 return refusal
-            free = None
+            # The development lock covers the probe through publication.
+            # A shared service lock protects gaps between resource grants.
+            if exclusive:
+                for peer, name in (
+                    (authorities().FarmPurpose.PRECHECK, PRECHECK_RUN_LOCK),
+                    (authorities().FarmPurpose.EXEC, RUN_LOCK),
+                ):
+                    if purpose.work_class.conflicts_with(peer.work_class):
+                        probe = _try_acquire_file_lock(stage_root / name)
+                        if probe is None:
+                            return f"live service under {name}"
+                        _release_file_lock(probe)
+            free = []
             blockers = []
             for index, path in enumerate(locks):
-                probe = _try_acquire_file_lock(path)
-                if probe is not None:
-                    _release_file_lock(probe)
-                    if free is None:
-                        free = index
+                if is_free(path):
+                    free.append(index)
                     continue
                 try:
                     peer, pid, _ = _worker_marker(path)
                 except (OSError, ValueError):
                     blockers.append(f"{path.name} (unidentified holder)")
-                    if admission is not None and not purpose.integration:
+                    if exclusive and not purpose.integration:
                         return blockers[-1]
                 else:
                     blockers.append(f"{path.name} ({peer.value} pid {pid})")
-                    if admission is not None and purpose.work_class.conflicts_with(
-                        peer.work_class
-                    ):
+                    if exclusive and purpose.work_class.conflicts_with(peer.work_class):
                         return blockers[-1]
-            if free is None:
+            if not numbered:
+                return service_lock()
+            if not free:
                 return ", ".join(blockers)
-            handle = _try_acquire_file_lock(locks[free])
+            if (
+                len(free) == 1
+                and admission is not None
+                and enforcement is MemoryEnforcement.CGROUP
+                and purpose.work_class is not HostWorkClass.TRY_RUN
+                and tries_live(admission.work_dir)
+            ):
+                return f"{locks[free[0]].name} kept for a try"
+            handle = _try_acquire_file_lock(locks[free[0]])
             if handle is None:
-                return f"{locks[free].name} changed hands"
+                return f"{locks[free[0]].name} changed hands"
             try:
                 if admission is not None:
                     marker = f"{purpose.value} {os.getpid()} {handle.file.fileno()}\n{admission.commitment}\n"
                     handle.file.truncate(0)
                     handle.file.write(marker.encode("ascii"))
                     handle.file.flush()
-                return WorkerSlot(handle, free)
+                return WorkerSlot(handle, free[0])
             except BaseException:
                 _release_file_lock(handle)
                 raise
@@ -4582,27 +4848,85 @@ def _acquire_worker_slot(
     try:
         previous = None
         while True:
-            earlier = preceding_ticket(queue, ticket)
+            earlier = preceding_ticket(queue, ticket, passes)
             result = claim() if earlier is None else f"earlier ticket {earlier.name}"
             if isinstance(result, WorkerSlot):
                 try:
-                    assert result.index is not None
-                    retire_idle(result.index)
+                    if result.index is not None:
+                        retire_idle(result.index)
                 except BaseException:
                     _release_file_lock(result.lock)
                     raise
                 return result
             if result != previous:
                 print(f"farm wait: {queue} for {result}", flush=True)
+                report_phase(TryPhase.WAITING, result)
                 previous = result
             if time.monotonic() >= deadline:
                 raise FileLockTimeout(
-                    f"no free trunk worker slot among {len(locks)} "
+                    f"no trunk worker admission among {len(locks)} slots: {result} "
                     f"for {WORKER_SLOT_WAIT_S} s"
                 )
             time.sleep(5)
     finally:
         _drop_ticket(ticket, held)
+
+
+# The smallest proof that the kernel holds a grant: a tree that needs four times
+# its limit.
+_ENFORCEMENT_PROOF_BYTES = 16 * 1024**2
+
+
+def admit_memory_enforcement(host: cross_run.Host, stage: Path) -> WorkerCgroup | None:
+    """Prove that the kernel holds leases here, if the inventory says so.
+
+    The worker's service must keep running when the kernel stops one gate. The
+    service's own properties say it, and one small tree over its limit shows it.
+    """
+    from molt.host_capacity import MemoryEnforcement
+    from molt.lease_cgroup import CustodyRefusal, CustodyRefused, WorkerCgroup
+
+    if host.memory_enforcement is MemoryEnforcement.GUARD:
+        return None
+    query = _COMMANDS.start_owned(
+        [
+            "systemctl",
+            "--user",
+            "show",
+            "--property=DelegateControllers,OOMPolicy",
+            farm_service(str(stage)),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
+    output, _ = query.communicate()
+    unit = dict(row.split("=", 1) for row in output.splitlines() if "=" in row)
+    if (
+        query.returncode != 0
+        or "memory" not in unit.get("DelegateControllers", "").split()
+        or unit.get("OOMPolicy") != "continue"
+    ):
+        raise CustodyRefused(CustodyRefusal.UNIT, f"{host.name}: {unit}")
+    custody = WorkerCgroup.enter()
+    lease = custody.lease("preflight", _ENFORCEMENT_PROOF_BYTES)
+    try:
+        gate = lease.gate()
+        need = 4 * _ENFORCEMENT_PROOF_BYTES
+        # ``tail`` keeps all of its input in memory.
+        process = _COMMANDS.start_owned(
+            ["/bin/sh", "-c", f"head -c {need} /dev/zero | tail -c {need} >/dev/null"],
+            preexec_fn=gate.enter,
+        )
+        returncode = process.wait()
+        if returncode == 0 or gate.memory_stop() is None:
+            raise CustodyRefused(
+                CustodyRefusal.UNPROVEN, f"{host.name}: exit {returncode}"
+            )
+    finally:
+        lease.close()
+    print(f"farm memory: the kernel holds each lease below {custody.path}", flush=True)
+    return custody
 
 
 def retain_linux_slot(stage: Path, lock: _FileLockHandle) -> None:
@@ -4690,14 +5014,19 @@ def cell_resources(
     purpose: cross_run.FarmPurpose,
     argv: list[str],
     child: dict[str, str],
-) -> Iterator[None]:
+    report_phase: ReportPhase = ignore_phase,
+    custody: WorkerCgroup | None = None,
+) -> Iterator[LeaseCgroup | None]:
     """Own the CPU and memory grant through the proof child's exit.
+
+    On a host whose kernel holds each grant, the child runs in the cgroup that
+    this yields: the receipt writer in one leaf, each command in another.
 
     A landing has its own per-batch scheduler. A direct plan command
     previously took a numbered writer lock but no development lease.
     """
     if "landing" in record:
-        yield
+        yield None
         return
     from molt import host_capacity
     from tools.molt_dev_gates import cell_work_demand
@@ -4711,7 +5040,10 @@ def cell_resources(
         work=purpose.work_class,
         demand=cell_work_demand(command, checkout, host_capacity.execution_cpu_count()),
         say=lambda line: print(line, flush=True),
+        on_wait=lambda holder: report_phase(TryPhase.WAITING, holder),
+        custody=custody,
     ) as admission:
+        report_phase(TryPhase.RUNNING, "")
         lease = admission.lease
         if lease is not None:
             argv.extend(("--cpu-grant", str(lease.cpus)))
@@ -4724,11 +5056,13 @@ def cell_resources(
                 f"limit={lease.limit_bytes} waited={admission.waited_seconds:.3f}s",
                 flush=True,
             )
-        yield
+        yield admission.cgroup
 
 
 def worker(record_path: Path) -> int:
+    started = time.monotonic()
     stage = record_path.parent
+    phases = PhaseRecord(stage / PHASE_RECORD)
     # Bind standard streams before loading repository authorities. No
     # PowerShell redirection (which writes UTF-16) and no inherited SSH pipe.
     bind_standard_streams(stage / "worker.log")
@@ -4746,7 +5080,9 @@ def worker(record_path: Path) -> int:
     unresolved_child = False
     # A landing waits for the host's integration slot before it takes a
     # worker slot, so a queued landing holds no slot another run could use.
-    integration = contextlib.ExitStack()
+    # A try's place is held here too, to the run's end.
+    holds = contextlib.ExitStack()
+    memory_custody = None
     held_work_dir = None
     try:
         if (stage / ".molt-owner").read_text(encoding="utf-8").strip() != record[
@@ -4762,6 +5098,7 @@ def worker(record_path: Path) -> int:
             else FarmPurpose.EXEC
         )
         if inherited_slot:
+            memory_custody = admit_memory_enforcement(host, stage)
             reclaim_farm_host_temp(host, Path(record["host"]["custody_root"]))
         for path, commit in (
             (Path(record["checkout"]), record["commit"]),
@@ -4801,12 +5138,13 @@ def worker(record_path: Path) -> int:
         )
         if purpose.integration:
             held_work_dir = host_capacity.host_work_dir(Path(record["checkout"]), env)
-            integration.enter_context(
+            holds.enter_context(
                 host_capacity.host_work_slot(
                     held_work_dir,
                     label=f"farm landing {record['run_id']}",
                     work=host_capacity.HostWorkClass.INTEGRATION,
                     say=lambda line: print(line, flush=True),
+                    on_wait=lambda holder: phases.report(TryPhase.WAITING, holder),
                 )
             )
         custody = Path(record["host"]["custody_root"])
@@ -4825,16 +5163,29 @@ def worker(record_path: Path) -> int:
         # priority of a request with no measured or declared duration.
         cost_seconds = record.get("cost_seconds", 0)
         worker_admission = None
-        if inherited_slot and demand.shared:
+        keep_room = None
+        if inherited_slot and demand.needs_admission(purpose):
             from molt.disk_capacity import scratch_budget_bytes
 
-            placement = record.get("placement") or {}
-            projected = placement.get("candidates", {}).get(host.name, {})
             worker_admission = WorkerAdmission(
                 host_capacity.host_work_dir(Path(record["checkout"]), env),
-                projected.get("minimum_memory", 0),
-                demand.backing_bytes(host) + scratch_budget_bytes(env),
+                placed_minimum(record, host.name),
+                demand.backing_bytes(host) + scratch_budget_bytes(env)
+                if demand.shared
+                else 0,
+                host.memory_enforcement,
             )
+            if (
+                memory_custody is not None
+                and purpose.work_class is host_capacity.HostWorkClass.TRY_RUN
+            ):
+                place = host_capacity.TryPlaceHold(
+                    worker_admission.work_dir,
+                    arrival_ns(record),
+                    placed_batch(record, host.name),
+                )
+                holds.callback(place.close)
+                keep_room = place.take
         slot = _acquire_worker_slot(
             stage.parent,
             worker_slot_locks(host),
@@ -4842,10 +5193,10 @@ def worker(record_path: Path) -> int:
             numbered=demand.shared or not inherited_slot,
             cost_seconds=cost_seconds,
             purpose=purpose,
-            arrival_ns=int(
-                datetime.fromisoformat(record["created_at"]).timestamp() * 1e9
-            ),
+            arrival_ns=arrival_ns(record),
             retire_idle=retire_resident if inherited_slot else lambda _index: None,
+            report_phase=phases.report,
+            keep_room=keep_room,
         )
         lock = slot.lock
         slot_acquired_at = datetime.now(UTC)
@@ -4862,6 +5213,7 @@ def worker(record_path: Path) -> int:
         # The canonical waiter registers its wait later: on shutdown the
         # child closes before its source use and then this host lease.
         atexit.register(release_host_lock)
+        phases.report(TryPhase.ADMITTED, "")
         if inherited_slot:
             retain_linux_slot(stage, lock)
             write_json(stage / "worker-slot.json", slot.index)
@@ -4975,7 +5327,12 @@ def worker(record_path: Path) -> int:
                     argv.extend(("--reserved-bytes", str(reservation.bytes)))
                 if slot_fd is not None:
                     argv.extend(("--slot-fd", str(slot_fd)))
-            with cell_resources(record, cell, purpose, argv, child):
+                if (bound := record.get("try_seconds_left")) is not None:
+                    # The host has one monotonic clock for all its processes.
+                    argv.extend(("--ends-at", str(started + bound)))
+            with cell_resources(
+                record, cell, purpose, argv, child, phases.report, memory_custody
+            ) as lease_cgroup:
                 write_json(
                     directory / "cmd.json",
                     {
@@ -5001,8 +5358,23 @@ def worker(record_path: Path) -> int:
                             if slot_fd is not None and "landing" in record
                             else ()
                         ),
+                        memory_cgroup=(
+                            None if lease_cgroup is None else lease_cgroup.writer()
+                        ),
                     )
+                memory_stop = lease_cgroup and lease_cgroup.memory_stop()
             (directory / "rc").write_text(str(returncode) + "\n", encoding="ascii")
+            result: dict[str, object] = {
+                "id": cell,
+                "returncode": returncode,
+                "receipt": True,
+            }
+            if memory_stop is not None:
+                print(
+                    f"{cell}: memory stop: the kernel stopped its process tree at "
+                    f"the lease's grant (peak {memory_stop} bytes)",
+                    file=sys.stderr,
+                )
             receipt_path = directory / "receipt.json"
             if not receipt_path.is_file():
                 # The child already closed. Preserve its run log and stop
@@ -5036,7 +5408,12 @@ def worker(record_path: Path) -> int:
                     "proof receipt does not bind the selected clean source and cell"
                 )
             copy_declared_evidence(receipt, Path(record["checkout"]), directory)
-            cells.append({"id": cell, "returncode": returncode, "receipt": True})
+            cells.append(result)
+            if memory_stop is not None:
+                # An older candidate's guard makes no gate. The kernel then
+                # stops one process, and pytest reports a test failure.
+                status = TerminalStatus.INFRASTRUCTURE
+                break
             if (
                 "landing" in record
                 and TerminalStatus(receipt.get("status"))
@@ -5051,6 +5428,10 @@ def worker(record_path: Path) -> int:
                 status = TerminalStatus.FAILURE
                 # Cells are independent selections; preserve this failure and
                 # continue the next cell, never a dependent command batch.
+        if not_run := [
+            cell for cell in record["cells"] if not (stage / cell / "rc").exists()
+        ]:
+            print(f"not run after the stop: {', '.join(not_run)}", file=sys.stderr)
     except Exception as exc:
         traceback.print_exc()
         status = TerminalStatus.INFRASTRUCTURE
@@ -5089,7 +5470,7 @@ def worker(record_path: Path) -> int:
             if lock is not None:
                 atexit.unregister(release_host_lock)
                 release_host_lock()
-            integration.close()
+            holds.close()
     return 0 if status is TerminalStatus.SUCCESS else 1
 
 

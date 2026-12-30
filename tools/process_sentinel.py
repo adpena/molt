@@ -26,6 +26,7 @@ _THIS_FILE = Path(__file__).resolve()
 _REPO_ROOT = _THIS_FILE.parents[1]
 
 
+from molt import lease_cgroup  # noqa: E402
 from molt.host_tool_products import HostToolProduct  # noqa: E402
 from molt.host_process_policy import host_process_policy  # noqa: E402
 
@@ -1286,7 +1287,9 @@ def _resolved_limits_from_args(
         if args.max_global_rss_gb is None
         else args.max_global_rss_gb
     )
+    grant = lease_cgroup.held_grant(lease_cgroup.own_cgroup())
     return memory_guard.resolve_memory_limits(
+        kernel_grant_kb=None if grant is None else grant // 1024,
         max_process_rss_kb=memory_guard.max_rss_kb_from_gb(max_process_gb),
         max_total_rss_kb=memory_guard.max_rss_kb_from_gb(max_group_gb),
         max_global_rss_kb=memory_guard.max_global_rss_kb_from_gb(max_global_gb),

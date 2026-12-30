@@ -162,6 +162,12 @@ ALLOWLIST: tuple[AllowedRawSubprocessUse, ...] = (
         "terminates only its own unreaped forwarded Windows child after a failed wait; its durable ProcessStateUse retains custody",
     ),
     AllowedRawSubprocessUse(
+        "tools/trunk_loop.py",
+        "FarmHold.close",
+        "process.kill",
+        "stops only its own SSH client, after that client's input closed and its bounded wait ended",
+    ),
+    AllowedRawSubprocessUse(
         "src/molt/process_guard.py",
         "run_completed_command",
         "process.kill",

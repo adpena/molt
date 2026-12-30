@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import errno
+import functools
 import json
 import os
 import sys
 import time
+from contextlib import AbstractContextManager
+from dataclasses import replace
 from pathlib import Path
 from typing import BinaryIO
 
 import pytest
 
-from molt import host_capacity
+from molt import host_capacity, lease_cgroup
 from tests.process_guard_common import (
     check_output_guarded_test_process,
     install_module_view,
@@ -643,6 +647,35 @@ def test_an_abandoned_ticket_never_blocks_the_queue(tmp_path: Path) -> None:
     assert not abandoned.exists()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows publishes no ticket by rename")
+def test_a_part_that_cannot_queue_leaves_no_ticket_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next part's own ticket met a full disk. The reserved ticket stayed at
+    the head of the queue for a job that had stopped."""
+    work = host_capacity.HostWorkClass.TRY_RUN
+    place = host_capacity.QueuePlace()
+
+    def full_disk(*_paths: object) -> None:
+        raise OSError(errno.ENOSPC, "no space left on device")
+
+    host_capacity._drop_ticket(*place.take(tmp_path, work, _demand(1)))
+    place.reserve(_demand(2))
+    (reserved,) = tmp_path.iterdir()
+    with monkeypatch.context() as patch:
+        patch.setattr(host_capacity.os, "replace", full_disk)
+        # The reserved ticket states the next part's demand, so it serves it.
+        ticket = place.take(tmp_path, work, _demand(2))
+        assert ticket[0] == reserved
+        host_capacity._drop_ticket(*ticket)
+    place.reserve(None)
+    with monkeypatch.context() as patch:
+        patch.setattr(host_capacity.os, "replace", full_disk)
+        with pytest.raises(OSError):
+            place.take(tmp_path, work, _demand(3))
+    assert not list(tmp_path.iterdir())
+
+
 def test_a_try_run_queues_ahead_of_earlier_development_work(tmp_path: Path) -> None:
     """2026-12-07: a landing's try run waited 568 s behind postsubmit."""
     queue = tmp_path / "development.queue"
@@ -737,6 +770,249 @@ def test_elastic_host_work_uses_the_available_fraction() -> None:
         cpus=6, memory_bytes=12 * _GIB_BYTES, available_bytes=4 * _GIB_BYTES
     )
     assert _share(host_capacity.admit(limited, flexible, held)) == (2, 4 * _GIB_BYTES)
+
+
+_KERNEL = replace(_BUDGET, enforcement=host_capacity.MemoryEnforcement.CGROUP)
+
+
+def test_kernel_held_grants_never_sum_past_the_budget() -> None:
+    """Each job's limit was all free memory, so two jobs could commit it twice."""
+    work = host_capacity.HostWorkClass
+    first = host_capacity.admit(_KERNEL, _demand(9), (), work=work.TRY_RUN)
+    assert isinstance(first, host_capacity.Lease)
+    # Half the CPUs hold half the memory, above the declared share.
+    assert first.limit_bytes == 50 * _GIB_BYTES
+    held = replace(first, cgroup="/lease-1")
+    second = host_capacity.admit(_KERNEL, _demand(9), (held,))
+    assert isinstance(second, host_capacity.Lease)
+    assert second.limit_bytes == 50 * _GIB_BYTES
+    both = (held, replace(second, cgroup="/lease-2"))
+    assert _KERNEL.free_memory(both) == 0
+    # The live sample still counts the unused part of a grant as free.
+    live = replace(_KERNEL, available_bytes=70 * _GIB_BYTES)
+    assert live.free_memory((held,)) == 20 * _GIB_BYTES
+    # A share above its part of the CPUs is the grant. The rest is too small.
+    wide = host_capacity.admit(_KERNEL, _demand(9, 9), ())
+    assert isinstance(wide, host_capacity.Lease)
+    assert wide.limit_bytes == 81 * _GIB_BYTES
+    wide = replace(wide, cgroup="/lease-3")
+    for peer in (wide, host_capacity.Lease(1, _GIB_BYTES, None, "older controller")):
+        assert isinstance(
+            host_capacity.admit(_KERNEL, _demand(1, 20), (peer,)),
+            host_capacity.Refusal,
+        )
+
+
+def test_a_try_beside_development_work_gets_all_it_asked_for_or_waits() -> None:
+    """A try took the CPUs that development work left, and ran a whole batch at
+    that size on its own time."""
+    work = host_capacity.HostWorkClass
+    kernel = host_capacity.HostBudget(
+        12, 72 * _GIB_BYTES, enforcement=host_capacity.MemoryEnforcement.CGROUP
+    )
+    elastic = host_capacity.Demand(6, _GIB_BYTES, minimum_cpus=1)
+
+    def held(cpus: int, by: host_capacity.HostWorkClass) -> host_capacity.Lease:
+        limit = cpus * 6 * _GIB_BYTES
+        return host_capacity.Lease(cpus, _GIB_BYTES, limit, "peer", by, "/lease")
+
+    tried = functools.partial(host_capacity.admit, kernel, elastic, work=work.TRY_RUN)
+    beside = tried([held(6, work.DEVELOPMENT)])
+    assert _share(beside) == (6, 6 * _GIB_BYTES)
+    assert isinstance(tried([held(7, work.DEVELOPMENT)]), host_capacity.Refusal)
+    # A grant above its part of the CPUs squeezes the try's memory alone.
+    wide = replace(held(1, work.DEVELOPMENT), limit_bytes=40 * _GIB_BYTES)
+    assert isinstance(tried([wide]), host_capacity.Refusal)
+    # Memory that no lease owns is not development work's: two halves fit.
+    live = replace(kernel, available_bytes=70 * _GIB_BYTES)
+    half = host_capacity.admit(
+        live, elastic, [held(6, work.DEVELOPMENT)], work=work.TRY_RUN
+    )
+    assert isinstance(half, host_capacity.Lease)
+    assert (half.cpus, half.limit_bytes) == (6, 34 * _GIB_BYTES)
+    # Another try left less than it asked for: it takes that.
+    assert _share(tried([held(7, work.TRY_RUN)])) == (5, 5 * _GIB_BYTES)
+    # Its waiting ticket keeps the same room, not its smallest size.
+    claim = host_capacity.Demand.from_record(elastic.record())
+    late = host_capacity.admit(
+        kernel, elastic, [held(4, work.DEVELOPMENT)], reserved=[claim]
+    )
+    assert _share(late) == (2, 2 * _GIB_BYTES)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="flock semantics per open description")
+def test_development_work_enters_beside_a_try_only_if_a_waiting_try_still_fits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A try and development work never shared a host, whatever its size."""
+    from molt.host_capacity import HostWorkClass, TryPlaceHold
+
+    monkeypatch.setattr(host_capacity.HostBudget, "observe", lambda: _BUDGET)
+    lock = tmp_path / "development.lock"
+    running = host_capacity.Lease(
+        9, 50 * _GIB_BYTES, 50 * _GIB_BYTES, "try", HostWorkClass.TRY_RUN
+    )
+    running = replace(running, cgroup=str(tmp_path / "lease"), arrival_ns=10)
+
+    def refusal() -> str | None:
+        with host_capacity.development_window(
+            tmp_path, HostWorkClass.DEVELOPMENT, 20 * _GIB_BYTES, _KERNEL.enforcement
+        ) as verdict:
+            return verdict
+
+    queue = lock.with_suffix(".queue")
+    grant = host_capacity._publish_grant(lock, running)
+    place = TryPlaceHold(tmp_path, 10, _demand(1, 90))
+    tickets = []
+    try:
+        # The live try's own place keeps nothing beside its lease.
+        place.take()
+        assert refusal() is None
+        waits = host_capacity._claim(HostWorkClass.TRY_RUN, _demand(9, 5))
+        tickets.append(host_capacity._take_ticket(queue, 0, claim=waits))
+        assert "1 waiting tries" in (refusal() or "")
+        # The two arms of a try have one arrival time.
+        for _arm in range(2):
+            tickets.append(
+                host_capacity._take_ticket(queue, 0, arrival_ns=20, claim=waits)
+            )
+        assert "3 waiting tries" in (refusal() or "")
+        for _arm in range(2):
+            host_capacity._drop_ticket(*tickets.pop())
+        # The try passes older work that leaves it that room, or both wait.
+        older = host_capacity._claim(HostWorkClass.DEVELOPMENT, _demand(1))
+        tickets.append(host_capacity._take_ticket(queue, 0, arrival_ns=1, claim=older))
+        passes = host_capacity.try_passes(_KERNEL.enforcement, HostWorkClass.TRY_RUN)
+        assert host_capacity.preceding_ticket(queue, tickets[0][0]) == tickets[1][0]
+        assert host_capacity.preceding_ticket(queue, tickets[0][0], passes) is None
+    finally:
+        place.close()
+        for held in (*tickets, grant):
+            host_capacity._drop_ticket(*held)
+
+
+@pytest.fixture
+def cgroupfs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A cgroup v2 tree in a directory: ``mkdir`` makes the kernel's files and
+    ``rmdir`` removes them."""
+    files = {
+        "cgroup.procs": "",
+        "cgroup.events": "populated 0\n",
+        "memory.events": "oom 0\noom_kill 0\n",
+        "memory.peak": "0\n",
+    }
+    root = tmp_path / "service"
+    make, remove = Path.mkdir, Path.rmdir
+
+    def mkdir(
+        path: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False
+    ) -> None:
+        make(path, mode, parents, exist_ok)
+        if root in path.parents:
+            for name, text in files.items():
+                (path / name).write_text(text, encoding="ascii")
+
+    def rmdir(path: Path) -> None:
+        for entry in path.iterdir():
+            entry.unlink()  # a cgroup that still has a child refuses
+        remove(path)
+
+    make(root)
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    monkeypatch.setattr(Path, "rmdir", rmdir)
+    return root
+
+
+def _held_slot(
+    tmp_path: Path, service: Path
+) -> AbstractContextManager[host_capacity.HostWorkAdmission]:
+    return host_capacity.host_work_slot(
+        tmp_path / "work",
+        label="held",
+        work=host_capacity.HostWorkClass.DEVELOPMENT,
+        say=lambda _line: None,
+        demand=_demand(9),
+        observe_budget=lambda: _BUDGET,
+        custody=lease_cgroup.WorkerCgroup(service),
+    )
+
+
+def test_a_service_with_no_memory_controller_is_refused(
+    cgroupfs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its leases would have had no limit."""
+    (cgroupfs / "cgroup.procs").write_text("7\n", encoding="ascii")
+    monkeypatch.setattr(lease_cgroup, "own_cgroup", lambda: cgroupfs)
+
+    def refuse(_path: Path) -> None:
+        raise OSError(errno.ENOENT, "memory is not in cgroup.controllers")
+
+    monkeypatch.setattr(lease_cgroup, "_delegate_memory", refuse)
+    with pytest.raises(lease_cgroup.CustodyRefused) as refused:
+        lease_cgroup.WorkerCgroup.enter()
+    assert refused.value.reason is lease_cgroup.CustodyRefusal.UNDELEGATED
+
+
+@pytest.mark.skipif(os.name == "nt", reason="cgroups are Linux; flock is POSIX")
+def test_a_grant_never_outlives_or_precedes_its_cgroup(
+    tmp_path: Path, cgroupfs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Admission counts a grant while its file is there. A grant with no limit
+    behind it, or one dropped while its processes live, commits memory twice."""
+    grants = host_capacity.development_grants(tmp_path / "work")
+
+    def refuse(_path: Path) -> None:
+        raise OSError(errno.EBUSY, "the kernel refused the write")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(lease_cgroup, "_delegate_memory", refuse)
+        with pytest.raises(OSError, match="refused the write"):
+            with _held_slot(tmp_path, cgroupfs):
+                raise AssertionError("admitted without a limit")
+    assert not list(cgroupfs.iterdir())
+    assert not list(grants.glob("*"))
+    assert not list(grants.with_suffix(".queue").glob("*"))
+
+    close, closed = lease_cgroup.LeaseCgroup.close, []
+
+    def observed(lease: lease_cgroup.LeaseCgroup) -> None:
+        close(lease)
+        closed.append((lease.path.exists(), len(list(grants.glob("*.grant")))))
+
+    monkeypatch.setattr(lease_cgroup.LeaseCgroup, "close", observed)
+    with _held_slot(tmp_path, cgroupfs) as admission:
+        lease, cgroup = admission.lease, admission.cgroup
+        assert lease is not None and cgroup is not None
+        assert (cgroup.path / "memory.max").read_text(encoding="ascii") == str(
+            lease.limit_bytes
+        )
+        assert (cgroup.path / "memory.swap.max").read_text(encoding="ascii") == "0"
+        cgroup.gate()
+    assert closed == [(False, 1)]
+    assert not list(grants.glob("*"))
+
+
+def test_only_a_lease_that_reached_its_grant_names_a_memory_stop(
+    cgroupfs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The kernel counts ``oom_kill`` for a host that runs out as well. And a
+    receipt writer that shares its command's gate dies with it."""
+    lease = lease_cgroup.WorkerCgroup(cgroupfs).lease("1", 4 * _GIB_BYTES)
+    writer = lease.writer()
+    monkeypatch.setattr(lease_cgroup, "own_cgroup", lambda: writer.path)
+    gate = lease_cgroup.command_gate()
+    assert gate is not None and gate.path.parent == lease.path != gate.path
+    assert not (writer.path / "memory.oom.group").exists()
+    assert lease_cgroup.held_grant(writer.path) == 4 * _GIB_BYTES
+    (gate.path / "memory.events").write_text("oom 0\noom_kill 1\n", encoding="ascii")
+    (gate.path / "memory.peak").write_text("9\n", encoding="ascii")
+    assert gate.memory_stop() is None
+    (lease.path / "memory.events").write_text("oom 1\noom_kill 1\n", encoding="ascii")
+    assert gate.memory_stop() == 9
+    assert writer.memory_stop() is None
+    # Only a receipt writer's guard makes a gate.
+    monkeypatch.setattr(lease_cgroup, "own_cgroup", lambda: gate.path)
+    assert lease_cgroup.command_gate() is None
 
 
 def test_live_memory_cannot_grant_even_one_worker_when_its_bytes_do_not_fit() -> None:

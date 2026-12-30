@@ -139,10 +139,11 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, nullcontext
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import TextIO, cast
 
@@ -194,7 +195,16 @@ from tools.git_identity import (  # noqa: E402
     require_git_object_id,
 )
 from tools.git_identity import immutable_git_environment  # noqa: E402
+from tools.git_transfer import OBJECTS_ONLY_FETCH  # noqa: E402
+from molt.custody_layout import (  # noqa: E402
+    git_directories,
+    landing_checkout_lock,
+    landing_tries_lock,
+    primary_checkout_lock,
+    tracking_ref_lock,
+)
 from molt.file_locks import (  # noqa: E402
+    FileLockTimeout,
     _acquire_file_lock,
     _release_file_lock,
     _try_acquire_file_lock,
@@ -232,6 +242,12 @@ from tools.molt_dev_policy import (  # noqa: E402
     SelectedGate,
     left_to_postsubmit,
     select_landing_gates,
+)
+from tools.molt_dev_try_run import (  # noqa: E402
+    LOCK_HOLDER_WAIT_S,
+    TryPhase,
+    TryPlace,
+    TryRunClock,
 )
 from tools.dirty_tree_policy import (  # noqa: E402
     DEFAULT_DIRTY_TREE_IGNORE_GLOBS as DEFAULT_IGNORE_GLOBS,
@@ -462,9 +478,29 @@ class Git:
         (rev-parse origin/main, ancestor confirmation) depends on. This is
         load-bearing for hazard 2: confirming a push requires an up-to-date
         view of the remote tip.
+
+        Every checkout shares that ref, and Git refuses the second of two
+        fetches that move it from one value, so this command runs under
+        `tracking_ref_lease`. A landing try takes `fetch_commit` instead.
         """
         refspec = f"+{branch}:refs/remotes/{remote}/{branch}"
-        self._run(["fetch", "--quiet", remote, refspec])
+        with tracking_ref_lease(self.repo):
+            self._run(["fetch", "--quiet", remote, refspec])
+
+    def fetch_commit(self, remote: str, branch: str) -> str:
+        """The commit `branch` has on `remote`, with its objects here.
+
+        It writes objects only, so any number of landings can call it at once.
+        The remote names the commit before the fetch, and main only moves
+        forward, so the fetch brings it.
+        """
+        tip = self.remote_head(remote, branch)
+        self._run([*OBJECTS_ONLY_FETCH, remote, f"refs/heads/{branch}"])
+        if tip is None:
+            raise DriverError(f"{remote} did not name the commit of {branch}")
+        return require_git_object_id(
+            self.rev_parse(f"{tip}^{{commit}}"), label=f"{remote}/{branch}"
+        )
 
     def status_porcelain(self) -> list[tuple[str, str]]:
         """Parse `git status --porcelain=v1 -z` into (xy, path) tuples.
@@ -749,6 +785,7 @@ def run_captured_gate(
         label=f"gate {argv_head(cmd.split() if isinstance(cmd, str) else cmd)}",
         timeout=timeout,
         memory_lease=context.memory_lease,
+        memory_cgroup=context.memory_cgroup,
     )
     return GateOutcome(result)
 
@@ -1205,7 +1242,8 @@ def _write_queue_receipt(
     status: landing_receipt.ReceiptStatus = landing_receipt.ReceiptStatus.PASSED,
     failures: Sequence[str] = (),
     red: dict[str, object] | None = None,
-) -> str:
+    admission: Mapping[str, object] | None = None,
+) -> dict:
     """Record proven gates. Only a completed selection authorizes publication."""
     from tools.molt_dev_gates import display
 
@@ -1236,9 +1274,36 @@ def _write_queue_receipt(
         status=status,
         red=red,
         failures=failures,
+        admission=admission,
     )
     _ok(f"landing receipt {landing_receipt.write_receipt(common_dir, receipt)}")
-    return tree
+    return receipt
+
+
+def _refuse_ended_batch(
+    repo: Path,
+    git: Git,
+    base: str,
+    commit: str,
+    clock: TryRunClock,
+    progress: _IntegrationProgress,
+) -> GateStopped:
+    """The typed end of a batch whose clock stopped its farm run, recorded."""
+    detail = f"queue batch: {clock.limit_text()}"
+    _write_queue_receipt(
+        repo,
+        git,
+        base=base,
+        commit=commit,
+        gates=[],
+        seconds=[],
+        logs={},
+        controller=progress.controller,
+        status=landing_receipt.ReceiptStatus.FAILED,
+        failures=[detail],
+        admission=clock.record(),
+    )
+    return GateStopped(detail, reason=StopReason.INCOMPLETE)
 
 
 @dataclass
@@ -1381,17 +1446,87 @@ def gate_environment(
 
 
 @contextmanager
-def integration_lease(repo: Path, *, wait: bool) -> Iterator[float]:
-    """Hold the same main writer lease from base selection through publication."""
+def _repository_lease(
+    repo: Path, lock: Callable[[Path], Path], *, shared: bool = False
+) -> Generator[None]:
+    """Hold a lock of the shared repository. A wait names the holder once."""
+    common = _git_common_directory(repo)
+    if common is None:
+        raise DriverError(f"cannot resolve the Git common directory: {repo}")
+    path = lock(common)
+    handle = _try_acquire_file_lock(path, shared=shared)
+    if handle is None:
+        from tools.linux_vm import lock_holders
+
+        _say(f"    waiting for {path.name}: held by {lock_holders(path)}")
+        handle = _acquire_file_lock(
+            path, timeout_s=None, timeout_message="", shared=shared
+        )
+    try:
+        yield
+    finally:
+        _release_file_lock(handle)
+
+
+def tracking_ref_lease(repo: Path) -> AbstractContextManager[None]:
+    """One driver fetch at a time moves the shared remote-tracking ref."""
+    return _repository_lease(repo, tracking_ref_lock)
+
+
+def primary_checkout_lease(repo: Path) -> AbstractContextManager[None]:
+    """One process at a time moves the primary checkout to a new main."""
+    return _repository_lease(repo, primary_checkout_lock)
+
+
+def landing_try_lease(repo: Path) -> AbstractContextManager[None]:
+    """Mark a live landing try. Tries share the lease; whatever moves gate
+    evidence takes the same lock exclusively, so it refuses under a try."""
+    return _repository_lease(repo, landing_tries_lock, shared=True)
+
+
+@contextmanager
+def landing_checkout_lease(repo: Path) -> Generator[None]:
+    """One landing works in a checkout: it merges, repairs and commits there."""
+    directories = git_directories(repo)
+    if directories is None:
+        raise DriverError(f"a landing needs a Git checkout: {repo}")
+    handle = _try_acquire_file_lock(landing_checkout_lock(directories[0]))
+    if handle is None:
+        raise DriverError(
+            f"another landing works in {repo}; nothing ran. Wait for it to finish."
+        )
+    try:
+        yield
+    finally:
+        _release_file_lock(handle)
+
+
+@contextmanager
+def integration_lease(
+    repo: Path, *, wait: bool, limit_s: float | None = None
+) -> Iterator[float]:
+    """Hold the one main writer lease. Every publication runs under it. The
+    queue and a fast landing's last attempt hold it from base selection on.
+    A wait past ``limit_s`` ends as ``StopReason.LOCK_HELD``."""
     lock_path = _integration_lock_path(repo)
     acquisition_started = time.monotonic()
     if wait:
         # The landing queue's runner waits out another integrator's
         # landing; an interactive integrate still refuses at once.
         _say("    waiting for the repository integration lock")
-        handle = _acquire_file_lock(
-            lock_path, timeout_s=None, timeout_message="", poll_s=2.0
-        )
+        try:
+            handle = _acquire_file_lock(
+                lock_path, timeout_s=limit_s, timeout_message="", poll_s=2.0
+            )
+        except FileLockTimeout as exc:
+            from tools.linux_vm import lock_holders
+
+            raise GateStopped(
+                f"{limit_s:g} s wait bound reached for the integration lock, held "
+                f"by {lock_holders(lock_path)}; nothing was published. A finished "
+                "try keeps its receipt: run land --fast again.",
+                reason=StopReason.LOCK_HELD,
+            ) from exc
     else:
         handle = _try_acquire_file_lock(lock_path)
     if handle is None:
@@ -1415,12 +1550,16 @@ def cmd_integrate(args: argparse.Namespace) -> int:
         if args.dry_run:
             returncode = _integrate_exclusive(args, progress=progress)
             return returncode
-        with integration_lease(repo, wait=args.wait_for_lock) as elapsed:
+        with (
+            integration_lease(repo, wait=args.wait_for_lock) as elapsed,
+            landing_try_lease(repo),
+            TryPlace() as place,
+        ):
             progress.emit(
                 "integration_lock_acquired",
                 acquisition_seconds=elapsed,
             )
-            returncode = _integrate_exclusive(args, progress=progress)
+            returncode = _integrate_exclusive(args, progress=progress, place=place)
             return returncode
     except BaseException as exc:
         error = exc
@@ -1459,7 +1598,10 @@ def cmd_integrate(args: argparse.Namespace) -> int:
 
 
 def _integrate_exclusive(
-    args: argparse.Namespace, *, progress: _IntegrationProgress
+    args: argparse.Namespace,
+    *,
+    progress: _IntegrationProgress,
+    place: TryPlace | None = None,
 ) -> int:
     repo = Path(args.repo).resolve()
     git = Git(repo)
@@ -1660,7 +1802,17 @@ def _integrate_exclusive(
 
     recent_failures = recent_postsubmit_failures(queue_paths(repo))
     keep_going = needs_comparison(git, upstream_before)
-    comparison_start = time.monotonic()
+    # One clock bounds a red landing. The candidate is its first arm; the base
+    # replay opens its own. A farm wait of either stays outside the run budget.
+    # The batch holds the integration lock, so its wait ends sooner.
+    comparison = TryRunClock(
+        "red landing comparison",
+        FAST_LANDING_BUDGET.seconds,
+        wait_seconds=LOCK_HOLDER_WAIT_S,
+        place=place,
+    )
+    candidate_arm = comparison.arm("candidate batch")
+    candidate_arm.report(TryPhase.RUNNING)
     evidence_roots: list[tuple[Path, str | None]] = []
     policy, config, touched, gate_cmds, matched_rules = select_landing_gates(
         git,
@@ -1714,8 +1866,14 @@ def _integrate_exclusive(
     passed: list[SelectedGate] = []
     remote_seconds: list[tuple[float, str]] = []
     failures: list[str] = []
+    unproved: list[str] = []
     if farm_host and not dry:
-        from tools.trunk_landing import run_remote, run_remote_keep_going
+        from tools.trunk_landing import (
+            RemoteGateSuperseded,
+            RunLimit,
+            run_remote,
+            run_remote_keep_going,
+        )
 
         # Resolve the farm's execution cells before entering its queue.
         # Local admission records any cells neither of these hosts can run.
@@ -1734,14 +1892,25 @@ def _integrate_exclusive(
             )
         if remote_gates:
             _assert_integration_source(git, selected_commit)
-            runner = run_remote_keep_going if keep_going else run_remote
-            farm_run = runner(
-                repo,
-                selected_commit,
-                remote_gates,
-                config=config,
-                purpose=FarmPurpose.LANDING,
+            runner = (
+                partial(run_remote_keep_going, limit=RunLimit(arm=candidate_arm))
+                if keep_going
+                else run_remote
             )
+            try:
+                farm_run = runner(
+                    repo,
+                    selected_commit,
+                    remote_gates,
+                    config=config,
+                    purpose=FarmPurpose.LANDING,
+                )
+            except RemoteGateSuperseded as exc:
+                # Only the comparison's clock stops this run. Its receipt says so.
+                raise _refuse_ended_batch(
+                    repo, git, upstream_before, selected_commit, comparison, progress
+                ) from exc
+            candidate_arm.report(TryPhase.RUNNING)
             evidence_roots.append((farm_run.logs, farm_run.host))
             remote_seconds = list(farm_run.seconds)
             passed = [
@@ -1768,7 +1937,6 @@ def _integrate_exclusive(
     progress.environments = {(): GateEnvironment(ProcessEnvironment(env), None, False)}
     cargo_outputs: dict[tuple[str, ...], tuple[Path, ...]] = {}
     capacity_requirements: dict[tuple[str, ...], int] = {}
-    unproved: list[str] = []
     if not dry and not farm_host:
         _assert_integration_source(git, selected_commit)
         prepared = config.prepare(
@@ -1856,7 +2024,7 @@ def _integrate_exclusive(
                 if exc.reason is not CancelReason.UPSTREAM_ADVANCED or exc.unresolved:
                     raise
                 _assert_integration_source(git, selected_commit)
-                tested_tree = _write_queue_receipt(
+                interrupted = _write_queue_receipt(
                     repo,
                     git,
                     base=upstream_before,
@@ -1870,7 +2038,7 @@ def _integrate_exclusive(
                 )
                 raise PublicationRace(
                     f"{upstream_ref} advanced during gates for {git.short(selected_commit)}",
-                    tested_tree=tested_tree,
+                    tested_tree=str(interrupted["tree"]),
                 ) from exc
             if keep_going:
                 unproved.extend(
@@ -1881,12 +2049,13 @@ def _integrate_exclusive(
                 )
     if gate_seconds:
         _say(gate_time_summary(gate_seconds))
-    tested_tree = None
+    receipt: dict | None = None
     if not dry:
         _assert_integration_source(git, selected_commit)
         stop_reason = StopReason.INCOMPLETE
         red = None
         if keep_going:
+            candidate_arm.close()
             failed_gates = tuple(g for g in selected_gates if g not in passed)
             with (
                 _watch_landing_base(
@@ -1910,15 +2079,16 @@ def _integrate_exclusive(
                     outputs=evidence_roots,
                     incomplete=bool(unproved) or bool(failures) != bool(failed_gates),
                     advanced=advanced.is_set,
-                    remaining_seconds=FAST_LANDING_BUDGET.seconds
-                    - (time.monotonic() - comparison_start),
+                    clock=comparison,
                 )
+            if place is not None:
+                place.close()  # The last arm ended. Publication needs no host.
             if decision.outcome is not Outcome.LANDED:
                 (failures if failures else unproved).append(decision.detail)
             elif decision.red is not None:
                 red = decision.red
                 failures.clear()
-        tested_tree = _write_queue_receipt(
+        receipt = _write_queue_receipt(
             repo,
             git,
             base=upstream_before,
@@ -1938,6 +2108,7 @@ def _integrate_exclusive(
             ),
             red=red,
             failures=[*failures, *unproved],
+            admission=comparison.record() if keep_going else None,
         )
         if unproved:
             raise GateStopped("\n".join([*failures, *unproved]), reason=stop_reason)
@@ -1965,9 +2136,14 @@ def _integrate_exclusive(
             "Run `molt_dev.py verify-push` after pushing externally."
         )
         return EXIT_OK
-    push = git._run(
-        ["push", remote, f"{head_to_push}:refs/heads/{branch}"], check=False
-    )
+    common_dir = _git_common_directory(repo)
+    if receipt is None or common_dir is None:
+        raise DriverError("a push needs this run's landing receipt")
+    tested_tree = str(receipt["tree"])
+    with landing_receipt.publication(common_dir, receipt, commit=head_to_push):
+        push = git._run(
+            ["push", remote, f"{head_to_push}:refs/heads/{branch}"], check=False
+        )
     if push.returncode != 0:
         # Do NOT trust the exit code as final — but a non-zero exit with no
         # landed tip is a real failure; the confirm step below is authoritative.

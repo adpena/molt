@@ -31,6 +31,12 @@
 #                                 Lima's ssh.config is the route.
 #   gate_purposes (list, optional) Eligible farm purposes:
 #                                 landing, precheck, postsubmit, exec, measurement.
+#   memory_enforcement (str, optional) Who holds a farm job to its memory grant:
+#                                 "guard" (default) is the guard's poll. A try
+#                                 and development work then never share the host.
+#                                 "cgroup" is the kernel (Linux, a systemd user
+#                                 manager with the memory controller). Worker
+#                                 preflight refuses a host that differs.
 #   shell       (str, optional)   "bash" (default), "sh", or "powershell".
 #                                 Picks the remote command shape and
 #                                 path separators.
@@ -164,6 +170,8 @@ max_workers = 2
 # 2026-12-24 one such run held this host's development window and a
 # landing waited 40 minutes behind it; a running job is never preempted.
 gate_purposes = ["landing", "precheck", "postsubmit"]
+# The parser refuses "cgroup" here: landings and post-submit runs hold no lease.
+memory_enforcement = "guard"
 wsl_swap_gb = 4
 wsl_engine_version = "3.0.3"
 # Owner approval 2026-11-04: provision may apt-install the declared guest packages.
@@ -191,5 +199,6 @@ proof_cells = ["portability.cargo-custody.linux", "portability.queue.linux", "ti
 gate_purposes = ["precheck", "exec", "measurement"]
 # Owner, 2026-12-22 and 2026-12-23: four thin slots. 2026-12-30: 80 GiB guest.
 max_workers = 4
+memory_enforcement = "guard"
 slot_image_bytes = 48_000_000_000
 proof_build_gb = 20

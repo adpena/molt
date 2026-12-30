@@ -33,7 +33,7 @@ from tools.proof_plan import CargoTargetAccess
 
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 import datetime as dt
@@ -52,8 +52,20 @@ import time
 from typing import TYPE_CHECKING, Any, Literal, Protocol, assert_never
 
 from tools import harness_memory_guard, proof_executor, proof_receipts
-from tools.driver_errors import CandidateFailure, DriverError, GateFailure  # noqa: E402
+from tools.driver_errors import (  # noqa: E402
+    CandidateFailure,
+    DriverError,
+    GateFailure,
+    GateStopped,
+    StopReason,
+)
 from tools.molt_dev_common import _say, _warn  # noqa: E402
+from tools.molt_dev_try_run import (
+    ReportPhase,
+    TryPhase,
+    TryRunClock,
+    ignore_phase,
+)
 from tools.proof_command_argv import pytest_timing_options, with_pytest_options
 
 if TYPE_CHECKING:
@@ -65,7 +77,14 @@ if TYPE_CHECKING:
         CapacityShortfall,
         DiskCapacityProbe,
     )
-    from molt.host_capacity import Demand, HostBudget, HostWorkClass, Lease
+    from molt.host_capacity import (
+        Demand,
+        HostBudget,
+        HostWorkClass,
+        Lease,
+        QueuePlace,
+    )
+    from molt.lease_cgroup import LeaseCgroup, WorkerCgroup
     from tools.disk_guard import ReclaimResult
     from tools.proof_plan import ProofCommand, ToolchainPolicy
 
@@ -94,8 +113,11 @@ class CancelReason(StrEnum):
     """Why a runtime's owner stops its gates; each owner names its own."""
 
     UPSTREAM_ADVANCED = "landing gates cancelled after upstream advanced"
-    # The lane precheck's try run reached its budget (PRECHECK_BUDGET).
+    # The lane precheck's try run reached its run budget or its wait bound
+    # (`TryRunClock.ended` names which).
     PRECHECK_BUDGET = "the precheck try run reached its budget"
+    # A farm run outlived its try's budget and wait bound: its controller died.
+    PLACE_BOUND = "the try's place on this host reached its bound"
     # Postsubmit's farm share raised, so its local share stops.
     FARM_SHARE_STOPPED = "postsubmit's farm share stopped its local share"
 
@@ -122,6 +144,26 @@ class GateDeadline(DriverError):
 
 class GateAdmissionDeadline(DriverError):
     """The host-work slot stayed occupied until the diagnostic deadline."""
+
+
+class GateHandoverFailed(GateStopped):
+    """The run could not queue for its next gate. The gates before it ended
+    first, so their results are final: ``passed`` and ``failed`` carry them."""
+
+    def __init__(
+        self,
+        cause: OSError,
+        passed: Sequence[SelectedGate],
+        failed: Sequence[CandidateFailure],
+    ) -> None:
+        self.passed = tuple(passed)
+        self.failed = _collected_failure(failed) if failed else None
+        super().__init__(
+            f"no queue place for the next gate: {cause}; "
+            f"{len(self.passed)} finished gate(s) passed"
+            + (f", {self.failed}" if self.failed else ""),
+            reason=StopReason.INCOMPLETE,
+        )
 
 
 class GateMemoryPressure(DriverError):
@@ -417,27 +459,6 @@ def gate_failure_report(outcome: GateOutcome, record: Mapping[str, str]) -> str:
     return "".join(parts)
 
 
-@dataclass
-class TryRunClock:
-    """Tracks the execution budget across separately admitted gate groups."""
-
-    label: str
-    seconds: float
-    clock: Callable[[], float] = time.monotonic
-    bound_admission: bool = False
-    started: float = field(init=False)
-    waited: float = field(init=False, default=0.0)
-
-    def __post_init__(self) -> None:
-        self.started = self.clock()
-
-    def elapsed(self) -> float:
-        return self.clock() - self.started - self.waited
-
-    def expired(self) -> bool:
-        return self.elapsed() >= self.seconds
-
-
 def gate_logs(gate: SelectedGate, stdout: Path) -> dict[str, Path]:
     """The pass cache carries the differential writer's rows with its log."""
     logs = {"stdout.log": stdout}
@@ -564,9 +585,19 @@ class GateRuntime:
     cancel_reason: CancelReason | None = None
     deferred: tuple[Deferred, ...] = ()
     host_lease: Lease | None = None
+    # Where the kernel holds this run's gates to ``host_lease``, and the farm
+    # worker's own cgroup, which each lease is made in.
+    lease_cgroup: LeaseCgroup | None = None
+    worker_cgroup: WorkerCgroup | None = None
     work_class: HostWorkClass | None = None
     observations: Mapping[SelectedGate, GateObservation] = field(default_factory=dict)
     try_run: TryRunClock | None = None
+    # The host-queue place of a try that has more parts than this run. Its
+    # owner closes it. ``arm_follows``: a base replay may run here next.
+    place: QueuePlace | None = None
+    arm_follows: bool = False
+    # Where this run's owner learns that it waits, and for whom.
+    report_phase: ReportPhase = ignore_phase
     admission_timeout: float | None = None
     # A presubmit run with no try-run clock holds the host's integration
     # slot; a farm run for another purpose (`FarmPurpose`) does not.
@@ -728,6 +759,9 @@ def _run_gate_workspace(
     from molt.default_paths import run_workspace
     from molt.dx import SCRATCH_STORAGE_ENV
 
+    if runtime.lease_cgroup is not None:
+        # Each launch gets a new leaf: the kernel's record of a stop is its own.
+        environment = replace(environment, memory_cgroup=runtime.lease_cgroup.gate())
     owner = run_workspace(environment.environment)
     if owner is None:
         return runtime.run_captured_gate(
@@ -1003,6 +1037,28 @@ def cell_work_demand(command: ProofCommand, repo: Path, worker_limit: int) -> De
         repo,
         worker_limit,
         shard_bytes=None if unit is None else int(float(unit) * (1 << 30)),
+    )
+
+
+def farm_worker_limit(cpus: int) -> int:
+    """The most CPUs that one batch asks for on a farm host with ``cpus``."""
+    return max(1, cpus // 2)
+
+
+def widest_batch(demands: Sequence[Demand], worker_limit: int) -> Demand:
+    """A demand that covers every batch the executor can make of ``demands``.
+
+    A try's place exists before its executor forms the batches
+    (``_heavy_gate_batches``), so it states their bound.
+    """
+    from molt.host_capacity import Demand
+
+    return Demand(
+        max(1, min(worker_limit, sum(demand.cpus for demand in demands))),
+        max((demand.bytes_per_cpu for demand in demands), default=1),
+        memory_floor_bytes=max(
+            (demand.memory_floor_bytes for demand in demands), default=0
+        ),
     )
 
 
@@ -1309,7 +1365,7 @@ def _heavy_gate_batches(
 
     from molt.host_capacity import Demand, cpu_count
 
-    worker_limit = host_limit() if runtime.try_run else max(1, cpu_count() // 2)
+    worker_limit = host_limit() if runtime.try_run else farm_worker_limit(cpu_count())
     demands = (
         (
             ordinal,
@@ -1645,6 +1701,7 @@ def run_selected_gates(
     """
     from molt.default_paths import run_workspace
 
+    runtime.report_phase(TryPhase.RUNNING, "")
     if keep_going:
         runtime = replace(
             runtime, observation_commit=runtime.source_identity().get("commit")
@@ -1898,15 +1955,25 @@ def _run_selected_phases(
                 raise
             failures.append(failure)
     _check_cancellation(runtime)
+    from molt.host_capacity import HostWorkClass, QueuePlace
+
+    # A try keeps its place from its first batch to its last. Postsubmit and
+    # worker proofs yield the host between their batches.
+    if runtime.place is None and _batch_work_class(runtime) is HostWorkClass.TRY_RUN:
+        own_place = QueuePlace()
+    else:
+        own_place = nullcontext(runtime.place)
     try:
-        _run_heavy_batches(
-            heavy,
-            runtime,
-            gate_seconds,
-            host_limit,
-            keep_going,
-            [(o, g, pressure[o]) for o, g in light if o in pressure],
-        )
+        with own_place as place:
+            _run_heavy_batches(
+                heavy,
+                runtime,
+                gate_seconds,
+                host_limit,
+                keep_going,
+                [(o, g, pressure[o]) for o, g in light if o in pressure],
+                place,
+            )
     except GateAdmissionDeadline as exc:
         if not failures:
             raise
@@ -1936,6 +2003,19 @@ def _run_selected_phases(
         raise GateDeadline("\n".join(deadlines))
 
 
+def _batch_work_class(runtime: GateRuntime) -> HostWorkClass:
+    """The class of a batch that takes a share of the host."""
+    from molt.host_capacity import HostWorkClass
+
+    if runtime.try_run is not None:
+        return HostWorkClass.TRY_RUN
+    if runtime.work_class is not None:
+        return runtime.work_class
+    if runtime.mode is LandingMode.POSTSUBMIT:
+        return HostWorkClass.POSTSUBMIT
+    return HostWorkClass.DEVELOPMENT
+
+
 def _run_heavy_batches(
     heavy: list[tuple[int, SelectedGate]],
     runtime: GateRuntime,
@@ -1943,6 +2023,7 @@ def _run_heavy_batches(
     host_limit: Callable[[], int],
     keep_going: bool,
     initial_replays: list[tuple[int, SelectedGate, int]],
+    place: QueuePlace | None,
 ) -> None:
     from molt import host_capacity
 
@@ -1994,6 +2075,7 @@ def _run_heavy_batches(
                     f"red landing host admission reached its {limit:g} s deadline"
                 )
 
+        runtime.report_phase(TryPhase.WAITING, "the host's gate lease")
         with host_capacity.host_work_slot(
             host_capacity.host_work_dir(runtime.repo),
             label=try_run.label
@@ -2002,14 +2084,7 @@ def _run_heavy_batches(
             work=(
                 host_capacity.HostWorkClass.INTEGRATION
                 if demand is None
-                else host_capacity.HostWorkClass.TRY_RUN
-                if try_run
-                else runtime.work_class
-                or (
-                    host_capacity.HostWorkClass.POSTSUBMIT
-                    if postsubmit
-                    else host_capacity.HostWorkClass.DEVELOPMENT
-                )
+                else _batch_work_class(runtime)
             ),
             say=runtime.say,
             clock=try_run.clock if try_run else time.monotonic,
@@ -2017,22 +2092,23 @@ def _run_heavy_batches(
             observe_budget=_postsubmit_budget if postsubmit else None,
             check_wait=(
                 check_wait
-                if postsubmit
-                or deadline is not None
-                or (try_run is not None and try_run.bound_admission)
+                if postsubmit or deadline is not None or try_run is not None
                 else None
             ),
+            on_wait=lambda holder: runtime.report_phase(TryPhase.WAITING, holder),
+            place=place,
+            custody=runtime.worker_cgroup,
         ) as admission:
-            if try_run is not None:
-                if not try_run.bound_admission:
-                    try_run.waited += admission.waited_seconds
-                if admission.waited_seconds >= 1:
-                    runtime.say(
-                        "    host-work: try-run gate group admitted after "
-                        f"{admission.waited_seconds:.0f} s"
-                    )
+            runtime.report_phase(TryPhase.RUNNING, "")
+            if try_run is not None and admission.waited_seconds >= 1:
+                runtime.say(
+                    "    host-work: try-run gate group admitted after "
+                    f"{admission.waited_seconds:.0f} s"
+                )
             admitted = replace(
-                runtime, host_lease=admission.lease or runtime.host_lease
+                runtime,
+                host_lease=admission.lease or runtime.host_lease,
+                lease_cgroup=admission.cgroup or runtime.lease_cgroup,
             )
             check_wait()
             remaining = batch
@@ -2130,6 +2206,11 @@ def _run_heavy_batches(
                         if gate not in runtime.passed
                         and display(gate.command) not in failed
                     ]
+            if place is not None and (pending or runtime.arm_follows):
+                try:
+                    place.reserve(pending[0][1] if pending else None)
+                except OSError as exc:
+                    raise GateHandoverFailed(exc, runtime.passed, failures) from exc
 
 
 def _postsubmit_budget() -> HostBudget:
@@ -3240,8 +3321,9 @@ def _run_executor_block(
     from molt import host_capacity
 
     # The lease's share admits and sizes the block's gates; its limit, the
-    # memory free when it was admitted, is each gate's kill limit, fixed for
-    # the lease (memory_limits.BlockMemoryLedger). An integration block holds
+    # grant, is each gate's kill limit, fixed for the lease. The block ledger
+    # (memory_limits.BlockMemoryLedger) picks the gate to stop. On a farm host
+    # with cgroups the kernel stops it, and the ledger records. An integration block holds
     # the whole class: this one sample is its admission.
     if lease is None:
         memory_budget = limit = proof_executor.execution_memory_budget(os.environ)
@@ -3250,7 +3332,9 @@ def _run_executor_block(
     ledger = (
         None
         if limit is None
-        else harness_memory_guard.memory_guard.BlockMemoryLedger(limit)
+        else harness_memory_guard.memory_guard.BlockMemoryLedger(
+            limit, kernel_held=runtime.lease_cgroup is not None
+        )
     )
     cargo_jobs = None
     pytest_cpu_budget = None

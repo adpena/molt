@@ -115,6 +115,8 @@ TOOLS_ROOT = REPO / "tools"
 
 from tools import harness_memory_guard  # noqa: E402
 from molt.dx import ARTIFACT_ROOT_ENV, artifact_root  # noqa: E402
+from molt.host_capacity import MemoryEnforcement  # noqa: E402
+from molt.lease_cgroup import CustodyRefusal, CustodyRefused  # noqa: E402
 from molt.temporary_artifacts import OwnedTemporaryDirectory  # noqa: E402
 from molt.storage_settings import GIB, HOST_STORAGE  # noqa: E402
 
@@ -181,20 +183,10 @@ def _guarded_run(
         text=text,
         timeout=timeout,
         input=input,
-        **(
-            {"cancellation_requested": cancellation_requested}
-            if cancellation_requested is not None
-            else {}
-        ),
-        **(
-            {
-                "stdout_capture_path": stdout_capture_path,
-                "stderr_capture_path": stderr_capture_path,
-                "capture_tail_bytes": capture_tail_bytes,
-            }
-            if stdout_capture_path is not None
-            else {}
-        ),
+        cancellation_requested=cancellation_requested,
+        stdout_capture_path=stdout_capture_path,
+        stderr_capture_path=stderr_capture_path,
+        capture_tail_bytes=capture_tail_bytes,
     )
     if (
         timeout is not None
@@ -459,6 +451,8 @@ class Host:
     # Concurrent trunk workers this host runs (each in its own staged
     # worktree); bounded by its memory.
     max_workers: int = 1
+    # Who holds a job there to its memory grant.
+    memory_enforcement: MemoryEnforcement = MemoryEnforcement.GUARD
     launcher: DetachedLauncher | None = None
     proof_cells: tuple[str, ...] = ()
     proof_cargo_output_root: str | None = None
@@ -588,6 +582,9 @@ def parse_inventory(path: Path) -> list[Host]:
                 FarmPurpose(purpose) for purpose in entry.get("gate_purposes", [])
             ),
             max_workers=int(entry.get("max_workers", 1)),
+            memory_enforcement=MemoryEnforcement(
+                entry.get("memory_enforcement", MemoryEnforcement.GUARD)
+            ),
             launcher=DetachedLauncher(entry["launcher"])
             if "launcher" in entry
             else None,
@@ -605,6 +602,17 @@ def parse_inventory(path: Path) -> list[Host]:
             or len(set(host.proof_cells)) != len(host.proof_cells)
         ):
             raise ValueError(f"host {name!r}: proof_cells must be unique command ids")
+        if host.memory_enforcement is MemoryEnforcement.CGROUP:
+            if host.os is not HostOS.LINUX:
+                raise CustodyRefused(CustodyRefusal.NOT_LINUX, f"host {name!r}")
+            # A landing holds the integration slot and post-submit reads run
+            # with no lease. Neither has a cgroup, so no grant would count them.
+            unleased = {FarmPurpose.LANDING, FarmPurpose.POSTSUBMIT}
+            if refused := unleased.intersection(host.gate_purposes):
+                raise CustodyRefused(
+                    CustodyRefusal.UNLEASED_PURPOSE,
+                    f"host {name!r} takes {', '.join(sorted(refused))}",
+                )
         if "python" in entry:
             raise ValueError(
                 f"host {name!r}: Python is owned by uv; remove inventory python"
@@ -1028,6 +1036,12 @@ class SSHTransport(Transport):
                 f"{self.host.name}: remote command exited {result.returncode}: {result.stderr[-2000:]} {result.stdout[-2000:]}"
             )
         return result.stdout.strip()
+
+    def input_shell_argv(self) -> list[str]:
+        """A POSIX shell on the host that reads its script from our input."""
+        if self.host.wsl_distribution:
+            return self._wsl_argv("bash", "-s")
+        return self._ssh_base() + ["sh -s"]
 
     def pull(self, remote_name: str, destination: Path) -> None:
         """Collect one literal leaf from this nonce-owned stage."""

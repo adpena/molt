@@ -12135,3 +12135,28 @@ def test_a_gate_over_its_share_runs_on_until_the_block_is_over_budget() -> None:
     assert small.peak_kb == 6 * gib > small.share_kb
     ledger.release("small")
     assert not stopped(large, 9 * gib)
+
+
+def test_the_guard_does_not_stop_a_tree_at_a_grant_that_the_kernel_holds() -> None:
+    """The guard's sum counts a shared page once for each process. It stopped
+    trees at the grant that the kernel lets run."""
+    gib = 1024 * 1024
+    ledger = memory_guard.BlockMemoryLedger(10 * gib * 1024, kernel_held=True)
+    lease = ledger.lease("gate", 1 * gib * 1024)
+
+    def limits(total_kb: int) -> memory_guard.ResolvedMemoryLimits:
+        return memory_guard.resolve_memory_limits(
+            max_process_rss_kb=ledger.budget_kb,
+            max_total_rss_kb=total_kb,
+            adaptive_budget_provider=lease.budget,
+            dynamic_process_rss=True,
+            accounted_rss_kb=11 * gib,
+            kernel_grant_kb=10 * gib,
+        )
+
+    held = limits(ledger.budget_kb)
+    assert held.max_process_rss_kb > 11 * gib
+    assert (held.max_total_rss_kb or 0) > 11 * gib
+    # The ledger still records the overrun, and a declared limit still stops.
+    assert lease.peak_kb == 11 * gib > lease.share_kb
+    assert limits(4 * gib).max_total_rss_kb == 4 * gib

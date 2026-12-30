@@ -669,6 +669,40 @@ def git_directories(repo_root: Path) -> tuple[Path, Path] | None:
     return git_dir, common
 
 
+def landing_tries_lock(common_dir: Path) -> Path:
+    """Held shared by every live landing try, exclusively by whatever moves
+    gate evidence (docs/design/landing_queue.md, "Parallel tries")."""
+    return common_dir / "molt" / "landing-tries.lock"
+
+
+def landing_receipt_lock(common_dir: Path, *, tree: str, base: str) -> Path:
+    """Held for one write of this tree's landing receipts on this base, or by
+    a publication from its receipt's write to the end of its push. A fixed set
+    of stripes, so no lock file needs an end."""
+    from .default_paths import lock_stripe
+
+    stripe = lock_stripe(f"{tree}.{base}")
+    return common_dir / "molt" / "landing-receipt-locks" / f"{stripe}.lock"
+
+
+def tracking_ref_lock(common_dir: Path) -> Path:
+    """Held for one Git command: the driver's fetch into the shared
+    remote-tracking ref (``molt_dev.Git.fetch``)."""
+    return common_dir / "molt" / "tracking-ref.lock"
+
+
+def primary_checkout_lock(common_dir: Path) -> Path:
+    """Held while the driver moves the primary checkout to the published main
+    (``molt_dev_queue.follow_main``)."""
+    return common_dir / "molt" / "primary-checkout.lock"
+
+
+def landing_checkout_lock(git_dir: Path) -> Path:
+    """Held exclusively by the one landing that works in this checkout. It
+    lives in the worktree's own admin directory and leaves with it."""
+    return git_dir / "molt-landing.lock"
+
+
 @cache
 def checkout_family_state_root(repo_root: Path) -> Path | None:
     """Existing repository control records, shared by all linked worktrees.

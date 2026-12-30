@@ -34,6 +34,7 @@ from tools.driver_errors import EXIT_USAGE, CandidateFailure, DriverError  # noq
 
 if TYPE_CHECKING:
     from tools.cross_run import ExecutionIdentity
+    from molt.lease_cgroup import GateCgroup
     from tools.memory_guard_core.memory_limits import MemoryLease
     from tools.molt_dev import Git
     from tools.test_dependency_graph import (
@@ -147,9 +148,10 @@ PRECHECK_TOOLCHAINS = frozenset({"generators", "git", "python", "rustfmt", "uv"}
 
 @dataclass(frozen=True)
 class PrecheckBudget:
-    """The wall-clock limit of one lane try run, including any allowed retry.
+    """The run-time limit of one lane try run, including any allowed retry.
 
-    The static gates and the repairs before them run outside it. The try run
+    The static gates and the repairs before them run outside it, and so does
+    the wait for a busy host (``TryRunClock``). The try run
     stops at the limit: its running gates are cancelled through
     their guards and later gates never start. `land` names every gate the
     limit refused; the queue's batch still runs each of them.
@@ -460,6 +462,8 @@ class GateEnvironment:
     # The launch's place in its block's memory budget (`BlockMemoryLedger`):
     # its guard's kill limit, set by the executor for one gate launch.
     memory_lease: MemoryLease | None = field(default=None, compare=False)
+    # Where the kernel holds the launch to its lease's grant.
+    memory_cgroup: GateCgroup | None = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
         if self.python_root is None and self.managed:
