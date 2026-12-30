@@ -126,10 +126,12 @@ impl Solver<'_> {
                     if outputs.length != 0 && outputs.range().all(|i| present(i as u32)) {
                         continue;
                     }
-                    // An allocated tuple can be waiting on a producer
+                    // A fixed display can be waiting on a producer
                     // that raised. Diagnose that producer at its own site.
                     if let Op::Unpack { src, .. } = extent.ops[at]
-                        && self.all(module.value + src, |object| self.incomplete_tuple(object))
+                        && self.all(module.value + src, |object| {
+                            self.incomplete_sequence(object)
+                        })
                     {
                         continue;
                     }
@@ -151,8 +153,8 @@ impl Solver<'_> {
 
     // ---- the proofs ---------------------------------------------------------
 
-    fn incomplete_tuple(&self, object: u32) -> bool {
-        let Some((module, Site::Tuple(_, initial))) = self.display(object) else {
+    fn incomplete_sequence(&self, object: u32) -> bool {
+        let Some((module, initial)) = self.unpack_items(object) else {
             return false;
         };
         let row = &self.modules[module];
@@ -285,14 +287,17 @@ impl Solver<'_> {
             Op::Item { object, key, .. } => {
                 self.all(v + object, |object| self.no_item(object, v + key))
             }
-            Op::Unpack { src, plan } => self.all(v + src, |object| match self.display(object) {
-                Some((_, Site::Tuple(_, initial))) => {
-                    self.incomplete_tuple(object) || !plan.accepts(initial.length)
-                }
-                _ => {
-                    plan.outputs.length > u32::from(plan.star.is_some()) && self.no_element(object)
-                }
-            }),
+            Op::Unpack { src, plan } => {
+                self.all(v + src, |object| match self.unpack_items(object) {
+                    Some((_, initial)) => {
+                        self.incomplete_sequence(object) || !plan.accepts(initial.length)
+                    }
+                    _ => {
+                        plan.outputs.length > u32::from(plan.star.is_some())
+                            && self.no_element(object)
+                    }
+                })
+            }
             Op::Contents { src, .. } | Op::Iterate { src, .. } => {
                 self.all(v + src, |object| self.no_element(object))
             }

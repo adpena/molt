@@ -125,6 +125,7 @@ impl Solver<'_> {
                 }
                 Site::Container(kind, _)
                 | Site::Tuple(kind, _)
+                | Site::ImmediateList(kind, _)
                 | Site::TupleHead(kind, _)
                 | Site::Pairs(kind, _)
                 | Site::Args(kind)

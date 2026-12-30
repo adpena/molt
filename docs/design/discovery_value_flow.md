@@ -2122,8 +2122,9 @@ Only the measurement build stopped early and compared contents.
 If two sequences differ only in order, their element unions are
 equal. No selector can recover a position from that union. Keep the
 existing tuple operands and project each alternative before joining
-results. Only an unspread, immutable `Site::Tuple` proves all positions.
-An initial list display does not prove its contents at assignment.
+results. A fixed `Site::Tuple` proves all positions. The later
+[ordered operand rule](#ordered-operands-in-sequence-displays-hf-1445)
+also covers fresh expansions and immediately unpacked lists.
 
 Before the change, functools reached 2,206 unpack operations with
 5,456 positions. SQLGlot reached 2,495 with 6,060 positions. Only
@@ -2803,11 +2804,112 @@ The optimized Flask driver also ran without the diagnostic
 work cutoff. Both schedules refused the unfinished image under
 the 65-second solve limit.
 
+### Ordered operands in sequence displays (HF-1445)
+
+For `a, b, c = (*[x, *(y, z)],)`, the value demanded by `b` is
+the second operand. Joining all three values first loses that fact.
+The builder now walks the starred edges of fresh list and tuple
+displays in source order. It emits each ordinary operand once, even
+if that operand is itself a display. Empty expansions contribute no
+positions. Iteration of anything else keeps the original starred
+node and its protocol effects. The first such iteration ends the
+proof of fixed arity. A known tuple prefix can still prove the head.
+
+Call construction uses the same cursor. A syntax pass establishes
+whether the entire expansion has fixed arity before evaluating
+anything. If an inner spread is opaque, the builder evaluates the
+outer display with its normal iteration sites and passes it to the
+call as a spread. No operand runs twice. A call can observe the
+effects of preparing arguments even when its result goes unused.
+
+A tuple keeps its positions through aliases. A fresh list has
+a shorter proof. Its only consumer must be a single destructuring
+target of the assignment that created it. The unpack reads the
+outer positions before any target store can expose the list.
+A name, a chained target or a nested list lacks this guarantee.
+`Site::ImmediateList` records the evidence on the existing operand
+run, including an empty run. Both transfer paths and the checks
+for failure use the same positions. General list reads retain their
+mutation and iteration rules. A position still refers to an abstract
+value, which can include several assignments to one local.
+
+For *n* syntax nodes, *k* resulting operands and maximum expanded
+depth *d*, the cursor visits each edge at most once per pass. Its
+extra storage is O(*d*) pending suffixes, with no heap storage for
+a flat walk. Traversal takes O(*n*) work. The builder reserves
+space for the *m* top-level operands before expansion. Temporary
+capacity is O(*m* + *k*), even when every expansion is empty.
+The retained run holds *k* operand IDs. Wrapping two values
+in *d* fresh spreads creates no intermediate iteration
+operations or container sites for those wrappers. The syntax tree
+and the work of evaluating the two operands remain.
+
+In 64 programs, CPython 3.15.2 imported a named provider and its
+effect module. Reversing two names changed both imports. Across
+both work orders, exact comparisons rose from 16 to 80 of 128.
+All 64 tuple and 16 direct list observations matched. All 48 list
+reads through names or aliases retained extra providers without
+an unresolved target. Neither schedule missed a provider on this
+matrix. A separate set of 16 programs covered effects, errors,
+rebinding, mutation, calls and empty expansions. Exact comparisons
+rose from 8 to 20 of 32. Three oldest-first observations still lost
+a provider and its effect module after iteration or a list store.
+The preceding 412 comparisons were unchanged, including 272
+mismatches and 40 with a missing provider.
+
+A permutation check varied all six orders of three names, every
+selected position, two spread shapes and four consumers. Tuple
+reads, immediate list reads, call binding and starred assignment
+matched all 288 observations. Nine further programs exercised
+aliases, releases, callbacks and intervening stores. Three of
+18 observations missed an import on both revisions. Reading an
+attribute and releasing a local lost the required provider in
+oldest-first order. Unpacking before and after an aliased store
+lost the second provider in newest-first order. A finalizer on an
+earlier target can change the list before a chained unpack.
+The proof must therefore reach the individual read.
+
+The following stress test isolated depth. Each file contained
+128 two-target assignments followed by imports of the first
+target. Both operands named the same provider, so both solvers
+loaded exactly the same modules and import effects. Each level
+wrapped the pair in another starred list or tuple. Medians cover
+four fresh `dev-fast` discovery processes per revision per depth on
+a shared arm64 host, reversing launch order within each schedule.
+Peak means live allocated bytes, including the source trees.
+
+| Depth | Solver ms before → after | Process ms before → after | Peak bytes before → after |
+| ---: | ---: | ---: | ---: |
+| 0 | 2.19 → 2.15 | 6.90 → 7.43 | 1,245,149 → 1,245,149 |
+| 1 | 2.42 → 2.16 | 7.45 → 7.01 | 1,338,437 → 1,250,141 |
+| 8 | 3.68 → 2.15 | 9.97 → 7.97 | 2,144,485 → 1,555,933 |
+| 32 | 8.33 → 2.28 | 18.50 → 12.03 | 6,286,230 → 3,849,157 |
+| 96 | 20.32 → 2.65 | 40.11 → 22.05 | 12,753,188 → 7,940,391 |
+| 180 | 36.83 → 3.12 | 69.32 → 35.22 | 24,626,288 → 15,239,147 |
+
+Depth 180 is a synthetic limit test. Flat process time rose in
+this sample. In four development pairs each on functools and
+SQLGlot, modules, cause counts and peak allocations agreed. Median
+paired wall time rose 1.06% and 9.62% respectively. The held-out
+json import kept 419 modules and the same peak allocations.
+
+Twelve alternating pairs through the optimized SQLGlot backend
+used fresh stores. Median wall time fell from 4.696 to 4.260 s
+and CPU time from 4.175 to 3.865 s. Median peak resident memory
+rose from 953,248 to 954,872 KiB. Ten pairs finished sooner.
+However, median lowering time fell 13.50% as binding fell 14.17%,
+and two of six balanced blocks were slower. These timings do
+not isolate a benefit from operand traversal. All 26 requests,
+including the separate traced pair, agreed on 503 sources and
+675 import refusals. None produced an object. Both optimized
+Flask work orders again refused the unfinished image under the
+65-second solve limit.
+
 ## Call operands and provider demand (HF-981, 2026-12-27)
 
 Construct one ordered argument run for all callees. Fixed-size sequence
-displays expose positions directly. Nested expansions retain their own
-source sites and protocol effects. A dictionary display with literal
+displays expose positions directly. Opaque nested expansions retain
+their own source sites and protocol effects. A dictionary display with literal
 string keys exposes named fields. Repeated keys retain their original
 position and final value, and overwritten value expressions still run.
 For an expansion that can call user code, preserve the iteration or

@@ -73,7 +73,11 @@ owns the current work and evidence.
   now checks endpoint order before building a region graph. Measure
   the cost through the product entry point when it consumes these facts.
   [Ordered tuple assignment](docs/design/discovery_value_flow.md#ordered-tuple-assignment-hf-1445)
-  preserves immutable positions and starred middles. Prove which
+  preserves immutable positions and starred middles.
+  [Ordered operands](docs/design/discovery_value_flow.md#ordered-operands-in-sequence-displays-hf-1445)
+  now preserve positions through literal spreads and immediate list
+  unpacking. All 48 reads through list names or aliases in the display
+  matrix still included extra providers. Prove which
   [mutable writes](docs/design/discovery_value_flow.md#mutable-reads-between-writes-hf-1445)
   reach each read. Unpacking between stores can miss the prior value
   in both work orders. Extend caller results through helpers and captures.

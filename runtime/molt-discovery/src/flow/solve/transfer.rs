@@ -27,6 +27,15 @@ impl Solver<'_> {
         Some((module, row.extent.sites[local as usize]))
     }
 
+    /// Positions must remain valid until the unpack reads them.
+    pub(super) fn unpack_items(&self, object: u32) -> Option<(usize, Run)> {
+        let (module, site) = self.display(object)?;
+        match site {
+            Site::Tuple(_, items) | Site::ImmediateList(_, items) => Some((module, items)),
+            _ => None,
+        }
+    }
+
     fn store_field(&mut self, object: u32, key: u32, src: u32) {
         self.watch(
             key,
@@ -157,7 +166,7 @@ impl Solver<'_> {
             }
             (Kind::Container, C::First { .. } | C::Resume { .. } | C::Keyword { .. }) => Transfer,
             (Kind::Container, C::Unpack { plan, from }) => {
-                if !self.unpack_tuple(object, plan, from, true) {
+                if !self.unpack_sequence(object, plan, from, true) {
                     self.project_initial(object, plan.element());
                     self.publish_middle(plan, from);
                 }
@@ -190,16 +199,16 @@ impl Solver<'_> {
         }
     }
 
-    /// A tuple display has immutable slots. Validate the complete
+    /// For a display with stable slots, validate the complete
     /// alternative before exposing any of them, including an empty pack.
-    fn unpack_tuple(
+    fn unpack_sequence(
         &mut self,
         object: u32,
         plan: extent::Unpack,
         from: u32,
         projected: bool,
     ) -> bool {
-        let Some((module, Site::Tuple(_, initial))) = self.display(object) else {
+        let Some((module, initial)) = self.unpack_items(object) else {
             return false;
         };
         if !projected {
@@ -571,7 +580,7 @@ impl Solver<'_> {
                 }
             }
             Constraint::Unpack { plan, from } => {
-                if kind == Kind::Container && self.unpack_tuple(object, plan, from, false) {
+                if kind == Kind::Container && self.unpack_sequence(object, plan, from, false) {
                     Flow::Effect
                 } else {
                     let flow = self.iterate(object, plan.element(), from);

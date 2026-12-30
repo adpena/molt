@@ -3356,6 +3356,31 @@ pub(super) mod tests {
                 &[][..],
             ),
             (
+                "row=(*[],*('visitor',*['helper','bisect']),*())\nx,y,z=row\n__import__(y)",
+                &["helper"],
+                &[],
+            ),
+            (
+                "x,y,z=[*[],*('visitor',*['helper','bisect'])]\n__import__(y)",
+                &["helper"],
+                &[],
+            ),
+            (
+                "def take(a,b,c): return b\n__import__(take(*[*('visitor',*['helper']),'bisect']))",
+                &["helper"],
+                &[],
+            ),
+            (
+                "def first():\n    __import__('bisect')\n    return 'visitor'\nx,y=(*[first(),*('helper',)],)\n__import__(y)",
+                &["bisect", "helper"],
+                &[],
+            ),
+            (
+                "class Probe:\n    def __iter__(self):\n        __import__('helper')\n        raise ValueError\ntry: a,b=(*[],*[*Probe()],'bisect')\nexcept: __import__('visitor')",
+                &["helper", "visitor"],
+                &[],
+            ),
+            (
                 "x,(y,z)=('visitor',('visitor','helper'))\n__import__(z)",
                 &["helper"],
                 &[],
@@ -3414,11 +3439,16 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_raising_tuple_operand_leaves_the_handler_reachable() {
+    fn a_raising_sequence_operand_leaves_the_handler_reachable() {
         use crate::flow::solve::WorkOrder;
-        for expression in ["missing", "fail()"] {
+        for expression in [
+            "(missing,'helper')",
+            "(fail(),'helper')",
+            "[missing,'helper']",
+            "[*('helper',fail())]",
+        ] {
             let text = format!(
-                "def fail(): raise ValueError\ntry:\n    x,y=({expression},'helper')\nexcept:\n    __import__('visitor')"
+                "def fail(): raise ValueError\ntry:\n    x,y={expression}\nexcept:\n    __import__('visitor')"
             );
             for order in [WorkOrder::Oldest, WorkOrder::Newest] {
                 let mut sources = Program(&text);
@@ -3437,6 +3467,10 @@ pub(super) mod tests {
         use crate::flow::solve::WorkOrder;
         for (text, raises) in [
             ("()=()", false),
+            ("()=[]", false),
+            ("a,*b=[]", true),
+            ("a,b=[*['x']]", true),
+            ("x,*mid,y=[*('a','b')]", false),
             ("()=('extra',)", true),
             ("x,y=('a','b','c')", true),
             ("x,*mid,y=('a',)", true),

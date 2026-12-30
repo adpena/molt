@@ -311,6 +311,8 @@ pub enum Site {
     Container(u32, Run),
     /// A fixed-length immutable sequence, including the empty tuple.
     Tuple(u32, Run),
+    /// A fresh list consumed only by its immediate unpack.
+    ImmediateList(u32, Run),
     /// The first element is known, but a spread can change the length.
     TupleHead(u32, Run),
     /// A dictionary display with adjacent key and value operands.
@@ -326,9 +328,10 @@ impl Site {
     pub(super) fn initial(self) -> Option<Run> {
         match self {
             Self::Container(_, initial) if initial.length != 0 => Some(initial),
-            Self::Tuple(_, initial) | Self::TupleHead(_, initial) | Self::Pairs(_, initial) => {
-                Some(initial)
-            }
+            Self::Tuple(_, initial)
+            | Self::ImmediateList(_, initial)
+            | Self::TupleHead(_, initial)
+            | Self::Pairs(_, initial) => Some(initial),
             Self::Args(_)
             | Self::Kwargs(..)
             | Self::Container(..)
@@ -720,6 +723,74 @@ struct Builder<'a> {
 enum Operand {
     Literal(NodeId, Scalar),
     Emitted(u32),
+}
+
+/// A spread of a fresh list or tuple contributes its operands, in
+/// order. All other spreads retain their iteration site. A nested
+/// unstarred display is one operand regardless of its length.
+enum Segment {
+    One(NodeId),
+    Iterate(NodeId),
+}
+
+impl Segment {
+    fn node(self) -> NodeId {
+        match self {
+            Self::One(id) | Self::Iterate(id) => id,
+        }
+    }
+}
+
+struct Positionals<'a> {
+    tree: &'a Tree,
+    rest: &'a [NodeId],
+    pending: Vec<&'a [NodeId]>,
+}
+
+impl<'a> Positionals<'a> {
+    fn new(tree: &'a Tree, rest: &'a [NodeId]) -> Self {
+        Self {
+            tree,
+            rest,
+            pending: Vec::new(),
+        }
+    }
+
+    fn display(tree: &'a Tree, value: NodeId) -> Option<&'a [NodeId]> {
+        match tree.node(value) {
+            Node::Tuple { elts, .. } | Node::List { elts, .. } => Some(elts),
+            _ => None,
+        }
+    }
+}
+
+impl Iterator for Positionals<'_> {
+    type Item = Segment;
+
+    fn next(&mut self) -> Option<Segment> {
+        loop {
+            let Some((&node, tail)) = self.rest.split_first() else {
+                self.rest = self.pending.pop()?;
+                continue;
+            };
+            self.rest = tail;
+            let Node::Starred { value, .. } = self.tree.node(node) else {
+                return Some(Segment::One(node));
+            };
+            let Some(inner) = Self::display(self.tree, *value) else {
+                return Some(Segment::Iterate(node));
+            };
+            if !tail.is_empty() {
+                self.pending.push(tail);
+            }
+            self.rest = inner;
+        }
+    }
+}
+
+enum Display {
+    List,
+    Tuple,
 }
 
 enum Place {
@@ -1215,13 +1286,13 @@ impl<'a> Builder<'a> {
                 rows.push((Pass::Positional, self.expression(argument)));
                 continue;
             };
-            if let Node::Tuple { elts, .. } | Node::List { elts, .. } = self.tree.node(*value)
-                && !elts
-                    .iter()
-                    .any(|&id| matches!(self.tree.node(id), Node::Starred { .. }))
+            // Preflight syntax only. An opaque inner spread must run at
+            // its own site, before the call expands the outer container.
+            if let Some(elts) = Positionals::display(self.tree, *value)
+                && Positionals::new(self.tree, elts).all(|s| matches!(s, Segment::One(_)))
             {
-                for &item in elts {
-                    rows.push((Pass::Positional, self.expression(item)));
+                for item in Positionals::new(self.tree, elts) {
+                    rows.push((Pass::Positional, self.expression(item.node())));
                 }
             } else {
                 rows.push((Pass::Star, self.expression(*value)));
@@ -2398,19 +2469,8 @@ impl<'a> Builder<'a> {
                 self.hashed(&parts, table);
                 table
             }
-            Node::List { elts, .. } => self.display("list", elts),
-            Node::Tuple { elts, .. } => {
-                let site = match elts
-                    .iter()
-                    .position(|&id| matches!(self.tree.node(id), Node::Starred { .. }))
-                {
-                    None => Site::Tuple,
-                    Some(0) => Site::Container,
-                    Some(_) => Site::TupleHead,
-                };
-                let parts = self.expressions(elts.iter().copied());
-                self.allocate_container("tuple", &parts, site)
-            }
+            Node::List { elts, .. } => self.display(Display::List, elts),
+            Node::Tuple { elts, .. } => self.display(Display::Tuple, elts),
             Node::ListComp { elt, generators } => {
                 self.comprehension(node, "list", &[*elt], generators)
             }
@@ -2546,9 +2606,46 @@ impl<'a> Builder<'a> {
         Operand::Emitted(value)
     }
 
-    fn display(&mut self, kind: &str, elements: &[NodeId]) -> u32 {
-        let parts = self.expressions(elements.iter().copied());
-        self.container(kind, &parts)
+    /// A list has fixed positions at the first read only if there
+    /// is no intervening use of its identity. Even another assignment
+    /// target can publish or mutate it before destructuring.
+    fn immediately_unpacked(&self) -> bool {
+        let Some(parent) = self.tree.parent(self.at) else {
+            return false;
+        };
+        let Node::Assign { targets, value, .. } = self.tree.node(parent) else {
+            return false;
+        };
+        *value == self.at
+            && matches!(&targets[..], [target] if matches!(
+                self.tree.node(*target),
+                Node::Tuple { .. } | Node::List { .. }
+            ))
+    }
+
+    fn display(&mut self, kind: Display, elements: &[NodeId]) -> u32 {
+        let mut parts = Vec::with_capacity(elements.len());
+        let mut first_spread = None;
+        for segment in Positionals::new(self.tree, elements) {
+            if matches!(segment, Segment::Iterate(_)) {
+                first_spread.get_or_insert(parts.len());
+            }
+            parts.push(self.expression(segment.node()));
+        }
+        match kind {
+            Display::Tuple => {
+                let site = match first_spread {
+                    None => Site::Tuple,
+                    Some(0) => Site::Container,
+                    Some(_) => Site::TupleHead,
+                };
+                self.allocate_container("tuple", &parts, site)
+            }
+            Display::List if first_spread.is_none() && self.immediately_unpacked() => {
+                self.allocate_container("list", &parts, Site::ImmediateList)
+            }
+            Display::List => self.container("list", &parts),
+        }
     }
 }
 
