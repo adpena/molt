@@ -613,7 +613,8 @@ pub const GENERATED_OBJECT_ABI_FACTS: GeneratedObjectAbiFacts = GeneratedObjectA
 pub const RUNTIME_CALLABLE_KEY_SCHEME: u64 = runtime_callable_key("molt_func_new_builtin");
 
 /// `GENERATED_OBJECT_ABI_SYMBOL_PREFIX`, the fingerprint in 16 hexadecimal
-/// digits, `_` and the execution mode. This is the only place that names it.
+/// digits, `_` and the execution mode. Only this function owns that shape: the
+/// driver finds a witness by the prefix alone.
 const fn generated_object_abi_symbol_bytes<const LEN: usize>(mode: &str) -> [u8; LEN] {
     let prefix = GENERATED_OBJECT_ABI_SYMBOL_PREFIX.as_bytes();
     let mode = mode.as_bytes();

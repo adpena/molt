@@ -1710,8 +1710,9 @@ def _native_archive_global_symbol_sets(
     return facts.symbol_sets()
 
 
+# molt-codegen-abi owns what follows the prefix; here it is any C identifier.
 _GENERATED_OBJECT_ABI_SYMBOL = re.compile(
-    re.escape(GENERATED_OBJECT_ABI_SYMBOL_PREFIX) + r"[0-9a-f]{16}_[a-z_]+"
+    rf"{re.escape(GENERATED_OBJECT_ABI_SYMBOL_PREFIX)}\w+", re.ASCII
 )
 
 

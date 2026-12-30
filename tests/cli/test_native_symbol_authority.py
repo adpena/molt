@@ -54,7 +54,8 @@ _COMMANDS = CommandExecutor.for_file(__file__, stem="MOLT_PYTEST")
 
 def test_generated_object_abi_mismatch_names_both_sides(tmp_path: Path) -> None:
     prefix = GENERATED_OBJECT_ABI_SYMBOL_PREFIX
-    provided, needed = (f"{prefix}{digit * 16}_gil" for digit in "12")
+    # Only the prefix is shared with molt-codegen-abi, not the rest of the name.
+    provided, needed = f"{prefix}1_gil", f"{prefix}Other"
     runtime = tmp_path / "runtime.o"
     runtime.write_bytes(
         wasm_exporting_i64_unary_symbols(
