@@ -4125,3 +4125,52 @@ fn image_finder_hides_a_package_of_another_version() {
         }
     });
 }
+
+/// The directory of the script is first and the one of the stdlib last, and no
+/// directory comes twice. A package gives the directory that holds it.
+#[test]
+fn search_path_has_each_directory_once_in_order() {
+    use crate::builtins::platform::search_path;
+    let file = RegistryFlag::HasBody.mask() | RegistryFlag::HasLocation.mask();
+    let package = file | RegistryFlag::Package.mask();
+    let stdlib = file | RegistryFlag::StdlibProvider.mask();
+    let rows = [
+        ("__main__", RegistryKind::Source, file, "/app/bin/tool.py"),
+        (
+            "abacus",
+            RegistryKind::Source,
+            package,
+            "/second/abacus/__init__.py",
+        ),
+        (
+            "abacus.bead",
+            RegistryKind::Source,
+            file,
+            "/second/abacus/bead.py",
+        ),
+        ("helper", RegistryKind::Source, file, "/app/bin/helper.py"),
+        (
+            "json",
+            RegistryKind::Source,
+            stdlib,
+            "/__molt__/stdlib/json.py",
+        ),
+        (
+            "sys",
+            RegistryKind::RuntimeBuiltin,
+            stdlib,
+            "/__molt__/stdlib/sys.py",
+        ),
+    ];
+    let registry = registry_of_files(&rows);
+    let roots = ["/roots/extra", "/second"].map(str::to_owned);
+    assert_eq!(
+        search_path(Some(&registry), &roots),
+        ["/app/bin", "/second", "/roots/extra", "/__molt__/stdlib"]
+    );
+    assert_eq!(
+        search_path(Some(&registry), &[]),
+        ["/app/bin", "/second", "/__molt__/stdlib"]
+    );
+    assert_eq!(search_path(None, &roots), roots);
+}

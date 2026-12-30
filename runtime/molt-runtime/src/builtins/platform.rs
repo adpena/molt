@@ -228,7 +228,16 @@ pub(crate) fn startup_executable(py: &PyToken<'_>) -> Option<Vec<u8>> {
 /// with the one of the script first, the runtime source roots, and the logical
 /// directory of the stdlib.
 pub(crate) fn startup_sys_path(py: &PyToken<'_>) -> Vec<String> {
-    let registry = crate::builtins::module_table::module_registry();
+    search_path(
+        crate::builtins::module_table::module_registry(),
+        &sys_bootstrap_state_from_module_file(py, None).module_roots_entries,
+    )
+}
+
+pub(crate) fn search_path(
+    registry: Option<&crate::builtins::module_table::ModuleRegistry>,
+    roots: &[String],
+) -> Vec<String> {
     let mut paths = Vec::new();
     let mut seen = HashSet::new();
     for directory in registry
@@ -237,8 +246,8 @@ pub(crate) fn startup_sys_path(py: &PyToken<'_>) -> Vec<String> {
     {
         append_unique_path_hashed(&mut paths, &mut seen, directory);
     }
-    for root in sys_bootstrap_state_from_module_file(py, None).module_roots_entries {
-        append_unique_path_hashed(&mut paths, &mut seen, &root);
+    for root in roots {
+        append_unique_path_hashed(&mut paths, &mut seen, root);
     }
     if let Some(stdlib) = registry.and_then(|registry| registry.stdlib_directory()) {
         append_unique_path_hashed(&mut paths, &mut seen, stdlib);
