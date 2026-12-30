@@ -566,10 +566,6 @@ class ClassDefVisitorMixin(ClassMethodCompilationMixin):
         )
 
         type_param_vals, type_param_map = self._emit_type_params_values(node)
-        if type_param_map:
-            merged = dict(self.type_parameter_bindings)
-            merged.update(type_param_map)
-            self.type_parameter_bindings = merged
 
         base_vals: list[MoltValue] = []
         # Each base resolves through binding flow to a class statement or a
@@ -586,8 +582,6 @@ class ClassDefVisitorMixin(ClassMethodCompilationMixin):
                 ast.Tuple(elts=node.bases, ctx=ast.Load()), node
             )
             prev_base_in_annotation = self.in_annotation
-            if type_param_map:
-                self.in_annotation = True
             try:
                 expanded_bases = self.visit(bases_expression)
             finally:
@@ -600,8 +594,6 @@ class ClassDefVisitorMixin(ClassMethodCompilationMixin):
         elif node.bases:
             for base_expr in node.bases:
                 prev_base_in_annotation = self.in_annotation
-                if type_param_map:
-                    self.in_annotation = True
                 try:
                     base_val = self.visit(base_expr)
                 finally:
@@ -1363,9 +1355,6 @@ class ClassDefVisitorMixin(ClassMethodCompilationMixin):
                     # Class directives belong to this namespace, never to the
                     # enclosing function frame used to lower its body.
                     continue
-                if isinstance(item, ast.TypeAlias):
-                    self.visit_TypeAlias(item)
-                    continue
                 if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     self.visit(item)
                     continue
@@ -1628,23 +1617,6 @@ class ClassDefVisitorMixin(ClassMethodCompilationMixin):
         # Static and dynamic construction return a value. Dataclass rebuilding
         # and ordinary decorators transform it before the defining scope sees
         # one final binding, including custom class namespace mappings.
-        if type_param_vals:
-            self._emit_attach_type_params(class_val, type_param_vals)
-            class_getitem = self._emit_module_attr_get_on(
-                "typing", "_molt_class_getitem"
-            )
-            wrapped = MoltValue(self.next_var(), type_hint="classmethod")
-            self.emit(
-                MoltOp(kind="CLASSMETHOD_NEW", args=[class_getitem], result=wrapped)
-            )
-            self.emit(
-                MoltOp(
-                    kind="SETATTR_GENERIC_OBJ",
-                    args=[class_val, "__class_getitem__", wrapped],
-                    result=MoltValue("none"),
-                )
-            )
-
         init_proposal_owner = None
         if init_options is not None and init_options["init"]:
             if (

@@ -317,28 +317,8 @@ pub(crate) fn parse_time_seconds(_py: &PyToken<'_>, secs_bits: u64) -> Result<i6
         let secs = i64::try_from(secs).unwrap_or(i64::MAX);
         return Ok(secs);
     }
-    let Some(val) = to_f64(obj) else {
-        let type_name = class_name_for_error(type_of_bits(_py, secs_bits));
-        let msg = format!("an integer is required (got type {type_name})");
-        return Err(raise_exception::<_>(_py, BuiltinExc::TypeError, &msg));
-    };
-    if !val.is_finite() {
-        return Err(raise_exception::<_>(
-            _py,
-            BuiltinExc::OverflowError,
-            "timestamp out of range for platform time_t",
-        ));
-    }
-    let secs = val.trunc();
-    let (min, max) = time_t_bounds();
-    if secs < min as f64 || secs > max as f64 {
-        return Err(raise_exception::<_>(
-            _py,
-            BuiltinExc::OverflowError,
-            "timestamp out of range for platform time_t",
-        ));
-    }
-    Ok(secs as i64)
+    use crate::builtins::pytime::{PyTimeRound, time_t_from_object};
+    time_t_from_object(_py, secs_bits, PyTimeRound::Floor)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -641,19 +621,10 @@ pub(crate) fn parse_timegm_tuple(
         let mut vals = [0i64; 6];
         for (idx, slot) in vals.iter_mut().enumerate() {
             let bits = elems[idx];
-            let Some(val) = to_i64(obj_from_bits(bits)) else {
-                let type_name = class_name_for_error(type_of_bits(_py, bits));
-                let msg = format!("an integer is required (got type {type_name})");
-                return Err(raise_exception::<_>(_py, BuiltinExc::TypeError, &msg));
+            let Some(val) = crate::builtins::numbers::index_c_int_from_obj(_py, bits) else {
+                return Err(MoltObject::none().bits());
             };
-            if val < i32::MIN as i64 || val > i32::MAX as i64 {
-                return Err(raise_exception::<_>(
-                    _py,
-                    BuiltinExc::OverflowError,
-                    "timegm(): argument out of range",
-                ));
-            }
-            *slot = val;
+            *slot = i64::from(val);
         }
         Ok((
             vals[0] as i32,

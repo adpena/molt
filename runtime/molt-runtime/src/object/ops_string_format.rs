@@ -1,5 +1,7 @@
 use super::*;
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::object::ops_format::{
     FormatOutput, FormatParseError, FormatWriter, parse_format_integer,
 };
@@ -626,7 +628,7 @@ pub(crate) fn molt_string_format_attached_body(
         else {
             let message = format!(
                 "__format__() argument must be str, not {}",
-                type_name(_py, spec_obj)
+                object_type_name(_py, TypeNameForm::BadArgument, spec_obj.bits())
             );
             return raise_exception::<_>(_py, BuiltinExc::TypeError, &message);
         };

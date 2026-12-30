@@ -5,6 +5,8 @@
 
 use super::*;
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::{class_type_name, object_type_name};
 use crate::runtime_flags::{self, RuntimeFlag};
 use molt_codegen_abi::{
     AnextDefaultPayload, AnextDefaultPhase, AsyncSleepPayload, AsyncSleepPhase, IoWaitPayload,
@@ -22,7 +24,7 @@ pub(crate) fn molt_future_poll_fn_attached_body(_py: &crate::PyToken<'_>, future
                 eprintln!(
                     "Molt awaitable debug: bits=0x{:x} type={}",
                     future_bits,
-                    type_name(_py, obj)
+                    object_type_name(_py, TypeNameForm::TpName, obj.bits())
                 );
             }
             raise_exception::<()>(_py, BuiltinExc::TypeError, "object is not awaitable");
@@ -37,13 +39,14 @@ pub(crate) fn molt_future_poll_fn_attached_body(_py: &crate::PyToken<'_>, future
                     if object_type_id(ptr) == TYPE_ID_OBJECT {
                         let class_bits = object_class_bits(ptr);
                         if class_bits != 0 {
-                            class_name = Some(class_name_for_error(class_bits));
+                            class_name =
+                                Some(class_type_name(_py, TypeNameForm::TpName, class_bits));
                         }
                     }
                     eprintln!(
                         "Molt awaitable debug: bits=0x{:x} type={} class={} poll=0x0 state={} size={}",
                         future_bits,
-                        type_name(_py, obj),
+                        object_type_name(_py, TypeNameForm::TpName, obj.bits()),
                         class_name.as_deref().unwrap_or("-"),
                         crate::object::object_state(ptr),
                         crate::object::total_size_from_header(ptr)
@@ -138,7 +141,7 @@ fn poll_future_value(_py: &PyToken<'_>, future_bits: u64) -> i64 {
             eprintln!(
                 "Molt awaitable debug: poll bits=0x{:x} type={}",
                 future_bits,
-                type_name(_py, obj)
+                object_type_name(_py, TypeNameForm::TpName, obj.bits())
             );
         }
         raise_exception::<i64>(_py, BuiltinExc::TypeError, "object is not awaitable");
@@ -153,13 +156,13 @@ fn poll_future_value(_py: &PyToken<'_>, future_bits: u64) -> i64 {
                 if object_type_id(ptr) == TYPE_ID_OBJECT {
                     let class_bits = object_class_bits(ptr);
                     if class_bits != 0 {
-                        class_name = Some(class_name_for_error(class_bits));
+                        class_name = Some(class_type_name(_py, TypeNameForm::TpName, class_bits));
                     }
                 }
                 eprintln!(
                     "Molt awaitable debug: poll bits=0x{:x} type={} class={} poll=0x0 state={} size={}",
                     future_bits,
-                    type_name(_py, obj),
+                    object_type_name(_py, TypeNameForm::TpName, obj.bits()),
                     class_name.as_deref().unwrap_or("-"),
                     crate::object::object_state(ptr),
                     crate::object::total_size_from_header(ptr)

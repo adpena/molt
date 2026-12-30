@@ -135,7 +135,7 @@ pending test; identity; tag and box; frame access.
 | `op_kinds.toml` | `purity` | Keeps "two reads give the same value". No effect says that: `SplicedFrameSlot` cannot throw or call and is still impure |
 | `op_kinds.toml` | `operand_ownership`, `container_absorb` | `StoreIndex` already says "stores operand 2". Derived from `store` and `retain` |
 | `runtime_abi.toml` | `effects`, 8 rows, read by `call_runtime_facts` and the LLVM declarations | Derived when the entry has a body. A claim until then |
-| `runtime_abi.toml` | `runtime_roots`, 15 rows, 11 modules | Stays. It is an import edge of the entry, in every run |
+| `runtime_abi.toml` | `runtime_roots`, 23 rows, 26 modules | Stays. It is an import edge of the entry, in every run |
 | `manifest.pyi` | `release-observer` | Derived from `release` when the entry has a body |
 
 22 opcodes have a TIR body today. 21 of them have fast arms and a last arm that calls the runtime. That
@@ -1103,7 +1103,8 @@ sources, with no sealed state.
 - This is 31 to 35 times faster, not three orders. A user program added to a sealed Lib in memory took 1.3 to
   2.5 ms. That number leaves out the load of the sealed state, which no one has measured.
 - The product alone lists 348 generator expressions. The solver analyses them inside their owner. It also lists
-  two bodies of `string.templatelib`, which CPython does not enter here. I did not find what roots that module.
+  two bodies of `string.templatelib`, which CPython does not enter here. The scan of a template string imported
+  that module, and `annotationlib` makes one. HF-1552 removes that edge.
 - **The product misses bodies that CPython enters.** `json.dump` to a stream and `Path.rglob` enter
   `_iterencode`, `_iterencode_dict`, `_iterencode_list` and `glob`'s `select_recursive_step`. In a program of eleven
   lines, `yield from second()` loses `second` and the helper `_leaf` that it calls. The solver has the first four. It has not run the last program.

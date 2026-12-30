@@ -5,6 +5,8 @@
 //! `extern "C"` imports and they are resolved at link time.
 
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::*;
 use molt_runtime_capi::{BufferAcquireError, ByteInput};
 
@@ -40,7 +42,7 @@ fn regex_subject_buffer<T>(
         Err(BufferAcquireError::Preparation) => None,
         Err(BufferAcquireError::Exporter) => {
             crate::builtins::exceptions::with_saved_raised_exception(py, || {
-                let name = crate::object::ops::protocol_type_name(py, subject_bits, 200);
+                let name = object_type_name(py, TypeNameForm::TpName200, subject_bits);
                 raise_exception::<()>(
                     py,
                     BuiltinExc::TypeError,

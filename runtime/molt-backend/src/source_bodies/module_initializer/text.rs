@@ -74,7 +74,7 @@ pub fn lower_text(
     let Node::Module { body } = tree.node(Tree::ROOT) else {
         return Err(unopened(BodyRefusal::syntax(tree, Tree::ROOT)));
     };
-    let layout = source
+    let mut layout = source
         .code_name_layout(Tree::ROOT)
         .ok_or_else(|| unopened(BodyRefusal::MissingCodeLayout))?;
     let declaration = CompiledDeclaration {
@@ -87,6 +87,8 @@ pub fn lower_text(
         varkw: false,
         future_annotations: source.future_annotations(),
         module_scope: true,
+        type_parameters: false,
+        nested: false,
         method: false,
         has_docstring: false,
         name: "<module>",
@@ -156,7 +158,6 @@ pub fn lower_text(
         frame_locals_exposed: source.target().minor() >= 13 && input.frame_locals_may_be_written,
         declarations: &mut declarations,
     });
-    emit.module_code = Some(&layout);
     let result = match (mode, body.as_ref()) {
         (TextMode::Eval, &[statement]) if let Node::Expr { value } = tree.node(statement) => {
             let value = *value;
@@ -168,7 +169,7 @@ pub fn lower_text(
         (TextMode::Eval, _) => return Err(unopened(BodyRefusal::syntax(tree, Tree::ROOT))),
         (TextMode::Exec, statements) => {
             let globals = emit.runtime_call(RuntimeFn::GlobalsBuiltin, [], None);
-            emit.open_annotations(&namespace, globals, &layout);
+            emit.open_annotations(&namespace, globals, &mut layout);
             let mut statements = statements;
             if let Some((&first, rest)) = statements.split_first()
                 && let Some(doc) = tree.statement_docstring(first)

@@ -1,7 +1,8 @@
 use super::*;
 use crate::BuiltinExc;
 use crate::RuntimeName;
-use crate::object::{ClassEdgeOwnership, object_init_class_edge_unpublished};
+use crate::TypeNameForm;
+use crate::builtins::type_names::{class_type_name, object_type_name};
 
 #[derive(Clone, Copy)]
 enum SuperConstructionMode {
@@ -48,9 +49,10 @@ fn super_receiver_class(_py: &PyToken<'_>, type_bits: u64, obj_bits: u64) -> Opt
     // receiver's class again; diagnostics below observe that later boundary.
     dec_ref_bits(_py, claimed_class);
     let message = if crate::object::ops_sys::runtime_target_at_least(_py, 3, 13) {
-        let owner = crate::builtins::classes::class_tp_name_text(_py, type_bits);
-        let received = crate::builtins::classes::class_tp_name_text(
+        let owner = class_type_name(_py, TypeNameForm::TpName200, type_bits);
+        let received = class_type_name(
             _py,
+            TypeNameForm::TpName200,
             if obj_is_type {
                 obj_bits
             } else {
@@ -69,51 +71,251 @@ fn super_receiver_class(_py: &PyToken<'_>, type_bits: u64, obj_bits: u64) -> Opt
     None
 }
 
-fn super_construct(
-    _py: &PyToken<'_>,
+/// The fields of a super object, each word owned until `store` or `allocate`
+/// hands it over. An object that `super.__new__` made has three `None` words.
+struct SuperFields<'a, 'py> {
+    py: &'a PyToken<'py>,
     type_bits: u64,
-    obj_bits: u64,
-    mode: SuperConstructionMode,
-) -> u64 {
-    let type_obj = obj_from_bits(type_bits);
-    if !type_obj
-        .as_ptr()
-        .is_some_and(|ptr| unsafe { object_type_id(ptr) == TYPE_ID_TYPE })
-    {
-        let got = type_name(_py, type_obj);
-        let (exception, message) = match mode {
-            SuperConstructionMode::Explicit => (
-                BuiltinExc::TypeError,
-                format!("super() argument 1 must be a type, not {got}"),
-            ),
-            SuperConstructionMode::Implicit => (
-                BuiltinExc::RuntimeError,
-                format!("super(): __class__ is not a type ({got})"),
-            ),
-        };
-        return raise_exception::<_>(_py, exception, &message);
+    receiver: u64,
+    receiver_class: u64,
+}
+
+impl Drop for SuperFields<'_, '_> {
+    fn drop(&mut self) {
+        for bits in [self.type_bits, self.receiver, self.receiver_class] {
+            dec_ref_bits(self.py, bits);
+        }
     }
-    // None is the unbound form for explicit and implicit construction alike.
-    let obj_bits = if obj_bits == 0 {
-        MoltObject::none().bits()
-    } else {
-        obj_bits
-    };
-    let receiver_class = if obj_from_bits(obj_bits).is_none() {
-        MoltObject::none().bits()
-    } else {
-        let Some(receiver_class) = super_receiver_class(_py, type_bits, obj_bits) else {
-            return MoltObject::none().bits();
+}
+
+impl<'a, 'py> SuperFields<'a, 'py> {
+    /// `super_init_impl`: check the class and the receiver.
+    fn resolve(
+        py: &'a PyToken<'py>,
+        type_bits: u64,
+        obj_bits: u64,
+        mode: SuperConstructionMode,
+    ) -> Option<Self> {
+        let type_obj = obj_from_bits(type_bits);
+        if !type_obj
+            .as_ptr()
+            .is_some_and(|ptr| unsafe { object_type_id(ptr) == TYPE_ID_TYPE })
+        {
+            let got = object_type_name(py, TypeNameForm::TpName200, type_obj.bits());
+            let (exception, message) = match mode {
+                SuperConstructionMode::Explicit => (
+                    BuiltinExc::TypeError,
+                    format!("super() argument 1 must be a type, not {got}"),
+                ),
+                SuperConstructionMode::Implicit => (
+                    BuiltinExc::RuntimeError,
+                    format!("super(): __class__ is not a type ({got})"),
+                ),
+            };
+            return raise_exception(py, exception, &message);
+        }
+        // None is the unbound form for explicit and implicit construction alike.
+        let none = MoltObject::none().bits();
+        let receiver = if obj_bits == 0 { none } else { obj_bits };
+        let receiver_class = if obj_from_bits(receiver).is_none() {
+            none
+        } else {
+            super_receiver_class(py, type_bits, receiver)?
         };
-        receiver_class
-    };
-    let ptr = alloc_super_obj(_py, type_bits, obj_bits, receiver_class);
-    dec_ref_bits(_py, receiver_class);
-    if ptr.is_null() {
-        MoltObject::none().bits()
-    } else {
+        inc_ref_bits(py, type_bits);
+        inc_ref_bits(py, receiver);
+        Some(Self {
+            py,
+            type_bits,
+            receiver,
+            receiver_class,
+        })
+    }
+
+    /// `super_init_without_args`: read the running frame.
+    fn from_current_frame(py: &'a PyToken<'py>) -> Option<Self> {
+        use crate::builtins::frames::{
+            PythonArgumentZero, frame_argument_zero, frame_python_context_snapshot,
+        };
+        use crate::builtins::methods::is_missing_bits;
+        let frame = frame_python_context_snapshot(py);
+        let argument_item = match frame.context.argument_zero {
+            PythonArgumentZero::NoArgument => {
+                return raise_exception(py, BuiltinExc::RuntimeError, "super(): no arguments");
+            }
+            PythonArgumentZero::Value(_) | PythonArgumentZero::Home => None,
+            PythonArgumentZero::Cell(bits) => Some(unsafe {
+                crate::object::cells::pin_cell_value(
+                    py,
+                    obj_from_bits(bits)
+                        .as_ptr()
+                        .expect("validated frame argument cell"),
+                )
+            }),
+        };
+        // A synchronous frame's home is the only owner of its argument zero: read
+        // it now, as CPython reads `localsplus[0]`, and own it until the super
+        // object holds its own reference.
+        let home_argument = match frame.context.argument_zero {
+            PythonArgumentZero::Home => match frame_argument_zero(py) {
+                Ok(argument) => argument,
+                Err(()) => return None,
+            },
+            _ => None,
+        };
+        let release_home = |py: &PyToken<'_>| {
+            if let Some(bits) = home_argument {
+                dec_ref_bits(py, bits);
+            }
+        };
+        let argument_bits = match frame.context.argument_zero {
+            PythonArgumentZero::Value(bits) => Some(bits),
+            PythonArgumentZero::Cell(_) => argument_item.as_ref().map(|item| item.bits()),
+            PythonArgumentZero::Home => home_argument,
+            PythonArgumentZero::NoArgument => unreachable!(),
+        };
+        let Some(argument_bits) = argument_bits.filter(|bits| !is_missing_bits(py, *bits)) else {
+            release_home(py);
+            return raise_exception(py, BuiltinExc::RuntimeError, "super(): arg[0] deleted");
+        };
+        let Some(cell_bits) = frame.context.class_cell_bits else {
+            release_home(py);
+            return raise_exception(
+                py,
+                BuiltinExc::RuntimeError,
+                "super(): __class__ cell not found",
+            );
+        };
+        let class_item = unsafe {
+            crate::object::cells::pin_cell_value(
+                py,
+                obj_from_bits(cell_bits)
+                    .as_ptr()
+                    .expect("validated frame class cell"),
+            )
+        };
+        if is_missing_bits(py, class_item.bits()) {
+            release_home(py);
+            return raise_exception(
+                py,
+                BuiltinExc::RuntimeError,
+                "super(): empty __class__ cell",
+            );
+        }
+        let result = Self::resolve(
+            py,
+            class_item.bits(),
+            argument_bits,
+            SuperConstructionMode::Implicit,
+        );
+        release_home(py);
+        result
+    }
+
+    /// The arguments of `super(...)` and of `super.__init__`.
+    fn from_call(py: &'a PyToken<'py>, args: &[u64], has_keywords: bool) -> Option<Self> {
+        if has_keywords {
+            return raise_exception(
+                py,
+                BuiltinExc::TypeError,
+                "super() takes no keyword arguments",
+            );
+        }
+        let none = MoltObject::none().bits();
+        match *args {
+            [] => Self::from_current_frame(py),
+            [class] => Self::resolve(py, class, none, SuperConstructionMode::Explicit),
+            [class, object] => Self::resolve(py, class, object, SuperConstructionMode::Explicit),
+            _ => raise_exception(
+                py,
+                BuiltinExc::TypeError,
+                &format!("super() expected at most 2 arguments, got {}", args.len()),
+            ),
+        }
+    }
+
+    fn allocate(self) -> u64 {
+        let none = MoltObject::none().bits();
+        let ptr = alloc_super_obj(self.py, none, none, none);
+        if ptr.is_null() {
+            return none;
+        }
+        unsafe { self.store(ptr) };
         MoltObject::from_ptr(ptr).bits()
     }
+
+    /// Give the words to `object` and take its old ones, which drop here.
+    unsafe fn store(mut self, object: *mut u8) {
+        // SAFETY: the caller admitted a live super object; no Python code runs
+        // between the reads and the writes.
+        let payload = unsafe { &mut *object.cast::<molt_codegen_abi::SuperPayload>() };
+        std::mem::swap(&mut payload.type_bits, &mut self.type_bits);
+        std::mem::swap(&mut payload.receiver, &mut self.receiver);
+        std::mem::swap(&mut payload.receiver_class, &mut self.receiver_class);
+    }
+}
+
+fn super_object(fields: Option<SuperFields<'_, '_>>) -> u64 {
+    fields.map_or_else(|| MoltObject::none().bits(), SuperFields::allocate)
+}
+
+/// `super.__new__`: an unbound object. It reads no argument but the class.
+pub(crate) extern "C" fn super_new(__context: u64, args: u64, kwargs: u64) -> u64 {
+    let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
+
+    crate::with_attached_entry_nopanic!(__attached_py, py, {
+        let none = MoltObject::none().bits();
+        let Some(call) =
+            crate::builtins::native_arguments::NativeArguments::read(py, "super", args, kwargs)
+        else {
+            return none;
+        };
+        let declaring = builtin_classes(py).super_type;
+        if super::native_constructors::exact_receiver(py, &call, declaring).is_none() {
+            return none;
+        }
+        let ptr = alloc_super_obj(py, none, none, none);
+        if ptr.is_null() {
+            none
+        } else {
+            MoltObject::from_ptr(ptr).bits()
+        }
+    })
+}
+
+pub(crate) extern "C" fn super_init(__context: u64, args: u64, kwargs: u64) -> u64 {
+    let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
+
+    crate::with_attached_entry_nopanic!(__attached_py, py, {
+        let none = MoltObject::none().bits();
+        let Some(call) =
+            crate::builtins::native_arguments::NativeArguments::read(py, "super", args, kwargs)
+        else {
+            return none;
+        };
+        let Some(receiver) = call.receiver(py) else {
+            return none;
+        };
+        let Some(object) = obj_from_bits(receiver)
+            .as_ptr()
+            .filter(|&ptr| unsafe { object_type_id(ptr) == crate::TYPE_ID_SUPER })
+        else {
+            return raise_exception(
+                py,
+                BuiltinExc::TypeError,
+                &format!(
+                    "descriptor '__init__' requires a 'super' object but received a '{}'",
+                    object_type_name(py, TypeNameForm::TpName100, receiver)
+                ),
+            );
+        };
+        if let Some(fields) =
+            SuperFields::from_call(py, call.values(), !call.keyword_view().is_empty())
+        {
+            unsafe { fields.store(object) };
+        }
+        none
+    })
 }
 
 pub(crate) fn molt_super_new_attached_body(
@@ -122,122 +324,24 @@ pub(crate) fn molt_super_new_attached_body(
     obj_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        super_construct(_py, type_bits, obj_bits, SuperConstructionMode::Explicit)
+        super_object(SuperFields::resolve(
+            _py,
+            type_bits,
+            obj_bits,
+            SuperConstructionMode::Explicit,
+        ))
     })
 }
 
-pub(crate) fn super_from_current_frame(_py: &PyToken<'_>) -> u64 {
-    use crate::builtins::frames::{
-        PythonArgumentZero, frame_argument_zero, frame_python_context_snapshot,
-    };
-    use crate::builtins::methods::is_missing_bits;
-    let frame = frame_python_context_snapshot(_py);
-    let argument_item = match frame.context.argument_zero {
-        PythonArgumentZero::NoArgument => {
-            return raise_exception::<_>(_py, BuiltinExc::RuntimeError, "super(): no arguments");
-        }
-        PythonArgumentZero::Value(_) | PythonArgumentZero::Home => None,
-        PythonArgumentZero::Cell(bits) => Some(unsafe {
-            crate::object::cells::pin_cell_value(
-                _py,
-                obj_from_bits(bits)
-                    .as_ptr()
-                    .expect("validated frame argument cell"),
-            )
-        }),
-    };
-    // A synchronous frame's home is the only owner of its argument zero: read
-    // it now, as CPython reads `localsplus[0]`, and own it until the super
-    // object holds its own reference.
-    let home_argument = match frame.context.argument_zero {
-        PythonArgumentZero::Home => match frame_argument_zero(_py) {
-            Ok(argument) => argument,
-            Err(()) => return MoltObject::none().bits(),
-        },
-        _ => None,
-    };
-    let release_home = |py: &PyToken<'_>| {
-        if let Some(bits) = home_argument {
-            dec_ref_bits(py, bits);
-        }
-    };
-    let argument_bits = match frame.context.argument_zero {
-        PythonArgumentZero::Value(bits) => Some(bits),
-        PythonArgumentZero::Cell(_) => argument_item.as_ref().map(|item| item.bits()),
-        PythonArgumentZero::Home => home_argument,
-        PythonArgumentZero::NoArgument => unreachable!(),
-    };
-    let Some(argument_bits) = argument_bits.filter(|bits| !is_missing_bits(_py, *bits)) else {
-        release_home(_py);
-        return raise_exception::<_>(_py, BuiltinExc::RuntimeError, "super(): arg[0] deleted");
-    };
-    let Some(cell_bits) = frame.context.class_cell_bits else {
-        release_home(_py);
-        return raise_exception::<_>(
-            _py,
-            BuiltinExc::RuntimeError,
-            "super(): __class__ cell not found",
-        );
-    };
-    let class_item = unsafe {
-        crate::object::cells::pin_cell_value(
-            _py,
-            obj_from_bits(cell_bits)
-                .as_ptr()
-                .expect("validated frame class cell"),
-        )
-    };
-    if is_missing_bits(_py, class_item.bits()) {
-        release_home(_py);
-        return raise_exception::<_>(
-            _py,
-            BuiltinExc::RuntimeError,
-            "super(): empty __class__ cell",
-        );
-    }
-    let result = super_construct(
-        _py,
-        class_item.bits(),
-        argument_bits,
-        SuperConstructionMode::Implicit,
-    );
-    release_home(_py);
-    result
-}
-
 pub(crate) fn molt_super_from_frame_attached_body(_py: &crate::PyToken<'_>) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, { super_from_current_frame(_py) })
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        super_object(SuperFields::from_current_frame(_py))
+    })
 }
 
 /// One arity/keyword and frame-observation authority for all builtin call transports.
 pub(crate) fn super_call(_py: &PyToken<'_>, args: &[u64], has_keywords: bool) -> u64 {
-    if has_keywords {
-        return raise_exception::<_>(
-            _py,
-            BuiltinExc::TypeError,
-            "super() takes no keyword arguments",
-        );
-    }
-    match args {
-        [] => super_from_current_frame(_py),
-        [type_bits] => super_construct(
-            _py,
-            *type_bits,
-            MoltObject::none().bits(),
-            SuperConstructionMode::Explicit,
-        ),
-        [type_bits, obj_bits] => {
-            super_construct(_py, *type_bits, *obj_bits, SuperConstructionMode::Explicit)
-        }
-        _ => raise_exception::<_>(
-            _py,
-            BuiltinExc::TypeError,
-            &molt_obj_model::argument_diagnostics::ArgumentDiagnostics {
-                function: Some("super()"),
-            }
-            .positional_range(0, 2, args.len()),
-        ),
-    }
+    super_object(SuperFields::from_call(_py, args, has_keywords))
 }
 
 pub(crate) fn molt_generic_alias_new_attached_body(
@@ -245,31 +349,38 @@ pub(crate) fn molt_generic_alias_new_attached_body(
     origin_bits: u64,
     args_bits: u64,
 ) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        // CPython's Py_GenericAlias keeps a tuple argument (a tuple subclass
-        // too) as the same object and packs any other value in a 1-tuple.
-        let args_is_tuple = obj_from_bits(args_bits)
-            .as_ptr()
-            .is_some_and(|ptr| unsafe { object_type_id(ptr) } == TYPE_ID_TUPLE);
-        let args_tuple_bits = if args_is_tuple {
-            inc_ref_bits(_py, args_bits);
-            args_bits
-        } else {
-            let tuple_ptr = alloc_tuple(_py, &[args_bits]);
-            if tuple_ptr.is_null() {
-                return MoltObject::none().bits();
-            }
-            MoltObject::from_ptr(tuple_ptr).bits()
-        };
-        let ptr = alloc_generic_alias(_py, origin_bits, args_tuple_bits);
-        // alloc_generic_alias takes its own reference.
-        dec_ref_bits(_py, args_tuple_bits);
-        if ptr.is_null() {
-            MoltObject::none().bits()
-        } else {
-            MoltObject::from_ptr(ptr).bits()
+    crate::with_attached_entry_nopanic!(_py, _py, { new_alias(_py, None, origin_bits, args_bits) })
+}
+
+fn new_alias(py: &PyToken<'_>, class: Option<u64>, origin: u64, args: u64) -> u64 {
+    // CPython's Py_GenericAlias keeps a tuple argument (a tuple subclass
+    // too) as the same object and packs any other value in a 1-tuple.
+    let args_is_tuple = obj_from_bits(args)
+        .as_ptr()
+        .is_some_and(|ptr| unsafe { object_type_id(ptr) } == TYPE_ID_TUPLE);
+    let args = if args_is_tuple {
+        inc_ref_bits(py, args);
+        args
+    } else {
+        let tuple_ptr = alloc_tuple(py, &[args]);
+        if tuple_ptr.is_null() {
+            return MoltObject::none().bits();
         }
-    })
+        MoltObject::from_ptr(tuple_ptr).bits()
+    };
+    let ptr = match class {
+        Some(class) => {
+            crate::object::builders::alloc_generic_alias_subtype(py, class, origin, args)
+        }
+        None => alloc_generic_alias(py, origin, args),
+    };
+    // The alias takes its own reference.
+    dec_ref_bits(py, args);
+    if ptr.is_null() {
+        MoltObject::none().bits()
+    } else {
+        MoltObject::from_ptr(ptr).bits()
+    }
 }
 
 pub(crate) fn molt_generic_alias_mro_entries_attached_body(
@@ -301,6 +412,40 @@ pub(crate) fn molt_generic_alias_mro_entries_attached_body(
                 MoltObject::from_ptr(tuple_ptr).bits()
             }
         }
+    })
+}
+
+/// CPython's `ga_reduce`: `(type, (origin, args))`, and for the starred form
+/// `(next, (iter(alias),))`.
+pub(crate) extern "C" fn generic_alias_reduce(context: u64, alias: u64) -> u64 {
+    use crate::builtins::functions::native_callable::{builtin_call_reduction, call_reduction};
+    let py = unsafe { crate::PyToken::from_attached_context(context) };
+    crate::with_attached_entry_nopanic!(py, py, {
+        let Some(ptr) = obj_from_bits(alias).as_ptr() else {
+            return MoltObject::none().bits();
+        };
+        let owned = |bits| unsafe {
+            molt_runtime_core::ProtectedRuntimeValue::from_owned_bits(py.core_token(), bits)
+        };
+        let [origin, args] = unsafe {
+            [
+                generic_alias_origin_bits(ptr),
+                crate::generic_alias_args_bits(ptr),
+            ]
+        };
+        if !unsafe { crate::object::layout::generic_alias_is_unpacked(ptr) } {
+            return call_reduction(py, type_of_bits(py, alias), &[origin, args]);
+        }
+        let plain = alloc_generic_alias(py, origin, args);
+        if plain.is_null() {
+            return MoltObject::none().bits();
+        }
+        let plain = owned(MoltObject::from_ptr(plain).bits());
+        let iterator = owned(molt_iter_attached_body(py, plain.bits()));
+        if exception_pending(py) {
+            return MoltObject::none().bits();
+        }
+        builtin_call_reduction(py, crate::NameId::Next, &[iterator.bits()])
     })
 }
 
@@ -347,104 +492,17 @@ pub(crate) fn molt_generic_alias_type_new_attached_body(
     args_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let cls_obj = obj_from_bits(cls_bits);
-        let Some(cls_ptr) = cls_obj.as_ptr() else {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::TypeError,
-                "GenericAlias.__new__ expects type",
-            );
-        };
-        unsafe {
-            if object_type_id(cls_ptr) != TYPE_ID_TYPE {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "GenericAlias.__new__ expects type",
-                );
-            }
-        }
-        let builtins = builtin_classes(_py);
-        let is_generic_alias_subtype =
-            cls_bits == builtins.generic_alias || issubclass_bits(cls_bits, builtins.generic_alias);
-        if !is_generic_alias_subtype {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::TypeError,
-                "GenericAlias.__new__ expected GenericAlias subtype",
-            );
+        let declaring = builtin_classes(_py).generic_alias;
+        if crate::builtins::type_ops::native_subtype(_py, declaring, Some(cls_bits)).is_none() {
+            return MoltObject::none().bits();
         }
 
-        let out_bits = molt_generic_alias_new_attached_body(_py, origin_bits, args_bits);
-        if exception_pending(_py) {
-            return MoltObject::none().bits();
-        }
-        let Some(out_ptr) = obj_from_bits(out_bits).as_ptr() else {
-            return out_bits;
-        };
-        unsafe {
-            if !object_init_class_edge_unpublished(
-                _py,
-                out_ptr,
-                cls_bits,
-                ClassEdgeOwnership::Owned,
-            ) {
-                dec_ref_bits(_py, out_bits);
-                return MoltObject::none().bits();
-            }
-        }
-        out_bits
-    })
-}
-
-pub(crate) fn molt_typing_type_param_attached_body(
-    _py: &crate::PyToken<'_>,
-    typevar_ctor_bits: u64,
-    name_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let name_obj = obj_from_bits(name_bits);
-        let Some(name_ptr) = name_obj.as_ptr() else {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::TypeError,
-                "type parameter name must be str",
-            );
-        };
-        unsafe {
-            if object_type_id(name_ptr) != TYPE_ID_STRING {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "type parameter name must be str",
-                );
-            }
-        }
-        let builder_bits = molt_callargs_new_attached_body(_py, 1, 0);
-        if builder_bits == 0 {
-            return MoltObject::none().bits();
-        }
-        unsafe {
-            let _ = molt_callargs_push_pos_attached_body(_py, builder_bits, name_bits);
-        }
-        let typevar_bits = molt_call_bind_attached_body(_py, typevar_ctor_bits, builder_bits);
-        if exception_pending(_py) {
-            return MoltObject::none().bits();
-        }
-        let Some(flag_name_bits) = crate::NameId::PrivatePep695.owned_bits(_py) else {
-            return MoltObject::none().bits();
-        };
-        let _ = molt_set_attr_name_attached_body(
+        new_alias(
             _py,
-            typevar_bits,
-            flag_name_bits,
-            MoltObject::from_bool(true).bits(),
-        );
-        dec_ref_bits(_py, flag_name_bits);
-        if exception_pending(_py) {
-            return MoltObject::none().bits();
-        }
-        typevar_bits
+            (cls_bits != declaring).then_some(cls_bits),
+            origin_bits,
+            args_bits,
+        )
     })
 }
 
@@ -457,6 +515,7 @@ mod super_frame_tests {
         PythonArgumentZero, PythonFrameContext, frame_stack_pop, frame_stack_push,
         frame_stack_set_python_context,
     };
+    use crate::{molt_call_bind_attached_body, molt_callargs_new_attached_body};
 
     fn cell(py: &PyToken<'_>, bits: u64) -> u64 {
         let ptr = crate::object::cells::alloc_cell(py, bits);

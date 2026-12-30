@@ -194,6 +194,13 @@ impl ArgumentDiagnostics<'_> {
         }
     }
 
+    /// `cfunction_check_kwargs`: no parameter has a keyword. `callable` is the
+    /// text of `_PyObject_FunctionStr`, with the module. It is bytes because a
+    /// name can hold surrogates.
+    pub fn no_keywords(callable: &[u8]) -> Vec<u8> {
+        [callable, b"() takes no keyword arguments"].concat()
+    }
+
     pub fn invalid_keyword(&self) -> String {
         format!(
             "invalid keyword argument for {}",

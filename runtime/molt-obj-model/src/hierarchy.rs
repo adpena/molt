@@ -5,8 +5,9 @@ use std::collections::HashMap;
 
 /// Merge base MROs followed by the ordered direct bases. Tail occurrence counts
 /// avoid rescanning every remaining tail or removing vector fronts. Hashing only
-/// answers membership; candidate order always follows the input sequences.
-pub fn c3_merge<T: Copy + Eq + std::hash::Hash>(seqs: &[Vec<T>]) -> Option<Vec<T>> {
+/// answers membership; candidate order always follows the input sequences. The
+/// error holds the distinct heads that no order can place.
+pub fn c3_merge<T: Copy + Eq + std::hash::Hash>(seqs: &[Vec<T>]) -> Result<Vec<T>, Vec<T>> {
     let mut result = Vec::new();
     let mut heads = vec![0usize; seqs.len()];
     let mut tail_counts: HashMap<T, usize> = HashMap::new();
@@ -23,7 +24,7 @@ pub fn c3_merge<T: Copy + Eq + std::hash::Hash>(seqs: &[Vec<T>]) -> Option<Vec<T
             }
         }
         if remaining == 0 {
-            return Some(result);
+            return Ok(result);
         }
         let mut candidate = None;
         'outer: for (seq_idx, seq) in seqs.iter().enumerate() {
@@ -37,7 +38,15 @@ pub fn c3_merge<T: Copy + Eq + std::hash::Hash>(seqs: &[Vec<T>]) -> Option<Vec<T
                 break 'outer;
             }
         }
-        let cand = candidate?;
+        let Some(cand) = candidate else {
+            let mut stuck = Vec::new();
+            for (seq, &head) in seqs.iter().zip(&heads) {
+                if let Some(value) = seq.get(head).filter(|value| !stuck.contains(*value)) {
+                    stuck.push(*value);
+                }
+            }
+            return Err(stuck);
+        };
         result.push(cand);
         for (idx, seq) in seqs.iter().enumerate() {
             let head_idx = heads[idx];
@@ -90,11 +99,17 @@ mod tests {
     fn preserves_diamond_precedence_and_rejects_inconsistent_orders() {
         assert_eq!(
             c3_merge(&[vec![1, 3], vec![2, 3], vec![1, 2]]),
-            Some(vec![1, 2, 3])
+            Ok(vec![1, 2, 3])
         );
-        assert_eq!(c3_merge(&[vec![1, 2, 3], vec![2, 1, 3], vec![1, 2]]), None);
-        assert_eq!(c3_merge(&[vec![1, 3], vec![1, 3], vec![1, 1]]), None);
-        assert_eq!(c3_merge::<u64>(&[]), Some(vec![]));
+        assert_eq!(
+            c3_merge(&[vec![1, 2, 3], vec![2, 1, 3], vec![1, 2]]),
+            Err(vec![1, 2])
+        );
+        assert_eq!(
+            c3_merge(&[vec![1, 3], vec![1, 3], vec![1, 1]]),
+            Err(vec![1])
+        );
+        assert_eq!(c3_merge::<u64>(&[]), Ok(vec![]));
     }
     #[test]
     fn layout_dominance_retains_first_equal_owner_and_rejects_conflicts() {

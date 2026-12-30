@@ -1,5 +1,7 @@
 use crate::BuiltinExc;
 use crate::RuntimeName;
+use crate::TypeNameForm;
+use crate::builtins::type_names::{class_type_name, object_type_name};
 use crate::runtime_flags::{self, RuntimeFlag};
 
 use super::*;
@@ -70,7 +72,7 @@ pub(crate) unsafe fn class_finalize_namespace_metadata(
         .as_ptr()
         .is_some_and(|ptr| unsafe { object_type_id(ptr) == TYPE_ID_STRING })
     {
-        let type_label = type_name(_py, qualname_obj);
+        let type_label = object_type_name(_py, TypeNameForm::TpName, qualname_obj.bits());
         if qualname_owned {
             dec_ref_bits(_py, qualname_bits);
         }
@@ -345,6 +347,54 @@ fn set_default_type_module(py: &PyToken<'_>, namespace: *mut u8) -> Result<(), (
     stored.then_some(()).ok_or(())
 }
 
+/// `type.__new__` reads `(name, bases, namespace)` in this order, before it
+/// looks at a base. Return the bases and the dictionary storage of the
+/// namespace, which a subclass can wrap, or `None` with the error set.
+pub(crate) fn admit_class_arguments(
+    py: &PyToken<'_>,
+    name: u64,
+    bases: u64,
+    namespace: u64,
+) -> Option<(Vec<u64>, u64)> {
+    use molt_obj_model::type_name_form::TypeNameForm::{BadArgument, FullName};
+    let kind = |bits| {
+        obj_from_bits(bits)
+            .as_ptr()
+            .map(|ptr| unsafe { object_type_id(ptr) })
+    };
+    // From 3.15 a frozendict is a namespace too.
+    let modern = crate::object::ops_sys::runtime_target_at_least(py, 3, 15);
+    let storage = if modern {
+        crate::object::ops::dict_read_backing_bits(py, namespace)
+    } else {
+        crate::object::ops::dict_backing_bits(py, namespace)
+    }
+    .ok()?;
+    let (position, expected, form, value) = if kind(name) != Some(TYPE_ID_STRING) {
+        (1, "str", BadArgument, name)
+    } else if kind(bases) != Some(TYPE_ID_TUPLE) {
+        (2, "tuple", BadArgument, bases)
+    } else if let Some(storage) = storage {
+        let bases = obj_from_bits(bases).as_ptr()?;
+        let bases = unsafe { with_immutable_tuple_slice(bases, |bases| bases.to_vec()) }?;
+        return Some((bases, storage));
+    } else {
+        let (expected, form) = if modern {
+            ("dict or frozendict", FullName)
+        } else {
+            ("dict", BadArgument)
+        };
+        (3, expected, form, namespace)
+    };
+    let actual = crate::builtins::type_names::object_type_name(py, form, value);
+    raise_exception::<()>(
+        py,
+        BuiltinExc::TypeError,
+        &format!("type.__new__() argument {position} must be {expected}, not {actual}"),
+    );
+    None
+}
+
 pub(crate) fn molt_type_new_attached_body(
     _py: &crate::PyToken<'_>,
     cls_bits: u64,
@@ -377,13 +427,31 @@ pub(crate) fn molt_type_new_attached_body(
                 );
             }
         }
-        let name_obj = obj_from_bits(name_bits);
-        let Some(name_ptr) = name_obj.as_ptr() else {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "class name must be str");
+        let Some((mut bases_vec, namespace_storage)) =
+            admit_class_arguments(_py, name_bits, bases_bits, namespace_bits)
+        else {
+            return MoltObject::none().bits();
         };
-        unsafe {
-            if object_type_id(name_ptr) != TYPE_ID_STRING {
-                return raise_exception::<_>(_py, BuiltinExc::TypeError, "class name must be str");
+        // `type.__new__` chooses the metaclass itself. A winner with its own
+        // `__new__` makes the class.
+        if class_construction::refuse_unresolved_bases(_py, &bases_vec).is_err() {
+            return MoltObject::none().bits();
+        }
+        let Some(winner_bits) = class_construction::calculate_metaclass(_py, cls_bits, &bases_vec)
+        else {
+            return MoltObject::none().bits();
+        };
+        let winner_ptr = obj_from_bits(winner_bits).as_ptr().expect("a metaclass");
+        let _winner_owner = crate::PtrDropGuard::new(_py, winner_ptr);
+        let mut cls_bits = cls_bits;
+        // The layout check below refuses a base with foreign class storage.
+        if winner_bits != cls_bits && unsafe { object_type_id(winner_ptr) } == TYPE_ID_TYPE {
+            let operands = [name_bits, bases_bits, namespace_bits];
+            match unsafe {
+                crate::call::bind::call_overridden_type_new(_py, winner_ptr, &operands, kwargs_bits)
+            } {
+                Some(result) => return result,
+                None => cls_bits = winner_bits,
             }
         }
 
@@ -414,58 +482,13 @@ pub(crate) fn molt_type_new_attached_body(
             .map(|pair| (pair[0], pair[1]))
             .unzip();
 
-        let mut bases_vec: Vec<u64> = Vec::new();
         let mut bases_tuple_bits = bases_bits;
         let mut bases_owned = false;
-        if obj_from_bits(bases_bits).is_none() || bases_bits == 0 {
-            let tuple_ptr = alloc_tuple(_py, &[]);
-            if tuple_ptr.is_null() {
-                return MoltObject::none().bits();
-            }
-            bases_tuple_bits = MoltObject::from_ptr(tuple_ptr).bits();
-            bases_owned = true;
-        } else if let Some(bases_ptr) = obj_from_bits(bases_bits).as_ptr() {
-            unsafe {
-                match object_type_id(bases_ptr) {
-                    TYPE_ID_TUPLE => {
-                        let Some(copied) =
-                            with_immutable_tuple_slice(bases_ptr, |bases| bases.to_vec())
-                        else {
-                            return MoltObject::none().bits();
-                        };
-                        bases_vec = copied;
-                    }
-                    TYPE_ID_TYPE => {
-                        let tuple_ptr = alloc_tuple(_py, &[bases_bits]);
-                        if tuple_ptr.is_null() {
-                            return MoltObject::none().bits();
-                        }
-                        bases_tuple_bits = MoltObject::from_ptr(tuple_ptr).bits();
-                        bases_owned = true;
-                        bases_vec.push(bases_bits);
-                    }
-                    _ => {
-                        return raise_exception::<_>(
-                            _py,
-                            BuiltinExc::TypeError,
-                            "bases must be a tuple of types",
-                        );
-                    }
-                }
-            }
-        }
-
         if bases_vec.is_empty() {
             let builtins = builtin_classes(_py);
             let tuple_ptr = alloc_tuple(_py, &[builtins.object]);
             if tuple_ptr.is_null() {
-                if bases_owned {
-                    dec_ref_bits(_py, bases_tuple_bits);
-                }
                 return MoltObject::none().bits();
-            }
-            if bases_owned {
-                dec_ref_bits(_py, bases_tuple_bits);
             }
             bases_tuple_bits = MoltObject::from_ptr(tuple_ptr).bits();
             bases_owned = true;
@@ -496,7 +519,7 @@ pub(crate) fn molt_type_new_attached_body(
             dict_update_apply(
                 _py,
                 crate::DictUpdateTarget::Storage(copied_namespace),
-                namespace_bits,
+                namespace_storage,
             )
         } {
             if bases_owned {
@@ -689,8 +712,8 @@ pub(crate) fn molt_isinstance_attached_body(
         if trace_isinstance_enabled() {
             eprintln!(
                 "molt isinstance val_type={} class_type={} result={}",
-                crate::type_name(_py, obj_from_bits(val_bits)),
-                crate::type_name(_py, obj_from_bits(class_bits)),
+                object_type_name(_py, TypeNameForm::TpName, val_bits),
+                object_type_name(_py, TypeNameForm::TpName, class_bits),
                 result
             );
         }
@@ -756,32 +779,54 @@ pub(crate) fn molt_object_new_bound_attached_body(_py: &crate::PyToken<'_>, cls_
             return MoltObject::none().bits();
         };
         unsafe {
-            // A sealed plain class that is not abstract allocates from its
-            // lifecycle plan, which every admission below already decided.
-            // This is also the miss path of a compiled planned allocation
-            // (`ObjectAllocPlanned`), whose size its class plan fixes: that
-            // op raises nothing, so a failure here ends the process.
+            // The plan holds the answer of `tp_new_wrapper` for a plain class.
             let plan = crate::object::lifecycle_plan::plan(cls_ptr);
-            if plan.allocates_inline() {
-                let bits = crate::object::builders::alloc_planned_instance(_py, cls_ptr, plan);
-                let Some(ptr) = obj_from_bits(bits).as_ptr() else {
-                    crate::object::fatal_allocation_failure(
-                        crate::object::AllocationKind::Instance,
-                        plan.payload_bytes(),
-                    );
-                };
-                crate::object::gc::gc_publish_initialized(_py, ptr);
-                return bits;
-            }
-            if admit_object_new(_py, Some(cls_bits)).is_none() {
+            if !plan.admits_object_new()
+                && crate::builtins::type_ops::native_constructor_receiver(
+                    _py,
+                    builtin_classes(_py).object,
+                    Some(cls_bits),
+                )
+                .is_none()
+            {
                 return MoltObject::none().bits();
             }
-            if reject_abstract_object_new(_py, cls_ptr) {
-                return MoltObject::none().bits();
-            }
-            alloc_instance_for_class(_py, cls_ptr)
+            allocate_default_object(_py, cls_ptr)
         }
     })
+}
+
+/// CPython's `object_new` on a class whose `tp_new` it is: `type.__call__` and
+/// an admitted `object.__new__` make their instance here.
+pub(crate) unsafe fn allocate_default_object(py: &PyToken<'_>, class: *mut u8) -> u64 {
+    unsafe {
+        // A sealed plain class that is not abstract allocates from its
+        // lifecycle plan, which every admission below already decided.
+        // This is also the miss path of a compiled planned allocation
+        // (`ObjectAllocPlanned`), whose size its class plan fixes: that
+        // op raises nothing, so a failure here ends the process.
+        let plan = crate::object::lifecycle_plan::plan(class);
+        if plan.allocates_inline() {
+            let bits = crate::object::builders::alloc_planned_instance(py, class, plan);
+            let Some(ptr) = obj_from_bits(bits).as_ptr() else {
+                crate::object::fatal_allocation_failure(
+                    crate::object::AllocationKind::Instance,
+                    plan.payload_bytes(),
+                );
+            };
+            crate::object::gc::gc_publish_initialized(py, ptr);
+            return bits;
+        }
+        let bits = MoltObject::from_ptr(class).bits();
+        if admit_object_storage(py, bits, class).is_none() || reject_abstract_object_new(py, class)
+        {
+            return MoltObject::none().bits();
+        }
+        if crate::object::class_instance_type_id(class) == crate::TYPE_ID_FILE_HANDLE {
+            return crate::builtins::io::new_stream(py, bits);
+        }
+        alloc_instance_for_class(py, class)
+    }
 }
 
 /// The class that `object.__new__` may allocate, or its TypeError. CPython's
@@ -796,16 +841,32 @@ pub(crate) unsafe fn admit_object_new(
             builtin_classes(py).object,
             receiver,
         )?;
+        admit_object_storage(py, bits, class)
+    }
+}
+
+/// The class if `object`'s allocator can make its storage, or the TypeError.
+unsafe fn admit_object_storage(
+    py: &crate::PyToken<'_>,
+    bits: u64,
+    class: *mut u8,
+) -> Option<*mut u8> {
+    unsafe {
         crate::object::class_finish_definition(py, class).ok()?;
-        if crate::object::class_instance_type_id(class) == TYPE_ID_OBJECT
-            && crate::object::class_instance_shape_id(class).allows_object_new()
-            && intrinsic_layout_owner(py, class).is_none()
-        {
+        let admitted = match crate::object::class_instance_type_id(class) {
+            TYPE_ID_OBJECT => {
+                crate::object::class_instance_shape_id(class).allows_object_new()
+                    && intrinsic_layout_owner(py, class).is_none()
+            }
+            crate::TYPE_ID_FILE_HANDLE => crate::builtins::io::StreamClass::of(py, bits)
+                .is_some_and(crate::builtins::io::StreamClass::wraps_stream),
+            _ => false,
+        };
+        if admitted {
             return Some(class);
         }
-        let name = crate::builtins::classes::class_tp_name_text(py, bits);
-        let message = format!("object.__new__({name}) is not safe, use {name}.__new__()");
-        raise_exception(py, BuiltinExc::TypeError, &message)
+        crate::object::class_storage::refuse_unsafe_new(py, builtin_classes(py).object, class);
+        None
     }
 }
 
@@ -872,7 +933,7 @@ unsafe fn reject_abstract_object_new(py: &PyToken<'_>, class: *mut u8) -> bool {
             BuiltinExc::TypeError,
             &format!(
                 "Can't instantiate abstract class {} without an implementation for abstract method{plural} '{joined}'",
-                class_name_for_error(class_bits),
+                class_type_name(py, TypeNameForm::TpName, class_bits),
             ),
         );
         true
@@ -1000,48 +1061,55 @@ fn reject_class_attachment<T: ExceptionSentinel>(_py: &PyToken<'_>) -> T {
     raise_exception::<T>(_py, BuiltinExc::TypeError, CLASS_ATTACHMENT_LAYOUT_ERROR)
 }
 
+fn reject_immutable_class(py: &PyToken<'_>) -> Result<(), ()> {
+    raise_exception::<()>(
+        py,
+        BuiltinExc::TypeError,
+        "__class__ assignment only supported for mutable types or ModuleType subclasses",
+    );
+    Err(())
+}
+
+/// `object.__class__ = value` (CPython `object_set_class`).
 pub(crate) unsafe fn object_set_class(
     _py: &PyToken<'_>,
-    obj_ptr: *mut u8,
+    object: u64,
     class_bits: u64,
 ) -> Result<(), ()> {
     unsafe {
-        if obj_ptr.is_null() {
-            return Err(());
-        }
-        if crate::object::object_shape_is_task(crate::object::object_shape_id(obj_ptr)) {
+        let Some(class_ptr) = obj_from_bits(class_bits)
+            .as_ptr()
+            .filter(|class| object_type_id(*class) == TYPE_ID_TYPE)
+        else {
+            let received = crate::builtins::type_names::object_type_name(
+                _py,
+                TypeNameForm::TpName,
+                class_bits,
+            );
             raise_exception::<()>(
                 _py,
                 BuiltinExc::TypeError,
-                "cannot set class on async object",
+                &format!("__class__ must be set to a class, not '{received}' object"),
             );
             return Err(());
-        }
-        if class_bits == 0 || obj_from_bits(class_bits).is_none() {
-            reject_class_attachment::<()>(_py);
-            return Err(());
-        }
-        let Some(class_ptr) = obj_from_bits(class_bits).as_ptr() else {
-            reject_class_attachment::<()>(_py);
-            return Err(());
         };
-        if object_type_id(class_ptr) != TYPE_ID_TYPE {
-            reject_class_attachment::<()>(_py);
-            return Err(());
-        }
         if crate::object::class_finish_definition(_py, class_ptr).is_err() {
             return Err(());
         }
 
-        let current_class_bits = object_class_bits(obj_ptr);
-        if current_class_bits == 0 {
-            reject_class_attachment::<()>(_py);
-            return Err(());
-        }
-
-        let Some(current_class) = obj_from_bits(current_class_bits).as_ptr() else {
-            reject_class_attachment::<()>(_py);
-            return Err(());
+        // An immediate value, a task and a native kind without a class edge are
+        // instances of an immutable class.
+        let Some((obj_ptr, current_class_bits, current_class)) = obj_from_bits(object)
+            .as_ptr()
+            .filter(|object| {
+                !crate::object::object_shape_is_task(crate::object::object_shape_id(*object))
+            })
+            .and_then(|object| {
+                let class = object_class_bits(object);
+                Some((object, class, obj_from_bits(class).as_ptr()?))
+            })
+        else {
+            return reject_immutable_class(_py);
         };
         if object_type_id(current_class) != TYPE_ID_TYPE
             || crate::object::class_finish_definition(_py, current_class).is_err()
@@ -1058,8 +1126,7 @@ pub(crate) unsafe fn object_set_class(
             && (crate::object::class_is_immutable(_py, current_class)
                 || crate::object::class_is_immutable(_py, class_ptr))
         {
-            reject_class_attachment::<()>(_py);
-            return Err(());
+            return reject_immutable_class(_py);
         }
         if current_class_bits == class_bits {
             return Ok(());
@@ -1070,8 +1137,8 @@ pub(crate) unsafe fn object_set_class(
                 BuiltinExc::TypeError,
                 &format!(
                     "__class__ assignment: '{}' object layout differs from '{}'",
-                    crate::builtins::classes::class_tp_name_text(_py, class_bits),
-                    crate::builtins::classes::class_tp_name_text(_py, current_class_bits),
+                    class_type_name(_py, TypeNameForm::TpName, class_bits),
+                    class_type_name(_py, TypeNameForm::TpName, current_class_bits),
                 ),
             );
             return Err(());
@@ -1108,7 +1175,7 @@ pub(crate) unsafe fn molt_object_set_class_attached_body(
             let Some(obj_ptr) = crate::provenance::abi::mut_ptr::<u8>(obj_ptr_bits) else {
                 return MoltObject::none().bits();
             };
-            let _ = object_set_class(_py, obj_ptr, class_bits);
+            let _ = object_set_class(_py, MoltObject::from_ptr(obj_ptr).bits(), class_bits);
             MoltObject::none().bits()
         })
     }

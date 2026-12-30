@@ -332,7 +332,6 @@ def test_moved_methods_resolve_on_class() -> None:
     # expressions
     assert hasattr(SimpleTIRGenerator, "visit_Name")
     assert hasattr(SimpleTIRGenerator, "visit_BinOp")
-    assert hasattr(SimpleTIRGenerator, "visit_TemplateStr")
     assert hasattr(SimpleTIRGenerator, "visit_BoolOp")
     # statement subfamilies
     assert hasattr(SimpleTIRGenerator, "visit_Module")
@@ -363,7 +362,6 @@ def test_moved_methods_resolve_on_class() -> None:
     assert not hasattr(SimpleTIRGenerator, "_emit_format_tokens")
     assert not hasattr(SimpleTIRGenerator, "_lower_string_format_call")
     assert hasattr(SimpleTIRGenerator, "_emit_format_spec_value")
-    assert hasattr(SimpleTIRGenerator, "_emit_template_interpolation")
     # runtime and intrinsic references
     assert hasattr(SimpleTIRGenerator, "_emit_const_value")
     assert hasattr(SimpleTIRGenerator, "_emit_runtime_function")

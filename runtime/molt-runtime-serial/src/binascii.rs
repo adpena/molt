@@ -39,9 +39,7 @@ impl<'py> AsciiInput<'py> {
     }
 
     fn invalid(py: &PyToken, bits: u64, expected: &str) -> u64 {
-        let label = type_name(py, obj_from_bits(bits));
-        let label =
-            molt_cpython_abi::api::typeobj::native_name_bytes_with_precision(label.as_bytes(), 100);
+        let label = type_name(py, TypeNameForm::TpName100, bits);
         replace_exception(
             py,
             BuiltinExc::TypeError,
@@ -874,11 +872,7 @@ pub fn molt_binascii_crc32_attached_body(
             Ok(export) => export,
             Err(_) => return MoltObject::none().bits(),
         };
-        let msg = format!(
-            "'{}' object cannot be interpreted as an integer",
-            type_name(_py, obj_from_bits(value_bits))
-        );
-        let value = index_i64_from_obj(_py, value_bits, msg.as_str());
+        let value = index_i64_from_obj(_py, value_bits);
         if exception_pending(_py) {
             return MoltObject::none().bits();
         }
@@ -898,7 +892,7 @@ pub fn molt_binascii_crc_hqx_attached_body(
             Ok(export) => export,
             Err(_) => return MoltObject::none().bits(),
         };
-        let value = index_i64_from_obj(_py, value_bits, "crc_hqx() arg 2 must be int");
+        let value = index_i64_from_obj(_py, value_bits);
         if exception_pending(_py) {
             return MoltObject::none().bits();
         }

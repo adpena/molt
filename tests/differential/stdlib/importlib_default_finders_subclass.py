@@ -13,12 +13,14 @@ import sys
 directory = os.path.dirname(os.path.abspath(__file__))
 
 file_hook = sys.path_hooks[-1]
-finder = file_hook(directory)
+# No compiled module lies here, so the hook of the image has no answer for it.
+plain = os.path.dirname(directory)
+finder = file_hook(plain)
 print(
     "file hook",
     isinstance(finder, machinery.FileFinder),
     type(finder) is machinery.FileFinder,
-    finder.path == directory,
+    finder.path == plain,
 )
 try:
     file_hook(os.path.join(directory, "importlib_default_finders_subclass.py"))

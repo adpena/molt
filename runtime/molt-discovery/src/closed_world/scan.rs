@@ -558,6 +558,11 @@ pub struct UnitBody {
     pub read_opaque: bool,
     /// The module-level export proof shared by its initializer and owner scans.
     pub all_exports: SourceAllExports,
+    /// The list that a package's initializer itself leaves (its own unit). A
+    /// star import runs with it unless other code replaced it, so its names are
+    /// files that the program can need. `all_exports` is the proof that no other
+    /// code replaces it.
+    pub initializer_exports: Option<Arc<[Box<str>]>>,
     pub star_modules: Vec<String>,
     /// The module globals that can only hold a class whose creation facts
     /// hold, in name-table order (a module initializer's unit).
@@ -574,6 +579,8 @@ pub struct UnitBody {
     pub(super) runtime_values: Vec<(SourceKey, RuntimeValue)>,
     /// The imported names that can give a native import object.
     pub(super) importer_names: Vec<NameId>,
+    /// The unit makes a template string.
+    pub(super) makes_template: bool,
     /// The member facts of each class statement executed in the unit's
     /// region, in key order.
     pub classes: Vec<SourceClass>,
@@ -935,6 +942,17 @@ pub fn scan_unit(
     }
     let mut out = projector.out;
     out.all_exports = evaluation.all_exports();
+    if unit == ScanUnit::Module && context.is_package {
+        let left = match &out.all_exports {
+            SourceAllExports::Unknown(super::exports::ExportUncertainty::ForeignWrite) => {
+                super::exports::initializer(tree, table, evaluation)
+            }
+            proven => proven.clone(),
+        };
+        if let SourceAllExports::Known(names) = left {
+            out.initializer_exports = Some(names);
+        }
+    }
     if unit == ScanUnit::Module {
         out.classes_exported = evaluation.exported_classes();
     }
@@ -1137,6 +1155,7 @@ pub fn scan_unit(
     for node in executed {
         let data = tree.node(node);
         providers.observe(data);
+        out.makes_template |= matches!(data, Node::TemplateStr { .. });
         // A class pattern reads each attribute that it names.
         if let Node::MatchClass { kwd_attrs, .. } = data {
             pattern_reads.extend(
@@ -1169,7 +1188,6 @@ pub fn scan_unit(
 #[derive(Default)]
 struct SyntaxProviders {
     typing: bool,
-    template: bool,
 }
 
 impl SyntaxProviders {
@@ -1179,19 +1197,14 @@ impl SyntaxProviders {
                 self.typing |= !type_params.is_empty();
             }
             Node::TypeAlias { .. } => self.typing = true,
-            Node::TemplateStr { .. } => self.template = true,
             _ => {}
         }
     }
 
     fn names(self) -> impl Iterator<Item = String> {
-        use crate::catalog_generated::{TEMPLATE_MODULE, TYPING_MODULE};
-        // Stable order after explicit imports, independent of node iteration.
         self.typing
-            .then_some(TYPING_MODULE)
+            .then(|| crate::catalog_generated::TYPING_MODULE.to_owned())
             .into_iter()
-            .chain(self.template.then_some(TEMPLATE_MODULE))
-            .map(str::to_owned)
     }
 }
 

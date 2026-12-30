@@ -287,6 +287,13 @@ pub(super) unsafe fn splice(
     }
 }
 
+pub(super) unsafe fn swap(list: *mut PyListObject, left: usize, right: usize) {
+    unsafe {
+        let items = (*list).ob_item;
+        ptr::swap(items.add(left), items.add(right));
+    }
+}
+
 pub(super) unsafe fn reverse(list: *mut PyListObject) {
     unsafe {
         let len = (*list).ob_base.ob_size as usize;

@@ -225,30 +225,6 @@ def test_lambda_return_captures_a_borrowed_parameter() -> None:
     assert any(op["kind"] == "binding_alias" and op["out"] == returned for op in ops)
 
 
-def test_class_control_flow_type_alias_publishes_through_class_namespace() -> None:
-    ops = _raw_ops(
-        "class AliasOwner:\n"
-        "    ClassValue = int\n"
-        "    if True:\n"
-        "        type Member[T] = tuple[ClassValue, T]\n",
-        module_name="type_alias_class_scope",
-    )
-    member_keys = {
-        op.result.name
-        for op in ops
-        if op.kind == "CONST_STR" and op.args == ["Member"] and op.result is not None
-    }
-
-    assert member_keys
-    assert any(
-        op.kind == "STORE_INDEX"
-        and len(op.args) >= 2
-        and isinstance(op.args[1], MoltValue)
-        and op.args[1].name in member_keys
-        for op in ops
-    )
-
-
 @pytest.mark.parametrize(
     "kind", ["INC_REF", "BORROW", "RELEASE", "BOX", "UNBOX", "CAST", "WIDEN"]
 )

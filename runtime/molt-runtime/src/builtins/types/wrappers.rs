@@ -5,8 +5,10 @@
 //! subclasses keep ordinary Python method lookup and construction semantics.
 
 use super::*;
+use crate::TypeNameForm;
 use crate::builtins::attr::clear_attribute_error_if_pending;
 use crate::builtins::native_arguments::{NamedBinding, NativeArguments, NativeKeywords};
+use crate::builtins::type_names::object_type_name;
 use crate::object::layout::{
     WrapperKind, class_qualname_bits, classmethod_func_bits, classmethod_replace_func_bits,
     property_doc_bits, property_getter_doc, property_name_bits, property_replace_del_bits,
@@ -72,8 +74,8 @@ impl<const N: usize> Drop for WrapperInputs<'_, '_, N> {
     }
 }
 
-/// The count error of a descriptor slot wrapper (Objects/typeobject.c). A slot
-/// of one argument checks it with `check_num_args`, which names nothing. The
+/// The count error of a slot wrapper (Objects/typeobject.c). A slot of no or
+/// one argument checks it with `check_num_args`, which names nothing. The
 /// others use `PyArg_UnpackTuple`, which names the method from 3.14 on.
 pub(crate) fn slot_wrapper_count_error(
     py: &PyToken<'_>,
@@ -82,8 +84,9 @@ pub(crate) fn slot_wrapper_count_error(
     maximum: usize,
     given: usize,
 ) -> String {
-    if maximum == 1 {
-        return format!("expected 1 argument, got {given}");
+    if maximum <= 1 {
+        let plural = if maximum == 1 { "" } else { "s" };
+        return format!("expected {maximum} argument{plural}, got {given}");
     }
     let named = crate::object::ops_sys::runtime_target_at_least(py, 3, 14);
     molt_obj_model::argument_diagnostics::ArgumentDiagnostics {
@@ -108,7 +111,7 @@ fn wrapper_receiver(
         "descriptor '{}' requires a '{}' object but received a '{}'",
         method,
         kind.name(),
-        type_name(py, obj_from_bits(bits)),
+        object_type_name(py, TypeNameForm::TpName100, bits),
     );
     raise_exception::<Option<*mut u8>>(py, BuiltinExc::TypeError, &message)
 }
@@ -612,11 +615,9 @@ fn wrapper_method(
     let args = &call.positional;
     let keywords = call.keyword_view();
     if matches!(operation, WrapperOperation::New) {
-        let Some((_, class)) = crate::builtins::type_ops::native_constructor_receiver(
-            py,
-            kind.class(py),
-            args.first().copied(),
-        ) else {
+        let Some((_, class)) =
+            crate::builtins::type_ops::native_subtype(py, kind.class(py), args.first().copied())
+        else {
             return MoltObject::none().bits();
         };
         let instance = unsafe { alloc_instance_for_class(py, class) };

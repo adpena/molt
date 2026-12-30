@@ -18,7 +18,7 @@ fn bz_compression_from_level(_py: &PyToken, level_bits: u64) -> Result<BzCompres
     if obj.is_none() {
         return Ok(BzCompression::default());
     }
-    let val = index_i64_from_obj(_py, level_bits, "compresslevel must be an integer");
+    let val = index_i64_from_obj(_py, level_bits);
     if exception_pending(_py) {
         return Err(MoltObject::none().bits());
     }
@@ -513,7 +513,7 @@ pub fn molt_bz2_file_read_attached_body(
             if obj.is_none() {
                 -1i64
             } else {
-                let val = index_i64_from_obj(_py, size_bits, "size must be an integer");
+                let val = index_i64_from_obj(_py, size_bits);
                 if exception_pending(_py) {
                     return MoltObject::none().bits();
                 }

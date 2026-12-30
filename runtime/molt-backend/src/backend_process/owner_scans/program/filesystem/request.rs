@@ -188,9 +188,7 @@ impl OwnerSession {
                         continue;
                     }
                     Some(FixedProvider::PolicyExcluded) => None,
-                    Some(FixedProvider::NativeArtifact { digest, .. }) => {
-                        Some(native_location(*digest))
-                    }
+                    Some(FixedProvider::NativeArtifact { body, .. }) => Some(body.location()),
                     None => match plan.resolve(name).map_err(|error| error.to_string())? {
                         FilesystemProvider::Source { file, is_package } => {
                             Some(roots.source_location(&file, is_package)?)

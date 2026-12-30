@@ -50,7 +50,7 @@ pub(crate) unsafe extern "C" fn object_init(
         if (*tp).tp_new.map(|f| f as *const ()) == Some(object_new as *const ()) {
             descriptors::type_error(&format!(
                 "{}.__init__() takes exactly one argument (the instance to initialize)",
-                object_type_name(receiver)
+                object_type_name(receiver, TypeNameForm::TpName200)
             ));
             return -1;
         }
@@ -97,7 +97,7 @@ unsafe fn reject_abstract(tp: *mut PyTypeObject) -> bool {
         let Some(bytes) = strings::unicode_bytes(joined.as_ptr()) else {
             return true;
         };
-        let name = std::ffi::CStr::from_ptr((*tp).tp_name).to_string_lossy();
+        let name = type_name(tp, TypeNameForm::TpName);
         descriptors::type_error(&format!(
             "Can't instantiate abstract class {name} without an implementation for abstract method{} '{}'",
             if count > 1 { "s" } else { "" },
@@ -126,7 +126,7 @@ pub(crate) unsafe extern "C" fn object_new(
                 if (*tp).tp_init.map(|f| f as *const ()) == Some(object_init as *const ()) {
                     return descriptors::type_error(&format!(
                         "{}() takes no arguments",
-                        std::ffi::CStr::from_ptr((*tp).tp_name).to_string_lossy()
+                        type_name(tp, TypeNameForm::TpName200)
                     ));
                 }
             }
@@ -147,7 +147,7 @@ pub(crate) unsafe extern "C" fn object_new(
 
 pub(crate) unsafe extern "C" fn object_repr(receiver: *mut PyObject) -> *mut PyObject {
     unsafe {
-        let name = object_type_name(receiver);
+        let name = object_type_name(receiver, TypeNameForm::TpName);
         let rendered = format!("<{name} object at {receiver:p}>");
         match std::ffi::CString::new(rendered) {
             Ok(text) => strings::PyUnicode_FromString(text.as_ptr()),

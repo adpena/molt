@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 
 #[derive(Clone, Debug)]
 enum PickleStackItem {
@@ -93,7 +95,10 @@ fn pickle_dump_obj(
         return Ok(());
     }
     let Some(ptr) = obj.as_ptr() else {
-        let message = format!("pickle.dumps: unsupported type: {}", type_name(_py, obj));
+        let message = format!(
+            "pickle.dumps: unsupported type: {}",
+            object_type_name(_py, TypeNameForm::TpName, obj.bits())
+        );
         return Err(PickleError::Pickling.raise(_py, &message));
     };
     let type_id = unsafe { object_type_id(ptr) };
@@ -259,7 +264,10 @@ fn pickle_dump_obj(
             return Ok(());
         }
     }
-    let message = format!("pickle.dumps: unsupported type: {}", type_name(_py, obj));
+    let message = format!(
+        "pickle.dumps: unsupported type: {}",
+        object_type_name(_py, TypeNameForm::TpName, obj.bits())
+    );
     Err(PickleError::Pickling.raise(_py, &message))
 }
 

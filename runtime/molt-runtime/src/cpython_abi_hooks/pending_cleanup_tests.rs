@@ -388,13 +388,12 @@ fn cold_exception_class_projection_failure_preserves_numeric_error_and_outputs()
         let base = crate::builtins::exceptions::exception_class_bits(py, BuiltinExc::LookupError);
         let class = ExceptionValue::adopt(
             py,
-            crate::builtins::types::molt_type_new_attached_body(
+            crate::test_support::new_class(
                 py,
                 crate::builtin_classes(py).type_obj,
                 name.bits(),
-                base,
+                &[base],
                 namespace.bits(),
-                MoltObject::none().bits(),
             ),
         );
         assert!(!crate::exception_pending(py));
@@ -1440,13 +1439,12 @@ fn cold_type_publication_preserves_prior_on_success_and_selects_real_failure() {
                 let namespace = ExceptionValue::adopt(py, MoltObject::from_ptr(namespace).bits());
                 let class = ExceptionValue::adopt(
                     py,
-                    crate::builtins::types::molt_type_new_attached_body(
+                    crate::test_support::new_class(
                         py,
                         crate::builtin_classes(py).type_obj,
                         name.bits(),
-                        crate::builtin_classes(py).object,
+                        &[crate::builtin_classes(py).object],
                         namespace.bits(),
-                        MoltObject::none().bits(),
                     ),
                 );
                 let class_ptr = crate::obj_from_bits(class.bits())
@@ -2655,13 +2653,12 @@ fn preparation_buffer_instance<'a, 'py>(
     let namespace = ExceptionValue::adopt(py, MoltObject::from_ptr(namespace).bits());
     let class = ExceptionValue::adopt(
         py,
-        crate::builtins::types::molt_type_new_attached_body(
+        crate::test_support::new_class(
             py,
             crate::builtin_classes(py).type_obj,
             name.bits(),
-            crate::builtin_classes(py).object,
+            &[crate::builtin_classes(py).object],
             namespace.bits(),
-            MoltObject::none().bits(),
         ),
     );
     let instance = ExceptionValue::adopt(py, unsafe {
@@ -2672,10 +2669,7 @@ fn preparation_buffer_instance<'a, 'py>(
 
 fn writable_buffer_preparation_case(deny_lease: bool) {
     use crate::builtins::exceptions::ExceptionValue;
-    use crate::builtins::io::{
-        molt_bytesio_new_attached_body, molt_file_readinto_attached_body,
-        molt_file_tell_attached_body,
-    };
+    use crate::builtins::io::{molt_file_readinto_attached_body, molt_file_tell_attached_body};
     use crate::object::buffer_exports::{BufferAccessError, ScopedWritableBuffer};
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     assert!(register_cpython_hooks());
@@ -2695,7 +2689,11 @@ fn writable_buffer_preparation_case(deny_lease: bool) {
         );
         let stream = ExceptionValue::adopt(
             py,
-            molt_bytesio_new_attached_body(py, crate::builtin_classes(py).bytes_io, initial.bits()),
+            crate::builtins::io::call_stream_class(
+                py,
+                crate::builtins::io::StreamClass::BytesIO,
+                &[initial.bits()],
+            ),
         );
         let failure = ExceptionValue::adopt(py, exception_bits(py, crate::BuiltinExc::MemoryError));
         assert!(!crate::exception_pending(py));

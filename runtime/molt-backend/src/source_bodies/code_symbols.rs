@@ -1,6 +1,6 @@
 //! Reserve one compiled symbol per code object a module source declares:
-//! callables, inline class bodies and the evaluators CPython compiles for
-//! annotations and type values.
+//! callables, inline class bodies, type parameter scopes and the evaluators
+//! CPython compiles for annotations and type values.
 
 use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::closed_world::scan::FunctionKind;
@@ -18,6 +18,9 @@ pub enum CodeSite {
     /// owner (PEP 649 `__annotate__`, PEP 695 evaluators). Its code object
     /// is a constant of the owner's enclosing code, the module included.
     Evaluator(SourceKey),
+    /// The scope that CPython compiles around a generic class, function or
+    /// alias (PEP 695 `<generic parameters of X>`).
+    TypeParameters(SourceKey),
 }
 
 /// Reserve a slot for each source occurrence, including multiple definitions
@@ -172,6 +175,13 @@ pub fn reserve_code_symbols(
         add(
             CodeSite::Evaluator(tree.source_key(owner)),
             format!("$e{}", owner.index()),
+            false,
+        )?;
+    }
+    for owner in source.type_parameter_owners() {
+        add(
+            CodeSite::TypeParameters(tree.source_key(owner)),
+            format!("$t{}", owner.index()),
             false,
         )?;
     }

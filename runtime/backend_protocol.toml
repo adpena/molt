@@ -137,8 +137,6 @@ variants = [
   "cell_layout",
   "class_plan",
   "code_encoding",
-  "conditional_annotations",
-  "duplicate_declaration",
   "evaluator_plan",
   "global_layout",
   "index_overflow",
@@ -810,8 +808,8 @@ fields = [
 
 [[enum]]
 name = "ProgramProviderKind"
-doc = "The authority for a provider without an admitted source body. The build's target policy fixes runtime_only, policy_excluded and native_artifact before lookup; discovery finds namespace and refused_source."
-variants = ["runtime_only", "policy_excluded", "native_artifact", "refused_native_artifact", "namespace", "refused_source"]
+doc = "The authority for a provider without an admitted source body. The build's target policy fixes runtime_only, policy_excluded, native_artifact and pinned_c before lookup; discovery finds namespace and refused_source."
+variants = ["runtime_only", "policy_excluded", "native_artifact", "pinned_c", "refused_native_artifact", "namespace", "refused_source"]
 
 [[enum]]
 name = "ProgramRootKind"
@@ -879,7 +877,7 @@ fields = [
 
 [[struct]]
 name = "ProgramFixedProvider"
-doc = "One provider the build's target policy selects before lookup: runtime_only, policy_excluded or native_artifact. A native artifact carries its admitted digest and the imports its manifest declares."
+doc = "One provider the build's target policy selects before lookup: runtime_only, policy_excluded, native_artifact or pinned_c. A native artifact carries its admitted digest and the imports its manifest declares. A pinned C module carries the digest of its pinned sources and the imports that its C text makes by name."
 fields = [
   { name = "name", type = "str" },
   { name = "kind", type = "ProgramProviderKind" },

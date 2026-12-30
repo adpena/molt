@@ -1,12 +1,15 @@
 """Intrinsic-backed `_blake2` compatibility surface."""
 
-from __future__ import annotations
+import sys as _sys
 
-import hashlib as _hashlib
-from typing import Any
-
-
-_Hash = _hashlib._Hash
+from _hashlib import (
+    _FROM_TYPE,
+    _MISSING,
+    _Hash,
+    _hash_data,
+    _hash_from_state,
+    _molt_hash_new,
+)
 
 _GIL_MINSIZE = 2048
 
@@ -21,71 +24,137 @@ BLAKE2S_SALT_SIZE = 8
 BLAKE2S_PERSON_SIZE = 8
 
 
-class blake2b(_Hash):
-    def __init__(
-        self,
-        data: Any = b"",
-        *,
-        digest_size: int = BLAKE2B_MAX_DIGEST_SIZE,
-        key: Any = b"",
-        salt: Any = b"",
-        person: Any = b"",
-        fanout: int = 1,
-        depth: int = 1,
-        leaf_size: int = 0,
-        node_offset: int = 0,
-        node_depth: int = 0,
-        inner_size: int = 0,
-        last_node: bool = False,
-        usedforsecurity: bool = True,
-    ) -> None:
-        options = {
-            "digest_size": digest_size,
-            "key": key,
-            "salt": salt,
-            "person": person,
-            "fanout": fanout,
-            "depth": depth,
-            "leaf_size": leaf_size,
-            "node_offset": node_offset,
-            "node_depth": node_depth,
-            "inner_size": inner_size,
-            "last_node": last_node,
-            "usedforsecurity": usedforsecurity,
-        }
-        super().__init__("blake2b", data, options)
+def _blake2_object(
+    cls,
+    data,
+    digest_size,
+    key,
+    salt,
+    person,
+    fanout,
+    depth,
+    leaf_size,
+    node_offset,
+    node_depth,
+    inner_size,
+    last_node,
+    usedforsecurity,
+    string=_MISSING,
+):
+    options = {
+        "digest_size": cls.MAX_DIGEST_SIZE if digest_size is _MISSING else digest_size,
+        "key": key,
+        "salt": salt,
+        "person": person,
+        "fanout": fanout,
+        "depth": depth,
+        "leaf_size": leaf_size,
+        "node_offset": node_offset,
+        "node_depth": node_depth,
+        "inner_size": inner_size,
+        "last_node": last_node,
+        "usedforsecurity": usedforsecurity,
+    }
+    data = _hash_data(data, string, options, _FROM_TYPE)
+    return _hash_from_state(cls, _molt_hash_new(cls._algorithm, data, options, None))
 
 
-class blake2s(_Hash):
-    def __init__(
-        self,
-        data: Any = b"",
-        *,
-        digest_size: int = BLAKE2S_MAX_DIGEST_SIZE,
-        key: Any = b"",
-        salt: Any = b"",
-        person: Any = b"",
-        fanout: int = 1,
-        depth: int = 1,
-        leaf_size: int = 0,
-        node_offset: int = 0,
-        node_depth: int = 0,
-        inner_size: int = 0,
-        last_node: bool = False,
-        usedforsecurity: bool = True,
-    ) -> None:
-        options = {
-            "digest_size": digest_size,
-            "key": key,
-            "salt": salt,
-            "person": person,
-            "fanout": fanout,
-            "depth": depth,
-            "leaf_size": leaf_size,
-            "node_offset": node_offset,
-            "node_depth": node_depth,
-            "inner_size": inner_size,
-            "last_node": last_node,
-            "usedforsecurity": usedforsecurity,
-        }
-        super().__init__("blake2s", data, options)
+class _Blake2(_Hash):
+    """The constructor that both types share, in the form of each version."""
+
+    __slots__ = ()
+
+    if _sys.version_info >= (3, 13):
+
+        def __new__(
+            cls,
+            data=_MISSING,
+            *,
+            digest_size=_MISSING,
+            key=b"",
+            salt=b"",
+            person=b"",
+            fanout=1,
+            depth=1,
+            leaf_size=0,
+            node_offset=0,
+            node_depth=0,
+            inner_size=0,
+            last_node=False,
+            usedforsecurity=True,
+            string=_MISSING,
+        ):
+            return _blake2_object(
+                cls,
+                data,
+                digest_size,
+                key,
+                salt,
+                person,
+                fanout,
+                depth,
+                leaf_size,
+                node_offset,
+                node_depth,
+                inner_size,
+                last_node,
+                usedforsecurity,
+                string,
+            )
+
+    else:
+
+        def __new__(
+            cls,
+            data=b"",
+            /,
+            *,
+            digest_size=_MISSING,
+            key=b"",
+            salt=b"",
+            person=b"",
+            fanout=1,
+            depth=1,
+            leaf_size=0,
+            node_offset=0,
+            node_depth=0,
+            inner_size=0,
+            last_node=False,
+            usedforsecurity=True,
+        ):
+            return _blake2_object(
+                cls,
+                data,
+                digest_size,
+                key,
+                salt,
+                person,
+                fanout,
+                depth,
+                leaf_size,
+                node_offset,
+                node_depth,
+                inner_size,
+                last_node,
+                usedforsecurity,
+            )
+
+
+class blake2b(_Blake2):
+    __slots__ = ()
+    _algorithm = "blake2b"
+
+    SALT_SIZE = BLAKE2B_SALT_SIZE
+    PERSON_SIZE = BLAKE2B_PERSON_SIZE
+    MAX_KEY_SIZE = BLAKE2B_MAX_KEY_SIZE
+    MAX_DIGEST_SIZE = BLAKE2B_MAX_DIGEST_SIZE
+
+
+class blake2s(_Blake2):
+    __slots__ = ()
+    _algorithm = "blake2s"
+
+    SALT_SIZE = BLAKE2S_SALT_SIZE
+    PERSON_SIZE = BLAKE2S_PERSON_SIZE
+    MAX_KEY_SIZE = BLAKE2S_MAX_KEY_SIZE
+    MAX_DIGEST_SIZE = BLAKE2S_MAX_DIGEST_SIZE

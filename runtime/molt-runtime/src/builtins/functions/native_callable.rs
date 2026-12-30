@@ -4,7 +4,7 @@ use crate::BuiltinExc;
 use crate::object::function_metadata::CallableMetadata;
 use crate::object::object_replace_class_edge;
 use crate::*;
-use molt_cpython_abi::api::cfunction::{CFunctionArgumentError, CFunctionConvention};
+use molt_cpython_abi::api::cfunction::CFunctionConvention;
 use molt_obj_model::argument_diagnostics::ArgumentDiagnostics;
 use std::sync::atomic::AtomicU64;
 
@@ -60,31 +60,49 @@ pub(crate) fn molt_native_callable_reduce_attached_body(
         let receiver = unsafe {
             molt_runtime_core::ProtectedRuntimeValue::from_owned_bits(py.core_token(), receiver)
         };
-        let getattr = match super::lookup_builtin_name(py, "getattr") {
-            Ok(Some(bits)) => bits,
-            Ok(None) => return raise_exception::<u64>(py, BuiltinExc::AttributeError, "getattr"),
-            Err(()) => return MoltObject::none().bits(),
-        };
-        let getattr = unsafe {
-            molt_runtime_core::ProtectedRuntimeValue::from_owned_bits(py.core_token(), getattr)
-        };
-        let args = alloc_tuple(py, &[receiver.bits(), name_owner.bits()]);
-        if args.is_null() {
-            return MoltObject::none().bits();
-        }
-        let args = unsafe {
-            molt_runtime_core::ProtectedRuntimeValue::from_owned_bits(
-                py.core_token(),
-                MoltObject::from_ptr(args).bits(),
-            )
-        };
-        let result = alloc_tuple(py, &[getattr.bits(), args.bits()]);
-        if result.is_null() {
-            MoltObject::none().bits()
-        } else {
-            MoltObject::from_ptr(result).bits()
-        }
+        builtin_call_reduction(
+            py,
+            crate::NameId::Getattr,
+            &[receiver.bits(), name_owner.bits()],
+        )
     })
+}
+
+/// The `__reduce__` result that calls the builtin function `name`.
+pub(crate) fn builtin_call_reduction(
+    py: &PyToken<'_>,
+    name: crate::NameId,
+    arguments: &[u64],
+) -> u64 {
+    let function = match super::lookup_builtin_name(py, name.as_str()) {
+        Ok(Some(bits)) => bits,
+        Ok(None) => return raise_exception::<u64>(py, BuiltinExc::AttributeError, name.as_str()),
+        Err(()) => return MoltObject::none().bits(),
+    };
+    let function = unsafe {
+        molt_runtime_core::ProtectedRuntimeValue::from_owned_bits(py.core_token(), function)
+    };
+    call_reduction(py, function.bits(), arguments)
+}
+
+/// The `__reduce__` result `(function, arguments)`.
+pub(crate) fn call_reduction(py: &PyToken<'_>, function: u64, arguments: &[u64]) -> u64 {
+    let arguments = alloc_tuple(py, arguments);
+    if arguments.is_null() {
+        return MoltObject::none().bits();
+    }
+    let arguments = unsafe {
+        molt_runtime_core::ProtectedRuntimeValue::from_owned_bits(
+            py.core_token(),
+            MoltObject::from_ptr(arguments).bits(),
+        )
+    };
+    let result = alloc_tuple(py, &[function, arguments.bits()]);
+    if result.is_null() {
+        MoltObject::none().bits()
+    } else {
+        MoltObject::from_ptr(result).bits()
+    }
 }
 
 impl CallableMetadata {
@@ -124,6 +142,7 @@ impl CallableMetadata {
             Self::Builtins => crate::NameId::DunderBuiltins,
             Self::Code => crate::NameId::DunderCode,
             Self::Globals => crate::NameId::DunderGlobals,
+            Self::Closure => crate::NameId::DunderClosure,
         }
     }
 
@@ -261,6 +280,7 @@ pub(crate) struct NativeCallableSpec<'a> {
     pub(crate) name: Option<NativeCallableName<'a>>,
     pub(crate) self_bits: Option<u64>,
     pub(crate) cache: Option<&'a AtomicU64>,
+    pub(crate) doc: Option<&'a str>,
     pub(crate) text_signature: Option<&'a str>,
     pub(crate) fixed_convention: Option<molt_cpython_abi::api::cfunction::CFunctionConvention>,
     pub(crate) identity: Option<crate::intrinsics::public_objects_generated::PublicObjectIdentity>,
@@ -281,6 +301,7 @@ impl<'a> NativeCallableSpec<'a> {
             name: None,
             self_bits: None,
             cache: None,
+            doc: None,
             text_signature: None,
             fixed_convention: None,
             identity: None,
@@ -298,6 +319,7 @@ impl<'a> NativeCallableSpec<'a> {
             name: Some(NativeCallableName::Known(name)),
             self_bits: None,
             cache: None,
+            doc: None,
             text_signature: None,
             fixed_convention: None,
             identity: None,
@@ -311,6 +333,7 @@ impl<'a> NativeCallableSpec<'a> {
             name: Some(NativeCallableName::Known(crate::NameId::DunderNew)),
             self_bits: Some(owner),
             cache: None,
+            doc: None,
             text_signature: None,
             fixed_convention: None,
             identity: None,
@@ -327,7 +350,7 @@ impl<'a> NativeCallableSpec<'a> {
 
 /// Read canonical class metadata without treating a foreign wrapper as the
 /// managed class payload. Preserve Python string bytes, including surrogates.
-unsafe fn owner_qualname_bytes(py: &PyToken<'_>, owner: u64) -> Result<Vec<u8>, ()> {
+pub(crate) unsafe fn owner_qualname_bytes(py: &PyToken<'_>, owner: u64) -> Result<Vec<u8>, ()> {
     unsafe {
         let pointer = obj_from_bits(owner).as_ptr().ok_or(())?;
         if object_type_id(pointer) == TYPE_ID_TYPE {
@@ -474,17 +497,19 @@ pub(crate) unsafe fn configure_native_callable(
         } else {
             None
         };
-        let signature = if let Some(signature) = spec.text_signature {
-            let Some(bits) = dynamic_attr_name_bits(py, signature.as_bytes()) else {
-                return false;
-            };
-            Some((
-                bits,
-                crate::PtrDropGuard::preserving(py, ptr_from_bits(bits)),
-            ))
-        } else {
-            None
-        };
+        let mut texts = [None, None];
+        for (text, value) in texts.iter_mut().zip([spec.text_signature, spec.doc]) {
+            if let Some(value) = value {
+                let Some(bits) = dynamic_attr_name_bits(py, value.as_bytes()) else {
+                    return false;
+                };
+                *text = Some((
+                    bits,
+                    crate::PtrDropGuard::preserving(py, ptr_from_bits(bits)),
+                ));
+            }
+        }
+        let [signature, doc] = texts;
 
         // Python functions store __text_signature__ in their ordinary dict.
         // Native roles own it in the typed tail. Probe before mutation, retaining
@@ -541,18 +566,13 @@ pub(crate) unsafe fn configure_native_callable(
         // Dictionary callbacks above may have changed the executable. Validate
         // the declaration immediately before the callback-free publication.
         let fixed_kind = if let Some(convention) = spec.fixed_convention {
-            use molt_cpython_abi::api::cfunction::CFunctionConvention;
-            let kind = match convention {
-                CFunctionConvention::NoArgs => BIND_KIND_FIXED_NOARGS,
-                CFunctionConvention::OneObject => BIND_KIND_FIXED_ONE_OBJECT,
-                _ => {
-                    raise_exception::<()>(
-                        py,
-                        BuiltinExc::ValueError,
-                        "expected a fixed calling convention",
-                    );
-                    return false;
-                }
+            let Some(kind) = fixed_bind_kind(convention) else {
+                raise_exception::<()>(
+                    py,
+                    BuiltinExc::ValueError,
+                    "expected a fixed calling convention",
+                );
+                return false;
             };
             let meta =
                 |field: Field| crate::call::function::function_metadata_bits(py, pointer, field);
@@ -645,6 +665,7 @@ pub(crate) unsafe fn configure_native_callable(
             (Field::Name, name.as_ref().map(|(bits, _)| *bits)),
             (Field::QualName, qualified.as_ref().map(|(bits, _)| *bits)),
             (Field::Module, module.as_ref().map(|(bits, _)| *bits)),
+            (Field::Doc, doc.as_ref().map(|(bits, _)| *bits)),
             (Field::TextSignature, text_signature),
             (Field::SelfValue, spec.self_bits),
             (Field::BindKind, fixed_kind),
@@ -722,6 +743,19 @@ unsafe fn native_callable_name(pointer: *mut u8) -> Option<Vec<u8>> {
     }
 }
 
+/// The stored tag of a fixed convention, which [`fixed_builtin_convention`]
+/// reads back.
+pub(crate) fn fixed_bind_kind(
+    convention: molt_cpython_abi::api::cfunction::CFunctionConvention,
+) -> Option<i64> {
+    use molt_cpython_abi::api::cfunction::CFunctionConvention;
+    match convention {
+        CFunctionConvention::NoArgs => Some(BIND_KIND_FIXED_NOARGS),
+        CFunctionConvention::OneObject => Some(BIND_KIND_FIXED_ONE_OBJECT),
+        _ => None,
+    }
+}
+
 /// The explicit convention is stored with the callable, never recovered from
 /// its name, arity, or code address. Existing promotions leave this field alone.
 pub(crate) unsafe fn fixed_builtin_convention(pointer: *mut u8) -> Option<CFunctionConvention> {
@@ -729,6 +763,25 @@ pub(crate) unsafe fn fixed_builtin_convention(pointer: *mut u8) -> Option<CFunct
         Some(BIND_KIND_FIXED_NOARGS) => Some(CFunctionConvention::NoArgs),
         Some(BIND_KIND_FIXED_ONE_OBJECT) => Some(CFunctionConvention::OneObject),
         _ => None,
+    }
+}
+
+/// The name in the refusals of the argument parser of a native `__new__` or
+/// `__init__`: the name of its class. `None` for any other callable.
+///
+/// # Safety
+/// `pointer` is a live function under the GIL.
+pub(crate) unsafe fn constructor_parser_name(py: &PyToken<'_>, pointer: *mut u8) -> Option<String> {
+    unsafe {
+        NativeCallableKind::from_class(py, object_class_bits(pointer))?;
+        let name = crate::NameId::from_bits(py, Field::Name.load(pointer)?)?;
+        if !matches!(name, crate::NameId::DunderNew | crate::NameId::DunderInit) {
+            return None;
+        }
+        let owner = obj_from_bits(Field::Owner.load(pointer)?)
+            .as_ptr()
+            .filter(|&owner| object_type_id(owner) == TYPE_ID_TYPE)?;
+        string_obj_to_owned(obj_from_bits(crate::class_name_bits(owner)))
     }
 }
 
@@ -836,12 +889,8 @@ unsafe fn descriptor_class_name(py: &PyToken<'_>, class: u64) -> Result<Vec<u8>,
             );
             return Err(());
         };
-        // Native diagnostic labels share the target-version C-string
-        // precision rule with the C-API and Python protocol diagnostics.
-        Ok(
-            molt_cpython_abi::api::typeobj::native_name_bytes_with_precision(&bytes, 100)
-                .into_bytes(),
-        )
+        let form = crate::TypeNameForm::TpName100;
+        Ok(molt_cpython_abi::api::typeobj::c_type_name(&bytes, form).into_bytes())
     }
 }
 
@@ -1120,18 +1169,45 @@ pub(crate) unsafe fn native_callable_repr(py: &PyToken<'_>, public: *mut u8) -> 
         })
     }
 }
+/// The class whose native constructor `function` publishes, when the admission of
+/// a call must ask `tp_new_wrapper`'s question. A C type's own wrapper asks it,
+/// and so does the body of `object.__new__`, which compiled code also enters.
+pub(crate) unsafe fn admitted_constructor(py: &PyToken<'_>, function: *mut u8) -> Option<u64> {
+    unsafe {
+        if Field::Name.load(function) != Some(crate::NameId::DunderNew.bits(py))
+            || crate::cpython_abi_hooks::is_cext_callable(function)
+        {
+            return None;
+        }
+        let new = MoltObject::from_ptr(function).bits();
+        crate::object::class_storage::native_new_declarer(py, new)
+            .filter(|&declaring| declaring != builtin_classes(py).object)
+    }
+}
+
 /// Receiver validation for direct Python calls, before variadic ABI packing.
+/// CPython asks the question of `tp_new_wrapper` here for every native `__new__`,
+/// so no constructor body asks it. `type.__call__` runs `tp_new` itself.
 pub(crate) unsafe fn admit_native_call(
     py: &PyToken<'_>,
     function: *mut u8,
     receiver: Option<u64>,
+    origin: crate::call::bind::ReceiverOrigin,
 ) -> bool {
     unsafe {
         let Some(kind) = NativeCallableKind::from_class(py, object_class_bits(function)) else {
             return true;
         };
         if !kind.is_descriptor() {
-            return true;
+            // A foreign class is no managed receiver; the body refuses it.
+            return origin == crate::call::bind::ReceiverOrigin::TypeCall
+                || admitted_constructor(py, function).is_none_or(|declaring| {
+                    use crate::builtins::type_ops::native_constructor_receiver;
+                    receiver
+                        .and_then(|class| obj_from_bits(class).as_ptr())
+                        .is_some_and(|class| object_type_id(class) == crate::TYPE_ID_FOREIGN)
+                        || native_constructor_receiver(py, declaring, receiver).is_some()
+                });
         }
         let (owner, instance) = if kind == NativeCallableKind::ClassMethodDescriptor {
             (receiver, None)
@@ -1233,22 +1309,41 @@ fn names_receiver(kind: Option<NativeCallableKind>) -> bool {
     )
 }
 
-/// CPython's `_PyArg_NoKwnames` error of a native callable whose parameters are
-/// all positional-only. `receiver` is the first positional argument. False: the
-/// callable is not native.
+/// CPython's refusal of every keyword of a native callable that takes none.
+/// `receiver` is the first positional argument. False: the callable is not
+/// native.
+#[cold]
 pub(crate) unsafe fn raise_native_keywords(
     py: &PyToken<'_>,
     function: *mut u8,
     receiver_origin: crate::call::bind::ReceiverOrigin,
     receiver: Option<u64>,
 ) -> bool {
+    use crate::builtins::functions::BuiltinBindingPolicy;
     unsafe {
         let kind = NativeCallableKind::from_class(py, object_class_bits(function));
         if kind.is_none() {
             return false;
         }
-        let name = if names_receiver(kind) {
+        // `cfunction_call` (METH_VARARGS) names the bare function; the
+        // vectorcall entries name the qualified one.
+        let bare = Field::BindKind
+            .load(function)
+            .and_then(|bits| obj_from_bits(bits).as_int())
+            .and_then(BuiltinBindingPolicy::from_abi)
+            == Some(BuiltinBindingPolicy::UnpackTuple);
+        let name = if let Some(class) = constructor_parser_name(py, function) {
+            Ok(class.into_bytes())
+        } else if kind == Some(NativeCallableKind::WrapperDescriptor) {
+            Ok([
+                b"wrapper ".to_vec(),
+                native_callable_name(function).unwrap_or_default(),
+            ]
+            .concat())
+        } else if names_receiver(kind) {
             native_method_error_name(py, function, receiver_origin, receiver)
+        } else if bare && let Some(name) = native_callable_name(function) {
+            Ok(name)
         } else {
             native_function_error_name(py, function)
         };
@@ -1256,7 +1351,7 @@ pub(crate) unsafe fn raise_native_keywords(
             crate::builtins::exceptions::raise_exception_bytes::<()>(
                 py,
                 BuiltinExc::TypeError,
-                &CFunctionArgumentError::NoKeywords.message(&name),
+                &ArgumentDiagnostics::no_keywords(&name),
             );
         }
         true
@@ -1278,6 +1373,29 @@ pub(crate) unsafe fn raise_native_argument_count(
     use crate::intrinsics::public_objects_generated::{MethodArguments, method_arguments};
     unsafe {
         let kind = NativeCallableKind::from_class(py, object_class_bits(function));
+        // A default fills an absent slot, so the shape alone gives no count.
+        let fixed_slots = function_arity_usize(function)
+            .filter(|_| crate::call::bind::positional_default_count(py, function) == Some(0));
+        if kind == Some(NativeCallableKind::WrapperDescriptor) {
+            let (Some(slots), Some(name)) = (
+                fixed_slots.and_then(|slots| slots.checked_sub(1)),
+                native_callable_name(function),
+            ) else {
+                return false;
+            };
+            raise_exception::<()>(
+                py,
+                BuiltinExc::TypeError,
+                &crate::builtins::types::wrappers::slot_wrapper_count_error(
+                    py,
+                    &String::from_utf8_lossy(&name),
+                    slots,
+                    slots,
+                    positional.len().saturating_sub(1),
+                ),
+            );
+            return true;
+        }
         let (receiver, supplied) = if names_receiver(kind) {
             match positional.split_first() {
                 Some((&receiver, supplied)) => (Some(receiver), supplied),
@@ -1317,12 +1435,21 @@ pub(crate) unsafe fn raise_native_argument_count(
             }
             (Some(MethodArguments::OneObject), _) => CFunctionConvention::OneObject,
             (Some(MethodArguments::NoArguments), _) => CFunctionConvention::NoArgs,
-            // A method descriptor whose only native slot is the receiver has
-            // CPython's METH_NOARGS contract.
-            _ if receiver.is_some() && function_arity_usize(function) == Some(1) => {
-                CFunctionConvention::NoArgs
+            // Without a captured parser, a method whose only native slot is the
+            // receiver has CPython's METH_NOARGS contract, and one with a
+            // second required slot has METH_O.
+            _ => {
+                let Some(convention) = receiver
+                    .and(fixed_slots)
+                    .and_then(|slots| slots.checked_sub(1))
+                    .and_then(|slots| {
+                        CFunctionConvention::from_fixed_positional_count(slots as u64)
+                    })
+                else {
+                    return false;
+                };
+                convention
             }
-            _ => return false,
         };
         let Some(error) = refused.argument_error(given, 0) else {
             return false;
@@ -1343,18 +1470,26 @@ pub(crate) unsafe fn admit_native_callable(
     callable: u64,
     positional: &[u64],
 ) -> bool {
+    use crate::call::bind::ReceiverOrigin as Origin;
     unsafe {
         let Some(pointer) = obj_from_bits(callable).as_ptr() else {
             return true;
         };
         match object_type_id(pointer) {
-            TYPE_ID_FUNCTION => admit_native_call(py, pointer, positional.first().copied()),
+            TYPE_ID_FUNCTION => {
+                admit_native_call(py, pointer, positional.first().copied(), Origin::Explicit)
+            }
             TYPE_ID_BOUND_METHOD => {
                 let Some(function) = obj_from_bits(bound_method_func_bits(pointer)).as_ptr() else {
                     return true;
                 };
                 object_type_id(function) != TYPE_ID_FUNCTION
-                    || admit_native_call(py, function, Some(bound_method_self_bits(pointer)))
+                    || admit_native_call(
+                        py,
+                        function,
+                        Some(bound_method_self_bits(pointer)),
+                        Origin::Bound,
+                    )
             }
             _ => true,
         }

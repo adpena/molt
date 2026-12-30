@@ -6,7 +6,6 @@
 //! `molt-runtime/src/crypto_bridge.rs`.
 
 use molt_runtime_core::prelude::*;
-use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
 unsafe extern "C" {
@@ -131,6 +130,7 @@ unsafe extern "C" {
     #[link_name = molt_runtime_core::attached_symbol!("__molt_crypto_type_name")]
     fn __molt_crypto_type_name(
         __molt_context: u64,
+        form: u32,
         bits: u64,
         out_ptr: *mut *const u8,
         out_len: *mut usize,
@@ -162,22 +162,23 @@ pub fn string_obj_to_owned(obj: MoltObject) -> Option<String> {
 }
 
 /// Returns a type name string. The bridge allocates via Box<[u8]>.
-pub fn type_name(_py: &PyToken, obj: MoltObject) -> Cow<'static, str> {
+pub fn type_name(_py: &PyToken, form: TypeNameForm, bits: u64) -> String {
     let mut out_ptr: *const u8 = std::ptr::null();
     let mut out_len: usize = 0;
     let ok = unsafe {
         __molt_crypto_type_name(
             _py.attached_context(),
-            obj.bits(),
+            form.code(),
+            bits,
             &mut out_ptr,
             &mut out_len,
         )
     };
     if ok != 0 && !out_ptr.is_null() {
         let boxed = unsafe { bridge_owned_u8_buffer(out_ptr, out_len) };
-        Cow::Owned(String::from_utf8_lossy(&boxed).into_owned())
+        String::from_utf8_lossy(&boxed).into_owned()
     } else {
-        Cow::Borrowed("<unknown>")
+        "<unknown>".to_owned()
     }
 }
 

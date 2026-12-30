@@ -2213,7 +2213,10 @@ first('dom')
                         Some(root) => Load::Source(Loaded {
                             source: Arc::new(ProgramSource::parse("", TargetMinor::Py315).unwrap()),
                             id: SourceId(2 + u32::from(root.index())),
-                            is_package: false,
+                            is_package: RuntimeRoot::ALL.iter().any(|child| {
+                                (child.name().strip_prefix(name))
+                                    .is_some_and(|tail| tail.starts_with('.'))
+                            }),
                         }),
                         None => Load::Namespace,
                     };
@@ -2558,67 +2561,131 @@ first('dom')
         }
     }
 
-    // CPython can implement syntax in C without importing the library
-    // that Molt calls. A provider with a private dependency distinguishes
-    // a real call from merely finding its module in the registry.
+    // The runtime makes these objects itself. The implicit base of a generic
+    // class reads typing when it is made. A type parameter or an alias reads it
+    // in a later use, which the solver does not follow, so its entry keeps
+    // typing in the image.
     #[test]
-    fn syntax_reaches_the_provider_body() {
-        use crate::catalog_generated::SyntaxMember;
-        struct Provider(Program<'static>, SyntaxMember);
+    fn syntax_reaches_its_runtime_entry() {
+        use crate::flow::extent::SyntaxEntry as E;
+        use molt_codegen_abi::RuntimeRoot;
+        struct Provider(Program<'static>);
         impl Sources for Provider {
             fn load(&mut self, name: &str, usage: Use) -> Load {
-                let (module, member) = self.1.binding();
-                if name == module {
-                    let text = format!("def {member}(*args):\n    import helper\n");
-                    let source = ProgramSource::parse(&text, TargetMinor::Py315).unwrap();
+                if name == RuntimeRoot::Typing.name() {
                     return Load::Source(Loaded {
-                        source: Arc::new(source),
+                        source: Arc::new(ProgramSource::parse("", TargetMinor::Py315).unwrap()),
                         is_package: false,
                         id: SourceId(15),
                     });
                 }
-                if module
-                    .strip_prefix(name)
-                    .is_some_and(|tail| tail.starts_with('.'))
-                {
-                    return Load::Namespace;
+                self.0.load(name, usage)
+            }
+        }
+        for (program, entries, typing) in [
+            (
+                include_str!(
+                    "../../../../../tests/harness/corpus/fixtures/discovery/discovery_syntax_template.py"
+                ),
+                &[E::Template][..],
+                &[][..],
+            ),
+            (
+                include_str!(
+                    "../../../../../tests/harness/corpus/fixtures/discovery/discovery_syntax_interpolation.py"
+                ),
+                &[E::Interpolation, E::Template],
+                &[],
+            ),
+            (
+                include_str!(
+                    "../../../../../tests/harness/corpus/fixtures/discovery/discovery_syntax_type_alias.py"
+                ),
+                &[E::TypeAlias],
+                &[E::TypeAlias],
+            ),
+            (
+                include_str!(
+                    "../../../../../tests/harness/corpus/fixtures/discovery/discovery_syntax_type_parameters.py"
+                ),
+                &[E::TypeParameter, E::GenericBase],
+                &[E::GenericBase, E::TypeParameter],
+            ),
+            (
+                "def head[T](item): return item\n",
+                &[E::TypeParameter],
+                &[E::TypeParameter],
+            ),
+            (
+                "def f[T](): return T\nlist[f()][int]\n",
+                &[E::TypeParameter],
+                &[E::TypeParameter],
+            ),
+        ] {
+            let mut sources = Provider(Program(program));
+            let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
+            solver.solve(&["__main__".to_owned()]);
+            let image = solver.seal().expect("finished solve");
+            for entry in entries {
+                assert!(
+                    image
+                        .open_natives()
+                        .iter()
+                        .any(|native| native.as_ref() == entry.symbol()),
+                    "{entry:?}"
+                );
+            }
+            let expected = typing
+                .iter()
+                .map(|entry| (entry.symbol(), RuntimeRoot::Typing.name()));
+            assert!(image.native_imports().eq(expected), "{program}");
+        }
+    }
+
+    // The runtime entry of `object.__reduce_ex__` calls the reduction of the
+    // template, and that one imports its library module.
+    #[test]
+    fn a_reduction_reaches_the_library_module_of_a_template() {
+        use crate::flow::solve::WorkOrder;
+        use molt_codegen_abi::RuntimeRoot;
+        struct Provider(Program<'static>);
+        impl Sources for Provider {
+            fn load(&mut self, name: &str, usage: Use) -> Load {
+                let library = RuntimeRoot::StringTemplatelib.name();
+                if name == library || library.split('.').next() == Some(name) {
+                    return Load::Source(Loaded {
+                        source: Arc::new(ProgramSource::parse("", TargetMinor::Py315).unwrap()),
+                        is_package: name != library,
+                        id: SourceId(15 + u32::from(name == library)),
+                    });
                 }
                 self.0.load(name, usage)
             }
         }
-        let generic = include_str!(
-            "../../../../../tests/harness/corpus/fixtures/discovery/discovery_syntax_type_parameters.py"
-        );
-        for (role, program) in [
-            (
-                SyntaxMember::Template,
-                include_str!(
-                    "../../../../../tests/harness/corpus/fixtures/discovery/discovery_syntax_template.py"
-                ),
-            ),
-            (
-                SyntaxMember::Interpolation,
-                include_str!(
-                    "../../../../../tests/harness/corpus/fixtures/discovery/discovery_syntax_interpolation.py"
-                ),
-            ),
-            (
-                SyntaxMember::Alias,
-                include_str!(
-                    "../../../../../tests/harness/corpus/fixtures/discovery/discovery_syntax_type_alias.py"
-                ),
-            ),
-            (SyntaxMember::Parameter, generic),
-            (SyntaxMember::Evaluators, generic),
+        let members = [
+            method("object", "__reduce_ex__", "object"),
+            NativeMember::callable("object"),
+        ];
+        for (text, expected) in [
+            ("t''\n", false),
+            ("object().__reduce_ex__(4)\n", false),
+            ("t''\nobject().__reduce_ex__(4)\n", true),
+            ("object().__reduce_ex__(4)\nt''\n", true),
         ] {
-            let mut sources = Provider(Program(program), role);
-            let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
-            solver.solve(&["__main__".to_owned()]);
-            let image = solver.seal().expect("finished solve");
-            assert!(
-                image.loaded().iter().any(|&id| image.name(id) == "helper"),
-                "{role:?}"
-            );
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Provider(Program(text));
+                let mut solver =
+                    Solver::new(&mut sources, &members, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".to_owned()]);
+                let image = solver.seal().expect("finished solve");
+                assert_eq!(
+                    image
+                        .native_imports()
+                        .any(|(_, name)| name == RuntimeRoot::StringTemplatelib.name()),
+                    expected,
+                    "{text}, {order:?}"
+                );
+            }
         }
     }
 

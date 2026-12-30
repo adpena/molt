@@ -1,6 +1,8 @@
 //! Default ModuleType methods. Subclasses enter the shared attribute protocol.
 
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::*;
 
 fn module_receiver(py: &PyToken<'_>, bits: u64, method: NameId) -> Option<*mut u8> {
@@ -15,7 +17,7 @@ fn module_receiver(py: &PyToken<'_>, bits: u64, method: NameId) -> Option<*mut u
         &format!(
             "descriptor '{}' requires a 'module' object but received a '{}'",
             method.as_str(),
-            type_name(py, obj_from_bits(bits))
+            object_type_name(py, TypeNameForm::TpName100, bits)
         ),
     )
 }

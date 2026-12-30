@@ -1,6 +1,8 @@
 //! String split and partition operations.
 
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::{full_name_from, object_type_name};
 use crate::*;
 use memchr::memmem;
 use molt_obj_model::MoltObject;
@@ -22,7 +24,14 @@ fn partition_string(py: &PyToken<'_>, hay_bits: u64, sep_bits: u64, right: bool)
         return raise_exception(
             py,
             BuiltinExc::TypeError,
-            &format!("must be str, not {}", type_name(py, sep)),
+            &format!(
+                "must be str, not {}",
+                object_type_name(
+                    py,
+                    full_name_from(py, 15, TypeNameForm::TpName100),
+                    sep.bits()
+                )
+            ),
         );
     };
     let hay = unsafe { std::slice::from_raw_parts(string_bytes(hay_ptr), string_len(hay_ptr)) };
@@ -83,10 +92,7 @@ pub(crate) fn molt_string_splitlines_attached_body(
                 return MoltObject::none().bits();
             }
             let hay_bytes = std::slice::from_raw_parts(string_bytes(hay_ptr), string_len(hay_ptr));
-            let Ok(hay_str) = std::str::from_utf8(hay_bytes) else {
-                return MoltObject::none().bits();
-            };
-            let list_bits = splitlines_string_to_list(_py, hay_str, keepends);
+            let list_bits = splitlines_string_to_list(_py, hay_bytes, keepends);
             list_bits.unwrap_or_else(|| MoltObject::none().bits())
         }
     })
@@ -114,7 +120,10 @@ unsafe fn validate_string_split_separator(_py: &PyToken<'_>, needle_bits: u64) -
         raise_exception::<()>(_py, BuiltinExc::ValueError, "empty separator");
         return None;
     }
-    let msg = format!("must be str or None, not {}", type_name(_py, needle));
+    let msg = format!(
+        "must be str or None, not {}",
+        object_type_name(_py, TypeNameForm::TpName100, needle.bits())
+    );
     raise_exception::<()>(_py, BuiltinExc::TypeError, &msg);
     None
 }
@@ -239,7 +248,7 @@ pub(crate) fn explicit_split_field_args(
         let Some(index) = to_i64(obj_from_bits(index_bits)) else {
             let msg = format!(
                 "list indices must be integers or slices, not {}",
-                type_name(_py, obj_from_bits(index_bits))
+                object_type_name(_py, TypeNameForm::TpName200, index_bits)
             );
             raise_exception::<()>(_py, BuiltinExc::TypeError, &msg);
             return None;

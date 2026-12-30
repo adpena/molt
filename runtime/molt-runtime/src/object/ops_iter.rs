@@ -5,6 +5,8 @@
 //! unused entries.
 
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::object::iterable::{IterationExhaustion, SpecialIterationKind, SpecialIterationStep};
 use crate::object::memoryview::memoryview_prepare_iter;
 use crate::object::molt_vec::MoltVec;
@@ -385,7 +387,7 @@ pub(crate) fn molt_next_builtin_attached_body(
             Ok(SpecialIterationStep::Missing) => {
                 let msg = format!(
                     "'{}' object is not an iterator",
-                    type_name(_py, obj_from_bits(iter_bits))
+                    object_type_name(_py, TypeNameForm::TpName200, iter_bits)
                 );
                 raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
             }
@@ -394,14 +396,23 @@ pub(crate) fn molt_next_builtin_attached_body(
     })
 }
 
-pub(crate) unsafe fn map_new_impl(_py: &PyToken<'_>, func_bits: u64, iterables: &[u64]) -> u64 {
+pub(crate) fn map_arity_error(py: &PyToken<'_>) -> u64 {
+    raise_exception(
+        py,
+        BuiltinExc::TypeError,
+        "map() must have at least two arguments.",
+    )
+}
+
+pub(crate) unsafe fn map_new_impl(
+    _py: &PyToken<'_>,
+    func_bits: u64,
+    iterables: &[u64],
+    strict: bool,
+) -> u64 {
     unsafe {
         if iterables.is_empty() {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::TypeError,
-                "map() must have at least two arguments",
-            );
+            return map_arity_error(_py);
         }
         let mut iters = Vec::with_capacity(iterables.len());
         for &iterable_bits in iterables.iter() {
@@ -444,6 +455,7 @@ pub(crate) unsafe fn map_new_impl(_py: &PyToken<'_>, func_bits: u64, iterables: 
             .write(MapPayload {
                 function: func_bits,
                 iterators: iters_ptr,
+                strict: MoltObject::from_bool(strict).bits(),
                 pair: std::ptr::null_mut(),
             });
         inc_ref_bits(_py, func_bits);
@@ -460,7 +472,7 @@ pub(crate) fn molt_map_builtin_attached_body(
         let iterables_obj = obj_from_bits(iterables_bits);
         let Some(iterables_ptr) = iterables_obj.as_ptr() else {
             let single = [iterables_bits];
-            return unsafe { map_new_impl(_py, func_bits, &single) };
+            return unsafe { map_new_impl(_py, func_bits, &single, false) };
         };
         unsafe {
             if object_type_id(iterables_ptr) == TYPE_ID_TUPLE {
@@ -471,10 +483,10 @@ pub(crate) fn molt_map_builtin_attached_body(
                 ) else {
                     return MoltObject::none().bits();
                 };
-                return map_new_impl(_py, func_bits, &iterables);
+                return map_new_impl(_py, func_bits, &iterables, false);
             }
             let single = [iterables_bits];
-            map_new_impl(_py, func_bits, &single)
+            map_new_impl(_py, func_bits, &single, false)
         }
     })
 }
@@ -633,7 +645,7 @@ pub(crate) extern "C" fn builtin_reversed_slot(__context: u64, seq_bits: u64) ->
 }
 
 fn raise_not_reversible(py: &PyToken<'_>, value: u64) -> u64 {
-    let name = type_name(py, obj_from_bits(value));
+    let name = object_type_name(py, TypeNameForm::TpName200, value);
     let msg = format!("'{name}' object is not reversible");
     raise_exception::<_>(py, BuiltinExc::TypeError, &msg)
 }
@@ -900,7 +912,7 @@ fn iter_impl(py: &PyToken<'_>, iter_bits: u64, builtin_only: bool) -> u64 {
                 "[molt iter arg] frame={} line={} type={} bits=0x{:x}",
                 frame_name,
                 frame_line,
-                type_name(_py, obj_from_bits(iter_bits)),
+                object_type_name(_py, TypeNameForm::TpName, iter_bits),
                 iter_bits
             );
         }
@@ -935,33 +947,6 @@ fn iter_impl(py: &PyToken<'_>, iter_bits: u64, builtin_only: bool) -> u64 {
                         inc_ref_bits(_py, iter_bits);
                         return iter_bits;
                     }
-                    // GenericAlias (e.g. list[int]): iterate over __args__ tuple,
-                    // matching CPython's types.GenericAlias.__iter__ semantics.
-                    if type_id == TYPE_ID_GENERIC_ALIAS {
-                        let args_bits = generic_alias_args_bits(ptr);
-                        if let Some(args_ptr) = obj_from_bits(args_bits).as_ptr()
-                            && object_type_id(args_ptr) == TYPE_ID_TUPLE
-                        {
-                            let total = std::mem::size_of::<MoltHeader>() + ITER_PAYLOAD_BYTES;
-                            let iter_ptr = super::alloc_object_zeroed_unpublished_with_aux(
-                                _py,
-                                total,
-                                TYPE_ID_ITER,
-                                ObjectAuxPreselection::ClassInline,
-                            );
-                            if iter_ptr.is_null() {
-                                return MoltObject::none().bits();
-                            }
-                            inc_ref_bits(_py, args_bits);
-                            iter_set_target_bits(iter_ptr, args_bits);
-                            iter_set_index(iter_ptr, 0);
-                            iter_set_cached_tuple(iter_ptr, std::ptr::null_mut());
-                            if !publish_native_iterator(_py, iter_ptr) {
-                                return MoltObject::none().bits();
-                            }
-                            return MoltObject::from_ptr(iter_ptr).bits();
-                        }
-                    }
                     if type_id == TYPE_ID_LIST
                         || type_id == TYPE_ID_LIST_INT
                         || type_id == TYPE_ID_LIST_BOOL
@@ -974,6 +959,7 @@ fn iter_impl(py: &PyToken<'_>, iter_bits: u64, builtin_only: bool) -> u64 {
                         || type_id == TYPE_ID_BYTEARRAY
                         || type_id == TYPE_ID_RANGE
                         || type_id == TYPE_ID_MEMORYVIEW
+                        || type_id == TYPE_ID_GENERIC_ALIAS
                     {
                         if type_id == TYPE_ID_MEMORYVIEW
                             && memoryview_prepare_iter(_py, ptr).is_none()
@@ -1121,7 +1107,7 @@ pub(super) fn iter_checked(_py: &PyToken<'_>, iter_bits: u64) -> u64 {
             let iter_obj = obj_from_bits(iter_bits);
             eprintln!(
                 "molt_iter_checked: non-iterable type={} bits=0x{:x}",
-                type_name(_py, iter_obj),
+                object_type_name(_py, TypeNameForm::TpName, iter_obj.bits()),
                 iter_bits
             );
         }
@@ -1197,8 +1183,8 @@ pub(crate) fn molt_aiter_attached_body(_py: &crate::PyToken<'_>, obj_bits: u64) 
                 Err(()) => return MoltObject::none().bits(),
             }) else {
                 let msg = format!(
-                    "'{}' object is not async iterable",
-                    type_name(_py, obj_from_bits(obj_bits))
+                    "'{}' object is not an async iterable",
+                    object_type_name(_py, TypeNameForm::TpName200, obj_bits)
                 );
                 return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
             };
@@ -1222,10 +1208,18 @@ pub(crate) fn molt_aiter_attached_body(_py: &crate::PyToken<'_>, obj_bits: u64) 
                 }
             };
             if !valid {
-                let msg = format!(
-                    "aiter() returned not an async iterator of type '{}'",
-                    type_name(_py, obj_from_bits(iterator))
-                );
+                let msg = if crate::object::ops_sys::runtime_target_at_least(_py, 3, 15) {
+                    format!(
+                        "{}.__aiter__() must return an async iterator, not {}",
+                        object_type_name(_py, TypeNameForm::FullName, obj_bits),
+                        object_type_name(_py, TypeNameForm::FullName, iterator)
+                    )
+                } else {
+                    format!(
+                        "aiter() returned not an async iterator of type '{}'",
+                        object_type_name(_py, TypeNameForm::TpName100, iterator)
+                    )
+                };
                 dec_ref_bits(_py, iterator);
                 return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
             }
@@ -1751,6 +1745,39 @@ pub(crate) unsafe fn resolve_deferred_iterator_class(py: &PyToken<'_>, ptr: *mut
         ));
         class
     }
+}
+
+/// `iter(alias)` again, or `iter(())` after the one item.
+pub(crate) extern "C" fn generic_alias_iterator_reduce(context: u64, bits: u64) -> u64 {
+    let py = unsafe { crate::PyToken::from_attached_context(context) };
+    crate::with_attached_entry_nopanic!(py, py, {
+        let target = obj_from_bits(bits)
+            .as_ptr()
+            .map_or(MoltObject::none().bits(), |ptr| unsafe {
+                iter_target_bits(ptr)
+            });
+        let empty;
+        let source = if obj_from_bits(target).is_none() {
+            let ptr = alloc_tuple(py, &[]);
+            if ptr.is_null() {
+                return MoltObject::none().bits();
+            }
+            empty = unsafe {
+                molt_runtime_core::ProtectedRuntimeValue::from_owned_bits(
+                    py.core_token(),
+                    MoltObject::from_ptr(ptr).bits(),
+                )
+            };
+            empty.bits()
+        } else {
+            target
+        };
+        crate::builtins::functions::native_callable::builtin_call_reduction(
+            py,
+            crate::NameId::Iter,
+            &[source],
+        )
+    })
 }
 
 pub(crate) extern "C" fn list_iterator_length_hint(__context: u64, bits: u64) -> u64 {
@@ -2283,15 +2310,16 @@ unsafe fn map_next(
             return exhausted();
         }
         let mut inputs = OwnedRow::new(py, count);
-        for index in 0..count {
-            match iteration_step(py, (&*iters_ptr)[index], exhaustion)? {
-                SpecialIterationStep::Item(value) => inputs.push(value),
-                // CPython map_next leaves the input's StopIteration set.
-                SpecialIterationStep::Exhausted(payload) => {
-                    return Ok(SpecialIterationStep::Exhausted(payload));
-                }
-                SpecialIterationStep::Missing => return not_an_iterator(py),
-            }
+        let strict = super::layout::map_strict_bits(ptr) == MoltObject::from_bool(true).bits();
+        if let Err(stop) = step_inputs(
+            py,
+            &*iters_ptr,
+            step_policy(strict, exhaustion),
+            |_, value| inputs.push(value),
+        ) {
+            // CPython's map_next checks the other inputs of a strict map, then
+            // releases the items it already took.
+            return step_stopped(py, "map", iters_ptr, strict, stop);
         }
         // Positional calls bind defaults (e.g. def f(x, y=...)) only when the
         // callee needs it, as CPython's map_next vectorcalls its function.
@@ -2367,21 +2395,26 @@ unsafe fn zip_next(
         else {
             return Err(());
         };
-        match zip_step_inputs(py, iters, zip_policy(strict, exhaustion), |index, value| {
-            let old = result.replace_owned(index, value);
-            dec_ref_bits(py, old);
-        }) {
+        match step_inputs(
+            py,
+            iters,
+            step_policy(strict, exhaustion),
+            |index, value| {
+                let old = result.replace_owned(index, value);
+                dec_ref_bits(py, old);
+            },
+        ) {
             Ok(()) => Ok(SpecialIterationStep::Item(result.into_bits())),
             Err(stop) => {
                 drop(result);
-                zip_stopped(py, iters_ptr, strict, stop)
+                step_stopped(py, "zip", iters_ptr, strict, stop)
             }
         }
     }
 }
 
-/// Why a zip step stopped before every input yielded.
-enum ZipStop {
+/// Why a step of a zip or a map stopped before every input yielded.
+enum StepStop {
     /// Input `index` ran out with its owned exhaustion payload.
     Exhausted { index: usize, payload: u64 },
     /// An input is not an iterator.
@@ -2391,7 +2424,7 @@ enum ZipStop {
 }
 
 #[inline]
-fn zip_policy(strict: bool, exhaustion: IterationExhaustion) -> IterationExhaustion {
+fn step_policy(strict: bool, exhaustion: IterationExhaustion) -> IterationExhaustion {
     if strict {
         IterationExhaustion::Normalize
     } else {
@@ -2399,37 +2432,38 @@ fn zip_policy(strict: bool, exhaustion: IterationExhaustion) -> IterationExhaust
     }
 }
 
-/// Step each zip input once, in order, handing each owned item to `put`. The
-/// tuple projection (`zip_next`) and the fused pair step share it; each
-/// releases its partial items and then reports the stop through `zip_stopped`.
-unsafe fn zip_step_inputs(
+/// Step each input once, in order, handing each owned item to `put`. `map_next`,
+/// the tuple projection (`zip_next`) and the fused pair step share it; each
+/// releases its partial items and then reports the stop through `step_stopped`.
+unsafe fn step_inputs(
     py: &PyToken<'_>,
     iters: &[u64],
     policy: IterationExhaustion,
     mut put: impl FnMut(usize, u64),
-) -> Result<(), ZipStop> {
+) -> Result<(), StepStop> {
     for (index, &iterator) in iters.iter().enumerate() {
         match iteration_step(py, iterator, policy) {
             Ok(SpecialIterationStep::Item(value)) => put(index, value),
             Ok(SpecialIterationStep::Exhausted(payload)) => {
-                return Err(ZipStop::Exhausted { index, payload });
+                return Err(StepStop::Exhausted { index, payload });
             }
-            Ok(SpecialIterationStep::Missing) => return Err(ZipStop::Missing),
-            Err(()) => return Err(ZipStop::Raised),
+            Ok(SpecialIterationStep::Missing) => return Err(StepStop::Missing),
+            Err(()) => return Err(StepStop::Raised),
         }
     }
     Ok(())
 }
 
-/// The outcome of a zip step that `stop` ended, as CPython's `zip_next`.
-unsafe fn zip_stopped(
+/// The outcome of a step that `stop` ended, as CPython's `zip_next` and `map_next`.
+unsafe fn step_stopped(
     py: &PyToken<'_>,
+    function: &str,
     iters_ptr: *mut crate::object::molt_vec::MoltVec<u64>,
     strict: bool,
-    stop: ZipStop,
+    stop: StepStop,
 ) -> IterationResult {
     match stop {
-        ZipStop::Exhausted { index, payload } => {
+        StepStop::Exhausted { index, payload } => {
             if exception_pending(py) {
                 molt_cpython_abi::api::errors::with_preserved_error(|| {
                     dec_ref_bits(py, payload);
@@ -2440,20 +2474,21 @@ unsafe fn zip_stopped(
                 molt_cpython_abi::api::errors::with_preserved_error(|| {
                     dec_ref_bits(py, payload);
                 });
-                unsafe { zip_strict_mismatch(py, iters_ptr, index) }
+                unsafe { strict_mismatch(py, function, iters_ptr, index) }
             } else {
                 Ok(SpecialIterationStep::Exhausted(payload))
             }
         }
-        ZipStop::Missing => not_an_iterator(py),
-        ZipStop::Raised => Err(()),
+        StepStop::Missing => not_an_iterator(py),
+        StepStop::Raised => Err(()),
     }
 }
 
 /// CPython's strict check: input `index` ran out first. A later input that
 /// still yields is "longer"; an earlier one that yielded makes this "shorter".
-unsafe fn zip_strict_mismatch(
+unsafe fn strict_mismatch(
     py: &PyToken<'_>,
+    function: &str,
     iters_ptr: *mut crate::object::molt_vec::MoltVec<u64>,
     index: usize,
 ) -> IterationResult {
@@ -2466,7 +2501,7 @@ unsafe fn zip_strict_mismatch(
     };
     if index > 0 {
         let msg = format!(
-            "zip() argument {} is shorter than {}",
+            "{function}() argument {} is shorter than {}",
             index + 1,
             preceding(index)
         );
@@ -2483,7 +2518,7 @@ unsafe fn zip_strict_mismatch(
             SpecialIterationStep::Item(value) => {
                 dec_ref_bits(py, value);
                 let msg = format!(
-                    "zip() argument {} is longer than {}",
+                    "{function}() argument {} is longer than {}",
                     other + 1,
                     preceding(other)
                 );
@@ -2646,6 +2681,18 @@ unsafe fn sequence_iterator_next(py: &PyToken<'_>, ptr: *mut u8) -> IterationRes
                 };
                 iter_set_index(ptr, idx + 1);
                 Ok(SpecialIterationStep::Item(item.into_bits()))
+            }
+            // One item, the starred alias. The step that gives it ends the
+            // iterator, as CPython's `ga_iternext` drops its alias.
+            TYPE_ID_GENERIC_ALIAS => {
+                let starred = crate::object::builders::alloc_unpacked_alias(py, target_ptr);
+                if starred.is_null() {
+                    return Err(());
+                }
+                iter_finish(py, ptr);
+                Ok(SpecialIterationStep::Item(
+                    MoltObject::from_ptr(starred).bits(),
+                ))
             }
             TYPE_ID_TUPLE => {
                 let len = crate::object::seq_access::len(target_ptr);
@@ -2838,9 +2885,7 @@ unsafe fn sequence_iterator_next(py: &PyToken<'_>, ptr: *mut u8) -> IterationRes
                     Ok(SpecialIterationStep::Missing) => {
                         let message = format!(
                             "'{}' object is not subscriptable",
-                            crate::builtins::classes::c_message_name(
-                                type_name(py, obj_from_bits(target_bits)).as_bytes()
-                            )
+                            object_type_name(py, TypeNameForm::TpName200, target_bits)
                         );
                         raise_exception::<()>(py, BuiltinExc::TypeError, &message);
                         Err(())
@@ -2903,7 +2948,7 @@ unsafe fn pair_from_step(py: &PyToken<'_>, iter_bits: u64, step: IterationResult
             Ok(SpecialIterationStep::Missing) => {
                 let msg = format!(
                     "'{}' object is not an iterator",
-                    type_name(py, obj_from_bits(iter_bits))
+                    object_type_name(py, TypeNameForm::TpName200, iter_bits)
                 );
                 raise_exception::<_>(py, BuiltinExc::TypeError, &msg)
             }
@@ -3198,13 +3243,13 @@ unsafe fn zip_pair_advance(
     unsafe {
         let strict = zip_strict_bits(ptr) == MoltObject::from_bool(true).bits();
         let mut items = [MoltObject::none().bits(); 2];
-        let policy = zip_policy(strict, IterationExhaustion::Normalize);
+        let policy = step_policy(strict, IterationExhaustion::Normalize);
         // As CPython's zip_next, an exclusive result tuple keeps each item until
         // the next step, including the items a stopped step already took.
         let cached = obj_from_bits(super::layout::zip_result_bits(ptr))
             .as_ptr()
             .unwrap_or(std::ptr::null_mut());
-        let stepped = zip_step_inputs(py, &*iters_ptr, policy, |index, value| {
+        let stepped = step_inputs(py, &*iters_ptr, policy, |index, value| {
             items[index] = value;
             if !cached.is_null()
                 && let Some([old]) =
@@ -3222,7 +3267,7 @@ unsafe fn zip_pair_advance(
                     }
                 });
                 // A stopped zip step is exhaustion or an error, never an item.
-                match zip_stopped(py, iters_ptr, strict, stop)? {
+                match step_stopped(py, "zip", iters_ptr, strict, stop)? {
                     SpecialIterationStep::Exhausted(payload) => Ok(Err(payload)),
                     SpecialIterationStep::Item(value) => {
                         dec_ref_bits(py, value);
@@ -3252,7 +3297,7 @@ pub(crate) fn molt_anext_attached_body(_py: &crate::PyToken<'_>, obj_bits: u64) 
             }) else {
                 let msg = format!(
                     "'{}' object is not an async iterator",
-                    type_name(_py, obj_from_bits(obj_bits))
+                    object_type_name(_py, TypeNameForm::TpName200, obj_bits)
                 );
                 return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
             };
@@ -3478,7 +3523,7 @@ mod tests {
                             ..Default::default()
                         })));
                         let result = if map {
-                            super::map_new_impl(py, none, &[first, second])
+                            super::map_new_impl(py, none, &[first, second], false)
                         } else {
                             super::zip_new_impl(py, &[first, second], false)
                         };
@@ -3499,7 +3544,7 @@ mod tests {
                         drop(reset);
                     }
                     let result = if map {
-                        super::map_new_impl(py, none, &[first, second])
+                        super::map_new_impl(py, none, &[first, second], false)
                     } else {
                         super::zip_new_impl(py, &[first, second], false)
                     };

@@ -22,10 +22,6 @@ impl SequenceConcatKind {
         left: u64,
         right: u64,
     ) -> T {
-        let precision = |name: &str, limit: usize| {
-            molt_cpython_abi::api::typeobj::native_name_bytes_with_precision(name.as_bytes(), limit)
-        };
-        let right_name = type_name(py, obj_from_bits(right));
         let message = match self {
             Self::Deque | Self::String | Self::List | Self::Tuple => {
                 let sequence = match self {
@@ -35,15 +31,12 @@ impl SequenceConcatKind {
                     Self::Tuple => "tuple",
                     Self::BytesLike => unreachable!(),
                 };
-                // CPython's %.Ns: the one precision authority (bytes, then the
-                // target's replacement decoding at a split final character).
-                let right_name = precision(&right_name, 200);
+                let right_name = object_type_name(py, TypeNameForm::TpName200, right);
                 format!("can only concatenate {sequence} (not \"{right_name}\") to {sequence}")
             }
             Self::BytesLike => {
-                let left_name = type_name(py, obj_from_bits(left));
-                let left_name = precision(&left_name, 100);
-                let right_name = precision(&right_name, 100);
+                let left_name = object_type_name(py, TypeNameForm::TpName100, left);
+                let right_name = object_type_name(py, TypeNameForm::TpName100, right);
                 format!("can't concat {right_name} to {left_name}")
             }
         };
@@ -68,6 +61,7 @@ pub(crate) unsafe fn is_sequence_slot(raw: Option<u64>) -> bool {
         fn_key!(deque_iadd),
         fn_key!(deque_mul),
         fn_key!(deque_imul),
+        fn_key!(template_add),
     ]
     .into_iter()
     .any(|symbol| unsafe { crate::call::type_policy::callable_matches_runtime_symbol(raw, symbol) })

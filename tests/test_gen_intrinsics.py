@@ -717,7 +717,7 @@ def test_intrinsic_symbol_table_is_generated_from_manifest() -> None:
     )
     assert symbols_module.INTRINSIC_SIGNATURES["molt_compile_builtin"] == (
         "molt_compile_builtin",
-        6,
+        8,
     )
     assert (
         symbols_module.intrinsic_runtime_symbol_name("molt_ssl_context_new")

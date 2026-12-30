@@ -245,6 +245,15 @@ def _validated_common_config(payload: object) -> Mapping[str, object]:
     return value
 
 
+STDLIB_C_BUILD_SCRIPT_SCHEMA = "molt.stdlib-c-build-script-environment.v1"
+# What the archive of the standard library's C modules reads and no file of the
+# checkout holds: the Python release, the pins of the C text, the module rows,
+# the bridge's exports and the libc whose headers the compiler finds.
+STDLIB_C_BUILD_INPUTS = frozenset(
+    {"python", "sources", "modules", "bridge_exports", "libc"}
+)
+
+
 def _validated_build_script_environment(payload: object, *, target: str) -> None:
     value = string_keyed_mapping(payload)
     if value is None:
@@ -257,6 +266,10 @@ def _validated_build_script_environment(payload: object, *, target: str) -> None
             "MOLT_WASM_CPYTHON_ABI_EXPORTS",
             "MOLT_WASM_CPYTHON_ABI_DATA_EXPORTS",
         }
+    elif schema == STDLIB_C_BUILD_SCRIPT_SCHEMA:
+        fields |= STDLIB_C_BUILD_INPUTS
+        if any(not isinstance(value.get(name), str) for name in STDLIB_C_BUILD_INPUTS):
+            raise ValueError("standard library C build inputs are invalid")
     elif schema != "molt.cpython-abi-build-script-environment.v4":
         raise ValueError("runtime build-script schema is invalid")
     if set(value) != fields:

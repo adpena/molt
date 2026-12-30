@@ -9,12 +9,7 @@ ordinary call lowering and the canonical runtime field parser.
 from __future__ import annotations
 
 import ast
-from typing import Any
 
-from molt.compiler_analysis.python_identity_catalog_generated import (
-    INTERPOLATION_TYPE,
-    TEMPLATE_MODULE,
-)
 from molt.frontend._types import (
     MoltOp,
     MoltValue,
@@ -136,73 +131,3 @@ class StringFormattingMixin(GeneratorMixinBase):
                 Diagnostic.SYNTAX_FORM, "Unsupported f-string format spec"
             )
         return self._emit_str_from_obj(spec_val)
-
-    def _emit_template_interpolation(self, node: Any) -> MoltValue:
-        """Lower a single ``ast.Interpolation`` inside a ``t"..."`` literal.
-
-        Constructs a ``string.templatelib.Interpolation`` instance with
-        ``(value, expression, conversion, format_spec)`` matching CPython 3.14
-        semantics. ``conversion`` is the single-letter str ('s'/'r'/'a') or
-        ``None``; ``format_spec`` is the rendered format-spec text or ``""``.
-        """
-        value = self.visit(node.value)
-        if value is None:
-            raise FrontendRejection(
-                Diagnostic.SYNTAX_FORM,
-                "Unsupported t-string interpolation value",
-            )
-        # expression — the literal source text of the interpolated expression.
-        expression_text = node.str if node.str is not None else ""
-        expression_val = MoltValue(self.next_var(), type_hint="str")
-        self.emit(
-            MoltOp(kind="CONST_STR", args=[expression_text], result=expression_val)
-        )
-        # conversion — None for -1, otherwise single-char str.
-        conversion = node.conversion
-        if conversion == -1:
-            conversion_val = MoltValue(self.next_var(), type_hint="None")
-            self.emit(MoltOp(kind="CONST_NONE", args=[], result=conversion_val))
-        elif conversion in (ord("s"), ord("r"), ord("a")):
-            conversion_val = MoltValue(self.next_var(), type_hint="str")
-            self.emit(
-                MoltOp(
-                    kind="CONST_STR",
-                    args=[chr(conversion)],
-                    result=conversion_val,
-                )
-            )
-        else:
-            raise FrontendRejection(
-                Diagnostic.SYNTAX_FORM,
-                "Unsupported t-string interpolation conversion",
-            )
-        # format_spec — rendered to str via shared f-string format-spec helper.
-        if node.format_spec is None:
-            format_spec_val = MoltValue(self.next_var(), type_hint="str")
-            self.emit(MoltOp(kind="CONST_STR", args=[""], result=format_spec_val))
-        else:
-            format_spec_val = self._emit_format_spec_value(node.format_spec)
-        # Construct ``Interpolation(value, expression, conversion, format_spec)``.
-        interp_class = self._emit_module_attr_get_on(
-            TEMPLATE_MODULE, INTERPOLATION_TYPE
-        )
-        callargs = MoltValue(self.next_var(), type_hint="callargs")
-        self.emit(MoltOp(kind="CALLARGS_NEW", args=[], result=callargs))
-        for arg in (value, expression_val, conversion_val, format_spec_val):
-            push_res = MoltValue(self.next_var(), type_hint="None")
-            self.emit(
-                MoltOp(
-                    kind="CALLARGS_PUSH_POS",
-                    args=[callargs, arg],
-                    result=push_res,
-                )
-            )
-        interp_val = MoltValue(self.next_var(), type_hint="Any")
-        self.emit(
-            MoltOp(
-                kind="CALL_BIND",
-                args=[interp_class, callargs],
-                result=interp_val,
-            )
-        )
-        return interp_val

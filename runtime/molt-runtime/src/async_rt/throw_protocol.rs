@@ -85,7 +85,11 @@ pub(crate) fn parse_throw_call(py: &PyToken<'_>, args: u64, kwargs: u64) -> Opti
             BuiltinExc::TypeError,
             &format!(
                 "{}.throw() takes no keyword arguments",
-                crate::type_name(py, obj_from_bits(receiver))
+                crate::builtins::type_names::object_type_name(
+                    py,
+                    crate::TypeNameForm::TpName100,
+                    receiver
+                )
             ),
         );
     }

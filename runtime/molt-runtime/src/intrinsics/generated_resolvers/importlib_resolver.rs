@@ -6,9 +6,6 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_importlib_extension_loader_payload" => {
             Some(crate::molt_importlib_extension_loader_payload as *const ())
         }
-        "molt_importlib_coerce_module_name" => {
-            Some(crate::molt_importlib_coerce_module_name as *const ())
-        }
         "molt_importlib_read_file" => Some(crate::molt_importlib_read_file as *const ()),
         "molt_importlib_sourcefileloader_exec_module" => {
             Some(crate::molt_importlib_sourcefileloader_exec_module as *const ())
@@ -71,6 +68,15 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         }
         "molt_importlib_loader_basics_type" => {
             Some(crate::molt_importlib_loader_basics_type as *const ())
+        }
+        "molt_importlib_source_loader_type" => {
+            Some(crate::molt_importlib_source_loader_type as *const ())
+        }
+        "molt_importlib_file_loader_type" => {
+            Some(crate::molt_importlib_file_loader_type as *const ())
+        }
+        "molt_importlib_source_file_loader_type" => {
+            Some(crate::molt_importlib_source_file_loader_type as *const ())
         }
         "molt_importlib_find_spec" => Some(crate::molt_importlib_find_spec as *const ()),
         "molt_importlib_reload" => Some(crate::molt_importlib_reload as *const ()),

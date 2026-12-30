@@ -4,6 +4,7 @@
 use super::*;
 use crate::api::refcount::OwnedPyObject;
 use crate::api::sequences::{PyTuple_Check, PyTuple_GetItem, PyTuple_Size};
+use molt_lang_obj_model::TypeNameForm;
 use molt_lang_obj_model::argument_diagnostics::{ArgumentDiagnostics, calculate_suggestion};
 
 fn name_text(name: &[u8]) -> String {
@@ -380,21 +381,6 @@ pub unsafe extern "C" fn _PyArg_UnpackKeywords(
     buf
 }
 
-/// The name of an argument's type as getargs.c prints it.
-pub(super) unsafe fn argument_type_name(argument: *mut PyObject) -> String {
-    let actual = if ptr::eq(argument, &raw mut crate::abi_types::Py_None) {
-        b"None".as_slice()
-    } else {
-        let actual = unsafe { crate::api::object::Py_TYPE(argument) };
-        if actual.is_null() || unsafe { (*actual).tp_name.is_null() } {
-            b"<unknown>".as_slice()
-        } else {
-            unsafe { CStr::from_ptr((*actual).tp_name) }.to_bytes()
-        }
-    };
-    crate::api::typeobj::native_name_bytes_with_precision(actual, 50)
-}
-
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _PyArg_BadArgument(
     fname: *const c_char,
@@ -413,7 +399,7 @@ pub unsafe extern "C" fn _PyArg_BadArgument(
         text(fname, 200),
         text(displayname, 200),
         text(expected, 50),
-        unsafe { argument_type_name(argument) },
+        unsafe { crate::api::typeobj::object_type_name(argument, TypeNameForm::BadArgument) },
     ));
 }
 

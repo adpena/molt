@@ -190,10 +190,16 @@ pub(crate) fn molt_cpython_abi_run_static_extension_init_attached_body(
         let spec = if create_only {
             crate::builtins::exceptions::ExceptionValue::pin(py, spec_bits)
         } else {
-            let spec =
-                crate::builtins::types::molt_importlib_compiled_loader_find_spec_attached_body(
-                    py, none, name_bits, none, none,
-                );
+            // The row describes its own module; no finder is asked.
+            let row =
+                crate::string_obj_to_owned(crate::obj_from_bits(name_bits)).and_then(|name| {
+                    let row =
+                        crate::builtins::module_table::module_registry()?.compiled_spec(&name)?;
+                    Some((name, row))
+                });
+            let spec = row.map_or(none, |(name, row)| {
+                crate::builtins::types::compiled_module_spec(py, name_bits, &name, row)
+            });
             crate::builtins::exceptions::ExceptionValue::adopt(py, spec)
         };
         if crate::exception_pending(py) {

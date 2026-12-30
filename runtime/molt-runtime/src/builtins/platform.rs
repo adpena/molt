@@ -224,8 +224,35 @@ pub(crate) fn startup_executable(py: &PyToken<'_>) -> Option<Vec<u8>> {
         .clone()
 }
 
+/// `sys.path` at the start: the directories of the program's top-level modules
+/// with the one of the script first, the runtime source roots, and the logical
+/// directory of the stdlib.
 pub(crate) fn startup_sys_path(py: &PyToken<'_>) -> Vec<String> {
-    sys_bootstrap_state_from_module_file(py, None).path
+    search_path(
+        crate::builtins::module_table::module_registry(),
+        &sys_bootstrap_state_from_module_file(py, None).module_roots_entries,
+    )
+}
+
+pub(crate) fn search_path(
+    registry: Option<&crate::builtins::module_table::ModuleRegistry>,
+    roots: &[String],
+) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut seen = HashSet::new();
+    for directory in registry
+        .into_iter()
+        .flat_map(|registry| registry.program_directories())
+    {
+        append_unique_path_hashed(&mut paths, &mut seen, directory);
+    }
+    for root in roots {
+        append_unique_path_hashed(&mut paths, &mut seen, root);
+    }
+    if let Some(stdlib) = registry.and_then(|registry| registry.stdlib_directory()) {
+        append_unique_path_hashed(&mut paths, &mut seen, stdlib);
+    }
+    paths
 }
 
 pub(crate) fn molt_startup_entry_is_spawn_attached_body(_py: &crate::PyToken<'_>) -> u64 {
@@ -351,7 +378,6 @@ fn resolve_bootstrap_pwd(raw_pwd: &str) -> String {
 }
 
 struct SysBootstrapState {
-    path: Vec<String>,
     stdlib_root: Option<String>,
     pythonpath_entries: Vec<String>,
     module_roots_entries: Vec<String>,
@@ -374,36 +400,26 @@ fn sys_bootstrap_state_from_module_file(
     let path_sep = if windows_paths { '\\' } else { '/' };
     let pwd = startup.pwd.clone();
     let pythonpath_entries: Vec<String> = Vec::new();
-    let mut paths: Vec<String> = pythonpath_entries.clone();
-    let mut paths_seen: HashSet<String> = pythonpath_entries.iter().cloned().collect();
 
     let stdlib_root = module_file.and_then(|path| {
         bootstrap_stdlib_root_from_module_file(&path, path_sep)
             .map(|root| bootstrap_resolve_path_entry(&root, &pwd, path_sep))
     });
-    if let Some(root) = &stdlib_root {
-        append_unique_path_hashed(&mut paths, &mut paths_seen, root);
-    }
 
     let mut module_roots_entries: Vec<String> = Vec::new();
     let mut module_roots_seen: HashSet<String> = HashSet::new();
     for entry in split_nonempty_paths(module_roots_raw, sep) {
         let resolved = bootstrap_resolve_path_entry(&entry, &pwd, path_sep);
         append_unique_path_hashed(&mut module_roots_entries, &mut module_roots_seen, &resolved);
-        append_unique_path_hashed(&mut paths, &mut paths_seen, &resolved);
     }
 
     let venv_site_packages_entries: Vec<String> = Vec::new();
 
-    // The working directory joins sys.path only at the full capability tier;
+    // The working directory is a search place only at the full capability tier;
     // the default tier runs untrusted, as CI does.
     let include_cwd = is_trusted(py);
-    if include_cwd && !paths.iter().any(|entry| entry.is_empty()) {
-        paths.insert(0, String::new());
-    }
 
     SysBootstrapState {
-        path: paths,
         stdlib_root,
         pythonpath_entries,
         module_roots_entries,
@@ -2101,9 +2117,10 @@ fn importlib_spec_execution_transaction(
         };
         let missing_exec = !namespace && {
             let loader = read_loader()?;
-            getattr_optional_bits(py, loader.bits(), exec_name)?
-                .map(|bits| ExceptionValue::adopt(py, bits))
-                .is_none()
+            !crate::builtins::types::runs_native_exec(py, loader.bits())?
+                && getattr_optional_bits(py, loader.bits(), exec_name)?
+                    .map(|bits| ExceptionValue::adopt(py, bits))
+                    .is_none()
         };
         if missing_exec {
             if !options.allow_load_module_fallback {
@@ -2254,12 +2271,16 @@ fn importlib_spec_execution_transaction(
                 molt_cpython_abi::api::errors::with_preserved_error(|| dec_ref_bits(py, loaded));
             } else {
                 let loader = read_loader()?;
-                let executor = ExceptionValue::adopt(
-                    py,
-                    crate::builtins::attributes::get_attr_name(py, loader.bits(), exec_name)
-                        .map_err(|()| MoltObject::none().bits())?,
-                );
-                drop(loader);
+                let direct = crate::builtins::types::runs_native_exec(py, loader.bits())?;
+                let executor = if direct {
+                    loader
+                } else {
+                    ExceptionValue::adopt(
+                        py,
+                        crate::builtins::attributes::get_attr_name(py, loader.bits(), exec_name)
+                            .map_err(|()| MoltObject::none().bits())?,
+                    )
+                };
                 let out = {
                     let _target =
                         ImportlibSpecExecTargetGuard::enter(if ordinary_owner.is_some() {
@@ -2267,7 +2288,15 @@ fn importlib_spec_execution_transaction(
                         } else {
                             SpecTarget::Executing(module.bits())
                         });
-                    unsafe { call_callable1(py, executor.bits(), module.bits()) }
+                    if direct {
+                        crate::builtins::types::molt_importlib_loader_basics_exec_module_attached_body(
+                            py,
+                            executor.bits(),
+                            module.bits(),
+                        )
+                    } else {
+                        unsafe { call_callable1(py, executor.bits(), module.bits()) }
+                    }
                 };
                 molt_cpython_abi::api::errors::with_preserved_error(|| dec_ref_bits(py, out));
             }

@@ -70,7 +70,13 @@ pub struct CodePoints<'a> {
     bytes: std::slice::Iter<'a, u8>,
 }
 
-impl CodePoints<'_> {
+impl<'a> CodePoints<'a> {
+    /// The storage that this iterator has not read.
+    #[inline]
+    pub fn rest(&self) -> &'a [u8] {
+        self.bytes.as_slice()
+    }
+
     #[inline]
     fn continuation(&mut self) -> u32 {
         let byte = *self.bytes.next().expect("truncated Python string storage");

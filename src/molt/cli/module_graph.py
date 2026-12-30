@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from molt import input_report
 from molt._python_release_generated import CPYTHON_C_MODULES, CPYTHON_RELEASES
+from molt._stdlib_members_generated import ReleaseIndex
 from molt.backend_protocol_generated import (
     ProgramEntrySelector,
     ProgramFilesystemInputs,
@@ -58,6 +59,8 @@ from molt.cli.external_native import (
     _external_native_artifact_error_summary,
     _NativeArtifactCatalog,
 )
+from molt.cli.stdlib_c_archive import pinned_c_plan
+from molt.stdlib_sources import pinned_c_digest
 from molt.cli.models import (
     ModuleExecutionKind,
     ModuleReason,
@@ -279,6 +282,7 @@ def _filesystem_inputs(
     stdlib_allowlist: Collection[str],
     include_modules: Sequence[str],
     runtime_import_machinery: RuntimeImportMachinery,
+    pinned_c: ReleaseIndex | None,
 ) -> ProgramFilesystemInputs:
     """Supply admitted inputs. Rust orders roots and resolves providers."""
     stdlib_root = stdlib_root.resolve()
@@ -322,6 +326,18 @@ def _filesystem_inputs(
             for refusal in native_artifact_catalog.refusals
         )
     )
+    if pinned_c is not None:
+        c_digest = tuple(bytes.fromhex(pinned_c_digest(pinned_c)))
+        providers += tuple(
+            ProgramFixedProvider(
+                name=name,
+                kind="pinned_c",
+                sha256=c_digest,
+                python_exports=(),
+                runtime_imports=row.runtime_imports,
+            )
+            for name, row in pinned_c.c_modules.items()
+        )
     support_sources = _ExternalPackageNativeArtifactPlan(
         artifacts=native_artifact_catalog.providers
     ).support_sources()
@@ -773,6 +789,7 @@ def _prepare_import_plan(
     target_sys_platform: str | None,
     include_modules: Sequence[str],
     runtime_import_machinery: RuntimeImportMachinery,
+    pinned_c: ReleaseIndex | None,
     syntax_facts: SyntaxFactsTable,
     module_reasons: dict[str, set[ModuleReason]] | None,
 ) -> _ImportPlan:
@@ -792,6 +809,7 @@ def _prepare_import_plan(
         stdlib_allowlist=stdlib_allowlist,
         include_modules=include_modules,
         runtime_import_machinery=runtime_import_machinery,
+        pinned_c=pinned_c,
     )
     response = syntax_facts.discover_program(
         target_python,
@@ -900,6 +918,10 @@ def _prepare_import_plan(
         raise ValueError(
             "External static package native-artifact custody errors: "
             + _external_native_artifact_error_summary(native_errors)
+        )
+    if pinned_c is not None:
+        native_artifact_plan = replace(
+            native_artifact_plan, pinned_c=pinned_c_plan(pinned_c, native)
         )
     native_initializers = frozenset(
         spec.module for spec in native_artifact_plan.native_module_init_specs()

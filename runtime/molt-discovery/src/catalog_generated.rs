@@ -973,31 +973,7 @@ pub const UNKNOWN_IDENTITY: IdentityMask = OTHER_IDENTITY.union(UNBOUND_IDENTITY
 pub const SENTINEL_IDENTITIES: IdentityMask = UNKNOWN_IDENTITY;
 pub const NO_INVALID_MEMBERS: MemberMask = MemberMask::EMPTY;
 pub const TYPING_MODULE: &str = "typing";
-pub const TEMPLATE_MODULE: &str = "string.templatelib";
 pub const TYPE_PARAMETERS: &str = "__type_params__";
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SyntaxMember {
-    Parameter,
-    Evaluators,
-    Alias,
-    Generic,
-    Unpack,
-    Template,
-    Interpolation,
-}
-impl SyntaxMember {
-    pub const fn binding(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Parameter => (TYPING_MODULE, "_molt_type_param"),
-            Self::Evaluators => (TYPING_MODULE, "_molt_type_param_set_evaluators"),
-            Self::Alias => (TYPING_MODULE, "_molt_type_alias"),
-            Self::Unpack => (TYPING_MODULE, "Unpack"),
-            Self::Generic => (TYPING_MODULE, "Generic"),
-            Self::Template => (TEMPLATE_MODULE, "Template"),
-            Self::Interpolation => (TEMPLATE_MODULE, "Interpolation"),
-        }
-    }
-}
 
 /// The module attributes the import protocol reads on a done module.
 pub const IMPORT_SPEC_ATTRIBUTES: [&str; 3] = ["__spec__", "__class__", "__path__"];

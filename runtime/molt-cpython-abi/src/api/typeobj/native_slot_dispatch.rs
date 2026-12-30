@@ -522,7 +522,7 @@ unsafe extern "C" fn truth(receiver: *mut PyObject) -> c_int {
         let modern = crate::hooks::target_python_version().at_least(3, 14);
         if modern && !using_len && method.as_ptr() == &raw mut Py_None {
             drop(method);
-            let name = super::object_type_name_with_precision(receiver, 200);
+            let name = super::object_type_name(receiver, TypeNameForm::TpName200);
             errors::set_python_error_bytes(
                 (&raw mut PyExc_TypeError).cast(),
                 format!("'{name}' cannot be interpreted as a boolean").as_bytes(),

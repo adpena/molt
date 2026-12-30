@@ -349,12 +349,13 @@ pub struct GeneratedObjectAbiFacts {
     pub frame_bindings_layout_abi: u64,
     pub cell_payload_abi: u64,
     pub builtin_type_tags_abi: u64,
+    pub type_parameter_kinds_abi: u64,
     pub class_shaped_storage_abi: u64,
     pub header_layout_fingerprint: u64,
 }
 
 impl GeneratedObjectAbiFacts {
-    pub const fn words(self) -> [u64; 110] {
+    pub const fn words(self) -> [u64; 111] {
         [
             self.header_size as i64 as u64,
             self.header_align as u64,
@@ -464,6 +465,7 @@ impl GeneratedObjectAbiFacts {
             self.frame_bindings_layout_abi,
             self.cell_payload_abi,
             self.builtin_type_tags_abi,
+            self.type_parameter_kinds_abi,
             self.class_shaped_storage_abi,
             self.header_layout_fingerprint,
         ]
@@ -598,6 +600,7 @@ pub const GENERATED_OBJECT_ABI_FACTS: GeneratedObjectAbiFacts = GeneratedObjectA
     frame_bindings_layout_abi: FRAME_BINDINGS_LAYOUT_ABI,
     cell_payload_abi: CELL_PAYLOAD_ABI,
     builtin_type_tags_abi: BUILTIN_TYPE_TAGS_ABI,
+    type_parameter_kinds_abi: TYPE_PARAMETER_KINDS_ABI,
     class_shaped_storage_abi: CLASS_SHAPED_STORAGE_ABI,
     header_layout_fingerprint: HEADER_LAYOUT_FINGERPRINT,
 };

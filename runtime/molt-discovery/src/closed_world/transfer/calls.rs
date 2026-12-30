@@ -259,6 +259,15 @@ impl<'a> Evaluator<'a> {
         {
             self.publish_member_call(results, node, callee, args, keywords, &published);
         }
+        if callee
+            .identities
+            .intersects(INTRINSIC_ACQUISITION_IDENTITIES)
+            && let Some(entry) = self.acquired_entry(results, args, keywords, &published)
+        {
+            self.runtime_values
+                .insert((key, RuntimeValue::Entry(entry)));
+            fact.result = with_origin(results, fact.result, key);
+        }
         if let [operand] = published[..] {
             let operand = operand.result;
             if callee

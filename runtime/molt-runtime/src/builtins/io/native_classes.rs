@@ -9,13 +9,15 @@ use super::text::{newline_kinds, newlines_value, translate_universal_newlines};
 use super::*;
 use crate::BuiltinExc;
 use crate::NameId;
+use crate::TypeNameForm;
 use crate::builtins::functions::native_callable::NativeCallableKind as Kind;
 use crate::builtins::native_arguments::NativeArguments;
+use crate::builtins::type_names::object_type_name;
 use crate::builtins::types::native_descriptors::publish_getter;
 use crate::builtins::types::{
     ClassSemanticPolicy, NO_RUNTIME_ARGUMENT_NAMES, RuntimeClassLayout,
     RuntimeClassMethodSpec as Method, RuntimeMethodSignature, SELF_RUNTIME_ARGUMENT_NAMES,
-    configure_runtime_class_methods, init_cached_runtime_class_with_base,
+    configure_runtime_class_methods, init_cached_runtime_class_with_bases,
 };
 use crate::object::ObjectShapeId;
 use molt_runtime_core::OwnedRuntimeValue;
@@ -96,7 +98,7 @@ fn layout<T>(shape: ObjectShapeId, instance_dict: bool) -> RuntimeClassLayout {
         layout_size: (std::mem::size_of::<T>()
             + std::mem::size_of::<molt_codegen_abi::InstanceDictTail>())
             as i64,
-        instance_shape: Some(shape),
+        native_state: Some(shape),
         native_slots: Some(crate::object::class_storage::ClassSlotPolicy {
             allows_dict: instance_dict,
             allows_weakref: instance_dict,
@@ -152,13 +154,13 @@ pub(super) fn rw_pair_class(py: &PyToken<'_>) -> u64 {
         fixed(NameId::Close, fn_ref!(rw_pair_close)),
         fixed(NameId::Isatty, fn_ref!(rw_pair_isatty)),
     ];
-    init_cached_runtime_class_with_base(
+    init_cached_runtime_class_with_bases(
         py,
         &crate::state::runtime_state::runtime_state(py)
             .types
             .io_rw_pair_class,
         "BufferedRWPair",
-        builtin_classes(py).buffered_io_base,
+        &[builtin_classes(py).buffered_io_base],
         layout::<RwPair>(ObjectShapeId::IoRwPair, true),
         |owner, dict| {
             configure_runtime_class_methods(py, owner, dict, &methods)
@@ -198,13 +200,13 @@ pub(super) fn newline_decoder_class(py: &PyToken<'_>) -> u64 {
             1,
         ),
     ];
-    init_cached_runtime_class_with_base(
+    init_cached_runtime_class_with_bases(
         py,
         &crate::state::runtime_state::runtime_state(py)
             .types
             .io_newline_decoder_class,
         "IncrementalNewlineDecoder",
-        builtin_classes(py).object,
+        &[builtin_classes(py).object],
         layout::<NewlineDecoder>(ObjectShapeId::IoNewlineDecoder, false),
         |owner, dict| {
             configure_runtime_class_methods(py, owner, dict, &methods)
@@ -386,7 +388,7 @@ pub(crate) extern "C" fn rw_pair_init(context: u64, args: u64, kwargs: u64) -> u
             (classes.buffered_reader, reader, true),
             (classes.buffered_writer, writer, false),
         ] {
-            let stream = buffered::new(py, class, readable);
+            let stream = construct::new_stream(py, class);
             let Some(pointer) = obj_from_bits(stream).as_ptr() else {
                 return none();
             };
@@ -596,7 +598,7 @@ pub(crate) extern "C" fn newline_decoder_decode(context: u64, args: u64, kwargs:
                 BuiltinExc::TypeError,
                 &format!(
                     "decoder should return a string result, not '{}'",
-                    class_name_for_error(type_of_bits(py, output.bits()))
+                    object_type_name(py, TypeNameForm::TpName200, output.bits())
                 ),
             );
         };

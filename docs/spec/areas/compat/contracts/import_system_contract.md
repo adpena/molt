@@ -201,9 +201,13 @@ The runtime seeds CPython's default finders when `sys` is created, before any
 Python importlib facade runs, as CPython's `_bootstrap._install` and
 `_bootstrap_external._install` do: `sys.meta_path` is `[BuiltinImporter,
 FrozenImporter, PathFinder]` and `sys.path_hooks` is the archive hook followed
-by `FileFinder.path_hook()`. `PathFinder`, `FileFinder` and both hooks are
-runtime-owned (`_frozen_importlib_external` class origin); `importlib.machinery`
-re-exports them. No later step appends, repairs or cancels these lists, so
+by the directory hook. For a directory that directly holds a compiled module,
+package or namespace portion, the directory hook returns the finder of the
+image. For another directory it returns a `FileFinder`.
+`PathFinder` and both hooks are runtime-owned (`_frozen_importlib_external`
+class origin). `FileFinder` is a class of the pinned `_bootstrap_external`.
+`importlib.machinery` re-exports `PathFinder` and `FileFinder`.
+No later step appends, repairs or cancels these lists, so
 public customization before the first import keeps the defaults. The other file
 loader classes, `FileFinder` and `_NamespacePath` are classes of the pinned
 `_bootstrap_external`. A file that the build did not see, or a namespace result,
@@ -268,13 +272,11 @@ transaction. The importlib facade does not reconstruct `__path__` from `__file__
 or import filesystem machinery to repair that metadata. Describing a compiled
 provider therefore does not initialize `os` or acquire its filesystem providers.
 
-The existing runtime-owned `BuiltinImporter` is registered before
-`FrozenImporter` and `PathFinder` for Molt's compiled providers. Molt has no
-frozen bytecode, so `FrozenImporter.find_spec` returns `None`. Its read-only projection uses the admitted module
-registry and the shared compiled loader; describing a provider does not execute
-or publish it. Custom meta paths remain authoritative. This is Molt's existing
-compiled-provider classification, not a claim that compiled source modules are
-CPython builtins. Full loader-plan, namespace-refresh, concurrency and target
+`BuiltinImporter` answers for built-in modules, and `PathFinder` for every
+module with a source file. Molt has no
+frozen bytecode, so `FrozenImporter.find_spec` returns `None`. Each finder reads
+the admitted module registry. Describing a module does not execute
+or publish it. Custom meta paths remain authoritative. Full loader-plan, namespace-refresh, concurrency and target
 qualification remain tracked in the release ledger.
 
 Gates: `tests/test_module_registry_gates.py` (G1/G3/G7, single-owner and
@@ -304,6 +306,10 @@ toolchain-owned module reports its place in the compiler's `molt` package, for
 example `/__molt__/stdlib/json/__init__.py`, never the checkout or install that
 built the program
 ([build-path independence](../../core/0025_REPRODUCIBLE_AND_DETERMINISTIC_MODE.md#23-build-path-independence)).
+
+`get_source` of a compiled module reads the file as CPython does, and raises
+`ImportError` when it cannot. `linecache`, `traceback` and `inspect` read the
+file as CPython does.
 
 Modules may be:
 - compiled Molt modules,
@@ -348,7 +354,7 @@ Source initialization has one ordering across entry paths and targets: publish
 the module object, establish its lexical frame and captured builtin namespace,
 then construct loader metadata before publishing native providers or executing
 the source body. Generated metadata obtains the canonical `ModuleSpec` class
-and compiled-loader singleton directly from the runtime. It never imports the
+and the loader of the module directly from the runtime. It never imports the
 machinery facade to construct them: machinery's dependencies need metadata
 before its source body publishes these identities, and compiled modules must
 not acquire filesystem dependencies merely to describe their loader.
@@ -375,7 +381,7 @@ snapshot, heap allocation or work to cached imports.
 Generated module metadata, the machinery facade and bootstrap-free extension
 initialization share one runtime-owned `ModuleSpec` class and its initializer.
 The runtime likewise owns `BuiltinImporter`, `FrozenImporter`, `PathFinder`,
-`_LoaderBasics` and the shared compiled-loader singleton. The two pinned
+`_LoaderBasics`, `SourceLoader`, `FileLoader` and `SourceFileLoader`. The two pinned
 bootstrap modules publish the same mutable, subclassable classes, and their
 other functions run the pinned source. Their load and execution methods use the
 canonical compiled-module import transaction, including name validation,
@@ -387,8 +393,8 @@ representation instead of defining loader-specific `__repr__` strings.
 `ModuleSpec.__repr__` follows CPython's optional-field selection, subclass
 name, field formatting and attribute-observation order; field errors propagate.
 Frozen bootstrap payloads publish these runtime identities without reading
-the machinery facade; internal loader classification, including reload's
-compiled-loader detection, does not change when a facade alias is rebound.
+the machinery facade; internal loader classification does not change when a
+facade alias is rebound.
 Public source/spec loader callbacks continue to use their explicit Python
 callables and objects.
 Module-name recovery reads `ModuleSpec.name` (not `ModuleSpec.__name__`) in
@@ -444,15 +450,19 @@ Metadata construction and native-provider publication use that same cleanup path
 ## 3. Import Resolution
 
 ### 3.1 Deterministic `sys.path`
-- `sys.path` is deterministic for a given build.
+- `sys.path` is deterministic for a given build. It holds the directories of the
+  top-level modules of the program, as their `__file__` reports them, with the
+  directory of the script first and then in the order of the build. Then come the
+  runtime source roots. The last entry is `/__molt__/stdlib`, the logical
+  directory of the stdlib.
 - Compiled binaries do not read ambient `PYTHONPATH` or `VIRTUAL_ENV` during
   runtime bootstrap. Build-time `--respect-pythonpath` may include
   `PYTHONPATH` entries in the compiled module graph; runtime source roots must
   be explicit through `MOLT_MODULE_ROOTS`.
 - Runtime mutation of `sys.path` is allowed only when explicitly enabled.
-- `sys.path` does not decide the import of a compiled provider:
-  `BuiltinImporter` on `sys.meta_path` serves the catalog. CPython would search
-  `sys.path` for a source module; Molt does not. Mutating `sys.path` never adds
+- `sys.path` does not decide the import of a top-level compiled module:
+  `PathFinder` on `sys.meta_path` serves it. CPython would search `sys.path`;
+  Molt does not. An explicit `path` argument decides, as in CPython. Mutating `sys.path` never adds
   a compiled body. The current contents of `sys.modules` and `sys.meta_path`
   decide, as in CPython (owner, 2026-12-24).
 - Resolution order is stable and documented in build metadata.

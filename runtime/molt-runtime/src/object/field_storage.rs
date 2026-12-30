@@ -5,6 +5,8 @@
 //! lives in function_metadata and never depends on dictionary contents.
 
 pub(crate) use super::class_layout::ClassField as InstanceField;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::*;
 use molt_codegen_abi::SEQUENCE_STORAGE_WORD_BYTES;
 
@@ -365,7 +367,7 @@ pub(crate) unsafe fn replace_dictionary(
         {
             let message = format!(
                 "__dict__ must be set to a dictionary, not a '{}'",
-                type_name(py, obj_from_bits(bits))
+                object_type_name(py, TypeNameForm::TpName200, bits)
             );
             raise_exception::<()>(py, BuiltinExc::TypeError, &message);
             return Err(());

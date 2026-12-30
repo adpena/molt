@@ -17,6 +17,8 @@ pub(crate) use reload_bootstrap::{
 pub(super) mod bootstrap_loader;
 #[path = "platform_importlib_ffi/find_spec.rs"]
 mod find_spec;
+#[path = "platform_importlib_ffi/image_finder.rs"]
+mod image_finder;
 #[path = "platform_importlib_ffi/import_transaction.rs"]
 mod import_transaction;
 #[path = "platform_importlib_ffi/metadata_spec.rs"]
@@ -46,17 +48,26 @@ use payloads::*;
 use reload_bootstrap::*;
 
 pub use bootstrap_loader::{
-    molt_importlib_coerce_module_name, molt_importlib_extension_loader_create_module,
-    molt_importlib_extension_loader_exec_module, molt_importlib_extension_loader_payload,
-    molt_importlib_package_root_from_origin, molt_importlib_read_file, molt_importlib_source_hash,
-    molt_importlib_source_loader_payload, molt_importlib_sourcefileloader_exec_module,
-    molt_importlib_sourceless_loader_exec_module, molt_importlib_zip_source_loader_exec_module,
-    molt_linecache_loader_get_source, molt_sys_bootstrap_include_cwd,
-    molt_sys_bootstrap_module_roots, molt_sys_bootstrap_path, molt_sys_bootstrap_pwd,
+    molt_importlib_extension_loader_create_module, molt_importlib_extension_loader_exec_module,
+    molt_importlib_extension_loader_payload, molt_importlib_package_root_from_origin,
+    molt_importlib_read_file, molt_importlib_source_hash, molt_importlib_source_loader_payload,
+    molt_importlib_sourcefileloader_exec_module, molt_importlib_sourceless_loader_exec_module,
+    molt_importlib_zip_source_loader_exec_module, molt_linecache_loader_get_source,
+    molt_sys_bootstrap_include_cwd, molt_sys_bootstrap_module_roots, molt_sys_bootstrap_pwd,
     molt_sys_bootstrap_pythonpath, molt_sys_bootstrap_stdlib_root,
     molt_traceback_exception_suppress_context,
 };
 pub use find_spec::molt_importlib_find_spec;
+pub(crate) use image_finder::plain_path;
+#[cfg(test)]
+pub(crate) use image_finder::{
+    Directory, find_in_image, image_directory, image_finder_of, on_disk,
+};
+pub use image_finder::{
+    molt_importlib_image_finder_discover, molt_importlib_image_finder_find_children,
+    molt_importlib_image_finder_find_spec, molt_importlib_image_finder_invalidate_caches,
+    molt_importlib_image_finder_iter_modules,
+};
 pub(crate) use import_transaction::{
     ImportlibImportMode, force_import, importlib_import_resolved_attempt,
 };
@@ -82,10 +93,11 @@ pub use metadata_spec::{
 pub(crate) use path_finder::default_path_hooks;
 pub(crate) use path_finder::external_global;
 #[cfg(test)]
-pub(super) use path_finder::{ImportRootFlavor, import_root_is_absolute};
+pub(crate) use path_finder::{ImportRootFlavor, import_root_is_absolute};
 pub use path_finder::{
     molt_importlib_file_path_hook, molt_importlib_path_finder_find_spec,
     molt_importlib_path_finder_get_spec, molt_importlib_path_finder_invalidate_caches,
+    molt_importlib_path_finder_path_hooks, molt_importlib_path_finder_path_importer_cache,
     molt_importlib_zip_path_hook,
 };
 pub use payloads::molt_importlib_metadata_types_payload;
@@ -103,6 +115,6 @@ pub(super) use reload_bootstrap::importlib_acquire_import_lock;
 #[cfg(test)]
 pub(super) use reload_bootstrap::importlib_retire_import_state;
 
-pub(crate) use bootstrap_loader::{
-    cache_from_source, molt_importlib_coerce_module_name_attached_body,
-};
+pub(crate) use bootstrap_loader::cache_from_source;
+#[cfg(test)]
+pub(crate) use bootstrap_loader::importlib_coerce_module_name_bits;

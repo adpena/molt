@@ -3,18 +3,16 @@ use super::common::{
 };
 use crate::BuiltinExc;
 use crate::PyToken;
+use crate::TypeNameForm;
 use crate::builtins::functions::native_callable::{NativeCallableKind, NativeCallableSpec};
+use crate::builtins::type_names::object_type_name;
 use crate::*;
 
 crate::builtins::methods::native_method_table!(staticmethod_method_bits, publish_staticmethod_methods, _py, name, [], {
 
 
 }, {
-        crate::NameId::DunderNew => Some(builtin_variadic_func_bits(
-                _py,
-            NativeCallableSpec::constructor(builtin_classes(_py).staticmethod).with_text_signature("($type, *args, **kwargs)"),
-                fn_ref!(molt_staticmethod_type_new),
-            )),
+        crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(_py, builtin_classes(_py).staticmethod),
         crate::NameId::DunderInit => Some(builtin_variadic_func_bits(
                 _py,
             NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).staticmethod, crate::NameId::DunderInit).with_text_signature("($self, /, *args, **kwargs)"),
@@ -36,11 +34,7 @@ crate::builtins::methods::native_method_table!(classmethod_method_bits, publish_
 
 
 }, {
-        crate::NameId::DunderNew => Some(builtin_variadic_func_bits(
-                _py,
-            NativeCallableSpec::constructor(builtin_classes(_py).classmethod).with_text_signature("($type, *args, **kwargs)"),
-                fn_ref!(molt_classmethod_type_new),
-            )),
+        crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(_py, builtin_classes(_py).classmethod),
         crate::NameId::DunderInit => Some(builtin_variadic_func_bits(
                 _py,
             NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).classmethod, crate::NameId::DunderInit).with_text_signature("($self, /, *args, **kwargs)"),
@@ -57,11 +51,7 @@ crate::builtins::methods::native_method_table!(property_method_bits, publish_pro
 
 
 }, {
-        crate::NameId::DunderNew => Some(builtin_variadic_func_bits(
-                _py,
-            NativeCallableSpec::constructor(builtin_classes(_py).property).with_text_signature("($type, *args, **kwargs)"),
-                fn_ref!(molt_property_type_new),
-            )),
+        crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(_py, builtin_classes(_py).property),
         crate::NameId::DunderInit => Some(builtin_variadic_func_bits(
                 _py,
             NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).property, crate::NameId::DunderInit).with_text_signature("($self, /, *args, **kwargs)"),
@@ -265,6 +255,38 @@ crate::builtins::methods::native_method_table!(lazy_import_method_bits, publish_
 crate::builtins::methods::native_method_table!(generic_alias_method_bits, publish_generic_alias_methods, py, name, [],
     comparison: crate::object::ops_compare::builtin_families::BuiltinComparison::GenericAlias => [generic_alias_richcompare_eq, generic_alias_richcompare_ne, generic_alias_richcompare_lt, generic_alias_richcompare_le, generic_alias_richcompare_gt, generic_alias_richcompare_ge], {
 }, {
+        crate::NameId::DunderOr => Some(builtin_func_bits(
+            py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(py).generic_alias, crate::NameId::DunderOr).with_text_signature("($self, value, /)"),
+            fn_ref!(union_or), 2,
+        )),
+        crate::NameId::DunderRor => Some(builtin_func_bits(
+            py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(py).generic_alias, crate::NameId::DunderRor).with_text_signature("($self, value, /)"),
+            fn_ref!(union_ror), 2,
+        )),
+        crate::NameId::DunderRepr => Some(builtin_func_bits(
+            py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(py).generic_alias, crate::NameId::DunderRepr).with_text_signature("($self, /)"),
+            fn_ref!(type_expression_repr), 1,
+        )),
+        crate::NameId::DunderHash => Some(builtin_func_bits(
+            py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(py).generic_alias, crate::NameId::DunderHash).with_text_signature("($self, /)"),
+            fn_ref!(type_expression_hash), 1,
+        )),
+    crate::NameId::DunderIter => Some(builtin_func_bits(
+        py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(py).generic_alias, crate::NameId::DunderIter).with_text_signature("($self, /)"),
+        fn_ref!(builtin_iter_slot), 1,
+    )),
+    crate::NameId::DunderReduce => Some(builtin_func_bits(
+        py, NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(py).generic_alias, crate::NameId::DunderReduce),
+        fn_ref!(generic_alias_reduce), 1,
+    )),
+    crate::NameId::DunderGetattribute => Some(builtin_func_bits(
+        py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(py).generic_alias, crate::NameId::DunderGetattribute).with_text_signature("($self, name, /)"),
+        fn_ref!(generic_alias_getattribute), 2,
+    )),
+    crate::NameId::DunderDir => Some(builtin_func_bits(
+        py, NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(py).generic_alias, crate::NameId::DunderDir),
+        fn_ref!(generic_alias_dir), 1,
+    )),
     crate::NameId::DunderMroEntries => Some(builtin_func_bits(
         py, NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(py).generic_alias, crate::NameId::DunderMroEntries),
         fn_ref!(molt_generic_alias_mro_entries), 2,
@@ -281,9 +303,25 @@ crate::builtins::methods::native_method_table!(generic_alias_method_bits, publis
 
 crate::builtins::methods::native_method_table!(
     union_method_bits, publish_union_methods, py, name, [],
-    comparison: crate::object::ops_compare::builtin_families::BuiltinComparison::Union => [union_richcompare_eq, union_richcompare_ne, union_richcompare_lt, union_richcompare_le, union_richcompare_gt, union_richcompare_ge],
-    {}, {}
-);
+    comparison: crate::object::ops_compare::builtin_families::BuiltinComparison::Union => [union_richcompare_eq, union_richcompare_ne, union_richcompare_lt, union_richcompare_le, union_richcompare_gt, union_richcompare_ge], {
+}, {
+        crate::NameId::DunderOr => Some(builtin_func_bits(
+            py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(py).union_type, crate::NameId::DunderOr).with_text_signature("($self, value, /)"),
+            fn_ref!(union_or), 2,
+        )),
+        crate::NameId::DunderRor => Some(builtin_func_bits(
+            py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(py).union_type, crate::NameId::DunderRor).with_text_signature("($self, value, /)"),
+            fn_ref!(union_ror), 2,
+        )),
+        crate::NameId::DunderRepr => Some(builtin_func_bits(
+            py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(py).union_type, crate::NameId::DunderRepr).with_text_signature("($self, /)"),
+            fn_ref!(type_expression_repr), 1,
+        )),
+        crate::NameId::DunderHash => Some(builtin_func_bits(
+            py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(py).union_type, crate::NameId::DunderHash).with_text_signature("($self, /)"),
+            fn_ref!(type_expression_hash), 1,
+        )),
+});
 
 // Native view length descriptors share the existing live dictionary-storage
 // owner. Each expansion retains its exact declaring class and receiver kind;
@@ -304,7 +342,7 @@ macro_rules! dict_view_length_entry {
                         &format!(
                             "descriptor '__len__' requires a '{}' object but received a '{}'",
                             stringify!($owner),
-                            type_name(py, obj_from_bits(view)),
+                            object_type_name(py, TypeNameForm::TpName100, view),
                         ),
                     );
                 };
@@ -474,6 +512,12 @@ crate::builtins::methods::native_method_table!(set_iterator_method_bits, publish
     crate::NameId::DunderLengthHint => Some(builtin_func_bits(py,
         NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(py).set_iterator, crate::NameId::DunderLengthHint),
         fn_ref!(hash_iterator_length_hint), 1)),
+});
+
+crate::builtins::methods::native_method_table!(generic_alias_iterator_method_bits, publish_generic_alias_iterator_methods, py, name, [], {}, {
+    crate::NameId::DunderReduce => Some(builtin_func_bits(py,
+        NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(py).generic_alias_iterator, crate::NameId::DunderReduce),
+        fn_ref!(generic_alias_iterator_reduce), 1)),
 });
 
 crate::builtins::methods::native_method_table!(list_iterator_method_bits, publish_list_iterator_methods, py, name, [], {}, {

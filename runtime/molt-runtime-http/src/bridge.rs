@@ -324,8 +324,6 @@ unsafe extern "C" {
     fn __molt_http_index_bigint_from_obj(
         __molt_context: u64,
         obj_bits: u64,
-        err_ptr: *const u8,
-        err_len: usize,
         out_sign: *mut i32,
         out_ptr: *mut *const u8,
         out_len: *mut usize,
@@ -357,11 +355,7 @@ pub fn to_f64(obj: MoltObject) -> Option<f64> {
     if ok != 0 { Some(out) } else { None }
 }
 
-pub fn index_bigint_from_obj(
-    _py: &CoreGilToken,
-    obj_bits: u64,
-    err: &str,
-) -> Option<num_bigint::BigInt> {
+pub fn index_bigint_from_obj(_py: &CoreGilToken, obj_bits: u64) -> Option<num_bigint::BigInt> {
     use num_bigint::{BigInt, Sign};
     let mut out_sign: i32 = 0;
     let mut out_ptr: *const u8 = std::ptr::null();
@@ -370,8 +364,6 @@ pub fn index_bigint_from_obj(
         __molt_http_index_bigint_from_obj(
             _py.attached_context(),
             obj_bits,
-            err.as_ptr(),
-            err.len(),
             &mut out_sign,
             &mut out_ptr,
             &mut out_len,

@@ -19,6 +19,7 @@ use crate::abi_types::{
 use crate::api::typeobj::{type_bf_getbuffer, type_bf_releasebuffer};
 use crate::bridge::GLOBAL_BRIDGE;
 use crate::hooks::{MOLT_BUFFER_MAX_NDIM, MoltBufferView, hooks_or_stubs};
+use molt_lang_obj_model::TypeNameForm;
 use std::alloc::Layout;
 use std::os::raw::{c_char, c_int};
 use std::ptr;
@@ -400,7 +401,7 @@ pub fn descriptor_request_error(
 /// CPython's no-buffer-slot failure: PyErr_Format(TypeError,
 /// "a bytes-like object is required, not '%.100s'").
 unsafe fn raise_bytes_like_type_error(tp: *mut PyTypeObject) {
-    let name = unsafe { crate::api::typeobj::type_name_with_precision(tp, 100) };
+    let name = unsafe { crate::api::typeobj::type_name(tp, TypeNameForm::TpName100) };
     let msg = format!("a bytes-like object is required, not '{name}'");
     if let Ok(c) = std::ffi::CString::new(msg) {
         unsafe {
