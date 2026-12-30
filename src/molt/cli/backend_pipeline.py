@@ -256,9 +256,8 @@ def _run_backend_pipeline(
             )
         if projection is None:
             reference_index = FunctionReferenceIndex.from_ir(ir)
-            registry = prepared_backend_ir.module_registry
             reached = reference_index.closure(
-                extra_roots=registry.init_symbols() if registry is not None else ()
+                extra_roots=prepared_backend_ir.module_registry.init_symbols()
             ).runtime_symbols
             call_issue = reference_index.compiled_call_closure_issue()
         else:
@@ -283,7 +282,7 @@ def _run_backend_pipeline(
             )
         required_link_features = project_link_features(reached)
     app_export_contract_path: Path | None = None
-    if prepared_backend_ir.module_registry is not None and artifacts_root is not None:
+    if artifacts_root is not None:
         if prepared_build_preamble.diagnostics_enabled:
             _atomic_write_json(
                 Path(artifacts_root) / "module_registry.json",

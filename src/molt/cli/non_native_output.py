@@ -79,7 +79,6 @@ from molt.cli.wasm_deployment import (
 from molt.link_outputs import validate_link_output_paths, wasm_link_output_paths
 from molt.cli.atomic_io import (
     _atomic_copy_file,
-    _atomic_write_bytes,
     _atomic_write_json,
     _remove_file_or_tree,
 )
@@ -1203,14 +1202,6 @@ def _prepare_non_native_build_result(
                 return None, _fail(str(exc), json_output, command="build")
             if resolved_linked_output is not None:
                 resolved_linked_output.parent.mkdir(parents=True, exist_ok=True)
-            # The digests are a link input beside the application object, so
-            # another comment text relinks and compiles nothing again.
-            source_digests_object = (
-                artifacts_root or output_wasm.parent
-            ) / "module_source_digests.o"
-            _atomic_write_bytes(
-                source_digests_object, wasm_source_digests_object(source_digests)
-            )
             tool = molt_root / "tools" / "wasm_link.py"
             # Provenance authorizes these exact runtime members at execution;
             # it does not change the link when their admitted bytes are equal.
@@ -1223,8 +1214,6 @@ def _prepare_non_native_build_result(
                 str(runtime_reloc_wasm),
                 "--input",
                 str(application_observation.identity.path),
-                "--source-digests",
-                str(source_digests_object),
                 "--wasm-facts-scanner",
                 str(wasm_facts_scanner),
             ]
@@ -1236,6 +1225,10 @@ def _prepare_non_native_build_result(
                     "link_requirements": wasm_link_requirements.manifest_payload(),
                 }
             )
+            # The digests are a link input beside the application object, so
+            # another comment text relinks and compiles nothing again. Their
+            # bytes key the link; each link writes them to a file of its own.
+            source_digests_bytes = wasm_source_digests_object(source_digests)
             if _split_runtime:
                 assert runtime_wasm is not None
                 split_dir = output_wasm.parent
@@ -1281,7 +1274,6 @@ def _prepare_non_native_build_result(
                     observed_link_inputs[str(observation.identity.path)] = observation
                 for path in (
                     app_export_contract_path,
-                    source_digests_object,
                     wasm_facts_scanner,
                     link_allowlist,
                     *external_native_fingerprint_inputs,
@@ -1446,6 +1438,7 @@ def _prepare_non_native_build_result(
                 native_link_plan_digest = hashlib.sha256(
                     native_link_plan_bytes
                 ).hexdigest()
+                source_digests_digest = hashlib.sha256(source_digests_bytes).hexdigest()
                 if input_report.active():
                     input_report.report_probe(linker.path)
                     # Warm final-link reuse can skip the reads these authorities
@@ -1453,7 +1446,6 @@ def _prepare_non_native_build_result(
                     internal_inputs = {
                         application_observation.identity.path,
                         app_export_contract_path.resolve(),
-                        source_digests_object.resolve(),
                     }
                     # The backend's stdlib archive is derived from the same
                     # recorded compiler and program inputs as the app object.
@@ -1482,7 +1474,6 @@ def _prepare_non_native_build_result(
                     *package_payload_inputs,
                     *((Path(host_binary),) if host_binary is not None else ()),
                     app_export_contract_path,
-                    source_digests_object,
                 ],
                 link_cmd=link_args,
                 observed_inputs=observed_link_inputs,
@@ -1492,6 +1483,10 @@ def _prepare_non_native_build_result(
                     {
                         "role": "wasm-native-link-plan",
                         "content_digest": native_link_plan_digest,
+                    },
+                    {
+                        "role": "wasm-source-digests",
+                        "content_digest": source_digests_digest,
                     },
                     {
                         "role": "wasm-deployment",
@@ -1582,6 +1577,7 @@ def _prepare_non_native_build_result(
                     bundle_root = deployment_plan.root
             else:
                 native_link_plan_path: Path | None = None
+                source_digests_path: Path | None = None
                 link_timings_path: Path | None = None
                 # Keep rejected bytes outside linker scratch and generation custody.
                 link_run_args = [
@@ -1621,6 +1617,19 @@ def _prepare_non_native_build_result(
                             "--expected-input",
                             str(native_link_plan_path.resolve()),
                             native_link_plan_digest,
+                        ]
+                    )
+                    source_digests_path = staged_file_path(
+                        deployment_entry, purpose="source-digests"
+                    )
+                    source_digests_path.write_bytes(source_digests_bytes)
+                    link_run_args.extend(
+                        [
+                            "--source-digests",
+                            str(source_digests_path),
+                            "--expected-input",
+                            str(source_digests_path.resolve()),
+                            source_digests_digest,
                         ]
                     )
                     if stage_timings_ms is not None:
@@ -1759,6 +1768,7 @@ def _prepare_non_native_build_result(
                                 )
                     for transport in (
                         native_link_plan_path,
+                        source_digests_path,
                         link_timings_path,
                     ):
                         if transport is not None:

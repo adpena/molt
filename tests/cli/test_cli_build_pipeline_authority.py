@@ -10,6 +10,7 @@ import molt.cli as cli
 from molt.cli import build_pipeline
 from molt.cli.backend_ir import _PreparedBackendIR
 from molt.cli.models import _EMPTY_EXTERNAL_PACKAGE_NATIVE_ARTIFACT_PLAN
+from molt.cli.module_registry import build_module_registry
 from molt.target_python import _SUPPORTED_TARGET_PYTHON_BY_SHORT
 
 _BUILD_PIPELINE_NAMES = ("_run_build_pipeline",)
@@ -62,7 +63,7 @@ def _capture_pipeline(
     monkeypatch.setattr(
         build_pipeline, "_emit_build_diagnostics_for_result", lambda result, **_: result
     )
-    prepared = _PreparedBackendIR(ir={})
+    prepared = _PreparedBackendIR(ir={}, module_registry=build_module_registry(()))
 
     def materialize(
         _frontend: object, **kwargs: object
