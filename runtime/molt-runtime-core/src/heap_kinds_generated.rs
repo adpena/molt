@@ -222,10 +222,11 @@ pub enum ObjectShapeId {
     TypesTemplate = 130,
     TypesInterpolation = 131,
     TypesTemplateIterator = 132,
+    TypesTokenizerIterator = 133,
 }
 
 impl ObjectShapeId {
-    pub const MAX_ID: u16 = 132;
+    pub const MAX_ID: u16 = 133;
 
     #[inline(always)]
     pub const fn from_u16(value: u16) -> Option<Self> {
@@ -312,6 +313,7 @@ impl ObjectShapeId {
             130 => Self::TypesTemplate,
             131 => Self::TypesInterpolation,
             132 => Self::TypesTemplateIterator,
+            133 => Self::TypesTokenizerIterator,
             _ => return None,
         })
     }
@@ -402,6 +404,7 @@ impl ObjectShapeId {
             Self::TypesTemplate => true,
             Self::TypesInterpolation => true,
             Self::TypesTemplateIterator => true,
+            Self::TypesTokenizerIterator => false,
         }
     }
 
@@ -532,6 +535,7 @@ pub const fn object_shape_lifecycle_family(shape: ObjectShapeId) -> ObjectShapeL
         ObjectShapeId::TypesTemplate => ObjectShapeLifecycleFamily::Types,
         ObjectShapeId::TypesInterpolation => ObjectShapeLifecycleFamily::Types,
         ObjectShapeId::TypesTemplateIterator => ObjectShapeLifecycleFamily::Types,
+        ObjectShapeId::TypesTokenizerIterator => ObjectShapeLifecycleFamily::Types,
     }
 }
 
@@ -620,6 +624,7 @@ pub const fn object_shape_resource_slot(shape: ObjectShapeId) -> ObjectShapeReso
         ObjectShapeId::TypesTemplate => ObjectShapeResourceSlot::None,
         ObjectShapeId::TypesInterpolation => ObjectShapeResourceSlot::None,
         ObjectShapeId::TypesTemplateIterator => ObjectShapeResourceSlot::None,
+        ObjectShapeId::TypesTokenizerIterator => ObjectShapeResourceSlot::None,
     }
 }
 

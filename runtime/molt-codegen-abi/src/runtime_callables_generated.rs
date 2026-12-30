@@ -2960,7 +2960,7 @@ pub enum RuntimeCallable {
     molt_tk_widget_bind_callback_register = 0xFFFFFFBAEBF80150,
     molt_tk_widget_bind_callback_unregister = 0xFFFFFFE090E18B8D,
     molt_token_payload = 0xFFFFFF14C5B4F93E,
-    molt_tokenize_scan = 0xFFFFFF58AA3E2EF3,
+    molt_tokenize_iter_type = 0xFFFFFF808E21873B,
     molt_trace_set_line = 0xFFFFFFBA0AB42FDD,
     molt_traceback_exception_chain_payload = 0xFFFFFFF6B8041743,
     molt_traceback_exception_suppress_context = 0xFFFFFFC39A7481BC,
@@ -3316,6 +3316,9 @@ pub enum RuntimeCallable {
     template_repr = 0xFFFFFFA7353470D1,
     text_base_readline = 0xFFFFFF5074C6AAD1,
     text_base_write = 0xFFFFFF6D3B4AD2F9,
+    tokenizer_iter = 0xFFFFFF7E8A9E9876,
+    tokenizer_new = 0xFFFFFFCA74F5C296,
+    tokenizer_next = 0xFFFFFF103400327E,
     traceback_new = 0xFFFFFF609B008E29,
     tuple_contains_slot = 0xFFFFFF987E89366D,
     tuple_getitem_slot = 0xFFFFFF3B7F10D3C2,
@@ -6385,7 +6388,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_tk_widget_bind_callback_register.key() == runtime_callable_key("molt_tk_widget_bind_callback_register"));
     assert!(RuntimeCallable::molt_tk_widget_bind_callback_unregister.key() == runtime_callable_key("molt_tk_widget_bind_callback_unregister"));
     assert!(RuntimeCallable::molt_token_payload.key() == runtime_callable_key("molt_token_payload"));
-    assert!(RuntimeCallable::molt_tokenize_scan.key() == runtime_callable_key("molt_tokenize_scan"));
+    assert!(RuntimeCallable::molt_tokenize_iter_type.key() == runtime_callable_key("molt_tokenize_iter_type"));
     assert!(RuntimeCallable::molt_trace_set_line.key() == runtime_callable_key("molt_trace_set_line"));
     assert!(RuntimeCallable::molt_traceback_exception_chain_payload.key() == runtime_callable_key("molt_traceback_exception_chain_payload"));
     assert!(RuntimeCallable::molt_traceback_exception_suppress_context.key() == runtime_callable_key("molt_traceback_exception_suppress_context"));
@@ -6741,6 +6744,9 @@ const _: () = {
     assert!(RuntimeCallable::template_repr.key() == runtime_callable_key("template_repr"));
     assert!(RuntimeCallable::text_base_readline.key() == runtime_callable_key("text_base_readline"));
     assert!(RuntimeCallable::text_base_write.key() == runtime_callable_key("text_base_write"));
+    assert!(RuntimeCallable::tokenizer_iter.key() == runtime_callable_key("tokenizer_iter"));
+    assert!(RuntimeCallable::tokenizer_new.key() == runtime_callable_key("tokenizer_new"));
+    assert!(RuntimeCallable::tokenizer_next.key() == runtime_callable_key("tokenizer_next"));
     assert!(RuntimeCallable::traceback_new.key() == runtime_callable_key("traceback_new"));
     assert!(RuntimeCallable::tuple_contains_slot.key() == runtime_callable_key("tuple_contains_slot"));
     assert!(RuntimeCallable::tuple_getitem_slot.key() == runtime_callable_key("tuple_getitem_slot"));

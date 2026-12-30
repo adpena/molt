@@ -2182,7 +2182,7 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_os_fspath": ("molt_os_fspath", 1),
     "molt_os_makedirs": ("molt_os_makedirs", 3),
     "molt_sys_path": ("molt_sys_path", 0),
-    "molt_tokenize_scan": ("molt_tokenize_scan", 1),
+    "molt_tokenize_iter_type": ("molt_tokenize_iter_type", 0),
     "molt_codecs_make_identity_dict": ("molt_codecs_make_identity_dict", 1),
     "molt_linecache_detect_encoding": ("molt_linecache_detect_encoding", 2),
     "molt_csv_normalize_row": ("molt_csv_normalize_row", 1),
@@ -2414,7 +2414,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "union_ror": ("typing",),
 }
 RUNTIME_ROOTS_FINGERPRINT = 0xabd44b126bc24bdd
-INTRINSIC_MANIFEST_FINGERPRINT = 0xa5cd239f3ac1c3f6
+INTRINSIC_MANIFEST_FINGERPRINT = 0x45743ef4ad1152e4
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

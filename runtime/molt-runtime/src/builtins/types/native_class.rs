@@ -21,7 +21,8 @@ pub(crate) enum Entry {
     Text(NameId, &'static str),
     Names(NameId, &'static [NameId]),
     Unhashable,
-    /// The instances hold no reference, so CPython does not track them.
+    /// CPython does not track the instances: they hold no reference, or the
+    /// type has no `Py_TPFLAGS_HAVE_GC`.
     Untracked,
 }
 

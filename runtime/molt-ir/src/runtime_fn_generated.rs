@@ -2718,7 +2718,7 @@ pub enum RuntimeFn {
     TkWidgetBindCallbackRegister,
     TkWidgetBindCallbackUnregister,
     TokenPayload,
-    TokenizeScan,
+    TokenizeIterType,
     TraceSetLine,
     TracebackExceptionChainPayload,
     TracebackExceptionSuppressContext,
@@ -5530,7 +5530,7 @@ impl RuntimeFn {
         Self::TkWidgetBindCallbackRegister,
         Self::TkWidgetBindCallbackUnregister,
         Self::TokenPayload,
-        Self::TokenizeScan,
+        Self::TokenizeIterType,
         Self::TraceSetLine,
         Self::TracebackExceptionChainPayload,
         Self::TracebackExceptionSuppressContext,
@@ -48719,14 +48719,14 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
-        symbol: "molt_tokenize_scan",
-        linker_symbol: "molt_tokenize_scan__molt_context_a320e36140524824",
+        symbol: "molt_tokenize_iter_type",
+        linker_symbol: "molt_tokenize_iter_type__molt_context_a320e36140524824",
         context: RuntimeExecutionContext::Attached,
-        params: 1,
-        param_types: PARAMS_W,
+        params: 0,
+        param_types: PARAMS_NONE,
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
-            key: 0xFFFFFF58AA3E2EF3,
+            key: 0xFFFFFF808E21873B,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -52588,7 +52588,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "3e84cf20cf171fd57e382f3e80d3a35d484bf7f126ac5c5c3adbddf83127d6da";
+    "4e150ce207e2a69a588eb6d9826bb9e52ad506f9d112f4c34c830bdc0f80fa11";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {

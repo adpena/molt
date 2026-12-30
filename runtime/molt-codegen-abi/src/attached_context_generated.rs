@@ -3477,7 +3477,7 @@ macro_rules! attached_symbol {
     ("molt_tk_widget_bind_callback_register") => { "molt_tk_widget_bind_callback_register__molt_context_a320e36140524824" };
     ("molt_tk_widget_bind_callback_unregister") => { "molt_tk_widget_bind_callback_unregister__molt_context_a320e36140524824" };
     ("molt_token_payload") => { "molt_token_payload__molt_context_a320e36140524824" };
-    ("molt_tokenize_scan") => { "molt_tokenize_scan__molt_context_a320e36140524824" };
+    ("molt_tokenize_iter_type") => { "molt_tokenize_iter_type__molt_context_a320e36140524824" };
     ("molt_trace_set_line") => { "molt_trace_set_line__molt_context_a320e36140524824" };
     ("molt_traceback_exception_chain_payload") => { "molt_traceback_exception_chain_payload__molt_context_a320e36140524824" };
     ("molt_traceback_exception_suppress_context") => { "molt_traceback_exception_suppress_context__molt_context_a320e36140524824" };

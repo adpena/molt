@@ -2113,7 +2113,7 @@ pub static INTRINSIC_SYMBOLS: &[&str] = &[
     "molt_tk_widget_bind_callback_register",
     "molt_tk_widget_bind_callback_unregister",
     "molt_token_payload",
-    "molt_tokenize_scan",
+    "molt_tokenize_iter_type",
     "molt_trace_set_line",
     "molt_traceback_exception_chain_payload",
     "molt_traceback_exception_suppress_context",

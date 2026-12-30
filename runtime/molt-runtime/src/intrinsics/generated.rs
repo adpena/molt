@@ -16956,12 +16956,12 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_token_payload),
     },
     IntrinsicSpec {
-        name: "molt_tokenize_scan",
-        symbol: "molt_tokenize_scan",
-        arity: 1,
+        name: "molt_tokenize_iter_type",
+        symbol: "molt_tokenize_iter_type",
+        arity: 0,
         defaults: &[],
         public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_tokenize_scan),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_tokenize_iter_type),
     },
     IntrinsicSpec {
         name: "molt_trace_set_line",
