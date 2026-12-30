@@ -25,6 +25,7 @@ pub(in crate::source_bodies) struct NamespaceDeclarations {
     pub(super) functions: Vec<FunctionIR>,
     pub(super) regions: Vec<FrameRegion>,
     pub(super) published: ModuleCallableDeclarations,
+    pub(super) entry: Option<super::EntryOrigins>,
 }
 
 /// The operations that run in one inline frame, and where its code object
@@ -801,6 +802,16 @@ impl<'t> Emitter<'t> {
         value: String,
         pos: Position,
     ) -> Lowered<()> {
+        if self.class_namespace.is_none()
+            && self.callable_scope.is_none()
+            && let Some(origins) = self
+                .namespace
+                .as_mut()
+                .and_then(|ns| ns.declarations.entry.as_mut())
+            && matches!(self.tree.node(site), Node::Alias { .. })
+        {
+            origins.insert(value.clone(), super::EntryOrigin::Import);
+        }
         self.write_place(super::super::Place::Name(name, site), value, pos)
     }
     fn exit_class_frame(&mut self, code: &str) {

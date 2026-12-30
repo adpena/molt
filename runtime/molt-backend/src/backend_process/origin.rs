@@ -58,6 +58,13 @@ pub(crate) enum CodegenOrigin {
     },
 }
 impl CodegenOrigin {
+    #[cfg(all(test, feature = "native-backend"))]
+    pub(crate) fn batches(&self) -> usize {
+        match self {
+            Self::NativeWorkers { workers } => workers.len(),
+            Self::InProcess { .. } | Self::CachedObject { .. } => 1,
+        }
+    }
     pub(crate) fn in_process() -> Self {
         Self::InProcess {
             process_id: std::process::id(),
@@ -157,6 +164,7 @@ impl EmissionOrigin {
             output,
             codegen,
             late_tir,
+            standalone_key: _,
         } = artifact;
         Self {
             schema: "molt.backend-emission-origin.v2".into(),
@@ -221,16 +229,41 @@ impl DaemonCacheEntry {
 }
 
 /// Result at the existing output publication boundary, before process admission.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EmittedArtifact {
+    /// Canonical cache address, including a cold write. Only codegen names a hit.
+    pub(crate) standalone_key: Option<[u8; 32]>,
     pub(crate) output: ContentIdentity,
     pub(crate) codegen: CodegenOrigin,
     pub(crate) late_tir: molt_backend::tir::pipeline_cache::LateTirFacts,
 }
 
 impl EmittedArtifact {
+    #[cfg(feature = "native-backend")]
+    pub(crate) fn write_object(
+        output_path: &std::path::Path,
+        obj_output: molt_backend::CompileOutput,
+        standalone_key: Option<[u8; 32]>,
+    ) -> std::io::Result<Self> {
+        super::io_limits::write_output_path(output_path, &obj_output.bytes)?;
+        let output = ContentIdentity::of_bytes(&obj_output.bytes);
+        Ok(EmittedArtifact {
+            standalone_key,
+            codegen: match obj_output.reused_object_key {
+                Some(cache_key) => CodegenOrigin::CachedObject { cache_key },
+                None => CodegenOrigin::in_process(),
+            },
+            output,
+            late_tir: obj_output
+                .late_tir
+                .expect("a whole-application compile reports its late TIR"),
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn fixture(bytes: &[u8]) -> Self {
         Self {
+            standalone_key: None,
             output: ContentIdentity::of_bytes(bytes),
             codegen: CodegenOrigin::in_process(),
             late_tir: molt_backend::tir::pipeline_cache::LateTirFacts {

@@ -82,7 +82,7 @@ impl TirFunction {
         let mut roots: Vec<_> = protected.iter().copied().collect();
         roots.sort_unstable();
         for root in roots {
-            if !self.blocks.contains_key(&root) {
+            if !self.contains_block(root) {
                 return Err(format!(
                     "function `{}` retirement sees missing structural loop root ^{}",
                     self.name, root.0
@@ -90,15 +90,13 @@ impl TirFunction {
             }
         }
         let targets = exception_label_to_block(self);
-        let mut ids: Vec<_> = self.blocks.keys().copied().collect();
-        ids.sort_unstable();
-        for id in ids {
-            for (index, op) in self.blocks[&id].ops.iter().enumerate() {
+        for (id, block) in self.ordered_blocks().iter() {
+            for (index, op) in block.ops.iter().enumerate() {
                 if let Some(label) = op.exception_label() {
                     let target = targets.get(&label).ok_or_else(|| format!(
                         "function `{}` retirement sees ambiguous or missing label {label} in block ^{} op {index}", self.name, id.0
                     ))?;
-                    if !self.blocks.contains_key(target) {
+                    if !self.contains_block(*target) {
                         return Err(format!(
                             "function `{}` retirement sees label {label} on missing block ^{}",
                             self.name, target.0
@@ -149,7 +147,7 @@ impl TirFunction {
         let mut retired_ids: Vec<_> = retired.iter().copied().collect();
         retired_ids.sort_unstable();
         for id in retired_ids {
-            if !self.blocks.contains_key(&id) {
+            if !self.contains_block(id) {
                 return Err(format!(
                     "function `{}` retirement requests missing block ^{}",
                     self.name, id.0
@@ -163,15 +161,11 @@ impl TirFunction {
                 self.name, root.0
             ));
         }
-        let mut retained_ids: Vec<_> = self
-            .blocks
-            .keys()
-            .copied()
-            .filter(|id| !retired.contains(id))
-            .collect();
-        retained_ids.sort_unstable();
-        for id in retained_ids {
-            for target in self.blocks[&id].terminator.successors() {
+        for (id, block) in self.ordered_blocks().iter() {
+            if retired.contains(&id) {
+                continue;
+            }
+            for target in block.terminator.successors() {
                 if retired.contains(&target) && !rewired_targets.contains(&target) {
                     return Err(format!(
                         "function `{}` retirement leaves retained block ^{} with an unrewired edge to retired block ^{}",
@@ -195,7 +189,7 @@ impl TirFunction {
         let mut roots: Vec<_> = self.structural_block_roots().into_iter().collect();
         roots.sort_unstable();
         for root in roots {
-            if !self.blocks.contains_key(&root) || !retained.contains(&root) {
+            if !self.contains_block(root) || !retained.contains(&root) {
                 return Err(format!(
                     "function `{}` block retention would remove or leave missing structural root ^{}; retire replaced loop metadata explicitly",
                     self.name, root.0
@@ -206,14 +200,14 @@ impl TirFunction {
         let mut ids: Vec<_> = retained.iter().copied().collect();
         ids.sort_unstable();
         for id in ids {
-            let block = self.blocks.get(&id).ok_or_else(|| {
+            let block = self.get_block(id).ok_or_else(|| {
                 format!(
                     "function `{}` block retention requests missing block ^{}",
                     self.name, id.0
                 )
             })?;
             for target in block.terminator.successors() {
-                if !retained.contains(&target) || !self.blocks.contains_key(&target) {
+                if !retained.contains(&target) || !self.contains_block(target) {
                     return Err(format!(
                         "function `{}` retained block ^{} has an edge to retired or missing block ^{}",
                         self.name, id.0, target.0
@@ -226,7 +220,7 @@ impl TirFunction {
                         "function `{}` retained block ^{} op {index} references exception label {label} without a unique target",
                         self.name, id.0
                     ))?;
-                    if !retained.contains(target) || !self.blocks.contains_key(target) {
+                    if !retained.contains(target) || !self.contains_block(*target) {
                         return Err(format!(
                             "function `{}` retained block ^{} op {index} references exception label {label} on retired or missing block ^{}",
                             self.name, id.0, target.0
@@ -235,13 +229,12 @@ impl TirFunction {
                 }
             }
         }
-        let removed = self.blocks.len() - retained.len();
-        self.blocks.retain(|id, _| retained.contains(id));
+        let removed = self.block_count() - retained.len();
+        self.blocks.retain(retained);
         self.label_id_map
             .retain(|id, _| retained.contains(&BlockId(*id)));
         let values: HashSet<_> = self
-            .blocks
-            .values()
+            .blocks()
             .flat_map(|block| {
                 block
                     .args
@@ -271,18 +264,14 @@ mod tests {
             TirType::None,
             crate::FunctionReturnAbi::Void,
         );
-        func.blocks.get_mut(&func.entry_block).unwrap().terminator =
-            Terminator::Return { values: vec![] };
+        func.block_mut(func.entry_block).terminator = Terminator::Return { values: vec![] };
         for id in 1..=4 {
-            func.blocks.insert(
-                BlockId(id),
-                TirBlock {
-                    id: BlockId(id),
-                    args: vec![],
-                    ops: vec![],
-                    terminator: Terminator::Return { values: vec![] },
-                },
-            );
+            func.insert_block(TirBlock {
+                id: BlockId(id),
+                args: vec![],
+                ops: vec![],
+                terminator: Terminator::Return { values: vec![] },
+            });
         }
         func.next_block = 5;
         func
@@ -296,9 +285,7 @@ mod tests {
     fn block_retirement_cleans_label_and_value_projections_together() {
         let mut func = fixture();
         func.label_id_map.insert(1, 99);
-        func.blocks
-            .get_mut(&BlockId(1))
-            .unwrap()
+        func.block_mut(BlockId(1))
             .ops
             .push(labelled_op(OpCode::ConstInt, 4).with_results(vec![ValueId(20)]));
         func.value_types.insert(ValueId(20), TirType::I64);
@@ -321,7 +308,7 @@ mod tests {
         ] {
             let mut func = fixture();
             func.label_id_map.insert(1, 99);
-            let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+            let entry = func.block_mut(func.entry_block);
             if let Some(opcode) = kind {
                 entry.ops.push(labelled_op(opcode, 99));
             } else {
@@ -354,9 +341,7 @@ mod tests {
     fn block_retirement_does_not_resolve_ambiguous_labels_by_deleting_an_alias() {
         let mut func = fixture();
         func.label_id_map.extend([(1, 99), (2, 99)]);
-        func.blocks
-            .get_mut(&func.entry_block)
-            .unwrap()
+        func.block_mut(func.entry_block)
             .ops
             .push(labelled_op(OpCode::TryEnd, 99));
         let before = serialize_tir_function(&func, &Default::default()).unwrap();
@@ -385,12 +370,7 @@ mod tests {
             HashSet::from_iter([func.entry_block, header, end, condition])
         );
         for removed in [header, end, condition] {
-            let retained = func
-                .blocks
-                .keys()
-                .copied()
-                .filter(|&id| id != removed)
-                .collect();
+            let retained = func.block_ids().filter(|&id| id != removed).collect();
             let before = serialize_tir_function(&func, &Default::default()).unwrap();
             assert!(
                 func.retain_blocks(&retained)
@@ -425,7 +405,7 @@ mod tests {
         func.retire_loop_metadata(BlockId(2));
         assert!(!func.loop_roles.contains_key(&BlockId(3)));
         func.loop_cond_blocks.insert(BlockId(1), BlockId(999));
-        let retained = func.blocks.keys().copied().collect();
+        let retained = func.block_ids().collect();
         assert!(
             func.retain_blocks(&retained)
                 .unwrap_err()
@@ -462,9 +442,7 @@ mod tests {
         );
         func.label_id_map.insert(header.0, 99);
         // A cloned instruction would carry this original label into the new body.
-        func.blocks
-            .get_mut(&header)
-            .unwrap()
+        func.block_mut(header)
             .ops
             .push(labelled_op(OpCode::TryEnd, 99));
         let roots = func
@@ -490,11 +468,11 @@ mod tests {
         let rewired = HashSet::from_iter([header]);
         // Internal edges disappear with their source. The external block has
         // no entry path, but is retained and still requires valid transport.
-        func.blocks.get_mut(&header).unwrap().terminator = Terminator::Branch {
+        func.block_mut(header).terminator = Terminator::Branch {
             target: body,
             args: vec![],
         };
-        func.blocks.get_mut(&outside).unwrap().terminator = Terminator::Branch {
+        func.block_mut(outside).terminator = Terminator::Branch {
             target: body,
             args: vec![],
         };
@@ -513,7 +491,7 @@ mod tests {
                 before
             );
         }
-        func.blocks.get_mut(&outside).unwrap().terminator = Terminator::Branch {
+        func.block_mut(outside).terminator = Terminator::Branch {
             target: header,
             args: vec![],
         };
@@ -523,9 +501,7 @@ mod tests {
         );
         // Ordinary transport does not remap labels inside the cloned region.
         func.label_id_map.insert(header.0, 99);
-        func.blocks
-            .get_mut(&body)
-            .unwrap()
+        func.block_mut(body)
             .ops
             .push(labelled_op(OpCode::TryEnd, 99));
         assert!(

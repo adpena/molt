@@ -30,6 +30,7 @@ from pathlib import Path
 
 import pytest
 
+
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -464,15 +465,15 @@ def test_registered_worktree_discovery_is_filesystem_only_and_scope_bounded(
         "metadata-α-é",
         pytest.param(
             " metadata ",
-            marks=pytest.mark.skipif(os.name == "nt", reason="Win32 trims path spaces"),
+            marks=pytest.mark.host("non_windows", "Win32 trims path spaces"),
         ),
         pytest.param(
             "metadata\r\nline",
-            marks=pytest.mark.skipif(os.name == "nt", reason="Win32 forbids CR/LF"),
+            marks=pytest.mark.host("non_windows", "Win32 forbids CR/LF"),
         ),
         pytest.param(
             b"metadata-\xff",
-            marks=pytest.mark.skipif(os.name == "nt", reason="POSIX filesystem bytes"),
+            marks=pytest.mark.host("non_windows", "POSIX filesystem bytes"),
         ),
     ],
 )
@@ -1859,6 +1860,11 @@ def test_daily_pressure_uses_hot_free_space_and_keeps_cross_volume_custody(
 
     monkeypatch.setattr(dg, "_device_of", device)
     monkeypatch.setattr(dg, "_default_free_fn", free)
+
+    def forbidden_inventory(_root: Path) -> Iterator[Path]:
+        yield pytest.fail("no legacy image needs a cross-volume checkout inventory")
+
+    monkeypatch.setattr(dg, "_live_checkouts", forbidden_inventory)
     hot_pressure, _, _, artifact_pressure = dg.collect(root=artifact, env={})
 
     assert hot_pressure.root == str(hot)
@@ -2015,7 +2021,7 @@ def test_retirement_reclaims_only_its_checkouts_state_at_once(tmp_path, monkeypa
     assert not any(path.exists() for path in retired_roots.values())
     # Only a separate maintenance pass may touch these, even after the window.
     assert (interrupted / "payload").read_bytes() == b"preserved"
-    assert index.record_path(ghost.key).is_file()
+    assert ghost.is_file()
     assert all(path.is_dir() for path in earlier_roots.values())
     assert forged.is_dir(), "selection must not replace target-address binding"
     assert retired_roots["cargo-target"] in resolved_owners
@@ -2874,7 +2880,7 @@ def test_the_daily_collection_also_relieves_disk_pressure(tmp_path, monkeypatch)
     assert all(path.is_dir() for path in fresh_roots.values())
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX flock")
+@pytest.mark.host("non_windows", "POSIX flock")
 @pytest.mark.parametrize(
     "kind,lock",
     [
@@ -3188,7 +3194,7 @@ def test_pressure_evicts_session_targets_by_last_use_outside_the_window(
     )
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX flock")
+@pytest.mark.host("non_windows", "POSIX flock")
 @pytest.mark.parametrize(
     "where,lock",
     [
@@ -3522,9 +3528,7 @@ def test_retirement_finishes_before_later_user_recreates_root(tmp_path):
     assert (child / "new.bin").read_bytes() == b"new user"
 
 
-@pytest.mark.skipif(
-    os.name != "nt", reason="actual Windows missing-component case aliases"
-)
+@pytest.mark.host("windows", "actual Windows missing-component case aliases")
 def test_managed_case_alias_use_contends_before_root_materialization(tmp_path):
     from molt.checkout_state import (
         CheckoutOwner,
@@ -3917,7 +3921,7 @@ def test_incremental_deletion_error_retains_payload_and_success_receipt(
     assert (cache.parent / "deps/keep.rlib").exists()
 
 
-@pytest.mark.skipif(os.name == "nt", reason="independent POSIX flock holder")
+@pytest.mark.host("non_windows", "independent POSIX flock holder")
 @pytest.mark.parametrize("name", [".cargo-lock", ".cargo-build-lock"])
 def test_incremental_retirement_observes_native_cargo_locks(
     completed_incremental, name
@@ -3954,7 +3958,7 @@ def test_incremental_retirement_refuses_missing_admission_inputs(
     ).read_bytes() == b"retain product and evidence"
 
 
-@pytest.mark.skipif(os.name == "nt", reason="independent POSIX flock oracle")
+@pytest.mark.host("non_windows", "independent POSIX flock oracle")
 def test_incremental_retirement_holds_both_split_locks_through_deletion(
     completed_incremental, monkeypatch
 ):
@@ -5836,7 +5840,7 @@ def test_external_llvm_use_writes_only_admitted_control_files(
     }[selector]
     environment = {**sdk_environment, name: str(prefix)}
     with (
-        storage_write_check(ROOT, environment),
+        storage_write_check(tmp_path, environment),
         toolchain_state_use((prefix,), create=True),
     ):
         pass
@@ -5844,7 +5848,7 @@ def test_external_llvm_use_writes_only_admitted_control_files(
     assert written
     assert all(
         not claim.path.is_relative_to(prefix)
-        for claim in checkout_state_control_claims(ROOT, environment)
+        for claim in checkout_state_control_claims(tmp_path, environment)
     )
 
 
@@ -5865,7 +5869,7 @@ def test_an_explicit_wasi_sdk_use_writes_only_admitted_control_files(
     (prefix / "sdk").mkdir(parents=True)
     environment = {**sdk_environment, "WASI_SDK_PATH": str(prefix / "sdk")}
     with (
-        storage_write_check(ROOT, environment),
+        storage_write_check(tmp_path, environment),
         toolchain_state_use((prefix,), create=True),
     ):
         pass

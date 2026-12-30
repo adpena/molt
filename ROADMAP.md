@@ -52,16 +52,36 @@ owns the current work and evidence.
   allocation can execute directly and unreachable code can leave the image.
   Use independent CPython controls for mutation, exceptions, identity, lifetime
   and extension boundaries. Measure emitted code against the C reference.
+  Carry the [same provider and argument facts](docs/design/discovery_value_flow.md#call-operands-and-provider-demand-hf-981-2026-12-27)
+  through import discovery, binding and emission. Check forwarded calls,
+  callbacks and edits against the linked program before removing a dependency.
   See [whole-program type flow](docs/design/foundation/78_whole_program_type_flow.md)
   and [call anatomy](docs/design/foundation/call_anatomy.md).
+- **Switch the frontend once.** The [Rust pipeline](docs/design/rust_compiler_pipeline.md#the-switch-adopted-2026-12-23)
+  must carry hello and the flagship workloads through whole-image binding,
+  sealing and judgment. Require the same reachable modules, bodies and refusals
+  under different work orders. Check [direct and retained binding](docs/design/discovery_value_flow.md#binding-a-complete-image-in-place)
+  against the same facts after a provider changes, disappears or returns.
+  Keep [Rust initializer ownership and whole-image admission](docs/design/rust_compiler_pipeline.md#rust-initializer-ownership-and-image-admission-hf-981-hf-1487-2026-12-27)
+  separate in qualification. Reject any return to Python lowering on the
+  Rust workloads. Prioritize the shared relative-import refusals by proving
+  which writes can change the package at each import. Keep unresolved writes
+  visible. Require zero root refusals and successful publication on hello
+  and the flagships before retiring Python lowering.
 - **Reuse the work that survives an edit.** Keep the dependencies of a semantic
   summary, optimized body, target object and linked product explicit. Changing a
   callee's body invalidates callers that inline it. A caller that reads only an
   unchanged return or effect summary keeps that analysis. Carry these identities
   through installed builds, worktrees and CI. Measure cold builds, representative
   leaf edits and the immediate unchanged rebuild independently of the runtime
-  performance of the resulting programs.
-  See [build early cutoff](docs/design/build_early_cutoff.md) and
+  performance of the resulting programs. Count [early refusals, decoded
+  bodies and unopened hits](docs/design/discovery_value_flow.md#reuse-before-body-decoding)
+  separately. Verify when the backend reuses an
+  object, compare its bytes with a fresh build and require an observable edit
+  to change the linked result. Track peak memory, working set and encoded
+  size separately from elapsed time. See the [compiler throughput milestones](docs/design/rust_compiler_pipeline.md#throughput-milestones),
+  [build early cutoff](docs/design/build_early_cutoff.md),
+  [Rust edit feedback experiment](docs/design/build_early_cutoff.md#carnage-and-local-rust-edit-feedback) and
   [performance measurement](tools/PERF_AUTHORITY.md#finding-the-limiter).
 - **Qualify [disposable builders](docs/design/storage_authority.md#disposable-builders-no-resident-state-on-a-farm-host-2026-12-11).**
   Compare restored, warm and cold runs for heavy compiler builds and a full
@@ -92,6 +112,11 @@ for missing semantics, performance and extension interoperability. Qualify
 those workloads through the installed product as their dependencies close.
 See the [application coverage and template boundary](docs/design/foundation/69_benchmark_corpus_union_and_dynamic_calibration.md#p0-delivery-workloads)
 and the [generated-code quality protocol](docs/spec/areas/perf/0008-benchmarking.md#4-generated-code-quality).
+
+Use the same typed assumptions to [avoid reopening unchanged bodies](docs/design/discovery_value_flow.md#reuse-before-body-decoding)
+and explain the code left in a hot path. Check [linked code identity](docs/design/optimization_evidence_registry.md#zerolang-as-an-independent-reader)
+on the first measured regression before adding profiling infrastructure.
+Keep external readers optional and off the build path.
 
 ### Typed identity comes first
 

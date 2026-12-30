@@ -79,7 +79,7 @@ def _alternate_path(path: Path) -> str:
     return str(path.parent) + os.sep + "." + os.sep + path.name
 
 
-@pytest.mark.skipif(os.name != "nt", reason="actual Windows verbatim entries")
+@pytest.mark.host("windows", "actual Windows verbatim entries")
 def test_tree_bytes_counts_each_verbatim_directory(tmp_path: Path) -> None:
     root = tmp_path / "payload"
     root.mkdir()
@@ -210,7 +210,7 @@ def test_guard_reclaims_readonly_hardlink_without_changing_external_source(
     assert source.read_bytes() == b"external source must survive cleanup"
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX directory write bits")
+@pytest.mark.host("posix", "POSIX directory write bits")
 def test_guard_reclaims_sealed_published_image_without_changing_external_source(
     tmp_path, readonly_file_source
 ):
@@ -1393,16 +1393,14 @@ def test_consumer_finds_its_lease_whatever_state_root_it_sees(tmp_path):
         "before-lock",
         pytest.param(
             "owner",
-            marks=pytest.mark.skipif(
-                os.name == "nt",
-                reason="Win32 holds the namespace through the open lock",
+            marks=pytest.mark.host(
+                "non_windows", "Win32 holds the namespace through the open lock"
             ),
         ),
         pytest.param(
             "terminal",
-            marks=pytest.mark.skipif(
-                os.name == "nt",
-                reason="Win32 holds the namespace through the open lock",
+            marks=pytest.mark.host(
+                "non_windows", "Win32 holds the namespace through the open lock"
             ),
         ),
     ],

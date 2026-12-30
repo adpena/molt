@@ -12,7 +12,6 @@ import pytest
 
 from molt.cli import (
     module_cache,
-    module_graph_cache,
     module_resolution,
 )
 from molt.cli.module_resolution import _ModuleResolutionCache
@@ -28,9 +27,6 @@ def isolated_caches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("MOLT_DISABLE_FRONTEND_LOWERING_CACHE", raising=False)
     monkeypatch.setattr(
         module_cache, "_frontend_semantic_tooling_fingerprint", lambda: "scan-admission"
-    )
-    monkeypatch.setattr(
-        module_graph_cache, "_import_scan_tooling_fingerprint", lambda: "scan-admission"
     )
 
 

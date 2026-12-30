@@ -797,10 +797,20 @@ Slice 1 has typed thresholds. Host budgets and the full farm lifecycle
   files.
 - A record holds identity only: kind (`cargo-target`), the path relative to
   the index anchor, and the leasing checkout or none. The record file's
-  mtime is the last use. Size lives only in the collector's decision.
+  mtime is the last use. A producer registers the coordinate without reading
+  the lease back. This keeps a changing use stamp out of the program's input
+  record. Only the lock acquisition is excluded from input observation.
+  A read of the same file remains a dependency. Adoption considers only
+  its own successful publications.
+  A race winner enters through the next inventory, which validates both
+  ownership and activity. Size lives only in the collector's decision.
 - The key is the first 32 hex digits of `sha256(kind NUL relative)`.
-  Publication is exclusive (`write_exact(exclusive=True)`, an atomic
-  exclusive rename), so one target has one record.
+  The publisher sets the initial use time on the staged record, then
+  publishes it with `durable_publish_exclusive`. A concurrent stamp on
+  the winner survives even when adoption uses an old activity time.
+  Until first publication a user stamps the existing Cargo directory.
+  The exclusive retirement check observes both times, including a use
+  that finishes while the record is staged.
 - Paths take their on-disk spelling before a key is derived: links resolve,
   and on a case-insensitive volume each name takes its stored case
   (`F_GETPATH` on Darwin, `realpath` elsewhere). A located target that does
@@ -964,6 +974,22 @@ and cannot switch under a running build.
 - Collectors (`disk_guard`, `storage trim`) visit the bound root and every
   listed root that exists, each with its hot mirror, so a root the list still
   names keeps its targets visible after the binding moves.
+
+The daily collector passes the Cargo roots already examined to the
+auxiliary trim. Each remaining root gets one scan under the full set of
+target protections. Manual trim still visits the complete set. On POSIX
+the detached collector gives read-only root discovery one daily walk
+budget. Expiry is a failed maintenance result and prevents supplemental
+Cargo retirement. The timer is disarmed before acquiring a retirement
+lease. It does not bound later I/O, manual trim or Windows discovery.
+
+Count each cache path once before applying recency and byte limits. A
+second reference cannot charge the same bytes again or occupy another
+retention slot. Resolve the worktree family for legacy Python environment
+retirement only on the first actual legacy image. Collect modern shared
+environments and bytecode independently. Scanning all worktrees when
+the legacy directory was absent blocked even an isolated pressure test
+in an external checkout's Git pointer read on 2026-12-26.
 
 A hot shortfall only affects writers using that mirror. Selecting the
 artifact root fixes the checkout target even when a previous mirror has

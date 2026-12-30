@@ -267,7 +267,7 @@ HF-1068 records the unlanded `OpData` and fold-table experiments.
 Status: direction accepted 2026-12-07; amended for the coordinator's eight
 points and the Goldfish review. G1 (literal payloads) is the first client.
 
-### Measured today
+### Baseline at fd047f04d3
 
 Base `fd047f04d3` (Codex G2-G5), macOS arm64, sizes from `size_of`. Op counts
 cover the whole `sqlglot_pipeline` closure: an in-process LLVM dev build
@@ -280,7 +280,7 @@ say what they drop or forward it whole.
 | `TirOp` inline | 160 B: `AttrDict` 32, two `Vec` 48, three boxes 24, `Option<TirNameId>` 16 (`Arc<str>`), `OpPayload` 8, ids and span |
 | Heap | one hashbrown table per op with attributes; a heap `String` per key |
 | Functions, ops | 10,017 functions, 1,915,659 ops; per function median 59, mean 191.2, max 13,466 |
-| Op storage | 1,915,659 x 160 B = 306 MB inline today; 61 MB at 32 B |
+| Op storage | 1,915,659 x 160 B = 306 MB inline at baseline; 61 MB at 32 B |
 | Constant ops | 252,059 (13.2%) |
 | Ops with no attribute | 555,952 (29%) |
 | Commonest keys | `_source_op_idx` 1,174,647; `_source_line` 1,018,052; `_end_col_offset` 1,016,217; `_col_offset` 746,317; `_simple_out` 655,385; `value` 616,140; `s_value` 266,386; `nothrow_proof` 83,470; `_var` 80,123 |
@@ -296,6 +296,49 @@ The four G1 keys do not each name one meaning:
   `load_method` 13,005, `code_slot_set` 12,292, `trace_enter_slot` 10,800,
   `function_init_compiled` 10,621, `module_slot` 8,240.
 - `f_value` (29) and `bytes` (16,113) are always literals.
+
+### Block storage and the function archive (HF-981, 2026-12-27)
+
+The current implementation changes two costs around the op. The in-memory
+`TirOp` still owns its existing payload and operand lists. The 32-byte
+stride below remains a design target.
+
+`TirFunction` owns a contiguous row per live block. Ordinal keys are
+implicit, so an already ordered SSA vector can become the function body
+without moving any blocks. Deletion swaps the last row into the gap.
+An out-of-order insertion or a gap can materialize one ordered index of
+live keys. Lookup then maps the stable `BlockId` to its physical row.
+The index uses the workspace's [IndexSet](https://docs.rs/indexmap/latest/indexmap/set/struct.IndexSet.html)
+(MIT or Apache-2.0). A maximum input id must never set a capacity.
+The verifier compares storage keys to payload ids independently even
+when a mutable caller damages the payload. Traversal order is physical.
+Numbering passes take a sorted id snapshot before assigning new ids.
+Printing and serialization borrow ordered rows directly in ordinal bodies.
+
+Of 268 functions observed on a native build, 265 had ordinal block keys.
+15,900 of 15,903 keys matched their sorted offsets. In a separate replay
+of these id sequences repeated 32 times with empty blocks on macOS arm64,
+median construction took 5.26 ms (previously 14.52), eight scans 6.03 ms
+(previously 25.31), and indexed reads 12.98 ms (previously 33.30).
+Peak resident memory in that replay fell from 145 to 74 MiB. Payload
+costs in a running optimizer will dilute these isolated savings.
+
+The v50 binary function record streams block and op references from the
+function. A [MessagePack](https://github.com/msgpack/msgpack/blob/master/spec.md)
+array stores an unsigned field mask followed by dialect, opcode, operands,
+results and the selected fields in increasing bit order. The reader and
+both writers use one bit assignment. The reader rejects unknown bits,
+noncanonical defaults, extra elements, truncation and numeric identity
+ordinals. Relocation, verification and named JSON still use the same typed
+artifact. The new version invalidates old binary records. Repeating the
+default fields or naming every present field would keep more bytes on
+every cache read and digest.
+
+The same 268 functions contained 36,634 ops. Comparing complete decoded
+records, including relocation slots, preserved the multiset of bodies. Encoded bytes
+fell from 6,815,928 to 3,718,846. The 45.4% reduction applies to these
+function records only. Objects, linked executables and caches containing
+other entries have different denominators.
 
 ### The op
 
@@ -357,7 +400,7 @@ sparse or larger is a side table keyed by `OpId`. "Owner" is who moves it.
 | `s_value`, `bytes` on `ConstStr/Bytes/BigInt` | `ConstId` into the module `ConstPool` | G1 slice 2 |
 | `value` on `check_exception`, `frame_set_location`, `frame_home_*`, `line`, `trace_enter_slot`, `func_new` | inline in that variant | G1 slice 3 |
 | `exception_frame` (Codex G4) | `check_exception` variant inline: edge `u8`, location `u32`, poll and checked-invocation bits; `exception_source` on other ops: side table | Codex |
-| `s_value` names on calls, methods, attributes, code slots; `name` (Codex G2) | `TirNameId` inline | G1 slice 4, after Codex's interner fix |
+| `s_value` names on calls, methods, attributes, code slots; `name` (Codex G2) | `TirNameId` inline | G1 slice 4, using the existing interner |
 | `_source_line`, `_col_offset`, `_end_col_offset`, `_source_file`, `source_span` | the `SourceSite` row behind `site` | G1 slice 5 |
 | `_source_op_idx` | `OpId` (pairing); dies with SimpleIR (index) | G1 slice 5 |
 | `origin: Option<OpKind>` (wire kind) | renamed `wire_kind`; inline on the `Copy` family; dies with SimpleIR | Codex (SimpleIR residue) |
@@ -369,9 +412,10 @@ sparse or larger is a side table keyed by `OpId`. "Owner" is who moves it.
 | `exact_result_range` (`IntRange`, 16 B), `argument_custody` (bytes per operand) | side tables | Codex |
 | `_simple_out`, `_var`, `_simple_result_*`, `_simple_var_operand`, `_type_hint`, G6 flags, `fast_math`, all other keys | inline, `ProofSet` or side table by the rule; SimpleIR residue dies with SimpleIR | Codex |
 
-The `HashMap` to `PrimaryMap` block swap waits for Codex's `.blocks` accessor
-half; then it is one storage change, mine. Whoever finishes last deletes
-`AttrDict`; the coordinator decides then.
+The block accessors now isolate the [dense and remapped layouts](#block-storage-and-the-function-archive-hf-981-2026-12-27).
+The historical attribute counts above predate the removal of `AttrDict` in
+`df829eccb3`. Changing block storage has no bearing on the remaining
+operation payload work.
 
 ### Op size by slice
 
@@ -387,24 +431,18 @@ half; then it is one storage change, mine. Whoever finishes last deletes
 ### Stable identity (HF-1070)
 
 `OpId`, `ValueId`, `BlockId`, `ConstId`, `TirNameId` and `SiteId` are dense
-in-memory ids, never stable keys, and never persisted. The cache serializes
-each function by content: ops in layout order, names and constants as bytes,
-sites as rows. The loader re-interns them into the loading module's pools; the
-remap is one table per artifact, built in the loader. The inliner remaps the
-same way across modules, as Cranelift's `map_constant` does. One function's
-edit therefore cannot change or corrupt a sibling's artifact. `TirNameId` is
-`Arc<str>` today (16 B, string equality, `From<&str>` bypasses the interner);
-Codex's next item makes it a `u32` into a per-module interner, serialized by
-content. Slice 4 depends on that fix and does not build on the `Arc` form.
+local identities. A module can use a different numbering for the same
+contents. The goal is to serialize each function by content and remap
+references at the destination. `TirNameId` already indexes the module's
+spelling table with a four-byte `NonZeroU32`. Names cross the artifact
+boundary by content.
 
-Today's writer breaks this rule. `serialize.rs` writes raw `BlockId` pairs, a
-second `id` per block, raw `ValueId` operand and result lists, `value_types`
-keyed by `ValueId` and four loop tables keyed by `BlockId`. The ids are
-function-local and self-consistent, so a load is never wrong. The cost is
-canonicality: two equal bodies with different numbering give different bytes,
-so nothing keyed on the artifact's bytes can deduplicate them or stop early.
-Slice 1c removes the id columns: a block's position is its id, and the writer
-numbers values in definition order.
+The v50 writer still records the function's own block and value ids. Its
+canonical ordering removes dependence on insertion order. Two otherwise
+equal bodies with different local numbering can still have different bytes.
+Dropping id columns requires a complete remap of blocks, definitions,
+operands, terminators and side tables, including sparse bodies. The position
+of a live block in memory can change on deletion.
 
 ### Phases as types
 
@@ -533,12 +571,11 @@ key reader beside the typed field.
 1c. Foundation crate below `molt-ir` and `molt-discovery`: `PrimaryMap` and
     `SecondaryMap` over dense ids, a dense bitset, a generic `Interner<Tag>`
     (Codex's `TirNameInterner` design: `NonZeroU32` niche, id-only hash table,
-    content serialization) and generated well-known names. First client: TIR
-    block storage, which Codex's API already hides behind one swap point.
-    Blocks keep layout order, callers stop re-sorting, and disjoint borrows
-    replace the whole-op clones the API forces today. The cache drops its id
-    columns here (see Stable identity), and the five reverse-postorder
-    functions fold into `traversal.rs`. Later passes move their `ValueId` and
+    content serialization) and generated well-known names. Keep traversal
+    order explicit when lifting the current block store into shared storage.
+    Disjoint borrows should remove whole-op clones. The remaining work
+    includes canonical id remapping (see Stable identity) and consolidating
+    the reverse-postorder functions in `traversal.rs`. Later passes move their `ValueId` and
     `BlockId` maps (883 in `molt-passes`, 69 in `molt-ir`) as they are
     touched.
 1e. Memory effects: `{read, write} x {local, shared}` replaces
@@ -551,11 +588,10 @@ key reader beside the typed field.
    range; six copies of constant meaning become one. `molt-ir` keeps only the
    generated opcode-to-`Primitive` table.
 3. Exception and frame immediates.
-4. Names (after Codex's `TirNameId` fix).
+4. Move remaining name payloads to the module's existing `TirNameId` interner.
 5. `SiteId` and the site table; `OpId` replaces `_source_op_idx`.
 6. `ValueList` operands and results (G1).
-7. The remaining dense-id maps in hot passes move to `SecondaryMap` (blocks
-   moved in 1c).
+7. The remaining dense-id maps in hot passes move to `SecondaryMap`.
 
 Each slice report gives spelled sites before and after by key, op size before
 and after, and Rust lines added and removed.

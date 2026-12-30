@@ -258,15 +258,20 @@ def _build_split(
     output_dir: Path,
     *,
     extra_args: list[str] | None = None,
-) -> subprocess.CompletedProcess:
-    """Run ``molt build --target wasm --split-runtime`` and return the result."""
+) -> subprocess.CompletedProcess[str]:
+    """Require a successful split build before inspecting or executing its outputs."""
     command = wasm_split_build_command(source_file, output_dir, extra_args=extra_args)
-    return _run_wasm_test_process(
+    result = _run_wasm_test_process(
         list(command.argv),
         role="tool",
         env=command.environment,
         cwd=command.cwd,
     )
+    assert result.returncode == 0, (
+        f"split build of {source_file} failed (rc={result.returncode}).\n"
+        f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    )
+    return result
 
 
 def _run_split_direct(
@@ -425,8 +430,7 @@ def test_split_runtime_compiled_gpu_kernel_vector_add_matches_expected_output(
     out_dir = tmp_path / "out"
     out_dir.mkdir()
 
-    build = _build_split(src, out_dir)
-    assert build.returncode == 0, build.stdout + build.stderr
+    _build_split(src, out_dir)
 
     run = _run_split_direct(out_dir, timeout=120, extra_env={"MOLT_GPU_BACKEND": ""})
     assert run.returncode == 0, run.stdout + run.stderr
@@ -699,11 +703,6 @@ def split_build_a(tmp_path_factory):
     with pytest.MonkeyPatch.context() as environment:
         environment.setenv("MOLT_BUILD_STATE_DIR", str(base / "build-state"))
         result = _build_split(src, out_dir)
-    assert result.returncode == 0, (
-        f"Split build failed (rc={result.returncode}).\n"
-        f"stdout:\n{result.stdout[-2000:]}\n"
-        f"stderr:\n{result.stderr[-2000:]}"
-    )
     return out_dir, result
 
 
@@ -718,11 +717,6 @@ def split_build_b(tmp_path_factory):
     with pytest.MonkeyPatch.context() as environment:
         environment.setenv("MOLT_BUILD_STATE_DIR", str(base / "build-state"))
         result = _build_split(src, out_dir)
-    assert result.returncode == 0, (
-        f"Split build failed (rc={result.returncode}).\n"
-        f"stdout:\n{result.stdout[-2000:]}\n"
-        f"stderr:\n{result.stderr[-2000:]}"
-    )
     return out_dir, result
 
 
@@ -770,8 +764,7 @@ class TestSplitRuntimeArtifacts:
             receipt_path.stat().st_mtime_ns,
             artifact_content_identity(receipt_path),
         )
-        second = _build_split(source, out)
-        assert second.returncode == 0, second.stderr[-4000:]
+        _build_split(source, out)
         assert _read_link_fingerprint(receipt_path) == receipt
         assert {
             path: (path.stat().st_mtime_ns, artifact_content_identity(path))
@@ -885,20 +878,19 @@ class TestSplitRuntimeArtifacts:
         assert "MOLT_WASM_TABLE_BASE" not in worker_content
 
 
+@pytest.fixture(scope="module")
+def cloudflare_split(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Use one build for the demo's exports, direct run and local worker."""
+    out_dir = tmp_path_factory.mktemp("cloudflare_split")
+    _build_split(ROOT / "examples" / "cloudflare-demo" / "src" / "app.py", out_dir)
+    return out_dir
+
+
 @pytest.mark.slow
 def test_cloudflare_demo_root_route_completes_under_split_runtime(
-    tmp_path: Path,
+    cloudflare_split: Path,
 ) -> None:
-    source = ROOT / "examples" / "cloudflare-demo" / "src" / "app.py"
-    out_dir = tmp_path / "out"
-    out_dir.mkdir()
-
-    build = _build_split(source, out_dir)
-    assert build.returncode == 0, (
-        f"split build failed (rc={build.returncode}).\n"
-        f"stdout:\n{build.stdout[-2000:]}\n"
-        f"stderr:\n{build.stderr[-2000:]}"
-    )
+    out_dir = cloudflare_split
 
     run = _run_split_direct(out_dir, "/", timeout=45)
     assert run.returncode == 0, (
@@ -911,18 +903,9 @@ def test_cloudflare_demo_root_route_completes_under_split_runtime(
 
 @pytest.mark.slow
 def test_split_runtime_app_exports_host_init(
-    tmp_path: Path,
+    cloudflare_split: Path,
 ) -> None:
-    source = ROOT / "examples" / "cloudflare-demo" / "src" / "app.py"
-    out_dir = tmp_path / "out"
-    out_dir.mkdir()
-
-    build = _build_split(source, out_dir)
-    assert build.returncode == 0, (
-        f"split build failed (rc={build.returncode}).\n"
-        f"stdout:\n{build.stdout[-2000:]}\n"
-        f"stderr:\n{build.stderr[-2000:]}"
-    )
+    out_dir = cloudflare_split
 
     app_wasm = out_dir / "app.wasm"
     exports = wasm_artifact._collect_wasm_export_names(app_wasm)
@@ -948,7 +931,22 @@ def test_split_runtime_host_export_calls_preserve_owned_results(
         "    return [width, height, len(rgb), max_new_tokens, _state[0], len(_state[1])] + prompt_ids\n"
         "\n"
         "def alias(values: list[int]) -> list[int]:\n"
-        "    return values\n",
+        "    return values\n"
+        "\n"
+        "def displaced() -> int:\n"
+        "    return 0\n"
+        "globals()['displaced'] = 7\n"
+        "_captured = displaced\n"
+        "\n"
+        "def shared() -> int:\n"
+        "    return 1\n"
+        "\n"
+        "def rebind() -> None:\n"
+        "    global shared\n"
+        "    shared = lambda: 2\n"
+        "\n"
+        "def current() -> list[int]:\n"
+        "    return [shared(), _captured]\n",
         encoding="utf-8",
     )
     calls_path = tmp_path / "calls.json"
@@ -977,6 +975,9 @@ def test_split_runtime_host_export_calls_preserve_owned_results(
                         "export": "host_call_smoke__alias",
                         "args": [{"kind": "list_int", "value": [4, 5, 6]}],
                     },
+                    {"export": "host_call_smoke__current", "args": []},
+                    {"export": "host_call_smoke__rebind", "args": []},
+                    {"export": "host_call_smoke__current", "args": []},
                 ]
             }
         ),
@@ -985,12 +986,7 @@ def test_split_runtime_host_export_calls_preserve_owned_results(
     out_dir = tmp_path / "out"
     out_dir.mkdir()
 
-    build = _build_split(source, out_dir)
-    assert build.returncode == 0, (
-        f"split build failed (rc={build.returncode}).\n"
-        f"stdout:\n{build.stdout[-2000:]}\n"
-        f"stderr:\n{build.stderr[-2000:]}"
-    )
+    _build_split(source, out_dir)
 
     run = _run_split_direct_host_exports(out_dir, calls_path, timeout=60)
     assert run.returncode == 0, (
@@ -1002,6 +998,13 @@ def test_split_runtime_host_export_calls_preserve_owned_results(
     assert results[0]["result_repr"] == "None"
     assert results[1]["result_repr"] == "[8, 4, 24, 3, 13, 7, 7, 8, 9]"
     assert results[2]["result_repr"] == "[4, 5, 6]"
+    assert [row["result_repr"] for row in results[3:]] == ["[1, 7]", "None", "[2, 7]"]
+    # A function can rebind `shared`, so a direct export of its first body
+    # would keep answering 1 after `rebind`.
+    exports = wasm_artifact._collect_wasm_export_names(out_dir / "app.wasm")
+    assert compiled_execution_symbol("host_call_smoke__current") in exports
+    assert compiled_execution_symbol("host_call_smoke__shared") not in exports
+    assert compiled_execution_symbol("host_call_smoke__displaced") not in exports
 
 
 @pytest.mark.slow
@@ -1121,8 +1124,7 @@ def test_split_runtime_direct_indirect_call_uses_initialized_table_refs(
     out_dir = tmp_path / "out"
     out_dir.mkdir()
 
-    build = _build_split(source, out_dir)
-    assert build.returncode == 0, build.stdout + build.stderr
+    _build_split(source, out_dir)
 
     run = _run_split_direct(out_dir, timeout=60)
 
@@ -1189,8 +1191,7 @@ def test_split_runtime_bigint_operand_scalar_fast_path_parity(
     out_dir = tmp_path / "out"
     out_dir.mkdir()
 
-    build = _build_split(source, out_dir)
-    assert build.returncode == 0, build.stdout + build.stderr
+    _build_split(source, out_dir)
 
     run = _run_split_direct(out_dir, timeout=60)
 
@@ -1245,12 +1246,7 @@ def test_split_runtime_host_export_struct_unpack_from_reads_u64(
     out_dir = tmp_path / "out"
     out_dir.mkdir()
 
-    build = _build_split(source, out_dir)
-    assert build.returncode == 0, (
-        f"split build failed (rc={build.returncode}).\n"
-        f"stdout:\n{build.stdout[-2000:]}\n"
-        f"stderr:\n{build.stderr[-2000:]}"
-    )
+    _build_split(source, out_dir)
 
     run = _run_split_direct_host_exports(out_dir, calls_path, timeout=60)
     assert run.returncode == 0, (
@@ -1271,12 +1267,7 @@ def test_split_runtime_profile_json_emits_on_wasm(
     out_dir = tmp_path / "out"
     out_dir.mkdir()
 
-    build = _build_split(source, out_dir)
-    assert build.returncode == 0, (
-        f"split build failed (rc={build.returncode}).\n"
-        f"stdout:\n{build.stdout[-2000:]}\n"
-        f"stderr:\n{build.stderr[-2000:]}"
-    )
+    _build_split(source, out_dir)
 
     run = _run_split_direct(
         out_dir,
@@ -1462,12 +1453,7 @@ def test_split_runtime_host_export_bytes_survive_raw_temp_cleanup(
     out_dir = tmp_path / "out"
     out_dir.mkdir()
 
-    build = _build_split(source, out_dir)
-    assert build.returncode == 0, (
-        f"split build failed (rc={build.returncode}).\n"
-        f"stdout:\n{build.stdout[-2000:]}\n"
-        f"stderr:\n{build.stderr[-2000:]}"
-    )
+    _build_split(source, out_dir)
 
     run = _run_split_direct_host_exports(out_dir, calls_path, timeout=120)
     assert run.returncode == 0, (
@@ -1482,18 +1468,9 @@ def test_split_runtime_host_export_bytes_survive_raw_temp_cleanup(
 
 @pytest.mark.slow
 def test_cloudflare_demo_root_route_completes_under_split_runtime_worker(
-    tmp_path: Path,
+    cloudflare_split: Path,
 ) -> None:
-    source = ROOT / "examples" / "cloudflare-demo" / "src" / "app.py"
-    out_dir = tmp_path / "out"
-    out_dir.mkdir()
-
-    build = _build_split(source, out_dir)
-    assert build.returncode == 0, (
-        f"split build failed (rc={build.returncode}).\n"
-        f"stdout:\n{build.stdout[-2000:]}\n"
-        f"stderr:\n{build.stderr[-2000:]}"
-    )
+    out_dir = cloudflare_split
 
     status, body, logs = _run_split_worker_live(out_dir, "/")
     assert status == 200, (
@@ -1768,8 +1745,7 @@ print(remainder(float("5.5"), float("-2.0")))
     extra_args = ["--backend", "llvm"]
     if explicit_linked:
         extra_args.append("--linked")
-    build = _build_split(source, out_dir, extra_args=extra_args)
-    assert build.returncode == 0, build.stdout + build.stderr
+    _build_split(source, out_dir, extra_args=extra_args)
     assert (out_dir / "output_linked.wasm").exists() is explicit_linked
     manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
     assert set(manifest["modules"]) == {"app", "runtime"}

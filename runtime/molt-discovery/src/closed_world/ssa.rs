@@ -119,8 +119,8 @@ pub struct Ssa {
     /// Every write and delete event and the value it replaces, in block and
     /// event order.
     pub overwrites: Vec<(EventRef, ValueId)>,
-    /// Implicit reads precede the import effect, including on exceptional paths.
-    pub(super) package_reads: Vec<(EventRef, ValueId)>,
+    /// Implicit global reads at relative imports and eager class entry.
+    pub(super) import_reads: Vec<(NodeId, [ValueId; 4])>,
     /// Each variable's value where the scope's code falls off its end;
     /// empty when the end is unreachable.
     pub exits: Vec<(VarId, ValueId)>,
@@ -151,8 +151,55 @@ impl Ssa {
             .map(|index| self.overwrites[index].1)
     }
 
+    pub(super) fn import_read(&self, node: NodeId) -> Option<[ValueId; 4]> {
+        let i = self
+            .import_reads
+            .binary_search_by_key(&node, |row| row.0)
+            .ok()?;
+        Some(self.import_reads[i].1)
+    }
+
     pub fn value(&self, id: ValueId) -> &ValueDef {
         &self.values[id.index()]
+    }
+
+    /// Local definitions that may survive to a read. Follow the unchanged
+    /// arm of each effect. Callers requiring certainty must independently
+    /// exclude callback writes. Keep unbound paths for namespace fallback.
+    pub(super) fn reaching_definitions(&self, read: ValueId) -> impl Iterator<Item = ValueId> + '_ {
+        self.reaching_through(read, |_| true)
+    }
+
+    /// A known transfer across an effect may consume the incoming definition.
+    pub(super) fn reaching_through<'a>(
+        &'a self,
+        read: ValueId,
+        mut through: impl FnMut(EventRef) -> bool + 'a,
+    ) -> impl Iterator<Item = ValueId> + 'a {
+        let mut pending = vec![read];
+        let mut seen = HashSet::new();
+        std::iter::from_fn(move || {
+            while let Some(value) = pending.pop() {
+                if !seen.insert(value) {
+                    continue;
+                }
+                match *self.value(value) {
+                    ValueDef::Phi { operands, .. } => {
+                        pending.extend_from_slice(self.phi_operands(operands))
+                    }
+                    ValueDef::Clobber { effect, prev, .. } => {
+                        if through(effect) {
+                            pending.push(prev);
+                        }
+                    }
+                    ValueDef::Unreachable => {}
+                    ValueDef::Entry(_) | ValueDef::Write(_) | ValueDef::Delete(_) => {
+                        return Some(value);
+                    }
+                }
+            }
+            None
+        })
     }
 
     /// A phi's input values in predecessor-edge order.
@@ -239,29 +286,17 @@ fn build_scope(cfg: &Cfg, initializer: Option<&Tree>) -> Ssa {
     builder.index_definitions();
     let mut reads = Vec::new();
     let mut overwrites = Vec::new();
-    let mut package_reads = Vec::new();
-    let package = cfg
-        .package_binding
-        .and_then(|var| builder.var_ids.get(&var).copied());
+    let mut import_reads = Vec::with_capacity(cfg.import_sites.len());
+    for &(node, block, position) in &cfg.import_sites {
+        let reads = super::cfg::ImportSlot::ALL.map(|slot| {
+            let var = builder.var_id(&slot.var());
+            builder.read_before(block, position, var)
+        });
+        import_reads.push((node, reads));
+    }
     for (index, block) in cfg.blocks.iter().enumerate() {
         let block_id = BlockId(index as u32);
         for (position, event) in block.events.iter().enumerate() {
-            if let (
-                Some(tree),
-                Some(var),
-                Event::Effect {
-                    node,
-                    kind: EffectKind::Import,
-                },
-            ) = (initializer, package, event)
-                && matches!(tree.node(*node), Node::ImportFrom { level, .. } if *level != 0)
-            {
-                let at = EventRef {
-                    block: block_id,
-                    index: position as u32,
-                };
-                package_reads.push((at, builder.read_before(block_id, position, var)));
-            }
             let (var, list) = match event {
                 Event::Read { var, .. } => (var, &mut reads),
                 Event::Write { var, .. } | Event::Delete { var, .. } => (var, &mut overwrites),
@@ -331,7 +366,10 @@ fn build_scope(cfg: &Cfg, initializer: Option<&Tree>) -> Ssa {
     };
     let reads = resolve(reads);
     let overwrites = resolve(overwrites);
-    let package_reads = resolve(package_reads);
+    import_reads.sort_unstable_by_key(|&(node, _)| node);
+    for (_, values) in &mut import_reads {
+        *values = values.map(|value| builder.find(value));
+    }
     let exits = exits
         .into_iter()
         .map(|(var, value)| (var, builder.find(value)))
@@ -358,7 +396,7 @@ fn build_scope(cfg: &Cfg, initializer: Option<&Tree>) -> Ssa {
         captured_bindings,
         reads,
         overwrites,
-        package_reads,
+        import_reads,
         exits,
         order,
         loop_entries,
@@ -905,8 +943,9 @@ mod tests {
             tree.symbol_table().unwrap().clone(),
             lexical::module_annotation_execution(&tree, target),
         );
-        let mut names = LocalSymbols::default();
-        let graph = cfg::build(&tree, &scopes, ScopeId::MODULE, &mut names);
+        let mut builder = cfg::ModuleGraphs::new(&tree, &scopes);
+        let graph = builder.build(ScopeId::MODULE);
+        let names = builder.into_names();
         (tree, graph, names)
     }
 

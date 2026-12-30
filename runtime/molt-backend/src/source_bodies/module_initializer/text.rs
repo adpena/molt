@@ -159,7 +159,7 @@ pub fn lower_text(
         declarations: &mut declarations,
     });
     emit.module_code = Some(&layout);
-    let result = match (mode, body.as_slice()) {
+    let result = match (mode, body.as_ref()) {
         (TextMode::Eval, &[statement]) if let Node::Expr { value } = tree.node(statement) => {
             let value = *value;
             let result = emit

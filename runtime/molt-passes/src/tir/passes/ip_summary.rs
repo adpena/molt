@@ -16,7 +16,7 @@
 use molt_ir::deterministic_hash::HashMap;
 use molt_ir::{FunctionId, FunctionSet, FunctionTable};
 
-use super::super::call_graph::CallGraph;
+use super::super::call_graph::{CallGraph, LocalCalls};
 use super::super::function::{TirFunction, TirModule};
 use super::super::types::TirType;
 
@@ -49,6 +49,7 @@ pub struct FunctionSummary {
 /// The names bind again in each document, independently of its row order.
 #[derive(Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct LocalFunctionSummary {
+    pub(in crate::tir) calls: LocalCalls,
     op_count: usize,
     return_type: TirType,
     noncapturing_parameters: Box<[bool]>,
@@ -65,12 +66,18 @@ impl LocalFunctionSummary {
         callees.sort_unstable();
         callees.dedup();
         Self {
+            calls: LocalCalls::scan(func),
             op_count: spliced_op_count(func),
             return_type: func.return_type.clone(),
             noncapturing_parameters: super::escape_analysis::noncapturing_parameters(func)
                 .into_boxed_slice(),
             allocation_dependencies: admits_no_alloc.then_some(callees),
         }
+    }
+
+    /// Reject stale coordinates before exposing a retained graph contribution.
+    pub fn valid_call_positions(&self, body: &TirFunction) -> bool {
+        self.calls.valid_for(body)
     }
 
     fn bind(self, is_leaf: bool, no_alloc_callee: impl Fn(&str) -> bool) -> FunctionSummary {
@@ -173,19 +180,18 @@ impl ModuleSummaries {
                 .flatten()
                 .map(|index| &module.functions[index])
         };
+        // Publish a component only after every member has been solved.
+        // Therefore an intra-component callee has no answer yet, including
+        // self recursion. No membership search or per-component vectors.
+        let mut fresh = Vec::new();
         for component in call_graph.bottom_up_order() {
-            let members: Vec<(FunctionId, &TirFunction)> = component
-                .iter()
-                .filter_map(|&id| body(id).map(|func| (id, func)))
-                .collect();
-            let mut fresh = Vec::with_capacity(members.len());
-            for &(id, func) in &members {
+            for &id in component {
+                let Some(func) = body(id) else { continue };
                 let callee_allocates_nothing = |callee: FunctionId| {
-                    !component.contains(&callee)
-                        && summaries
-                            .get(callee.index())
-                            .and_then(Option::as_ref)
-                            .is_some_and(|summary| summary.no_alloc)
+                    summaries
+                        .get(callee.index())
+                        .and_then(Option::as_ref)
+                        .is_some_and(|summary| summary.no_alloc)
                 };
                 let is_leaf = !call_graph.makes_any_call(id);
                 if let Some(local) = local_summary(id, func) {
@@ -218,7 +224,7 @@ impl ModuleSummaries {
                     },
                 ));
             }
-            for (id, summary) in fresh {
+            for (id, summary) in fresh.drain(..) {
                 summaries[id.index()] = Some(summary);
             }
         }

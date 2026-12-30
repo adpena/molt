@@ -206,13 +206,7 @@ impl ResolvedJobTarget {
                     compile_options,
                 )
                 .map_err(|err| format!("failed to compile native application artifact: {err}"))?;
-                Ok(CompiledJobOutput::WrittenToPath(
-                    crate::backend_process::origin::EmittedArtifact {
-                        output: emitted.output,
-                        codegen: emitted.codegen,
-                        late_tir: emitted.late_tir,
-                    },
-                ))
+                Ok(CompiledJobOutput::WrittenToPath(emitted))
             }
         }
     }

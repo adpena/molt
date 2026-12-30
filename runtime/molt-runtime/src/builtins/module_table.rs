@@ -2737,13 +2737,26 @@ pub(crate) fn ensure_root(py: &PyToken<'_>, root: RuntimeRoot) -> u64 {
         Ok(_) => {}
         Err(error) => return error,
     }
+    let completions = RuntimeRoot::COMPLETED
+        .iter()
+        .filter(|module| {
+            let mut steps = module.completion().iter();
+            steps.any(|step| step.modules().contains(&root))
+        })
+        .map(|module| format!("the completion of {}", module.name()));
+    let declarers: Vec<String> = root
+        .declared_by()
+        .iter()
+        .map(|entry| (*entry).to_owned())
+        .chain(completions)
+        .collect();
     raise_exception::<u64>(
         py,
         BuiltinExc::ImportError,
         &format!(
             "runtime root '{}' (declared by {}) has no module in this binary",
             root.name(),
-            root.declared_by().join(", "),
+            declarers.join(", "),
         ),
     )
 }

@@ -40,7 +40,7 @@ DESIGN_DOCTRINE ─ governs ─▶ everything
 59 fact-plane ──┴─▶ 65 compression-ladder ──▶ the perf product
                      │  Rung 1 ◀── 55 ownership-lattice (Perceus/escape/RC)
                      │  Rung 2 ◀── call-facts (47) / IP summaries
-                     │  Rung 4 = [68 ShapeFacts](68_shapefacts_rung4_class_layout.md) ← THE GREENFIELD HOLE (no typed TIR fact yet)
+                     │  Rung 4 = [68 ShapeFacts](68_shapefacts_rung4_class_layout.md) ← prove receiver identity and possible writers
                      │  Rung 5 = SIMD ◀── Rung 3 Repr lanes
                      │  Rung 6 = 63 deforestation/fusion ──▶ fewer reachable helpers
                      │  Rung 7 = portable-IR backend parity (66)
@@ -56,9 +56,16 @@ DESIGN_DOCTRINE ─ governs ─▶ everything
 ## Execution order (council three-lane; A blocks B only on memory-unsafety)
 1. **Lane A — P0 safety FIRST where unsafe:** 55 ownership-lattice (rung-1→2 bridge; the resurrection/finalizer SIGSEGV outranks all perf).
 2. **Lane C — infra, concurrent from day one:** 64 scoreboards (wire the perf gate into CI — the named gap) + 59 fact-plane generators (op_kinds/protocol, gen-X --check). These are the substrate every B arc steers by. 59 also fixes the structural_audit god_files metric so it credits cohesive decomposition products (not re-pin).
-3. **Lane B — perf frontier, rung-ordered:** 65 Rung 1 (←55) ‖ Rung 0 (64) → Rung 2 → Rung 3 Repr → **[68 Rung 4 ShapeFacts](68_shapefacts_rung4_class_layout.md) (build the typed fact)** → Rung 5 SIMD → Rung 6 (63) → Rung 7 parity → Rung 8 (60→61→62 footprint).
+3. **Lane B — perf frontier, rung-ordered:** 65 Rung 1 (←55) ‖ Rung 0 (64) → Rung 2 → Rung 3 Repr → **[68 Rung 4 ShapeFacts](68_shapefacts_rung4_class_layout.md) (prove use-site stability)** → Rung 5 SIMD → Rung 6 (63) → Rung 7 parity → Rung 8 (60→61→62 footprint).
 4. **Decomposition spine — continuous (the swarm is here):** 21b/21f S1–S8 crate splits (S1 molt-ir first, the gate); the 21a/21c/21d/21e moves are complete. Each split is a green move-only commit; the structural_audit ratchet only goes down.
 5. **Compat + product, on the substrate:** 66 parity (the differential oracle, all 4 backends) + 67 tinygrad/DFlash (exact fidelity) → 54 throughput → 56 DX / 57 UX → 58 demos (the switch-makers).
+
+The [TIR operations](../../../runtime/molt-ir/src/tir/ops.rs) carry a class
+definition layout. The [verifier](../../../runtime/molt-ir/src/tir/verify.rs)
+checks the originating operation and operand count. A direct field access
+also needs proof of the receiver and of the writes that can change its layout.
+The [findings ledger](../../agent/V1_HANDOFF_FINDINGS.md#active-integration)
+owns the order of current work.
 
 ## Invariant for every arc + PR (from the doctrine)
 Retire a god-file killer? · Exact CPython semantics AND Pythonic feel? · Fix a representation (an IR fact that makes a class unexpressible), not a symptom? · One generated authority (drift uncompilable)? · Memory safety structural (a lattice proof)? · Measured across target × backend × profile vs CPython/PyPy/Codon, cold AND warm?

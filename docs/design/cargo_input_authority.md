@@ -399,7 +399,9 @@ directory](https://doc.rust-lang.org/cargo/reference/build-cache.html)
 selects their combined generation, preserving the pinned upstream sources.
 
 The local invalidation digest includes the admitted bytes and the live file
-versions. The selected package also binds the path of its admission memo.
+versions. The selected package also binds the path of its local Cargo
+receipt. Switching from the old combined memo invalidates the selected
+unit once, without accepting a shared hit as proof of local compilation.
 On 2026-12-14 a pytest session and the next LLVM gate shared a target
 but had independent artifact roots. Cargo reported Fresh without a matching
 prior on all 53 programs in both attempts. Changing memo authority now
@@ -422,16 +424,23 @@ admission under the opened executable's identity.
 * A recompiled binary must have a new output generation.
 * A Fresh binary requires a prior successful admission for the same semantic
   source and toolchain, observed environment, and executable bytes. The
-  checkout's existing identity memo carries this evidence for recovery after
-  loss of the immutable product. A missing or mismatched prior refuses
-  publication. The memo cannot select an executable.
+  checkout keeps the same serialized receipt bytes published for its
+  verified local build, scoped to the Cargo plan fingerprint so distinct CPU
+  policies can coexist. A newly compiled and probed executable commits its
+  local proof before publishing the selectable store receipt. If the local
+  write fails, fix the storage error and rebuild the selected package.
+  A missing or mismatched prior refuses Fresh publication.
+  A shared hit refreshes only the source metadata used to avoid hashing.
+  Neither checkout record selects an executable.
 
 `test_cargo_publication_cannot_relabel_a_stale_leaf` runs the real offline
 Cargo path through publication and executes the result. On macOS arm64 the
 old path returned 17 after the leaf changed to 29. The corrected path returned
 29, observed changes in a build script's external input and a vendor source,
-promoted an all-Fresh build with matching evidence, skipped Cargo on the next
-hit, and recovered after a transient write and refusal. This fixture does
+recovered after a transient write and refusal, and reused an all-Fresh
+native executable after a baseline product hit and store replacement.
+The combined memo had refused this last promotion. The recovered bytes
+matched the original native executable and the subsequent hit skipped Cargo. This fixture does
 not establish Windows same-ChangeTime behavior, authenticate mutable unpacked
 registry or git sources, or capture arbitrary undeclared build-script reads.
 

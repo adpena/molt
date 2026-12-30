@@ -85,3 +85,48 @@ fn only_own_module_function_loads_of_a_single_literal_are_candidates() {
     resolved.add_to_key(&mut changed);
     assert_ne!(base.finish_bytes(), changed.finish_bytes());
 }
+
+#[test]
+fn a_withdrawn_builtin_cannot_survive_as_an_input_stamp() {
+    use crate::addressed_program::{
+        AddressedProgram, encode_complete_lease, resolve_compiler_document,
+    };
+    use crate::ir::BackendIrDocument;
+
+    let mut row = body();
+    row.ops.truncate(2);
+    row.ops.push(OpIR::new(OpKind::RetVoid));
+    let mut admitted = registry(&[PythonIdentity::BUILTIN_LEN]);
+    admitted.blob = vec![1];
+    let original = BackendIrDocument {
+        ir: SimpleIR {
+            functions: vec![row],
+            profile: None,
+        },
+        module_registry: Some(admitted),
+        code_slots: Default::default(),
+    };
+    let mut stale = resolve_compiler_document(original).unwrap();
+    assert_eq!(
+        stale.ir.functions[0].ops[1].cold().builtin_load,
+        Some(PythonIdentity::BUILTIN_LEN)
+    );
+    stale.module_registry.as_mut().unwrap().rows[0].builtins = Default::default();
+    let lease = encode_complete_lease(&stale).unwrap();
+    let rebound = AddressedProgram::from_msgpack_bytes(&lease)
+        .unwrap()
+        .into_complete_document()
+        .unwrap();
+    assert_eq!(rebound.ir.functions[0].ops[1].cold().builtin_load, None);
+    assert!(
+        resolve_compiler_document(stale.clone())
+            .unwrap_err()
+            .contains("builtin")
+    );
+    assert!(
+        AddressedProgram::from_compiler_document(stale)
+            .err()
+            .unwrap()
+            .contains("builtin")
+    );
+}

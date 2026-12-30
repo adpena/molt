@@ -26,21 +26,18 @@ fn make_func_with_blocks(name: &str, num_blocks: u32) -> TirFunction {
     );
     for _ in 1..num_blocks {
         let bid = func.fresh_block();
-        func.blocks.insert(
-            bid,
-            TirBlock {
-                id: bid,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Unreachable,
-            },
-        );
+        func.insert_block(TirBlock {
+            id: bid,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Unreachable,
+        });
     }
     func
 }
 
 fn set_term(func: &mut TirFunction, b: BlockId, term: Terminator) {
-    func.blocks.get_mut(&b).unwrap().terminator = term;
+    func.block_mut(b).terminator = term;
 }
 
 fn position_of(rpo: &[BlockId], b: BlockId) -> usize {
@@ -358,7 +355,7 @@ fn rpo_self_loop_is_not_revisited() {
 /// the label `handler_label`. This is the mid-block exception edge that a
 /// terminator successor list cannot express.
 fn push_check_exception(func: &mut TirFunction, block: BlockId, handler_label: i64) {
-    func.blocks.get_mut(&block).unwrap().ops.push(
+    func.block_mut(block).ops.push(
         TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(handler_label),
     );
 }

@@ -1,7 +1,7 @@
 use super::*;
 use crate::stdlib_modules::{StdlibModules, bind_stdlib_functions, partition_user_owned_functions};
 #[cfg(feature = "native-backend")]
-use crate::tir::drop_phase::ArchiveTerminalBody;
+use crate::tir::drop_phase::{ArchiveTerminalBody, TerminalWireOrigin};
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::ir::ResolvedFunctionIrContract;
 #[cfg(feature = "native-backend")]
@@ -738,11 +738,11 @@ impl NativeFinalFunctions {
             })
     }
 
-    pub(super) fn archive_body_count(&self) -> usize {
-        self.rows
-            .iter()
-            .filter(|row| matches!(row.body, Some(NativeFinalBody::CachedBody(_))))
-            .count()
+    pub(super) fn archive_body_origins(&self) -> impl Iterator<Item = TerminalWireOrigin> {
+        self.rows.iter().filter_map(|row| match row.body.as_ref()? {
+            NativeFinalBody::CachedBody(body) => Some(body.origin()),
+            NativeFinalBody::Materialized(_) => None,
+        })
     }
 
     pub(super) fn into_archive_functions(
@@ -805,6 +805,12 @@ impl NativeSourceFunction {
         );
         self.addressed_body = Some(std::sync::Arc::new(body));
         self
+    }
+
+    /// A whole body can survive projection only when the splitter refused
+    /// the body itself under the same entry protection and size policy.
+    pub fn split_refused_for(&self, limit: usize, entry: Option<CompiledExecutionEntry>) -> bool {
+        self.unsplittable_at == Some(limit) && self.compiled_entry == entry
     }
 
     pub fn record_split(

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any as _Any, Iterable as _Iterable
+from _collections_abc import Iterable as _Iterable
 
 from _intrinsics import require_intrinsic as _require_intrinsic
 
@@ -167,7 +167,7 @@ if _HAS_KQUEUE:
         _export_constant(_name)
 
 
-def _fileobj_to_fd(fileobj: _Any) -> int:
+def _fileobj_to_fd(fileobj: object) -> int:
     return int(_MOLT_SELECT_FILENO(fileobj))
 
 
@@ -206,7 +206,7 @@ def _kqueue_timeout_to_seconds(timeout: float | None) -> float | None:
     return value
 
 
-class _SelectorBackend:
+class _SelectorHandle:
     def __init__(self, kind: int) -> None:
         self._handle = _MOLT_SELECTOR_NEW(int(kind))
         self._closed = False
@@ -217,6 +217,27 @@ class _SelectorBackend:
             raise ValueError("I/O operation on closed selector")
         return handle
 
+    def _release_handle(
+        self, _close=_MOLT_SELECTOR_CLOSE, _drop=_MOLT_SELECTOR_DROP
+    ) -> None:
+        handle = getattr(self, "_handle", None)
+        if handle is None:
+            return None
+        object.__setattr__(self, "_closed", True)
+        object.__setattr__(self, "_handle", None)
+        try:
+            _close(handle)
+        finally:
+            _drop(handle)
+
+    def __del__(self) -> None:
+        try:
+            self._release_handle()
+        except Exception:
+            return None
+
+
+class _SelectorBackend(_SelectorHandle):
     def fileno(self) -> int:
         return int(_MOLT_SELECTOR_FILENO(self._require_handle()))
 
@@ -227,68 +248,56 @@ class _SelectorBackend:
     def closed(self) -> bool:
         return self._closed
 
-    def _release_handle(
-        self, _close=_MOLT_SELECTOR_CLOSE, _drop=_MOLT_SELECTOR_DROP
-    ) -> None:
-        handle = getattr(self, "_handle", None)
-        if handle is None:
-            return None
-        object.__setattr__(self, "_closed", True)
-        object.__setattr__(self, "_handle", None)
-        try:
-            _close(handle)
-        finally:
-            _drop(handle)
-
     def close(self) -> None:
         self._release_handle()
 
-    def __del__(self) -> None:
-        try:
-            self._release_handle()
-        except Exception:
-            return None
+
+def _poll_like_register(
+    self: _SelectorHandle, fileobj: object, eventmask: int = _POLLLIKE_DEFAULT_MASK
+) -> None:
+    io_events = _to_io_events(int(eventmask))
+    if io_events == 0:
+        raise ValueError(f"Invalid events: {eventmask!r}")
+    _MOLT_SELECTOR_REGISTER(self._require_handle(), fileobj, io_events)
 
 
-class _PollLikeObject(_SelectorBackend):
-    def __init__(self, kind: int) -> None:
-        super().__init__(kind)
+def _poll_like_unregister(self: _SelectorHandle, fileobj: object) -> None:
+    _MOLT_SELECTOR_UNREGISTER_OBJ(self._require_handle(), fileobj)
 
 
-class _DevpollObject(_PollLikeObject):
+def _poll_like_modify(self: _SelectorHandle, fileobj: object, eventmask: int) -> None:
+    io_events = _to_io_events(int(eventmask))
+    if io_events == 0:
+        raise ValueError(f"Invalid events: {eventmask!r}")
+    _MOLT_SELECTOR_MODIFY_OBJ(self._require_handle(), fileobj, io_events)
+
+
+def _poll_like_wait(
+    self: _SelectorHandle, timeout: int | float | None = None
+) -> list[tuple[int, int]]:
+    timeout_seconds = _poll_timeout_to_seconds(timeout)
+    ready = _MOLT_SELECTOR_POLL(self._require_handle(), timeout_seconds)
+    return [(int(fd), _io_events_to_poll(int(mask))) for fd, mask in ready]
+
+
+class _DevpollObject(_SelectorBackend):
     def __init__(self) -> None:
         super().__init__(_SELECT_KIND_DEVPOLL)
 
+    register = _poll_like_register
+    unregister = _poll_like_unregister
+    modify = _poll_like_modify
+    poll = _poll_like_wait
 
-class _PollObject:
+
+class _PollObject(_SelectorHandle):
     def __init__(self) -> None:
-        self._handle = _MOLT_SELECTOR_NEW(int(_SELECT_KIND_POLL))
-        self._closed = False
+        super().__init__(_SELECT_KIND_POLL)
 
-    def _require_handle(self):
-        handle = self._handle
-        if self._closed or handle is None:
-            raise ValueError("I/O operation on closed selector")
-        return handle
-
-    def _release_handle(
-        self, _close=_MOLT_SELECTOR_CLOSE, _drop=_MOLT_SELECTOR_DROP
-    ) -> None:
-        handle = getattr(self, "_handle", None)
-        if handle is None:
-            return None
-        object.__setattr__(self, "_closed", True)
-        object.__setattr__(self, "_handle", None)
-        try:
-            _close(handle)
-        finally:
-            _drop(handle)
-
-    def __del__(self) -> None:
-        try:
-            self._release_handle()
-        except Exception:
-            return None
+    register = _poll_like_register
+    unregister = _poll_like_unregister
+    modify = _poll_like_modify
+    poll = _poll_like_wait
 
 
 if _HAS_KQUEUE:
@@ -303,7 +312,7 @@ if _HAS_KQUEUE:
             flags: int = 0,
             fflags: int = 0,
             data: int = 0,
-            udata: _Any = None,
+            udata: object = None,
         ) -> None:
             self.ident = int(ident)
             self.filter = int(filter)
@@ -338,98 +347,55 @@ if _HAS_KQUEUE:
                 return None
             _MOLT_SELECTOR_MODIFY(handle, fd, events)
 
+        def control(
+            self,
+            changelist: _Iterable[kevent] | None,
+            max_events: int,
+            timeout: float | None,
+        ) -> list[kevent]:
+            for change in changelist or ():
+                if not isinstance(change, kevent):
+                    raise TypeError(
+                        "changelist must be an iterable of select.kevent objects"
+                    )
+                fd = _fileobj_to_fd(int(change.ident))
+                if int(change.filter) == _KQ_FILTER_READ:
+                    io_flag = _IO_EVENT_READ
+                elif int(change.filter) == _KQ_FILTER_WRITE:
+                    io_flag = _IO_EVENT_WRITE
+                else:
+                    raise OSError(22, "Invalid argument")
+                flags = int(change.flags)
+                current = self._fd_events(fd)
+                if flags & _KQ_EV_DELETE:
+                    updated = current & ~io_flag
+                else:
+                    updated = current | io_flag
+                self._set_fd_events(fd, updated)
 
-def _poll_like_register(
-    self: _PollLikeObject, fileobj: _Any, eventmask: int = _POLLLIKE_DEFAULT_MASK
-) -> None:
-    io_events = _to_io_events(int(eventmask))
-    if io_events == 0:
-        raise ValueError(f"Invalid events: {eventmask!r}")
-    _MOLT_SELECTOR_REGISTER(self._require_handle(), fileobj, io_events)
-
-
-def _poll_like_unregister(self: _PollLikeObject, fileobj: _Any) -> None:
-    _MOLT_SELECTOR_UNREGISTER_OBJ(self._require_handle(), fileobj)
-
-
-def _poll_like_modify(self: _PollLikeObject, fileobj: _Any, eventmask: int) -> None:
-    io_events = _to_io_events(int(eventmask))
-    if io_events == 0:
-        raise ValueError(f"Invalid events: {eventmask!r}")
-    _MOLT_SELECTOR_MODIFY_OBJ(self._require_handle(), fileobj, io_events)
-
-
-def _poll_like_wait(
-    self: _PollLikeObject, timeout: int | float | None = None
-) -> list[tuple[int, int]]:
-    timeout_seconds = _poll_timeout_to_seconds(timeout)
-    ready = _MOLT_SELECTOR_POLL(self._require_handle(), timeout_seconds)
-    return [(int(fd), _io_events_to_poll(int(mask))) for fd, mask in ready]
-
-
-if _HAS_KQUEUE:
-
-    def _kqueue_control(
-        self: _KqueueObject,
-        changelist: _Iterable[kevent] | None,
-        max_events: int,
-        timeout: float | None,
-    ) -> list[kevent]:
-        for change in changelist or ():
-            if not isinstance(change, kevent):
-                raise TypeError(
-                    "changelist must be an iterable of select.kevent objects"
+            timeout_seconds = _kqueue_timeout_to_seconds(timeout)
+            max_events = int(max_events)
+            if max_events < 0:
+                raise ValueError(
+                    f"Length of eventlist must be 0 or positive, got {max_events}"
                 )
-            fd = _fileobj_to_fd(int(change.ident))
-            if int(change.filter) == _KQ_FILTER_READ:
-                io_flag = _IO_EVENT_READ
-            elif int(change.filter) == _KQ_FILTER_WRITE:
-                io_flag = _IO_EVENT_WRITE
-            else:
-                raise OSError(22, "Invalid argument")
-            flags = int(change.flags)
-            current = self._fd_events(fd)
-            if flags & _KQ_EV_DELETE:
-                updated = current & ~io_flag
-            else:
-                updated = current | io_flag
-            self._set_fd_events(fd, updated)
+            if max_events == 0:
+                return []
 
-        timeout_seconds = _kqueue_timeout_to_seconds(timeout)
-        max_events = int(max_events)
-        if max_events < 0:
-            raise ValueError(
-                f"Length of eventlist must be 0 or positive, got {max_events}"
-            )
-        if max_events == 0:
-            return []
-
-        ready = _MOLT_SELECTOR_POLL(self._require_handle(), timeout_seconds)
-        out: list[kevent] = []
-        for fd, mask in ready:
-            fd = int(fd)
-            mask = int(mask)
-            if mask & _IO_EVENT_READ:
-                out.append(kevent(fd, _KQ_FILTER_READ, 0, 0, 0, None))
-                if len(out) >= max_events:
-                    break
-            if mask & _IO_EVENT_WRITE:
-                out.append(kevent(fd, _KQ_FILTER_WRITE, 0, 0, 0, None))
-                if len(out) >= max_events:
-                    break
-        return out
-
-
-_PollLikeObject.register = _poll_like_register  # type: ignore[method-assign]
-_PollLikeObject.unregister = _poll_like_unregister  # type: ignore[method-assign]
-_PollLikeObject.modify = _poll_like_modify  # type: ignore[method-assign]
-_PollLikeObject.poll = _poll_like_wait  # type: ignore[method-assign]
-_PollObject.register = _poll_like_register  # type: ignore[method-assign]
-_PollObject.unregister = _poll_like_unregister  # type: ignore[method-assign]
-_PollObject.modify = _poll_like_modify  # type: ignore[method-assign]
-_PollObject.poll = _poll_like_wait  # type: ignore[method-assign]
-if _HAS_KQUEUE:
-    kqueue.control = _kqueue_control  # type: ignore[method-assign]
+            ready = _MOLT_SELECTOR_POLL(self._require_handle(), timeout_seconds)
+            out: list[kevent] = []
+            for fd, mask in ready:
+                fd = int(fd)
+                mask = int(mask)
+                if mask & _IO_EVENT_READ:
+                    out.append(kevent(fd, _KQ_FILTER_READ, 0, 0, 0, None))
+                    if len(out) >= max_events:
+                        break
+                if mask & _IO_EVENT_WRITE:
+                    out.append(kevent(fd, _KQ_FILTER_WRITE, 0, 0, 0, None))
+                    if len(out) >= max_events:
+                        break
+            return out
 
 
 # Expose runtime-owned select directly so the API surface reflects a builtin.
@@ -453,14 +419,14 @@ if _HAS_EPOLL:
             self._closed = False
 
         def register(
-            self, fd: _Any, eventmask: int = _EPOLLIN | _EPOLLPRI | _EPOLLOUT
+            self, fd: object, eventmask: int = _EPOLLIN | _EPOLLPRI | _EPOLLOUT
         ) -> None:
             _MOLT_SELECTOR_REGISTER(self._require_handle(), fd, eventmask)
 
-        def modify(self, fd: _Any, eventmask: int) -> None:
+        def modify(self, fd: object, eventmask: int) -> None:
             _MOLT_SELECTOR_MODIFY_OBJ(self._require_handle(), fd, eventmask)
 
-        def unregister(self, fd: _Any) -> None:
+        def unregister(self, fd: object) -> None:
             _MOLT_SELECTOR_UNREGISTER_OBJ(self._require_handle(), fd)
 
         def poll(

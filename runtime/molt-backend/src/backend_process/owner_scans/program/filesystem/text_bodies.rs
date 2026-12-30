@@ -84,7 +84,7 @@ impl DiscoveryStage<'_> {
                 }
                 let admitted = Self::admit_text(
                     &mut self.next_slot,
-                    (self.prior, &self.context),
+                    self.prior,
                     target,
                     (row.mode, text),
                     &by_id[&module].analysis,
@@ -104,7 +104,7 @@ impl DiscoveryStage<'_> {
 
     fn admit_text(
         next_slot: &mut usize,
-        (prior, context): (Option<&DiscoveredSources>, &str),
+        prior: Option<&DiscoveredSources>,
         target: TargetMinor,
         (mode, text): (TextMode, &PythonString),
         analysis: &SourceAnalysis,
@@ -137,7 +137,6 @@ impl DiscoveryStage<'_> {
         let input = OwnerSession::bind_program_input(
             ProgramBinding {
                 identity: SourceIdentity::Text(id),
-                resolver_context: Some(context),
                 package: None,
                 is_package: false,
                 // The policy of the program. A text has no module context.
@@ -155,7 +154,6 @@ impl DiscoveryStage<'_> {
                 digest: key,
                 source,
                 namespaces: Default::default(),
-                file_execution: None,
             },
         );
         Ok(Ok((id, input)))

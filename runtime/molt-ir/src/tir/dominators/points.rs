@@ -41,16 +41,16 @@ impl ProgramPointGraph for TirFunction {
         &self.label_id_map
     }
     fn block_ids(&self) -> impl Iterator<Item = BlockId> {
-        self.blocks.keys().copied()
+        self.block_ids()
     }
     fn block_argument_ids(&self, block: BlockId) -> impl Iterator<Item = ValueId> {
-        self.blocks[&block].args.iter().map(|arg| arg.id)
+        self.block(block).args.iter().map(|arg| arg.id)
     }
     fn operations(&self, block: BlockId) -> impl Iterator<Item = &TirOp> {
-        self.blocks[&block].ops.iter()
+        self.block(block).ops.iter()
     }
     fn for_each_successor(&self, block: BlockId, mut visit: impl FnMut(BlockId)) {
-        self.blocks[&block]
+        self.block(block)
             .terminator
             .for_each_edge(|target, _| visit(target));
     }
@@ -212,35 +212,29 @@ mod tests {
             op.set_exception_label(label);
             op
         };
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = vec![
             operation(OpCode::CheckException, Some(7)),
             operation(OpCode::Call, None),
             operation(OpCode::CheckException, Some(7)),
         ];
         entry.terminator = Terminator::Return { values: vec![] };
-        func.blocks.insert(
-            handler,
-            TirBlock {
-                id: handler,
+        func.insert_block(TirBlock {
+            id: handler,
+            args: vec![],
+            ops: vec![operation(OpCode::Call, None)],
+            terminator: Terminator::Branch {
+                target: continuation,
                 args: vec![],
-                ops: vec![operation(OpCode::Call, None)],
-                terminator: Terminator::Branch {
-                    target: continuation,
-                    args: vec![],
-                },
             },
-        );
+        });
         for id in [continuation, disconnected] {
-            func.blocks.insert(
+            func.insert_block(TirBlock {
                 id,
-                TirBlock {
-                    id,
-                    args: vec![],
-                    ops: vec![],
-                    terminator: Terminator::Return { values: vec![] },
-                },
-            );
+                args: vec![],
+                ops: vec![],
+                terminator: Terminator::Return { values: vec![] },
+            });
         }
         let dominance = ProgramPointDominance::compute(&func);
         assert!(!dominance.definition_available(func.entry_block, Some(1), handler, 0));
@@ -272,7 +266,7 @@ mod tests {
             let labels = exception_label_to_block(func);
             let mut successors: HashMap<(BlockId, usize), Vec<(BlockId, usize)>> =
                 HashMap::default();
-            for (&block, body) in &func.blocks {
+            for (block, body) in func.block_entries() {
                 for (index, op) in body.ops.iter().enumerate() {
                     let next = successors.entry((block, index)).or_default();
                     next.push((block, index + 1));
@@ -282,14 +276,14 @@ mod tests {
                         is_exception_transfer_edge(op.opcode)
                     }) && let Some(label) = op.exception_label()
                         && let Some(&target) = labels.get(&label)
-                        && func.blocks.contains_key(&target)
+                        && func.contains_block(target)
                     {
                         next.push((target, 0));
                     }
                 }
                 let exit = successors.entry((block, body.ops.len())).or_default();
                 for target in body.terminator.successors() {
-                    if func.blocks.contains_key(&target) {
+                    if func.contains_block(target) {
                         exit.push((target, 0));
                     }
                 }
@@ -375,15 +369,12 @@ mod tests {
                     else_args: vec![],
                 },
             };
-            func.blocks.insert(
-                block,
-                TirBlock {
-                    id: block,
-                    args: vec![],
-                    ops,
-                    terminator,
-                },
-            );
+            func.insert_block(TirBlock {
+                id: block,
+                args: vec![],
+                ops,
+                terminator,
+            });
         }
         func
     }
@@ -402,10 +393,11 @@ mod tests {
                     ProgramPointDominance::compute(&func)
                 };
                 let graph = PointGraph::of(&func, executable);
-                let mut blocks: Vec<_> = func.blocks.keys().copied().collect();
+                let mut blocks: Vec<_> = func.block_ids().collect();
                 blocks.sort_unstable();
                 for &definition_block in &blocks {
-                    let transfers: Vec<_> = func.blocks[&definition_block]
+                    let transfers: Vec<_> = func
+                        .block(definition_block)
                         .ops
                         .iter()
                         .enumerate()
@@ -426,12 +418,12 @@ mod tests {
                         dominance.transfer_position_from_end(definition_block, transfers.len()),
                         None
                     );
-                    let operations = func.blocks[&definition_block].ops.len();
+                    let operations = func.block(definition_block).ops.len();
                     for definition_op in std::iter::once(None).chain((0..operations).map(Some)) {
                         let defined =
                             (definition_block, definition_op.map_or(0, |index| index + 1));
                         for &use_block in &blocks {
-                            let last = func.blocks[&use_block].ops.len();
+                            let last = func.block(use_block).ops.len();
                             for use_op in (0..=last).chain([usize::MAX]) {
                                 assert_eq!(
                                     dominance.definition_available(

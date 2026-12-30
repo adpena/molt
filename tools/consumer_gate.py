@@ -37,7 +37,7 @@ import sys
 import tempfile
 import time
 import tomllib
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -446,45 +446,28 @@ def selected_reader_gates(
     """Find landing gates that overlap readers and readers fully selected by them."""
     if not readers:
         return {}, set()
-    from molt.pytest_memory_guard_bootstrap import PytestTarget
     from tools.proof_command_argv import pytest_arguments, pytest_run_selection
-
-    def contains_node(parent: str | None, child: str | None) -> bool:
-        return parent is None or (
-            child is not None
-            and (child == parent or child.startswith((parent + "::", parent + "[")))
-        )
+    from tools.proof_plan import PytestScope
 
     selected = {}
     covered: set[str] = set()
-    reader_targets = {reader: PytestTarget.from_argument(reader) for reader in readers}
+    scope = PytestScope(readers)
     for gate in gates:
         if not gate.pytest:
             continue
         arguments = pytest_arguments(gate.argv, root=root)
         if arguments is None:
             continue
-        targets: dict[str, set[str | None]] = {}
         selection = pytest_run_selection(arguments, root=root)
-        for target in selection.targets:
-            targets.setdefault(target.path, set()).add(target.node)
-        overlapping = []
-        for reader, subject in reader_targets.items():
-            nodes = targets.get(subject.path)
-            if not nodes:
-                continue
-            includes_target = any(contains_node(node, subject.node) for node in nodes)
-            if not includes_target and not any(
-                contains_node(subject.node, node) for node in nodes
-            ):
-                continue
-            if includes_target and not selection.filters_cases:
-                covered.add(reader)
-            # An overlapping gate still runs with its selectors and producers.
-            # A filtered command cannot certify the entire reader obligation.
-            overlapping.append(reader)
-        if overlapping:
-            selected[gate] = tuple(overlapping)
+        targets = tuple(map(str, selection.targets))
+        matches = {reader for target in targets for reader in scope.overlapping(target)}
+        if matches:
+            selected[gate] = tuple(reader for reader in readers if reader in matches)
+            if not selection.filters_cases:
+                whole = PytestScope(targets)
+                covered.update(
+                    reader for reader in matches if any(whole.covering(reader))
+                )
     return selected, covered
 
 
@@ -511,9 +494,7 @@ class ImporterNeeds:
         plain-Python files are one group."""
         grouped: dict[tuple[str, ...], list[str]] = {}
         for test in tests:
-            tools = tuple(
-                sorted({"python", *self.toolchains.get(test.partition("::")[0], ())})
-            )
+            tools = tuple(sorted({"python", *self.toolchains.get(test, ())}))
             grouped.setdefault(tools, []).append(test)
         return {tools: tuple(files) for tools, files in grouped.items()}
 
@@ -533,52 +514,26 @@ class RefusedGroup:
         )
 
 
-def importer_needs(root: Path, config: GateConfig | None) -> ImporterNeeds:
-    """Each test file's needs, from the whole plan: never only the rules a
-    change selects. A checkout with no proof plan declares none."""
-    from tools.proof_plan import ProofPlan
+def importer_needs(tests: Iterable[str], config: GateConfig | None) -> ImporterNeeds:
+    """Resolve file, directory and node owners from the already admitted plan."""
+    from tools.test_dependency_graph import compiler_builds
 
-    manifest = root / "tools" / "proof_plan.toml"
-    if not manifest.is_file() or config is None:
+    if config is None:
         return ImporterNeeds({}, {})
+    builds = compiler_builds(config.commands)
     toolchains: dict[str, dict[str, None]] = {}
-    for rule in config.rules:
-        owned = [(target, "pytest") for target in rule.pytest] + [
-            (target, f"pytest-select-{index}")
-            for index, cohort in enumerate(rule.pytest_select)
-            for target in cohort.targets
-        ]
-        for target, kind in owned:
-            toolchains.setdefault(target.partition("::")[0], {}).update(
-                dict.fromkeys(
-                    config.prerequisites[f"local.{rule.name}.{kind}"].toolchains
-                )
-            )
-    commands = {command.id: command for command in ProofPlan.load(manifest).commands}
-
-    def builds(command_id: str) -> tuple[str, ...]:
-        found: list[str] = []
-        pending = list(commands[command_id].dependencies)
-        seen: set[str] = set()
-        while pending:
-            dependency = pending.pop()
-            if dependency in seen:
-                continue
-            seen.add(dependency)
-            if commands[dependency].data["resource_class"] == "compiler-build-resource":
-                found.append(dependency)
-            pending.extend(commands[dependency].dependencies)
-        return tuple(sorted(found))
-
-    owners: dict[str, tuple[str, ...]] = {}
-    for command in commands.values():
-        needed = builds(command.id) if command.pytest_targets else ()
-        if not needed:
-            continue
-        for target in command.pytest_targets:
-            owners.setdefault(target.split("::", 1)[0], needed)
+    owners: dict[str, set[str]] = {}
+    for path, declarations in config.pytest_requirements(tests).items():
+        for owner in declarations:
+            toolchains.setdefault(path, {}).update(dict.fromkeys(owner.toolchains))
+            # A build-capable test supplies its own product, never another cell's.
+            if owner.command_id and (
+                needed := builds[owner.command_id] - {owner.command_id}
+            ):
+                owners.setdefault(path, set()).update(needed)
     return ImporterNeeds(
-        owners, {path: tuple(names) for path, names in toolchains.items()}
+        {path: tuple(sorted(ids)) for path, ids in owners.items()},
+        {path: tuple(names) for path, names in toolchains.items()},
     )
 
 
@@ -869,8 +824,6 @@ def run(
         if exact and config is not None and config.dependency_graph is not None
         else load_graph(root)
     )
-    needs = importer_needs(root, config)
-    build_owners = needs.builds
     started = time.monotonic()
     formatting = format_failures(root, changed)
     if formatting:
@@ -894,10 +847,12 @@ def run(
             + "\n".join(f"  {command}" for command in failed_commit)
         )
     readers = graph.direct_readers(changed, before=git_blob_reader(root, base))
+    # A changed test body may need fewer producers than its enclosing file.
+    # Keep the file requests for the independent landing-reader inventory.
+    needs = importer_needs((*graph.tests, *readers.importers), config)
+    build_owners = needs.builds
     landing_built = {
-        test: build_owners[path]
-        for test in readers.importers
-        if (path := test.partition("::")[0]) in build_owners
+        test: build_owners[test] for test in readers.importers if test in build_owners
     }
     data_readers = readers.data_readers
     deferred_readers: list[str] = []

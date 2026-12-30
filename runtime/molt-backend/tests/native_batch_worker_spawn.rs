@@ -454,12 +454,12 @@ fn native_batch_worker_spawn_path_batches_shared_stdlib_cache_object() {
     }).to_string()
     };
     let manifest_for = |cache_key: &str, opt_level: &str| manifest(cache_key, opt_level, "test");
-    let run_product = |backend: &Path,
-                       destination: &Path,
-                       cache_key: &str,
-                       opt_level: &str,
-                       rc_coalesce_disabled: bool,
-                       provenance: &str| {
+    let product_command = |backend: &Path,
+                           destination: &Path,
+                           cache_key: &str,
+                           opt_level: &str,
+                           rc_coalesce_disabled: bool,
+                           provenance: &str| {
         let mut command = backend_child::backend_command(backend);
         if rc_coalesce_disabled {
             // A presence-gated emitter control: its presence alone changes codegen.
@@ -484,9 +484,8 @@ fn native_batch_worker_spawn_path_batches_shared_stdlib_cache_object() {
             .env("MOLT_RUNTIME_CALLABLE_SYMBOLS", &runtime_symbols_path)
             .env("MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256", &runtime_digest)
             .env("MOLT_BACKEND_BATCH_SIZE", "1")
-            .env("MOLT_BACKEND_BATCH_OP_BUDGET", "8000")
-            .output()
-            .expect("spawn production molt-backend binary")
+            .env("MOLT_BACKEND_BATCH_OP_BUDGET", "8000");
+        command
     };
     // Concurrent feature cells can republish Cargo's public executable path.
     // Every invocation here compares cache keys for one backend generation.
@@ -498,7 +497,7 @@ fn native_batch_worker_spawn_path_batches_shared_stdlib_cache_object() {
         .join(cargo_backend.file_name().expect("backend executable name"));
     std::fs::copy(cargo_backend, &backend).expect("pin this test's backend generation");
     let run_backend = |destination: &Path, cache_key: &str, opt_level: &str, disabled: bool| {
-        run_product(
+        product_command(
             &backend,
             destination,
             cache_key,
@@ -506,6 +505,8 @@ fn native_batch_worker_spawn_path_batches_shared_stdlib_cache_object() {
             disabled,
             "test",
         )
+        .output()
+        .expect("spawn production molt-backend binary")
     };
     let output = run_backend(&output_path, initial_key.as_str(), "speed", false);
 
@@ -661,20 +662,55 @@ fn native_batch_worker_spawn_path_batches_shared_stdlib_cache_object() {
     assert_eq!(std::fs::read(&warm_output_path).unwrap(), app_bytes);
     assert_eq!(std::fs::read(&other_output_path).unwrap(), app_bytes);
 
+    // Independent private projections share only the cold object store.
+    // Neither a whole-archive hit nor a retained plan can mask duplicate work.
+    let start = std::sync::Barrier::new(2);
+    let build = |name: &str| {
+        start.wait();
+        let root = tmp.path().join(name);
+        let app = root.join("app.a");
+        let stdlib = root
+            .join("shared-stdlib")
+            .join(&initial_key)
+            .join("stdlib.a");
+        std::fs::create_dir(&root).unwrap();
+        let mut cmd = product_command(&backend, &app, &initial_key, "speed", false, "test");
+        cmd.env("MOLT_CACHE", tmp.path().join("shared-objects"))
+            .env("MOLT_RUN_WORKSPACE", &root)
+            .env("MOLT_STDLIB_OBJ", &stdlib);
+        let output = cmd.output().unwrap();
+        let log = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{log}");
+        assert_eq!(std::fs::read(app).unwrap(), app_bytes);
+        assert_eq!(std::fs::read(stdlib).unwrap(), required_bytes);
+        (
+            log.matches("compiling stdlib object miss").count(),
+            log.matches("compiling materialized batch").count(),
+        )
+    };
+    std::thread::scope(|scope| {
+        let other = scope.spawn(|| build("second"));
+        let (std_a, app_a) = build("first");
+        let (std_b, app_b) = other.join().unwrap();
+        assert_eq!((std_a + std_b, app_a + app_b), (2, 6));
+    });
+
     #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
     {
         let relocated = tmp.path().join("republished");
         std::fs::copy(&backend, &relocated).unwrap();
         let refreshed_path = tmp.path().join("refreshed.a");
         let refreshed_key = "8".repeat(64);
-        let refreshed = run_product(
+        let refreshed = product_command(
             &relocated,
             &refreshed_path,
             &refreshed_key,
             "speed",
             false,
             "fixture-only-refresh",
-        );
+        )
+        .output()
+        .unwrap();
         let stderr = String::from_utf8_lossy(&refreshed.stderr);
         assert!(refreshed.status.success(), "{stderr}");
         assert!(stderr.contains("stdlib archive reuse: content"), "{stderr}");

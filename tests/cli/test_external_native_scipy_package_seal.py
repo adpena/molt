@@ -195,6 +195,7 @@ def _stage_canonical_scipy_root(root: Path, *, omit: str | None = None) -> None:
     shutil.rmtree(transaction_root)
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_canonical_scipy_root_resolves_exact_four_module_set(tmp_path: Path) -> None:
     root = tmp_path / "pact_scipy_witness"
     _stage_canonical_scipy_root(root)
@@ -235,6 +236,7 @@ def test_scipy_seal_requires_generic_set_manifest(tmp_path: Path) -> None:
         )
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_identical_duplicate_package_roots_are_order_independent(
     tmp_path: Path,
 ) -> None:
@@ -258,6 +260,7 @@ def test_identical_duplicate_package_roots_are_order_independent(
     }
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_conflicting_duplicate_package_roots_fail_before_order_can_choose(
     tmp_path: Path,
 ) -> None:

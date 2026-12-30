@@ -29,29 +29,22 @@ def main(argv: list[str] | None = None) -> int:
     args = maintenance_arguments(argv, checkout=True)
     from tools.disk_guard import collect_due
 
-    auxiliary_results = []
+    env = ProcessEnvironment(os.environ)
+    auxiliary_results: list[dict[str, object]] = []
 
-    def auxiliary() -> None:
+    def auxiliary(swept: frozenset[Path]) -> None:
         from tools.controller_source import controller_common_dir
         from tools.molt_dev_storage import migrate, trim
 
-        directories = git_directories(_REPO_ROOT)
-        common = (
-            directories[1]
-            if directories is not None
-            else controller_common_dir(_REPO_ROOT)
-        )
-        environment = ProcessEnvironment(os.environ)
-        auxiliary_results.extend(
-            trim(common.parent, environment, apply=True, policy_source=_REPO_ROOT)
-        )
-        auxiliary_results.extend(
-            migrate(common.parent, environment, apply=True, repository_only=True)
-        )
+        dirs = git_directories(_REPO_ROOT)
+        repo = (dirs[1] if dirs else controller_common_dir(_REPO_ROOT)).parent
+        rows = trim(repo, env, apply=True, policy_source=_REPO_ROOT, swept=swept)
+        auxiliary_results.extend(rows)
+        auxiliary_results.extend(migrate(repo, env, apply=True, repository_only=True))
 
     results = collect_due(
         root=args.root,
-        env=ProcessEnvironment(os.environ),
+        env=env,
         auxiliary=auxiliary,
         pressure_only=args.pressure_only,
     )

@@ -51,11 +51,13 @@ import re
 import subprocess
 import sys
 import tempfile
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
+from types import CodeType
+from typing import Literal
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
@@ -65,19 +67,18 @@ from tools.import_file import bind_repository_imports  # noqa: E402
 
 bind_repository_imports(__file__)
 
+import msgspec  # noqa: E402
 from molt.compiled_symbols import module_function_prefix  # noqa: E402
-from tools import sample_profile  # noqa: E402
+from molt import toolchain_identity as files  # noqa: E402
+from tools import check_codegen_quality as codegen, sample_profile  # noqa: E402
 from tools.command_execution import CommandExecutor  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 _COMMANDS = CommandExecutor.for_file(__file__, stem="MOLT_BENCH")
 
-_HEADER = re.compile(r"^[0-9a-fA-F]+ <(.+)>:$")
-_INSN = re.compile(r"^\s*([0-9a-fA-F]+):\s+(\S+)\s*(.*)$")
+_HEADER = re.compile(r"^([0-9a-fA-F]+) <(.+)>:$")
+_INSN = re.compile(r"^\s*([\da-f]+):\s+((?:[\da-f]{2} *)+)\t\s*(\S+)\s*(.*)$")
 _ADDRESS = re.compile(r"(?<![#+\w])0x([0-9a-fA-F]+)")
-_TARGET_SYMBOL = re.compile(r"<([^>+]+)(?:\+0x[0-9a-fA-F]+)?>")
-_ARM64_BRANCHES = frozenset({"b", "br", "cbz", "cbnz", "tbz", "tbnz"})
-_ARM64_INDIRECT_CALLS = frozenset({"blr", "blraa", "blraaz", "blrab", "blrabz"})
 
 
 class CostBucket(StrEnum):
@@ -175,166 +176,171 @@ class Region:
 @dataclass
 class FunctionAnatomy:
     name: str
+    coverage: Literal["symbol", "observed"]
     whole: Region
     loops: list[Region]
 
     def to_json(self) -> dict:
         return {
             "name": self.name,
+            "coverage": self.coverage,
             **self.whole.to_json(),
             "loops": [loop.to_json() for loop in self.loops],
         }
 
 
-def parse_disassembly(text: str) -> tuple[str, dict[str, list[Insn]]]:
-    """(architecture, instructions by function) from `objdump -d` output."""
-    arch = "unknown"
-    functions: dict[str, list[Insn]] = {}
+def parse_disassembly(
+    lines: Iterable[str],
+    table: SymbolTable,
+    selected: dict[str, tuple[str, int, int, bool]],
+) -> list[FunctionAnatomy]:
+    """Require exactly one contiguous LLVM instruction run per selected entry."""
+    exact = False
+    seen = False
+    functions: list[FunctionAnatomy] = []
+    pending = selected.copy()
+    plain = ""
     current: list[Insn] | None = None
-    for line in text.splitlines():
-        if "file format" in line:
-            fmt = line.rsplit("file format", 1)[1].strip()
-            if "arm64" in fmt or "aarch64" in fmt:
-                arch = "arm64"
-            elif "x86-64" in fmt or "x86_64" in fmt:
-                arch = "x86_64"
-            continue
-        if match := _HEADER.match(line.strip()):
-            current = functions.setdefault(_plain_symbol(match.group(1)), [])
-            continue
-        if current is not None and (match := _INSN.match(line)):
-            mnemonic = match.group(2)
-            operands = match.group(3).split(";", 1)[0].strip()
-            current.append(Insn(int(match.group(1), 16), mnemonic, operands))
-    return arch, functions
+    pc = end = 0
+    for line in lines:
+        if header := codegen.FORMAT.match(line):
+            if (
+                seen
+                or not header[1].startswith(
+                    "mach-o " if table.format == "macho" else "elf64-"
+                )
+                or codegen.OBJECT_ARCHITECTURES.get(header[1]) != table.arch
+            ):
+                raise ValueError("mixed or mismatched native images")
+            seen = True
+        elif match := _HEADER.match(line.strip()):
+            if current is not None:
+                functions.append(
+                    analyze_function(table, plain, current, exact, end - pc)
+                )
+            name = match[2]
+            if not seen or name not in pending:
+                raise ValueError(f"unexpected disassembly entry {name}")
+            plain, pc, end, exact = pending.pop(name)
+            if int(match[1], 16) != pc:
+                raise ValueError(f"displaced disassembly entry {name}")
+            current = []
+        elif (
+            current is not None
+            and line.strip()
+            and not line.startswith("Disassembly of section ")
+        ):
+            # LLVM includes alignment after a sized ELF function up to the
+            # next symbol. No byte beyond the verified extent belongs to it.
+            if exact and pc == end:
+                continue
+            row = _INSN.match(line)
+            if not row or int(row[1], 16) != pc or row[3].startswith(("<", ".")):
+                raise ValueError(f"missing or undecoded instruction at {pc:#x}")
+            width = len(bytes.fromhex(row[2]))
+            if pc + width > end or width > 15 or (table.arch == "arm64" and width != 4):
+                raise ValueError(f"invalid instruction range at {pc:#x}")
+            current.append(Insn(pc, row[3], row[4].partition(";")[0].strip()))
+            pc += width
+    if pending or current is None:
+        raise ValueError("missing selected disassembly")
+    functions.append(analyze_function(table, plain, current, exact, end - pc))
+    return functions
 
 
-def _plain_symbol(name: str) -> str:
-    """A symbol without the Mach-O leading underscore."""
-    return name[1:] if name.startswith("_") else name
+_NO_FALLTHROUGH = {"b", "br", "braa", "brab", "braaz", "brabz", "jmp", "jmpq"}
 
 
-_ARM64_ENDS = frozenset({"b", "br", "ret", "retaa", "retab"})
-_X86_ENDS = frozenset({"jmp", "jmpq", "ret", "retq"})
-_REGISTER = re.compile(r"^[xw](\d+)$")
-_IMMEDIATE = re.compile(r"#(-?0x[0-9a-fA-F]+|-?\d+)")
+def _is_branch(arch: codegen.Architecture, insn: Insn) -> bool:
+    # The whole-image counter includes returns. Here they only end the block.
+    return not insn.mnemonic.startswith(("ret", "lret")) and bool(
+        codegen.BRANCHES[arch].fullmatch(insn.mnemonic)
+    )
 
 
-def _is_call(arch: str, insn: Insn) -> bool:
-    if arch == "arm64":
-        return insn.mnemonic == "bl" or insn.mnemonic in _ARM64_INDIRECT_CALLS
-    return insn.mnemonic in {"call", "callq"}
-
-
-def _is_branch(arch: str, insn: Insn) -> bool:
-    if arch == "arm64":
-        return insn.mnemonic in _ARM64_BRANCHES or insn.mnemonic.startswith("b.")
-    return insn.mnemonic.startswith("j")
-
-
-def _ends_flow(arch: str, insn: Insn) -> bool:
-    """No fallthrough: an unconditional branch or a return."""
-    if arch == "arm64":
-        return insn.mnemonic in _ARM64_ENDS
-    return insn.mnemonic in _X86_ENDS
+def _ends_flow(insn: Insn) -> bool:
+    return insn.mnemonic in _NO_FALLTHROUGH or insn.mnemonic.startswith(("ret", "lret"))
 
 
 def _branch_target(insn: Insn) -> int | None:
-    targets = _ADDRESS.findall(insn.operands)
-    return int(targets[-1], 16) if targets else None
+    target = _ADDRESS.fullmatch(
+        insn.operands.partition("<")[0].rsplit(",", 1)[-1].strip()
+    )
+    return int(target[1], 16) if target else None
 
 
-def _immediate(text: str) -> int:
-    match = _IMMEDIATE.search(text)
-    return int(match.group(1), 0) if match else 0
+class SymbolTable(msgspec.Struct, forbid_unknown_fields=True):
+    format: Literal["macho", "elf"]
+    arch: codegen.Architecture
+    entries: dict[str, tuple[str, int, int, bool]]
+    code: dict[int, str]
+    got: dict[int, str]
 
-
-class SymbolTable:
-    """Address to symbol for direct and register-materialized call targets."""
-
-    def __init__(
-        self,
-        symbols: dict[int, str] | None = None,
-        got: dict[int, str] | None = None,
-    ) -> None:
-        self.symbols = symbols or {}
-        self.got = got or {}
-
-    def name(self, address: int | None) -> str:
-        if address is None:
+    def callee(self, insns: list[Insn], i: int, start: int) -> str | None:
+        arch = self.arch
+        call = insns[i]
+        if not codegen.CALLS[arch].fullmatch(call.mnemonic):
+            return None
+        if direct := _ADDRESS.match(call.operands):
+            address = int(direct[1], 16)
+            return self.code.get(address, f"<{address:#x}>")
+        # Require an uninterrupted definition in this block. An earlier
+        # register value may have been overwritten or bypassed on another path.
+        if arch != "arm64" or i < start + 2:
             return "<indirect>"
-        return self.symbols.get(address, f"<{address:#x}>")
-
-
-def _callees(arch: str, insns: list[Insn], table: SymbolTable) -> list[str | None]:
-    """The callee of each instruction (None for non-calls).
-
-    On arm64 a call through a register is resolved when the function itself
-    materialized the address: `adrp` + `add`, or `adrp` + `ldr` from a GOT slot.
-    """
-    out: list[str | None] = []
-    registers: dict[str, int] = {}
-    for insn in insns:
-        operands = [part.strip() for part in insn.operands.split(",")]
-        if arch == "arm64" and insn.mnemonic == "adrp" and len(operands) >= 2:
-            page = _ADDRESS.search(operands[1])
-            if page:
-                registers[operands[0]] = int(page.group(1), 16)
-        elif arch == "arm64" and insn.mnemonic == "add" and len(operands) == 3:
-            if operands[1] in registers and operands[2].startswith("#"):
-                registers[operands[0]] = registers[operands[1]] + _immediate(
-                    operands[2]
-                )
-            else:
-                registers.pop(operands[0], None)
-        elif arch == "arm64" and insn.mnemonic == "ldr" and len(operands) >= 2:
-            base = operands[1].strip("[]! ")
-            slot = registers.get(base)
-            registers.pop(operands[0], None)
-            if slot is not None:
-                slot += _immediate(insn.operands.split("[", 1)[-1])
-                if slot in table.got:
-                    registers[operands[0]] = -slot  # negative marks a GOT slot
-        if not _is_call(arch, insn):
-            if arch == "arm64" and operands and _REGISTER.match(operands[0] or ""):
-                if insn.mnemonic not in {"adrp", "add", "ldr"}:
-                    registers.pop(operands[0], None)
-            out.append(None)
-            continue
-        if match := _TARGET_SYMBOL.search(insn.operands):
-            out.append(_plain_symbol(match.group(1)))
-        elif arch == "arm64" and operands[0] in registers:
-            value = registers[operands[0]]
-            out.append(table.got[-value] if value < 0 else table.name(value))
+        page, load = insns[i - 2], insns[i - 1]
+        if (
+            page.mnemonic != "adrp"
+            or call.address != load.address + 4
+            or load.address != page.address + 4
+        ):
+            return "<indirect>"
+        base = re.match(r"(x\d+),\s*(0x[\da-fA-F]+)\b", page.operands)
+        args = load.operands.partition(";")[0].strip()
+        if load.mnemonic == "add":
+            source = re.fullmatch(r"(x\d+),\s*(x\d+),\s*#(0x[\da-fA-F]+|\d+)", args)
+        elif load.mnemonic == "ldr":
+            source = re.fullmatch(
+                r"(x\d+),\s*\[(x\d+)(?:,\s*#(0x[\da-fA-F]+|\d+))?\]", args
+            )
         else:
-            out.append("<indirect>")
-    return out
+            return "<indirect>"
+        target = call.operands.partition(",")[0].strip()
+        if not base or not source or source[1] != target or source[2] != base[1]:
+            return "<indirect>"
+        address = int(base[2], 16) + int(source[3] or "0", 0)
+        if load.mnemonic == "ldr":
+            return self.got.get(address, "<indirect>")
+        return self.code.get(address, f"<{address:#x}>")
 
 
-def _blocks(arch: str, insns: list[Insn]) -> tuple[list[int], dict[int, set[int]]]:
+def _blocks(
+    arch: codegen.Architecture, insns: list[Insn]
+) -> tuple[list[int], dict[int, set[int]]]:
     """Basic-block leaders (instruction indexes) and successor edges."""
     index_of = {insn.address: i for i, insn in enumerate(insns)}
     leaders = {0}
+    jumps: dict[int, int] = {}
+    backward = False
     for i, insn in enumerate(insns):
         if _is_branch(arch, insn):
             target = _branch_target(insn)
             if target in index_of:
-                leaders.add(index_of[target])
-            if i + 1 < len(insns):
-                leaders.add(i + 1)
+                jumps[i] = dest = index_of[target]
+                leaders.add(dest)
+                backward |= dest <= i
+        elif not _ends_flow(insn):
+            continue
+        if i + 1 < len(insns):
+            leaders.add(i + 1)
     ordered = sorted(leaders)
     successors: dict[int, set[int]] = {}
-    for position, start in enumerate(ordered):
-        end = ordered[position + 1] if position + 1 < len(ordered) else len(insns)
-        last = insns[end - 1]
-        edges: set[int] = set()
-        if _is_branch(arch, last):
-            target = _branch_target(last)
-            if target in index_of:
-                edges.add(index_of[target])
-        if not _ends_flow(arch, last) and end < len(insns):
-            edges.add(end)
-        successors[start] = edges
+    if backward:
+        for start, end in zip(ordered, [*ordered[1:], len(insns)], strict=True):
+            edges = {jumps[end - 1]} if end - 1 in jumps else set()
+            if end < len(insns) and not _ends_flow(insns[end - 1]):
+                edges.add(end)
+            successors[start] = edges
     return ordered, successors
 
 
@@ -342,27 +348,21 @@ def _natural_loops(
     leaders: list[int], successors: dict[int, set[int]]
 ) -> list[tuple[int, set[int]]]:
     """(header, member blocks) for each loop, from dominators and back edges."""
-    entry = leaders[0]
-    predecessors: dict[int, set[int]] = {block: set() for block in leaders}
+    if not successors:
+        return []
+    from molt.frontend.cfg_analysis import DominatorTree
+
+    ids = {block: i for i, block in enumerate(leaders)}
+    tree = DominatorTree.compute([[ids[t] for t in successors[b]] for b in leaders])
+    predecessors: dict[int, list[int]] = {b: [] for b in leaders}
     for block, targets in successors.items():
-        for target in targets:
-            predecessors[target].add(block)
-    everything = set(leaders)
-    dominators = {block: set(everything) for block in leaders}
-    dominators[entry] = {entry}
-    changed = True
-    while changed:
-        changed = False
-        for block in leaders[1:]:
-            preds = [dominators[p] for p in predecessors[block]]
-            new = (set.intersection(*preds) if preds else set()) | {block}
-            if new != dominators[block]:
-                dominators[block] = new
-                changed = True
+        if tree.is_reachable(ids[block]):
+            for target in targets:
+                predecessors[target].append(block)
     loops: dict[int, set[int]] = {}
     for block, targets in successors.items():
         for header in targets:
-            if header in dominators[block]:
+            if tree.dominates(ids[header], ids[block]):
                 body = loops.setdefault(header, {header})
                 work = [block]
                 while work:
@@ -374,10 +374,10 @@ def _natural_loops(
 
 
 def _region(
-    arch: str,
+    arch: codegen.Architecture,
     insns: list[Insn],
     callees: list[str | None],
-    indexes: list[int],
+    indexes: list[int] | range,
 ) -> Region:
     region = Region(insns[indexes[0]].address, insns[indexes[-1]].address)
     for i in indexes:
@@ -390,24 +390,26 @@ def _region(
 
 
 def analyze_function(
-    arch: str, name: str, insns: list[Insn], table: SymbolTable | None = None
+    table: SymbolTable, name: str, insns: list[Insn], exact: bool, remaining: int
 ) -> FunctionAnatomy:
     """Counts for the whole function and for each natural loop."""
-    if not insns:
-        return FunctionAnatomy(name, Region(0, 0), [])
-    callees = _callees(arch, insns, table or SymbolTable())
-    whole = _region(arch, insns, callees, list(range(len(insns))))
+    if not insns or (exact and remaining):
+        raise ValueError(f"empty or incomplete disassembly for {name}")
+    arch = table.arch
     leaders, successors = _blocks(arch, insns)
-    bounds = {
-        start: (leaders[i + 1] if i + 1 < len(leaders) else len(insns))
-        for i, start in enumerate(leaders)
-    }
+    bounds = dict(zip(leaders, [*leaders[1:], len(insns)], strict=True))
+    callees = [
+        table.callee(insns, i, start)
+        for start, end in bounds.items()
+        for i in range(start, end)
+    ]
+    whole = _region(arch, insns, callees, range(len(insns)))
     loops = []
     for _header, members in _natural_loops(leaders, successors):
         indexes = sorted(i for block in members for i in range(block, bounds[block]))
         loops.append(_region(arch, insns, callees, indexes))
     loops.sort(key=lambda loop: loop.instructions)
-    return FunctionAnatomy(name, whole, loops)
+    return FunctionAnatomy(name, "symbol" if exact else "observed", whole, loops)
 
 
 def _callable_path(symbol: str) -> str | None:
@@ -462,7 +464,7 @@ def classify_symbol(
     path = _callable_path(symbol)
     if path is None:
         return CostBucket.UNRESOLVED
-    if _plain_symbol(path).startswith(module_function_prefix(module)):
+    if path.removeprefix("_").startswith(module_function_prefix(module)):
         return CostBucket.COMPILED
     leaf = path.rsplit("::", 1)[-1]
     # Patterns first: `_tlv_get_addr` lives in libdyld but is runtime entry.
@@ -497,7 +499,7 @@ def cost_split(
 
 def build_symbolized(source: Path, out_dir: Path) -> Path:
     """Build `source` as a release binary that keeps its symbols."""
-    env = dict(os.environ, MOLT_KEEP_SYMBOLS="1")
+    env = dict(os.environ, MOLT_KEEP_SYMBOLS="1", MOLT_BACKEND_DAEMON="0")
     command = [sys.executable, "-m", "molt.cli", "build", "--build-profile", "release"]
     _COMMANDS.run(
         [*command, "--out-dir", str(out_dir), str(source)],
@@ -789,7 +791,7 @@ class DisplaySite:
 
 def executed_displays(
     script: Path, loops: tuple[int, int], args: list[str]
-) -> Counter[DisplaySite]:
+) -> dict[DisplaySite, float]:
     """Each tuple, dict and set display's executions per loop under this
     interpreter (CPython, the semantic oracle).
 
@@ -798,65 +800,73 @@ def executed_displays(
     """
     import runpy
 
-    opcodes = {dis.opmap[name]: kind for name, kind in _DISPLAY_KINDS.items()}
-    sys.path.insert(0, str(script.parent))
+    opcodes = {
+        op: _DISPLAY_KINDS[name]
+        for name, op in dis.opmap.items()
+        if name in _DISPLAY_KINDS
+    }
     monitoring = sys.monitoring
     tool = monitoring.PROFILER_ID
 
-    def run(count: int) -> Counter[tuple[object, int]]:
-        hits: Counter[tuple[object, int]] = Counter()
+    def run(count: int) -> dict[CodeType, Counter[int]]:
+        hits: dict[CodeType, Counter[int]] = defaultdict(Counter)
 
-        def on_instruction(code: object, offset: int) -> None:
-            if code.co_code[offset] in opcodes:  # type: ignore[attr-defined]
-                hits[(code, offset)] += 1
+        def on_instruction(code: CodeType, offset: int) -> None:
+            if code.co_code[offset] in opcodes:
+                hits[code][offset] += 1
 
         monitoring.use_tool_id(tool, "opt_explorer displays")
-        monitoring.register_callback(
-            tool, monitoring.events.INSTRUCTION, on_instruction
-        )
-        monitoring.set_events(tool, monitoring.events.INSTRUCTION)
-        sys.argv = [str(script), *args, str(count)]
+        path, argv = sys.path, sys.argv
         try:
-            # The program's own output is not this report's.
+            sys.path, sys.argv = (
+                [str(script.parent), *path],
+                [str(script), *args, str(count)],
+            )
+            monitoring.register_callback(
+                tool, monitoring.events.INSTRUCTION, on_instruction
+            )
+            monitoring.set_events(tool, monitoring.events.INSTRUCTION)
             with (
                 open(os.devnull, "w", encoding="utf-8") as quiet,
                 contextlib.redirect_stdout(quiet),
             ):
                 runpy.run_path(str(script), run_name="__main__")
         finally:
+            sys.path, sys.argv = path, argv
             monitoring.set_events(tool, 0)
+            monitoring.register_callback(tool, monitoring.events.INSTRUCTION, None)
             monitoring.free_tool_id(tool)
         return hits
 
-    low, high = run(loops[0]), run(loops[1])
+    low, high = map(run, loops)
     modules = {
-        str(Path(module.__file__).resolve()): name
-        for name, module in list(sys.modules.items())
-        if getattr(module, "__file__", None)
+        Path(f).resolve(): name
+        for name, mod in sys.modules.copy().items()
+        if (f := getattr(mod, "__file__", None))
     }
-    found: Counter[DisplaySite] = Counter()
-    for code, offset in high:
-        executions = (high[(code, offset)] - low[(code, offset)]) / (
-            loops[1] - loops[0]
-        )
-        if executions <= 0:
+    found: dict[DisplaySite, float] = defaultdict(float)
+    for code, offsets in high.items():
+        delta = offsets - low.get(code, Counter())
+        if not delta:
             continue
-        instructions = list(dis.get_instructions(code))  # type: ignore[arg-type]
-        index = next(i for i, ins in enumerate(instructions) if ins.offset == offset)
-        filename = str(Path(code.co_filename).resolve())  # type: ignore[attr-defined]
-        site = DisplaySite(
-            modules.get(filename, Path(filename).stem),
-            code.co_qualname,  # type: ignore[attr-defined]
-            opcodes[code.co_code[offset]],  # type: ignore[attr-defined]
-            _display_consumer(instructions, index),
-        )
-        found[site] += executions
+        path = Path(code.co_filename).resolve()
+        module = modules.get(path, path.stem)
+        instructions = list(dis.get_instructions(code))
+        for index, ins in enumerate(instructions):
+            if hits := delta[ins.offset]:
+                site = DisplaySite(
+                    module,
+                    code.co_qualname,
+                    opcodes[ins.opcode],
+                    _display_consumer(instructions, index),
+                )
+                found[site] += hits / (loops[1] - loops[0])
     return found
 
 
 def join_displays(
-    displays: Counter[DisplaySite], refusals: Refusals
-) -> Counter[tuple[str, str]]:
+    displays: Mapping[DisplaySite, float], refusals: Refusals
+) -> dict[tuple[str, str], float]:
     """Executions per loop by (kind, partial-escape refusal), joined by
     function. A function with several refusals of a kind splits its
     executions by site count; one without any is `no declined site`."""
@@ -865,41 +875,38 @@ def join_displays(
         reasons.setdefault((function.removesuffix("_poll"), kind), Counter())[
             reason
         ] += 1
-    joined: Counter[tuple[str, str]] = Counter()
+    joined: dict[tuple[str, str], float] = defaultdict(float)
     for site, executions in displays.items():
         compiled = f"py.{site.module}.{site.qualname.replace('.', '_')}"
         found = reasons.get((compiled, site.kind))
         if not found:
-            joined[(site.kind, "no declined site (virtual, or not traced)")] += (
-                executions
-            )
-            continue
-        total = sum(found.values())
+            found = Counter({"no declined site (virtual, or not traced)": 1})
+        total = found.total()
         for reason, count in found.items():
             joined[(site.kind, reason)] += executions * count / total
     return joined
 
 
 def render_displays(
-    displays: Counter[DisplaySite], joined: Counter[tuple[str, str]] | None
+    displays: Mapping[DisplaySite, float], joined: dict[tuple[str, str], float] | None
 ) -> str:
-    shapes: Counter[tuple[str, str]] = Counter()
+    def ranked[K](rows: Mapping[K, float]) -> list[tuple[K, float]]:
+        return sorted(rows.items(), key=lambda row: -row[1])
+
+    shapes: dict[tuple[str, str], float] = defaultdict(float)
     for site, executions in displays.items():
         shapes[(site.kind, site.consumer)] += executions
     lines = [f"{sum(displays.values()):.0f} display executions per loop, by consumer:"]
-    lines.extend(
-        f"  {n:12.0f} {kind} {shape}" for (kind, shape), n in shapes.most_common()
-    )
+    lines.extend(f"  {n:12.0f} {kind} {shape}" for (kind, shape), n in ranked(shapes))
     lines.append("hottest functions:")
-    for site, executions in displays.most_common(8):
+    for site, executions in ranked(displays)[:8]:
         lines.append(
             f"  {executions:12.0f} {site.kind} {site.consumer} {site.module}.{site.qualname}"
         )
     if joined is not None:
         lines.append("by partial-escape refusal (joined by function):")
         lines.extend(
-            f"  {n:12.0f} {kind}: {reason}"
-            for (kind, reason), n in joined.most_common()
+            f"  {n:12.0f} {kind}: {reason}" for (kind, reason), n in ranked(joined)
         )
     return "\n".join(lines)
 
@@ -924,96 +931,48 @@ def render_facts(facts: list[FunctionFacts], show_tir: bool) -> str:
     return "\n".join(lines)
 
 
-def _resolve_binary(target: Path, out_dir: Path | None) -> Path:
-    if target.suffix != ".py":
-        return target
-    root = out_dir or Path(tempfile.mkdtemp(prefix="molt-opt-explorer-"))
-    return build_symbolized(target, root)
+def anatomy(
+    binary: Path, module: str, pattern: str | None, scanner: Path | None = None
+) -> list[FunctionAnatomy]:
+    from tools.binary_size_analysis import _native_facts_output
 
-
-def parse_nm(text: str) -> dict[int, str]:
-    """Text-section symbols by address from `nm` output."""
-    symbols: dict[int, str] = {}
-    for line in text.splitlines():
-        parts = line.split()
-        if len(parts) == 3 and parts[1] in {"t", "T"}:
-            try:
-                symbols.setdefault(int(parts[0], 16), _plain_symbol(parts[2]))
-            except ValueError:
-                continue
-    return symbols
-
-
-def parse_fixups(text: str, symbols: dict[int, str]) -> dict[int, str]:
-    """GOT slot address to target symbol from `dyld_info -fixups` output."""
-    got: dict[int, str] = {}
-    for line in text.splitlines():
-        parts = line.split()
-        if len(parts) != 5 or parts[1] != "__got":
-            continue
-        try:
-            slot = int(parts[2], 16)
-        except ValueError:
-            continue
-        if parts[3] == "bind":
-            got[slot] = _plain_symbol(parts[4].rsplit("/", 1)[-1])
-        elif parts[3] == "rebase":
-            target = int(parts[4], 16)
-            got[slot] = symbols.get(target, f"<{target:#x}>")
-    return got
-
-
-def _symbol_table(binary: Path) -> SymbolTable:
-    nm = _COMMANDS.check_output(
-        ["nm", str(binary)], text=True, encoding="utf-8", timeout=120
-    )
-    assert isinstance(nm, str)
-    symbols = parse_nm(nm)
-    got: dict[int, str] = {}
-    if Path("/usr/bin/dyld_info").is_file():
-        fixups = _COMMANDS.check_output(
-            ["/usr/bin/dyld_info", "-fixups", str(binary)],
-            text=True,
-            encoding="utf-8",
-            timeout=120,
+    objdump = codegen.find_objdump(llvm_only=True)
+    if objdump is None:
+        raise ValueError("anatomy requires llvm-objdump on PATH")
+    prefix = module_function_prefix(module)
+    label = "linked call image"
+    with tempfile.TemporaryDirectory(prefix="molt-opt-image-") as tmp:
+        image = files.snapshot_stable_regular_file(
+            binary, Path(tmp) / "image", label=label
         )
-        assert isinstance(fixups, str)
-        got = parse_fixups(fixups, symbols)
-    return SymbolTable(symbols, got)
-
-
-def _disassemble(binary: Path, symbols: list[str]) -> str:
-    args = ["objdump", "-d", "--no-show-raw-insn"]
-    if symbols:
-        args.append("--disassemble-symbols=" + ",".join(symbols))
-    text = _COMMANDS.check_output(
-        [*args, str(binary)], text=True, encoding="utf-8", timeout=600
-    )
-    assert isinstance(text, str)
-    return text
-
-
-def anatomy(binary: Path, module: str, pattern: str | None) -> list[FunctionAnatomy]:
-    table = _symbol_table(binary)
-    prefix_text = module_function_prefix(module)
-    names = sorted(
-        name for name in set(table.symbols.values()) if name.startswith(prefix_text)
-    )
-    if pattern:
-        names = [name for name in names if re.search(pattern, name)]
-    if not names:
-        raise SystemExit(
-            f"opt_explorer: no compiled `{prefix_text}*` symbols in {binary}"
+        facts, _ = _native_facts_output(
+            image.snapshot.path, scanner, call_prefix=prefix
         )
-    prefix = "_" if sys.platform == "darwin" else ""
-    arch, functions = parse_disassembly(
-        _disassemble(binary, [prefix + name for name in names])
-    )
-    return [
-        analyze_function(arch, name, insns, table)
-        for name, insns in functions.items()
-        if name in set(names)
-    ]
+        files.verify_stable_regular_file_content(
+            image.snapshot, sha256=facts["sha256"], size=facts["size"], label=label
+        )
+        table = msgspec.convert(facts["calls"], type=SymbolTable, str_keys=True)
+        search = re.compile(pattern or "").search
+        selected = {raw: row for raw, row in table.entries.items() if search(row[0])}
+        if not selected:
+            raise ValueError(f"no compiled {prefix}* symbols in {binary}")
+        option = "--disassemble-symbols=" + ",".join(selected)
+        if len(option.encode()) >= 128 * 1024:
+            raise ValueError("narrow --function to fit LLVM's symbol argument")
+        dump = Path(tmp) / "instructions"
+        _COMMANDS.run(
+            [objdump, "-d", "--disassemble-zeroes", option, str(image.snapshot.path)],
+            stdout_capture_path=dump,
+            capture_output=True,
+            stderr_capture_path=Path(tmp) / "error",
+            capture_tail_bytes=4096,
+            check=True,
+            timeout=600,
+        )
+        files.verify_stable_regular_file_identity(image.snapshot, label=label)
+        files.verify_stable_regular_file_identity(image.source, label=label)
+        with dump.open(encoding="utf-8") as output:
+            return parse_disassembly(output, table, selected)
 
 
 def render_anatomy(binary: Path, functions: list[FunctionAnatomy]) -> str:
@@ -1024,7 +983,7 @@ def render_anatomy(binary: Path, functions: list[FunctionAnatomy]) -> str:
     for function in sorted(functions, key=lambda f: -f.whole.instructions):
         whole = function.whole
         lines.append(
-            f"{function.name}: {whole.instructions} insns, {whole.branches} branches, "
+            f"{function.name} ({function.coverage}): {whole.instructions} insns, {whole.branches} branches, "
             f"{sum(whole.calls.values())} calls{_calls_text(whole.calls)}"
         )
         for loop in function.loops:
@@ -1044,42 +1003,35 @@ def _calls_text(calls: Counter[str]) -> str:
 def sample_run(binary: Path, seconds: float, args: list[str]) -> str:
     """Run `binary` once unsampled, then once under `/usr/bin/sample`; return
     the report text."""
-    if sys.platform != "darwin" or not Path("/usr/bin/sample").is_file():
-        raise SystemExit(
-            "opt_explorer profile: needs macOS /usr/bin/sample; "
-            "this host has no supported sampler"
+    sampler = "/usr/bin/sample"
+    if sys.platform != "darwin" or not Path(sampler).is_file():
+        raise SystemExit(f"opt_explorer profile requires macOS {sampler}")
+    command = [str(binary), *args]
+    # Keep first-exec scan costs out of the recorded run (HF-780).
+    with tempfile.TemporaryDirectory(prefix="molt-opt-sample-") as directory:
+        report = Path(directory) / "sample.txt"
+        for sampling in (False, True):
+            program = _COMMANDS.start_owned(
+                command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
+            try:
+                if sampling:
+                    sample = [sampler, str(program.pid), str(seconds), "1", "-mayDie"]
+                    _COMMANDS.run(
+                        [*sample, "-file", str(report)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=seconds + 60,
+                    )
+            finally:
+                code = _COMMANDS.wait_owned(program, timeout=max(seconds, 1.0) + 600)
+            if code:
+                raise subprocess.CalledProcessError(code, command)
+        return (
+            report.read_text(encoding="utf-8", errors="replace")
+            if report.is_file()
+            else ""
         )
-    report = Path(tempfile.mkdtemp(prefix="molt-opt-explorer-")) / "sample.txt"
-    # The first exec of a new binary pays macOS's executable scan (HF-780),
-    # which the sampler records as `_dyld_start`: 80% of bench_gc_pressure's
-    # samples on 2026-11-14. One discarded run first leaves the program.
-    warm = _COMMANDS.start_owned(
-        [str(binary), *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-    )
-    _COMMANDS.wait_owned(warm, timeout=max(seconds, 1.0) + 600)
-    program = _COMMANDS.start_owned(
-        [str(binary), *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-    )
-    try:
-        _COMMANDS.run(
-            [
-                "/usr/bin/sample",
-                str(program.pid),
-                str(seconds),
-                "1",
-                "-mayDie",
-                "-file",
-                str(report),
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=seconds + 60,
-        )
-    finally:
-        _COMMANDS.wait_owned(program, timeout=max(seconds, 1.0) + 600)
-    return (
-        report.read_text(encoding="utf-8", errors="replace") if report.is_file() else ""
-    )
 
 
 def demangle(symbols: list[str]) -> dict[str, str]:
@@ -1098,9 +1050,9 @@ def demangle(symbols: list[str]) -> dict[str, str]:
             encoding="utf-8",
             timeout=60,
         )
+        assert isinstance(out, str)
     except (OSError, subprocess.CalledProcessError):
         return {symbol: symbol for symbol in unique}
-    assert isinstance(out, str)
     names = out.splitlines()
     if len(names) != len(unique):
         return {symbol: symbol for symbol in unique}
@@ -1192,6 +1144,11 @@ def main(argv: list[str] | None = None) -> int:
         )
         command.add_argument("--json", action="store_true")
     sub.choices["anatomy"].add_argument("--function", help="regex over function names")
+    sub.choices["anatomy"].add_argument(
+        "--native-facts-scanner",
+        type=Path,
+        help="explicit existing molt-backend inspector",
+    )
     profile = sub.choices["profile"]
     profile.add_argument("--seconds", type=float, default=30.0)
     profile.add_argument("--top", type=int, default=15)
@@ -1217,32 +1174,6 @@ def main(argv: list[str] | None = None) -> int:
         if not count:
             parser.error(f"no pass events for {args.function}")
         return 0
-    if args.command == "facts":
-        root = args.out_dir or Path(tempfile.mkdtemp(prefix="molt-opt-facts-"))
-        found = parse_facts(
-            build_facts(args.target, args.function, root), args.function
-        )
-        if args.json:
-            print(json.dumps([item.to_json() for item in found], indent=2))
-        else:
-            print(render_facts(found, args.tir))
-        return 0
-
-    if args.command == "refusals":
-        log = args.log or build_refusals(
-            args.target,
-            args.out_dir or Path(tempfile.mkdtemp(prefix="molt-opt-refusals-")),
-            args.build_args,
-        )
-        with log.open(encoding="utf-8", errors="replace") as lines:
-            found = parse_refusals(lines)
-        print(
-            json.dumps(found.to_json(), indent=2)
-            if args.json
-            else render_refusals(found)
-        )
-        return 0
-
     if args.command == "displays":
         if args.loops[1] <= args.loops[0]:
             raise SystemExit("opt_explorer: --loops needs LO < HI")
@@ -1256,19 +1187,60 @@ def main(argv: list[str] | None = None) -> int:
         print(render_displays(displays, joined))
         return 0
 
-    module = args.module or args.target.stem.removesuffix("_molt")
-    binary = _resolve_binary(args.target, args.out_dir)
-    if args.command == "anatomy":
-        functions = anatomy(binary, module, args.function)
-        if args.json:
-            print(json.dumps([f.to_json() for f in functions], indent=2))
-        else:
-            print(render_anatomy(binary, functions))
+    with contextlib.ExitStack() as owned:
+
+        def output_dir() -> Path:
+            return args.out_dir or Path(
+                owned.enter_context(tempfile.TemporaryDirectory(prefix="molt-opt-"))
+            )
+
+        if args.command == "facts":
+            found = parse_facts(
+                build_facts(args.target, args.function, output_dir()), args.function
+            )
+            if args.json:
+                print(json.dumps([item.to_json() for item in found], indent=2))
+            else:
+                print(render_facts(found, args.tir))
+            return 0
+
+        if args.command == "refusals":
+            log = args.log or build_refusals(
+                args.target,
+                output_dir(),
+                args.build_args,
+            )
+            with log.open(encoding="utf-8", errors="replace") as lines:
+                found = parse_refusals(lines)
+            print(
+                json.dumps(found.to_json(), indent=2)
+                if args.json
+                else render_refusals(found)
+            )
+            return 0
+
+        module = args.module or args.target.stem.removesuffix("_molt")
+        binary = (
+            build_symbolized(args.target, output_dir())
+            if args.target.suffix == ".py"
+            else args.target
+        )
+        if args.command == "anatomy":
+            try:
+                functions = anatomy(
+                    binary, module, args.function, args.native_facts_scanner
+                )
+            except (OSError, ValueError) as exc:
+                parser.error(str(exc))
+            if args.json:
+                print(json.dumps([f.to_json() for f in functions], indent=2))
+            else:
+                print(render_anatomy(binary, functions))
+            return 0
+        report = sample_run(binary, args.seconds, args.args)
+        text, payload = render_profile(binary, module, report, args.callers, args.top)
+        print(json.dumps(payload, indent=2) if args.json else text)
         return 0
-    report = sample_run(binary, args.seconds, args.args)
-    text, payload = render_profile(binary, module, report, args.callers, args.top)
-    print(json.dumps(payload, indent=2) if args.json else text)
-    return 0
 
 
 if __name__ == "__main__":

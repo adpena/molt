@@ -67,18 +67,19 @@ pub(super) fn execution_regions_with_truth(
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum RegionExtent {
+pub(super) enum RegionExtent {
     ExecutedUnit,
     LoweringInventory,
 }
 
 /// Lowering needs the definitions it may publish, including dormant bodies.
 /// This projection reads their lexical regions without claiming activation.
-pub(super) fn visit_lowering_regions(
+pub(super) fn visit_import_regions(
     tree: &Tree,
     evaluation: &mut ModuleEvaluation<'_>,
     roots: &[NodeId],
     annotation_execution: AnnotationExecution,
+    extent: RegionExtent,
     mut visit: impl FnMut(NodeId),
 ) {
     visit_regions(
@@ -86,7 +87,7 @@ pub(super) fn visit_lowering_regions(
         roots,
         true,
         annotation_execution,
-        RegionExtent::LoweringInventory,
+        extent,
         |node| evaluation.truth(node),
         |node, phase| {
             if phase == RegionPhase::Evaluate {

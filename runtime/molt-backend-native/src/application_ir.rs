@@ -81,8 +81,12 @@ pub fn prepare_native_application_ir(
             })
             .unwrap_or_default();
         crate::passes::eliminate_dead_functions_with_roots(environment, ir, &module_registry_roots);
+    } else {
+        // A complete program already rejected duplicate owners during
+        // resolution. Pruning only removes rows and remaps the survivors.
+        // A split can still carry repeated declarations from its partition.
+        deduplicate_functions_by_name(&mut ir.functions);
     }
-    deduplicate_functions_by_name(&mut ir.functions);
     Ok(())
 }
 
@@ -137,6 +141,28 @@ mod tests {
             ],
             profile: None,
         }
+    }
+
+    #[test]
+    fn complete_program_rejects_duplicate_owners_but_split_keeps_the_first() {
+        let mut ir = SimpleIR {
+            functions: vec![
+                function("shared", vec![op(OpKind::RetVoid)]),
+                function("shared", vec![op(OpKind::Nop), op(OpKind::RetVoid)]),
+            ],
+            profile: None,
+        };
+        let env = BackendEnvironment::default();
+        let slots = CodeSlotBindings::default();
+        assert!(matches!(
+            prepare_native_application_ir(&env, &mut ir, None, &slots, false),
+            Err(NativeApplicationError::FunctionReferences(
+                FunctionReferenceError::DuplicateOwner { .. }
+            ))
+        ));
+        prepare_native_application_ir(&env, &mut ir, None, &slots, true).unwrap();
+        assert_eq!(ir.functions.len(), 1);
+        assert_eq!(ir.functions[0].ops.len(), 1);
     }
 
     #[test]

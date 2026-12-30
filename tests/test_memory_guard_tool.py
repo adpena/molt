@@ -2377,7 +2377,7 @@ def test_darwin_sampler_leaves_rows_withheld_from_the_viewer_unbound(
     assert reads == {"argv": [], "kernel_row": [], "resident_kb": []}
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="Darwin kernel process table")
+@pytest.mark.host("darwin", "Darwin kernel process table")
 def test_actual_darwin_kernel_table_matches_this_process_and_ps() -> None:
     model = memory_guard._process_model
     authority = model._load_darwin_process_authority()
@@ -2403,7 +2403,7 @@ def test_actual_darwin_kernel_table_matches_this_process_and_ps() -> None:
     assert row.started_at_ns == model._darwin_proc_started_at_ns(os.getpid())
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="Darwin kernel process table")
+@pytest.mark.host("darwin", "Darwin kernel process table")
 def test_actual_darwin_sampler_omits_unreaped_child() -> None:
     model = memory_guard._process_model
     # The child is owned by this guarded test but not reaped until after the
@@ -2450,7 +2450,7 @@ def test_actual_darwin_sampler_omits_unreaped_child() -> None:
     assert child.pid not in model.sample_processes_posix()
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="Darwin kernel process filters")
+@pytest.mark.host("darwin", "Darwin kernel process filters")
 def test_actual_darwin_custody_poll_tracks_the_tree_the_host_table_does() -> None:
     model = memory_guard._process_model
     authority = model._load_darwin_process_authority()
@@ -4842,7 +4842,7 @@ def _signal_guard_parent(tmp_path: Path, mode: str) -> tuple[int, float, Path, i
     )
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX signal grace")
+@pytest.mark.host("posix", "POSIX signal grace")
 def test_operator_signal_lets_the_guarded_tree_write_its_receipts(
     tmp_path: Path,
 ) -> None:
@@ -4855,7 +4855,7 @@ def test_operator_signal_lets_the_guarded_tree_write_its_receipts(
     assert child_pid not in memory_guard.sample_processes()
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX signal grace")
+@pytest.mark.host("posix", "POSIX signal grace")
 def test_operator_signal_grace_is_bounded_for_a_child_that_ignores_it(
     tmp_path: Path,
 ) -> None:
@@ -6707,7 +6707,7 @@ def test_process_group_probe_observes_through_refusal_until_absence(
     assert 0.5 <= now[0] <= 2.0
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX process groups")
+@pytest.mark.host("posix", "POSIX process groups")
 def test_process_group_probe_observes_an_exited_group_until_its_reap() -> None:
     """The kernel is the oracle (HF-155).
 
@@ -7486,7 +7486,7 @@ def _wait_for_pid_file(path: Path, *, timeout_s: float = _HANG_BOUND_S) -> int:
     raise AssertionError(f"no pid published at {path}")
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX sampled orphan custody")
+@pytest.mark.host("posix", "POSIX sampled orphan custody")
 def test_run_guarded_terminates_a_new_session_grandchild_left_after_exit(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -7544,7 +7544,7 @@ def test_run_guarded_terminates_a_new_session_grandchild_left_after_exit(
         stop_test_processes_carrying(marker)
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX process-group census")
+@pytest.mark.host("posix", "POSIX process-group census")
 def test_run_guarded_terminates_a_group_member_orphaned_between_samples(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -7613,7 +7613,7 @@ def test_run_guarded_terminates_a_group_member_orphaned_between_samples(
         stop_test_processes_carrying(marker)
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX terminal process custody")
+@pytest.mark.host("posix", "POSIX terminal process custody")
 @pytest.mark.parametrize("orphan", [False, True])
 @pytest.mark.parametrize("custom_sampler", [False, True])
 def test_terminal_transfer_and_cleanup_share_observation_until_a_signal(
@@ -7737,7 +7737,7 @@ def test_terminal_transfer_and_cleanup_share_observation_until_a_signal(
         stop_test_processes_carrying(marker)
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="native Darwin terminal sampling")
+@pytest.mark.host("darwin", "native Darwin terminal sampling")
 @pytest.mark.parametrize("absence_available", [True, False])
 def test_root_only_terminal_observation_avoids_host_snapshot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, absence_available: bool
@@ -7769,7 +7769,7 @@ def test_root_only_terminal_observation_avoids_host_snapshot(
     )
 
 
-@pytest.mark.skipif(os.name != "posix", reason="native POSIX process-group probe")
+@pytest.mark.host("posix", "native POSIX process-group probe")
 def test_root_group_absence_probe_preserves_a_live_owned_child() -> None:
     child = start_owned_test_process(
         [
@@ -7800,7 +7800,7 @@ def test_root_group_absence_probe_preserves_a_live_owned_child() -> None:
     assert memory_guard.RootGroupAbsence.observe(child.pid) is not None
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="native Darwin terminal sampling")
+@pytest.mark.host("darwin", "native Darwin terminal sampling")
 def test_root_absence_does_not_close_an_unseen_nested_guard_child(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -7871,7 +7871,7 @@ def test_root_absence_does_not_close_an_unseen_nested_guard_child(
         stop_test_processes_carrying(marker)
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX owned-child reap")
+@pytest.mark.host("posix", "POSIX owned-child reap")
 def test_timeout_closure_survives_a_late_reap_of_the_killed_child(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -7904,7 +7904,7 @@ def test_timeout_closure_survives_a_late_reap_of_the_killed_child(
     assert report.remaining_pgids == report.remaining_pids == ()
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX sampled process-tree RSS")
+@pytest.mark.host("posix", "POSIX sampled process-tree RSS")
 def test_run_guarded_enforces_tree_rss_across_a_new_session_grandchild(
     tmp_path: Path,
 ) -> None:
@@ -7960,7 +7960,7 @@ def test_run_guarded_enforces_tree_rss_across_a_new_session_grandchild(
         stop_test_processes_carrying(marker)
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX sampled process-tree RSS")
+@pytest.mark.host("posix", "POSIX sampled process-tree RSS")
 def test_a_nested_guards_memory_stop_reaches_its_parent_with_numbers(
     tmp_path: Path,
 ) -> None:
@@ -9796,7 +9796,7 @@ def test_run_guarded_exception_releases_lease_and_updates_marker(
     assert marker["temporary_artifacts"]["finalize_elapsed_s"] >= 0.0
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX atomic marker replacement")
+@pytest.mark.host("posix", "POSIX atomic marker replacement")
 def test_fresh_observer_custody_serializes_marker_publication(tmp_path, monkeypatch):
     from contextlib import contextmanager
     from molt import pytest_memory_guard_bootstrap as bootstrap
@@ -10839,7 +10839,7 @@ def test_main_streams_samples_without_sample_artifact(
     assert not samples_path.exists()
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX launch group identity")
+@pytest.mark.host("posix", "POSIX launch group identity")
 @pytest.mark.parametrize("child_rlimit_kb", [None, 2 * 1024 * 1024])
 def test_posix_launch_identity_survives_reap_before_clock_returns(
     monkeypatch, child_rlimit_kb
@@ -10880,7 +10880,7 @@ def test_posix_launch_identity_survives_reap_before_clock_returns(
     assert closure["root_process_group_members"] == []
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX session-leader launch identity")
+@pytest.mark.host("posix", "POSIX session-leader launch identity")
 def test_launch_identity_survives_a_child_the_kernel_no_longer_reports(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -11047,7 +11047,7 @@ def test_posix_child_clock_has_one_reaper_independent_of_sampling(
     assert calls == [(123456, process_custody.os.WNOHANG)]
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows suspended job custody")
+@pytest.mark.host("windows", "Windows suspended job custody")
 def test_child_clock_excludes_suspended_job_assignment_delay(monkeypatch):
     original_resume = memory_guard._win_job._resume_process
     delay_s = 0.3
@@ -11073,9 +11073,7 @@ def test_child_clock_excludes_suspended_job_assignment_delay(monkeypatch):
     assert result.elapsed_s - result.child_elapsed_s >= delay_s * 0.95
 
 
-@pytest.mark.skipif(
-    os.name != "nt", reason="Windows Popen publishes status before waiter returns"
-)
+@pytest.mark.host("windows", "Windows Popen publishes status before waiter returns")
 def test_windows_child_clock_publishes_exit_only_after_timestamp():
     import threading
 
@@ -11546,9 +11544,7 @@ def _enforcer_reports(
     ]
 
 
-@pytest.mark.skipif(
-    os.name != "posix", reason="the POSIX enforcer signals the child's own group"
-)
+@pytest.mark.host("posix", "the POSIX enforcer signals the child's own group")
 def test_deadline_holds_while_the_guard_thread_is_blocked_sampling() -> None:
     guard = _GuardThread(
         [sys.executable, "-c", _ENFORCED_CHILD],
@@ -11585,9 +11581,7 @@ def test_deadline_holds_while_the_guard_thread_is_blocked_sampling() -> None:
     assert result.descendants_closed
 
 
-@pytest.mark.skipif(
-    os.name != "posix", reason="the POSIX enforcer signals the child's own group"
-)
+@pytest.mark.host("posix", "the POSIX enforcer signals the child's own group")
 def test_a_root_that_outlives_the_dump_wait_is_closed_after_sigkill() -> None:
     # HF-743: a root still alive after the dump wait and SIGTERM grace is
     # killed. Its sent abort had no terminal action on that branch, so the
@@ -11616,9 +11610,7 @@ def test_a_root_that_outlives_the_dump_wait_is_closed_after_sigkill() -> None:
     assert result.descendants_closed, result.termination_reports
 
 
-@pytest.mark.skipif(
-    os.name != "posix", reason="the POSIX enforcer signals the child's own group"
-)
+@pytest.mark.host("posix", "the POSIX enforcer signals the child's own group")
 def test_owner_cancellation_holds_while_the_guard_thread_is_blocked_sampling() -> None:
     cancel = threading.Event()
     guard = _GuardThread(
@@ -11646,9 +11638,7 @@ def test_owner_cancellation_holds_while_the_guard_thread_is_blocked_sampling() -
     assert result.descendants_closed
 
 
-@pytest.mark.skipif(
-    os.name != "posix", reason="the POSIX enforcer signals the child's own group"
-)
+@pytest.mark.host("posix", "the POSIX enforcer signals the child's own group")
 def test_memory_trip_holds_while_the_kill_waits_on_the_host_table(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -11693,9 +11683,7 @@ def test_memory_trip_holds_while_the_kill_waits_on_the_host_table(
     assert result.descendants_closed
 
 
-@pytest.mark.skipif(
-    os.name != "posix", reason="the POSIX enforcer signals the child's own group"
-)
+@pytest.mark.host("posix", "the POSIX enforcer signals the child's own group")
 def test_deadline_holds_while_the_running_summary_reads_the_host(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -12034,7 +12022,7 @@ def test_run_guarded_output_bound_ignores_time_the_guard_did_not_watch(
     assert result.stdout.split() == ["before", "after"]
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX faulthandler timeout signal")
+@pytest.mark.host("posix", "POSIX faulthandler timeout signal")
 def test_python_timeout_retains_the_blocked_frame_before_termination(
     tmp_path, monkeypatch
 ):

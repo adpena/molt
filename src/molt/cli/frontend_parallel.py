@@ -17,7 +17,6 @@ from molt.cli.models import (
     _FrontendParallelConfig,
     _FrontendParallelLayerState,
 )
-from molt.cli.module_source import _ModuleSourceCatalog
 from molt.compiler_analysis.python_imports import ModuleSourceRole
 from molt import host_capacity
 
@@ -189,35 +188,10 @@ def _resolve_frontend_parallel_stdlib_min_cost_scale() -> float:
     return max(0.0, parsed)
 
 
-def _predict_frontend_module_cost(
-    module_name: str,
-    module_deps: dict[str, set[str]],
-    *,
-    module_sources: Mapping[str, str] | None = None,
-    module_source_catalog: _ModuleSourceCatalog | None = None,
-    module_graph: Mapping[str, Path] | None = None,
-) -> float:
-    source_size = 0
-    if module_source_catalog is not None:
-        source_size = module_source_catalog.source_size(
-            module_name,
-            module_graph.get(module_name) if module_graph is not None else None,
-        )
-    elif module_sources is not None:
-        source_size = len(module_sources.get(module_name, ""))
-    source_cost = max(1.0, float(source_size))
-    dep_cost = float(max(0, len(module_deps.get(module_name, set()))) * 512)
-    return source_cost + dep_cost
-
-
 def _choose_frontend_parallel_layer_workers(
     *,
     candidates: list[str],
-    module_sources: Mapping[str, str] | None = None,
-    module_source_catalog: _ModuleSourceCatalog | None = None,
-    module_graph: Mapping[str, Path] | None = None,
-    module_deps: dict[str, set[str]],
-    module_costs: Mapping[str, float] | None = None,
+    module_costs: Mapping[str, float],
     module_source_role_by_module: Mapping[str, ModuleSourceRole],
     max_workers: int,
     min_modules: int,
@@ -234,18 +208,7 @@ def _choose_frontend_parallel_layer_workers(
             "effective_min_predicted_cost": round(min_predicted_cost, 3),
             "stdlib_candidates": 0,
         }
-    predicted_cost_total = 0.0
-    for name in candidates:
-        if module_costs is not None and name in module_costs:
-            predicted_cost_total += module_costs[name]
-        else:
-            predicted_cost_total += _predict_frontend_module_cost(
-                name,
-                module_deps,
-                module_sources=module_sources,
-                module_source_catalog=module_source_catalog,
-                module_graph=module_graph,
-            )
+    predicted_cost_total = sum(module_costs[name] for name in candidates)
     stdlib_candidates = sum(
         module_source_role_by_module[name] == "stdlib" for name in candidates
     )
@@ -502,9 +465,6 @@ def _frontend_layer_plan(
     layer: Sequence[str],
     *,
     syntax_error_modules: Mapping[str, "ModuleSyntaxErrorInfo"],
-    module_source_catalog: _ModuleSourceCatalog,
-    module_graph: Mapping[str, Path],
-    module_deps: dict[str, set[str]],
     frontend_module_costs: Mapping[str, float],
     module_source_role_by_module: Mapping[str, ModuleSourceRole],
     frontend_parallel_config: _FrontendParallelConfig,
@@ -522,9 +482,6 @@ def _frontend_layer_plan(
     layer_is_serial_scc_unit = any(name in scc_serial_modules for name in candidates)
     policy = _choose_frontend_parallel_layer_workers(
         candidates=list(candidates),
-        module_source_catalog=module_source_catalog,
-        module_graph=module_graph,
-        module_deps=module_deps,
         module_costs=frontend_module_costs,
         module_source_role_by_module=module_source_role_by_module,
         max_workers=frontend_parallel_config.workers,
@@ -580,9 +537,7 @@ def _frontend_layer_static_metrics(
     module_source_role_by_module: Mapping[str, ModuleSourceRole],
 ) -> _FrontendLayerStaticMetrics:
     return _FrontendLayerStaticMetrics(
-        predicted_cost_total=sum(
-            frontend_module_costs.get(name, 0.0) for name in module_names
-        ),
+        predicted_cost_total=sum(frontend_module_costs[name] for name in module_names),
         stdlib_candidates=sum(
             module_source_role_by_module[name] == "stdlib" for name in module_names
         ),
@@ -694,13 +649,15 @@ def _append_frontend_serial_disabled_layer_detail(
     *,
     module_order: Sequence[str],
     serial_layer_state: _FrontendParallelLayerState,
+    syntax_error_modules: Mapping[str, "ModuleSyntaxErrorInfo"],
     frontend_module_costs: Mapping[str, float],
     module_source_role_by_module: Mapping[str, ModuleSourceRole],
     frontend_parallel_config: _FrontendParallelConfig,
     serial_layer_started_ns: int,
 ) -> None:
+    candidates = [name for name in module_order if name not in syntax_error_modules]
     serial_static_metrics = _frontend_layer_static_metrics(
-        module_order,
+        candidates,
         frontend_module_costs=frontend_module_costs,
         module_source_role_by_module=module_source_role_by_module,
     )
@@ -710,7 +667,7 @@ def _append_frontend_serial_disabled_layer_detail(
         layer_mode="serial_disabled",
         layer_policy_reason=frontend_parallel_config.reason,
         module_names=module_order,
-        candidate_count=len(module_order),
+        candidate_count=len(candidates),
         workers=1,
         timing_items=serial_layer_state.recorded_worker_timings,
         predicted_cost_total=serial_static_metrics.predicted_cost_total,

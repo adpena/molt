@@ -149,13 +149,13 @@ impl Emitter<'_> {
                     kwarg,
                     defaults,
                 }) => (
-                    posonlyargs.as_slice(),
-                    args.as_slice(),
+                    posonlyargs.as_ref(),
+                    args.as_ref(),
                     *vararg,
-                    kwonlyargs.as_slice(),
-                    kw_defaults.as_slice(),
+                    kwonlyargs.as_ref(),
+                    kw_defaults.as_ref(),
                     *kwarg,
-                    defaults.as_slice(),
+                    defaults.as_ref(),
                 ),
                 None => (&[][..], &[][..], None, &[][..], &[][..], None, &[][..]),
                 Some(
@@ -484,12 +484,13 @@ impl Emitter<'_> {
                 }
                 Ok((function, closure))
             })?;
-        self.namespace
+        let declarations = &mut self
+            .namespace
             .as_mut()
             .expect("restored namespace")
-            .declarations
-            .functions
-            .push(executable.body);
+            .declarations;
+        declarations.functions.push(executable.body);
+        let body = molt_ir::function_table::FunctionId::from_index(declarations.functions.len());
         if let Node::GeneratorExp { generators, .. } = tree.node(id) {
             // This fresh function cannot be replaced by evaluating the
             // iterable. Construct its task directly with the admitted layout.
@@ -518,6 +519,22 @@ impl Emitter<'_> {
             function = self.emit_value(OpKind::CallFunc, [decorator, function], position);
         }
         if let Some((name, _)) = plan.binding {
+            if plan.enclosing == molt_discovery::closed_world::scope::ScopeId::MODULE
+                && let Some(origins) = self
+                    .namespace
+                    .as_mut()
+                    .and_then(|ns| ns.declarations.entry.as_mut())
+            {
+                origins.insert(
+                    function.clone(),
+                    super::EntryOrigin::Definition {
+                        body,
+                        decorated: !plan.decorators.is_empty(),
+                        execution,
+                        captures: !layout.freevars.is_empty(),
+                    },
+                );
+            }
             self.store_declaration(id, name, function, location)?;
             Ok(None)
         } else {

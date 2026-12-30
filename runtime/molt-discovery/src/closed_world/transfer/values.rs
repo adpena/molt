@@ -663,23 +663,22 @@ impl<'a> Evaluator<'a> {
                                 result: with_origin(results, unknown, self.tree.source_key(alias)),
                             };
                         }
+                        if let Some(direct) = CompilerImport::of(self.tree.node(statement)) {
+                            return match direct.callable(name) {
+                                Some(binding) => identities(binding.identity.mask()),
+                                None => Fact {
+                                    effects: NO_EFFECTS,
+                                    identities: PythonIdentity::INERT_VALUE.mask(),
+                                    result: results.scalar(crate::value::Scalar::None, false),
+                                },
+                            };
+                        }
                         let member = match provider {
-                            Some(module) if is_compiler_intrinsics_module(module) => {
-                                match compiler_intrinsic_callable(name) {
-                                    Some(binding) if !*is_lazy => {
-                                        return identities(binding.identity.mask());
-                                    }
-                                    Some(binding) => binding.identity.mask(),
-                                    None if *is_lazy => OTHER_IDENTITY,
-                                    None => {
-                                        return Fact {
-                                            effects: NO_EFFECTS,
-                                            identities: PythonIdentity::INERT_VALUE.mask(),
-                                            result: results
-                                                .scalar(crate::value::Scalar::None, false),
-                                        };
-                                    }
-                                }
+                            // A deferred binding keeps the possible target
+                            // alongside the open result of resolving it.
+                            Some(module) if *is_lazy && is_compiler_intrinsics_module(module) => {
+                                compiler_intrinsic_callable(name)
+                                    .map_or(OTHER_IDENTITY, |binding| binding.identity.mask())
                             }
                             Some(module)
                                 if self.provider_is_canonical(&format!("{module}.{name}")) =>

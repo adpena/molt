@@ -5,8 +5,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// The SHA-256 of the schema TOML; a record and its key bind it.
 pub const SCHEMA_DIGEST: [u8; 32] = [
-    0x64, 0xc7, 0xaf, 0xf9, 0x30, 0x10, 0xe2, 0xc9, 0xb7, 0x21, 0xa7, 0x77, 0x9f, 0x6b, 0x5f, 0x5d,
-    0xbb, 0x70, 0x9d, 0xc3, 0x24, 0x4d, 0x35, 0x3b, 0xef, 0xb0, 0x2e, 0xd3, 0x9a, 0x46, 0x4a, 0xcb,
+    0x32, 0xe1, 0x3d, 0x51, 0x4f, 0x18, 0x72, 0x78, 0x28, 0x0a, 0x55, 0x28, 0x4f, 0xc4, 0xc0, 0x12,
+    0xf2, 0xc2, 0x44, 0x18, 0x4d, 0x39, 0x20, 0x49, 0xd9, 0x72, 0x6e, 0xdd, 0x13, 0x25, 0x49, 0x88,
 ];
 /// The path field value that names no path.
 pub const NO_PATH: u32 = 0xFFFFFFFF;
@@ -37,7 +37,7 @@ import json, os
 
 def encode_bundle_admission(bundle_generation, interpreter, cwd, argv, compiler_args, environment):
     payload = json.dumps((
-        list(bytes.fromhex("64c7aff93010e2c9b721a7779f6b5f5dbb709dc3244d353befb02ed39a464acb")),
+        list(bytes.fromhex("32e13d514f187278280a55284fc4c012f2c244184d392049d9726edd13254988")),
         bundle_generation,
         list(os.fsencode(interpreter)),
         list(os.fsencode(cwd)),
@@ -175,13 +175,15 @@ impl<'de> Deserialize<'de> for LaunchMode {
     }
 }
 
-/// What one strict lookup (`realpath(strict=True)` and `stat`) found.
+/// Strict path lookup. Entry probes also require exact directory spelling, even on case-insensitive volumes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum ProbeKind {
     Absent = 0,
     Failed = 1,
     Resolved = 2,
+    EntryAbsent = 3,
+    EntryResolved = 4,
 }
 
 impl TryFrom<u8> for ProbeKind {
@@ -192,6 +194,8 @@ impl TryFrom<u8> for ProbeKind {
             0 => Ok(Self::Absent),
             1 => Ok(Self::Failed),
             2 => Ok(Self::Resolved),
+            3 => Ok(Self::EntryAbsent),
+            4 => Ok(Self::EntryResolved),
             other => Err(other),
         }
     }
@@ -402,7 +406,7 @@ pub struct DirectoryRow {
     pub token: StatToken,
 }
 
-/// A lookup the build made, with its outcome.
+/// A lookup the build made, including passed-over import providers, with its observed outcome.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProbeRow {
     pub path: u32,

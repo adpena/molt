@@ -71,14 +71,25 @@ pub(super) fn project(
     table: &ModuleTable,
     evaluation: &mut ModuleEvaluation<'_>,
 ) -> SourceAllExports {
+    if evaluation.foreign_namespace_write(table.names.find("__all__")) {
+        return SourceAllExports::Unknown(ExportUncertainty::ForeignWrite);
+    }
+    initializer(tree, table, evaluation)
+}
+
+/// What the initializer itself leaves at normal exit. Package custody
+/// needs these possible files even if another module can replace the list.
+/// Only `project` can establish graph-wide exports.
+pub(super) fn initializer(
+    tree: &Tree,
+    table: &ModuleTable,
+    evaluation: &mut ModuleEvaluation<'_>,
+) -> SourceAllExports {
     use ExportUncertainty::*;
     let Node::Module { body } = tree.node(Tree::ROOT) else {
         return SourceAllExports::Incomplete;
     };
     let export = table.names.find("__all__");
-    if evaluation.foreign_namespace_write(export) {
-        return SourceAllExports::Unknown(ForeignWrite);
-    }
     let (executed, scopes, normal_exit) = executed_nodes(table, evaluation, ScopeId::MODULE);
     let cfg = table.graphs[ScopeId::MODULE.index()].cfg();
     let reached = reachable_blocks(cfg, evaluation);

@@ -19,7 +19,6 @@ from tests.namespace_summary_test_support import seeded_admission
 import molt.cli.build_inputs as build_inputs
 import molt.cli.extension_support as extension_support
 import molt.cli.module_graph as module_graph
-import molt.cli.module_import_scanner as module_import_scanner
 import molt.cli.python_import_resolution as python_import_resolution
 import molt.stdlib_intrinsic_policy as stdlib_intrinsic_policy
 from molt.target_python import (
@@ -88,7 +87,6 @@ def test_python_import_semantics_have_one_source_authority() -> None:
         build_inputs,
         extension_support,
         module_graph,
-        module_import_scanner,
         python_import_resolution,
         stdlib_intrinsic_policy,
         import_lowering,
@@ -1634,24 +1632,170 @@ def test_absolute_import_module_ignores_dynamic_package(tmp_path: Path) -> None:
     )
 
 
-def test_stdlib_and_extension_support_share_package_resolution(tmp_path: Path) -> None:
+@pytest.mark.usefixtures("host_syntax_facts")
+@pytest.mark.parametrize("statement", ["import", "lazy import"])
+@pytest.mark.parametrize("statements_only", [False, True])
+def test_package_support_attests_parents_and_their_imports(
+    tmp_path: Path, statement: str, statements_only: bool
+) -> None:
+    package = tmp_path / "pkg"
+    nested = package / "sub"
+    nested.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    (package / "loader.py").write_text(f"{statement} pkg.sub.leaf\n", encoding="utf-8")
+    (nested / "leaf.py").touch()
+    parent = nested / "__init__.py"
+    (package / "side.py").write_text("import pkg.loader\n", encoding="utf-8")
+    (package / "other.py").touch()
+
+    def seal() -> dict[str, str]:
+        sources = extension_support.PackageSupportSources(
+            _parse_target_python_version("3.15"), statements_only=statements_only
+        )
+        errors: list[str] = []
+        support = sources.closure(
+            source_root=tmp_path, package="pkg", roots={"pkg.loader"}, errors=errors
+        )
+        assert not errors
+        assert not {"pkg", "pkg.sub"} & support.imports
+        assert {"pkg.loader", "pkg.sub.leaf"} <= support.imports
+        return {entry.rel_path: entry.sha256 for entry in support.files}
+
+    parent.write_text("import pkg.side\n", encoding="utf-8")
+    first = seal()
+    common = {
+        "pkg/__init__.py",
+        "pkg/loader.py",
+        "pkg/sub/__init__.py",
+        "pkg/sub/leaf.py",
+    }
+    assert first.keys() == common | {"pkg/side.py"}
+    parent.write_text("import pkg.other\n", encoding="utf-8")
+    second = seal()
+    assert second.keys() == common | {"pkg/other.py"}
+    assert first["pkg/sub/__init__.py"] != second["pkg/sub/__init__.py"]
+
+
+@pytest.mark.usefixtures("host_syntax_facts")
+@pytest.mark.parametrize("statements_only", [False, True])
+def test_native_support_uses_the_package_at_class_definition(
+    tmp_path: Path, statements_only: bool
+) -> None:
+    package = tmp_path / "pkg"
+    (package / "sub").mkdir(parents=True)
+    for child in ("__init__.py", "helper.py", "sub/__init__.py", "sub/helper.py"):
+        (package / child).touch()
+    (package / "sub/__init__.py").write_text("__all__ = ['helper']\n", encoding="utf-8")
+    provider = package / "provider.py"
+    setup = "__package__ = 'pkg.sub'\n"
+    body = "class C:\n    from . import helper\n"
+    direct, nested = "pkg/helper.py", "pkg/sub/helper.py"
+    call = "from importlib import import_module\nclass C:\n"
+    read = "    x = import_module('.helper', __package__)\n"
+    for code, expected in (
+        (setup + body, {nested}),
+        (body + setup, {direct}),
+        ("if cond: " + setup + "else: __package__ = None\n" + body, {direct, nested}),
+        ("class P:\n    global __package__\n    " + setup + body, {nested}),
+        (
+            "__import__('helper', globals(), locals(), (), 1)\n",
+            set() if statements_only else {direct},
+        ),
+        (
+            "__import__('helper', {'__package__':'pkg.sub'}, level=1)\n",
+            set() if statements_only else {nested},
+        ),
+        (
+            setup
+            + "class C:\n    x = [__import__('helper', globals(), level=1) for _ in (0,)]\n",
+            set() if statements_only else {nested},
+        ),
+        (
+            "from importlib import import_module\n"
+            "name = '.helper' if cond else supplied()\n"
+            "import_module(name, 'pkg.sub')\n"
+            "name = 'pkg.helper'\n",
+            set() if statements_only else {nested},
+        ),
+        (
+            "name = supplied() if cond else 'helper'\n"
+            "__import__(name, {'__package__': 'pkg'}, level=1)\n",
+            set() if statements_only else {direct},
+        ),
+        (
+            "__import__('pkg.sub', fromlist=(other, 'helper'))\n",
+            set() if statements_only else {nested},
+        ),
+        ("if flag: __package__ = 'pkg.sub'\nfrom . import *\n", {nested}),
+        ("import pkg.sub\n", set()),
+        (
+            "class C(metaclass=Meta):\n    from builtins import __import__ as load\n"
+            "    if flag: load = unknown()\n    load('pkg.sub', fromlist=('*',))\n",
+            set() if statements_only else {nested},
+        ),
+        ("from pkg.sub import *\n", {nested}),
+        (
+            "__import__('pkg.sub', fromlist=('*', other), level=0, **opts)\n",
+            set() if statements_only else {nested},
+        ),
+        (
+            "import pkg.sub\n__import__('pkg.sub', fromlist=('*', other))\n",
+            set() if statements_only else {nested},
+        ),
+        (call + read, set() if statements_only else {direct}),
+        (call + "    " + setup + read, set() if statements_only else {nested}),
+    ):
+        provider.write_text(code, encoding="utf-8")
+        sources = extension_support.PackageSupportSources(
+            _parse_target_python_version("3.12"), statements_only=statements_only
+        )
+        errors: list[str] = []
+        support = sources.closure(
+            source_root=tmp_path, package="pkg", roots={"pkg.provider"}, errors=errors
+        )
+        assert not errors
+        assert {
+            f.rel_path for f in support.files if f.rel_path.endswith("/helper.py")
+        } == expected, code
+
+
+@pytest.mark.parametrize("child", ["child.py", "child/__init__.py"])
+def test_stdlib_and_extension_support_share_package_resolution(
+    tmp_path: Path, child: str
+) -> None:
     package = tmp_path / "pkg"
     package.mkdir()
     initializer = package / "__init__.py"
-    initializer.write_text("from . import child\n", encoding="utf-8")
+    initializer.write_text(
+        "from . import child\nfrom importlib import import_module\n"
+        "import_module('pkg.dynamic')\ndef f(): import pkg.late\n",
+        encoding="utf-8",
+    )
+    for module in ("dynamic", "late"):
+        (package / f"{module}.py").touch()
     (package / "child.py").write_text("VALUE = 1\n", encoding="utf-8")
-    assert "pkg.child" in stdlib_intrinsic_policy.stdlib_module_static_imports(
+    if child != "child.py":
+        (package / "child").mkdir()
+        (package / child).touch()
+    evidence = stdlib_intrinsic_policy.stdlib_module_import_evidence(
         "pkg",
         initializer,
         target_python=_DEFAULT_TARGET_PYTHON_VERSION,
     )
-    assert extension_support._package_internal_imports(
+    assert "pkg.child" in evidence.proven_modules and not evidence.unresolved_sites
+    errors: list[str] = []
+    files = extension_support.module_attr_support_files(
+        [],
+        field_name="support_files",
         source_root=tmp_path,
         package="pkg",
-        module_name="pkg",
-        source_path=initializer,
+        extension_module="pkg.native",
+        callable_exports=[{"binding": "module_attr", "provider_module": "pkg"}],
         target_python=_DEFAULT_TARGET_PYTHON_VERSION,
-    ) == ("pkg.child",)
+        errors=errors,
+    )
+    assert not errors
+    assert {file.rel_path for file in files} == {"pkg/__init__.py", f"pkg/{child}"}
 
 
 def test_expression_effect_projection_uses_generated_capability_lattice() -> None:

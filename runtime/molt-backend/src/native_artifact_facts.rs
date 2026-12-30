@@ -8,6 +8,8 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::io::{self, Write};
 
+mod calls;
+
 const SCHEMA: u32 = 1;
 
 fn invalid(message: impl ToString) -> io::Error {
@@ -289,63 +291,76 @@ fn fat_ranges<F: FatArch>(arches: &[F], bytes: &[u8]) -> io::Result<Vec<Range>> 
     Ok(ranges)
 }
 
-fn scan(bytes: &[u8], limit: usize) -> io::Result<Vec<u8>> {
-    let slices = match object::FileKind::parse(bytes).map_err(invalid)? {
-        object::FileKind::MachOFat32 => fat_ranges(
-            MachOFatFile32::parse(bytes).map_err(invalid)?.arches(),
-            bytes,
-        )?,
-        object::FileKind::MachOFat64 => {
-            let file = MachOFatFile64::parse(bytes).map_err(invalid)?;
-            if file
-                .arches()
-                .iter()
-                .any(|arch| arch.reserved.get(object::endian::BigEndian) != 0)
-            {
-                return Err(invalid("universal 64-bit reserved field is nonzero"));
-            }
-            fat_ranges(file.arches(), bytes)?
-        }
-        object::FileKind::Elf32
-        | object::FileKind::Elf64
-        | object::FileKind::MachO32
-        | object::FileKind::MachO64 => vec![range(0, bytes.len() as u64, bytes.len())?],
-        _ => {
-            return Err(invalid(
-                "native facts require ELF or thin/universal Mach-O; archives and COFF are unsupported",
-            ));
-        }
-    };
+fn scan(bytes: &[u8], limit: usize, prefix: Option<&str>) -> io::Result<Vec<u8>> {
     let mut out = BoundedResponse {
         bytes: Vec::new(),
         limit,
     };
     write!(
         out,
-        "{{\"schema_version\":{SCHEMA},\"ok\":true,\"facts\":{{\"size\":{},\"sha256\":\"{}\",\"slices\":[",
+        "{{\"schema_version\":{SCHEMA},\"ok\":true,\"facts\":{{\"size\":{},\"sha256\":\"{}\"",
         bytes.len(),
         bytes_to_lower_hex(Sha256::digest(bytes).as_ref())
     )?;
-    for (index, slice) in slices.iter().enumerate() {
-        if index != 0 {
-            out.write_all(b",")?;
+    if let Some(prefix) = prefix {
+        out.write_all(br#","calls":"#)?;
+        calls::write(&mut out, bytes, prefix)?;
+    } else {
+        out.write_all(br#","slices":["#)?;
+        let slices = match object::FileKind::parse(bytes).map_err(invalid)? {
+            object::FileKind::MachOFat32 => fat_ranges(
+                MachOFatFile32::parse(bytes).map_err(invalid)?.arches(),
+                bytes,
+            )?,
+            object::FileKind::MachOFat64 => {
+                let file = MachOFatFile64::parse(bytes).map_err(invalid)?;
+                if file
+                    .arches()
+                    .iter()
+                    .any(|arch| arch.reserved.get(object::endian::BigEndian) != 0)
+                {
+                    return Err(invalid("universal 64-bit reserved field is nonzero"));
+                }
+                fat_ranges(file.arches(), bytes)?
+            }
+            object::FileKind::Elf32
+            | object::FileKind::Elf64
+            | object::FileKind::MachO32
+            | object::FileKind::MachO64 => vec![range(0, bytes.len() as u64, bytes.len())?],
+            _ => {
+                return Err(invalid(
+                    "native facts require ELF or thin/universal Mach-O; archives and COFF are unsupported",
+                ));
+            }
+        };
+        for (index, slice) in slices.iter().enumerate() {
+            if index != 0 {
+                out.write_all(b",")?;
+            }
+            scan_image(
+                &mut out,
+                &bytes[slice.offset as usize..(slice.offset + slice.size) as usize],
+                slice.offset,
+            )?;
         }
-        scan_image(
-            &mut out,
-            &bytes[slice.offset as usize..(slice.offset + slice.size) as usize],
-            slice.offset,
-        )?;
+        out.write_all(b"]")?;
     }
-    out.write_all(b"]}}\n")?;
+    out.write_all(b"}}\n")?;
     Ok(out.bytes)
 }
 
 pub(crate) fn emit_cli(args: &[String]) -> io::Result<()> {
     let result = (|| {
-        let [path] = args else {
-            return Err(invalid(
-                "--scan-native-artifact-facts requires exactly one path",
-            ));
+        let (path, prefix) = match args {
+            [path] => (path, None),
+            [flag, prefix, path] if flag == "--call-targets" && !prefix.is_empty() => {
+                (path, Some(prefix.as_str()))
+            }
+            _ => {
+                return Err(invalid(
+                    "--scan-native-artifact-facts [--call-targets MODULE_PREFIX] PATH",
+                ));
+            }
         };
         let file = molt_artifact_publish::open_regular_artifact(std::path::Path::new(path))?;
         let limit = crate::backend_process::stdin_request_limit_bytes();
@@ -356,7 +371,7 @@ pub(crate) fn emit_cli(args: &[String]) -> io::Result<()> {
         }
         let bytes =
             crate::backend_process::read_bounded_request_bytes(file, limit, "native facts input")?;
-        scan(&bytes, limit)
+        scan(&bytes, limit, prefix)
     })();
     match result {
         Ok(bytes) => io::stdout().lock().write_all(&bytes),

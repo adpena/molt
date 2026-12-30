@@ -225,16 +225,31 @@ fn import_binding_mask(row: &WriteRow) -> MemberMask {
     }
 }
 
-/// One module's namespace premise over the closed graph. `foreign_writes`
-/// lists the names code outside the module writes into its namespace;
-/// `None` when a written name is computed. The writer fields name the first
-/// site that may perform each identity-sensitive write.
+/// Only a finite set of writes can justify a per-name decision. Escaped
+/// writes are a subset of those names, with sites for diagnostics.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ForeignWrites {
+    Named {
+        names: Vec<Box<str>>,
+        escaped: Vec<(Box<str>, Site)>,
+    },
+    /// Caller-owned text starts open with no source site.
+    Open(Option<Site>),
+}
+
+impl ForeignWrites {
+    pub fn names(&self) -> Option<&[Box<str>]> {
+        match self {
+            Self::Named { names, .. } => Some(names),
+            Self::Open(_) => None,
+        }
+    }
+}
+
+/// One module's namespace premise over the closed graph.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NamespacePremise {
-    pub foreign_writes: Option<Vec<Box<str>>>,
-    /// The first site that writes a computed name into this module's
-    /// namespace when `foreign_writes` is `None`.
-    pub foreign_writer: Option<Writer>,
+    pub foreign_writes: ForeignWrites,
     pub member_writes: MemberMask,
     pub entry_member_writes: MemberMask,
     pub noncanonical_imports: Vec<String>,
@@ -244,9 +259,6 @@ pub struct NamespacePremise {
     /// Classes of this module on which reached code may store a name that
     /// class creation selects.
     pub replaced_hooks: Vec<SourceKey>,
-    /// Names stored through an escaped value of this module, each with its
-    /// first writer, sorted by name.
-    pub escape_writes: Vec<(Box<str>, Site)>,
     pub instance_class_writer: Option<Writer>,
     pub frame_locals_writer: Option<Writer>,
     pub cell_writer: Option<Writer>,
@@ -284,7 +296,6 @@ impl NamespacePremise {
         // Writer locations and visibility are publication facts. They do
         // not change the transfer and therefore cannot trigger a rescan.
         self.namespace_reflected |= incoming.namespace_reflected;
-        self.foreign_writer = self.foreign_writer.take().or(incoming.foreign_writer);
         self.instance_class_writer = self
             .instance_class_writer
             .take()
@@ -298,11 +309,6 @@ impl NamespacePremise {
             .frame_locals_writer
             .take()
             .or(incoming.frame_locals_writer);
-        if !incoming.escape_writes.is_empty() {
-            self.escape_writes.extend(incoming.escape_writes);
-            self.escape_writes.sort_unstable();
-            self.escape_writes.dedup_by(|a, b| a.0 == b.0);
-        }
         let mut changed = !self.member_writes.contains(incoming.member_writes)
             || !self
                 .entry_member_writes
@@ -312,7 +318,29 @@ impl NamespacePremise {
         self.member_writes |= incoming.member_writes;
         self.entry_member_writes |= incoming.entry_member_writes;
         self.code_rebinding |= incoming.code_rebinding;
-        changed |= open(&mut self.foreign_writes, incoming.foreign_writes);
+        use ForeignWrites::{Named, Open};
+        match (&mut self.foreign_writes, incoming.foreign_writes) {
+            (
+                Named { names, escaped },
+                Named {
+                    names: more,
+                    escaped: rows,
+                },
+            ) => {
+                changed |= union(names, more);
+                if !rows.is_empty() {
+                    escaped.extend(rows);
+                    escaped.sort_unstable();
+                    escaped.dedup_by(|a, b| a.0 == b.0);
+                }
+            }
+            (held @ Named { .. }, incoming @ Open(_)) => {
+                *held = incoming;
+                changed = true;
+            }
+            (Open(site @ None), Open(first)) => *site = first,
+            (Open(_), _) => {}
+        }
         changed |= union(
             &mut self.noncanonical_imports,
             incoming.noncanonical_imports,
@@ -337,14 +365,47 @@ pub struct PremiseInputs<'a> {
     pub native_code: bool,
 }
 
+/// A computed key subsumes every named store. Only another computed key
+/// can change the witness. Traversal order must not choose the diagnostic.
+#[derive(Clone, Debug)]
+enum TargetWrites {
+    Named(BTreeSet<Box<str>>),
+    Computed(Site),
+}
+
+impl Default for TargetWrites {
+    fn default() -> Self {
+        Self::Named(BTreeSet::new())
+    }
+}
+
+impl TargetWrites {
+    fn record(&mut self, name: Option<&str>, site: Site) {
+        match (self, name) {
+            (Self::Named(names), Some(name)) => {
+                names.insert(name.into());
+            }
+            (Self::Computed(_), Some(_)) => {}
+            (Self::Computed(first), None) if *first <= site => {}
+            (target, None) => *target = Self::Computed(site),
+        }
+    }
+
+    fn may_write(&self, name: &str) -> bool {
+        match self {
+            Self::Named(names) => names.contains(name),
+            Self::Computed(_) => true,
+        }
+    }
+}
+
 /// The joined writes of every reached writer, keyed by the resolved target
 /// module `K`.
 #[derive(Clone, Debug)]
 pub struct GraphWrites<K> {
-    /// Target -> names written into it; `None` when a name is computed.
-    by_target: BTreeMap<K, Option<BTreeSet<Box<str>>>>,
+    by_target: BTreeMap<K, TargetWrites>,
     /// Names written into a namespace a computed `sys.modules` key reaches.
-    any_module: Option<BTreeSet<Box<str>>>,
+    any_module: TargetWrites,
     members: MemberMask,
     /// Targets whose namespace mapping a reflection reaches; `None` when one
     /// reaches any module's.
@@ -359,11 +420,6 @@ pub struct GraphWrites<K> {
     escaped: Option<BTreeSet<K>>,
     frame_locals: Option<Site>,
     redirects: ImportRedirects,
-    /// The first row that writes a computed name into each target.
-    target_writers: BTreeMap<K, Site>,
-    /// The first row that writes a computed name through a computed
-    /// `sys.modules` key or reflection.
-    any_module_writer: Option<Site>,
     /// Rows named from a finite string set, with their writer, joined by
     /// name until `settle` finds the graph voids their premises (HF-1306).
     conditional: Vec<(Box<str>, K, WriteRow)>,
@@ -373,7 +429,7 @@ impl<K> Default for GraphWrites<K> {
     fn default() -> Self {
         Self {
             by_target: BTreeMap::new(),
-            any_module: Some(BTreeSet::new()),
+            any_module: TargetWrites::default(),
             members: NO_INVALID_MEMBERS,
             reflected: Some(BTreeSet::new()),
             code_rebinding: false,
@@ -384,8 +440,6 @@ impl<K> Default for GraphWrites<K> {
             escaped: Some(BTreeSet::new()),
             frame_locals: None,
             redirects: ImportRedirects::default(),
-            target_writers: BTreeMap::new(),
-            any_module_writer: None,
             conditional: Vec::new(),
         }
     }
@@ -606,40 +660,13 @@ impl<K: Ord + Clone> GraphWrites<K> {
                     }
                     redirects.global_writers.insert(member_writer);
                 }
-                let Some(module) = module else {
-                    match (&mut self.any_module, name) {
-                        (Some(names), Some(name)) => {
-                            names.insert(name.into());
+                match module {
+                    None => self.any_module.record(name, site),
+                    Some(module) => {
+                        // Only an admitted module can have a target premise.
+                        if let Some(target) = resolve(module) {
+                            self.by_target.entry(target).or_default().record(name, site);
                         }
-                        (any_module, _) => {
-                            *any_module = None;
-                            if self
-                                .any_module_writer
-                                .as_ref()
-                                .is_none_or(|known| site < *known)
-                            {
-                                self.any_module_writer = Some(site);
-                            }
-                        }
-                    }
-                    return;
-                };
-                // Not an admitted module: an attribute of some object, or a
-                // module outside this graph's sources.
-                let Some(target) = resolve(module) else {
-                    return;
-                };
-                let names = self
-                    .by_target
-                    .entry(target.clone())
-                    .or_insert_with(|| Some(BTreeSet::new()));
-                match (names, name) {
-                    (Some(names), Some(name)) => {
-                        names.insert(name.into());
-                    }
-                    (names, _) => {
-                        *names = None;
-                        keep_first(&mut self.target_writers, target, site);
                     }
                 }
             }
@@ -690,7 +717,7 @@ impl<K: Ord + Clone> GraphWrites<K> {
 
     /// Whether the graph voids a finite string set's premises. A set that
     /// reads a local holds only while no frame-locals writer exists (the
-    /// predicate `premise` gives `escape_writes`). A builtin the set calls
+    /// predicate used by `premise` for escaped writes). A builtin the set calls
     /// holds only while no write reaches it: neither `builtins` nor any module
     /// namespace, which could shadow it, may receive that name.
     fn voids(&self, premises: &crate::string_set::SetPremises, native_code: bool) -> bool {
@@ -700,14 +727,8 @@ impl<K: Ord + Clone> GraphWrites<K> {
         premises.builtins.iter().any(|&name| {
             self.members
                 .intersects(canonical_member_writes_of(Some("builtins"), Some(name)))
-                || self
-                    .any_module
-                    .as_ref()
-                    .is_none_or(|names| names.contains(name))
-                || self
-                    .by_target
-                    .values()
-                    .any(|names| names.as_ref().is_none_or(|names| names.contains(name)))
+                || self.any_module.may_write(name)
+                || self.by_target.values().any(|writes| writes.may_write(name))
         })
     }
 
@@ -722,42 +743,37 @@ impl<K: Ord + Clone> GraphWrites<K> {
         let native = inputs.native_code.then_some(Writer::NativeExtension);
         let site = |site: Option<&Site>| site.cloned().map(Writer::Site);
         let frame_locals_writer = site(self.frame_locals.as_ref()).or(native.clone());
-        let escapes = self
-            .escaped
-            .as_ref()
-            .is_none_or(|escaped| escaped.contains(target));
-        let mut escape_writes = BTreeMap::new();
-        if escapes {
-            if frame_locals_writer.is_some() {
-                escape_writes.extend(
-                    self.local_definition_stores
-                        .iter()
-                        .map(|(name, site)| (name.clone(), site.clone())),
-                );
-            }
-            escape_writes.extend(
-                self.member_stores
-                    .iter()
-                    .map(|(name, site)| (name.clone(), site.clone())),
-            );
-        }
-        let foreign_writer = [
-            self.target_writers.get(target),
-            self.any_module_writer.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
-        .cloned()
-        .map(Writer::Site);
         let foreign_writes = match (self.by_target.get(target), &self.any_module) {
-            (Some(None), _) | (_, None) => None,
-            (named, Some(any_module)) => {
-                let mut names: BTreeSet<Box<str>> = inputs.children.clone();
-                names.extend(named.into_iter().flatten().flatten().cloned());
-                names.extend(any_module.iter().cloned());
-                names.extend(escape_writes.keys().cloned());
-                Some(names.into_iter().collect())
+            (Some(TargetWrites::Computed(a)), TargetWrites::Computed(b)) => {
+                ForeignWrites::Open(Some(a.min(b).clone()))
+            }
+            (Some(TargetWrites::Computed(site)), _) | (_, TargetWrites::Computed(site)) => {
+                ForeignWrites::Open(Some(site.clone()))
+            }
+            (named, TargetWrites::Named(any)) => {
+                let mut names = inputs.children.clone();
+                if let Some(TargetWrites::Named(local)) = named {
+                    names.extend(local.iter().cloned());
+                }
+                names.extend(any.iter().cloned());
+                let escaped = if self.escaped.as_ref().is_none_or(|set| set.contains(target)) {
+                    // Ordinary stores take precedence over a possible frame-local
+                    // store of the same name. Both maps are already ordered.
+                    let mut rows = self.member_stores.clone();
+                    if frame_locals_writer.is_some() {
+                        for (name, site) in &self.local_definition_stores {
+                            rows.entry(name.clone()).or_insert_with(|| site.clone());
+                        }
+                    }
+                    names.extend(rows.keys().cloned());
+                    rows.into_iter().collect()
+                } else {
+                    Vec::new()
+                };
+                ForeignWrites::Named {
+                    names: names.into_iter().collect(),
+                    escaped,
+                }
             }
         };
         let mut noncanonical = inputs.noncanonical_imports.clone();
@@ -767,7 +783,6 @@ impl<K: Ord + Clone> GraphWrites<K> {
                 .or_else(|| site(self.computed_member_writes.get(&identity)))
         };
         NamespacePremise {
-            foreign_writer: foreign_writes.is_none().then_some(foreign_writer).flatten(),
             foreign_writes,
             member_writes: self.members,
             entry_member_writes: self.members,
@@ -779,7 +794,6 @@ impl<K: Ord + Clone> GraphWrites<K> {
                 .is_none_or(|reflected| reflected.contains(target)),
             code_rebinding: self.code_rebinding || inputs.native_code,
             replaced_hooks: inputs.replaced_hooks,
-            escape_writes: escape_writes.into_iter().collect(),
             instance_class_writer: stored(IdentityWrite::InstanceClass).or(native.clone()),
             cell_writer: stored(IdentityWrite::CellContents)
                 .or_else(|| site(self.frame_locals.as_ref()))
@@ -804,5 +818,70 @@ mod tests {
         assert!(!canonical_member_writes_of(Some("builtins.classmethod"), None).intersects(import));
         assert!(canonical_member_writes_of(Some("builtins"), None).intersects(import));
         assert!(canonical_member_writes_of(None, None).intersects(import));
+    }
+
+    fn writes<'a>(rows: impl IntoIterator<Item = (&'a str, &'a str)>) -> super::NamespacePremise {
+        use crate::TargetMinor;
+        use crate::closed_world::program::ProgramSource;
+        use crate::namespace_summary::namespace_summary;
+        let mut graph = super::GraphWrites::default();
+        for (module, text) in rows {
+            let source = ProgramSource::parse(text, TargetMinor::Py315).unwrap();
+            let summary = namespace_summary(source.tree(), None, TargetMinor::Py315);
+            for row in &summary.foreign_writes {
+                graph.add((module, &module), row, |module| {
+                    (module == "value").then_some("value")
+                });
+            }
+        }
+        graph.premise(
+            &"value",
+            super::PremiseInputs {
+                children: &Default::default(),
+                noncanonical_imports: &Default::default(),
+                opaque_activation_sources: None,
+                replaced_hooks: Vec::new(),
+                native_code: false,
+            },
+        )
+    }
+
+    #[test]
+    fn named_store_cannot_claim_the_computed_writer() {
+        for receiver in ["value", "sys.modules[key]"] {
+            let computed = format!("import sys, value\nsetattr({receiver}, name, 0)\n");
+            let named = format!("import sys, value\nsetattr({receiver}, 'known', 0)\n");
+            let a = ("a", named.as_str());
+            let z = ("z", computed.as_str());
+            for order in [[z, a], [a, z]] {
+                let super::ForeignWrites::Open(Some(site)) = writes(order).foreign_writes else {
+                    panic!("missing computed writer for {receiver}");
+                };
+                assert_eq!(site.to_string(), "z:2", "{receiver}");
+            }
+        }
+    }
+
+    #[test]
+    fn opening_a_module_replaces_the_named_escape_proof_for_this_revision() {
+        use super::ForeignWrites;
+        let named = || writes([("client", "import value\ncall(value)\nobj.useful = 1\n")]);
+        let computed = || writes([("other", "import value\nsetattr(value, name, 0)\n")]);
+        let mut held = named();
+        let ForeignWrites::Named { names, escaped } = &held.foreign_writes else {
+            panic!("expected a finite writer");
+        };
+        assert!(names.iter().any(|name| name.as_ref() == "useful"));
+        assert_eq!(escaped[0].0.as_ref(), "useful");
+        assert_eq!(escaped[0].1.to_string(), "client:3");
+        assert!(held.admit(computed()));
+        assert!(!held.admit(named()));
+        assert_eq!(held.foreign_writes, computed().foreign_writes);
+        // A caller may own the namespace before any source supplies a site.
+        let mut caller = held;
+        caller.foreign_writes = ForeignWrites::Open(None);
+        assert!(!caller.admit(computed()));
+        assert_eq!(caller.foreign_writes, computed().foreign_writes);
+        assert!(named().foreign_writes.names().is_some());
     }
 }

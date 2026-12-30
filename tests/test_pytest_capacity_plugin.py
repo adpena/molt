@@ -530,6 +530,13 @@ def test_a_base_lists_only_the_tests_it_could_still_pass(tmp_path: Path) -> None
     import json
 
     source = (
+        "import os\n"
+        "here, away = ('windows', 'non_windows') if os.name == 'nt' else ('non_windows', 'windows')\n"
+        "@pytest.mark.parametrize('x', [pytest.param(1, marks=pytest.mark.host(here, 'yes')), pytest.param(2, marks=pytest.mark.host(away, 'no'))])\n"
+        "def test_cell(x):\n    pass\n"
+        "@pytest.mark.host(here, 'eligible but excluded by the fast plan')\n"
+        "@pytest.mark.skip(reason='slow')\n"
+        "def test_slow():\n    pass\n"
         "@pytest.mark.skip(reason='never')\n"
         "def test_marked():\n    pass\n"
         "@pytest.mark.skipif(reason='no condition')\n"
@@ -569,6 +576,7 @@ def test_a_base_lists_only_the_tests_it_could_still_pass(tmp_path: Path) -> None
         for name in (
             "test_ab",
             "test_param[z]",
+            "test_cell[1]",
             "test_computed",
             "test_string",
             "test_false",
@@ -580,7 +588,10 @@ def test_a_base_lists_only_the_tests_it_could_still_pass(tmp_path: Path) -> None
     )
     # The whole collection goes with it: the driver closes a base only on
     # the nodes its candidate reported, and this process cannot know them.
-    marked = ["test_sel.py::test_bare", "test_sel.py::test_marked"]
+    marked = [
+        f"test_sel.py::{name}"
+        for name in ("test_bare", "test_marked", "test_slow", "test_cell[2]")
+    ]
     assert answer["collected"] == sorted({*answer["open"], *settled, *marked})
 
     from tools import molt_dev_gates as gates
@@ -611,6 +622,20 @@ def test_a_base_lists_only_the_tests_it_could_still_pass(tmp_path: Path) -> None
         tmp_path, "lone", "--collect-only", f"--molt-replay-open={still_open}"
     )
     assert code != 0 and "requires the replay inventory" in log
+
+
+@pytest.mark.parametrize("names", [("typo",), ("windows", "posix")])
+def test_invalid_host_cannot_silently_exclude_a_test(
+    tmp_path: Path, names: tuple[str, ...]
+) -> None:
+    marks = "".join(f"@pytest.mark.host({name!r}, 'reason')\n" for name in names)
+    code, _, log = _select(
+        tmp_path,
+        "invalid",
+        "--collect-only",
+        extra_source=marks + "def test_bad(): pass\n",
+    )
+    assert code == pytest.ExitCode.USAGE_ERROR and "test_bad: expected one" in log
 
 
 def test_run_nodes_keeps_only_the_listed_ids(tmp_path: Path) -> None:

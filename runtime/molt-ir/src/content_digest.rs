@@ -39,7 +39,13 @@ pub(crate) fn stream_digest(
     write_value: impl FnOnce(&mut dyn Write) -> Result<(), String>,
 ) -> Result<[u8; 32], String> {
     let mut digest = Sha256::new();
-    write_value(&mut Sha256Writer(&mut digest))?;
+    // Named MessagePack emits many tiny writes, often a byte at a time.
+    // Batch them into bounded chunks, retaining the exact transport bytes.
+    {
+        let mut buffered = std::io::BufWriter::new(Sha256Writer(&mut digest));
+        write_value(&mut buffered)?;
+        buffered.flush().map_err(|error| error.to_string())?;
+    }
     Ok(digest.finalize().into())
 }
 

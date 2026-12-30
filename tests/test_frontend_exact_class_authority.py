@@ -1107,7 +1107,7 @@ obj = Subject()
         _DEFAULT_TARGET_PYTHON_VERSION,
         entry,
         [("program", tmp_path), ("stdlib", _stdlib_root_path())],
-    )
+    ).filesystem
     assert graph is not None
     (selected,) = graph.entries
     assert selected.module is not None
