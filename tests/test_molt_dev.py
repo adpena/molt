@@ -6678,7 +6678,10 @@ def test_idle_receipts_and_gate_logs_retire_together_in_daily_gc(tmp_path):
     assert (receipts / "recent.gates.d/run/gate-001.stderr.log").is_file()
 
 
-def test_gate_receipts_stay_under_a_live_try_that_holds_no_integration_lock(
+# The name is old: the try's own lease keeps the receipts now, and the test
+# shows that the integration lock is free. A landing reads a new name as a
+# lost pass.
+def test_gate_receipts_stay_while_the_integration_lock_is_held(
     tmp_path: Path,
 ) -> None:
     from tools import disk_guard
