@@ -1080,6 +1080,8 @@ native length, subscript, numeric, call, subclass, retirement, equality-reentry 
 buffer lifetime consumers;
 scheduled_foreign_future_reset_invokes_native_setter_once covers scheduling's
 marker consumer. These sources are proof selectors, not a support claim.
+native_subclass.py in the same directory covers Python classes over C types:
+copy, pickle, operators, state, single dispatch, layout and a variable-size base.
 
 Descriptors found by native lookup use the same semantic boundary: managed
 values bind and mutate through the runtime's live descriptor protocol; genuinely

@@ -101,10 +101,186 @@ static PyObject *slot_type(PyObject *module, PyObject *unused) {
     return PyType_FromSpec(&spec);
 }
 
+/* Bases for native_subclass.py. Each has the storage or the slots that one
+ * rule of a Python class over a C type reads. */
+static PyTypeObject Plain_Type = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "attribute_mutation_probe.Plain",
+    .tp_basicsize = sizeof(PyObject),
+    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_new = PyType_GenericNew,
+};
+
+static PyObject *number_add(PyObject *left, PyObject *right) {
+    if (PyLong_Check(left) || PyLong_Check(right)) return PyUnicode_FromString("nb_add");
+    Py_RETURN_NOTIMPLEMENTED;
+}
+
+static PyNumberMethods number_methods = {.nb_add = number_add};
+
+static PyTypeObject Number_Type = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "attribute_mutation_probe.Number",
+    .tp_basicsize = sizeof(PyObject),
+    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_new = PyType_GenericNew,
+    .tp_as_number = &number_methods,
+};
+
+static PyObject *joined_concat(PyObject *self, PyObject *other) {
+    return PyUnicode_FromString("sq_concat");
+}
+
+static PyObject *joined_repeat(PyObject *self, Py_ssize_t count) {
+    return PyUnicode_FromFormat("sq_repeat %zd", count);
+}
+
+static PySequenceMethods joined_methods = {
+    .sq_concat = joined_concat,
+    .sq_repeat = joined_repeat,
+};
+
+static PyTypeObject Joined_Type = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "attribute_mutation_probe.Joined",
+    .tp_basicsize = sizeof(PyObject),
+    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_new = PyType_GenericNew,
+    .tp_as_sequence = &joined_methods,
+};
+
+/* A variable-size type that the collector tracks. */
+typedef struct {
+    PyObject_VAR_HEAD
+    PyObject *items[1];
+} Vector;
+
+static PyObject *vector_new(PyTypeObject *type, PyObject *args, PyObject *kwargs) {
+    Py_ssize_t count = PyTuple_GET_SIZE(args);
+    Vector *self = (Vector *)type->tp_alloc(type, count);
+    if (!self) return NULL;
+    for (Py_ssize_t index = 0; index < count; index++)
+        self->items[index] = Py_NewRef(PyTuple_GET_ITEM(args, index));
+    return (PyObject *)self;
+}
+
+static int vector_traverse(Vector *self, visitproc visit, void *arg) {
+    for (Py_ssize_t index = 0; index < Py_SIZE(self); index++) Py_VISIT(self->items[index]);
+    return 0;
+}
+
+static int vector_clear(Vector *self) {
+    for (Py_ssize_t index = 0; index < Py_SIZE(self); index++) Py_CLEAR(self->items[index]);
+    return 0;
+}
+
+static void vector_dealloc(Vector *self) {
+    PyObject_GC_UnTrack(self);
+    vector_clear(self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
+}
+
+static Py_ssize_t vector_length(PyObject *self) { return Py_SIZE(self); }
+
+static PyObject *vector_item(PyObject *self, Py_ssize_t index) {
+    if (index < 0 || index >= Py_SIZE(self)) {
+        PyErr_SetString(PyExc_IndexError, "vector index out of range");
+        return NULL;
+    }
+    return Py_NewRef(((Vector *)self)->items[index]);
+}
+
+static PySequenceMethods vector_methods = {
+    .sq_length = vector_length,
+    .sq_item = vector_item,
+};
+
+static PyTypeObject Vector_Type = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "attribute_mutation_probe.Vector",
+    .tp_basicsize = offsetof(Vector, items),
+    .tp_itemsize = sizeof(PyObject *),
+    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
+    .tp_new = vector_new,
+    .tp_dealloc = (destructor)vector_dealloc,
+    .tp_traverse = (traverseproc)vector_traverse,
+    .tp_clear = (inquiry)vector_clear,
+    .tp_as_sequence = &vector_methods,
+};
+
+/* A heap type whose instances keep `__dict__` before the head. */
+static int managed_traverse(PyObject *self, visitproc visit, void *arg) {
+    Py_VISIT(Py_TYPE(self));
+#if PY_VERSION_HEX < 0x030D0000
+    return _PyObject_VisitManagedDict(self, visit, arg);
+#else
+    return PyObject_VisitManagedDict(self, visit, arg);
+#endif
+}
+
+static int managed_clear(PyObject *self) {
+#if PY_VERSION_HEX < 0x030D0000
+    _PyObject_ClearManagedDict(self);
+#else
+    PyObject_ClearManagedDict(self);
+#endif
+    return 0;
+}
+
+static void managed_dealloc(PyObject *self) {
+    PyTypeObject *type = Py_TYPE(self);
+    PyObject_GC_UnTrack(self);
+    managed_clear(self);
+    type->tp_free(self);
+    Py_DECREF(type);
+}
+
+static PyObject *managed_type(PyObject *module, PyObject *unused) {
+    PyType_Slot slots[] = {
+        {Py_tp_new, PyType_GenericNew},
+        {Py_tp_traverse, managed_traverse},
+        {Py_tp_clear, managed_clear},
+        {Py_tp_dealloc, managed_dealloc},
+        {0, NULL}
+    };
+    PyType_Spec spec = {"attribute_mutation_probe.Managed", sizeof(PyObject), 0,
+                        Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC |
+                            Py_TPFLAGS_MANAGED_DICT,
+                        slots};
+    return PyType_FromSpec(&spec);
+}
+
+/* A C subtype of `base` whose own field follows the struct of `base`. */
+static PyObject *widen(PyObject *module, PyObject *base) {
+    if (!PyType_Check(base)) {
+        PyErr_SetString(PyExc_TypeError, "expected type");
+        return NULL;
+    }
+    PyType_Slot slots[] = {{0, NULL}};
+    Py_ssize_t size = ((PyTypeObject *)base)->tp_basicsize + (Py_ssize_t)sizeof(void *);
+    PyType_Spec spec = {"attribute_mutation_probe.Wide", (int)size, 0,
+                        Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE, slots};
+    return PyType_FromSpecWithBases(&spec, base);
+}
+
+/* Fill the last word of the struct, and say whether it holds that value. */
+static PyObject *fill_field(PyObject *module, PyObject *object) {
+    char *end = (char *)object + Py_TYPE(object)->tp_basicsize;
+    memset(end - sizeof(void *), 0xA5, sizeof(void *));
+    Py_RETURN_NONE;
+}
+
+static PyObject *field_intact(PyObject *module, PyObject *object) {
+    char expected[sizeof(void *)];
+    memset(expected, 0xA5, sizeof(expected));
+    char *end = (char *)object + Py_TYPE(object)->tp_basicsize;
+    return PyBool_FromLong(memcmp(end - sizeof(void *), expected, sizeof(expected)) == 0);
+}
+
 static int watcher_id = -1;
 static Py_ssize_t watcher_calls = 0;
 
-static int watch_callback(PyObject *type) {
+static int watch_callback(PyTypeObject *type) {
     watcher_calls++;
     return 0;
 }
@@ -170,6 +346,10 @@ static PyMethodDef methods[] = {
     {"watch_state", watch_state, METH_O, NULL},
     {"watch_stop", watch_stop, METH_O, NULL},
     {"slot_type", slot_type, METH_NOARGS, NULL},
+    {"managed_type", managed_type, METH_NOARGS, NULL},
+    {"widen", widen, METH_O, NULL},
+    {"fill_field", fill_field, METH_O, NULL},
+    {"field_intact", field_intact, METH_O, NULL},
     {"raw_set", raw_set, METH_VARARGS, NULL},
     {"raw_delete", raw_delete, METH_VARARGS, NULL},
     {"counts", counts, METH_O, NULL},
@@ -185,9 +365,13 @@ PyMODINIT_FUNC PyInit_attribute_mutation_probe(void) {
     if (PyType_Ready(&Probe_Type) < 0) return NULL;
     PyObject *module = PyModule_Create(&definition);
     if (!module) return NULL;
-    if (PyModule_AddObjectRef(module, "Probe", (PyObject *)&Probe_Type) < 0) {
-        Py_DECREF(module);
-        return NULL;
+    PyTypeObject *types[] = {&Probe_Type, &Plain_Type, &Number_Type, &Joined_Type,
+                             &Vector_Type};
+    for (size_t index = 0; index < sizeof(types) / sizeof(types[0]); index++) {
+        if (PyModule_AddType(module, types[index]) < 0) {
+            Py_DECREF(module);
+            return NULL;
+        }
     }
     return module;
 }
