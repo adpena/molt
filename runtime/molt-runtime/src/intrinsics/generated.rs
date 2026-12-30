@@ -2774,7 +2774,7 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     IntrinsicSpec {
         name: "molt_compile_builtin",
         symbol: "molt_compile_builtin",
-        arity: 6,
+        arity: 8,
         defaults: &[],
         public: Some(super::public_objects_generated::PublicObjectId::CompileBuiltin),
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_compile_builtin),

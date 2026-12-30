@@ -864,6 +864,8 @@ pub(crate) fn molt_compile_builtin_attached_body(
     flags_bits: u64,
     dont_inherit_bits: u64,
     optimize_bits: u64,
+    module_bits: u64,
+    feature_version_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         let filename = match string_obj_to_owned(obj_from_bits(filename_bits)) {
@@ -886,13 +888,6 @@ pub(crate) fn molt_compile_builtin_attached_body(
                 );
             }
         };
-        if mode != "exec" && mode != "eval" && mode != "single" {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::ValueError,
-                "compile() mode must be 'exec', 'eval' or 'single'",
-            );
-        }
         if to_i64(obj_from_bits(flags_bits)).is_none() {
             return raise_exception::<_>(_py, BuiltinExc::TypeError, "compile() arg 4 must be int");
         }
@@ -901,6 +896,33 @@ pub(crate) fn molt_compile_builtin_attached_body(
         }
         if to_i64(obj_from_bits(optimize_bits)).is_none() {
             return raise_exception::<_>(_py, BuiltinExc::TypeError, "compile() arg 6 must be int");
+        }
+        // `module` names the module for syntax warnings, which `compile` does
+        // not give. `_feature_version` acts only with the flag for an AST.
+        let module = obj_from_bits(module_bits);
+        if !module.is_none()
+            && !module
+                .as_ptr()
+                .is_some_and(|ptr| unsafe { object_type_id(ptr) } == TYPE_ID_STRING)
+        {
+            let message = format!(
+                "compile() argument 'module' must be str or None, not {}",
+                type_name(_py, module)
+            );
+            return raise_exception::<_>(_py, BuiltinExc::TypeError, &message);
+        }
+        let feature_version =
+            crate::builtins::numbers::index_from_object(_py, feature_version_bits);
+        if exception_pending(_py) {
+            return MoltObject::none().bits();
+        }
+        dec_ref_bits(_py, feature_version);
+        if mode != "exec" && mode != "eval" && mode != "single" {
+            return raise_exception::<_>(
+                _py,
+                BuiltinExc::ValueError,
+                "compile() mode must be 'exec', 'eval' or 'single'",
+            );
         }
         // CPython reads the source after it has checked every other argument.
         let source = match compile_source_text(_py, source_bits) {

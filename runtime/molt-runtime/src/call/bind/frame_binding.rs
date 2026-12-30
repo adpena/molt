@@ -796,6 +796,8 @@ unsafe fn bind_python_frame<'a, 'py>(
                     .iter()
                     .copied()
                     .enumerate()
+                    // None marks a keyword that the target version lacks.
+                    .filter(|&(_, name)| !obj_from_bits(name).is_none())
                     .map(|(i, name)| (layout.keyword_only_slot(i), name)),
             );
             let mut matched = parameters
@@ -923,6 +925,18 @@ unsafe fn bind_python_frame<'a, 'py>(
                 let name = crate::format_obj_str(_py, obj_from_bits(name));
                 if exception_pending(_py) {
                     return Err(MoltObject::none().bits());
+                }
+                // To 3.12 the argument parser of C functions has its own text.
+                let native =
+                    crate::builtins::functions::native_callable::NativeCallableKind::from_class(
+                        _py,
+                        type_of_bits(_py, MoltObject::from_ptr(func_ptr).bits()),
+                    )
+                    .is_some();
+                if native && !crate::object::ops_sys::runtime_target_at_least(_py, 3, 13) {
+                    let message =
+                        format!("'{name}' is an invalid keyword argument for {function}()");
+                    return Err(raise_exception::<_>(_py, BuiltinExc::TypeError, &message));
                 }
                 let message = match suggestion {
                     Some(suggestion) => format!(

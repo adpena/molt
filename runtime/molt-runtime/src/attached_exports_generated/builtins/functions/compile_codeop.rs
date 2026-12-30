@@ -9,6 +9,8 @@ pub unsafe extern "C" fn molt_compile_builtin(
     flags_bits: u64,
     dont_inherit_bits: u64,
     optimize_bits: u64,
+    module_bits: u64,
+    feature_version_bits: u64,
 ) -> u64 {
     molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_compile_builtin);
     let _py: &crate::PyToken<'_> =
@@ -21,6 +23,8 @@ pub unsafe extern "C" fn molt_compile_builtin(
         flags_bits,
         dont_inherit_bits,
         optimize_bits,
+        module_bits,
+        feature_version_bits,
     )
 }
 #[unsafe(export_name = "molt_codeop_compile__molt_context_b975588d9db84349")]

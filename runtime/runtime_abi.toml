@@ -4996,9 +4996,9 @@ callable_arity = 1
 
 [[import]]
 name = "compile_builtin"
-type = 8
+type = 22
 runtime_name = "molt_compile_builtin"
-callable_arity = 6
+callable_arity = 8
 
 [[import]]
 name = "eval_builtin"

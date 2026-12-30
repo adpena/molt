@@ -1011,7 +1011,7 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_socket_sendfile": ("molt_socket_sendfile", 4),
     "molt_socket_sethostname": ("molt_socket_sethostname", 1),
     "molt_socket_sendmsg_afalg": ("molt_socket_sendmsg_afalg", 6),
-    "molt_compile_builtin": ("molt_compile_builtin", 6),
+    "molt_compile_builtin": ("molt_compile_builtin", 8),
     "molt_eval_builtin": ("molt_eval_builtin", 3),
     "molt_exec_builtin": ("molt_exec_builtin", 4),
     "molt_codeop_compile": ("molt_codeop_compile", 5),
@@ -2412,7 +2412,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_urllib_request_open": ("socketserver",),
 }
 RUNTIME_ROOTS_FINGERPRINT = 0xbc882397c0bb89a1
-INTRINSIC_MANIFEST_FINGERPRINT = 0x676596523b33af74
+INTRINSIC_MANIFEST_FINGERPRINT = 0x93d5dc5090971601
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

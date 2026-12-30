@@ -31,6 +31,20 @@ class BuiltinBindingPolicy(IntEnum):
 
 
 @dataclass(frozen=True)
+class AddedKeyword:
+    """A keyword-only parameter that CPython added after 3.12.
+
+    Every version calls the same runtime entry. Before ``since_minor`` the
+    parameter has no name, so a call cannot give it and it takes its default.
+    """
+
+    name: str
+    since_minor: int
+    # The text signature of the versions without the parameter.
+    text_signature_before: str
+
+
+@dataclass(frozen=True)
 class BuiltinFuncSpec:
     runtime: str
     params: tuple[str, ...]
@@ -44,6 +58,7 @@ class BuiltinFuncSpec:
     text_signature: str | None = None
     # Set when every positional parameter is positional-only before 3.13.
     text_signature_312: str | None = None
+    added_keyword: AddedKeyword | None = None
 
     @property
     def module(self) -> str:
@@ -260,7 +275,14 @@ _BUILTIN_FUNC_SIGNATURES: tuple[BuiltinFuncSpec, ...] = (
             "dont_inherit",
             "optimize",
         ),
-        text_signature="($module, /, source, filename, mode, flags=0,\n        dont_inherit=False, optimize=-1, *, _feature_version=-1)",
+        kwonly_params=("module", "_feature_version"),
+        kw_defaults=(ast.Constant(None), ast.Constant(-1)),
+        text_signature="($module, /, source, filename, mode, flags=0,\n        dont_inherit=False, optimize=-1, *, module=None,\n        _feature_version=-1)",
+        added_keyword=AddedKeyword(
+            "module",
+            since_minor=15,
+            text_signature_before="($module, /, source, filename, mode, flags=0,\n        dont_inherit=False, optimize=-1, *, _feature_version=-1)",
+        ),
     ),
     BuiltinFuncSpec(
         "molt_eval_builtin",
@@ -447,6 +469,7 @@ def builtin_func_declared_arity(spec: BuiltinFuncSpec) -> int:
 
 
 __all__ = [
+    "AddedKeyword",
     "BUILTIN_CLASS_SIGNATURES",
     "BuiltinClassSignature",
     "ClassOverload",

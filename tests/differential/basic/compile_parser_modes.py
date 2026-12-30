@@ -76,3 +76,20 @@ for args, kwargs in [
         print("compile-refusal", True)
     else:
         print("compile-refusal", False)
+
+# 3.15 added the keyword `module`; each earlier version refuses it.
+print("compile-signature", builtins.compile.__text_signature__)
+for kwargs in [
+    {"_feature_version": -1},
+    {"module": "pkg.leaf"},
+    {"module": None},
+    {"module": 1},
+    {"modul": "pkg.leaf"},
+    {None: "pkg.leaf"},
+]:
+    try:
+        code = selected("1", "x", "eval", **kwargs)
+    except TypeError as error:
+        print("compile-keyword", kwargs, error)
+    else:
+        print("compile-keyword", kwargs, code.co_name)
