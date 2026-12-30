@@ -688,6 +688,16 @@ takes from them, on each run.
   service limit of 12 hours (`ORPHANED_RUN_AGE`, the unit's `RuntimeMaxSec`)
   ends its run. No shorter bound exists. The wait line, every 60 s, and the
   run's phase record name each waiting try, its arrival and its CPUs.
+- The two Molt build slots of the host (`_MAX_CONCURRENT_BUILDS`,
+  `src/molt/cli/cargo_execution.py`). The class rule kept development builds
+  away from a try. Now two development gates can hold both slots, and a try's
+  gate waits for one inside its lease. The try's 5,400 s run budget and the
+  gate's own timeout pay for that wait. It is no deadlock: the holder has its
+  lease and goes on. The rule that takes a try's wait for the host out of its
+  run budget does not cover it. `TryRunClock` counts time as wait only while
+  the whole run waits, and the run's executor reports that. Here one `molt
+  build` inside one gate waits, and the other gates of the block run on.
+  Slice 7 removes the cost: a lease already bounds each build, so the slots go.
 
 ### Open, not measured, and decided against
 
