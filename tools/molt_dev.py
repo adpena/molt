@@ -1652,6 +1652,7 @@ def _integrate_exclusive(
         needs_comparison,
     )
     from tools.molt_dev_policy import FAST_LANDING_BUDGET
+    from tools.molt_dev_try_run import TryPhase, TryRunClock
     from tools.cross_run import FarmPurpose
     from tools.trunk_landing import farm_platform
 
@@ -1660,7 +1661,10 @@ def _integrate_exclusive(
 
     recent_failures = recent_postsubmit_failures(queue_paths(repo))
     keep_going = needs_comparison(git, upstream_before)
-    comparison_start = time.monotonic()
+    # This batch runs its candidate here, so its whole time is run time. The
+    # base replay adds its own arms, whose farm waits stay outside the budget.
+    comparison = TryRunClock("red landing comparison", FAST_LANDING_BUDGET.seconds)
+    comparison.arm("candidate batch").report(TryPhase.RUNNING)
     evidence_roots: list[tuple[Path, str | None]] = []
     policy, config, touched, gate_cmds, matched_rules = select_landing_gates(
         git,
@@ -1910,8 +1914,7 @@ def _integrate_exclusive(
                     outputs=evidence_roots,
                     incomplete=bool(unproved) or bool(failures) != bool(failed_gates),
                     advanced=advanced.is_set,
-                    remaining_seconds=FAST_LANDING_BUDGET.seconds
-                    - (time.monotonic() - comparison_start),
+                    clock=comparison,
                 )
             if decision.outcome is not Outcome.LANDED:
                 (failures if failures else unproved).append(decision.detail)

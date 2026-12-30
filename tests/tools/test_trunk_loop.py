@@ -19,6 +19,13 @@ from tests.process_guard_common import (
     start_owned_test_process,
 )
 from tools import cross_run, trunk_loop
+from tools.molt_dev_try_run import (
+    PHASE_RECORD,
+    PhaseObservation,
+    PhaseRecord,
+    TryPhase,
+    TryRunClock,
+)
 
 CELLS = ("portability.queue.linux",)
 
@@ -478,13 +485,17 @@ def test_lima_reservation_excludes_local_cargo_until_run_closure(
             assert wait_s == 0
             assert fence_nonce == nonce and stage == record["stage"]
             if closure in {"corrupt-results", "mismatched-terminal"}:
-                return False, {
-                    "run_id": first if closure == "corrupt-results" else second,
-                    "commit": record["commit"],
-                    "archive_sha256": "1" * 64,
-                    "status": "infrastructure",
-                }
-            return False, None
+                return (
+                    False,
+                    {
+                        "run_id": first if closure == "corrupt-results" else second,
+                        "commit": record["commit"],
+                        "archive_sha256": "1" * 64,
+                        "status": "infrastructure",
+                    },
+                    None,
+                )
+            return False, None, None
 
         host = SimpleNamespace(os=cross_run.HostOS.LINUX, name="lima")
         transport = SimpleNamespace(pull=lambda _remote, _local: None)
@@ -1358,7 +1369,9 @@ def test_cancel_closes_the_owned_service_when_the_terminal_archive_is_unusable(
         remote_archive.write_bytes(b"corrupt result")
     if archive != "malformed-terminal":
         monkeypatch.setattr(
-            trunk_loop, "observe_farm_service", lambda *_a, **_kw: (False, terminal)
+            trunk_loop,
+            "observe_farm_service",
+            lambda *_a, **_kw: (False, terminal, None),
         )
         monkeypatch.setattr(trunk_loop, "observe", lambda *_a: (None, terminal))
     with pytest.raises(ValueError, match="missing|digest mismatch|property name"):
@@ -1399,8 +1412,12 @@ def test_an_attached_farm_collector_acts_on_the_cancel_record(
     monkeypatch.setattr(trunk_loop, "record_host", lambda _record: host)
 
     def observe(
-        _transport: cross_run.SSHTransport, stage: object, *, wait_s: int
-    ) -> tuple[bool, None]:
+        _transport: cross_run.SSHTransport,
+        stage: object,
+        *,
+        wait_s: int,
+        **_kwargs: object,
+    ) -> tuple[bool, None, None]:
         assert stage == "/owned/stage"
         assert wait_s > 0
         assert trunk_loop.lease_state(record_path) is trunk_loop.LeaseState.HELD
@@ -1415,7 +1432,7 @@ def test_an_attached_farm_collector_acts_on_the_cancel_record(
         )
         with pytest.raises(RuntimeError, match="another process holds collector.lock"):
             trunk_loop.collect(record_path, wait=False)
-        return True, None
+        return True, None, None
 
     def stop(
         _host: cross_run.Host,
@@ -1554,12 +1571,94 @@ def test_prepare_checkouts_batches_git_and_stops_on_failure(
         assert len(commands) == 2
 
 
+@pytest.mark.parametrize(
+    ("waited", "ran", "ended"),
+    [
+        (7200, 5399, None),
+        (7200, 5401, TryPhase.RUNNING),
+        (trunk_loop.WORKER_SLOT_WAIT_S + 1, 0, TryPhase.WAITING),
+    ],
+)
+def test_a_try_spends_its_budget_only_after_the_host_admits_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    waited: int,
+    ran: int,
+    ended: TryPhase | None,
+) -> None:
+    """2026-12-30: a landing's queue behind a worker run spent its 5,400 s."""
+    now = [0.0]
+    clock = TryRunClock("landing", 5400, lambda: now[0])
+    holder = "trunk-worker.0.lock (exec pid 42)"
+
+    def phase(value: TryPhase, holder: str = "") -> PhaseObservation:
+        return PhaseObservation(f"{value} {holder}", value, holder)
+
+    # Each read of the service, and the seconds that pass after it.
+    reads = [
+        (None, phase(TryPhase.WAITING, holder), waited),
+        (None, phase(TryPhase.ADMITTED), 0),
+        (None, phase(TryPhase.RUNNING), ran),
+        ({"commit": "other", "run_id": "r"}, None, 0),
+    ]
+
+    def observe(*_args: object, **_kwargs: object) -> trunk_loop.FarmObservation:
+        terminal, seen, seconds = reads.pop(0)
+        observation = trunk_loop.FarmObservation(terminal is None, terminal, seen)
+        after[0] = seconds
+        return observation
+
+    after = [0]
+    report = trunk_loop.RunLimit.report
+
+    def reported(limit: trunk_loop.RunLimit, value: TryPhase, holder: str = "") -> None:
+        report(limit, value, holder)
+        now[0] += after[0]
+
+    monkeypatch.setattr(trunk_loop, "observe_farm_service", observe)
+    monkeypatch.setattr(trunk_loop.RunLimit, "report", reported)
+    host = SimpleNamespace(name="farm", os=cross_run.HostOS.LINUX)
+    monkeypatch.setattr(trunk_loop, "transfer_for_record", lambda _record: (host, None))
+    record = {"run_id": "r", "commit": "c", "stage": "/owned", "launcher_pid": 1}
+    record_path = tmp_path / "run.json"
+    trunk_loop.write_json(record_path, record)
+    # A run that keeps its time reaches its terminal record, which this
+    # fixture makes foreign. A run past a bound is stopped before that read.
+    outcome = trunk_loop.ResultRefused if ended is None else trunk_loop.RunSuperseded
+    with clock.arm("candidate farm run 1") as arm, pytest.raises(outcome):
+        trunk_loop._collect_live(
+            record_path, record, wait=True, limit=trunk_loop.RunLimit(arm=arm)
+        )
+    assert clock.ended() is ended
+    receipt = clock.record()
+    assert receipt is not None
+    assert (receipt["waited_seconds"], receipt["ran_seconds"]) == (waited, ran)
+    assert receipt["waits"] == [
+        {"run": "candidate farm run 1", "holder": holder, "seconds": waited}
+    ]
+
+
+def test_the_queue_of_one_arm_hides_no_run_of_another() -> None:
+    now = [0.0]
+    clock = TryRunClock("landing", 100, lambda: now[0])
+    candidate, base = clock.arm("candidate"), clock.arm("base")
+    now[0] = 30
+    candidate.report(TryPhase.RUNNING)
+    now[0] = 129
+    assert clock.ended() is None
+    now[0] = 130
+    assert clock.ended() is TryPhase.RUNNING
+    # The base's later phase cannot clear a bound already reached.
+    with candidate, base:
+        pass
+    assert clock.ended() is TryPhase.RUNNING
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX farm shell")
 @pytest.mark.parametrize("admit_already_closed", [False, True])
 def test_cancel_requires_the_owned_service_before_sending_a_stop(
     tmp_path: Path,
     admit_already_closed: bool,
-    capsys: pytest.CaptureFixture[str],
 ) -> None:
     import shlex
 
@@ -1610,29 +1709,22 @@ def test_cancel_requires_the_owned_service_before_sending_a_stop(
     transport.execution_dir = str(stage)
     record = {"stage": str(stage), "nonce": nonce}
     description.write_text("active", encoding="ascii")
-    notice = "farm wait: trunk-worker.queue for trunk-worker.lock (exec pid 42)"
-    log = stage / "worker.log"
-    log.write_text(notice + "\n", encoding="ascii")
-    assert trunk_loop.observe_farm_service(transport, str(stage), wait_s=0) == (
-        True,
-        None,
+    phases = PhaseRecord(stage / PHASE_RECORD)
+    unreported = trunk_loop.observe_farm_service(transport, str(stage), wait_s=0)
+    assert unreported == (True, None, None)
+    # A changed phase ends the host-side wait at once; the last one does not.
+    phases.report(TryPhase.WAITING, "trunk-worker.lock (exec pid 42)")
+    queued = trunk_loop.observe_farm_service(transport, str(stage), wait_s=50)
+    assert queued.phase is not None and queued.phase.phase is TryPhase.WAITING
+    assert queued.phase.holder == "trunk-worker.lock (exec pid 42)"
+    phases.report(TryPhase.RUNNING, "")
+    running = trunk_loop.observe_farm_service(
+        transport, str(stage), wait_s=50, known=queued.phase
     )
-    assert notice in capsys.readouterr().out
-    (stage / "landing").mkdir()
-    run_log = stage / "landing/run.log"
-    line = "host-work: precheck waits for product (pid 42) on development.queue"
-    run_log.write_text(line + "\n", encoding="ascii")
-    assert trunk_loop.observe_farm_service(transport, str(stage), wait_s=0) == (
-        True,
-        None,
+    assert running.phase is not None and running.phase.phase is TryPhase.RUNNING
+    assert running == trunk_loop.observe_farm_service(
+        transport, str(stage), wait_s=0, known=running.phase
     )
-    assert line in capsys.readouterr().out
-    run_log.write_text(line + "\nstarted gate\n", encoding="ascii")
-    assert trunk_loop.observe_farm_service(transport, str(stage), wait_s=0) == (
-        True,
-        None,
-    )
-    assert not capsys.readouterr().out
     description.write_text("ambiguous service", encoding="ascii")
     with pytest.raises(subprocess.CalledProcessError):
         trunk_loop.stop_farm_service(

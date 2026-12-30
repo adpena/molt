@@ -54,6 +54,12 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, assert_never
 from tools import harness_memory_guard, proof_executor, proof_receipts
 from tools.driver_errors import CandidateFailure, DriverError, GateFailure  # noqa: E402
 from tools.molt_dev_common import _say, _warn  # noqa: E402
+from tools.molt_dev_try_run import (
+    ReportPhase,
+    TryPhase,
+    TryRunClock,
+    ignore_phase,
+)
 from tools.proof_command_argv import pytest_timing_options, with_pytest_options
 
 if TYPE_CHECKING:
@@ -94,7 +100,8 @@ class CancelReason(StrEnum):
     """Why a runtime's owner stops its gates; each owner names its own."""
 
     UPSTREAM_ADVANCED = "landing gates cancelled after upstream advanced"
-    # The lane precheck's try run reached its budget (PRECHECK_BUDGET).
+    # The lane precheck's try run reached its run budget or its wait bound
+    # (`TryRunClock.ended` names which).
     PRECHECK_BUDGET = "the precheck try run reached its budget"
     # Postsubmit's farm share raised, so its local share stops.
     FARM_SHARE_STOPPED = "postsubmit's farm share stopped its local share"
@@ -417,27 +424,6 @@ def gate_failure_report(outcome: GateOutcome, record: Mapping[str, str]) -> str:
     return "".join(parts)
 
 
-@dataclass
-class TryRunClock:
-    """Tracks the execution budget across separately admitted gate groups."""
-
-    label: str
-    seconds: float
-    clock: Callable[[], float] = time.monotonic
-    bound_admission: bool = False
-    started: float = field(init=False)
-    waited: float = field(init=False, default=0.0)
-
-    def __post_init__(self) -> None:
-        self.started = self.clock()
-
-    def elapsed(self) -> float:
-        return self.clock() - self.started - self.waited
-
-    def expired(self) -> bool:
-        return self.elapsed() >= self.seconds
-
-
 def gate_logs(gate: SelectedGate, stdout: Path) -> dict[str, Path]:
     """The pass cache carries the differential writer's rows with its log."""
     logs = {"stdout.log": stdout}
@@ -552,6 +538,8 @@ class GateRuntime:
     work_class: HostWorkClass | None = None
     observations: Mapping[SelectedGate, GateObservation] = field(default_factory=dict)
     try_run: TryRunClock | None = None
+    # Where this run's owner learns that it waits, and for whom.
+    report_phase: ReportPhase = ignore_phase
     admission_timeout: float | None = None
     # A presubmit run with no try-run clock holds the host's integration
     # slot; a farm run for another purpose (`FarmPurpose`) does not.
@@ -1631,6 +1619,7 @@ def run_selected_gates(
     """
     from molt.default_paths import run_workspace
 
+    runtime.report_phase(TryPhase.RUNNING, "")
     if keep_going:
         runtime = replace(
             runtime, observation_commit=runtime.source_identity().get("commit")
@@ -1980,6 +1969,7 @@ def _run_heavy_batches(
                     f"red landing host admission reached its {limit:g} s deadline"
                 )
 
+        runtime.report_phase(TryPhase.WAITING, "the host's gate lease")
         with host_capacity.host_work_slot(
             host_capacity.host_work_dir(runtime.repo),
             label=try_run.label
@@ -2003,20 +1993,17 @@ def _run_heavy_batches(
             observe_budget=_postsubmit_budget if postsubmit else None,
             check_wait=(
                 check_wait
-                if postsubmit
-                or deadline is not None
-                or (try_run is not None and try_run.bound_admission)
+                if postsubmit or deadline is not None or try_run is not None
                 else None
             ),
+            on_wait=lambda holder: runtime.report_phase(TryPhase.WAITING, holder),
         ) as admission:
-            if try_run is not None:
-                if not try_run.bound_admission:
-                    try_run.waited += admission.waited_seconds
-                if admission.waited_seconds >= 1:
-                    runtime.say(
-                        "    host-work: try-run gate group admitted after "
-                        f"{admission.waited_seconds:.0f} s"
-                    )
+            runtime.report_phase(TryPhase.RUNNING, "")
+            if try_run is not None and admission.waited_seconds >= 1:
+                runtime.say(
+                    "    host-work: try-run gate group admitted after "
+                    f"{admission.waited_seconds:.0f} s"
+                )
             admitted = replace(
                 runtime, host_lease=admission.lease or runtime.host_lease
             )

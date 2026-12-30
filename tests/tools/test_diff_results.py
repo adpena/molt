@@ -101,6 +101,7 @@ def test_keyed_rows_hold_the_landing_rule(
         changed_differential_gate,
     )
     from tools.molt_dev_precheck import GateRun, PrecheckResult
+    from tools.molt_dev_try_run import TryRunClock
 
     program = tmp_path / "p.py"
     program.write_text("print(1)\n", encoding="utf-8")
@@ -160,7 +161,12 @@ def test_keyed_rows_hold_the_landing_rule(
     gate = changed_differential_gate(("a.py", "b.py", "c.py"), LandingMode.PRESUBMIT)
     run = GateRun("try-run", tmp_path, (gate,))
     precheck = PrecheckResult(
-        (gate,), None, FAST_LANDING_BUDGET, (run,), toolchain_root=tmp_path
+        (gate,),
+        None,
+        FAST_LANDING_BUDGET,
+        (run,),
+        toolchain_root=tmp_path,
+        clock=TryRunClock("try", FAST_LANDING_BUDGET.seconds),
     )
     path = gate_logs(gate, run.log(gate))["results.jsonl"]
     path.write_text(

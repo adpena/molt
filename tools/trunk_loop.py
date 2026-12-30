@@ -43,6 +43,17 @@ from tools.import_file import bind_repository_imports  # noqa: E402
 bind_repository_imports(__file__)
 
 from tools.command_execution import CommandExecutor  # noqa: E402
+from tools.molt_dev_try_run import (  # noqa: E402
+    PHASE_RECORD,
+    PLACEMENT_WAIT,
+    WORKER_SLOT_WAIT_S,
+    PhaseObservation,
+    PhaseRecord,
+    ReportPhase,
+    TryArm,
+    TryPhase,
+    ignore_phase,
+)
 from tools.proof_receipts import SourceTreeState  # noqa: E402
 
 _COMMANDS = CommandExecutor(prefix="MOLT_CROSS", repo_root=_REPO_ROOT)
@@ -58,7 +69,6 @@ if TYPE_CHECKING:
     from tools import cross_run
     from tools.proof_plan import CargoTargetAccess
     from tools.molt_dev_policy import SelectedGate
-    from tools.molt_dev_gates import TryRunClock
 
 # v4: the record's host snapshot carries gate_purposes and lima_vm, not
 # default_gate. A controller reads only its own schema's records: another
@@ -71,17 +81,23 @@ class RunLimit:
     """One stop condition across admission, launch and collection."""
 
     superseded: Callable[[], bool] | None = None
-    budget: TryRunClock | None = None
+    # The part of a landing try this run is. Its clock separates the wait for
+    # a busy host from the run.
+    arm: TryArm | None = None
 
     def remaining(self, maximum: float) -> float:
-        if self.budget is None:
+        if self.arm is None:
             return maximum
-        return min(maximum, max(0.0, self.budget.seconds - self.budget.elapsed()))
+        return min(maximum, self.arm.clock.remaining())
 
     def stopped(self) -> bool:
-        return (self.budget is not None and self.budget.expired()) or (
+        return (self.arm is not None and self.arm.clock.expired()) or (
             self.superseded is not None and self.superseded()
         )
+
+    def report(self, phase: TryPhase, holder: str = "") -> None:
+        if self.arm is not None:
+            self.arm.report(phase, holder)
 
 
 class RunState(StrEnum):
@@ -2053,6 +2069,7 @@ def start(
             # Transfer custody before even the first worktree can be created.
             if owner is not None:
                 start_retirement(record_path, inventory_path=args.inventory_path)
+            getattr(args, "limit", RunLimit()).report(TryPhase.WAITING, PLACEMENT_WAIT)
             script = _prepare_launch(
                 args,
                 host,
@@ -2642,17 +2659,27 @@ def lima_launch_lock(stage: str) -> str:
     return f"test ! -L {owner}\nexec 9<{owner}\nflock -x 9\n"
 
 
+class FarmObservation(NamedTuple):
+    """One read of a farm service: whether it lives, how it ended, what it does."""
+
+    alive: bool
+    terminal: dict | None
+    phase: PhaseObservation | None
+
+
 def observe_farm_service(
     transport: cross_run.SSHTransport,
     stage: str,
     *,
     wait_s: int,
     fence_nonce: str | None = None,
-) -> tuple[bool, dict | None]:
-    """Read the Linux cgroup's lifetime and the terminal receipt in one trip."""
+    known: PhaseObservation | None = None,
+) -> FarmObservation:
+    """Read the Linux cgroup's lifetime, the run's phase and the terminal
+    receipt in one trip. The wait ends early when the phase is not ``known``."""
     unit = shlex.quote(farm_service(stage))
-    worker_log = shlex.quote(str(PurePosixPath(stage) / "worker.log"))
-    executor_log = shlex.quote(str(PurePosixPath(stage) / "landing/run.log"))
+    phase = shlex.quote(str(PurePosixPath(stage) / PHASE_RECORD))
+    seen = shlex.quote(known.text if known is not None else "")
     marker = shlex.quote(transport.remote_path(TERMINAL_RECORD))
     fence, close = "", ""
     if fence_nonce is not None:
@@ -2685,25 +2712,20 @@ while :; do
   *) echo "unknown farm service state: $state" >&2; exit 1;;
  esac
  if test "$waited" -ge {int(wait_s)}; then break; fi
+ if test "$(cat {phase} 2>/dev/null || :)" != {seen}; then break; fi
  sleep 1
  waited=$((waited+1))
 done
 printf '%s\\n' "$state"
-# Only the last complete admission line is current. Never stream arbitrary
-# gate output, scan the run log, or reuse a notice from a prior phase.
-log={worker_log}
-if test -e {executor_log}; then log={executor_log}; fi
-if test -r "$log"; then
-    LC_ALL=C tail -c 4096 "$log" 2>/dev/null | tail -n 1 | LC_ALL=C grep -E '^(farm wait: |host-work: .* waits for )' || :
-fi
+cat {phase} 2>/dev/null || :
 """,
         timeout=60 + wait_s,
     )
     state, _, body = reply.partition("\n")
     if state == "terminal":
-        return False, json.loads(body)
+        return FarmObservation(False, json.loads(body), known)
     if state in {"inactive", "failed"}:
-        return False, None
+        return FarmObservation(False, None, known)
     if state in {
         "activating",
         "active",
@@ -2712,9 +2734,10 @@ fi
         "refreshing",
         "maintenance",
     }:
-        if body.strip():
-            print(f"trunk-loop: {farm_service(stage)} {body.strip()}", flush=True)
-        return True, None
+        text = body.strip()
+        return FarmObservation(
+            True, None, PhaseObservation.decode(text) if text else known
+        )
     raise ValueError(f"farm service observation omitted its state: {state!r}")
 
 
@@ -2951,6 +2974,7 @@ def _collect_live(
         else None
     )
     blind_since: float | None = None
+    phase: PhaseObservation | None = None
 
     def check_cancellation() -> None:
         if not record_path.is_file():
@@ -2972,16 +2996,21 @@ def _collect_live(
             try:
                 wait_s = int(limit.remaining(REMOTE_WAIT_S)) if wait else 0
                 if linux:
-                    if fence_nonce is None:
-                        alive, terminal = observe_farm_service(
-                            transport, record["stage"], wait_s=wait_s
-                        )
-                    else:
-                        alive, terminal = observe_farm_service(
-                            transport,
-                            record["stage"],
-                            wait_s=wait_s,
-                            fence_nonce=fence_nonce,
+                    alive, terminal, seen = observe_farm_service(
+                        transport,
+                        record["stage"],
+                        wait_s=wait_s,
+                        fence_nonce=fence_nonce,
+                        known=phase,
+                    )
+                    if seen is not None and seen != phase:
+                        phase = seen
+                        limit.report(phase.phase, phase.holder)
+                        print(
+                            f"trunk-loop: {farm_service(record['stage'])} "
+                            f"{phase.phase}"
+                            + (f" for {phase.holder}" if phase.holder else ""),
+                            flush=True,
                         )
                     current = None
                 else:
@@ -2994,6 +3023,9 @@ def _collect_live(
                         and current is not None
                         and current.identity == launched.identity
                     )
+                    # Only a Linux stage is read for its phase. Elsewhere a
+                    # live worker counts as admitted, never as a wait.
+                    limit.report(TryPhase.ADMITTED)
             except (authorities().HostUnreachable, subprocess.TimeoutExpired) as exc:
                 # An observation only reads, and the run is detached: a failed
                 # round trip says nothing about it (2026-12-08: one dropped SSH
@@ -4431,7 +4463,6 @@ def bind_standard_streams(
 
 
 # A run waits this long for a free worker slot before it reports the host busy.
-WORKER_SLOT_WAIT_S = 3 * 3600
 
 
 RUN_LOCK = "trunk-worker.run.lock"
@@ -4470,6 +4501,7 @@ def _acquire_worker_slot(
     cost_seconds: int = 0,
     retire_idle: Callable[[int], None] = lambda _index: None,
     admission: WorkerAdmission | None = None,
+    report_phase: ReportPhase = ignore_phase,
 ) -> WorkerSlot:
     """Take one of the host's worker locks, waiting for a free one.
 
@@ -4594,6 +4626,7 @@ def _acquire_worker_slot(
                 return result
             if result != previous:
                 print(f"farm wait: {queue} for {result}", flush=True)
+                report_phase(TryPhase.WAITING, result)
                 previous = result
             if time.monotonic() >= deadline:
                 raise FileLockTimeout(
@@ -4690,6 +4723,7 @@ def cell_resources(
     purpose: cross_run.FarmPurpose,
     argv: list[str],
     child: dict[str, str],
+    report_phase: ReportPhase = ignore_phase,
 ) -> Iterator[None]:
     """Own the CPU and memory grant through the proof child's exit.
 
@@ -4711,7 +4745,9 @@ def cell_resources(
         work=purpose.work_class,
         demand=cell_work_demand(command, checkout, host_capacity.execution_cpu_count()),
         say=lambda line: print(line, flush=True),
+        on_wait=lambda holder: report_phase(TryPhase.WAITING, holder),
     ) as admission:
+        report_phase(TryPhase.RUNNING, "")
         lease = admission.lease
         if lease is not None:
             argv.extend(("--cpu-grant", str(lease.cpus)))
@@ -4729,6 +4765,7 @@ def cell_resources(
 
 def worker(record_path: Path) -> int:
     stage = record_path.parent
+    phases = PhaseRecord(stage / PHASE_RECORD)
     # Bind standard streams before loading repository authorities. No
     # PowerShell redirection (which writes UTF-16) and no inherited SSH pipe.
     bind_standard_streams(stage / "worker.log")
@@ -4807,6 +4844,7 @@ def worker(record_path: Path) -> int:
                     label=f"farm landing {record['run_id']}",
                     work=host_capacity.HostWorkClass.INTEGRATION,
                     say=lambda line: print(line, flush=True),
+                    on_wait=lambda holder: phases.report(TryPhase.WAITING, holder),
                 )
             )
         custody = Path(record["host"]["custody_root"])
@@ -4846,6 +4884,7 @@ def worker(record_path: Path) -> int:
                 datetime.fromisoformat(record["created_at"]).timestamp() * 1e9
             ),
             retire_idle=retire_resident if inherited_slot else lambda _index: None,
+            report_phase=phases.report,
         )
         lock = slot.lock
         slot_acquired_at = datetime.now(UTC)
@@ -4862,6 +4901,7 @@ def worker(record_path: Path) -> int:
         # The canonical waiter registers its wait later: on shutdown the
         # child closes before its source use and then this host lease.
         atexit.register(release_host_lock)
+        phases.report(TryPhase.ADMITTED, "")
         if inherited_slot:
             retain_linux_slot(stage, lock)
             write_json(stage / "worker-slot.json", slot.index)
@@ -4975,7 +5015,7 @@ def worker(record_path: Path) -> int:
                     argv.extend(("--reserved-bytes", str(reservation.bytes)))
                 if slot_fd is not None:
                     argv.extend(("--slot-fd", str(slot_fd)))
-            with cell_resources(record, cell, purpose, argv, child):
+            with cell_resources(record, cell, purpose, argv, child, phases.report):
                 write_json(
                     directory / "cmd.json",
                     {

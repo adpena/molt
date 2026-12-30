@@ -588,9 +588,10 @@ Choose the lexicographic minimum in this order.
    budget. On 2026-12-30 landing 201 asked 18 GiB per arm. The idle 25 GB
    guest outranked the 101 GB guest that two worker runs held, and the
    candidate alone used the 5,400 s there. A share whose two arms fit both
-   hosts still takes the free one. The try waits at its executor inside its
-   own budget. A worker run declares no end, so this rank does not bound
-   that wait.
+   hosts still takes the free one. The try waits at its executor outside its
+   run budget, for at most 10,800 s
+   ([Wait and run](landing_queue.md#wait-and-run)). A worker run declares
+   no end, so that bound is what ends the wait.
 3. A CPU and enough memory for the largest one-worker phase beside existing
    grants and the host reserve.
 4. An available target without a writer queue, then a free integration lock
@@ -656,7 +657,7 @@ No filesystem quota or CPU isolation follows from a lease.
 | Child ended | The parent releases its grant when the executor returns. The next reader removes an unlocked grant after a crash. |
 | Service stopped | The service closes its descriptors. The controller collects a terminal result or reports missing evidence. A free slot never proves a pass. |
 
-Placement accounts for incompatible slot holders even before the first batch grant. A precheck can choose another eligible host before binding the pair. During collection the existing service observation reports the latest active queue wait and holder from the worker or executor log.
+Placement accounts for incompatible slot holders even before the first batch grant. A precheck can choose another eligible host before binding the pair. The worker and then its executor write the current phase and the holder it waits for to `try-phase.json`. The service observation reads that record, never a log.
 
 A probe is advisory. The worker holds the service lifetime lock through
 descendant closure, rechecks actual capacity and acquires live CPU and memory

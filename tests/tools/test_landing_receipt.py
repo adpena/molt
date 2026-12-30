@@ -18,6 +18,7 @@ import pytest
 import tools.install_git_hooks as ig
 from tests.process_guard_common import run_guarded_test_process
 from tools import landing_receipt as lr
+from tools.molt_dev_try_run import TryRunClock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PRE_PUSH = next(h for h in ig.HOOKS if h.name == "pre-push" and not h.retired)
@@ -639,6 +640,7 @@ def test_each_split_gate_requires_its_own_replay_host(
             PrecheckBudget(seconds=60),
             tuple(runs),
             toolchain_root=tmp_path,
+            clock=TryRunClock("try", 60),
         )
         return verdicts.compare_selection(
             git,
@@ -652,7 +654,7 @@ def test_each_split_gate_requires_its_own_replay_host(
             outputs=outputs,
             incomplete=False,
             advanced=lambda: False,
-            remaining_seconds=60,
+            clock=TryRunClock("comparison", 60),
             parallel_base=(prior,),
         )
 
@@ -801,6 +803,7 @@ def test_a_replay_that_carries_a_settled_list_still_refuses_a_lost_pass(
             PrecheckBudget(seconds=60),
             (GateRun("try-run", before, (part,)),),
             toolchain_root=tmp_path,
+            clock=TryRunClock("try", 60),
         )
         return verdicts.compare_selection(
             git,
@@ -814,7 +817,7 @@ def test_a_replay_that_carries_a_settled_list_still_refuses_a_lost_pass(
             outputs=[(after, None)],
             incomplete=False,
             advanced=lambda: False,
-            remaining_seconds=60,
+            clock=TryRunClock("comparison", 60),
             parallel_base=(prior,),
         )
 
@@ -872,7 +875,7 @@ def test_a_file_of_an_unanswered_gate_must_keep_its_tests(
             outputs=(),
             incomplete=False,
             advanced=lambda: False,
-            remaining_seconds=60,
+            clock=TryRunClock("comparison", 60),
             unanswered=(
                 SelectedGate(
                     ("python", "-m", "pytest", path), ("python",), try_run=True

@@ -4900,16 +4900,13 @@ def test_development_gate_groups_release_their_host_share(
     from molt import host_capacity
     from tools.molt_dev_policy import LandingMode
     from tools.molt_dev_precheck import GateRun
+    from tools.molt_dev_try_run import TryRunClock, ignore_phase
 
     requests: list[tuple[host_capacity.HostWorkClass, host_capacity.Demand | None]] = []
 
     now = 0.0
     waited = 90.0 if mode == "try-run" else 0.0
-    budget = (
-        molt_dev_gates.TryRunClock("try run", 4.0, lambda: now)
-        if mode == "try-run"
-        else None
-    )
+    budget = TryRunClock("try run", 4.0, lambda: now) if mode == "try-run" else None
     admissions: list[tuple[str, int | None]] = []
     active: host_capacity.Demand | None = None
 
@@ -4990,6 +4987,7 @@ def test_development_gate_groups_release_their_host_share(
         ok=lambda message: None,
         mode=LandingMode.POSTSUBMIT if mode == "postsubmit" else LandingMode.PRESUBMIT,
         try_run=budget,
+        report_phase=budget.arm("host").report if budget else ignore_phase,
         cancelled=budget.expired if budget is not None else lambda: False,
         cancel_reason=molt_dev_gates.CancelReason.PRECHECK_BUDGET,
     )
@@ -5048,7 +5046,21 @@ def test_development_gate_groups_release_their_host_share(
         )
         if budget is not None:
             assert now == 182.0
-            assert budget.elapsed() == 2.0
+            assert budget.record() == {
+                "phase": "running",
+                "bound_reached": False,
+                "waited_seconds": 180.0,
+                "wait_limit_seconds": budget.wait_seconds,
+                "ran_seconds": 2.0,
+                "run_limit_seconds": 4.0,
+                "waits": [
+                    {
+                        "run": "host",
+                        "holder": "the host's gate lease",
+                        "seconds": 180.0,
+                    }
+                ],
+            }
             run = GateRun(mode, runtime.output_dir, (heavy, small), runtime.passed_logs)
             assert [run.log(gate) for gate in run.gates] == [first, second]
             from tools.gate_yield import load_receipts
@@ -10296,6 +10308,7 @@ def test_differential_replay_requires_a_pass_for_each_new_program(
 ) -> None:
     from tools import landing_verdicts as admission
     from tools.molt_dev_policy import LandingMode, changed_differential_gate
+    from tools.molt_dev_try_run import TryRunClock
 
     _, work = origin_and_clone
     git = drv.Git(work)
@@ -10350,7 +10363,7 @@ def test_differential_replay_requires_a_pass_for_each_new_program(
             outputs=[(directory, None)],
             incomplete=False,
             advanced=lambda: False,
-            remaining_seconds=60,
+            clock=TryRunClock("comparison", 60),
         ).outcome
 
     assert verdict("pass") is admission.Outcome.LANDED
@@ -10367,6 +10380,7 @@ def test_base_replay_refuses_toolchain_drift_before_running(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from tools.landing_verdicts import DifferentialChanges, Outcome, compare_selection
+    from tools.molt_dev_try_run import TryRunClock
 
     _, work = origin_and_clone
     counter = tmp_path / "runs"
@@ -10403,7 +10417,7 @@ def test_base_replay_refuses_toolchain_drift_before_running(
         outputs=[],
         incomplete=False,
         advanced=lambda: False,
-        remaining_seconds=60,
+        clock=TryRunClock("comparison", 60),
     )
     assert result.outcome is Outcome.UNDECIDED
     assert "toolchain root mismatch" in result.detail
@@ -10554,6 +10568,7 @@ def test_land_fast_runs_its_try_run_on_the_farm_host_when_set(
     """The scheduler sends the try run to the farm; the static gates,
     the merge, the receipt and the push stay on the Mac."""
     from tools import landing_receipt, trunk_landing
+    from tools.molt_dev_try_run import TryPhase
     from tools.molt_dev_gates import display
 
     _, work = origin_and_clone
@@ -10581,6 +10596,8 @@ def test_land_fast_runs_its_try_run_on_the_farm_host_when_set(
         limit: trunk_landing.RunLimit,
     ) -> trunk_landing.RemoteRun:
         assert not limit.stopped()
+        limit.report(TryPhase.WAITING, "exec pid 42")
+        limit.report(TryPhase.RUNNING)
         assert commit == _git(lane, "rev-parse", "HEAD").stdout.strip()
         sent.extend(display(gate.command) for gate in gates)
         (logs / "gate-001.stdout.log").write_text("ok\n", encoding="utf-8")
@@ -10603,6 +10620,7 @@ def test_land_fast_runs_its_try_run_on_the_farm_host_when_set(
     )
     assert receipt is not None
     assert [gate["phase"] for gate in receipt["gates"]] == ["static", "try-run"]
+    assert receipt["admission"]["phase"] == "running"
 
 
 def test_land_fast_runs_gates_bound_to_this_hosts_cells_here_not_on_the_farm(
@@ -10742,6 +10760,7 @@ def test_land_fast_receipt_reads_counts_from_each_gate_log(
     from tools.molt_dev_land_fast import _receipt_for
     from tools.molt_dev_policy import PRECHECK_BUDGET, SelectedGate
     from tools.molt_dev_precheck import GateRun, PrecheckResult
+    from tools.molt_dev_try_run import TryRunClock
 
     static = SelectedGate("python -m ruff check .", ("python",))
     crates = SelectedGate(
@@ -10769,11 +10788,12 @@ def test_land_fast_receipt_reads_counts_from_each_gate_log(
         (static, crates) if collection_failed else (static, crates, readers),
         None,
         PRECHECK_BUDGET,
-        (
+        clock=TryRunClock("try", PRECHECK_BUDGET.seconds),
+        runs=(
             GateRun("static", tmp_path / "s", (static,)),
             GateRun("try-run", tmp_path / "t", (crates, readers)),
         ),
-        (("python -m ruff check .", 1.5),),
+        seconds=(("python -m ruff check .", 1.5),),
         outside_precheck=(batch,),
         toolchain_root=tmp_path,
     )
@@ -14360,12 +14380,11 @@ def test_red_fast_try_run_releases_unadmitted_cargo_at_deadline(
     from dataclasses import replace
 
     from molt import host_capacity
+    from tools.molt_dev_try_run import TryPhase, TryRunClock
 
     gate = SelectedGate(("cargo", "check"), ("cargo",))
     now = 0.0
-    clock = molt_dev_gates.TryRunClock(
-        "red fast try run", 1.0, lambda: now, bound_admission=True
-    )
+    clock = TryRunClock("red fast try run", 60.0, lambda: now, wait_seconds=1.0)
     state = tmp_path / "host-work"
     observed = host_capacity.HostBudget(
         cpus=8, memory_bytes=64 * 1024**3, available_bytes=1
@@ -14386,12 +14405,14 @@ def test_red_fast_try_run_releases_unadmitted_cargo_at_deadline(
     runtime = replace(
         _heavy_runtime(molt_dev_gates, tmp_path, [gate], unexpected_launch),
         try_run=clock,
+        report_phase=clock.arm("host").report,
         cancelled=clock.expired,
         cancel_reason=molt_dev_gates.CancelReason.PRECHECK_BUDGET,
     )
     with pytest.raises(molt_dev_gates.GateCancellation) as caught:
         molt_dev_gates.run_selected_gates([gate], runtime, [], host_limit=lambda: 1)
     assert caught.value.reason is molt_dev_gates.CancelReason.PRECHECK_BUDGET
+    assert clock.ended() is TryPhase.WAITING
     assert not runtime.passed
     assert not list(state.rglob("*.ticket"))
 
@@ -14535,9 +14556,10 @@ def test_farm_client_waits_for_holders_and_refuses_anything_else(
     )
     assert placed == ("molt-linux", {})
     assert slept == [trunk_landing.FARM_HOLDER_POLL_SECONDS] * 2
-    from tools.molt_dev_gates import TryRunClock
+    from tools.molt_dev_try_run import TryRunClock
 
-    limit = trunk_landing.RunLimit(budget=TryRunClock("trial", 3, clock=lambda: now[0]))
+    trial = TryRunClock("trial", 60, clock=lambda: now[0], wait_seconds=3)
+    limit = trunk_landing.RunLimit(arm=trial.arm("farm run"))
     outcomes[:] = [trunk_landing.FarmHeld("held")]
     with pytest.raises(trunk_landing.RemoteGateSuperseded):
         trunk_landing.place_when_free(
@@ -15080,6 +15102,7 @@ def test_a_deferred_gate_is_not_a_failure_on_a_red_main(tmp_path: Path) -> None:
     )
     from tools.molt_dev_gates import GateVerdict
     from tools.molt_dev_precheck import GateRun, PrecheckResult, keep_going_report
+    from tools.molt_dev_try_run import TryRunClock
     from tools.proof_plan import CellId
 
     ran = SelectedGate("echo ran", ("python",))
@@ -15093,6 +15116,7 @@ def test_a_deferred_gate_is_not_a_failure_on_a_red_main(tmp_path: Path) -> None:
         None,
         PrecheckBudget(60.0),
         (GateRun("static", tmp_path, (ran,)),),
+        clock=TryRunClock("try", 60.0),
         deferred=(deferred,),
         toolchain_root=tmp_path,
     )

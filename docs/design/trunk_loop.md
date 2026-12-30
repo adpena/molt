@@ -216,8 +216,9 @@ each other. Failed or abandoned cleanup remains in the run record for
 | Request | Preparing | The requester records the pinned inputs and selected host. |
 | Preparing | Launched | The launcher records the OS acknowledgement for the run. |
 | Preparing | Abandoned | The launcher or recovery owner proves that launch was never attempted. |
-| Launched | Leased | The worker acquires the eligible slot and records its number while holding the flock. |
-| Leased | Running | The worker admits capacity once and starts the selected gates. |
+| Launched | Launched | The worker names the holder it queues behind in `try-phase.json` (waiting). |
+| Launched | Leased | The worker acquires the eligible slot and records its number while holding the flock (admitted). |
+| Leased | Running | The worker admits capacity once and starts the selected gates (running). A gate group that queues for its lease reports waiting again. |
 | Running | Terminal | The worker records success, candidate failure or infrastructure failure after the execution tree closes. |
 | Terminal | Collected | The collector validates the request, source and evidence bindings and records the outcome. |
 | Preparing or Launched | Collected | The collector validates terminal evidence after a lost launch acknowledgement. |
@@ -299,7 +300,8 @@ For each portability cell, match the executor OS and architecture from
 run `811a05d7` deferred two Linux x86_64 gates on macOS before farm placement.
 `GateConfig.farm_share` now separates the farm trials before local admission.
 `place_run` ranks only hosts that admit the whole share. The candidate and
-base run on the same farm host. A busy host waits within the admission budget.
+base run on the same farm host. A busy host is a wait with its own bound,
+outside the run budget ([Wait and run](landing_queue.md#wait-and-run)).
 If a selected cell has no eligible executor, precheck reports the missing
 requirement and owner and cannot certify the landing. One case differs (owner,
 2026-12-25): `trunk_landing.silent_hosts` finds no machine at the address of

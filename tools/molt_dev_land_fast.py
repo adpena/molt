@@ -323,6 +323,7 @@ def _receipt_for(
             else landing_receipt.ReceiptStatus.PASSED
         ),
         failures=failures,
+        admission=precheck.clock.record(),
         red=red,
         forced={**forced, "not_compared": outside} if forced else None,
     )
@@ -839,7 +840,6 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                     return None
 
             progress.stage = FastStage.PRECHECK
-            comparison_start = time.monotonic()
             precheck = gates_on_base(
                 request=mode,
                 carry_prior=carry_proven if mode is PrecheckMode.LAND else None,
@@ -873,17 +873,18 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                 return landing_receipt.write_receipt(common_dir, record)
 
             if precheck.verdict not in (GateVerdict.PASSED, GateVerdict.FAILED):
-                if (
-                    not approval
-                    and mode is PrecheckMode.REPAIR
-                    and precheck.refusal
-                    and precheck.refusal.exhausted_budget
-                ):
+                refusal = precheck.refusal
+                # An approved landing keeps the refusal it was approved on.
+                if not approval and refusal and refusal.ended:
                     path = record_refusal(
-                        precheck.refusal.detail,
-                        Decision(Outcome.UNDECIDED, exhausted_budget=True),
+                        refusal.detail,
+                        Decision(
+                            Outcome.UNDECIDED,
+                            exhausted_budget=mode is PrecheckMode.REPAIR
+                            and refusal.exhausted_budget,
+                        ),
                     )
-                    _say(f"Budget refusal receipt {path}")
+                    _say(f"The try ended {refusal.ended}; refusal receipt {path}")
                 return progress.stop(
                     StopReason.INCOMPLETE,
                     f"land --fast pushes only a complete run; {git.short(head)} is not landed",
@@ -926,8 +927,7 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                         incomplete=bool(failed_gates)
                         and not all(item.unanswered for item in precheck.deferred),
                         advanced=advanced.is_set,
-                        remaining_seconds=FAST_LANDING_BUDGET.seconds
-                        - (time.monotonic() - comparison_start),
+                        clock=precheck.clock,
                     )
                 red = decision.red
             if approval and not decision.forced:
@@ -958,9 +958,9 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                     + controller_repair_hint(git, base, head, controller),
                 )
             if mode is PrecheckMode.REPAIR and decision.outcome is not Outcome.LANDED:
-                if decision.exhausted_budget:
+                if ended := precheck.clock.ended():
                     path = record_refusal(decision.detail, decision)
-                    _say(f"Budget refusal receipt {path}")
+                    _say(f"The try ended {ended}; refusal receipt {path}")
                 return progress.stop(
                     StopReason.RED_MAIN,
                     decision.detail

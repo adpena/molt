@@ -54,6 +54,12 @@ from tools.molt_dev_policy import (  # noqa: E402
     backend_prebuild_command,
 )
 from tools.proof_receipts import SourceTreeState  # noqa: E402
+from tools.molt_dev_try_run import (  # noqa: E402
+    PHASE_RECORD,
+    PhaseRecord,
+    TryPhase,
+    ignore_phase,
+)
 from tools.trunk_loop import RunLimit as RunLimit  # noqa: E402
 
 if TYPE_CHECKING:
@@ -486,6 +492,7 @@ def wait_for_holder(
                     else str(held)
                 )
                 print(f"farm: waiting for {holder}", flush=True)
+                limit.report(TryPhase.WAITING, holder)
                 notice = now + 60
             remaining = deadline - clock()
             if remaining <= 0:
@@ -1613,6 +1620,9 @@ def execute(
                 receipt_path=output / "proof.json",
                 output_dir=output,
                 base_controller=_replay_controller(record),
+                report_phase=ignore_phase
+                if slot_fd is None
+                else PhaseRecord(output.parent / PHASE_RECORD).report,
                 pytest_timing_dir=staged_pytest_timing_directory(output, env),
                 observations=observations,
                 recover_farm_capacity=recover_farm_capacity

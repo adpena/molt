@@ -387,17 +387,47 @@ While main is
 red or awaiting a verdict since its last green commit, fast landing and
 the queue select the candidate's affected work once. Static checks must
 pass on the candidate. Run the trials on the candidate and on a detached
-checkout of its exact upstream commit under the same landing deadline.
+checkout of its exact upstream commit on one try clock (see "Wait and run"
+below).
 The same worker controller writes both sides' observations. During pinned
 landing the worker runs the admitted driver's commit. The candidate tip
 supplies the Git bundle containing both revisions. The request explicitly
 marks a base replay, including when the base is the controller itself.
 Replay keeps local gates local and admits remote gates only on the candidate's
-farm host. A busy host waits within the same deadline. An absent host stops
+farm host. A busy host is a wait, outside the run budget. An absent host stops
 the comparison. The verdict still checks the recorded target triple, Python
 version, backend profile and gate cells independently. A cached pass
 can serve a comparison only with its closed observation for the exact
 commit, gate and execution cell. A missing observation requires execution.
+
+#### Wait and run
+
+On 2026-12-30 the owner approved this rule: a landing's wait for a busy
+farm host does not count against its 5,400 s budget. The value stays.
+`TryRunClock` (`tools/molt_dev_try_run.py`) owns the whole try, its base
+replay included. A try is in one phase.
+
+| Phase | Entered when | Bound |
+| --- | --- | --- |
+| waiting | The try is placed, or its host reports the holder it waits for. | 10,800 s in all, the worker queue's own limit |
+| admitted | The worker holds its slot. It prepares the environment. | the run budget |
+| running | The gates run. A later wait for a gate lease returns to waiting. | the run budget |
+
+The host writes the phase and the holder to `try-phase.json` in the stage.
+The collector's read ends when that file changes, so the clock follows a
+transition within about a second plus one SSH round trip. An unreachable
+host keeps its last phase. The two arms of a comparison can overlap.
+Time counts as wait only while every open arm waits, so one arm's queue
+hides no work of the other. Between arms the last phase holds.
+
+The first bound reached ends the try and stays. The receipt's `admission`
+block names the phase at the end, whether a bound was reached, the seconds
+waited and run, both limits, and each wait with its run, holder and seconds.
+A try that a bound ends writes a failed receipt. Only a spent run budget
+sets `comparison_refusal: budget`. The landing keeps the integration lock
+while it waits: at most 14,400 s of try per attempt, plus the static gates.
+A try that waited 7,200 s and then ran 5,401 s is refused. One that waited
+the same and ran 5,399 s is not.
 
 The owner alone may authorize one fundamental compiler fix after an ordinary
 comparison meets the stated refusal condition. Use `land --fast --owner-approval HF-ID`
@@ -408,7 +438,8 @@ quoted JSON object. Record the owner's verbatim `quote`, ISO `date`, named
 `change`, full pre-approval `source` SHA, `reason` and explicit pytest node IDs in `tests`,
 including the `defect` node ID. An integrator or worker cannot grant this.
 Only `budget` qualifies. The ordinary farm comparison must have reached
-its 5,400-second deadline. The forced receipt cites the digest of that
+its 5,400-second run budget. A try that ended while it waited does not
+qualify. The forced receipt cites the digest of that
 failed receipt for this tree and base. Publish the ruling before the attempt.
 The tested commit must be the exact clean merge of that source and this
 base. An ancestor of main has spent its approval, even after a revert.
@@ -494,7 +525,7 @@ eight strides of the sorted base node IDs. Seven known build cases then
 fall into groups of at most two. Each stride closes under its own guard.
 Every attempt recollects the base, and every executed stride checks the
 same inventory digest. All strides must report before comparison. The
-5,400 second deadline applies to each attempt.
+5,400 second run budget applies to each attempt.
 Build one selection for both sides. The base replays the candidate's
 commands. An edited test file stands whole unless the dependency graph
 names single tests of it. The graph does so only when the change is the

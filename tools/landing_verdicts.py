@@ -13,7 +13,6 @@ import json
 import os
 import platform
 import re
-import time
 from contextlib import contextmanager
 from collections.abc import (
     Callable,
@@ -40,6 +39,7 @@ from tools.molt_dev_policy import (
     _red_gate_execution,
     collect_red_tests,
 )
+from tools.molt_dev_try_run import TryPhase
 
 if TYPE_CHECKING:
     from tools.finding_status import RetiredTest
@@ -47,6 +47,7 @@ if TYPE_CHECKING:
     from tools.molt_dev import Git
     from tools.molt_dev_queue import RedVerdict
     from tools.molt_dev_precheck import GateRun, PrecheckResult, Replay
+    from tools.molt_dev_try_run import TryRunClock
 
 
 class Outcome(StrEnum):
@@ -933,7 +934,7 @@ def run_parent(
     base: str,
     request: Replay,
     session_id: str,
-    seconds: float,
+    clock: TryRunClock,
     advanced: Callable[[], bool],
 ) -> PrecheckResult:
     from tools.molt_dev_policy import PrecheckBudget
@@ -947,7 +948,8 @@ def run_parent(
         upstream=base,
         session_id=session_id,
         request=request,
-        budget=PrecheckBudget(seconds=seconds),
+        budget=PrecheckBudget(seconds=clock.seconds),
+        clock=clock,
         upstream_advanced=advanced,
     )
 
@@ -965,7 +967,7 @@ def compare_selection(
     outputs: Iterable[tuple[Path, str | None]],
     incomplete: bool,
     advanced: Callable[[], bool],
-    remaining_seconds: float,
+    clock: TryRunClock,
     approval: OwnerApproval | None = None,
     parallel_base: Sequence[PrecheckResult] = (),
     unanswered: Sequence[SelectedGate] = (),
@@ -984,8 +986,7 @@ def compare_selection(
     from tools.molt_dev_precheck import Replay
     from tools.molt_dev_queue import main_red_tests, queue_paths
 
-    deadline = time.monotonic() + remaining_seconds
-    if incomplete or remaining_seconds <= 0:
+    if incomplete or clock.expired():
         return Decision(Outcome.UNDECIDED, "incomplete candidate comparison")
     if any(g.static for g in failed):
         return Decision(Outcome.REFUSED, "a static check failed")
@@ -1145,12 +1146,11 @@ def compare_selection(
                 )
                 pending.setdefault(host, []).append(part)
             for host, parts in pending.items():
-                left = deadline - time.monotonic()
-                if left <= 0:
+                if (ended := clock.ended()) is not None:
                     return Decision(
                         Outcome.UNDECIDED,
-                        "base comparison expired",
-                        exhausted_budget=True,
+                        f"base comparison expired: {clock.limit_text()}",
+                        exhausted_budget=ended is not TryPhase.WAITING,
                     )
                 baselines.append(
                     run_parent(
@@ -1168,7 +1168,7 @@ def compare_selection(
                             ),
                         ),
                         session_id,
-                        left,
+                        clock,
                         advanced,
                     )
                 )

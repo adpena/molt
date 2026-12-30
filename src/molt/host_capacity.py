@@ -1090,6 +1090,7 @@ def _acquire_share(
     clock: Callable[[], float],
     work: HostWorkClass,
     check_wait: Callable[[], None] | None,
+    on_wait: Callable[[str], None] | None,
 ) -> tuple[Lease, tuple[Path, BinaryIO]]:
     """Acquire a fitting lease under the development-class lock.
 
@@ -1133,6 +1134,8 @@ def _acquire_share(
                 holders = [lease.holder for lease in _live_grants(lock)] or [
                     _holder(lock)
                 ]
+                if on_wait is not None:
+                    on_wait(", ".join(holders))
                 free = (
                     ""
                     if refusal is None
@@ -1157,6 +1160,7 @@ def _acquire(
     clock: Callable[[], float],
     rank: int,
     check_wait: Callable[[], None] | None = None,
+    on_wait: Callable[[str], None] | None = None,
 ) -> BinaryIO:
     """Block until this process holds ``lock``; report the holder while waiting.
 
@@ -1176,8 +1180,11 @@ def _acquire(
                 check_wait()
             now = clock()
             if first or now - reported >= _REPORT_SECONDS:
+                holder = _holder(lock)
+                if on_wait is not None:
+                    on_wait(holder)
                 say(
-                    f"host-work: {label} waits for {_holder(lock)} on {queue} "
+                    f"host-work: {label} waits for {holder} on {queue} "
                     f"({now - started:.0f} s)"
                 )
                 reported, first = now, False
@@ -1213,6 +1220,7 @@ def host_work_slot(
     demand: Demand | None = None,
     observe_budget: Callable[[], HostBudget] | None = None,
     check_wait: Callable[[], None] | None = None,
+    on_wait: Callable[[str], None] | None = None,
 ) -> Generator[HostWorkAdmission]:
     """Hold this host's heavy-work slot of the job's class for the body.
 
@@ -1233,6 +1241,7 @@ def host_work_slot(
     its workers to it and takes its kill limit from it. The head samples ``observe_budget`` on each attempt. Work
     without one waits until no share is live and holds the class alone.
     A caller with a deadline may raise from ``check_wait`` to leave the queue.
+    ``on_wait`` receives the holder's identity each time ``say`` reports it.
     """
     state_dir.mkdir(parents=True, exist_ok=True)
     slot = str(state_dir.resolve())
@@ -1252,11 +1261,18 @@ def host_work_slot(
             held.append(
                 (
                     landing_lock,
-                    _acquire(landing_lock, label, say, clock, rank, check_wait),
+                    _acquire(
+                        landing_lock, label, say, clock, rank, check_wait, on_wait
+                    ),
                 )
             )
         if integration or demand is None:
-            held.append((heavy, _acquire(heavy, label, say, clock, rank, check_wait)))
+            held.append(
+                (
+                    heavy,
+                    _acquire(heavy, label, say, clock, rank, check_wait, on_wait),
+                )
+            )
             # The whole class: no share may stay live beside it.
             while not integration and _live_grants(heavy):
                 if check_wait is not None:
@@ -1272,6 +1288,7 @@ def host_work_slot(
                 clock,
                 work,
                 check_wait,
+                on_wait,
             )
         _HELD_SLOTS.add(slot)
         yield HostWorkAdmission(clock() - started, lease)
