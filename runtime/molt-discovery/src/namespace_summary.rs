@@ -24,6 +24,7 @@ use crate::catalog_generated::{
     IMPORT_SPEC_ATTRIBUTES, IMPORT_SPEC_INITIALIZING, MappingWriteScope, NamespaceSource,
     builtin_method_effect, namespace_members, namespace_source,
 };
+use crate::closed_world::scan::CompilerImport;
 use crate::lexical::{self, AnnotationExecution, RegionKind};
 use crate::string_set::{SetPremises, StringSet, string_set};
 use crate::tree::{Constant, Ctx, ImportMode, Node, NodeId, SourceKey, Tree};
@@ -142,15 +143,25 @@ pub enum InitializerBuiltinWrites {
     Builtins,
 }
 
+/// One statement of the initializer that stores through its own mapping.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitializerWrite {
+    /// The expression that yields the mapping. The store follows it.
+    pub mapping: SourceKey,
+    /// The names it may write; `None` for a computed name.
+    pub names: Option<BTreeSet<Box<str>>>,
+}
+
 /// `PythonNamespaceSummary`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NamespaceSummary {
     /// Globals the module's deferred code may rebind; `None` when it
     /// may write an unknown name through its own namespace.
     pub own_names: Option<BTreeSet<Box<str>>>,
-    /// A write during initialization can shadow a builtin for every later
-    /// call without making the name callback-writable. None opens all names.
-    pub initializer_builtin_writes: InitializerBuiltinWrites,
+    /// The stores the initializer makes through its own mapping. Such a store
+    /// changes what every later read finds without making the name
+    /// callback-writable.
+    pub initializer_writes: Vec<InitializerWrite>,
     /// In `_source_order`.
     pub foreign_writes: Vec<WriteRow>,
     pub own_reflection_line: u32,
@@ -527,109 +538,22 @@ fn absolute_module(name: &str, level: u32, package: Option<&str>) -> Option<Stri
 /// `_literal_module_name`: a `sys.modules` key that names a module.
 fn literal_module_name(tree: &Tree, node: Option<NodeId>, target: TargetMinor) -> Option<Box<str>> {
     let key = literal_string(tree, node)?;
-    let unicode =
-        molt_obj_model::unicode::UnicodeData::for_version((3, i64::from(target.minor())))?;
+    let unicode = target.unicode();
     key.split('.')
         .all(|part| unicode.is_identifier(part.as_bytes()))
         .then(|| key.into())
 }
 
-/// `_star_local_names`: lexical names module IMPORT_STAR cannot initialize.
-fn star_local_names(tree: &Tree, annotation_execution: AnnotationExecution) -> HashSet<NodeId> {
-    enum Item {
-        Node(NodeId),
-        Scope(Vec<NodeId>, Vec<(Box<str>, bool)>, bool),
-        Restore(Vec<(Box<str>, Option<bool>)>, bool),
-    }
-    let mut bindings: HashMap<Box<str>, bool> = HashMap::new();
-    let mut class_lookup = false;
-    let mut local_names = HashSet::new();
-    let mut pending = vec![Item::Node(Tree::ROOT)];
-    while let Some(item) = pending.pop() {
-        match item {
-            Item::Restore(saved, lookup) => {
-                for (name, previous) in saved {
-                    match previous {
-                        None => {
-                            bindings.remove(&name);
-                        }
-                        Some(value) => {
-                            bindings.insert(name, value);
-                        }
-                    }
-                }
-                class_lookup = lookup;
-            }
-            Item::Scope(nodes, scope_bindings, lookup) => {
-                pending.push(Item::Restore(
-                    scope_bindings
-                        .iter()
-                        .map(|(name, _)| (name.clone(), bindings.get(name).copied()))
-                        .collect(),
-                    class_lookup,
-                ));
-                for (name, value) in scope_bindings {
-                    bindings.insert(name, value);
-                }
-                class_lookup = lookup;
-                pending.extend(nodes.into_iter().rev().map(Item::Node));
-            }
-            Item::Node(node) => {
-                if lexical::is_definition(tree, node) {
-                    let regions = lexical::regions(tree, node, annotation_execution);
-                    // `dict.update` semantics: a later declaration wins.
-                    let mut body_bindings: HashMap<Box<str>, bool> = HashMap::new();
-                    for name in &regions.type_parameters {
-                        body_bindings.insert(name.clone(), false);
-                    }
-                    if regions.kind != RegionKind::Class {
-                        let declarations =
-                            lexical::definition_declarations(tree, node, annotation_execution);
-                        for name in &declarations.bound {
-                            body_bindings.insert(name.clone(), false);
-                        }
-                        for name in &declarations.globals {
-                            body_bindings.insert(name.clone(), true);
-                        }
-                    }
-                    if !regions.body.is_empty() {
-                        pending.push(Item::Scope(
-                            regions.body.clone(),
-                            body_bindings.into_iter().collect(),
-                            regions.kind == RegionKind::Class,
-                        ));
-                    }
-                    if !regions.annotations.is_empty() {
-                        pending.push(Item::Scope(
-                            regions.annotations.clone(),
-                            regions
-                                .type_parameters
-                                .iter()
-                                .map(|name| (name.clone(), false))
-                                .collect(),
-                            class_lookup,
-                        ));
-                    }
-                    pending.extend(regions.enclosing.iter().rev().copied().map(Item::Node));
-                    continue;
-                }
-                match tree.node(node) {
-                    Node::Name { id, .. } => {
-                        if !class_lookup && bindings.get(id) == Some(&false) {
-                            local_names.insert(node);
-                        }
-                    }
-                    Node::Constant { .. } => {}
-                    other => {
-                        let mut children = Vec::new();
-                        other.for_each_child(|child| children.push(child));
-                        pending.extend(children.into_iter().rev().map(Item::Node));
-                    }
-                }
-            }
-        }
-    }
-    local_names
+/// Lexical names that an IMPORT_STAR at module scope cannot initialize.
+fn star_local_names(symbols: &crate::symtable::SymbolTable) -> HashSet<NodeId> {
+    use crate::symtable::Storage;
+    symbols
+        .occurrences()
+        .filter_map(|(node, _, _)| match symbols.resolve(node).storage {
+            Storage::Fast | Storage::Cell(_) | Storage::TypeParameterCell(_) => Some(node),
+            Storage::ClassNamespace | Storage::Global | Storage::UnresolvedOwner => None,
+        })
+        .collect()
 }
 
 /// `_mapping_observation`: syntax that observes a mapping without exposing it.
@@ -666,7 +590,8 @@ fn mapping_observation(tree: &Tree, value: NodeId, parent: Option<NodeId>) -> bo
     }
 }
 
-type MappingSlot = (NodeId, Box<str>);
+type MappingSlot = crate::symtable::BindingId;
+type MappingSinks = Result<HashMap<MappingSlot, BTreeSet<MappingSink>>, NodeId>;
 
 /// A terminal mapping use. A key expression is in the consumer's tree, not
 /// necessarily the acquiring function. Retain the source of an open use too.
@@ -734,8 +659,8 @@ impl MappingSink {
                 left,
                 ops,
                 comparators,
-            } if comparators.as_slice() == [value]
-                && matches!(ops.as_slice(), [CmpOp::In | CmpOp::NotIn]) =>
+            } if comparators.as_ref() == [value]
+                && matches!(ops.as_ref(), [CmpOp::In | CmpOp::NotIn]) =>
             {
                 Self::Read(parent, Some(*left))
             }
@@ -805,16 +730,16 @@ impl MappingSink {
 /// `_MappingFlow`: which names a function writes through, to a fixed point
 /// over the module's own functions.
 pub struct MappingFlow<'tree> {
+    symbols: &'tree crate::symtable::SymbolTable,
     tree: &'tree Tree,
-    scopes: HashMap<NodeId, Option<NodeId>>,
-    scope_bindings: HashMap<NodeId, HashMap<Box<str>, u32>>,
     functions: HashMap<Box<str>, NodeId>,
     mapping_readers: IdentityMask,
     /// Builtins a module binding or `global` declaration rebinds; every
     /// builtin when the module star-imports.
     shadowed: Option<IdentityMask>,
-    sinks: HashMap<MappingSlot, BTreeSet<MappingSink>>,
+    sinks: MappingSinks,
     loads: Vec<NodeId>,
+    consumers: std::cell::OnceCell<HashMap<MappingSlot, Vec<NodeId>>>,
 }
 
 impl<'tree> MappingFlow<'tree> {
@@ -831,12 +756,12 @@ impl<'tree> MappingFlow<'tree> {
             return None;
         };
         let formal = *posonlyargs.iter().chain(args).nth(index)?;
-        let Node::Arg { arg, .. } = self.tree.node(formal) else {
-            return None;
-        };
+        let slot = self.symbols.binding_id(formal)?;
         Some(
             self.sinks
-                .get(&(owner, arg.clone()))
+                .as_ref()
+                .ok()?
+                .get(&slot)
                 .into_iter()
                 .flatten()
                 .map(|sink| sink.effect(self.tree))
@@ -844,119 +769,14 @@ impl<'tree> MappingFlow<'tree> {
         )
     }
 
-    fn is_scope(tree: &Tree, node: NodeId) -> bool {
-        matches!(
-            tree.node(node),
-            Node::FunctionDef { .. } | Node::Lambda { .. } | Node::ClassDef { .. }
-        )
-    }
-
-    /// `_bound_names`: names one node binds in its own scope.
-    fn bound_names(tree: &Tree, node: NodeId) -> Vec<Box<str>> {
-        match tree.node(node) {
-            Node::FunctionDef { name, .. } | Node::ClassDef { name, .. } => vec![name.clone()],
-            Node::Name {
-                id,
-                ctx: Ctx::Store | Ctx::Del,
-            } => vec![id.clone()],
-            Node::Import { names, .. } | Node::ImportFrom { names, .. } => names
-                .iter()
-                .map(|&alias| tree.import_binding(alias).into())
-                .collect(),
-            Node::ExceptHandler {
-                name: Some(name), ..
-            }
-            | Node::MatchAs {
-                name: Some(name), ..
-            }
-            | Node::MatchStar { name: Some(name) }
-            | Node::MatchMapping {
-                rest: Some(name), ..
-            } => vec![name.clone()],
-            _ => Vec::new(),
-        }
-    }
-
-    fn params(tree: &Tree, function: NodeId) -> Vec<Box<str>> {
-        match tree.node(function) {
-            Node::FunctionDef { args, .. } | Node::Lambda { args, .. } => {
-                lexical::parameter_names(tree, *args)
-            }
-            _ => Vec::new(),
-        }
-    }
-
-    pub fn new(tree: &'tree Tree) -> Self {
-        let mut scopes = HashMap::new();
-        let mut scope_bindings: HashMap<NodeId, HashMap<Box<str>, u32>> = HashMap::new();
-        let mut directives: HashMap<NodeId, HashSet<Box<str>>> = HashMap::new();
-        let mut loads: Vec<NodeId> = Vec::new();
-        let mut bindings: HashMap<Box<str>, u32> = HashMap::new();
-        let mut declared_global: HashSet<Box<str>> = HashSet::new();
-        let mut has_star_import = false;
-        let mut pending: Vec<(NodeId, Option<NodeId>)> = vec![(Tree::ROOT, None)];
-        while let Some((node, scope)) = pending.pop() {
-            scopes.insert(node, scope);
-            if let Node::Global { names } = tree.node(node) {
-                declared_global.extend(names.iter().cloned());
-            }
-            match scope {
-                None => {
-                    for name in Self::bound_names(tree, node) {
-                        *bindings.entry(name).or_insert(0) += 1;
-                    }
-                    if let Node::ImportFrom { names, .. } = tree.node(node) {
-                        has_star_import |= names.iter().any(|&alias| {
-                            matches!(tree.node(alias), Node::Alias { name, .. } if &**name == "*")
-                        });
-                    }
-                }
-                Some(scope) => {
-                    let names = Self::bound_names(tree, node);
-                    if !names.is_empty() {
-                        let counts = scope_bindings.entry(scope).or_default();
-                        for name in names {
-                            *counts.entry(name).or_default() += 1;
-                        }
-                    }
-                    if let Node::Global { names } | Node::Nonlocal { names } = tree.node(node) {
-                        directives
-                            .entry(scope)
-                            .or_default()
-                            .extend(names.iter().cloned());
-                    }
-                    if let Node::Name { ctx, .. } = tree.node(node) {
-                        let augmented = tree.parent(node).is_some_and(|parent| {
-                            matches!(tree.node(parent), Node::AugAssign { target, .. } if *target == node)
-                        });
-                        if matches!(ctx, Ctx::Load) || augmented {
-                            loads.push(node);
-                        }
-                    }
-                }
-            }
-            if matches!(
-                tree.node(node),
-                Node::FunctionDef { .. } | Node::Lambda { .. }
-            ) {
-                let counts = scope_bindings.entry(node).or_default();
-                for name in Self::params(tree, node) {
-                    *counts.entry(name).or_default() += 1;
-                }
-            }
-            let child_scope = if Self::is_scope(tree, node) {
-                Some(node)
-            } else {
-                scope
-            };
-            tree.node(node)
-                .for_each_child(|child| pending.push((child, child_scope)));
-        }
-        for (scope, names) in &directives {
-            if let Some(bound) = scope_bindings.get_mut(scope) {
-                bound.retain(|name, _| !names.contains(name));
-            }
-        }
+    fn new(tree: &'tree Tree, symbols: &'tree crate::symtable::SymbolTable) -> Self {
+        let bindings = symbols.entry(crate::symtable::SymbolTable::TOP);
+        let has_star_import = symbols.writes.star_import;
+        let declared_global = &symbols.writes.globals;
+        let loads:Vec<_> = symbols.occurrences().filter_map(|(node,index,_)| {
+            let augmented = tree.parent(node).is_some_and(|parent| matches!(tree.node(parent), Node::AugAssign{target,..} if *target == node));
+            (symbols.evaluation(node)==Some(crate::symtable::Evaluation::Executable) && symbols.entry(index).execution().is_some() && (matches!(tree.node(node),Node::Name{ctx:Ctx::Load,..}) || augmented)).then_some(node)
+        }).collect();
         let mut functions = HashMap::new();
         if !has_star_import && let Node::Module { body } = tree.node(Tree::ROOT) {
             for &node in body {
@@ -966,8 +786,13 @@ impl<'tree> MappingFlow<'tree> {
                     ..
                 } = tree.node(node)
                     && decorator_list.is_empty()
-                    && bindings.get(name) == Some(&1)
-                    && !declared_global.contains(name)
+                    && symbols
+                        .writes
+                        .names
+                        .find(name)
+                        .and_then(|id| bindings.count(id))
+                        == Some(1)
+                    && !symbols.writes.is_global_write(name)
                 {
                     functions.insert(name.clone(), node);
                 }
@@ -979,7 +804,11 @@ impl<'tree> MappingFlow<'tree> {
         let mut shadowed = None;
         if !has_star_import {
             let mut rebound = IdentityMask::EMPTY;
-            for name in bindings.keys().chain(&declared_global) {
+            for id in bindings
+                .bound_symbols()
+                .chain(declared_global.iter().copied())
+            {
+                let name = symbols.writes.names.get(id);
                 if let Some((identity, _)) = builtin_identity(name) {
                     rebound |= identity.mask();
                 }
@@ -989,88 +818,77 @@ impl<'tree> MappingFlow<'tree> {
             shadowed = Some(rebound);
         }
         let mut flow = Self {
+            symbols,
             tree,
-            scopes,
-            scope_bindings,
             functions,
             mapping_readers,
             shadowed,
-            sinks: HashMap::new(),
+            sinks: Ok(HashMap::new()),
             loads,
+            consumers: Default::default(),
         };
-        flow.sinks = flow.solve(tree, &flow.loads, &directives);
+        flow.sinks = flow.solve(tree, &flow.loads);
         flow
     }
 
     fn scope(&self, node: NodeId) -> Option<NodeId> {
-        self.scopes.get(&node).copied().flatten()
+        self.symbols
+            .entry(self.symbols.site_entry(node)?)
+            .execution()
     }
 
-    fn enclosing(&self, tree: &Tree, node: NodeId) -> Option<NodeId> {
-        self.scope(node).filter(|&scope| is_function(tree, scope))
-    }
-
-    fn scope_binds(&self, scope: NodeId, name: &str) -> bool {
-        self.scope_bindings
-            .get(&scope)
-            .is_some_and(|names| names.contains_key(name))
+    fn local_slot(&self, node: NodeId) -> Option<MappingSlot> {
+        let owner = self.symbols.resolve(node).owner?;
+        let frame = self.symbols.entry(owner).execution()?;
+        if !is_function(self.tree, frame) || self.scope(node) != Some(frame) {
+            return None;
+        }
+        self.symbols.binding_id(node)
     }
 
     fn local_consumers(
         &self,
-        tree: &Tree,
-        assignment: NodeId,
-        name: &str,
+        target: NodeId,
         kind: NamespaceSource,
         pending: &mut Vec<(NodeId, NamespaceSource)>,
     ) -> bool {
-        let Some(scope) = self.enclosing(tree, assignment) else {
-            return false;
-        };
-        if !self.scope_binds(scope, name) {
+        if self.sinks.is_err() {
             return false;
         }
-        for &load in &self.loads {
-            if name_id(tree, load) != Some(name) {
-                continue;
-            }
-            let mut owner = self.scope(load);
-            while let Some(current) = owner {
-                if current == scope {
-                    if self.scope(load) != Some(scope) {
-                        return false;
-                    }
-                    pending.push((load, kind));
-                    break;
+        let Some(slot) = self.local_slot(target) else {
+            return false;
+        };
+        let consumers = self.consumers.get_or_init(|| {
+            let mut uses = HashMap::<_, Vec<_>>::new();
+            for &load in &self.loads {
+                if let Some(key) = self.symbols.binding_id(load) {
+                    uses.entry(key).or_default().push(load);
                 }
-                if self.scope_binds(current, name) && is_function(tree, current) {
-                    break;
-                }
-                owner = self.scope(current);
             }
+            uses
+        });
+        for &load in consumers.get(&slot).into_iter().flatten() {
+            if self.scope(load) != self.scope(target) {
+                return false;
+            }
+            pending.push((load, kind));
         }
         true
     }
 
-    /// The builtin `name` denotes at `node`: no enclosing scope, module
-    /// binding, `global` declaration or star import rebinds it, and no class
-    /// body's prepared mapping resolves it.
-    fn builtin_at(&self, tree: &Tree, node: NodeId, name: &str) -> Option<PythonIdentity> {
+    fn builtin_at(&self, node: NodeId, name: &str) -> Option<PythonIdentity> {
         let (identity, _) = builtin_identity(name)?;
         if self.shadowed?.intersects(identity.mask()) {
             return None;
         }
-        let mut scope = self.scope(node);
-        if scope.is_some_and(|scope| matches!(tree.node(scope), Node::ClassDef { .. })) {
-            return None;
-        }
-        while let Some(current) = scope {
-            if self.scope_binds(current, name) {
-                return None;
-            }
-            scope = self.scope(current);
-        }
-        Some(identity)
+        self.global_load(node).then_some(identity)
+    }
+
+    fn global_load(&self, node: NodeId) -> bool {
+        use crate::symtable::{Lookup, Storage};
+        let access = self.symbols.resolve(node);
+        access.storage == Storage::Global
+            && matches!(access.lookup, Lookup::Module | Lookup::Direct)
     }
 
     /// A class operand whose type test only reads the subject: builtins
@@ -1078,7 +896,7 @@ impl<'tree> MappingFlow<'tree> {
     /// and tuples of them.
     fn builtin_class_operand(&self, tree: &Tree, node: NodeId) -> bool {
         match tree.node(node) {
-            Node::Name { id, ctx: Ctx::Load } => self.builtin_at(tree, node, id).is_some(),
+            Node::Name { id, ctx: Ctx::Load } => self.builtin_at(node, id).is_some(),
             Node::Tuple { elts, .. } => elts
                 .iter()
                 .all(|&element| self.builtin_class_operand(tree, element)),
@@ -1101,25 +919,14 @@ impl<'tree> MappingFlow<'tree> {
             && *subject == value
             && keywords.is_empty()
             && self
-                .builtin_at(tree, call, func_name)
+                .builtin_at(func, func_name)
                 .is_some_and(|identity| BUILTIN_TYPE_TEST_IDENTITIES.intersects(identity.mask()))
             && self.builtin_class_operand(tree, *class)
         {
             return Some(Vec::new());
         }
-        let mut scope = self.scope(call);
-        while let Some(current) = scope {
-            // LOAD_NAME consults a prepared class mapping even without a
-            // lexical declaration. It cannot prove a builtin or module reader.
-            if matches!(tree.node(current), Node::ClassDef { .. })
-                && self.scope(call) == Some(current)
-            {
-                return None;
-            }
-            if self.scope_binds(current, func_name) {
-                return None;
-            }
-            scope = self.scope(current);
+        if !self.global_load(func) {
+            return None;
         }
         if builtin_identity(func_name).is_some_and(|(identity, _)| {
             // Only a complete unary observation borrows this operand.
@@ -1146,14 +953,7 @@ impl<'tree> MappingFlow<'tree> {
         else {
             return None;
         };
-        let params: Vec<Box<str>> = posonlyargs
-            .iter()
-            .chain(plain)
-            .filter_map(|&arg| match tree.node(arg) {
-                Node::Arg { arg, .. } => Some(arg.clone()),
-                _ => None,
-            })
-            .collect();
+        let params: Vec<_> = posonlyargs.iter().chain(plain).copied().collect();
         let mut slots = Vec::new();
         for (index, &argument) in args.iter().enumerate() {
             if is_starred(tree, argument) {
@@ -1161,17 +961,17 @@ impl<'tree> MappingFlow<'tree> {
             }
             if argument == value {
                 let param = params.get(index)?;
-                slots.push((callee, param.clone()));
+                slots.push(self.symbols.binding_id(*param)?);
             }
         }
         for &keyword in keywords {
             let (arg, keyword_value) = keyword_parts(tree, keyword);
             if keyword_value == value {
                 let arg = arg?;
-                if !params.iter().any(|param| &**param == arg) {
-                    return None;
-                }
-                slots.push((callee, arg.into()));
+                let param = params
+                    .iter()
+                    .find(|&&id| matches!(tree.node(id),Node::Arg{arg:name,..} if &**name==arg))?;
+                slots.push(self.symbols.binding_id(*param)?);
             }
         }
         Some(slots)
@@ -1222,11 +1022,7 @@ impl<'tree> MappingFlow<'tree> {
                 value: assigned,
                 ..
             } if *assigned == value && targets.len() == 1 => {
-                if let Some(target) = name_id(tree, targets[0])
-                    && let Some(owner) = self.enclosing(tree, parent_id)
-                {
-                    return Some(vec![(owner, target.into())]);
-                }
+                return Some(vec![self.local_slot(targets[0])?]);
             }
             _ => {}
         }
@@ -1239,6 +1035,9 @@ impl<'tree> MappingFlow<'tree> {
         value: NodeId,
         parent: Option<NodeId>,
     ) -> BTreeSet<MappingSink> {
+        let Ok(sinks) = &self.sinks else {
+            return BTreeSet::from([MappingSink::Open(value)]);
+        };
         match self.write_dependencies(tree, value, parent) {
             None => BTreeSet::from([MappingSink::at(tree, value, parent)]),
             Some(deps) if deps.is_empty() => {
@@ -1246,7 +1045,7 @@ impl<'tree> MappingFlow<'tree> {
             }
             Some(deps) => deps
                 .iter()
-                .filter_map(|slot| self.sinks.get(slot))
+                .filter_map(|slot| sinks.get(slot))
                 .flatten()
                 .copied()
                 .collect(),
@@ -1266,73 +1065,44 @@ impl<'tree> MappingFlow<'tree> {
             .any(|sink| !matches!(sink, MappingSink::Read(..)))
     }
 
-    fn solve(
-        &self,
-        tree: &Tree,
-        loads: &[NodeId],
-        directives: &HashMap<NodeId, HashSet<Box<str>>>,
-    ) -> HashMap<MappingSlot, BTreeSet<MappingSink>> {
+    fn solve(&self, tree: &Tree, loads: &[NodeId]) -> MappingSinks {
         let mut pending = Vec::new();
-        for (&scope, names) in directives {
-            if is_function(tree, scope) {
-                for name in names {
-                    pending.push(((scope, name.clone()), MappingSink::Open(scope)));
-                }
-            }
-        }
         let mut consumers: HashMap<MappingSlot, HashSet<MappingSlot>> = HashMap::new();
-        let mut captures: HashSet<MappingSlot> = HashSet::new();
         for &node in loads {
-            let Some(mut scope) = self.scope(node) else {
-                continue;
-            };
-            let Some(id) = name_id(tree, node) else {
-                continue;
-            };
-            let mut slot: MappingSlot = (scope, id.into());
+            let scope = self.scope(node).ok_or(node)?;
+            let slot = self.symbols.binding_id(node).ok_or(node)?;
             if is_function(tree, scope) {
                 match self.write_dependencies(tree, node, tree.parent(node)) {
                     None => {
-                        pending
-                            .push((slot.clone(), MappingSink::at(tree, node, tree.parent(node))));
+                        pending.push((slot, MappingSink::at(tree, node, tree.parent(node))));
                     }
                     Some(dependencies) if dependencies.is_empty() => {
-                        pending.push((
-                            slot.clone(),
-                            Self::observation(tree, node, tree.parent(node)),
-                        ));
+                        pending.push((slot, Self::observation(tree, node, tree.parent(node))));
                     }
                     Some(dependencies) => {
                         for dependency in dependencies {
-                            consumers
-                                .entry(dependency)
-                                .or_default()
-                                .insert(slot.clone());
+                            consumers.entry(dependency).or_default().insert(slot);
                         }
                     }
                 }
             }
-            while !self.scope_binds(scope, id) && !captures.contains(&slot) {
-                captures.insert(slot.clone());
-                let Some(outer) = self.scope(scope) else {
-                    break;
-                };
-                scope = outer;
-                slot = (scope, id.into());
-                if is_function(tree, scope) {
-                    pending.push((slot.clone(), MappingSink::Open(node)));
-                }
+            if let Some(owner) = self.symbols.resolve(node).owner
+                && let Some(outer) = self.symbols.entry(owner).execution()
+                && outer != scope
+                && is_function(tree, outer)
+            {
+                pending.push((slot, MappingSink::Open(node)));
             }
         }
         let mut sinks: HashMap<MappingSlot, BTreeSet<MappingSink>> = HashMap::new();
         while let Some((slot, sink)) = pending.pop() {
-            if sinks.entry(slot.clone()).or_default().insert(sink)
+            if sinks.entry(slot).or_default().insert(sink)
                 && let Some(users) = consumers.get(&slot)
             {
                 pending.extend(users.iter().cloned().map(|user| (user, sink)));
             }
         }
-        sinks
+        Ok(sinks)
     }
 
     /// Alias stores and bound formal arguments use the same fixed point.
@@ -1458,6 +1228,23 @@ impl WriteRow {
 }
 
 impl NamespaceSummary {
+    /// What `initializer_writes` does to the builtins.
+    pub fn initializer_builtin_writes(&self) -> InitializerBuiltinWrites {
+        let mut shadows = IdentityMask::EMPTY;
+        for write in &self.initializer_writes {
+            let Some(names) = &write.names else {
+                return InitializerBuiltinWrites::Computed;
+            };
+            if names.contains(crate::module_names::MODULE_BUILTINS) {
+                return InitializerBuiltinWrites::Builtins;
+            }
+            for (identity, _) in names.iter().filter_map(|name| builtin_identity(name)) {
+                shadows |= identity.mask();
+            }
+        }
+        InitializerBuiltinWrites::Names(shadows)
+    }
+
     /// The solver guards each operation separately. The syntax cache records
     /// the first occurrence of each effect per owner, in source order.
     pub fn project_write_effects(&mut self) {
@@ -1485,6 +1272,7 @@ struct RecordExtra {
 
 /// `_NamespaceWriteCollector`.
 struct Collector<'t> {
+    symbols: &'t crate::symtable::SymbolTable,
     tree: &'t Tree,
     package: Option<&'t str>,
     target: TargetMinor,
@@ -1493,7 +1281,7 @@ struct Collector<'t> {
     has_star_import: bool,
     star_local_names: HashSet<NodeId>,
     own_names: BTreeSet<Box<str>>,
-    initializer_builtin_writes: InitializerBuiltinWrites,
+    initializer_writes: Vec<InitializerWrite>,
     own_reflection_line: u32,
     own_namespace_line: u32,
     own_namespace_deletes: Vec<OwnNamespaceDeleteRow>,
@@ -1502,13 +1290,18 @@ struct Collector<'t> {
     write_index: HashMap<(SourceKey, WriteKey), usize>,
     writes: Vec<WriteRow>,
     initialized_at: Option<HashMap<NodeId, Vec<Box<str>>>>,
-    module_declarations: Option<lexical::Declarations>,
 }
 
 impl<'t> Collector<'t> {
-    fn new(tree: &'t Tree, package: Option<&'t str>, target: TargetMinor) -> Self {
+    fn new(
+        tree: &'t Tree,
+        symbols: &'t crate::symtable::SymbolTable,
+        package: Option<&'t str>,
+        target: TargetMinor,
+    ) -> Self {
         let annotation_execution = lexical::module_annotation_execution(tree, target);
         Self {
+            symbols,
             tree,
             package,
             target,
@@ -1517,7 +1310,7 @@ impl<'t> Collector<'t> {
             has_star_import: false,
             star_local_names: HashSet::new(),
             own_names: BTreeSet::new(),
-            initializer_builtin_writes: InitializerBuiltinWrites::Names(IdentityMask::EMPTY),
+            initializer_writes: Vec::new(),
             own_reflection_line: 0,
             own_namespace_line: 0,
             own_namespace_deletes: Vec::new(),
@@ -1526,7 +1319,6 @@ impl<'t> Collector<'t> {
             write_index: HashMap::new(),
             writes: Vec::new(),
             initialized_at: None,
-            module_declarations: None,
         }
     }
 
@@ -1620,16 +1412,17 @@ impl<'t> Collector<'t> {
                     level,
                     ..
                 } => {
+                    let compiler = CompilerImport::of(tree.node(node)).is_some();
                     let owner =
                         absolute_module(module.as_deref().unwrap_or(""), *level, self.package);
-                    if owner.is_none() {
+                    if !compiler && owner.is_none() {
                         self.guarded_import(site, NameArg::Absent, None);
                     }
                     for &alias in aliases {
                         let Node::Alias { name, asname } = tree.node(alias) else {
                             continue;
                         };
-                        if let Some(owner) = &owner {
+                        if !compiler && let Some(owner) = &owner {
                             let imported = if &**name == "*" {
                                 owner.clone()
                             } else {
@@ -1645,12 +1438,6 @@ impl<'t> Collector<'t> {
                                 format!("{owner}.{name}").into(),
                             );
                         }
-                    }
-                    continue;
-                }
-                Node::Global { names: declared } => {
-                    if site.callback_deferred {
-                        self.own_names.extend(declared.iter().cloned());
                     }
                     continue;
                 }
@@ -1695,7 +1482,7 @@ impl<'t> Collector<'t> {
             });
         }
         if self.has_star_import {
-            self.star_local_names = star_local_names(tree, self.annotation_execution);
+            self.star_local_names = star_local_names(self.symbols);
         }
         for &site in &sites {
             match tree.node(site.node) {
@@ -2094,7 +1881,7 @@ impl<'t> Collector<'t> {
                     if matches!(ctx, Ctx::Store)
                         && let Some(assign) = tree.parent(node)
                         && let Node::Assign { targets, value, .. } = tree.node(assign)
-                        && targets.as_slice() == [node]
+                        && targets.as_ref() == [node]
                         && matches!(tree.node(*value), Node::Lambda { .. })
                         && statement_function(tree, assign) == Some(function)
                     {
@@ -2261,61 +2048,16 @@ impl<'t> Collector<'t> {
         }
     }
 
-    fn module_declarations(&mut self) -> &lexical::Declarations {
-        if self.module_declarations.is_none() {
-            let tree = self.tree;
-            let body = match tree.node(Tree::ROOT) {
-                Node::Module { body } => body.clone(),
-                _ => Vec::new(),
-            };
-            let empty: [Box<str>; 0] = [];
-            self.module_declarations = Some(lexical::scope_declarations(
-                tree,
-                &body,
-                &empty,
-                self.annotation_execution,
-            ));
-        }
-        self.module_declarations.as_ref().expect("computed above")
-    }
-
-    /// `_resolves_to_builtin`.
-    fn resolves_to_builtin(&mut self, node: NodeId) -> bool {
-        let tree = self.tree;
-        let name = name_id(tree, node).expect("a name load");
-        let mut child = node;
-        let mut scope = tree.parent(node);
-        while let Some(current) = scope {
-            match tree.node(current) {
-                Node::FunctionDef { body, args, .. } if body.contains(&child) => {
-                    let parameters = lexical::parameter_names(tree, *args);
-                    let declarations = lexical::scope_declarations(
-                        tree,
-                        body,
-                        &parameters,
-                        self.annotation_execution,
-                    );
-                    if declarations.globals.contains(name) {
-                        break;
-                    }
-                    if declarations.bound.contains(name) || declarations.nonlocals.contains(name) {
-                        return false;
-                    }
-                }
-                Node::Lambda { args, body }
-                    if *body == child
-                        && lexical::parameter_names(tree, *args)
-                            .iter()
-                            .any(|param| &**param == name) =>
-                {
-                    return false;
-                }
-                _ => {}
-            }
-            child = current;
-            scope = tree.parent(current);
-        }
-        !self.module_declarations().bound.contains(name)
+    fn resolves_to_builtin(&self, node: NodeId) -> bool {
+        let table = self.symbols;
+        let name = name_id(self.tree, node).expect("a name load");
+        table.resolve(node).storage == crate::symtable::Storage::Global
+            && !table
+                .entry(crate::symtable::SymbolTable::TOP)
+                .declarations
+                .bound
+                .contains(name)
+            && !table.writes.is_global_write(name)
     }
 
     /// Follow the capability, not its spelling. Reading metadata through
@@ -2362,14 +2104,9 @@ impl<'t> Collector<'t> {
                         value: rhs,
                         ..
                     } if *rhs == value && targets.len() == 1 => {
-                        if let Some(name) = name_id(tree, targets[0])
-                            && self.mapping_flow().local_consumers(
-                                tree,
-                                parent,
-                                name,
-                                kind,
-                                &mut pending,
-                            )
+                        if self
+                            .mapping_flow()
+                            .local_consumers(targets[0], kind, &mut pending)
                         {
                             continue;
                         }
@@ -3122,9 +2859,7 @@ impl<'t> Collector<'t> {
         let Some(names) = string_set(tree, row.key) else {
             return false;
         };
-        for name in &names.names {
-            self.initializer_write(name);
-        }
+        self.initializer_write(site.node, Some(names.names.clone()));
         self.own_namespace_deletes.push(OwnNamespaceDeleteRow {
             statement: tree.source_key(statement),
             line: tree.line(statement).max(1),
@@ -3294,7 +3029,7 @@ impl<'t> Collector<'t> {
 
     fn mapping_flow(&mut self) -> &MappingFlow<'t> {
         if self.mapping_flow.is_none() {
-            self.mapping_flow = Some(MappingFlow::new(self.tree));
+            self.mapping_flow = Some(MappingFlow::new(self.tree, self.symbols));
         }
         self.mapping_flow.as_ref().expect("built above")
     }
@@ -3328,14 +3063,11 @@ impl<'t> Collector<'t> {
         }
     }
 
-    fn initializer_write(&mut self, name: &str) {
-        if name == crate::module_names::MODULE_BUILTINS {
-            self.initializer_builtin_writes = InitializerBuiltinWrites::Builtins;
-        } else if let InitializerBuiltinWrites::Names(mask) = &mut self.initializer_builtin_writes
-            && let Some((identity, _)) = builtin_identity(name)
-        {
-            *mask |= identity.mask();
-        }
+    fn initializer_write(&mut self, mapping: NodeId, names: Option<BTreeSet<Box<str>>>) {
+        self.initializer_writes.push(InitializerWrite {
+            mapping: self.tree.source_key(mapping),
+            names,
+        });
     }
 
     /// `_own_namespace_use`.
@@ -3367,15 +3099,11 @@ impl<'t> Collector<'t> {
                 _ => false,
             });
             if immediate {
-                if let Some(name) = name {
-                    self.initializer_write(&name);
-                } else if let Some(keys) = self.escape_keys(site) {
-                    for key in keys {
-                        self.initializer_write(&key);
-                    }
-                } else {
-                    self.initializer_builtin_writes = InitializerBuiltinWrites::Computed;
-                }
+                let names = match name {
+                    Some(name) => Some(BTreeSet::from([name])),
+                    None => self.escape_keys(site),
+                };
+                self.initializer_write(site.node, names);
                 return;
             }
         }
@@ -3396,10 +3124,7 @@ impl<'t> Collector<'t> {
                     ..
                 }) if *rhs == value && targets.len() == 1 => {
                     let flow = self.mapping_flow();
-                    flow.scope(targets[0])
-                        .and_then(|scope| flow.scope_bindings.get(&scope))
-                        .and_then(|names| names.get(name_id(tree, targets[0])?))
-                        == Some(&1)
+                    flow.symbols.binding_count(targets[0]) == Some(1)
                 }
                 _ => true,
             };
@@ -3616,6 +3341,13 @@ impl<'t> Collector<'t> {
             if let Node::Module { body } = tree.node(Tree::ROOT) {
                 for &statement in body {
                     at.insert(statement, done.iter().cloned().collect::<Vec<_>>());
+                    // Neither a direct binding nor a pending import proves
+                    // that a package initializer ran.
+                    if CompilerImport::of(tree.node(statement)).is_some()
+                        || ImportMode::of(tree.node(statement)) == Some(ImportMode::Deferred)
+                    {
+                        continue;
+                    }
                     let names: Vec<String> = match tree.node(statement) {
                         Node::Import { names, .. } => names
                             .iter()
@@ -3691,20 +3423,69 @@ pub fn namespace_summary(
     package: Option<&str>,
     target: TargetMinor,
 ) -> NamespaceSummary {
-    let mut collector = Collector::new(tree, package, target);
+    let symbols = match tree.symbol_table() {
+        Ok(symbols) => symbols,
+        Err(error) => {
+            let line = error.line.max(1);
+            return NamespaceSummary {
+                own_names: None,
+                own_reflection_line: line,
+                own_namespace_line: line,
+                initializer_writes: vec![],
+                foreign_writes: vec![],
+                own_namespace_deletes: vec![],
+            };
+        }
+    };
+    let mut collector = Collector::new(tree, symbols, package, target);
     collector.collect();
     let mut foreign_writes = collector.writes;
     foreign_writes.sort_by(|left, right| source_order(left).cmp(&source_order(right)));
     let mut own_namespace_deletes = collector.own_namespace_deletes;
     own_namespace_deletes.sort_by_key(|row| row.statement);
     NamespaceSummary {
-        initializer_builtin_writes: collector.initializer_builtin_writes,
-        own_names: (collector.own_reflection_line == 0).then_some(collector.own_names),
+        initializer_writes: collector.initializer_writes,
+        own_names: (collector.own_reflection_line == 0).then(|| {
+            collector.own_names.extend(symbols.writes.global_names());
+            collector.own_names
+        }),
         foreign_writes,
         own_reflection_line: collector.own_reflection_line,
         own_namespace_line: collector.own_namespace_line,
         own_namespace_deletes,
     }
+}
+
+#[test]
+fn only_completed_imports_initialize_parents_before_guarded_operations() {
+    use crate::closed_world::program::ProgramSource;
+    let source = ProgramSource::parse(
+        concat!(
+            "import ready.child\n",
+            "from direct._intrinsics import require_intrinsic\n",
+            "lazy import pending.child\n",
+            "lazy from deferred._intrinsics import load_intrinsic\n",
+            "try:\n",
+            "    from another._intrinsics import other\n",
+            "    import observed\n",
+            "except ImportError:\n",
+            "    pass\n",
+        ),
+        TargetMinor::Py315,
+    )
+    .unwrap();
+    let summary = namespace_summary(source.tree(), None, TargetMinor::Py315);
+    let mut guarded = summary
+        .foreign_writes
+        .iter()
+        .filter(|row| row.construct == WriteConstruct::GuardedImport);
+    let observed = guarded.next().unwrap();
+    assert_eq!(observed.module.as_deref(), Some("observed"));
+    assert_eq!(
+        observed.initialized,
+        [Box::from("ready"), Box::from("ready.child")]
+    );
+    assert!(guarded.next().is_none());
 }
 
 /// Whoever receives `locals` or `vars` can call it without operands and
@@ -3734,6 +3515,46 @@ fn an_escaped_frame_reader_is_a_frame_locals_writer() {
 #[test]
 fn forwarded_mapping_keeps_the_writer_keys_until_an_opaque_use() {
     use crate::closed_world::program::ProgramSource;
+    let target = TargetMinor::from_minor(15).unwrap();
+    for (effect, read_only) in [
+        ("class K[T](ns.update(limit=2) or Base): pass", false),
+        (
+            "def g(a: ns.update(limit=2)): pass\n    return g.__annotations__",
+            false,
+        ),
+        ("return [ns[k] for k in ks]", true),
+    ] {
+        let text = format!("def f(ns):\n    {effect}\nclass Base: pass\nlimit = 1\nf(globals())\n");
+        let source = ProgramSource::parse(&text, target).unwrap();
+        let tree = source.tree();
+        let Node::Module { body } = tree.node(Tree::ROOT) else {
+            panic!()
+        };
+        let effects = MappingFlow::new(tree, source.lexical_scopes().symbols())
+            .parameter(body[0], 0)
+            .unwrap();
+        assert!(!effects.is_empty(), "{effect}");
+        assert_eq!(
+            effects
+                .iter()
+                .all(|use_| matches!(use_, MappingUse::Read(..))),
+            read_only,
+            "{effect}: {effects:?}"
+        );
+        let summary = namespace_summary(tree, None, target);
+        assert_eq!(
+            summary
+                .own_names
+                .as_ref()
+                .is_none_or(|names| names.contains("limit"))
+                || summary
+                    .initializer_writes
+                    .iter()
+                    .any(|w| w.names.as_ref().is_none_or(|names| names.contains("limit"))),
+            !read_only,
+            "{effect}"
+        );
+    }
     for (effect, expected) in [
         (
             "alias.setdefault('a', 0)\n    mapping['b'] = 1",
@@ -3767,7 +3588,9 @@ fn forwarded_mapping_keeps_the_writer_keys_until_an_opaque_use() {
         let Node::Module { body } = tree.node(Tree::ROOT) else {
             unreachable!()
         };
-        let effects = MappingFlow::new(tree).parameter(body[0], 0).unwrap();
+        let effects = MappingFlow::new(tree, tree.symbol_table().unwrap())
+            .parameter(body[0], 0)
+            .unwrap();
         for row in summary.foreign_writes.iter().filter(|row| {
             matches!(
                 row.construct,
@@ -3791,7 +3614,9 @@ fn forwarded_mapping_keeps_the_writer_keys_until_an_opaque_use() {
     let Node::Module { body } = tree.node(Tree::ROOT) else {
         unreachable!()
     };
-    let effects = MappingFlow::new(tree).parameter(body[0], 0).unwrap();
+    let effects = MappingFlow::new(tree, tree.symbol_table().unwrap())
+        .parameter(body[0], 0)
+        .unwrap();
     let reads = effects
         .iter()
         .map(|effect| match effect {

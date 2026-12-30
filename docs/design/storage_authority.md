@@ -797,10 +797,20 @@ Slice 1 has typed thresholds. Host budgets and the full farm lifecycle
   files.
 - A record holds identity only: kind (`cargo-target`), the path relative to
   the index anchor, and the leasing checkout or none. The record file's
-  mtime is the last use. Size lives only in the collector's decision.
+  mtime is the last use. A producer registers the coordinate without reading
+  the lease back. This keeps a changing use stamp out of the program's input
+  record. Only the lock acquisition is excluded from input observation.
+  A read of the same file remains a dependency. Adoption considers only
+  its own successful publications.
+  A race winner enters through the next inventory, which validates both
+  ownership and activity. Size lives only in the collector's decision.
 - The key is the first 32 hex digits of `sha256(kind NUL relative)`.
-  Publication is exclusive (`write_exact(exclusive=True)`, an atomic
-  exclusive rename), so one target has one record.
+  The publisher sets the initial use time on the staged record, then
+  publishes it with `durable_publish_exclusive`. A concurrent stamp on
+  the winner survives even when adoption uses an old activity time.
+  Until first publication a user stamps the existing Cargo directory.
+  The exclusive retirement check observes both times, including a use
+  that finishes while the record is staged.
 - Paths take their on-disk spelling before a key is derived: links resolve,
   and on a case-insensitive volume each name takes its stored case
   (`F_GETPATH` on Darwin, `realpath` elsewhere). A located target that does
@@ -955,7 +965,8 @@ and cannot switch under a running build.
   checkout. Unset or empty means the checkout family's custody root.
 - Precedence: `MOLT_EXT_ROOT` wins; then the family's durable binding record;
   then this list, read only when `MOLT_PREFER_EXTERNAL_ARTIFACTS` or
-  `MOLT_REQUIRE_EXTERNAL_ARTIFACTS` asks for an external root.
+  `MOLT_REQUIRE_EXTERNAL_ARTIFACTS` asks for an external root. A pinned
+  controller reads the record of the repository that published it.
 - Order: the first healthy entry is the artifact root. Healthy means: not
   inside the checkout, `MOLT_EXTERNAL_MIN_FREE_GB` (default 20 GiB) free, and
   writable. Later entries are fallbacks for a whole artifact root, never for
@@ -963,6 +974,22 @@ and cannot switch under a running build.
 - Collectors (`disk_guard`, `storage trim`) visit the bound root and every
   listed root that exists, each with its hot mirror, so a root the list still
   names keeps its targets visible after the binding moves.
+
+The daily collector passes the Cargo roots already examined to the
+auxiliary trim. Each remaining root gets one scan under the full set of
+target protections. Manual trim still visits the complete set. On POSIX
+the detached collector gives read-only root discovery one daily walk
+budget. Expiry is a failed maintenance result and prevents supplemental
+Cargo retirement. The timer is disarmed before acquiring a retirement
+lease. It does not bound later I/O, manual trim or Windows discovery.
+
+Count each cache path once before applying recency and byte limits. A
+second reference cannot charge the same bytes again or occupy another
+retention slot. Resolve the worktree family for legacy Python environment
+retirement only on the first actual legacy image. Collect modern shared
+environments and bytecode independently. Scanning all worktrees when
+the legacy directory was absent blocked even an isolated pressure test
+in an external checkout's Git pointer read on 2026-12-26.
 
 A hot shortfall only affects writers using that mirror. Selecting the
 artifact root fixes the checkout target even when a previous mirror has
@@ -1392,7 +1419,7 @@ before deduplication. No profile below is qualified for deployment.
 | Device | Store + slots × workspace + reserve | Enforcement today |
 |---|---|---|
 | WSL ext4, 196 | 72 + 2 × 36 + 52 = 196 | Two thin ext4 mounts of 35,115,700,224 B each. Check VHDX backing separately. |
-| Lima ext4, 310.911 | 120 + 2 × 48 + 94 = 310 | Two thin ext4 mounts of 46,922,952,704 B each. |
+| Lima ext4, 310.911 | 120 + 4 × 48 capped, charged as used + 94 = 310 at most two full slots | Four thin ext4 mounts of 46,922,952,704 B each (2026-12-23). |
 | Mac APFS MoltHot, 150.000 | 48 + 2 × 32 + 38 = 150 | Volume limit only. |
 | Mac external VertigoDataTier, 2,000.189 | 400 + 2 × 64 + 1,472 = 2,000 | Separate device. Stage same-volume immutable inputs once. |
 | Mac APFS container, 1,995.166 | Reserve 322.123 for Lima's entire sparse disk + 150 for MoltHot + 1,523 for other use = 1,995.123 | Shared container. Count guest backing once. |
@@ -1403,9 +1430,18 @@ the operator runs `install ROOT OWNER COUNT BYTES` for a new host or
 `remove ROOT COUNT` after draining and retiring the profile. ROOT is
 the absolute custody path ending in `/slots`. The boot unit mounts
 `.images/slot-N.img` at `N`. The worker must verify mount and size,
-never mount, resize or provision. Before each host switches, retire
-resident products and reserve both images as the farm user with
-`fallocate -l BYTES ROOT/.images/slot-N.img`. No discard. A slot bounds
+never mount, resize or provision.
+
+**Thin slots (owner, 2026-12-23).** A slot's size is a cap, not an
+allocation. The image is sparse and the mount uses `discard`, so blocks a
+run frees return to the host volume when the run removes its directory.
+Placement charges a run's declared growth against the host's real free
+bytes. `mount` trims and remounts a slot it finds mounted without
+`discard`. This replaces the 2026-12-14 rule (reserve each image with
+`fallocate`, no discard). Measured on the Lima guest on 2026-12-23: two
+45,777 MB images held 2.6 MB and 9.0 GB of files and occupied 44.9 GB and
+44.5 GB; one `fstrim` each returned 43.7 GiB and 34.5 GiB, and the guest's
+free space went from 38 GB to 115 GB. A slot bounds
 private bytes only after the worker routes all writes there. Cross-device
 immutable inputs need read-only references or charged copies.
 
@@ -1573,7 +1609,12 @@ three hours. At 26 MB per closure a 3,538-program job could retain
 91.988 GB. Each farm build now owns a temporary projection directory
 through its last reader, including inside a batch compiler. Overlapping
 builds have separate directories. An interrupted build leaves its bytes
-to workspace retirement. Explicit cache exports retain caller ownership. The backend keys objects by closed batch, then a second
+to workspace retirement. Explicit cache exports retain caller ownership.
+A test session binds its artifact root inside the workspace and keeps the
+host cache for objects, and until 2026-12-25 its builds missed this rule:
+230 archives (62 GB) entered the molt-linux cache in 75 minutes. The rule
+now asks one question, whether the selected cache outlives the run
+(`run_private_root`). The backend keys objects by closed batch, then a second
 archive by ordered object keys. A function digest alone proves neither.
 
 | Class | Owner, cap and end |

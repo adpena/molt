@@ -3,9 +3,9 @@
 use crate::SourceKind;
 use std::collections::HashMap;
 
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, Weak};
 
-use super::{ModuleId, ProgramModule, ProgramSource};
+use super::{ModuleId, OwnedSourceIdentity, ProgramModule, ProgramSource, SourceIdentity};
 use crate::TargetMinor;
 use crate::closed_world::premise::{PolicyReadLog, PolicyReads};
 use crate::closed_world::scan::{ScanUnit, UnitScan, scan_unit};
@@ -15,12 +15,7 @@ use crate::closed_world::transfer::{SolvedModule, UnitPolicyInputs};
 use crate::lexical::parameter_nodes;
 use crate::tree::{Node, NodeId, SourceKey, Tree};
 
-struct OwnerEntry {
-    node: NodeId,
-    transfer: OnceLock<Option<OwnerTransferKind>>,
-}
-
-pub(super) struct OwnerIndex(HashMap<SourceKey, Option<OwnerEntry>>);
+pub(super) struct OwnerIndex(HashMap<SourceKey, Option<NodeId>>);
 
 impl OwnerIndex {
     pub(super) fn new(tree: &Tree, scopes: &ScopeTree) -> Self {
@@ -34,12 +29,7 @@ impl OwnerIndex {
                 owners
                     .entry(tree.source_key(scope.node))
                     .and_modify(|node| *node = None)
-                    .or_insert_with(|| {
-                        Some(OwnerEntry {
-                            node: scope.node,
-                            transfer: OnceLock::new(),
-                        })
-                    });
+                    .or_insert(Some(scope.node));
             }
         }
         Self(owners)
@@ -60,7 +50,7 @@ impl ProgramSource {
                     SourceKind::FunctionDef | SourceKind::AsyncFunctionDef | SourceKind::Lambda
                 )
             })
-            .map(|(&key, entry)| (key, entry.as_ref().map(|entry| entry.node)))
+            .map(|(&key, entry)| (key, *entry))
             .collect();
         entries.sort_unstable_by_key(|&(key, _)| key);
         entries
@@ -69,13 +59,6 @@ impl ProgramSource {
     /// A coordinate uniquely names one executable deferred body in this revision.
     pub fn has_owner(&self, key: SourceKey) -> bool {
         self.owner_index().0.get(&key).is_some_and(Option::is_some)
-    }
-
-    pub fn transfer_kind(&self, key: SourceKey) -> Option<OwnerTransferKind> {
-        let entry = self.owner_index().0.get(&key)?.as_ref()?;
-        *entry
-            .transfer
-            .get_or_init(|| owner_transfer_kind(&self.tree, entry.node))
     }
 
     /// The normalized names, attributes and import aliases inspected by the
@@ -92,55 +75,6 @@ impl ProgramSource {
             spellings.iter().any(|spelling| spelling == name)
         })
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OwnerTransferKind {
-    CallFree,
-    StraightLineCalls,
-}
-
-/// Match the same owner shape at syntax admission and deferred evaluation.
-pub(crate) fn owner_transfer_kind(tree: &Tree, node: NodeId) -> Option<OwnerTransferKind> {
-    let mut pending = vec![node];
-    let mut has_call = false;
-    let mut straight_line = true;
-    while let Some(child) = pending.pop() {
-        let current = tree.node(child);
-        match current {
-            Node::FunctionDef { type_params, .. } if child == node && type_params.is_empty() => {}
-            Node::Lambda { .. } | Node::GeneratorExp { .. } if child == node => {}
-            Node::Call { .. } => has_call = true,
-            Node::Return { .. }
-            | Node::Name { .. }
-            | Node::Attribute { .. }
-            | Node::Arguments { .. }
-            | Node::Arg { .. }
-            | Node::Keyword { .. }
-            | Node::Constant { .. }
-            | Node::Expr { .. }
-            | Node::Tuple { .. }
-            | Node::List { .. } => {}
-            Node::FunctionDef { .. }
-            | Node::Lambda { .. }
-            | Node::GeneratorExp { .. }
-            | Node::ClassDef { .. }
-            | Node::TypeAlias { .. }
-            | Node::TemplateStr { .. }
-            | Node::Import { .. }
-            | Node::ImportFrom { .. } => return None,
-            _ => straight_line = false,
-        }
-        if has_call && !straight_line {
-            return None;
-        }
-        current.for_each_child(|child| pending.push(child));
-    }
-    Some(if has_call {
-        OwnerTransferKind::StraightLineCalls
-    } else {
-        OwnerTransferKind::CallFree
-    })
 }
 
 /// One demand for the deferred body at `owner`, with its proved finite strings
@@ -171,8 +105,14 @@ pub enum OwnerQueryError {
 
 /// The observer cannot provide an answer or extend the lifetime of any tree.
 pub enum SolveEvent<'a> {
-    Initializer { module: &'a str, context: usize },
-    Demand { catalog: u64, work: DemandWork },
+    Initializer {
+        source: SourceIdentity<&'a str>,
+        context: usize,
+    },
+    Demand {
+        catalog: u64,
+        work: DemandWork,
+    },
 }
 
 /// Cumulative work of the operation when a demand wave settles. Clocks are
@@ -208,7 +148,7 @@ struct Inputs {
 }
 
 pub(super) struct SolveProfile {
-    contexts: HashMap<Box<str>, Vec<Inputs>>,
+    contexts: HashMap<OwnedSourceIdentity, Vec<Inputs>>,
     pub(super) observe: Box<Observer>,
 }
 
@@ -220,7 +160,7 @@ impl SolveProfile {
         module: &ProgramModule<'_, '_>,
         policy: &UnitPolicy<'_>,
     ) -> usize {
-        let rows = self.contexts.entry(module.name.into()).or_default();
+        let rows = self.contexts.entry(module.identity.to_owned()).or_default();
         let inputs = UnitPolicyInputs::from(policy);
         let generation = Arc::downgrade(module.source);
         if let Some(id) = rows.iter().position(|prior| {
@@ -311,7 +251,7 @@ impl OwnerEvaluationCache {
             self.profile_us += start.elapsed().as_micros() as u64;
             (profile.observe)(
                 SolveEvent::Initializer {
-                    module: module.name,
+                    source: module.identity,
                     context,
                 },
                 elapsed,
@@ -459,7 +399,7 @@ impl ProgramModule<'_, '_> {
                 return Err(OwnerQueryError::UnsupportedOwner(query.owner));
             }
             let owner = match source.owner_index().0.get(&query.owner) {
-                Some(Some(entry)) => entry.node,
+                Some(Some(entry)) => *entry,
                 Some(None) => return Err(OwnerQueryError::AmbiguousOwner(query.owner)),
                 None => return Err(OwnerQueryError::UnknownOwner(query.owner)),
             };

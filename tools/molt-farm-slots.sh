@@ -3,7 +3,8 @@
 # Owner: docs/design/storage_authority.md, "Store, workspace and budget" (WORKSPACE bound).
 # Bound: the image size given at install. End: `molt-farm-slots.sh remove`, when the host
 # profile is replaced. Root is needed only to attach and mount; the images belong to the
-# farm user, who reserves their bytes with fallocate at the host's cutover.
+# farm user. A slot is thin: the image is sparse and the mount discards, so the size is a
+# cap on one run's bytes and never an allocation. Freed blocks return to the host volume.
 #
 #   install ROOT OWNER COUNT BYTES   create images, install this script and its unit, mount
 #   mount   ROOT COUNT               attach and mount every slot (run by the unit at boot)
@@ -23,9 +24,14 @@ attach() { # print the loop device of slot $1, attaching it if needed
 do_mount() {
   local i dev
   for ((i = 0; i < $1; i++)); do
-    mountpoint -q "$root/$i" && continue
+    if mountpoint -q "$root/$i"; then
+      # A slot mounted before the thin rule keeps every block it ever touched.
+      findmnt --noheadings --output OPTIONS "$root/$i" | tr ',' '\n' | grep -qx discard \
+        || { fstrim "$root/$i"; mount -o remount,discard "$root/$i"; }
+      continue
+    fi
     dev=$(attach "$i")
-    mount -t ext4 -o noatime,nodev,nosuid "$dev" "$root/$i" || { losetup --detach "$dev"; exit 1; }
+    mount -t ext4 -o noatime,nodev,nosuid,discard "$dev" "$root/$i" || { losetup --detach "$dev"; exit 1; }
   done
 }
 do_umount() {

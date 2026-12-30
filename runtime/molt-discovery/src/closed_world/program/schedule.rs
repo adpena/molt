@@ -11,11 +11,12 @@ use petgraph::algo::kosaraju_scc;
 use petgraph::graphmap::DiGraphMap;
 
 use super::{
-    CatalogReads, ModuleId, ProgramCatalog, ProgramInputError, ProgramLeafKind, ProgramModule,
-    ProgramScanCache, SourceAdmission, SourceObservation, import_ancestors,
+    CatalogReads, ModuleId, OwnedSourceIdentity, ProgramCatalog, ProgramInputError,
+    ProgramLeafKind, ProgramModule, ProgramScanCache, SourceAdmission, SourceObservation,
+    import_ancestors,
 };
 use crate::closed_world::premise::PolicyReadLog;
-use crate::closed_world::scan::{LoweringImportInventory, LoweringImportObligation};
+use crate::closed_world::scan::LoweringImportInventory;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct ComponentId(usize);
@@ -158,20 +159,34 @@ impl LoweringSchedule {
 /// import custody. Catalog reads include both present and missing providers.
 pub struct LoweringPlan {
     schedule: OnceLock<LoweringSchedule>,
-    ranks: BTreeMap<ModuleId, usize>,
+    modules: BTreeMap<ModuleId, PlannedModule>,
     pub dependencies: BTreeMap<ModuleId, BTreeSet<ModuleId>>,
-    pub open_imports: BTreeMap<ModuleId, Box<[LoweringImportObligation]>>,
     /// Provider names still awaiting admission in each importer's context.
     pub provider_queries: BTreeMap<ModuleId, BTreeSet<Box<str>>>,
     catalog_reads: CatalogReads,
 }
 
 impl LoweringPlan {
+    #[cfg(test)]
+    pub(super) fn open_imports(
+        &self,
+    ) -> BTreeMap<ModuleId, &[crate::closed_world::scan::LoweringImportObligation]> {
+        self.modules
+            .iter()
+            .filter_map(|(&id, module)| {
+                let sites = &module.inventory.obligations;
+                (!sites.is_empty()).then_some((id, sites.as_ref()))
+            })
+            .collect()
+    }
+
     /// Build components only when a consumer needs a schedule. Resolving
     /// pending providers does not visit the component graph.
     pub fn schedule(&self) -> &LoweringSchedule {
         self.schedule.get_or_init(|| {
-            LoweringSchedule::from_dependencies(&self.dependencies, |module| self.ranks[&module])
+            LoweringSchedule::from_dependencies(&self.dependencies, |module| {
+                self.modules[&module].rank
+            })
         })
     }
 
@@ -188,21 +203,17 @@ struct CachedInventory {
 }
 
 struct PlannedModule {
-    name: Box<str>,
+    rank: usize,
+    identity: OwnedSourceIdentity,
     inventory: Arc<LoweringImportInventory>,
     discovered: BTreeSet<ModuleId>,
-}
-
-struct RetainedPlan {
-    modules: BTreeMap<ModuleId, PlannedModule>,
-    plan: Arc<LoweringPlan>,
 }
 
 #[derive(Default)]
 pub(super) struct InventoryCache {
     answers: BTreeMap<ModuleId, CachedInventory>,
-    completed: Option<Arc<RetainedPlan>>,
-    pending: Option<Arc<RetainedPlan>>,
+    completed: Option<Arc<LoweringPlan>>,
+    pending: Option<Arc<LoweringPlan>>,
     #[cfg(test)]
     pub(super) evaluations: usize,
 }
@@ -270,16 +281,16 @@ impl ProgramScanCache {
                         && catalog
                             .modules
                             .get(id)
-                            .is_some_and(|module| planned.name.as_ref() == module.name)
+                            .is_some_and(|module| planned.identity.borrowed() == module.identity)
                 })
-                && prior.plan.catalog_reads_hold(catalog)
+                && prior.catalog_reads_hold(catalog)
                 && prior.modules.iter().all(|(&id, planned)| {
                     let answer = self.lowering.answer(id, catalog.modules[&id]);
                     Arc::ptr_eq(&planned.inventory, answer)
                         || planned.inventory.as_ref() == answer.as_ref()
                 })
             {
-                return Ok(Arc::clone(&prior.plan));
+                return Ok(prior);
             }
         }
         let mut ordered = selected
@@ -292,28 +303,28 @@ impl ProgramScanCache {
                     .ok_or(ProgramInputError::InvalidModuleSlot(id))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        ordered.sort_unstable_by_key(|(_, module)| module.name);
+        ordered.sort_unstable_by_key(|(_, module)| module.identity);
 
         let mut dependencies = BTreeMap::new();
-        let mut open_imports = BTreeMap::new();
+        let mut modules = BTreeMap::new();
         let mut provider_queries = BTreeMap::new();
         let mut catalog_reads = BTreeMap::new();
         let mut lookup = catalog.lookup(Some(&mut catalog_reads));
-        let ranks: BTreeMap<_, _> = ordered
-            .iter()
-            .enumerate()
-            .map(|(rank, (module, _))| (*module, rank))
-            .collect();
         self.lowering
             .answers
             .retain(|id, _| selected.contains_key(id));
-        for (id, module) in ordered {
+        for (rank, (id, module)) in ordered.into_iter().enumerate() {
             let inventory = self.lowering.answer(id, module);
             let mut providers = BTreeSet::new();
             let mut unresolved = BTreeSet::new();
             for candidate in &inventory.providers {
                 for name in import_ancestors(candidate).chain(std::iter::once(candidate.as_str())) {
-                    if name == "molt" && module.name.starts_with("molt.") {
+                    if name == "molt"
+                        && module
+                            .identity
+                            .module()
+                            .is_some_and(|module| module.starts_with("molt."))
+                    {
                         continue;
                     }
                     let direct = lookup.resolve(id, name);
@@ -350,37 +361,26 @@ impl ProgramScanCache {
             if !unresolved.is_empty() {
                 provider_queries.insert(id, unresolved);
             }
-            if !inventory.obligations.is_empty() {
-                open_imports.insert(id, inventory.obligations.clone());
-            }
+            // Hold the inventory itself, including open runtime obligations.
+            // A pending provider revision may advance the observation cache.
+            modules.insert(
+                id,
+                PlannedModule {
+                    rank,
+                    identity: module.identity.to_owned(),
+                    inventory: Arc::clone(inventory),
+                    discovered: selected[&id].clone(),
+                },
+            );
         }
         let plan = Arc::new(LoweringPlan {
             schedule: OnceLock::new(),
-            ranks,
+            modules,
             dependencies,
-            open_imports,
             provider_queries,
             catalog_reads,
         });
-        // A plan owns the answers that produced it. The per-module observations
-        // can advance while a successor resolves its providers.
-        let modules = selected
-            .iter()
-            .map(|(&id, discovered)| {
-                (
-                    id,
-                    PlannedModule {
-                        name: catalog.modules[&id].name.into(),
-                        inventory: Arc::clone(&self.lowering.answers[&id].answer),
-                        discovered: discovered.clone(),
-                    },
-                )
-            })
-            .collect();
-        let retained = Some(Arc::new(RetainedPlan {
-            modules,
-            plan: Arc::clone(&plan),
-        }));
+        let retained = Some(Arc::clone(&plan));
         if plan.provider_queries.is_empty() {
             self.lowering.completed = retained;
             self.lowering.pending = None;

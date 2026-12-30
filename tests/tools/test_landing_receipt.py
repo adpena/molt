@@ -132,6 +132,41 @@ def test_a_matching_receipt_admits_the_exact_commit(pushed) -> None:
     assert _remote_main(remote) == head
 
 
+def test_red_push_checks_relation_against_both_failure_lists(
+    pushed: tuple[Path, Path, str],
+) -> None:
+    repo, remote, base = pushed
+    head = _out(repo, "rev-parse", "HEAD")
+    path = _receipt(repo, base=base, commit=head)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["status"] = "passed-on-red"
+    red = record["red"] = {
+        "verdict_commit": base,
+        "base_failures": ["a", "b"],
+        "candidate_failures": ["a", "b"],
+        "change": "unchanged",
+    }
+    for invalid in (
+        {"change": "reduced"},
+        {"diagnostic_changes": "diagnostic changed"},
+        {"candidate_failures": ["a"]},
+        {"candidate_failures": ["a", "c"]},
+        {"candidate_failures": ["a", "a"]},
+    ):
+        path.write_text(
+            json.dumps({**record, "red": {**red, **invalid}}), encoding="utf-8"
+        )
+        assert _git(
+            repo, "push", "origin", "HEAD:refs/heads/main", check=False
+        ).returncode
+        assert _remote_main(remote) == base
+    # A changed diagnostic on an unchanged set is a note. It refuses nothing.
+    red["diagnostic_changes"] = ["diagnostic changed"]
+    path.write_text(json.dumps(record), encoding="utf-8")
+    _git(repo, "push", "-q", "origin", "HEAD:refs/heads/main")
+    assert _remote_main(remote) == head
+
+
 def test_a_receipt_for_another_base_is_refused(pushed) -> None:
     repo, remote, base = pushed
     head = _out(repo, "rev-parse", "HEAD")
@@ -357,9 +392,9 @@ def test_postsubmit_only_is_recorded_digested_and_counted_not_listed() -> None:
     assert "Left to postsubmit" not in lr.commit_message("Land a change", none)
 
 
-@pytest.mark.parametrize("reason", list(lr.ApprovalReason))
+@pytest.mark.parametrize("reason", [lr.ApprovalReason.BUDGET, "no-shrink"])
 def test_compiler_approval_is_one_exact_change_with_a_closed_pair(
-    pushed: tuple[Path, Path, str], reason: lr.ApprovalReason
+    pushed: tuple[Path, Path, str], reason: str
 ) -> None:
     from tools.finding_status import LEDGER_PATH
     from tools.landing_verdicts import (
@@ -369,7 +404,7 @@ def test_compiler_approval_is_one_exact_change_with_a_closed_pair(
         Unit,
         _approved_comparison,
     )
-    from tools.molt_dev_policy import FailureKind, GateConfig, red_test_gate
+    from tools.molt_dev_policy import FailureKind, GateConfig, red_test_gates
 
     repo, _, initial = pushed
     ledger = repo / LEDGER_PATH
@@ -415,8 +450,15 @@ def test_compiler_approval_is_one_exact_change_with_a_closed_pair(
         lr.OwnerApproval.read(repo, base, initial, "HF-123")
     with pytest.raises(ValueError):
         lr.OwnerApproval.read(repo, head, head, "HF-123")
+    if reason == "no-shrink":
+        # A historical grant for equal failures cannot authorize a partial run.
+        with pytest.raises(ValueError, match="no-shrink"):
+            lr.OwnerApproval.read(repo, base, head, "HF-123")
+        return
     grant = lr.OwnerApproval.read(repo, base, head, "HF-123")
-    gate = red_test_gate(tests, GateConfig.load(REPO_ROOT / "tools/proof_plan.toml"))
+    (gate,) = red_test_gates(
+        tests, GateConfig.load(REPO_ROOT / "tools/proof_plan.toml")
+    )
 
     def observation(*failed: str, cell: str = "x86") -> Unit:
         return Unit(
@@ -485,7 +527,7 @@ def test_compiler_approval_is_one_exact_change_with_a_closed_pair(
     )
 
     def proof() -> str:
-        return lr.refusal_proof(common, tree=tree, base=base, reason=reason)
+        return lr.refusal_proof(common, tree=tree, base=base, reason=grant.reason)
 
     for bad in (
         {},
@@ -496,11 +538,6 @@ def test_compiler_approval_is_one_exact_change_with_a_closed_pair(
         with pytest.raises(ValueError):
             proof()
     prior_record["comparison_refusal"] = reason
-    if reason is lr.ApprovalReason.NO_SHRINK:
-        lr.write_receipt(common, prior_record)
-        with pytest.raises(ValueError):
-            proof()
-        prior_record["unchanged_failures"] = [control]
     lr.write_receipt(common, prior_record)
     decision.forced["prior_receipt_sha256"] = proof()
     receipt = lr.build_receipt(
@@ -622,5 +659,383 @@ def test_each_split_gate_requires_its_own_replay_host(
     assert compare().outcome is verdicts.Outcome.LANDED
     outputs.reverse()
     assert compare().outcome is verdicts.Outcome.LANDED
+    # A replay also runs a gate that its parts need on its own host. That run
+    # is no observation of the other cell.
+    paired = runs[0]
+    runs[0] = GateRun(
+        "try-run", paired.output_dir, (fixed, mobile), farm_host=paired.farm_host
+    )
+    assert compare().outcome is verdicts.Outcome.LANDED
+    runs[0] = paired
     outputs[:] = [(outputs[0][0], "gate"), (outputs[1][0], "guest")]
-    assert compare().detail == "mismatched replay host"
+    assert compare().detail.startswith("mismatched replay host: ")
+
+
+def test_a_base_replay_carries_what_its_candidate_settled(tmp_path: Path) -> None:
+    """Land71's base replayed 936 tests its candidate had passed: 245 s of 569 s.
+
+    The replay carries the nodes the candidate settled and its collection
+    decides from them whether it has to run. These are the nodes that must
+    not settle, and the proof that a settled list changes no run.
+    """
+    from tools import landing_verdicts as verdicts
+    from tools.molt_dev_policy import FailureKind, SelectedGate
+
+    gate = SelectedGate(
+        ("python", "-m", "pytest", "tests/test_x.py"), ("python",), pytest=True
+    )
+    a, b, red = (f"tests/test_x.py::test_{name}" for name in ("a", "b", "red"))
+    commit = "c" * 40
+
+    def units(
+        name: str, failed: list, passed: list[str], skipped: tuple[str, ...] = ()
+    ) -> list[verdicts.Unit]:
+        (tmp_path / name).mkdir()
+        verdicts._write_unit(
+            gate,
+            tmp_path / name,
+            "gate-001",
+            commit,
+            FailureKind.TEST,
+            failed,
+            passed,
+            skipped=skipped,
+        )
+        return list(verdicts.recorded_units(tmp_path / name, commit))
+
+    # The receipt records a repair only against a failure the base observed.
+    skipped = "tests/test_x.py::test_skipped"
+    green = units("green", [], [a, b, red], (skipped,))
+    settled = verdicts.settled_nodes(green, gate, red={red})
+    assert settled == {a, b}
+    # The base must collect exactly what the candidate reported, skips and
+    # red tests too. A file the change adds does not exist on the base.
+    known = verdicts.reported_nodes(green, gate)
+    assert known == {a, b, red, skipped}
+    assert not verdicts.reported_nodes(green, gate, added={"tests/test_x.py"})
+    # A failed gate needs the base's own failures, observed in a whole run.
+    assert not verdicts.settled_nodes(units("failing", [(b, None)], [a]), gate)
+
+    (part,) = verdicts._base_parts(gate, tmp_path, 4, settled=settled, known=known)
+    (whole,) = verdicts._base_parts(gate, tmp_path, 4)
+    # The lists travel with the replay and are no part of what it runs.
+    restored = SelectedGate.from_record(part.record())
+    assert restored.settled == (a, b) and restored.known == tuple(sorted(known))
+    assert part == whole and part.record() != whole.record()
+    assert "settled" not in whole.record() and "known" not in whole.record()
+
+    # Two candidate gates that share one replay settle nothing for it.
+    other = SelectedGate(("python", "-m", "pytest", "tests"), ("python",), pytest=True)
+    paired: dict[SelectedGate, SelectedGate] = {}
+    verdicts._pair_replay(paired, part, gate)
+    assert next(iter(paired)).settled == (a, b)
+    verdicts._pair_replay(paired, part, other)
+    ((shared, owner),) = paired.items()
+    assert owner is other and not shared.settled and not shared.known
+
+    # A replay that did not run still closes: no failure, no pass, same grant.
+    # It reports the nodes it collected as not run.
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    verdicts.record_settled(part, closed, 3, commit)
+    (unit,) = verdicts.recorded_units(closed, commit)
+    assert unit.gate == part and not unit.failures and not unit.passed_tests
+    assert unit.skipped_tests == known
+    assert unit.pytest_grant == part.pytest_grant
+
+
+def test_a_replay_that_carries_a_settled_list_still_refuses_a_lost_pass(
+    pushed: tuple[Path, Path, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The settled list decides whether a base runs, never what its run proves.
+
+    A base that ran and passed a test the candidate did not pass must still
+    stop the landing. A base that closed without a run records no failure
+    and no pass, and admits what a base with the same passes admits.
+    """
+    from tools import landing_verdicts as verdicts
+    from tools.molt_dev import Git
+    from tools.molt_dev_policy import FailureKind, SelectedGate
+    from tools.molt_dev_precheck import GateRun, PrecheckBudget, PrecheckResult
+
+    repo, _, base = pushed
+    git = Git(repo)
+    head = git.head_sha()
+    gate = SelectedGate(
+        ("python", "-m", "pytest", "tests/test_x.py"), ("python",), pytest=True
+    )
+    a, b = "tests/test_x.py::test_a", "tests/test_x.py::test_b"
+    asked: list[frozenset[str]] = []
+    # The retirement lookup collects the candidate's tests; here it finds no row.
+    monkeypatch.setattr(
+        verdicts,
+        "absent_tests",
+        lambda *_, missing_passes, **__: asked.append(missing_passes) or {},
+    )
+
+    def compare(name: str, base_passed: list[str] | None) -> verdicts.Decision:
+        after = tmp_path / name / "after"
+        after.mkdir(parents=True)
+        verdicts._write_unit(gate, after, "gate-001", head, FailureKind.TEST, [], [a])
+        reported = list(verdicts.recorded_units(after, head))
+        settled = verdicts.settled_nodes(reported, gate)
+        (part,) = verdicts._base_parts(
+            gate,
+            repo,
+            1,
+            settled=settled,
+            known=verdicts.reported_nodes(reported, gate),
+        )
+        assert part.settled == (a,) and part.known == (a,)
+        before = tmp_path / name / "before"
+        before.mkdir()
+        if base_passed is None:
+            verdicts.record_settled(part, before, 1, base)
+        else:
+            verdicts._write_unit(
+                part, before, "gate-001", base, FailureKind.TEST, [], base_passed
+            )
+        prior = PrecheckResult(
+            (part,),
+            None,
+            PrecheckBudget(seconds=60),
+            (GateRun("try-run", before, (part,)),),
+            toolchain_root=tmp_path,
+        )
+        return verdicts.compare_selection(
+            git,
+            base=base,
+            head=head,
+            programs=verdicts.DifferentialChanges.between(git, base, head),
+            session_id=name,
+            toolchain_root=tmp_path,
+            gates=[gate],
+            failed=[],
+            outputs=[(after, None)],
+            incomplete=False,
+            advanced=lambda: False,
+            remaining_seconds=60,
+            parallel_base=(prior,),
+        )
+
+    assert compare("same", [a]).outcome is verdicts.Outcome.LANDED
+    assert compare("closed", None).outcome is verdicts.Outcome.LANDED
+    assert not any(asked)
+    lost = compare("lost", [a, b])
+    assert lost.outcome is verdicts.Outcome.UNDECIDED and b in lost.detail
+    assert asked[-1] == {b}
+
+
+def test_a_file_of_an_unanswered_gate_must_keep_its_tests(
+    pushed: tuple[Path, Path, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No host runs the file, and no later run compares a lost pass. A case
+    deleted while the x86_64 host is off would leave main unseen."""
+    from tools import landing_verdicts as verdicts
+    from tools import molt_dev_policy
+    from tools.molt_dev import Git
+    from tools.molt_dev_policy import SelectedGate
+
+    repo, _, _ = pushed
+    git = Git(repo)
+    path = "tests/test_x86.py"
+    file = repo / path
+    file.parent.mkdir(exist_ok=True)
+
+    def commit(source: str) -> str:
+        file.write_text(source, encoding="utf-8")
+        _git(repo, "add", path)
+        _git(repo, "commit", "-q", "-m", "tests")
+        return git.head_sha()
+
+    both = "def test_a(): pass\nclass TestB:\n    def test_b(self): pass\n"
+    base = commit(both)
+    replayed: list[str] = []
+    monkeypatch.setattr(
+        molt_dev_policy,
+        "uncovered_red_failures",
+        lambda failures, _gates: replayed.extend(f.name for f in failures) or [],
+    )
+
+    def replays(source: str) -> bool:
+        replayed.clear()
+        head = commit(source)
+        verdicts.compare_selection(
+            git,
+            base=base,
+            head=head,
+            programs=verdicts.DifferentialChanges.between(git, base, head),
+            session_id="unanswered",
+            toolchain_root=tmp_path,
+            gates=(),
+            failed=(),
+            outputs=(),
+            incomplete=False,
+            advanced=lambda: False,
+            remaining_seconds=60,
+            unanswered=(
+                SelectedGate(
+                    ("python", "-m", "pytest", path), ("python",), try_run=True
+                ),
+            ),
+        )
+        return path in replayed
+
+    assert not replays(both + "def test_c(): pass\n")
+    assert replays("def test_a(): pass\nclass TestB:\n    pass\n")
+    assert replays("def test_a(:\n")
+
+
+def test_a_compiler_change_lands_only_with_an_admitting_review(
+    pushed: tuple[Path, Path, str],
+) -> None:
+    """7cbf4b5180 reached submission with a name-keyed fast path no one had read."""
+    repo, _remote, base = pushed
+    common = repo / ".git"
+    (repo / "runtime").mkdir(exist_ok=True)
+    (repo / "runtime" / "pass.rs").write_text("fn keyed() {}\n", encoding="utf-8")
+    _git(repo, "add", "runtime/pass.rs")
+    _git(repo, "commit", "-q", "-m", "compiler change")
+    head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    with pytest.raises(ValueError, match="no independent review"):
+        lr.require_review(common, base, head, cwd=repo)
+    patch = lr.compiler_patch_id(base, head, cwd=repo)
+    assert patch is not None
+    with pytest.raises(ValueError, match="admit a landing"):
+        lr.record_review(
+            common, patch=patch, verdict="DO NOT LAND", reviewer="r", report="x"
+        )
+    lr.record_review(common, patch=patch, verdict="LAND", reviewer="r", report="read")
+    assert lr.require_review(common, base, head, cwd=repo) == patch
+    (repo / "runtime" / "pass.rs").write_text("fn other() {}\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "changed after review")
+    with pytest.raises(ValueError, match="no independent review"):
+        lr.require_review(
+            common, base, _git(repo, "rev-parse", "HEAD").stdout.strip(), cwd=repo
+        )
+    (repo / "docs").mkdir(exist_ok=True)
+    (repo / "docs" / "note.md").write_text("text\n", encoding="utf-8")
+    _git(repo, "add", "docs/note.md")
+    _git(repo, "commit", "-q", "-m", "prose")
+    tip = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    assert (
+        lr.require_review(
+            common, _git(repo, "rev-parse", "HEAD~1").stdout.strip(), tip, cwd=repo
+        )
+        is None
+    )
+
+
+def test_the_frozen_python_front_end_takes_no_new_line(
+    pushed: tuple[Path, Path, str],
+) -> None:
+    """4cc6035fb6 added three lines to python_binding_flow.py inside a Rust fix."""
+    repo, _remote, base = pushed
+    donor = repo / "src" / "molt" / "compiler_analysis"
+    donor.mkdir(parents=True)
+    (donor / "flow.py").write_text("a = 1\nb = 2\n", encoding="utf-8")
+    _git(repo, "add", "src")
+    _git(repo, "commit", "-q", "-m", "donor as frozen")
+    frozen = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    (donor / "flow.py").write_text("a = 1\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "a line leaves")
+    shrunk = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    lr.refuse_donor_growth(frozen, shrunk, cwd=repo)
+    (donor / "flow.py").write_text("a = 1\nc = 3\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "a line enters")
+    grown = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    with pytest.raises(ValueError, match="takes no new line"):
+        lr.refuse_donor_growth(shrunk, grown, cwd=repo)
+    # The queue path wrote receipts without this check. The push decides.
+    _receipt(repo, base=frozen, commit=shrunk)
+    assert not lr.push_refusals([f"HEAD {shrunk} refs/heads/main {frozen}"], cwd=repo)
+    _receipt(repo, base=shrunk, commit=grown)
+    (refusal,) = lr.push_refusals([f"HEAD {grown} refs/heads/main {shrunk}"], cwd=repo)
+    assert "takes no new line" in refusal
+    # b6a3aa9c66 regenerated _protocol.py with +1 -2. Main's generator manifest
+    # names a generated file. Its spelling does not.
+    plain = repo.parent / "plain"
+    front = plain / "src" / "molt" / "frontend"
+    front.mkdir(parents=True)
+    run_guarded_test_process(
+        ["git", "init", "-q", "-b", "main", str(plain)], check=True
+    )
+    for key, value in (("user.name", "Molt Dev"), ("user.email", "dev@molt.test")):
+        _git(plain, "config", key, value)
+    (plain / "tools").mkdir()
+    (plain / "tools" / "generator_manifest.toml").write_text(
+        "[[generator]]\ncheck_mode = true\n"
+        'outputs = ["src/molt/frontend/_protocol.py"]\n',
+        encoding="utf-8",
+    )
+    for name in ("_protocol.py", "notes_generated.py"):
+        (front / name).write_text("a = 1\n", encoding="utf-8")
+    _git(plain, "add", ".")
+    _git(plain, "commit", "-q", "-m", "listed")
+    listed = _out(plain, "rev-parse", "HEAD")
+    (front / "_protocol.py").write_text("a = 1\nb = 2\n", encoding="utf-8")
+    _git(plain, "commit", "-q", "-am", "regenerated")
+    regenerated = _out(plain, "rev-parse", "HEAD")
+    lr.refuse_donor_growth(listed, regenerated, cwd=plain)
+    (front / "notes_generated.py").write_text("a = 1\nb = 2\n", encoding="utf-8")
+    _git(plain, "commit", "-q", "-am", "hand-written, named like a generated file")
+    with pytest.raises(ValueError, match="notes_generated.py"):
+        lr.refuse_donor_growth(regenerated, _out(plain, "rev-parse", "HEAD"), cwd=plain)
+
+
+def test_a_closed_base_answers_no_lost_pass_of_another_gate(
+    pushed: tuple[Path, Path, str], tmp_path: Path
+) -> None:
+    """A base that closed without a run reports the nodes it collected.
+
+    A gain is a candidate pass that the base did not report, and one gain
+    answers one lost pass of the same file. A closed base that reported
+    nothing made every pass of its gate a gain: a change could delete a
+    passing test under one command and land on the passes of another.
+    """
+    from tools import landing_verdicts as verdicts
+    from tools.molt_dev import Git
+    from tools.molt_dev_policy import FailureKind, SelectedGate
+
+    repo, _, base = pushed
+    git = Git(repo)
+    head = git.head_sha()
+    kept, lost = "tests/test_x.py::test_kept", "tests/test_x.py::test_lost"
+
+    def gate(node: str) -> SelectedGate:
+        return SelectedGate(("python", "-m", "pytest", node), ("python",), pytest=True)
+
+    def unit(
+        name: str, gate: SelectedGate, commit: str, passed: list[str]
+    ) -> verdicts.Unit:
+        (tmp_path / name).mkdir()
+        verdicts._write_unit(
+            gate, tmp_path / name, "gate-001", commit, FailureKind.TEST, [], passed
+        )
+        (found,) = verdicts.recorded_units(tmp_path / name, commit)
+        return found
+
+    ran = unit("ran", gate(lost), base, [lost])
+    candidate = unit("candidate", gate(kept), head, [kept])
+
+    def answers(closed: verdicts.Unit) -> list[verdicts.Answer]:
+        return verdicts._answered_passes(
+            git,
+            base,
+            head,
+            [(ran, [], [lost]), (closed, [candidate], [])],
+            [candidate],
+            {lost: verdicts.RetirementRefusal.NO_ROW},
+        )
+
+    (part,) = verdicts._base_parts(
+        gate(kept), repo, 1, settled=frozenset({kept}), known=frozenset({kept})
+    )
+    (tmp_path / "closed").mkdir()
+    verdicts.record_settled(part, tmp_path / "closed", 1, base)
+    (closed,) = verdicts.recorded_units(tmp_path / "closed", base)
+    assert closed.skipped_tests == {kept}
+    assert not answers(closed)
+    # The record this replaces: a closed base that reported nothing.
+    (answer,) = answers(unit("empty", part, base, []))
+    assert answer.lost == (lost,) and answer.gained == (kept,)

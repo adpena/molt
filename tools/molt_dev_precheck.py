@@ -332,7 +332,7 @@ class PrecheckResult:
     def verdict(self) -> GateVerdict:
         if self.refusal is not None:
             return self.refusal.verdict
-        if self.deferred:
+        if not all(item.unanswered for item in self.deferred):
             return GateVerdict.REFUSED
         passed = set(self.passed)
         if any(gate not in passed for run in self.runs for gate in run.gates):
@@ -560,13 +560,14 @@ def precheck_landing(
         if request is not PrecheckMode.REPAIR or farm_host is None:
             raise DriverError("owner-approved comparison requires the farm")
         profile = molt_dev_policy.LandingMode.PRESUBMIT.backend_cargo_profile
-        trial = molt_dev_policy.red_test_gate(
-            approved_tests, config
-        ).bind_backend_profile(profile)
+        trials = [
+            gate.bind_backend_profile(profile)
+            for gate in molt_dev_policy.red_test_gates(approved_tests, config)
+        ]
         selected = [
             *(gate for gate in gates if gate.static),
             *molt_dev_policy.with_backend_prebuild(
-                [trial], config=config, profile=profile
+                trials, config=config, profile=profile
             ),
         ]
     outside_precheck = tuple(gate for gate in gates if gate not in selected)
@@ -691,6 +692,33 @@ def precheck_landing(
             for gate in left_out
         ),
     ]
+
+    if split and farm_host:
+        from tools.trunk_landing import silent_hosts
+
+        # A gate this host can run, or that has no cell, is never left out.
+        here = config.foreign_cells()
+        bound = [gate for gate in remote if not config.runs_on(gate, here)]
+        for group in config.farm_groups(farm_host, bound):
+            silent = silent_hosts(
+                controller_repo, FarmPurpose.PRECHECK, group, config=config
+            )
+            if not silent:
+                continue
+            remote = tuple(gate for gate in remote if gate not in group)
+            deferred.extend(
+                molt_dev_policy.Deferred(
+                    gate,
+                    tuple(
+                        molt_dev_policy.Prerequisite(
+                            molt_dev_policy.PrerequisiteKind.EXECUTION_HOST, name
+                        )
+                        for name in silent
+                    ),
+                    CellId(gate.cells[0]),
+                )
+                for gate in group
+            )
 
     def admit_here(gates: Sequence[SelectedGate]) -> list[SelectedGate]:
         """Admit farm gates that run here after all (a queued farm, or the
@@ -899,7 +927,7 @@ def precheck_landing(
                                 else None
                             )
                             if request is PrecheckMode.REPAIR and not approved_tests:
-                                host, _ = place_when_free(
+                                host, placement = place_when_free(
                                     controller_repo,
                                     FarmPurpose.PRECHECK,
                                     group,
@@ -908,7 +936,16 @@ def precheck_landing(
                                 )
                                 parts = independent_replay(git, base, head, group)
                                 if parts:
-                                    parents.append(pool.submit(parent, parts, host))
+                                    if placement["candidates"][host][
+                                        "parallel_comparison"
+                                    ]:
+                                        parents.append(pool.submit(parent, parts, host))
+                                    else:
+                                        # The verdict owner replays uncovered parts in
+                                        # the original cell after the candidate closes.
+                                        _say(
+                                            f"    {host}: serial comparison, two peak phases do not fit concurrently"
+                                        )
                             jobs[pool.submit(candidate, group, host)] = group
                         for job in as_completed([*jobs, *parents]):
                             job.result()

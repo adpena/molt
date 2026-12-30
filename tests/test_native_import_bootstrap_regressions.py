@@ -672,7 +672,7 @@ def test_native_full_profile_importlib_machinery_sees_bootstrapped_sys_platform(
             "import importlib.machinery\n"
             "print(type(sys.platform).__name__)\n"
             "print(len(sys.platform) > 0)\n"
-            "print(importlib.machinery.EXTENSION_SUFFIXES[0])\n"
+            "print(importlib.machinery.EXTENSION_SUFFIXES)\n"
         ),
         "full_profile_importlib_machinery_sys_platform",
         session_id="pytest-native-bootstrap-full-importlib-machinery",
@@ -681,7 +681,7 @@ def test_native_full_profile_importlib_machinery_sees_bootstrapped_sys_platform(
         run_timeout_secs=30,
     )
     assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.strip().splitlines() == ["str", "True", ".so"]
+    assert run.stdout.strip().splitlines() == ["str", "True", "[]"]
 
 
 @pytest.mark.parametrize("split_limit", ["", "1000", "500"])
@@ -1499,15 +1499,10 @@ def test_native_from_import_missing_child_reports_import_from_error(
         ],
     )
     assert run.returncode == 0, run.stdout + run.stderr
+    # A path entry that may not be read holds no child module.
     lines = run.stdout.strip().splitlines()
-    if allow_read:
-        assert lines[0] == "ImportError"
-        assert "cannot import name 'missing_child' from 'pkg'" in lines[1]
-    else:
-        assert lines == [
-            "PermissionError",
-            "missing [fs.read] capabilities for 'os.stat'",
-        ]
+    assert lines[0] == "ImportError"
+    assert "cannot import name 'missing_child' from 'pkg'" in lines[1]
 
 
 @pytest.mark.parametrize("allow_read", [True, False], ids=["read", "denied"])
@@ -1540,11 +1535,10 @@ def test_native_from_import_child_dependency_error_propagates(
         ],
     )
     assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.strip().splitlines() == (
-        ["ModuleNotFoundError", "No module named 'definitely_missing_dependency'"]
-        if allow_read
-        else ["PermissionError", "missing [fs.read] capabilities for 'os.stat'"]
-    )
+    assert run.stdout.strip().splitlines() == [
+        "ModuleNotFoundError",
+        "No module named 'definitely_missing_dependency'",
+    ]
 
 
 def test_native_package_entry_alias_imports_and_sys_modules_identity_are_resolved(
@@ -1763,7 +1757,7 @@ def test_native_importlib_dynamic_source_failure_does_not_commit_partial_module(
         run_timeout_secs=20,
     )
     assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.strip().splitlines() == ["ImportError", "True"]
+    assert run.stdout.strip().splitlines() == ["ModuleNotFoundError", "True"]
 
 
 def test_native_package_entry_alias_imports_preserve_os_and_sys_identity(
@@ -1861,10 +1855,14 @@ def test_native_package_main_entrypoint_preserves_main_module_identity(
     build must compile the package's whole closure. CPython is the oracle.
     """
     source = (
+        "ENTRY = [name for name in globals() if name.startswith('__')]\n"
         "import sys\n"
         "import pkg.helper as helper_alias\n"
         "from .helper import Helper as HelperAlias\n"
         "from .helper import ping as ping_alias\n"
+        "print(ENTRY, __loader__ is None, __file__.rpartition('/')[2])\n"
+        "print(__spec__.name, __spec__.parent, __spec__.has_location)\n"
+        "print(getattr(__spec__, '_initializing', 'absent'))\n"
         "print(__name__)\n"
         "print(__package__)\n"
         "print(sys.modules['__main__'] is sys.modules[__name__])\n"
@@ -1897,9 +1895,9 @@ def test_native_package_main_entrypoint_preserves_main_module_identity(
             "pkg/sibling.py": "SIBLING = 'sibling-ok'\n",
         },
     )
-    expected = _cpython_module_reference(tmp_path, "pkg")
-    assert expected.returncode == 0, expected.stderr
-    assert expected.stdout.splitlines() == [
+    expected = run_cpython_reference(ModuleEntry("pkg", tmp_path))
+    # The first three lines hold the metadata the entry module starts with.
+    assert expected.stdout.splitlines()[3:] == [
         "__main__",
         "pkg",
         "True",

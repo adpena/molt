@@ -723,7 +723,11 @@ pub(crate) unsafe fn visit_payload_owned_values<V: FnMut(u64) + ?Sized>(
             HeapLifecycleHandler::DictKeysView
             | HeapLifecycleHandler::DictValuesView
             | HeapLifecycleHandler::DictItemsView => {
-                visit_bits(crate::builtins::containers::dict_view_dict_bits(ptr), visit);
+                let view = &*ptr.cast::<DictionaryViewPayload>();
+                visit_bits(view.dictionary, visit);
+                if view.owner != 0 {
+                    visit_bits(view.owner, visit);
+                }
             }
             HeapLifecycleHandler::Slice => {
                 for bits in (*ptr.cast::<SlicePayload>()).owned_values() {
@@ -2045,6 +2049,10 @@ pub(crate) unsafe fn detach_terminal_owned_edges(
                 let view = &mut *ptr.cast::<DictionaryViewPayload>();
                 sink.detach_if_heap(std::mem::replace(
                     &mut view.dictionary,
+                    MoltObject::none().bits(),
+                ));
+                sink.detach_if_heap(std::mem::replace(
+                    &mut view.owner,
                     MoltObject::none().bits(),
                 ));
             }

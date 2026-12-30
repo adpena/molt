@@ -1785,6 +1785,7 @@ def _validate_runtime_callable_rows(data: dict) -> list[dict]:
             "crate",
             "runtime_roots",
             "object_member",
+            "importer",
         }:
             raise WasmAbiManifestError(
                 f"runtime_callable entry {index} must be a table of name, path, "
@@ -2220,6 +2221,7 @@ MANIFEST_FIELDS = frozenset(
         "pure_skip_prefix",
         "runtime_callable",
         "runtime_export_policy",
+        "runtime_module_completion",
         "static_type",
         "strip_import_rule",
         "wasi_errno",

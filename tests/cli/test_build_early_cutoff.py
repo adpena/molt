@@ -145,22 +145,16 @@ def test_an_unchanged_build_reuses_its_output(
     assert published == [1, 2], "only full builds execute checkout maintenance"
 
 
-def test_record_binds_the_configuration_used_to_resolve_the_request(
-    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _hand_off_first_build(
+    monkeypatch: pytest.MonkeyPatch, state: Path
+) -> tuple[Path, bytes]:
+    """Model a launcher handoff after startup; the record path and its key."""
     from molt import build_record_handoff
     from molt.build_record_schema_generated import Handoff, MissKind, SCHEMA_DIGEST
-    from molt.cli import config_resolution, entrypoint
 
-    configuration = project / "molt.toml"
-    output = tmp_path / "configured"
-    configuration.write_text(
-        f'[tool.molt.build]\noutput = "{output}"\n', encoding="utf-8"
-    )
     key = bytes(32)
-    record = build_record.record_path(tmp_path / "state", key.hex())
+    record = build_record.record_path(state, key.hex())
     monkeypatch.setattr(build_record, "_BUILDS_ENTERED", 0)
-    # This in-process fixture models a launcher handoff after startup.
     monkeypatch.setattr(build_record, "report_python_startup", lambda: None)
     monkeypatch.setattr(
         build_record_handoff,
@@ -173,6 +167,20 @@ def test_record_binds_the_configuration_used_to_resolve_the_request(
             miss_detail=b"",
         ),
     )
+    return record, key
+
+
+def test_record_binds_the_configuration_used_to_resolve_the_request(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from molt.cli import config_resolution, entrypoint
+
+    configuration = project / "molt.toml"
+    output = tmp_path / "configured"
+    configuration.write_text(
+        f'[tool.molt.build]\noutput = "{output}"\n', encoding="utf-8"
+    )
+    record, key = _hand_off_first_build(monkeypatch, tmp_path / "state")
     monkeypatch.setattr(sys, "argv", ["molt", "build", "app.py", "--verbose"])
     load_config = config_resolution._load_molt_config
 
@@ -186,6 +194,79 @@ def test_record_binds_the_configuration_used_to_resolve_the_request(
     assert output.is_file()
     verdict = launcher_check(record, key)
     assert verdict == f"file {configuration}" or verdict == f"lookup {configuration}"
+
+
+def test_file_changes_wait_for_the_build_record(
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The cache budget and checkout maintenance touch state the build read.
+
+    Inside the recording they made the build refuse its own record. Each runs
+    once per build, after that build's record, in that request's environment.
+    """
+    import io
+    import json
+
+    from molt import dx
+    from molt.cli import entrypoint
+
+    record, _key = _hand_off_first_build(monkeypatch, tmp_path / "state")
+    output = os.fspath(tmp_path / "app")
+    seen: list[tuple[str, bool, str | None]] = []
+    compile_source = build_command._in_build_scope(_fake_build([]))
+
+    def step(name: str) -> None:
+        seen.append((name, record.is_file(), os.environ.get("MOLT_CACHE_MAX_GB")))
+
+    def build(request: BuildRequest) -> int:
+        step("build")
+        return compile_source(request)
+
+    monkeypatch.delenv("MOLT_CACHE_MAX_GB", raising=False)
+    monkeypatch.setattr(build_command, "build", build)
+    monkeypatch.setattr(
+        dx, "collect_checkout_state_after_result", lambda *_a, **_k: step("maintenance")
+    )
+    monkeypatch.setattr(
+        entrypoint, "_apply_cache_budget_after_build", lambda *_a, **_k: step("budget")
+    )
+    monkeypatch.setattr(sys, "argv", ["molt", "build", "app.py", "--output", output])
+    assert entrypoint.main() == 0
+    assert seen == [
+        ("build", False, None),
+        ("maintenance", True, None),
+        ("budget", True, None),
+    ]
+
+    # The batch server builds many requests in one process and records none.
+    seen.clear()
+    requests = [
+        {
+            "id": number,
+            "op": "build",
+            "params": {"file_path": os.fspath(project / "app.py"), "output": output},
+            "env_overrides": {"MOLT_CACHE_MAX_GB": str(number)},
+        }
+        for number in (1, 2)
+    ]
+    monkeypatch.setattr(
+        sys, "stdin", io.StringIO("".join(json.dumps(r) + "\n" for r in requests))
+    )
+    monkeypatch.setattr(sys, "argv", ["molt", "internal-batch-build-server"])
+    assert entrypoint.main() == 0
+    responses = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [response["ok"] for response in responses] == [True, True], responses
+    assert [(name, limit) for name, _written, limit in seen] == [
+        ("build", "1"),
+        ("maintenance", "1"),
+        ("budget", "1"),
+        ("build", "2"),
+        ("maintenance", "2"),
+        ("budget", "2"),
+    ]
 
 
 def _judge_changes_during_the_build(monkeypatch: pytest.MonkeyPatch) -> None:

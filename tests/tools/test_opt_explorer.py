@@ -1,8 +1,4 @@
-"""The optimization explorer reads real objdump, nm and dyld_info shapes.
-
-Each fixture is a small function whose loops and calls are known by
-construction, written in the exact text form the tool parses.
-"""
+"""LLVM instruction runs and their independent linked-image facts."""
 
 from __future__ import annotations
 
@@ -13,7 +9,7 @@ import pytest
 from tools import opt_explorer as opt
 
 
-# An outer loop (0x10-0x34) holding an inner loop (0x18-0x24). Calls: one direct
+# An outer loop (0x10-0x34) holding an inner loop (0x14-0x24). Calls: one direct
 # `bl`, one register call through `adrp`+`add`, one through a GOT slot, and one
 # whose register the function never set.
 ARM64 = """
@@ -22,35 +18,22 @@ ARM64 = """
 Disassembly of section __TEXT,__text:
 
 0000000100000000 <_py.prog.main>:
-100000000:     \tstp\tx29, x30, [sp, #-0x10]!
-100000004:     \tmov\tx19, #0x0                ; =0
-100000008:     \tbl\t0x100009000 <_molt_setup>
-10000000c:     \tmov\tx20, #0x0
-100000010:     \tadrp\tx14, 0x100008000 <_molt_other+0x10>
-100000014:     \tadd\tx14, x14, #0x40
-100000018:     \tblr\tx14
-10000001c:     \tadd\tx20, x20, #0x1
-100000020:     \tcmp\tx20, #0xa
-100000024:     \tb.lt\t0x100000018 <_py.prog.main+0x18>
-100000028:     \tadrp\tx16, 0x100010000
-10000002c:     \tldr\tx16, [x16, #0x8]
-100000030:     \tblr\tx16
-100000034:     \tcbnz\tx19, 0x100000010 <_py.prog.main+0x10>
-100000038:     \tblr\tx9
-10000003c:     \tret
-"""
-
-NM = """0000000100000000 T _py.prog.main
-0000000100008040 t _molt_get_attr_object_ic
-0000000100009000 T _molt_setup
-000000010065b245 s _attr_data
-"""
-
-FIXUPS = """/tmp/prog_molt [arm64]:
-    -fixups:
-        segment         section          address             type   target
-        __DATA_CONST    __got            0x100010008         rebase  0x100009000
-        __DATA_CONST    __got            0x100010010           bind  libSystem/_malloc
+100000000: a9bf7bfd\tstp\tx29, x30, [sp, #-0x10]!
+100000004: d2800013\tmov\tx19, #0x0                ; =0
+100000008: 940500dc\tbl\t0x100140378 <_setenv+0x100140378>
+10000000c: d2800014\tmov\tx20, #0x0
+100000010: d2800074\tmov\tx20, #0x3
+100000014: 9000004e\tadrp\tx14, 0x100008000 <_molt_other+0x10>
+100000018: 910101ce\tadd\tx14, x14, #0x40
+10000001c: d63f01c0\tblr\tx14
+100000020: f1000694\tsubs\tx20, x20, #0x1
+100000024: 54ffff81\tb.ne\t0x100000014 <_py.prog.main+0x14>
+100000028: 90000090\tadrp\tx16, 0x100010000
+10000002c: f9400610\tldr\tx16, [x16, #0x8]
+100000030: d63f0200\tblr\tx16
+100000034: b5fffef3\tcbnz\tx19, 0x100000010 <_py.prog.main+0x10>
+100000038: d63f0120\tblr\tx9
+10000003c: d65f03c0\tret
 """
 
 X86 = """
@@ -59,76 +42,101 @@ X86 = """
 Disassembly of section .text:
 
 0000000000401000 <py.prog.main>:
-  401000:\tpush\t%rbp
-  401001:\tcall\t0x402000 <molt_add>
-  401006:\tcmp\t$0x9,%eax
-  401009:\tjle\t0x401001 <py.prog.main+0x1>
-  40100b:\tcall\t*%rax
-  40100d:\tret
+  401000: 55\tpush\t%rbp
+  401001: e8 fa 0f 00 00\tcall\t0x402000 <molt_add>
+  401006: 83 f8 09\tcmp\t$0x9,%eax
+  401009: 7e f6\tjle\t0x401001 <py.prog.main+0x1>
+  40100b: ff d0\tcall\t*%rax
+  40100d: e8 ee 1f 00 00\tcall\t0x403000 <setenv>
+  401012: c3\tret
 """
 
 
-def _table():
-    symbols = opt.parse_nm(NM)
-    return opt.SymbolTable(symbols, opt.parse_fixups(FIXUPS, symbols))
+def _arm(text: str = ARM64) -> opt.FunctionAnatomy:
+    table = opt.SymbolTable(
+        "macho",
+        "arm64",
+        {"_py.prog.main": ("py.prog.main", 0x100000000, 0x100000040, True)},
+        {0x100008040: "molt_get_attr_object_ic", 0x100140378: "molt_module_get_global"},
+        {0x100010008: "molt_setup"},
+    )
+    return opt.parse_disassembly(text.splitlines(), table, table.entries)[0]
 
 
-def test_symbol_sources_parse_text_symbols_and_got_targets() -> None:
-    symbols = opt.parse_nm(NM)
-    assert symbols == {
-        0x100000000: "py.prog.main",
-        0x100008040: "molt_get_attr_object_ic",
-        0x100009000: "molt_setup",
-    }
-    assert opt.parse_fixups(FIXUPS, symbols) == {
-        0x100010008: "molt_setup",
-        0x100010010: "malloc",
-    }
+def test_refuse_mixed_empty_displaced_or_incomplete_runs() -> None:
+    for text in (
+        ARM64 + X86,
+        ARM64 + ARM64,
+        ARM64.split("100000004:")[0],
+        ARM64.replace("10000003c:", "100000040:"),
+        ARM64.split("100000000:")[0],
+        ARM64.replace("100000004:", "100000000:"),
+        ARM64.replace("10000000c:", "100000008:"),
+    ):
+        with pytest.raises(ValueError):
+            _arm(text)
 
 
 def test_arm64_calls_resolve_through_registers_and_got_slots() -> None:
-    arch, functions = opt.parse_disassembly(ARM64)
-    assert arch == "arm64"
-    anatomy = opt.analyze_function(
-        arch, "py.prog.main", functions["py.prog.main"], _table()
-    )
-
+    anatomy = _arm()
+    assert _arm(ARM64 + "100000040: 940500dc\tbl 0x100140378").whole == anatomy.whole
     assert anatomy.whole.instructions == 16
-    assert dict(anatomy.whole.calls) == {
-        "molt_setup": 2,  # direct `bl`, then through its GOT slot
+    assert anatomy.whole.calls == {
+        "molt_module_get_global": 1,  # Mach-O stub, despite objdump printing setenv
+        "molt_setup": 1,  # GOT slot
         "molt_get_attr_object_ic": 1,  # adrp + add
         "<indirect>": 1,  # x9 was never materialized here
     }
-    # b.lt and cbnz; `ret` ends flow but is not a branch.
+    # b.ne and cbnz; `ret` ends flow but is not a branch.
     assert anatomy.whole.branches == 2
 
 
-def test_natural_loops_nest_and_count_only_their_own_blocks() -> None:
-    arch, functions = opt.parse_disassembly(ARM64)
-    anatomy = opt.analyze_function(
-        arch, "py.prog.main", functions["py.prog.main"], _table()
+@pytest.mark.parametrize("replacement", ["blr x14", "mov w14, #0", "b.eq 0x100000020"])
+def test_arm64_register_target_requires_an_unbroken_local_definition(
+    replacement: str,
+) -> None:
+    text = ARM64.replace("subs\tx20, x20, #0x1", "blr x14").replace(
+        "blr\tx14", replacement
     )
+    assert _arm(text).whole.calls["<indirect>"] == 2
 
-    inner, outer = anatomy.loops  # sorted by size
-    assert (inner.start, inner.end, inner.instructions) == (0x100000018, 0x100000024, 4)
-    assert dict(inner.calls) == {"molt_get_attr_object_ic": 1}
+
+def test_natural_loops_nest_and_count_only_their_own_blocks() -> None:
+    assert opt._natural_loops([0, 1, 2], {0: {1}, 1: {1}, 2: {1, 2}}) == [(1, {1})]
+    inner, outer = _arm().loops
+    skip_address = ARM64.replace("0x100000014 <", "0x10000001c <0xdead> <")
+    skip_slot = ARM64.replace("0x100000010 <", "0x100000030 <0xdead> <")
+    assert _arm(skip_address).loops[0].calls == {"<indirect>": 1}
+    assert _arm(skip_slot).whole.calls["<indirect>"] == 2
+    bypass = ARM64.replace("mov\tx20, #0x3", "bc.eq 0x10000001c")
+    assert _arm(bypass).whole.calls["<indirect>"] == 2
+    assert (inner.start, inner.end, inner.instructions) == (0x100000014, 0x100000024, 5)
+    assert inner.calls == {"molt_get_attr_object_ic": 1}
     assert (outer.start, outer.end, outer.instructions) == (
         0x100000010,
         0x100000034,
         10,
     )
-    assert dict(outer.calls) == {"molt_get_attr_object_ic": 1, "molt_setup": 1}
+    assert outer.calls == {"molt_get_attr_object_ic": 1, "molt_setup": 1}
 
 
 def test_x86_calls_and_backward_branches() -> None:
-    arch, functions = opt.parse_disassembly(X86)
-    assert arch == "x86_64"
-    anatomy = opt.analyze_function(arch, "py.prog.main", functions["py.prog.main"])
-
-    assert dict(anatomy.whole.calls) == {"molt_add": 1, "<indirect>": 1}
+    table = opt.SymbolTable(
+        "elf",
+        "x86_64",
+        {"py.prog.main": ("py.prog.main", 0x401000, 0x401013, False)},
+        {0x402000: "_molt_add"},
+        {},
+    )
+    anatomy = opt.parse_disassembly(X86.splitlines(), table, table.entries)[0]
+    assert anatomy.whole.calls == {
+        "_molt_add": 1,
+        "<indirect>": 1,
+        "<0x403000>": 1,
+    }
     (loop,) = anatomy.loops
     assert (loop.start, loop.instructions) == (0x401001, 3)
-    assert dict(loop.calls) == {"molt_add": 1}
+    assert loop.calls == {"_molt_add": 1}
 
 
 def test_cost_buckets_put_runtime_entry_before_library_ownership() -> None:

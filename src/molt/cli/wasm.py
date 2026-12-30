@@ -7,7 +7,6 @@ from typing import Iterable, Mapping
 from molt._wasm_abi_generated import (
     WASM_SYNTHETIC_ERRNO,
     WASM_WASI_PREVIEW1_ERRNO,
-    WASM_EXTERNAL_NATIVE_LINK_IMPORT_PRIMITIVE_CLASSES,
     WASM_PUBLIC_C_API_FUNCTION_SIGNATURES,
     wasm_runtime_import_name,
 )
@@ -17,14 +16,13 @@ from molt.wasm_artifact import (
     wasm_execution_manifest_module_descriptor,
 )
 from molt._wasm_runtime_exports import (
+    cpython_abi_link_exports,
     wasm_split_runtime_canonical_import_name,
     wasm_split_runtime_export_name_for_import,
     wasm_split_runtime_import_name_for_export,
     wasm_split_runtime_import_signature,
     wasm_runtime_is_attached_physical_export,
 )
-
-_CPYTHON_ABI_LINK_IMPORT_CLASS = "molt_cpython_abi_link_import"
 
 __all__ = (
     "_generate_split_worker_js",
@@ -106,10 +104,7 @@ def _runtime_lookup_import_name_from_manifest(name: str) -> str:
 
 def _is_cpython_abi_link_import(import_name: str) -> bool:
     manifest_import_name = _runtime_lookup_import_name_from_manifest(import_name)
-    return (
-        WASM_EXTERNAL_NATIVE_LINK_IMPORT_PRIMITIVE_CLASSES.get(manifest_import_name)
-        == _CPYTHON_ABI_LINK_IMPORT_CLASS
-    )
+    return manifest_import_name in cpython_abi_link_exports()
 
 
 def _runtime_export_name_for_import_from_manifest(import_name: str) -> str | None:

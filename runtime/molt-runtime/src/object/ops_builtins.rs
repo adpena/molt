@@ -2425,8 +2425,10 @@ pub(crate) fn object_getattribute(
                 }
 
                 if type_id == TYPE_ID_TYPE {
-                    let class_name = string_obj_to_owned(obj_from_bits(class_name_bits(obj_ptr)))
-                        .unwrap_or_default();
+                    let class_name = crate::builtins::classes::class_tp_name_text(
+                        _py,
+                        MoltObject::from_ptr(obj_ptr).bits(),
+                    );
                     let msg = format!("type object '{class_name}' has no attribute '{attr_name}'");
                     return {
                         let _ = attr_error_with_obj_message(
@@ -2487,8 +2489,10 @@ pub(crate) fn molt_type_getattribute_attached_body(
                     Err(()) => return MoltObject::none().bits(),
                     Ok(None) => {}
                 }
-                let class_name = string_obj_to_owned(obj_from_bits(class_name_bits(obj_ptr)))
-                    .unwrap_or_default();
+                let class_name = crate::builtins::classes::class_tp_name_text(
+                    _py,
+                    MoltObject::from_ptr(obj_ptr).bits(),
+                );
                 let msg = format!("type object '{class_name}' has no attribute '{attr_name}'");
                 return attr_error_with_message(_py, &msg);
             }

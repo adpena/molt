@@ -47,14 +47,20 @@ def _build(request: BuildRequest) -> int:
     Commands that never build, such as ``molt --version``, then skip the
     frontend and backend imports. The lookup happens per call, so a test that
     patches ``build_command.build`` reaches this path.
+
+    The cache budget's scheduler reads the checkout's controller record and
+    then touches it. Inside a recording that read is an observed input, so the
+    budget runs through ``after_record``: after this build's record is written
+    or given up, or at once for a build that records nothing.
     """
+    from molt import build_record
     from molt.cli import build_command
 
     returncode = build_command.build(request)
     if returncode == 0 and request.cache:
-        _apply_cache_budget_after_build(
-            Path(request.cache_dir).expanduser() if request.cache_dir else None,
-            verbose=request.verbose,
+        cache_root = Path(request.cache_dir).expanduser() if request.cache_dir else None
+        build_record.after_record(
+            lambda: _apply_cache_budget_after_build(cache_root, verbose=request.verbose)
         )
     return returncode
 

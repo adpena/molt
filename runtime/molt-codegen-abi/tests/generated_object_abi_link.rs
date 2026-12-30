@@ -171,7 +171,7 @@ fn incompatible_generated_object_fingerprints_cannot_link() {
         ("free_threaded", GENERATED_OBJECT_ABI_FREE_THREADED_SYMBOL),
     ] {
         let changed = format!("molt_generated_object_abi_{stale:016x}_{mode}");
-        let legacy = format!("molt_generated_object_abi_f9f496c108ba626a_{mode}_v87");
+        let legacy = format!("{new_symbol}_v87");
         for (kind, old_symbol) in [("changed", changed.as_str()), ("legacy", legacy.as_str())] {
             for (direction, expected, actual) in [
                 ("old_new", old_symbol, new_symbol),

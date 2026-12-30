@@ -214,11 +214,13 @@ two without copying Lima's defaults.
   `restart_pending`. For each running VM that mounts host paths, one `lsof`
   reports what its process holds. It runs nothing in a guest.
 - `push <vm> [rev]` resolves `rev` (default `HEAD`) to a commit and runs `git
-  push` into the guest clone as `refs/heads/host/head` (`--ref <name>`
-  picks `refs/heads/host/<name>`), over Lima's SSH config
+  push` into the guest clone as `refs/molt/linux-vm/head` (`--ref <name>`
+  picks `refs/molt/linux-vm/<name>`), over Lima's SSH config
   (`<instance>/ssh.config`, host `lima-<vm>`). Git sends only the objects the
-  clone lacks. Every push lands under `refs/heads/host/` and retains Git
-  fast-forward protection: divergent commits are never overwritten, and a
+  clone lacks. The host owns one tip per stream outside guest branches, so
+  no lane admission is needed. Named tips retire by expected object ID after
+  the last reader (see the runbook), the default with the clone. Git's
+  fast-forward protection preserves divergent commits, and a
   rejected push leaves the guest checkout unchanged. A name Git would refuse
   is refused first. The SSH command goes in
   `GIT_SSH_COMMAND`, which Git prefers to `core.sshCommand` and `GIT_SSH`, so
@@ -417,8 +419,8 @@ After `apply` (both VMs on their definitions, 2026-10-22, host load 9-12):
   backend suite daemon). The real `tools/memory_guard.py` marks a child that
   the guard authority then reports.
 - A real `push` and `--checkout` into the guests: they write guest state.
-  Neither guest clone has a `refs/heads/host/` branch yet. Real Git with a
-  fake `ssh` proves the push, and the real checkout command, run by `dash`
+  Real Git with a fake `ssh` and the guest's branch admission hook proves
+  the push, and the real checkout command, run by `dash`
   (the guests' `/bin/sh`) against a clone with a fake `/proc` listing of
   working directories and open files, proves its checks; its process check
   ran read-only in both guests (Measured costs).

@@ -254,13 +254,21 @@ impl SimpleBackend {
         backend: NativeCodegenBackend,
     ) -> Result<CompileOutput, crate::NativeApplicationError> {
         let mut ir = ir;
+        self.resolve_and_admit(&mut ir)?;
+        self.compile_selected(ir, backend)
+    }
+
+    pub(super) fn resolve_and_admit(
+        &self,
+        ir: &mut SimpleIR,
+    ) -> Result<(), crate::NativeApplicationError> {
         // Single linked Wasm objects and source constituents can receive a
         // projected document with the complete program's frozen linkage.
         if !self.skip_shared_stdlib_partition || self.module_context.is_none() {
             ir.resolve_function_references()?;
         }
-        self.admit_program(&ir)?;
-        self.compile_selected(ir, backend)
+        self.admit_program(ir)?;
+        Ok(())
     }
 
     /// Admit a program's op shapes and program-slot custody before any pass
@@ -279,10 +287,14 @@ impl SimpleBackend {
         {
             molt_ir::ir::validate_module_slots(self.module_registry.as_ref(), &ir.functions)?;
         }
+        // Validate declarations already present on input before any pass can
+        // rewrite their callers. The post-preparation validation below also
+        // covers declarations created by shared-stdlib externalization.
+        crate::ir::validate_extern_call_abis(ir).unwrap_or_else(|error| panic!("native {error}"));
         Ok(())
     }
 
-    fn compile_selected(
+    pub(super) fn compile_selected(
         mut self,
         ir: SimpleIR,
         backend: NativeCodegenBackend,
@@ -613,10 +625,6 @@ impl SimpleBackend {
         timing: bool,
         compile_start: &std::time::Instant,
     ) -> Result<NativeCodegenProgram, molt_ir::function_table::FunctionReferenceError> {
-        // Validate declarations already present on input before any pass can
-        // rewrite their callers. The post-preparation validation below also
-        // covers declarations created by shared-stdlib externalization.
-        crate::ir::validate_extern_call_abis(ir).unwrap_or_else(|error| panic!("native {error}"));
         let prepared = self.prepare_program_for_codegen(
             ir,
             source_facts,

@@ -101,13 +101,12 @@ stdlib_unicode_names = ["stdlib_text", "molt-stdlib-text/stdlib_unicode_names"]
 # Strict superset chain: micro -> edge -> standard -> server -> full.
 # Each tier includes ALL features of the tier below it plus its own additions.
 
-# Micro — core plus non-network async scheduling, logging, collections intrinsics,
+# Micro — core plus non-network async scheduling, logging,
 # and filesystem/tempfile intrinsics required by core stdlib imports exercised by
 # the default compiler profile; no crypto/compression/network/ast/tk/email/etc.
 # Suitable for edge deployment where binary size matters most.
 stdlib_micro = [
     "stdlib_asyncio",
-    "stdlib_collections",
     "stdlib_fs_extra",
     "stdlib_logging_ext",
 ]
@@ -116,7 +115,7 @@ stdlib_micro = [
 # Targets <3MB WASM binary with essential stdlib support.
 stdlib_edge = [
     "stdlib_micro",
-    "stdlib_math", "stdlib_regex", "stdlib_collections", "stdlib_itertools",
+    "stdlib_math", "stdlib_regex", "stdlib_itertools",
     "stdlib_csv",
     "builtin_set",
 ]
@@ -172,7 +171,6 @@ stdlib_math = ["dep:molt-runtime-math"]
 stdlib_decimal = ["stdlib_math", "stdlib_serial"]
 stdlib_dbm = []
 stdlib_path = ["dep:molt-runtime-path"]
-stdlib_collections = ["dep:molt-runtime-collections"]
 stdlib_regex = ["dep:molt-runtime-regex"]
 stdlib_text = ["molt-stdlib-text/stdlib_text"]
 stdlib_itertools = ["dep:molt-runtime-itertools"]
@@ -231,7 +229,6 @@ molt-runtime-compression = { path = "../molt-runtime-compression", optional = tr
 molt-runtime-asyncio = { path = "../molt-runtime-asyncio", optional = true }
 molt-runtime-math = { path = "../molt-runtime-math", optional = true }
 molt-runtime-path = { path = "../molt-runtime-path", optional = true }
-molt-runtime-collections = { path = "../molt-runtime-collections", optional = true }
 molt-runtime-regex = { path = "../molt-runtime-regex", optional = true }
 molt-stdlib-text = { path = "../molt-stdlib-text", default-features = false }
 molt-runtime-itertools = { path = "../molt-runtime-itertools", optional = true }

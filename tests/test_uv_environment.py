@@ -319,7 +319,7 @@ def test_doctor_requires_both_the_build_and_the_pinned_lib_bytes(
     )
     member = Member("ensurepip/__init__.py", "0" * 64, (), "0" * 40)
     index = ReleaseIndex(
-        "3.12.16", frozenset(), {"ensurepip": member}, frozenset(), build, "0" * 40
+        "3.12.16", frozenset(), {"ensurepip": member}, frozenset(), build, "0" * 40, {}
     )
     monkeypatch.setattr(uv_environment, "_checkout_build", lambda _: (index, build))
     monkeypatch.setattr(
@@ -355,7 +355,7 @@ def test_upstream_source_custody_rejects_distribution_bytes_and_links(
         "7d4290a117a4ddcc11daae7ea675841033830c8f",
     )
     index = ReleaseIndex(
-        "3.12.16", frozenset(), {"x": member}, frozenset(), None, "0" * 40
+        "3.12.16", frozenset(), {"x": member}, frozenset(), None, "0" * 40, {}
     )
     lib = tmp_path / "Lib"
     lib.mkdir()

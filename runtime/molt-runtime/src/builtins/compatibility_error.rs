@@ -6,11 +6,9 @@ use crate::{
 
 pub(crate) enum CompatibilityError<'a> {
     MarshalCodeObject,
-    DataclassReplaceInitFalse {
-        field: &'a str,
-    },
-    DataclassReplaceMissingInitVar {
-        field_repr: &'a str,
+    EvaluatedTextNotCompiled {
+        builtin: &'a str,
+        reason: &'a str,
     },
     ImportlibCacheTagUnavailable {
         is_none: bool,
@@ -51,8 +49,6 @@ impl CompatibilityError<'_> {
         let target = crate::object::ops_sys::runtime_target_python_info(runtime_state(py));
         let target_version = (target.major, target.minor);
         let supported = match &self {
-            Self::DataclassReplaceInitFalse { .. }
-            | Self::DataclassReplaceMissingInitVar { .. } => matches!(target_version, (3, 12..=15)),
             Self::RawIoBaseReadinto => matches!(target_version, (3, 12..=15)),
             Self::LoggingHandlerEmit => matches!(target_version, (3, 12..=15)),
             Self::ImportlibCacheTagUnavailable { .. } => matches!(target_version, (3, 12..=15)),
@@ -65,14 +61,9 @@ impl CompatibilityError<'_> {
             Self::MarshalCodeObject => {
                 "cannot unmarshal code objects across Molt's AOT boundary".to_owned()
             }
-            Self::DataclassReplaceInitFalse { field } => {
-                format!(
-                    "field {field} is declared with init=False, it cannot be specified with replace()"
-                )
-            }
-            Self::DataclassReplaceMissingInitVar { field_repr } => {
-                format!("InitVar {field_repr} must be specified with replace()")
-            }
+            Self::EvaluatedTextNotCompiled { builtin, reason } => format!(
+                "MOLT_COMPAT_ERROR: {builtin}() is unsupported in compiled Molt binaries; dynamic code execution is outside the verified subset. {reason} Use static modules or pre-generated code paths instead."
+            ),
             Self::ImportlibCacheTagUnavailable { is_none } if is_none => {
                 "sys.implementation.cache_tag is None".to_owned()
             }
@@ -132,24 +123,16 @@ impl CompatibilityError<'_> {
         Ok(message)
     }
 
-    fn exception_kind(&self, py: &PyToken<'_>) -> BuiltinExc {
+    fn exception_kind(&self) -> BuiltinExc {
         match self {
             Self::MarshalCodeObject => BuiltinExc::ValueError,
-            Self::DataclassReplaceInitFalse { .. }
-            | Self::DataclassReplaceMissingInitVar { .. } => {
-                let target = crate::object::ops_sys::runtime_target_python_info(runtime_state(py));
-                if (target.major, target.minor) == (3, 12) {
-                    BuiltinExc::ValueError
-                } else {
-                    BuiltinExc::TypeError
-                }
-            }
+            Self::EvaluatedTextNotCompiled { .. } => BuiltinExc::NotImplementedError,
             _ => BuiltinExc::NotImplementedError,
         }
     }
 
     pub(crate) fn raise<T: ExceptionSentinel>(self, py: &PyToken<'_>) -> T {
-        let kind = self.exception_kind(py);
+        let kind = self.exception_kind();
         match self.message(py) {
             Ok(message) => raise_exception(py, kind, &message),
             Err(message) => raise_exception(py, BuiltinExc::SystemError, message),
@@ -157,7 +140,7 @@ impl CompatibilityError<'_> {
     }
 
     fn exception(self, py: &PyToken<'_>) -> u64 {
-        let kind = self.exception_kind(py);
+        let kind = self.exception_kind();
         let message = match self.message(py) {
             Ok(message) => message,
             Err(message) => return raise_exception(py, BuiltinExc::SystemError, message),

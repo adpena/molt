@@ -31,6 +31,15 @@ bundle carries the commits the host lacks. The host's object store can already
 hold the controller from a previous run even when its canonical checkout is
 older. Such a run needs no bundle. For an edit, a resident first parent or
 qualified main ancestor provides a closer bundle prerequisite when available.
+On a Linux host the bundle import, both worktree registrations and each
+worktree removal hold one lock on the canonical checkout
+(`under_registry_lock`). `git worktree add` writes a null HEAD into the
+registry before the real one. A sibling that walks every ref in that window
+dies on "bad object" and reports its bundle prerequisites as not connected
+(2026-12-24: a candidate and its base replay prepared `molt-gate` one second
+apart, and the base was refused). The lock ends before the run starts.
+Provision's network fetch stays outside it: a stalled network must not hold
+the registry.
 Staging and
 worktree identities are retained in a local run record before launch. No source,
 toolchain, environment or seal is placed on bat00's exFAT volume. Existing
@@ -267,8 +276,10 @@ launched run allocations stay outside automatic farm reclamation.
 The inventory declares eligible purposes. `tools/trunk_landing.farm_platform`
 identifies the OS before gate selection. `place_run` then applies the
 [placement policy](host_capacity.md#farm-placement-and-admission) to the
-actual gates. Both Linux hosts accept worker proofs, measurements and
-prechecks, including the try run of `land --fast`. The x86 host alone has
+actual gates. Both Linux hosts accept prechecks, including the try run of
+`land --fast`. Worker commands and measurements go to the aarch64 guest
+only. A proof cell sent to the x86 host by name still runs there
+(HF-1475). The x86 host alone has
 the batch landing and postsubmit cells. A try run placed on the aarch64 Lima
 guest proves aarch64; its x86 cell comes from postsubmit. Only the
 workstation owns merge, publication, queue records and lane retirement.
@@ -290,7 +301,17 @@ run `811a05d7` deferred two Linux x86_64 gates on macOS before farm placement.
 `place_run` ranks only hosts that admit the whole share. The candidate and
 base run on the same farm host. A busy host waits within the admission budget.
 If a selected cell has no eligible executor, precheck reports the missing
-requirement and owner and cannot certify the landing. The current Linux
+requirement and owner and cannot certify the landing. One case differs (owner,
+2026-12-25): `trunk_landing.silent_hosts` finds no machine at the address of
+any host of the cell, in two probes some seconds apart. `land --fast` then runs
+all other gates and names each gate of that cell, with the silent host, as
+unproven in the receipt and the commit. The next postsubmit run after the host
+returns selects the gate again, because last-green has not moved. Nothing
+starts that run by itself, and HF-1130 owns a last-green that moves past a
+deferred gate. A host that refuses, or is busy, slow or failing, is not silent.
+A DNS or network fault of the workstation looks the same as an absent host. A
+forced landing admits no deferral, and a receipt that names one is not reused.
+The current Linux
 portability cells all fit on molt-gate. A farm share requires one host.
 
 The Mac serializes the farm's `SelectedGate` values and their
@@ -493,6 +514,28 @@ its cgroup before the caller records `cancelled`. Native macOS and Windows
 retain the run if they lack a terminal receipt. A receipt that arrived first
 is collected. A verified result that refuses admission closes the run with
 `result_refused`. A transport or archive error retains the launched record.
+
+While a collector holds the lease, `cancel` only leaves a request that the
+collector reads at its next round. A collector that never reaches its next
+round therefore made `cancel` do nothing (HF-1456, 2026-12-24: directory
+system calls of six collectors never returned, for 34 minutes). No thread can
+interrupt a system call, so the bound is the process: each round of a waiting
+collector has `STALLED_ROUND_S` (1,800 s; one observation and one stop take
+about 1,130 s at worst, and a cancelled cell run that also pulls its log and
+retires could reach about 3,180 s if nearly every retry failed just before its
+timeout). A watcher thread ends the
+process with status 1 when a round outlasts it; it writes every thread's stack
+to descriptor 2 and does not wait more than 5 s for that write. The OS then
+frees the leases and the run stays launched on its host. The retirement
+watcher, which waits on the starter lease, collects or cancels it; `cancel`
+by hand works again.
+
+The exit runs no `finally` block. A landing is this same process, so it
+leaves no stop row, its candidate and base runs keep their farm slots until
+the retirement watcher closes them, and its `molt-landing-base-*` worktree
+stays registered. Still without a bound, and so still able to hold the lease:
+`transfer_for_record` before the first round, the archive copy after the last
+one, and final retirement.
 
 The collected terminal receipt records `slot_acquired_at` before worker
 provisioning. Compare it with launch and the first gate's start to measure

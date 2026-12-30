@@ -956,6 +956,14 @@ pub struct RuntimeHooks {
         publish: Option<DictPublishCallback>,
         context: *mut std::ffi::c_void,
     ) -> std::os::raw::c_int,
+    /// Set one entry under a hash that the caller already has. The key's own
+    /// hash does not run. Return 0 on success and -1 with an exception.
+    pub dict_set_with_hash: unsafe extern "C" fn(
+        dict_bits: u64,
+        key_bits: u64,
+        val_bits: u64,
+        hash: i64,
+    ) -> std::os::raw::c_int,
     /// Look up a key in admitted backing storage. Compute invokes its hash
     /// protocol once; Supplied bypasses hashing and hashability checks. Equality
     /// failures retain their original error; an absent key returns Missing.
@@ -973,8 +981,8 @@ pub struct RuntimeHooks {
     pub dict_snapshot:
         unsafe extern "C" fn(bits: u64, snapshot: *mut crate::abi_types::DictViewState) -> i32,
     /// Advance an insertion-ordered physical cursor past vacant dictionary rows.
-    /// On success, return 1 and publish the next position and borrowed key/value
-    /// bits to non-null outputs. At exhaustion or for a non-dict, return 0 and
+    /// On success, return 1 and publish the next position, borrowed key/value
+    /// bits and the stored hash to non-null outputs. At exhaustion or for a non-dict, return 0 and
     /// leave every output unchanged. This hook allocates nothing and sets no
     /// exception. A complete walk costs O(physical extent), including holes.
     pub dict_next: unsafe extern "C" fn(
@@ -982,6 +990,7 @@ pub struct RuntimeHooks {
         position: *mut usize,
         out_key: *mut u64,
         out_val: *mut u64,
+        out_hash: *mut i64,
     ) -> std::os::raw::c_int,
     // ── Data access ───────────────────────────────────────────────────────────
     /// Return a pointer to the UTF-8 bytes of a string handle, writing the
@@ -1561,6 +1570,20 @@ pub struct RuntimeHooks {
     /// caller that must run tp_finalize, 0 when already finalized/no longer
     /// eligible, and -1 for an unknown native identity.
     pub native_gc_claim_finalizer: unsafe extern "C" fn(addr: usize) -> std::os::raw::c_int,
+    /// Clear every weak reference to a C object whose destructor has begun, then
+    /// run the surviving callbacks. The object's storage stays valid for the call.
+    pub native_weakrefs_clear: unsafe extern "C" fn(addr: usize),
+    /// Construct `weakref.ref` or `weakref.proxy` through the runtime registry.
+    /// A `None` callback shares the basic handle, as in CPython.
+    pub weakref_new: unsafe extern "C" fn(
+        object_bits: u64,
+        callback_bits: u64,
+        proxy: bool,
+    ) -> OwnedHandleResult,
+    /// Return 1 for a runtime reference, proxy or subclass instance, else 0.
+    pub weakref_check: unsafe extern "C" fn(bits: u64) -> std::os::raw::c_int,
+    /// Upgrade a checked weak handle. `Missing` means a dead referent.
+    pub weakref_referent: unsafe extern "C" fn(bits: u64) -> OwnedHandleResult,
     /// Process both managed and native candidates in the runtime's one
     /// deterministic, epoch-pinned trial-deletion graph.
     pub gc_collect: unsafe extern "C" fn() -> isize,
@@ -1613,6 +1636,11 @@ pub struct RuntimeHooks {
         args_bits: u64,
         out: *mut ExceptionGroupAdmission,
     ) -> std::os::raw::c_int,
+    /// `bytes.join` over any iterable; a subclass override of `join` does not run.
+    pub bytes_join: unsafe extern "C" fn(separator_bits: u64, items_bits: u64) -> OwnedHandleResult,
+    /// The iterator of `iter(callable, sentinel)`. The caller owns the callable check.
+    pub call_iter_new:
+        unsafe extern "C" fn(callable_bits: u64, sentinel_bits: u64) -> OwnedHandleResult,
     /// PyObject_Bytes protocol, sharing runtime byte construction without count semantics.
     pub object_bytes: unsafe extern "C" fn(obj_bits: u64, special: bool) -> OwnedHandleResult,
     pub memoryview_new: unsafe extern "C" fn(u64) -> OwnedHandleResult,
@@ -1626,10 +1654,6 @@ pub struct RuntimeHooks {
     /// Snapshot storage without a user callback or owned edge transfer.
     pub memoryview_snapshot:
         unsafe extern "C" fn(u64, *mut MemoryViewSnapshot) -> MemoryViewSnapshotStatus,
-    /// Read-only membership in the existing source-buffer pointer registry.
-    /// These pointers have private storage, never a CPython PyObject prefix.
-    /// The callback releases all locks before returning and invokes no Python.
-    pub private_c_heap_contains: unsafe extern "C" fn(pointer: usize) -> std::os::raw::c_int,
     /// Construct the exact runtime slice from three borrowed, opaque values.
     /// No __index__ call, coercion, or bounds normalization occurs here.
     pub slice_new: unsafe extern "C" fn(start: u64, stop: u64, step: u64) -> OwnedHandleResult,
@@ -1665,7 +1689,7 @@ pub const RUNTIME_HOOKS_ABI_VERSION: u32 = 98;
 
 impl RuntimeHookTableIdentity {
     pub const CURRENT: Self = Self(molt_codegen_abi::fingerprint_words([
-        0x4c7a0e3ad27d35ea,
+        0x808b0acb8f08c232,
         molt_codegen_abi::NameId::ABI_FINGERPRINT,
         molt_codegen_abi::GENERATED_OBJECT_ABI_FACTS.fingerprint(),
         molt_codegen_abi::MOLT_REFCOUNT_ATOMIC as u64,
@@ -1876,6 +1900,7 @@ macro_rules! with_runtime_hook_fields {
                 mappingproxy_new,
                 dict_resolve,
                 dict_mutate,
+                dict_set_with_hash,
                 dict_get,
                 dict_pop,
                 dict_len,
@@ -2001,6 +2026,10 @@ macro_rules! with_runtime_hook_fields {
                 native_gc_is_tracked,
                 native_gc_is_finalized,
                 native_gc_claim_finalizer,
+                native_weakrefs_clear,
+                weakref_new,
+                weakref_check,
+                weakref_referent,
                 gc_collect,
                 gc_enable,
                 gc_disable,
@@ -2015,12 +2044,13 @@ macro_rules! with_runtime_hook_fields {
                 object_length_hint,
                 tuple_uses_length_hint,
                 exception_group_admit,
+                bytes_join,
+                call_iter_new,
                 object_bytes,
                 memoryview_new,
                 memoryview_release,
                 memoryview_from_buffer,
                 memoryview_snapshot,
-                private_c_heap_contains,
                 slice_new,
                 slice_item,
                 object_contains,

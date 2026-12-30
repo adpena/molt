@@ -2221,7 +2221,7 @@ mod asyncgen_lifetime_tests {
             for minor in [12, 13, 14] {
                 let mut version = saved_version;
                 version.minor = minor;
-                *runtime_state(py).sys_version_info.lock().unwrap() = Some(version);
+                runtime_state(py).sys_version_info.replace(Some(version));
                 HOOK_AUDIT_MODE.store(0, Ordering::Relaxed);
                 molt_asyncgen_hooks_set_attached_body(py, first, old_finalizer, omitted);
                 HOOK_AUDIT_EVENTS.lock().unwrap().clear();
@@ -2339,7 +2339,9 @@ mod asyncgen_lifetime_tests {
             }
             HOOK_AUDIT_MODE.store(0, Ordering::Relaxed);
             molt_asyncgen_hooks_set_attached_body(py, none, none, omitted);
-            *runtime_state(py).sys_version_info.lock().unwrap() = Some(saved_version);
+            runtime_state(py)
+                .sys_version_info
+                .replace(Some(saved_version));
             crate::builtins::sys_ext::sys_ext_clear_state(py, runtime_state(py));
             for bits in [first, old_finalizer, replacement, audit] {
                 dec_ref_bits(py, bits);

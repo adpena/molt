@@ -269,7 +269,7 @@ dict_payload = ["keys", "live", "usable", "slots", "structure_epoch", "layout_ep
 dict_payload_max_words = 8
 key_kinds = ["unicode", "general"]
 view_kinds = ["keys", "values", "items"]
-view_fields = ["dictionary"]
+view_fields = ["dictionary", "owner"]
 
 [iterator_storage]
 prefix = ["target", "index"]
@@ -875,11 +875,12 @@ callbacks = [
   { name = "mappingproxy_new", args = [["", "u64"]], result = "OwnedHandleResult", doc = "Construct the canonical runtime mappingproxy; mapping is borrowed." },
   { name = "dict_resolve", args = [["bits", "u64"], ["mode", "DictResolve"]], result = "BorrowedHandleResult", doc = "Resolve borrowed dictionary storage under the requested access mode.\nMissing means an inadmissible receiver or overridden iteration for MergeSource.\nError preserves the original lazy-backing allocation/storage exception." },
   { name = "dict_mutate", args = [["dict_bits", "u64"], ["key_bits", "u64"], ["val_bits", "u64"], ["delete", "u8"], ["publish", "Option<DictPublishCallback>"], ["context", "*mut std::ffi::c_void"]], result = "std::os::raw::c_int", doc = "Set/delete through the canonical deferred dictionary transaction. The\noptional callback publishes derived native facts after storage commit\nand before displaced key/value ownership can run Python finalizers.\nReturn 0 on success, 1 for absent deletion, or -1 with an exception." },
+  { name = "dict_set_with_hash", args = [["dict_bits", "u64"], ["key_bits", "u64"], ["val_bits", "u64"], ["hash", "i64"]], result = "std::os::raw::c_int", doc = "Set one entry under a hash that the caller already has. The key's own\nhash does not run. Return 0 on success and -1 with an exception." },
   { name = "dict_get", args = [["dict_bits", "u64"], ["key_bits", "u64"], ["hash_source", "DictHashSource"], ["hash", "i64"]], result = "BorrowedHandleResult", doc = "Look up a key in admitted backing storage. Compute invokes its hash\nprotocol once; Supplied bypasses hashing and hashability checks. Equality\nfailures retain their original error; an absent key returns Missing." },
   { name = "dict_pop", args = [["dict_bits", "u64"], ["key_bits", "u64"]], result = "OwnedHandleResult", doc = "Remove one key with one lookup; transfer its owned value or Missing." },
   { name = "dict_len", args = [["bits", "u64"]], result = "usize", doc = "Return the number of entries in a dict." },
   { name = "dict_snapshot", args = [["bits", "u64"], ["snapshot", "*mut crate::abi_types::DictViewState"]], result = "i32", doc = "Snapshot the borrowed combined storage while holding runtime execution custody." },
-  { name = "dict_next", args = [["dict_bits", "u64"], ["position", "*mut usize"], ["out_key", "*mut u64"], ["out_val", "*mut u64"]], result = "std::os::raw::c_int", doc = "Advance an insertion-ordered physical cursor past vacant dictionary rows.\nOn success, return 1 and publish the next position and borrowed key/value\nbits to non-null outputs. At exhaustion or for a non-dict, return 0 and\nleave every output unchanged. This hook allocates nothing and sets no\nexception. A complete walk costs O(physical extent), including holes." },
+  { name = "dict_next", args = [["dict_bits", "u64"], ["position", "*mut usize"], ["out_key", "*mut u64"], ["out_val", "*mut u64"], ["out_hash", "*mut i64"]], result = "std::os::raw::c_int", doc = "Advance an insertion-ordered physical cursor past vacant dictionary rows.\nOn success, return 1 and publish the next position, borrowed key/value\nbits and the stored hash to non-null outputs. At exhaustion or for a non-dict, return 0 and\nleave every output unchanged. This hook allocates nothing and sets no\nexception. A complete walk costs O(physical extent), including holes." },
   { name = "str_data", args = [["bits", "u64"], ["out_len", "*mut usize"]], result = "*const u8", notes = "── Data access ───────────────────────────────────────────────────────────", doc = "Return a pointer to the UTF-8 bytes of a string handle, writing the\nlength into `*out_len`. Pointer is valid until next GC cycle.\nReturns null on error." },
   { name = "unicode_new", args = [["len", "usize"], ["maxchar", "u32"]], result = "OwnedHandleResult", doc = "Create exact Unicode construction storage with capacity for all Python\ncodepoints. The bridge owns the open-construction state until commit." },
   { name = "unicode_commit", args = [["bits", "u64"], ["data", "*const u8"], ["len", "usize"]], result = "std::os::raw::c_int", doc = "Commit admitted Python text into reserved construction storage once." },
@@ -1007,6 +1008,10 @@ callbacks = [
   { name = "native_gc_is_tracked", args = [["addr", "usize"]], result = "std::os::raw::c_int" },
   { name = "native_gc_is_finalized", args = [["addr", "usize"]], result = "std::os::raw::c_int" },
   { name = "native_gc_claim_finalizer", args = [["addr", "usize"]], result = "std::os::raw::c_int", doc = "Atomically claim a native node's one-shot finalizer. Returns 1 to the\ncaller that must run tp_finalize, 0 when already finalized/no longer\neligible, and -1 for an unknown native identity." },
+  { name = "native_weakrefs_clear", args = [["addr", "usize"]], doc = "Clear every weak reference to a C object whose destructor has begun, then\nrun the surviving callbacks. The object's storage stays valid for the call." },
+  { name = "weakref_new", args = [["object_bits", "u64"], ["callback_bits", "u64"], ["proxy", "bool"]], result = "OwnedHandleResult", doc = "Construct `weakref.ref` or `weakref.proxy` through the runtime registry.\nA `None` callback shares the basic handle, as in CPython." },
+  { name = "weakref_check", args = [["bits", "u64"]], result = "std::os::raw::c_int", doc = "Return 1 for a runtime reference, proxy or subclass instance, else 0." },
+  { name = "weakref_referent", args = [["bits", "u64"]], result = "OwnedHandleResult", doc = "Upgrade a checked weak handle. `Missing` means a dead referent." },
   { name = "gc_collect", args = [], result = "isize", doc = "Process both managed and native candidates in the runtime's one\ndeterministic, epoch-pinned trial-deletion graph." },
   { name = "gc_enable", args = [], result = "std::os::raw::c_int" },
   { name = "gc_disable", args = [], result = "std::os::raw::c_int" },
@@ -1021,12 +1026,13 @@ callbacks = [
   { name = "object_length_hint", args = [["bits", "u64"], ["default", "isize"]], result = "isize", doc = "CPython length hint, including the supplied default and error sentinel." },
   { name = "tuple_uses_length_hint", args = [], result = "bool", doc = "Shared target-version policy for tuple materialization's hint lookup." },
   { name = "exception_group_admit", args = [["request", "u32"], ["type_name", "*const std::os::raw::c_char"], ["args_bits", "u64"], ["out", "*mut ExceptionGroupAdmission"]], result = "std::os::raw::c_int", doc = "CPython `BaseExceptionGroup_new` admission for a native allocation:\n`(message, exceptions)` argument shape, sequence admission,\n`PySequence_Tuple`, real item identity and the class decision for the\n[`ExceptionGroupRequest`] of the exact native type named `type_name`\n(`tp_name`). `args_bits` is a borrowed runtime tuple. Returns 0 to keep\nthe requested type or 1 to narrow to `ExceptionGroup`, with owned\nfield handles written to `out`; -1\nleaves the runtime exception pending and writes nothing." },
+  { name = "bytes_join", args = [["separator_bits", "u64"], ["items_bits", "u64"]], result = "OwnedHandleResult", doc = "`bytes.join` over any iterable; a subclass override of `join` does not run." },
+  { name = "call_iter_new", args = [["callable_bits", "u64"], ["sentinel_bits", "u64"]], result = "OwnedHandleResult", doc = "The iterator of `iter(callable, sentinel)`. The caller owns the callable check." },
   { name = "object_bytes", args = [["obj_bits", "u64"], ["special", "bool"]], result = "OwnedHandleResult", doc = "PyObject_Bytes protocol, sharing runtime byte construction without count semantics." },
   { name = "memoryview_new", args = [["", "u64"]], result = "OwnedHandleResult" },
   { name = "memoryview_release", args = [["", "u64"]], result = "OwnedHandleResult" },
   { name = "memoryview_from_buffer", args = [["", "*const MoltBufferView"], ["", "*const std::ffi::c_char"], ["", "*const std::ffi::c_void"], ["", "bool"]], result = "OwnedHandleResult" },
   { name = "memoryview_snapshot", args = [["", "u64"], ["", "*mut MemoryViewSnapshot"]], result = "MemoryViewSnapshotStatus", doc = "Snapshot storage without a user callback or owned edge transfer." },
-  { name = "private_c_heap_contains", args = [["pointer", "usize"]], result = "std::os::raw::c_int", doc = "Read-only membership in the existing source-buffer pointer registry.\nThese pointers have private storage, never a CPython PyObject prefix.\nThe callback releases all locks before returning and invokes no Python." },
   { name = "slice_new", args = [["start", "u64"], ["stop", "u64"], ["step", "u64"]], result = "OwnedHandleResult", doc = "Construct the exact runtime slice from three borrowed, opaque values.\nNo __index__ call, coercion, or bounds normalization occurs here." },
   { name = "slice_item", args = [["bits", "u64"], ["field", "usize"]], result = "BorrowedHandleResult", doc = "Borrow an exact slice field: 0=start, 1=stop, 2=step. Invalid input is\nError with an exception; zero bits remains a valid float-zero field." },
   { name = "object_contains", args = [["container", "u64"], ["needle", "u64"]], result = "std::os::raw::c_int", doc = "Python containment protocol on borrowed operands: 1/0, or -1 with an\nexception. The runtime owns special lookup and builtin membership." },
@@ -1483,7 +1489,6 @@ lifecycle_plan = "atomic_u64"
 native_next = "atomic_u64"
 
 [class_storage.declaration_bits]
-ExtensionLoader = 0
 IntrinsicLayout = 1
 IntValue = 2
 FloatValue = 3
@@ -1497,6 +1502,8 @@ StaticType = 10
 BuiltinException = 11
 SemanticPolicySealed = 12
 StructSequence = 24
+DisallowInstantiation = 25
+AbstractSyntaxNode = 26
 
 [builtin_type_tags]
 # Frontend-emitted class queries first, followed by runtime-only query results.
@@ -1745,7 +1752,7 @@ object_tag = 0x41
 type_tag = 0x54
 
 [generated_object_identity]
-fingerprint = "a34ab1a47af40797"
+fingerprint = "8d212906be2f83a9"
 
 [namespace_storage]
 bindings = ["slots", "cells", "ready"]
@@ -1755,6 +1762,9 @@ index_bytes = 4
 module_prefix = ["name_bits"]
 instance_tail = ["dict_bits"]
 dict_subclass_tail = ["backing_bits", "instance"]
+typing_parameter_prefix = ["name", "covariant", "contravariant", "infer_variance", "bound", "constraints", "default_value", "evaluate_bound", "evaluate_constraints", "evaluate_default"]
+typing_alias_prefix = ["name", "module", "qualname", "type_params", "value", "evaluate_value"]
+typing_single_prefix = ["value"]
 sentinel_prefix = ["name", "module", "representation"]
 mapping_proxy_prefix = ["mapping"]
 compiled_extension_loader_prefix = ["requested"]
@@ -1835,13 +1845,14 @@ operation_bits = 32
 family_bits = 8
 families = [
   "no_selector", "struct_sequence", "callable", "root_metadata", "exception",
-  "wrapper", "numeric", "io", "partial", "sentinel", "context",
+  "wrapper", "numeric", "io", "partial", "sentinel", "context", "typing",
 ]
 
 [native_descriptor_storage.selectors]
 NumericMember = { first = 1, cases = ["integer_real", "integer_imag", "integer_denominator", "float_real", "float_imag", "complex_real", "complex_imag"] }
 IoOperation = { first = 1, cases = ["dictionary", "closed", "name", "mode", "encoding", "errors", "newlines", "line_buffering", "write_through", "buffer", "closefd", "raw"] }
 PartialMember = { first = 0, cases = ["function", "arguments", "keywords", "dictionary"] }
+TypingMember = { first = 0, cases = ["name", "module", "bound", "constraints", "default", "covariant", "contravariant", "infer_variance", "evaluate_bound", "evaluate_constraints", "evaluate_default", "args", "kwargs", "origin", "qualname", "type_params", "parameters", "value", "evaluate_value"] }
 SentinelMember = { first = 0, cases = ["name", "module"] }
 WrapperMemberSelector = { first = 1, cases = [
   "primary_reference", "setter", "deleter", "doc", "name", "abstract", "dictionary",
@@ -2256,9 +2267,9 @@ trampoline_abi = "call_frame"
 
 [[import]]
 name = "importlib_module_spec_init"
-type = 10
+type = 8
 runtime_name = "molt_importlib_module_spec_init"
-callable_arity = 5
+callable_arity = 6
 
 [[import]]
 name = "importlib_compiled_loader_create_module"
@@ -2628,12 +2639,6 @@ runtime_name = "molt_module_cache_set"
 callable_arity = 2
 
 [[import]]
-name = "module_initialization_spec"
-type = 3
-runtime_name = "molt_module_initialization_spec"
-callable_arity = 2
-
-[[import]]
 name = "module_registry_install"
 # (registry blob, ready block): bedrock §13 D2, IC2.
 return_contract = "raw_bits"
@@ -2653,6 +2658,14 @@ name = "module_constant"
 boxed_call = true
 type = 3
 runtime_name = "molt_module_constant"
+
+# The dictionary of the texts that the build compiled for `eval` and `exec`:
+# (file, line, end line, column, end column, builtin, text) to code object.
+[[import]]
+name = "text_table_install"
+boxed_call = true
+type = 2
+runtime_name = "molt_text_table_install"
 
 [[import]]
 name = "module_ensure"
@@ -3392,6 +3405,12 @@ name = "class_finish_statement"
 type = 4
 runtime_name = "molt_class_finish_statement"
 callable_arity = 3
+
+[[import]]
+name = "class_publish_statement"
+type = 3
+runtime_name = "molt_class_publish_statement"
+callable_arity = 2
 
 [[import]]
 name = "class_verify_cell"
@@ -4982,6 +5001,18 @@ runtime_name = "molt_compile_builtin"
 callable_arity = 6
 
 [[import]]
+name = "eval_builtin"
+type = 4
+runtime_name = "molt_eval_builtin"
+callable_arity = 3
+
+[[import]]
+name = "exec_builtin"
+type = 6
+runtime_name = "molt_exec_builtin"
+callable_arity = 4
+
+[[import]]
 name = "dir_builtin"
 type = 2
 runtime_name = "molt_dir_builtin"
@@ -5740,45 +5771,19 @@ name = "importlib_bootstrap_payload"
 type = 3
 
 [[import]]
-name = "importlib_cache_from_source"
-type = 2
-
-[[import]]
 name = "importlib_coerce_module_name"
 type = 4
-
-[[import]]
-name = "importlib_decode_source"
-type = 2
-runtime_name = "molt_importlib_decode_source"
-callable_arity = 1
 
 [[import]]
 name = "importlib_extension_loader_payload"
 type = 4
 
 [[import]]
-name = "importlib_find_in_path_package_context"
-type = 3
-
-[[import]]
-name = "importlib_frozen_external_payload"
-type = 3
-
-[[import]]
-name = "importlib_frozen_external_commit"
-type = 2
-
-[[import]]
-name = "importlib_frozen_payload"
-type = 0
-
-[[import]]
 name = "importlib_import_transaction"
 boxed_call = true
 type = 10
 runtime_name = "molt_importlib_import_transaction"
-runtime_roots = ["_warnings", "importlib.machinery", "sys", "zipimport"]
+runtime_roots = ["_frozen_importlib_external", "_warnings", "sys", "zipimport"]
 callable_arity = 5
 callable_dispatch = "trampoline"
 
@@ -5869,10 +5874,6 @@ type = 2
 [[import]]
 name = "importlib_metadata_types_payload"
 type = 6
-
-[[import]]
-name = "importlib_module_from_spec"
-type = 2
 
 [[import]]
 name = "importlib_package_root_from_origin"
@@ -6029,22 +6030,10 @@ name = "importlib_resources_resource_path_from_package_parts"
 type = 6
 
 [[import]]
-name = "importlib_source_from_cache"
-type = 2
-
-[[import]]
 name = "importlib_source_hash"
 type = 2
 runtime_name = "molt_importlib_source_hash"
 callable_arity = 1
-
-[[import]]
-name = "importlib_spec_from_file_location"
-type = 10
-
-[[import]]
-name = "importlib_spec_from_loader"
-type = 10
 
 [[import]]
 name = "importlib_validate_resource_name"
@@ -10671,9 +10660,6 @@ boundary_entries = [
   "molt_vfs_inject_finish",
   "molt_cpython_abi_cext_call_trampoline",
   "__molt_asyncio_to_i64",
-  "__molt_collections_object_type_id",
-  "__molt_collections_string_obj_to_owned",
-  "__molt_collections_to_i64",
   "__molt_crypto_fill_os_random",
   "__molt_crypto_list_len",
   "__molt_crypto_object_type_id",
@@ -10827,8 +10813,391 @@ boundary_entries = [
   "molt_type_traverse",
 ]
 
+# What the runtime does when the body of a pinned module has completed, before
+# the import returns. CPython does this work in C while it starts. The steps run
+# in order. The runtime executes them and discovery roots what they reach, both
+# from this table. `load` imports a module. `call` calls a function of the
+# completed module with modules as arguments. `store` binds the completed
+# module to a name in another module.
+[[runtime_module_completion]]
+module = "_frozen_importlib"
+steps = [
+  { load = "_thread" },
+  { load = "_warnings" },
+  { load = "_weakref" },
+  { call = "PrivateSetup", arguments = ["sys", "_imp"] },
+  { load = "_frozen_importlib_external" },
+]
+
+[[runtime_module_completion]]
+module = "_frozen_importlib_external"
+steps = [
+  { call = "PrivateSetBootstrapModule", arguments = ["_frozen_importlib"] },
+  { store = "PrivateBootstrapExternal", into = "_frozen_importlib" },
+]
+
 # Imported callable bodies with loader dependencies. Their existing imports
 # supply the executable entry and signature.
+[[runtime_callable]]
+name = "defaultdict_copy"
+path = "crate::builtins::collections::default_dict::defaultdict_copy"
+
+[[runtime_callable]]
+name = "defaultdict_delete_factory"
+path = "crate::builtins::collections::default_dict::defaultdict_delete_factory"
+
+[[runtime_callable]]
+name = "defaultdict_factory"
+path = "crate::builtins::collections::default_dict::defaultdict_factory"
+
+[[runtime_callable]]
+name = "defaultdict_init"
+path = "crate::builtins::collections::default_dict::defaultdict_init"
+
+[[runtime_callable]]
+name = "defaultdict_missing"
+path = "crate::builtins::collections::default_dict::defaultdict_missing"
+
+[[runtime_callable]]
+name = "defaultdict_or"
+path = "crate::builtins::collections::default_dict::defaultdict_or"
+
+[[runtime_callable]]
+name = "defaultdict_reduce"
+path = "crate::builtins::collections::default_dict::defaultdict_reduce"
+
+[[runtime_callable]]
+name = "defaultdict_repr"
+path = "crate::builtins::collections::default_dict::defaultdict_repr"
+
+[[runtime_callable]]
+name = "defaultdict_ror"
+path = "crate::builtins::collections::default_dict::defaultdict_ror"
+
+[[runtime_callable]]
+name = "defaultdict_set_factory"
+path = "crate::builtins::collections::default_dict::defaultdict_set_factory"
+
+[[runtime_callable]]
+name = "deque_add"
+path = "crate::builtins::collections::deque::deque_add"
+
+[[runtime_callable]]
+name = "deque_append"
+path = "crate::builtins::collections::deque::deque_append"
+
+[[runtime_callable]]
+name = "deque_appendleft"
+path = "crate::builtins::collections::deque::deque_appendleft"
+
+[[runtime_callable]]
+name = "deque_clear"
+path = "crate::builtins::collections::deque::deque_clear"
+
+[[runtime_callable]]
+name = "deque_contains"
+path = "crate::builtins::collections::deque::deque_contains"
+
+[[runtime_callable]]
+name = "deque_copy"
+path = "crate::builtins::collections::deque::deque_copy"
+
+[[runtime_callable]]
+name = "deque_count"
+path = "crate::builtins::collections::deque::deque_count"
+
+[[runtime_callable]]
+name = "deque_delitem"
+path = "crate::builtins::collections::deque::deque_delitem"
+
+[[runtime_callable]]
+name = "deque_eq"
+path = "crate::builtins::collections::deque::deque_eq"
+
+[[runtime_callable]]
+name = "deque_extend"
+path = "crate::builtins::collections::deque::deque_extend"
+
+[[runtime_callable]]
+name = "deque_extendleft"
+path = "crate::builtins::collections::deque::deque_extendleft"
+
+[[runtime_callable]]
+name = "deque_ge"
+path = "crate::builtins::collections::deque::deque_ge"
+
+[[runtime_callable]]
+name = "deque_getitem"
+path = "crate::builtins::collections::deque::deque_getitem"
+
+[[runtime_callable]]
+name = "deque_gt"
+path = "crate::builtins::collections::deque::deque_gt"
+
+[[runtime_callable]]
+name = "deque_iadd"
+path = "crate::builtins::collections::deque::deque_iadd"
+
+[[runtime_callable]]
+name = "deque_imul"
+path = "crate::builtins::collections::deque::deque_imul"
+
+[[runtime_callable]]
+name = "deque_index"
+path = "crate::builtins::collections::deque::deque_index"
+
+[[runtime_callable]]
+name = "deque_init"
+path = "crate::builtins::collections::deque::deque_init"
+
+[[runtime_callable]]
+name = "deque_insert"
+path = "crate::builtins::collections::deque::deque_insert"
+
+[[runtime_callable]]
+name = "deque_iter"
+path = "crate::builtins::collections::deque::deque_iter"
+
+[[runtime_callable]]
+name = "deque_iterator_iter"
+path = "crate::builtins::collections::deque::deque_iterator_iter"
+
+[[runtime_callable]]
+name = "deque_iterator_length_hint"
+path = "crate::builtins::collections::deque::deque_iterator_length_hint"
+
+[[runtime_callable]]
+name = "deque_iterator_new"
+path = "crate::builtins::collections::deque::deque_iterator_new"
+
+[[runtime_callable]]
+name = "deque_iterator_next"
+path = "crate::builtins::collections::deque::deque_iterator_next"
+
+[[runtime_callable]]
+name = "deque_iterator_reduce"
+path = "crate::builtins::collections::deque::deque_iterator_reduce"
+
+[[runtime_callable]]
+name = "deque_le"
+path = "crate::builtins::collections::deque::deque_le"
+
+[[runtime_callable]]
+name = "deque_len"
+path = "crate::builtins::collections::deque::deque_len"
+
+[[runtime_callable]]
+name = "deque_lt"
+path = "crate::builtins::collections::deque::deque_lt"
+
+[[runtime_callable]]
+name = "deque_maxlen"
+path = "crate::builtins::collections::deque::deque_maxlen"
+
+[[runtime_callable]]
+name = "deque_mul"
+path = "crate::builtins::collections::deque::deque_mul"
+
+[[runtime_callable]]
+name = "deque_ne"
+path = "crate::builtins::collections::deque::deque_ne"
+
+[[runtime_callable]]
+name = "deque_new"
+path = "crate::builtins::collections::deque::deque_new"
+
+[[runtime_callable]]
+name = "deque_pop"
+path = "crate::builtins::collections::deque::deque_pop"
+
+[[runtime_callable]]
+name = "deque_popleft"
+path = "crate::builtins::collections::deque::deque_popleft"
+
+[[runtime_callable]]
+name = "deque_reduce"
+path = "crate::builtins::collections::deque::deque_reduce"
+
+[[runtime_callable]]
+name = "deque_remove"
+path = "crate::builtins::collections::deque::deque_remove"
+
+[[runtime_callable]]
+name = "deque_repr"
+path = "crate::builtins::collections::deque::deque_repr"
+
+[[runtime_callable]]
+name = "deque_reverse"
+path = "crate::builtins::collections::deque::deque_reverse"
+
+[[runtime_callable]]
+name = "deque_reverse_iterator_new"
+path = "crate::builtins::collections::deque::deque_reverse_iterator_new"
+
+[[runtime_callable]]
+name = "deque_reverse_iterator_next"
+path = "crate::builtins::collections::deque::deque_reverse_iterator_next"
+
+[[runtime_callable]]
+name = "deque_reversed"
+path = "crate::builtins::collections::deque::deque_reversed"
+
+[[runtime_callable]]
+name = "deque_rotate"
+path = "crate::builtins::collections::deque::deque_rotate"
+
+[[runtime_callable]]
+name = "deque_setitem"
+path = "crate::builtins::collections::deque::deque_setitem"
+
+[[runtime_callable]]
+name = "ordered_dict_clear"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_clear"
+
+[[runtime_callable]]
+name = "ordered_dict_copy"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_copy"
+
+[[runtime_callable]]
+name = "ordered_dict_delitem"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_delitem"
+
+[[runtime_callable]]
+name = "ordered_dict_eq"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_eq"
+
+[[runtime_callable]]
+name = "ordered_dict_fromkeys"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_fromkeys"
+
+[[runtime_callable]]
+name = "ordered_dict_init"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_init"
+
+[[runtime_callable]]
+name = "ordered_dict_ior"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_ior"
+
+[[runtime_callable]]
+name = "ordered_dict_items"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_items"
+
+[[runtime_callable]]
+name = "ordered_dict_iter"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_iter"
+
+[[runtime_callable]]
+name = "ordered_dict_iterator_iter"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_iterator_iter"
+
+[[runtime_callable]]
+name = "ordered_dict_iterator_next"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_iterator_next"
+
+[[runtime_callable]]
+name = "ordered_dict_iterator_reduce"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_iterator_reduce"
+
+[[runtime_callable]]
+name = "ordered_dict_keys"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_keys"
+
+[[runtime_callable]]
+name = "ordered_dict_move_to_end"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_move_to_end"
+
+[[runtime_callable]]
+name = "ordered_dict_ne"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_ne"
+
+[[runtime_callable]]
+name = "ordered_dict_or"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_or"
+
+[[runtime_callable]]
+name = "ordered_dict_pop"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_pop"
+
+[[runtime_callable]]
+name = "ordered_dict_popitem"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_popitem"
+
+[[runtime_callable]]
+name = "ordered_dict_reduce"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_reduce"
+
+[[runtime_callable]]
+name = "ordered_dict_repr"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_repr"
+
+[[runtime_callable]]
+name = "ordered_dict_reversed"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_reversed"
+
+[[runtime_callable]]
+name = "ordered_dict_ror"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_ror"
+
+[[runtime_callable]]
+name = "ordered_dict_setdefault"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_setdefault"
+
+[[runtime_callable]]
+name = "ordered_dict_setitem"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_setitem"
+
+[[runtime_callable]]
+name = "ordered_dict_update"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_update"
+
+[[runtime_callable]]
+name = "ordered_dict_values"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_values"
+
+[[runtime_callable]]
+name = "ordered_dict_view_iter"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_view_iter"
+
+[[runtime_callable]]
+name = "ordered_dict_view_reversed"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_view_reversed"
+
+[[runtime_callable]]
+name = "tuplegetter_delete"
+path = "crate::builtins::collections::tuplegetter::tuplegetter_delete"
+
+[[runtime_callable]]
+name = "tuplegetter_doc_delete"
+path = "crate::builtins::collections::tuplegetter::tuplegetter_doc_delete"
+
+[[runtime_callable]]
+name = "tuplegetter_doc_get"
+path = "crate::builtins::collections::tuplegetter::tuplegetter_doc_get"
+
+[[runtime_callable]]
+name = "tuplegetter_doc_set"
+path = "crate::builtins::collections::tuplegetter::tuplegetter_doc_set"
+
+[[runtime_callable]]
+name = "tuplegetter_get"
+path = "crate::builtins::collections::tuplegetter::tuplegetter_get"
+
+[[runtime_callable]]
+name = "tuplegetter_new"
+path = "crate::builtins::collections::tuplegetter::tuplegetter_new"
+
+[[runtime_callable]]
+name = "tuplegetter_reduce"
+path = "crate::builtins::collections::tuplegetter::tuplegetter_reduce"
+
+[[runtime_callable]]
+name = "tuplegetter_repr"
+path = "crate::builtins::collections::tuplegetter::tuplegetter_repr"
+
+[[runtime_callable]]
+name = "tuplegetter_set"
+path = "crate::builtins::collections::tuplegetter::tuplegetter_set"
+
 [[runtime_callable]]
 name = "molt_copyreg_reduce_ex"
 runtime_roots = ["copyreg"]
@@ -10910,6 +11279,10 @@ path = "crate::object::ops_iter::builtin_iter_slot"
 [[runtime_callable]]
 name = "builtin_next_slot"
 path = "crate::object::ops_iter::builtin_next_slot"
+
+[[runtime_callable]]
+name = "builtin_reversed_slot"
+path = "crate::object::ops_iter::builtin_reversed_slot"
 
 [[runtime_callable]]
 name = "bytearray_iadd_slot"
@@ -12197,25 +12570,21 @@ name = "molt_importlib_compiled_loader_find_spec"
 name = "molt_importlib_compiled_loader_load_module"
 
 [[runtime_callable]]
-name = "molt_importlib_file_finder_find_spec"
+name = "molt_importlib_file_path_hook"
+runtime_roots = ["_frozen_importlib_external"]
+importer = { reached_by = ["sys.path_hooks", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
 
 [[runtime_callable]]
-name = "molt_importlib_file_finder_init"
-
-[[runtime_callable]]
-name = "molt_importlib_file_finder_invalidate_caches"
-
-[[runtime_callable]]
-name = "molt_importlib_file_finder_path_hook"
-
-[[runtime_callable]]
-name = "molt_importlib_file_finder_path_hook_call"
-
-[[runtime_callable]]
-name = "molt_importlib_file_finder_repr"
+name = "molt_importlib_frozen_importer_create_module"
 
 [[runtime_callable]]
 name = "molt_importlib_frozen_importer_find_spec"
+
+[[runtime_callable]]
+name = "molt_importlib_importer_create_module"
+
+[[runtime_callable]]
+name = "molt_importlib_importer_exec_module"
 
 [[runtime_callable]]
 name = "molt_importlib_module_spec_init"
@@ -12224,19 +12593,47 @@ name = "molt_importlib_module_spec_init"
 name = "molt_importlib_module_spec_parent"
 
 [[runtime_callable]]
+name = "molt_importlib_bootstrap_external_function"
+path = "crate::builtins::types::molt_importlib_bootstrap_external_function"
+importer = { members = "pinned", reached_by = ["sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
+runtime_roots = ["_frozen_importlib_external"]
+
+[[runtime_callable]]
+name = "molt_importlib_bootstrap_function"
+path = "crate::builtins::types::molt_importlib_bootstrap_function"
+importer = { members = "pinned", reached_by = ["*.__loader__", "*.__spec__", "sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
+runtime_roots = ["_frozen_importlib"]
+
+[[runtime_callable]]
+name = "molt_importlib_module_spec_eq"
+path = "crate::builtins::types::molt_importlib_module_spec_eq"
+
+[[runtime_callable]]
 name = "molt_importlib_module_spec_repr"
 
 [[runtime_callable]]
+name = "molt_importlib_loader_basics_exec_module"
+path = "crate::builtins::types::molt_importlib_loader_basics_exec_module"
+
+[[runtime_callable]]
 name = "molt_importlib_path_finder_find_spec"
+runtime_roots = ["_frozen_importlib_external"]
+importer = { member = "find_spec", reached_by = ["sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
 
 [[runtime_callable]]
 name = "molt_importlib_path_finder_get_spec"
+runtime_roots = ["_frozen_importlib_external"]
+importer = { member = "_get_spec", reached_by = ["sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
 
 [[runtime_callable]]
 name = "molt_importlib_path_finder_invalidate_caches"
+runtime_roots = ["_frozen_importlib_external"]
+importer = { member = "invalidate_caches", reached_by = ["sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
 
 [[runtime_callable]]
 name = "molt_importlib_zip_path_hook"
+runtime_roots = ["zipimport"]
+importer = { reached_by = ["sys.path_hooks", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
 
 [[runtime_callable]]
 name = "molt_int_as_integer_ratio"
@@ -12280,10 +12677,6 @@ name = "molt_int_to_bytes"
 
 [[runtime_callable]]
 name = "molt_int_trunc_method"
-
-[[runtime_callable]]
-name = "molt_intrinsic_resolve"
-path = "crate::intrinsics::registry::molt_intrinsic_resolve"
 
 [[runtime_callable]]
 name = "molt_io_member_get"
@@ -14196,10 +14589,6 @@ name = "molt_itertools_setstate"
 path = "crate::itertools_class::molt_itertools_setstate"
 
 [[runtime_callable]]
-name = "molt_load_intrinsic_runtime"
-path = "crate::intrinsics::registry::molt_load_intrinsic_runtime"
-
-[[runtime_callable]]
 name = "molt_native_descriptor_delete"
 path = "crate::builtins::types::native_descriptors::molt_native_descriptor_delete"
 
@@ -14222,14 +14611,6 @@ path = "crate::builtins::types::native_descriptors::molt_native_descriptor_repr"
 [[runtime_callable]]
 name = "molt_native_descriptor_set"
 path = "crate::builtins::types::native_descriptors::molt_native_descriptor_set"
-
-[[runtime_callable]]
-name = "molt_require_intrinsic_runtime"
-path = "crate::intrinsics::registry::molt_require_intrinsic_runtime"
-
-[[runtime_callable]]
-name = "molt_runtime_active_runtime"
-path = "crate::intrinsics::registry::molt_runtime_active_runtime"
 
 [[runtime_callable]]
 name = "molt_types_capsule_new"
@@ -14593,3 +14974,123 @@ path = "crate::builtins::types::sentinel::sentinel_or"
 [[runtime_callable]]
 name = "sentinel_ror"
 path = "crate::builtins::types::sentinel::sentinel_ror"
+
+[[runtime_callable]]
+name = "molt_typing_types"
+runtime_roots = ["typing"]
+
+[[runtime_callable]]
+name = "typing_new"
+path = "crate::builtins::types::typing::typing_new"
+
+[[runtime_callable]]
+name = "typing_repr"
+path = "crate::builtins::types::typing::typing_repr"
+
+[[runtime_callable]]
+name = "typing_reduce"
+path = "crate::builtins::types::typing::typing_reduce"
+
+[[runtime_callable]]
+name = "typing_get"
+path = "crate::builtins::types::typing::typing_get"
+
+[[runtime_callable]]
+name = "typing_set"
+path = "crate::builtins::types::typing::typing_set"
+
+[[runtime_callable]]
+name = "typing_delete"
+path = "crate::builtins::types::typing::typing_delete"
+
+[[runtime_callable]]
+name = "typing_or"
+path = "crate::builtins::types::typing::typing_or"
+
+[[runtime_callable]]
+name = "typing_ror"
+path = "crate::builtins::types::typing::typing_ror"
+
+[[runtime_callable]]
+name = "typing_mro_entries"
+path = "crate::builtins::types::typing::typing_mro_entries"
+
+[[runtime_callable]]
+name = "typing_subst"
+path = "crate::builtins::types::typing::typing_subst"
+
+[[runtime_callable]]
+name = "typing_prepare"
+path = "crate::builtins::types::typing::typing_prepare"
+
+[[runtime_callable]]
+name = "typing_has_default"
+path = "crate::builtins::types::typing::typing_has_default"
+
+[[runtime_callable]]
+name = "typing_eq"
+path = "crate::builtins::types::typing::typing_eq"
+
+[[runtime_callable]]
+name = "typing_ne"
+path = "crate::builtins::types::typing::typing_ne"
+
+[[runtime_callable]]
+name = "typing_order"
+path = "crate::builtins::types::typing::typing_order"
+
+[[runtime_callable]]
+name = "typing_iter"
+path = "crate::builtins::types::typing::typing_iter"
+
+[[runtime_callable]]
+name = "typing_alias_subscript"
+path = "crate::builtins::types::typing::typing_alias_subscript"
+
+[[runtime_callable]]
+name = "typing_evaluate"
+path = "crate::builtins::types::typing::typing_evaluate"
+
+[[runtime_callable]]
+name = "typing_generic_getitem"
+path = "crate::builtins::types::typing::typing_generic_getitem"
+
+[[runtime_callable]]
+name = "typing_generic_init"
+path = "crate::builtins::types::typing::typing_generic_init"
+
+[[runtime_callable]]
+name = "typing_union_getitem"
+path = "crate::builtins::types::typing::typing_union_getitem"
+
+[[runtime_callable]]
+name = "typing_union_new"
+path = "crate::builtins::types::typing::typing_union_new"
+
+[[runtime_callable]]
+name = "typing_union_mro_entries"
+path = "crate::builtins::types::typing::typing_union_mro_entries"
+
+[[runtime_callable]]
+name = "typing_specialize"
+path = "crate::builtins::types::typing::typing_specialize"
+
+[[runtime_callable]]
+name = "ast_new"
+path = "crate::builtins::ast_nodes::ast_new"
+
+[[runtime_callable]]
+name = "ast_init"
+path = "crate::builtins::ast_nodes::ast_init"
+
+[[runtime_callable]]
+name = "ast_reduce"
+path = "crate::builtins::ast_nodes::ast_reduce"
+
+[[runtime_callable]]
+name = "ast_replace"
+path = "crate::builtins::ast_nodes::ast_replace"
+
+[[runtime_callable]]
+name = "ast_repr"
+path = "crate::builtins::ast_nodes::ast_repr"

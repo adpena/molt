@@ -693,7 +693,6 @@ def test_native_feature_sets_unchanged_after_cargo_migration() -> None:
     }
     micro_base = {
         "stdlib_asyncio",
-        "stdlib_collections",
         "stdlib_fs_extra",
         "stdlib_logging_ext",
     }

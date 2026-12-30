@@ -247,10 +247,20 @@ publisher's late child generation.
 
 The high-level signal check is constant work. Tracking reuse adds one set insertion
 only when an observed lifetime retires, with storage bounded by retired lifetimes
-within one tracker. Final closure performs at most two directory listings per
-traversed generation depth. PID names are filtered before sorting or reading, so
-cost is O(directory entries + matching records log matching records) per depth,
-and only matching-family payloads are read. No global process scanner, extra
+within one tracker. Final closure filters live PID names before reading
+payloads and reads retired generations only under the captured PIDs.
+
+**Reader deployment.** The current writers still publish in `active/`.
+Readers choose one layout per state root. An empty direct regular file at
+`active` identifies `active-v2/<pid>/`. A captured family then lists only
+its own PID buckets. Global readers enumerate all buckets. An unsealed
+keyed directory or invalid seal blocks reclamation. Live and retired
+scratch walks check every nested `memory_guard` state root, including one
+whose `active` is a file. This release creates no seal. Before a later
+writer cutover, upgrade all reclaimers including pinned controllers and
+drain executions of the earlier readers on every host.
+
+No global process scanner, extra
 process, signal or per-poll directory read is added. These are developer-process
 custody costs; compiled user binaries do not carry them.
 

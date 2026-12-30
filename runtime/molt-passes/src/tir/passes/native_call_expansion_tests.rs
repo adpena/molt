@@ -135,3 +135,35 @@ fn a_function_without_native_calls_is_unchanged() {
     assert_eq!(call.opcode, OpCode::Call);
     assert_eq!(call.origin, Some(molt_ir::OpKind::InvokeFfi));
 }
+
+#[test]
+fn fresh_call_results_follow_block_identity_across_edits_and_restores() {
+    use molt_ir::tir::Terminator;
+    use molt_ir::tir::serialize::{deserialize_tir_function, serialize_tir_function};
+    let (mut f, _) = native_call(NATIVE_CALLABLE_ABI_FORWARD_F32_V1, "ext_f", 1);
+    let entry = f.entry_block;
+    let mut tail = f.block(entry).clone();
+    tail.id = f.fresh_block();
+    tail.args.clear();
+    let result = f.fresh_value();
+    f.value_types.insert(result, TirType::DynBox);
+    tail.ops[0].results[0] = result;
+    tail.terminator = Terminator::Return {
+        values: vec![result],
+    };
+    f.block_mut(entry).terminator = Terminator::Branch {
+        target: tail.id,
+        args: vec![],
+    };
+    f.insert_block(tail);
+    let original = f.remove_block(entry).unwrap();
+    f.insert_block(original);
+    assert_ne!(f.block_ids().next(), Some(entry));
+    let wire = |body: &TirFunction| serialize_tir_function(body, &Default::default()).unwrap();
+    let mut restored = deserialize_tir_function(&wire(&f), &|_| None).unwrap();
+    for body in [&mut f, &mut restored] {
+        assert!(super::run(body).total_changes() > 0);
+        crate::tir::verify::verify_function(body).unwrap();
+    }
+    assert_eq!(wire(&f), wire(&restored));
+}

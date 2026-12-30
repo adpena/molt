@@ -1,0 +1,998 @@
+{
+ "3.12.16": {
+  "source_sha256": "d112d54b7831cf4a818d4841d5ff8003b54df220a6dabafa61f67d7c7a5603f7",
+  "classes": {
+   "BuiltinImporter": {
+    "header": "16b264f1ead026c6db8d04e4abcfa3b0c2fb05b1028820ef3d0f2c4c43131e3e",
+    "members": [
+     [
+      "__doc__",
+      "376f308a70abf6911417fad94796320e249cb5194824d761640304245425c7c8"
+     ],
+     [
+      "_ORIGIN",
+      "51cb37f4fcd30e7875eb58081f9109e7c73044f9ddde3ff825d75c4b0ad6acfc"
+     ],
+     [
+      "find_spec",
+      "d75d5e8695c843aab9df196aea70273309d1af04446552df176c4d75b271370a"
+     ],
+     [
+      "create_module",
+      "cae2c901351e5cc289d7278d80de09e6c73f1e1dd6087556a0cb0ff66fee3808"
+     ],
+     [
+      "exec_module",
+      "bd59685ee33027a6114d599b7fa0716cf38a723a06f40371d686761ae3ce4cdf"
+     ],
+     [
+      "get_code",
+      "59b9cfb8fe90bc603b880212d9b5d17e0d400fb9f54bc706e52e4d1bfbc17ec3"
+     ],
+     [
+      "get_source",
+      "4d8260630f5ec8a65a75f3e6fa5a2e175022a6cfdd6fb627103b76c64d1ff009"
+     ],
+     [
+      "is_package",
+      "40ca75a004feb99ef949e209ca80f5914cade95d04c0f3843d9ef9239d220d07"
+     ],
+     [
+      "load_module",
+      "5b5c856d88b65f6624c8984ca1a4e8ee200492ec8f2de9b731540a5da81b882d"
+     ]
+    ],
+    "constants": {
+     "__doc__": "Meta path import for built-in modules.\n\n    All methods are either class or static methods to avoid the need to\n    instantiate the class.\n\n    ",
+     "_ORIGIN": "built-in"
+    },
+    "first_line": 971,
+    "static_attributes": [],
+    "functions": {
+     "find_spec": [
+      "ClassMethod",
+      null
+     ],
+     "create_module": [
+      "StaticMethod",
+      "Create a built-in module"
+     ],
+     "exec_module": [
+      "StaticMethod",
+      "Exec a built-in module"
+     ],
+     "get_code": [
+      "ClassMethod",
+      "Return None as built-in modules do not have code objects."
+     ],
+     "get_source": [
+      "ClassMethod",
+      "Return None as built-in modules do not have source code."
+     ],
+     "is_package": [
+      "ClassMethod",
+      "Return False as built-in modules are never packages."
+     ]
+    }
+   },
+   "FrozenImporter": {
+    "header": "9c79a43d1d31942e1cced1c63eea3d04d7cb8379f9e2f470d9517e9018c2979d",
+    "members": [
+     [
+      "__doc__",
+      "c3174caf82681ce5860674094bc3ce60d8546c186ffb768823410d71dce72f42"
+     ],
+     [
+      "_ORIGIN",
+      "2f70e733c1c3862f18f3778f5f7cf8e7b160a35d65ff36df38a06351195c8062"
+     ],
+     [
+      "_fix_up_module",
+      "26708b55fc4e3ae3d5ab6873d097b58c6774f71cee98f7a59c3ac0aa965ba051"
+     ],
+     [
+      "_resolve_filename",
+      "42d68d831925e6f31cad29f51947d0eedd9b04abba69974dfcb9304243f3ae0b"
+     ],
+     [
+      "find_spec",
+      "4655e1fd2acdc657ef9db3cc79a377b9d794147acf626ca09ede82d742bc1c9f"
+     ],
+     [
+      "create_module",
+      "f19d31359129c9c0a3ddba65fb43c430fe49dda0120587e2b523569743813621"
+     ],
+     [
+      "exec_module",
+      "022e5ff57edad860715658ffd88ebd1baeb5a5bb0aa457c7c6bffe08e05d5b77"
+     ],
+     [
+      "load_module",
+      "eb6bac54d26aacb9b318dfd946ea472b4b64e7bad99b4f408fa6587daaacca8d"
+     ],
+     [
+      "get_code",
+      "b5f2091657f5176e9c306fd8bb8e01c76d040533346ffd29172f4fbc8dbdad5c"
+     ],
+     [
+      "get_source",
+      "24a144e3852098da229ec343905e580fc33a4c7db0cf258de593c73198a136ad"
+     ],
+     [
+      "is_package",
+      "3b86bf9f21ddb7ec7904aafa1cb93e2a8c56c2a213de538b410d76a81a65d54a"
+     ]
+    ],
+    "constants": {
+     "__doc__": "Meta path import for frozen modules.\n\n    All methods are either class or static methods to avoid the need to\n    instantiate the class.\n\n    ",
+     "_ORIGIN": "frozen"
+    },
+    "first_line": 1023,
+    "static_attributes": [],
+    "functions": {
+     "_fix_up_module": [
+      "ClassMethod",
+      null
+     ],
+     "_resolve_filename": [
+      "ClassMethod",
+      null
+     ],
+     "find_spec": [
+      "ClassMethod",
+      null
+     ],
+     "create_module": [
+      "StaticMethod",
+      "Set __file__, if able."
+     ],
+     "exec_module": [
+      "StaticMethod",
+      null
+     ],
+     "load_module": [
+      "ClassMethod",
+      "Load a frozen module.\n\n        This method is deprecated.  Use exec_module() instead.\n\n        "
+     ],
+     "get_code": [
+      "ClassMethod",
+      "Return the code object for the frozen module."
+     ],
+     "get_source": [
+      "ClassMethod",
+      "Return None as frozen modules do not have source code."
+     ],
+     "is_package": [
+      "ClassMethod",
+      "Return True if the frozen module is a package."
+     ]
+    }
+   },
+   "ModuleSpec": {
+    "header": "686f96313113eaf3416099c12d971d83393d858b8947d21af12ce2d57f3be692",
+    "members": [
+     [
+      "__doc__",
+      "393cd8258074bd6e867cb79b26b10ae724111e176da468b21647deed5c4aa1f1"
+     ],
+     [
+      "__init__",
+      "323d6f7c83a24cdbcc7fa63e889ab90dae528bc096c40904641d3de004277bad"
+     ],
+     [
+      "__repr__",
+      "f44c2ba042222137858c0d9dd1ec14ef3ebbe0526b2089f840d90ed465d5bc2b"
+     ],
+     [
+      "__eq__",
+      "2fc57b6ea266483dcae721ed3de7d4dea12bfe359eee14c6b25afff4ef6d1219"
+     ],
+     [
+      "cached",
+      "3cff693b7a29ffe598b0ac5a0dff5127379921ad15b89eaf68795c47a8a810bb"
+     ],
+     [
+      "cached",
+      "49da5cbafdf342b38e15154e2a06ec192ad9383bf088940907f27c6cf7d92588"
+     ],
+     [
+      "parent",
+      "4241947118957bcdca300db8ddc8afda6cf785b8d24f6df4c5192cf04fcfd99e"
+     ],
+     [
+      "has_location",
+      "529234339f16b8c7888ee74de537ec9d80504869138a354a5fe03d6ad2eb3779"
+     ],
+     [
+      "has_location",
+      "0f36129434ea585284332166ebe94232e7593335df77bc52ec296db14d4b4334"
+     ]
+    ],
+    "constants": {
+     "__doc__": "The specification for a module, used for loading.\n\n    A module's spec is the source for information about the module.  For\n    data associated with the module, including source, use the spec's\n    loader.\n\n    `name` is the absolute name of the module.  `loader` is the loader\n    to use when loading the module.  `parent` is the name of the\n    package the module is in.  The parent is derived from the name.\n\n    `is_package` determines if the module is considered a package or\n    not.  On modules this is reflected by the `__path__` attribute.\n\n    `origin` is the specific location used by the loader from which to\n    load the module, if that information is available.  When filename is\n    set, origin will match.\n\n    `has_location` indicates that a spec's \"origin\" reflects a location.\n    When this is True, `__file__` attribute of the module is set.\n\n    `cached` is the location of the cached bytecode file, if any.  It\n    corresponds to the `__cached__` attribute.\n\n    `submodule_search_locations` is the sequence of path entries to\n    search when importing submodules.  If set, is_package should be\n    True--and False otherwise.\n\n    Packages are simply modules that (may) have submodules.  If a spec\n    has a non-None value in `submodule_search_locations`, the import\n    system will consider modules loaded from the spec as packages.\n\n    Only finders (see importlib.abc.MetaPathFinder and\n    importlib.abc.PathEntryFinder) should modify ModuleSpec instances.\n\n    "
+    },
+    "first_line": 562,
+    "static_attributes": [
+     "_cached",
+     "_set_fileattr",
+     "_uninitialized_submodules",
+     "loader",
+     "loader_state",
+     "name",
+     "origin",
+     "submodule_search_locations"
+    ],
+    "functions": {
+     "__init__": [
+      "Function",
+      null
+     ],
+     "__repr__": [
+      "Function",
+      null
+     ],
+     "__eq__": [
+      "Function",
+      null
+     ],
+     "cached": [
+      "Property",
+      null
+     ],
+     "parent": [
+      "Property",
+      "The name of the module's parent."
+     ],
+     "has_location": [
+      "Property",
+      null
+     ]
+    }
+   }
+  }
+ },
+ "3.13.18": {
+  "source_sha256": "cec8963970494ea46eaa12073b8ba4c04963b1d1cf4329313c8014925ed0cb12",
+  "classes": {
+   "BuiltinImporter": {
+    "header": "16b264f1ead026c6db8d04e4abcfa3b0c2fb05b1028820ef3d0f2c4c43131e3e",
+    "members": [
+     [
+      "__doc__",
+      "376f308a70abf6911417fad94796320e249cb5194824d761640304245425c7c8"
+     ],
+     [
+      "_ORIGIN",
+      "51cb37f4fcd30e7875eb58081f9109e7c73044f9ddde3ff825d75c4b0ad6acfc"
+     ],
+     [
+      "find_spec",
+      "d75d5e8695c843aab9df196aea70273309d1af04446552df176c4d75b271370a"
+     ],
+     [
+      "create_module",
+      "cae2c901351e5cc289d7278d80de09e6c73f1e1dd6087556a0cb0ff66fee3808"
+     ],
+     [
+      "exec_module",
+      "bd59685ee33027a6114d599b7fa0716cf38a723a06f40371d686761ae3ce4cdf"
+     ],
+     [
+      "get_code",
+      "59b9cfb8fe90bc603b880212d9b5d17e0d400fb9f54bc706e52e4d1bfbc17ec3"
+     ],
+     [
+      "get_source",
+      "4d8260630f5ec8a65a75f3e6fa5a2e175022a6cfdd6fb627103b76c64d1ff009"
+     ],
+     [
+      "is_package",
+      "40ca75a004feb99ef949e209ca80f5914cade95d04c0f3843d9ef9239d220d07"
+     ],
+     [
+      "load_module",
+      "5b5c856d88b65f6624c8984ca1a4e8ee200492ec8f2de9b731540a5da81b882d"
+     ]
+    ],
+    "constants": {
+     "__doc__": "Meta path import for built-in modules.\n\nAll methods are either class or static methods to avoid the need to\ninstantiate the class.\n\n",
+     "_ORIGIN": "built-in"
+    },
+    "first_line": 971,
+    "static_attributes": [],
+    "functions": {
+     "find_spec": [
+      "ClassMethod",
+      null
+     ],
+     "create_module": [
+      "StaticMethod",
+      "Create a built-in module"
+     ],
+     "exec_module": [
+      "StaticMethod",
+      "Exec a built-in module"
+     ],
+     "get_code": [
+      "ClassMethod",
+      "Return None as built-in modules do not have code objects."
+     ],
+     "get_source": [
+      "ClassMethod",
+      "Return None as built-in modules do not have source code."
+     ],
+     "is_package": [
+      "ClassMethod",
+      "Return False as built-in modules are never packages."
+     ]
+    }
+   },
+   "FrozenImporter": {
+    "header": "9c79a43d1d31942e1cced1c63eea3d04d7cb8379f9e2f470d9517e9018c2979d",
+    "members": [
+     [
+      "__doc__",
+      "c3174caf82681ce5860674094bc3ce60d8546c186ffb768823410d71dce72f42"
+     ],
+     [
+      "_ORIGIN",
+      "2f70e733c1c3862f18f3778f5f7cf8e7b160a35d65ff36df38a06351195c8062"
+     ],
+     [
+      "_fix_up_module",
+      "26708b55fc4e3ae3d5ab6873d097b58c6774f71cee98f7a59c3ac0aa965ba051"
+     ],
+     [
+      "_resolve_filename",
+      "42d68d831925e6f31cad29f51947d0eedd9b04abba69974dfcb9304243f3ae0b"
+     ],
+     [
+      "find_spec",
+      "9178d605f7dc0ecfd513a51445f216035e2e932cbd837152b0fdba3b4d2f52ef"
+     ],
+     [
+      "create_module",
+      "f19d31359129c9c0a3ddba65fb43c430fe49dda0120587e2b523569743813621"
+     ],
+     [
+      "exec_module",
+      "022e5ff57edad860715658ffd88ebd1baeb5a5bb0aa457c7c6bffe08e05d5b77"
+     ],
+     [
+      "load_module",
+      "eb6bac54d26aacb9b318dfd946ea472b4b64e7bad99b4f408fa6587daaacca8d"
+     ],
+     [
+      "get_code",
+      "b5f2091657f5176e9c306fd8bb8e01c76d040533346ffd29172f4fbc8dbdad5c"
+     ],
+     [
+      "get_source",
+      "24a144e3852098da229ec343905e580fc33a4c7db0cf258de593c73198a136ad"
+     ],
+     [
+      "is_package",
+      "3b86bf9f21ddb7ec7904aafa1cb93e2a8c56c2a213de538b410d76a81a65d54a"
+     ]
+    ],
+    "constants": {
+     "__doc__": "Meta path import for frozen modules.\n\nAll methods are either class or static methods to avoid the need to\ninstantiate the class.\n\n",
+     "_ORIGIN": "frozen"
+    },
+    "first_line": 1023,
+    "static_attributes": [],
+    "functions": {
+     "_fix_up_module": [
+      "ClassMethod",
+      null
+     ],
+     "_resolve_filename": [
+      "ClassMethod",
+      null
+     ],
+     "find_spec": [
+      "ClassMethod",
+      null
+     ],
+     "create_module": [
+      "StaticMethod",
+      "Set __file__, if able."
+     ],
+     "exec_module": [
+      "StaticMethod",
+      null
+     ],
+     "load_module": [
+      "ClassMethod",
+      "Load a frozen module.\n\nThis method is deprecated.  Use exec_module() instead.\n\n"
+     ],
+     "get_code": [
+      "ClassMethod",
+      "Return the code object for the frozen module."
+     ],
+     "get_source": [
+      "ClassMethod",
+      "Return None as frozen modules do not have source code."
+     ],
+     "is_package": [
+      "ClassMethod",
+      "Return True if the frozen module is a package."
+     ]
+    }
+   },
+   "ModuleSpec": {
+    "header": "686f96313113eaf3416099c12d971d83393d858b8947d21af12ce2d57f3be692",
+    "members": [
+     [
+      "__doc__",
+      "393cd8258074bd6e867cb79b26b10ae724111e176da468b21647deed5c4aa1f1"
+     ],
+     [
+      "__init__",
+      "323d6f7c83a24cdbcc7fa63e889ab90dae528bc096c40904641d3de004277bad"
+     ],
+     [
+      "__repr__",
+      "f44c2ba042222137858c0d9dd1ec14ef3ebbe0526b2089f840d90ed465d5bc2b"
+     ],
+     [
+      "__eq__",
+      "2fc57b6ea266483dcae721ed3de7d4dea12bfe359eee14c6b25afff4ef6d1219"
+     ],
+     [
+      "cached",
+      "3cff693b7a29ffe598b0ac5a0dff5127379921ad15b89eaf68795c47a8a810bb"
+     ],
+     [
+      "cached",
+      "49da5cbafdf342b38e15154e2a06ec192ad9383bf088940907f27c6cf7d92588"
+     ],
+     [
+      "parent",
+      "4241947118957bcdca300db8ddc8afda6cf785b8d24f6df4c5192cf04fcfd99e"
+     ],
+     [
+      "has_location",
+      "529234339f16b8c7888ee74de537ec9d80504869138a354a5fe03d6ad2eb3779"
+     ],
+     [
+      "has_location",
+      "0f36129434ea585284332166ebe94232e7593335df77bc52ec296db14d4b4334"
+     ]
+    ],
+    "constants": {
+     "__doc__": "The specification for a module, used for loading.\n\nA module's spec is the source for information about the module.  For\ndata associated with the module, including source, use the spec's\nloader.\n\n`name` is the absolute name of the module.  `loader` is the loader\nto use when loading the module.  `parent` is the name of the\npackage the module is in.  The parent is derived from the name.\n\n`is_package` determines if the module is considered a package or\nnot.  On modules this is reflected by the `__path__` attribute.\n\n`origin` is the specific location used by the loader from which to\nload the module, if that information is available.  When filename is\nset, origin will match.\n\n`has_location` indicates that a spec's \"origin\" reflects a location.\nWhen this is True, `__file__` attribute of the module is set.\n\n`cached` is the location of the cached bytecode file, if any.  It\ncorresponds to the `__cached__` attribute.\n\n`submodule_search_locations` is the sequence of path entries to\nsearch when importing submodules.  If set, is_package should be\nTrue--and False otherwise.\n\nPackages are simply modules that (may) have submodules.  If a spec\nhas a non-None value in `submodule_search_locations`, the import\nsystem will consider modules loaded from the spec as packages.\n\nOnly finders (see importlib.abc.MetaPathFinder and\nimportlib.abc.PathEntryFinder) should modify ModuleSpec instances.\n\n"
+    },
+    "first_line": 562,
+    "static_attributes": [
+     "_cached",
+     "_set_fileattr",
+     "_uninitialized_submodules",
+     "loader",
+     "loader_state",
+     "name",
+     "origin",
+     "submodule_search_locations"
+    ],
+    "functions": {
+     "__init__": [
+      "Function",
+      null
+     ],
+     "__repr__": [
+      "Function",
+      null
+     ],
+     "__eq__": [
+      "Function",
+      null
+     ],
+     "cached": [
+      "Property",
+      null
+     ],
+     "parent": [
+      "Property",
+      "The name of the module's parent."
+     ],
+     "has_location": [
+      "Property",
+      null
+     ]
+    }
+   }
+  }
+ },
+ "3.14.10": {
+  "source_sha256": "e50d35b1191ecbc5f7faecc73f54efd242bcf24c510e4ea5eb64bfba9458c0e3",
+  "classes": {
+   "BuiltinImporter": {
+    "header": "16b264f1ead026c6db8d04e4abcfa3b0c2fb05b1028820ef3d0f2c4c43131e3e",
+    "members": [
+     [
+      "__doc__",
+      "376f308a70abf6911417fad94796320e249cb5194824d761640304245425c7c8"
+     ],
+     [
+      "_ORIGIN",
+      "51cb37f4fcd30e7875eb58081f9109e7c73044f9ddde3ff825d75c4b0ad6acfc"
+     ],
+     [
+      "find_spec",
+      "d75d5e8695c843aab9df196aea70273309d1af04446552df176c4d75b271370a"
+     ],
+     [
+      "create_module",
+      "cae2c901351e5cc289d7278d80de09e6c73f1e1dd6087556a0cb0ff66fee3808"
+     ],
+     [
+      "exec_module",
+      "bd59685ee33027a6114d599b7fa0716cf38a723a06f40371d686761ae3ce4cdf"
+     ],
+     [
+      "get_code",
+      "59b9cfb8fe90bc603b880212d9b5d17e0d400fb9f54bc706e52e4d1bfbc17ec3"
+     ],
+     [
+      "get_source",
+      "4d8260630f5ec8a65a75f3e6fa5a2e175022a6cfdd6fb627103b76c64d1ff009"
+     ],
+     [
+      "is_package",
+      "40ca75a004feb99ef949e209ca80f5914cade95d04c0f3843d9ef9239d220d07"
+     ],
+     [
+      "load_module",
+      "5b5c856d88b65f6624c8984ca1a4e8ee200492ec8f2de9b731540a5da81b882d"
+     ]
+    ],
+    "constants": {
+     "__doc__": "Meta path import for built-in modules.\n\nAll methods are either class or static methods to avoid the need to\ninstantiate the class.\n\n",
+     "_ORIGIN": "built-in"
+    },
+    "first_line": 974,
+    "static_attributes": [],
+    "functions": {
+     "find_spec": [
+      "ClassMethod",
+      null
+     ],
+     "create_module": [
+      "StaticMethod",
+      "Create a built-in module"
+     ],
+     "exec_module": [
+      "StaticMethod",
+      "Exec a built-in module"
+     ],
+     "get_code": [
+      "ClassMethod",
+      "Return None as built-in modules do not have code objects."
+     ],
+     "get_source": [
+      "ClassMethod",
+      "Return None as built-in modules do not have source code."
+     ],
+     "is_package": [
+      "ClassMethod",
+      "Return False as built-in modules are never packages."
+     ]
+    }
+   },
+   "FrozenImporter": {
+    "header": "9c79a43d1d31942e1cced1c63eea3d04d7cb8379f9e2f470d9517e9018c2979d",
+    "members": [
+     [
+      "__doc__",
+      "c3174caf82681ce5860674094bc3ce60d8546c186ffb768823410d71dce72f42"
+     ],
+     [
+      "_ORIGIN",
+      "2f70e733c1c3862f18f3778f5f7cf8e7b160a35d65ff36df38a06351195c8062"
+     ],
+     [
+      "_fix_up_module",
+      "26708b55fc4e3ae3d5ab6873d097b58c6774f71cee98f7a59c3ac0aa965ba051"
+     ],
+     [
+      "_resolve_filename",
+      "42d68d831925e6f31cad29f51947d0eedd9b04abba69974dfcb9304243f3ae0b"
+     ],
+     [
+      "find_spec",
+      "9178d605f7dc0ecfd513a51445f216035e2e932cbd837152b0fdba3b4d2f52ef"
+     ],
+     [
+      "create_module",
+      "f19d31359129c9c0a3ddba65fb43c430fe49dda0120587e2b523569743813621"
+     ],
+     [
+      "exec_module",
+      "022e5ff57edad860715658ffd88ebd1baeb5a5bb0aa457c7c6bffe08e05d5b77"
+     ],
+     [
+      "load_module",
+      "eb6bac54d26aacb9b318dfd946ea472b4b64e7bad99b4f408fa6587daaacca8d"
+     ],
+     [
+      "get_code",
+      "b5f2091657f5176e9c306fd8bb8e01c76d040533346ffd29172f4fbc8dbdad5c"
+     ],
+     [
+      "get_source",
+      "24a144e3852098da229ec343905e580fc33a4c7db0cf258de593c73198a136ad"
+     ],
+     [
+      "is_package",
+      "3b86bf9f21ddb7ec7904aafa1cb93e2a8c56c2a213de538b410d76a81a65d54a"
+     ]
+    ],
+    "constants": {
+     "__doc__": "Meta path import for frozen modules.\n\nAll methods are either class or static methods to avoid the need to\ninstantiate the class.\n\n",
+     "_ORIGIN": "frozen"
+    },
+    "first_line": 1026,
+    "static_attributes": [],
+    "functions": {
+     "_fix_up_module": [
+      "ClassMethod",
+      null
+     ],
+     "_resolve_filename": [
+      "ClassMethod",
+      null
+     ],
+     "find_spec": [
+      "ClassMethod",
+      null
+     ],
+     "create_module": [
+      "StaticMethod",
+      "Set __file__, if able."
+     ],
+     "exec_module": [
+      "StaticMethod",
+      null
+     ],
+     "load_module": [
+      "ClassMethod",
+      "Load a frozen module.\n\nThis method is deprecated.  Use exec_module() instead.\n\n"
+     ],
+     "get_code": [
+      "ClassMethod",
+      "Return the code object for the frozen module."
+     ],
+     "get_source": [
+      "ClassMethod",
+      "Return None as frozen modules do not have source code."
+     ],
+     "is_package": [
+      "ClassMethod",
+      "Return True if the frozen module is a package."
+     ]
+    }
+   },
+   "ModuleSpec": {
+    "header": "686f96313113eaf3416099c12d971d83393d858b8947d21af12ce2d57f3be692",
+    "members": [
+     [
+      "__doc__",
+      "393cd8258074bd6e867cb79b26b10ae724111e176da468b21647deed5c4aa1f1"
+     ],
+     [
+      "__init__",
+      "323d6f7c83a24cdbcc7fa63e889ab90dae528bc096c40904641d3de004277bad"
+     ],
+     [
+      "__repr__",
+      "f44c2ba042222137858c0d9dd1ec14ef3ebbe0526b2089f840d90ed465d5bc2b"
+     ],
+     [
+      "__eq__",
+      "2fc57b6ea266483dcae721ed3de7d4dea12bfe359eee14c6b25afff4ef6d1219"
+     ],
+     [
+      "cached",
+      "3cff693b7a29ffe598b0ac5a0dff5127379921ad15b89eaf68795c47a8a810bb"
+     ],
+     [
+      "cached",
+      "49da5cbafdf342b38e15154e2a06ec192ad9383bf088940907f27c6cf7d92588"
+     ],
+     [
+      "parent",
+      "4241947118957bcdca300db8ddc8afda6cf785b8d24f6df4c5192cf04fcfd99e"
+     ],
+     [
+      "has_location",
+      "529234339f16b8c7888ee74de537ec9d80504869138a354a5fe03d6ad2eb3779"
+     ],
+     [
+      "has_location",
+      "0f36129434ea585284332166ebe94232e7593335df77bc52ec296db14d4b4334"
+     ]
+    ],
+    "constants": {
+     "__doc__": "The specification for a module, used for loading.\n\nA module's spec is the source for information about the module.  For\ndata associated with the module, including source, use the spec's\nloader.\n\n`name` is the absolute name of the module.  `loader` is the loader\nto use when loading the module.  `parent` is the name of the\npackage the module is in.  The parent is derived from the name.\n\n`is_package` determines if the module is considered a package or\nnot.  On modules this is reflected by the `__path__` attribute.\n\n`origin` is the specific location used by the loader from which to\nload the module, if that information is available.  When filename is\nset, origin will match.\n\n`has_location` indicates that a spec's \"origin\" reflects a location.\nWhen this is True, `__file__` attribute of the module is set.\n\n`cached` is the location of the cached bytecode file, if any.  It\ncorresponds to the `__cached__` attribute.\n\n`submodule_search_locations` is the sequence of path entries to\nsearch when importing submodules.  If set, is_package should be\nTrue--and False otherwise.\n\nPackages are simply modules that (may) have submodules.  If a spec\nhas a non-None value in `submodule_search_locations`, the import\nsystem will consider modules loaded from the spec as packages.\n\nOnly finders (see importlib.abc.MetaPathFinder and\nimportlib.abc.PathEntryFinder) should modify ModuleSpec instances.\n\n"
+    },
+    "first_line": 565,
+    "static_attributes": [
+     "_cached",
+     "_set_fileattr",
+     "_uninitialized_submodules",
+     "loader",
+     "loader_state",
+     "name",
+     "origin",
+     "submodule_search_locations"
+    ],
+    "functions": {
+     "__init__": [
+      "Function",
+      null
+     ],
+     "__repr__": [
+      "Function",
+      null
+     ],
+     "__eq__": [
+      "Function",
+      null
+     ],
+     "cached": [
+      "Property",
+      null
+     ],
+     "parent": [
+      "Property",
+      "The name of the module's parent."
+     ],
+     "has_location": [
+      "Property",
+      null
+     ]
+    }
+   }
+  }
+ },
+ "3.15.2": {
+  "source_sha256": "c9781100756b2d1f79e9cb52390c473fef9defdcbe44436226378b9fbf403465",
+  "classes": {
+   "BuiltinImporter": {
+    "header": "16b264f1ead026c6db8d04e4abcfa3b0c2fb05b1028820ef3d0f2c4c43131e3e",
+    "members": [
+     [
+      "__doc__",
+      "376f308a70abf6911417fad94796320e249cb5194824d761640304245425c7c8"
+     ],
+     [
+      "_ORIGIN",
+      "51cb37f4fcd30e7875eb58081f9109e7c73044f9ddde3ff825d75c4b0ad6acfc"
+     ],
+     [
+      "find_spec",
+      "d75d5e8695c843aab9df196aea70273309d1af04446552df176c4d75b271370a"
+     ],
+     [
+      "create_module",
+      "cae2c901351e5cc289d7278d80de09e6c73f1e1dd6087556a0cb0ff66fee3808"
+     ],
+     [
+      "exec_module",
+      "bd59685ee33027a6114d599b7fa0716cf38a723a06f40371d686761ae3ce4cdf"
+     ],
+     [
+      "get_code",
+      "59b9cfb8fe90bc603b880212d9b5d17e0d400fb9f54bc706e52e4d1bfbc17ec3"
+     ],
+     [
+      "get_source",
+      "4d8260630f5ec8a65a75f3e6fa5a2e175022a6cfdd6fb627103b76c64d1ff009"
+     ],
+     [
+      "is_package",
+      "40ca75a004feb99ef949e209ca80f5914cade95d04c0f3843d9ef9239d220d07"
+     ]
+    ],
+    "constants": {
+     "__doc__": "Meta path import for built-in modules.\n\nAll methods are either class or static methods to avoid the need to\ninstantiate the class.\n\n",
+     "_ORIGIN": "built-in"
+    },
+    "first_line": 892,
+    "static_attributes": [],
+    "functions": {
+     "find_spec": [
+      "ClassMethod",
+      null
+     ],
+     "create_module": [
+      "StaticMethod",
+      "Create a built-in module"
+     ],
+     "exec_module": [
+      "StaticMethod",
+      "Exec a built-in module"
+     ],
+     "get_code": [
+      "ClassMethod",
+      "Return None as built-in modules do not have code objects."
+     ],
+     "get_source": [
+      "ClassMethod",
+      "Return None as built-in modules do not have source code."
+     ],
+     "is_package": [
+      "ClassMethod",
+      "Return False as built-in modules are never packages."
+     ]
+    }
+   },
+   "FrozenImporter": {
+    "header": "9c79a43d1d31942e1cced1c63eea3d04d7cb8379f9e2f470d9517e9018c2979d",
+    "members": [
+     [
+      "__doc__",
+      "c3174caf82681ce5860674094bc3ce60d8546c186ffb768823410d71dce72f42"
+     ],
+     [
+      "_ORIGIN",
+      "2f70e733c1c3862f18f3778f5f7cf8e7b160a35d65ff36df38a06351195c8062"
+     ],
+     [
+      "_fix_up_module",
+      "26708b55fc4e3ae3d5ab6873d097b58c6774f71cee98f7a59c3ac0aa965ba051"
+     ],
+     [
+      "_resolve_filename",
+      "42d68d831925e6f31cad29f51947d0eedd9b04abba69974dfcb9304243f3ae0b"
+     ],
+     [
+      "find_spec",
+      "9178d605f7dc0ecfd513a51445f216035e2e932cbd837152b0fdba3b4d2f52ef"
+     ],
+     [
+      "create_module",
+      "f19d31359129c9c0a3ddba65fb43c430fe49dda0120587e2b523569743813621"
+     ],
+     [
+      "exec_module",
+      "022e5ff57edad860715658ffd88ebd1baeb5a5bb0aa457c7c6bffe08e05d5b77"
+     ],
+     [
+      "get_code",
+      "b5f2091657f5176e9c306fd8bb8e01c76d040533346ffd29172f4fbc8dbdad5c"
+     ],
+     [
+      "get_source",
+      "24a144e3852098da229ec343905e580fc33a4c7db0cf258de593c73198a136ad"
+     ],
+     [
+      "is_package",
+      "3b86bf9f21ddb7ec7904aafa1cb93e2a8c56c2a213de538b410d76a81a65d54a"
+     ]
+    ],
+    "constants": {
+     "__doc__": "Meta path import for frozen modules.\n\nAll methods are either class or static methods to avoid the need to\ninstantiate the class.\n\n",
+     "_ORIGIN": "frozen"
+    },
+    "first_line": 942,
+    "static_attributes": [],
+    "functions": {
+     "_fix_up_module": [
+      "ClassMethod",
+      null
+     ],
+     "_resolve_filename": [
+      "ClassMethod",
+      null
+     ],
+     "find_spec": [
+      "ClassMethod",
+      null
+     ],
+     "create_module": [
+      "StaticMethod",
+      "Set __file__, if able."
+     ],
+     "exec_module": [
+      "StaticMethod",
+      null
+     ],
+     "get_code": [
+      "ClassMethod",
+      "Return the code object for the frozen module."
+     ],
+     "get_source": [
+      "ClassMethod",
+      "Return None as frozen modules do not have source code."
+     ],
+     "is_package": [
+      "ClassMethod",
+      "Return True if the frozen module is a package."
+     ]
+    }
+   },
+   "ModuleSpec": {
+    "header": "686f96313113eaf3416099c12d971d83393d858b8947d21af12ce2d57f3be692",
+    "members": [
+     [
+      "__doc__",
+      "795077c7998d1f17494fb035e583f5415ecff38d5c4a1743fe73d94f253e400d"
+     ],
+     [
+      "__init__",
+      "323d6f7c83a24cdbcc7fa63e889ab90dae528bc096c40904641d3de004277bad"
+     ],
+     [
+      "__repr__",
+      "f44c2ba042222137858c0d9dd1ec14ef3ebbe0526b2089f840d90ed465d5bc2b"
+     ],
+     [
+      "__eq__",
+      "2fc57b6ea266483dcae721ed3de7d4dea12bfe359eee14c6b25afff4ef6d1219"
+     ],
+     [
+      "cached",
+      "3cff693b7a29ffe598b0ac5a0dff5127379921ad15b89eaf68795c47a8a810bb"
+     ],
+     [
+      "cached",
+      "49da5cbafdf342b38e15154e2a06ec192ad9383bf088940907f27c6cf7d92588"
+     ],
+     [
+      "parent",
+      "4241947118957bcdca300db8ddc8afda6cf785b8d24f6df4c5192cf04fcfd99e"
+     ],
+     [
+      "has_location",
+      "529234339f16b8c7888ee74de537ec9d80504869138a354a5fe03d6ad2eb3779"
+     ],
+     [
+      "has_location",
+      "0f36129434ea585284332166ebe94232e7593335df77bc52ec296db14d4b4334"
+     ]
+    ],
+    "constants": {
+     "__doc__": "The specification for a module, used for loading.\n\nA module's spec is the source for information about the module.  For\ndata associated with the module, including source, use the spec's\nloader.\n\n`name` is the absolute name of the module.  `loader` is the loader\nto use when loading the module.  `parent` is the name of the\npackage the module is in.  The parent is derived from the name.\n\n`is_package` determines if the module is considered a package or\nnot.  On modules this is reflected by the `__path__` attribute.\n\n`origin` is the specific location used by the loader from which to\nload the module, if that information is available.  When filename is\nset, origin will match.\n\n`has_location` indicates that a spec's \"origin\" reflects a location.\nWhen this is True, `__file__` attribute of the module is set.\n\n`cached` is the location of the cached bytecode file, if any.\n\n`submodule_search_locations` is the sequence of path entries to\nsearch when importing submodules.  If set, is_package should be\nTrue--and False otherwise.\n\nPackages are simply modules that (may) have submodules.  If a spec\nhas a non-None value in `submodule_search_locations`, the import\nsystem will consider modules loaded from the spec as packages.\n\nOnly finders (see importlib.abc.MetaPathFinder and\nimportlib.abc.PathEntryFinder) should modify ModuleSpec instances.\n\n"
+    },
+    "first_line": 547,
+    "static_attributes": [
+     "_cached",
+     "_set_fileattr",
+     "_uninitialized_submodules",
+     "loader",
+     "loader_state",
+     "name",
+     "origin",
+     "submodule_search_locations"
+    ],
+    "functions": {
+     "__init__": [
+      "Function",
+      null
+     ],
+     "__repr__": [
+      "Function",
+      null
+     ],
+     "__eq__": [
+      "Function",
+      null
+     ],
+     "cached": [
+      "Property",
+      null
+     ],
+     "parent": [
+      "Property",
+      "The name of the module's parent."
+     ],
+     "has_location": [
+      "Property",
+      null
+     ]
+    }
+   }
+  }
+ }
+}

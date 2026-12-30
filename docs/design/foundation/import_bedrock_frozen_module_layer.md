@@ -884,7 +884,8 @@ differed by target.
   compile from CPython's pinned source; the `_frozen_importlib` and `_frozen_importlib_external`
   rows exist so the pinned body takes CPython's literal-key branch. A typed set of functions
   (`_exec`, `_load_unlocked`, `_setup`, the protocol functions) binds to the Rust transaction,
-  never by name. No import statement and no runtime root depends on these bodies. Compiler-made
+  never by name. No import statement and no runtime root depends on these bodies. Classes the
+  runtime owns: [proposal](import_native_class_binding.md). Compiler-made
   imports (PEP 695 `typing`, `string.templatelib`, formatting and class helpers) are compiler
   roots bound to the row's own module object, never read through `sys.modules`.
 

@@ -639,11 +639,14 @@ No filesystem quota or CPU isolation follows from a lease.
 | State | Transition and independent evidence |
 |---|---|
 | Queued | Projected finish orders the held slot ticket. An unlocked ticket has no claimant. |
+| Worker admission | Linux checks the projected minimum against live grants and the requested class against occupied slots before taking a numbered lock. It publishes the descriptor-bound class under the development lock. A refusal leaves no numbered slot held. Integration takes its own lock first. |
 | Writer admitted | A numbered lock grants a build workspace through service stop. A target-free service holds the run lock only. |
 | Resource wait | A direct cell requests development capacity. A landing delegates the request to its batch executor. Neither charges the other path. |
 | Running | The OS holds the grant lock. Its adjacent record names the holder and share. The child receives the grant. |
 | Child ended | The parent releases its grant when the executor returns. The next reader removes an unlocked grant after a crash. |
 | Service stopped | The service closes its descriptors. The controller collects a terminal result or reports missing evidence. A free slot never proves a pass. |
+
+Placement accounts for incompatible slot holders even before the first batch grant. A precheck can choose another eligible host before binding the pair. During collection the existing service observation reports the latest active queue wait and holder from the worker or executor log.
 
 A probe is advisory. The worker holds the service lifetime lock through
 descendant closure, rechecks actual capacity and acquires live CPU and memory

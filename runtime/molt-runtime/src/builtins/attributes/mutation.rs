@@ -3,6 +3,7 @@ use crate::builtins::attr::{
     DescriptorMutation, DescriptorMutationOutcome, class_inferred_field_offset, descriptor_call1,
     descriptor_call2, descriptor_mutate, release_dynamic_attr_name,
 };
+use crate::builtins::classes::class_tp_name_text;
 use crate::object::class_layout::is_real_subtype;
 use crate::{BuiltinExc, NameId};
 use molt_cpython_abi::hooks::AttributeMutation;
@@ -792,7 +793,7 @@ unsafe fn set_attr_ptr_with_name(
                 // CPython: setting an attribute on an immutable builtin type
                 // raises `cannot set '<attr>' attribute of immutable type
                 // '<type>'` (version-stable across 3.12/3.13/3.14).
-                let class_label = class_name_for_error(class_bits);
+                let class_label = class_tp_name_text(_py, class_bits);
                 let msg =
                     format!("cannot set '{attr_name}' attribute of immutable type '{class_label}'");
                 raise_exception::<()>(_py, BuiltinExc::TypeError, &msg);
@@ -1133,7 +1134,7 @@ unsafe fn del_attr_ptr_with_access(
                 // CPython routes `del <builtin_type>.<attr>` through the same
                 // immutable-type guard as set, yielding `cannot set '<attr>'
                 // attribute of immutable type '<type>'` (version-stable).
-                let class_label = class_name_for_error(class_bits);
+                let class_label = class_tp_name_text(_py, class_bits);
                 let msg =
                     format!("cannot set '{attr_name}' attribute of immutable type '{class_label}'");
                 raise_exception::<()>(_py, BuiltinExc::TypeError, &msg);
@@ -1178,11 +1179,13 @@ unsafe fn del_attr_ptr_with_access(
                 return Ok(());
             }
             if access == AttributeMutation::Generic {
-                attr_error(_py, class_name_for_error(metaclass_bits), attr_name);
+                attr_error(_py, class_tp_name_text(_py, metaclass_bits), attr_name);
                 return Err(());
             }
-            let class_name =
-                string_obj_to_owned(obj_from_bits(class_name_bits(obj_ptr))).unwrap_or_default();
+            let class_name = crate::builtins::classes::class_tp_name_text(
+                _py,
+                MoltObject::from_ptr(obj_ptr).bits(),
+            );
             let msg = format!("type object '{class_name}' has no attribute '{attr_name}'");
             // CPython 3.13 started recording `name` and `obj` on this failure.
             if crate::object::ops_sys::runtime_target_at_least(_py, 3, 13) {
@@ -1337,6 +1340,9 @@ pub(crate) unsafe fn object_setattr_raw(
             return Err(());
         }
         let class_bits = type_of_bits(_py, MoltObject::from_ptr(obj_ptr).bits());
+        // The hash of the name and the equality of a stored key are user code.
+        // Either can drop the class while this still reads it.
+        let _class = molt_runtime_core::ProtectedRuntimeValue::retain(_py.core_token(), class_bits);
         let class_ptr = obj_from_bits(class_bits)
             .as_ptr()
             .filter(|class| object_type_id(*class) == TYPE_ID_TYPE);
@@ -1376,7 +1382,7 @@ pub(crate) unsafe fn object_setattr_raw(
             // `__slots__` instance (no `__dict__`) rejecting a non-slot attribute
             // via the `setattr()` builtin path: version-gated no-`__dict__` SET
             // message (3.13+), matching `molt_set_attr_generic`.
-            let type_label = class_name_for_error(class_bits);
+            let type_label = class_tp_name_text(_py, class_bits);
             setattr_no_attr_error_with_obj(
                 _py,
                 type_label,
@@ -1415,7 +1421,7 @@ unsafe fn object_delattr_raw(
         {
             attr_error_with_obj(
                 _py,
-                class_name_for_error(type_of_bits(_py, MoltObject::from_ptr(obj_ptr).bits())),
+                class_tp_name_text(_py, type_of_bits(_py, MoltObject::from_ptr(obj_ptr).bits())),
                 attr_name,
                 obj_bits,
             );
@@ -1425,13 +1431,16 @@ unsafe fn object_delattr_raw(
         if payload < std::mem::size_of::<u64>() {
             attr_error_with_obj(
                 _py,
-                class_name_for_error(type_of_bits(_py, MoltObject::from_ptr(obj_ptr).bits())),
+                class_tp_name_text(_py, type_of_bits(_py, MoltObject::from_ptr(obj_ptr).bits())),
                 attr_name,
                 obj_bits,
             );
             return Err(());
         }
         let class_bits = type_of_bits(_py, MoltObject::from_ptr(obj_ptr).bits());
+        // The hash of the name and the equality of a stored key are user code.
+        // Either can drop the class while this still reads it.
+        let _class = molt_runtime_core::ProtectedRuntimeValue::retain(_py.core_token(), class_bits);
         let class_attribute = match obj_from_bits(class_bits)
             .as_ptr()
             .filter(|class| object_type_id(*class) == TYPE_ID_TYPE)
@@ -1459,7 +1468,7 @@ unsafe fn object_delattr_raw(
             && let Some(offset) = class_inferred_field_offset(_py, class_ptr, attr_bits)?
         {
             if !crate::object::accessors::object_field_delete_ptr_raw(_py, obj_ptr, offset)? {
-                attr_error(_py, class_name_for_error(class_bits), attr_name);
+                attr_error(_py, class_tp_name_text(_py, class_bits), attr_name);
                 return Err(());
             }
             return Ok(());
@@ -1482,7 +1491,7 @@ unsafe fn object_delattr_raw(
         if slots_only {
             setattr_no_attr_error_with_obj(
                 _py,
-                class_name_for_error(class_bits),
+                class_tp_name_text(_py, class_bits),
                 attr_name,
                 obj_bits,
             );
@@ -1491,9 +1500,14 @@ unsafe fn object_delattr_raw(
         // A dict-backed instance's failed delete records `name` and `obj`
         // from CPython 3.15; through 3.14 both stay None.
         if crate::object::ops_sys::runtime_target_at_least(_py, 3, 15) {
-            attr_error_with_obj(_py, class_name_for_error(class_bits), attr_name, obj_bits);
+            attr_error_with_obj(
+                _py,
+                class_tp_name_text(_py, class_bits),
+                attr_name,
+                obj_bits,
+            );
         } else {
-            attr_error(_py, class_name_for_error(class_bits), attr_name);
+            attr_error(_py, class_tp_name_text(_py, class_bits), attr_name);
         }
         Err(())
     }
@@ -1943,7 +1957,7 @@ fn explicit_mutation_admitted(
             BuiltinExc::TypeError,
             &format!(
                 "can't apply this {operation} to {} object",
-                class_name_for_error(class),
+                class_tp_name_text(py, class),
             ),
         );
         false

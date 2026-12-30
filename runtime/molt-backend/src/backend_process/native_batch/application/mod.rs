@@ -1,3 +1,4 @@
+use crate::backend_process::origin::EmittedArtifact;
 use std::io;
 use std::path::Path;
 
@@ -5,8 +6,7 @@ use molt_backend::SimpleIR;
 
 use super::super::config::{DEFAULT_BACKEND_BATCH_OP_BUDGET, DEFAULT_BACKEND_BATCH_SIZE};
 use super::{
-    NativeApplicationArtifactOptions, NativeApplicationArtifactResult,
-    resolved_batch_op_budget_limit, resolved_batch_size_limit,
+    NativeApplicationArtifactOptions, resolved_batch_op_budget_limit, resolved_batch_size_limit,
 };
 
 mod batched;
@@ -17,7 +17,7 @@ pub(crate) fn compile_native_application_artifact_to_path(
     mut ir: SimpleIR,
     output_path: &Path,
     mut options: NativeApplicationArtifactOptions<'_>,
-) -> io::Result<NativeApplicationArtifactResult> {
+) -> io::Result<EmittedArtifact> {
     options
         .native_output_kind
         .validate_shared_stdlib(options.stdlib_split_enabled, options.target_triple)
@@ -30,26 +30,29 @@ pub(crate) fn compile_native_application_artifact_to_path(
     }
 
     ir::prepare_native_application_ir(&mut ir, &options)?;
-    let stats = ir::native_application_stats(&ir);
-    let batch_size = resolved_batch_size_limit(options.environment, DEFAULT_BACKEND_BATCH_SIZE);
-    let batch_ops_budget =
-        resolved_batch_op_budget_limit(options.environment, DEFAULT_BACKEND_BATCH_OP_BUDGET);
-    if options.native_output_kind == crate::backend_process::NativeArtifactKind::Object
-        || (options.object_cache.is_none() && stats.fits_single_batch(batch_size, batch_ops_budget))
-    {
-        return single::compile_single_native_application_artifact_to_path(
+    let function_count = ir::native_application_function_count(&ir);
+    // The output kind alone picks the route. This function gives an archive
+    // the same partition into objects with and without an object cache. The
+    // cache is absent for a request with no stdlib archive path or manifest,
+    // for a requested compilation diagnostic, and for a revoked or mismatched
+    // backend product (`NativeObjectCache::for_archive` and its one caller).
+    if options.native_output_kind == crate::backend_process::NativeArtifactKind::Object {
+        return single::compile_native_application_object_to_path(
             ir,
             output_path,
             options,
-            stats.function_count,
+            function_count,
         );
     }
 
+    let batch_size = resolved_batch_size_limit(options.environment, DEFAULT_BACKEND_BATCH_SIZE);
+    let batch_ops_budget =
+        resolved_batch_op_budget_limit(options.environment, DEFAULT_BACKEND_BATCH_OP_BUDGET);
     batched::compile_batched_native_application_archive_to_path(
         ir,
         output_path,
         &mut options,
-        stats.function_count,
+        function_count,
         batch_size,
         batch_ops_budget,
     )

@@ -21,8 +21,47 @@ use super::result::{
 
 /// Bounds checked before allocation: beyond them a fold forgets the
 /// constant and keeps the exact kind and mandatory evaluation.
-const BINARY_FOLD_MAX_SEQUENCE_LENGTH: u64 = 4096;
-const BINARY_FOLD_MAX_INTEGER_BITS: u64 = 4096;
+pub(super) const BINARY_FOLD_MAX_SEQUENCE_LENGTH: u64 = 4096;
+pub(super) const BINARY_FOLD_MAX_INTEGER_BITS: u64 = 4096;
+
+impl Scalar {
+    /// Exact immutable operands only. Both expression facts and value flow
+    /// pay the same bounds before allocating a concatenation or integer.
+    pub(crate) fn fold_add(&self, other: &Self) -> Option<Self> {
+        match (self, other) {
+            (Scalar::Str(a), Scalar::Str(b)) => {
+                let length = a.len() as u64 + b.len() as u64;
+                (length <= BINARY_FOLD_MAX_SEQUENCE_LENGTH).then(|| Scalar::Str(a.concat(b)))
+            }
+            (Scalar::Bytes(a), Scalar::Bytes(b)) => ((a.len() + b.len()) as u64
+                <= BINARY_FOLD_MAX_SEQUENCE_LENGTH)
+                .then(|| Scalar::Bytes([a.as_ref(), b.as_ref()].concat().into())),
+            (a, b) => match (integer(a), integer(b)) {
+                (Some(a), Some(b))
+                    if a.bit_length().max(b.bit_length()) < BINARY_FOLD_MAX_INTEGER_BITS =>
+                {
+                    Some(Scalar::Int(a.add(&b)))
+                }
+                _ => None,
+            },
+        }
+    }
+
+    pub(crate) fn fold_unary(&self, op: UnaryOp) -> Option<Self> {
+        match (op, self) {
+            (UnaryOp::UAdd, Scalar::Bool(v)) => Some(Scalar::Int(PyInt::Small(i64::from(*v)))),
+            (UnaryOp::UAdd, other @ (Scalar::Int(_) | Scalar::Float(_) | Scalar::Complex(..))) => {
+                Some(other.clone())
+            }
+            (UnaryOp::USub, Scalar::Bool(v)) => Some(Scalar::Int(PyInt::Small(-i64::from(*v)))),
+            (UnaryOp::USub, Scalar::Int(v)) => Some(Scalar::Int(v.neg())),
+            (UnaryOp::USub, Scalar::Float(v)) => Some(Scalar::Float(-v)),
+            (UnaryOp::USub, Scalar::Complex(re, im)) => Some(Scalar::Complex(-re, -im)),
+            (UnaryOp::Invert, Scalar::Int(v)) => Some(Scalar::Int(v.invert())),
+            _ => None,
+        }
+    }
+}
 
 /// Alternatives and inert facts that name no value symbol.
 pub(super) fn non_symbol_identities() -> IdentityMask {
@@ -129,27 +168,9 @@ impl Results {
         }
         if operator == Operator::Add
             && let (Some(lv), Some(rv)) = (&left_data.value, &right_data.value)
+            && let Some(value) = lv.0.fold_add(&rv.0)
         {
-            let folded = match (&lv.0, &rv.0) {
-                (Scalar::Str(a), Scalar::Str(b)) => {
-                    let length = a.len() as u64 + b.len() as u64;
-                    (length <= BINARY_FOLD_MAX_SEQUENCE_LENGTH).then(|| Scalar::Str(a.concat(b)))
-                }
-                (Scalar::Bytes(a), Scalar::Bytes(b)) => ((a.len() + b.len()) as u64
-                    <= BINARY_FOLD_MAX_SEQUENCE_LENGTH)
-                    .then(|| Scalar::Bytes([a.as_ref(), b.as_ref()].concat().into())),
-                (a, b) => match (integer(a), integer(b)) {
-                    (Some(a), Some(b))
-                        if a.bit_length().max(b.bit_length()) < BINARY_FOLD_MAX_INTEGER_BITS =>
-                    {
-                        Some(Scalar::Int(a.add(&b)))
-                    }
-                    _ => None,
-                },
-            };
-            if let Some(value) = folded {
-                return self.scalar(value, true);
-            }
+            return self.scalar(value, true);
         }
         let mut kinds = KindSet::EMPTY;
         for left_kind in left_data.scalar_kinds.iter() {
@@ -1089,19 +1110,8 @@ impl Results {
                     let (owner, prefix) = (*owner, args[0]);
                     let owner = child!(owner);
                     let prefix = child!(prefix);
-                    let (o, p) = (self.data(owner), self.data(prefix));
-                    if let (Some(ov), Some(pv)) = (&o.value, &p.value)
-                        && o.kind == Kind::Str
-                        && p.kind == Kind::Str
-                        && let (Scalar::Str(ov), Scalar::Str(pv)) = (&ov.0, &pv.0)
-                    {
-                        return self.scalar(
-                            Scalar::Bool(
-                                ov.as_surrogatepass_bytes()
-                                    .starts_with(pv.as_surrogatepass_bytes()),
-                            ),
-                            true,
-                        );
+                    if let Some(result) = self.starts_with(owner, prefix) {
+                        return result;
                     }
                 }
                 self.unknown
@@ -1359,24 +1369,14 @@ impl Results {
         if !supported.is_empty()
             && let Some(value) = &data.value
         {
-            let folded = match (op, &value.0) {
-                (UnaryOp::UAdd, Scalar::Bool(v)) => Some(Scalar::Int(PyInt::Small(i64::from(*v)))),
-                (
-                    UnaryOp::UAdd,
-                    other @ (Scalar::Int(_) | Scalar::Float(_) | Scalar::Complex(..)),
-                ) => Some(other.clone()),
-                (UnaryOp::USub, Scalar::Bool(v)) => Some(Scalar::Int(PyInt::Small(-i64::from(*v)))),
-                (UnaryOp::USub, Scalar::Int(v)) => Some(Scalar::Int(v.neg())),
-                (UnaryOp::USub, Scalar::Float(v)) => Some(Scalar::Float(-v)),
-                (UnaryOp::USub, Scalar::Complex(re, im)) => Some(Scalar::Complex(-re, -im)),
-                (UnaryOp::Invert, Scalar::Int(v)) => Some(Scalar::Int(v.invert())),
-                (_, Scalar::Bool(_) | Scalar::Int(_) | Scalar::Float(_) | Scalar::Complex(..)) => {
-                    return self.unknown;
-                }
-                _ => None,
-            };
-            if let Some(folded) = folded {
+            if let Some(folded) = value.0.fold_unary(op) {
                 return self.scalar(folded, data.evaluation_required);
+            }
+            if matches!(
+                &value.0,
+                Scalar::Bool(_) | Scalar::Int(_) | Scalar::Float(_) | Scalar::Complex(..)
+            ) {
+                return self.unknown;
             }
         }
         if supported.is_empty() {
@@ -1392,6 +1392,16 @@ impl Results {
         fields.evaluation_required = true;
         fields.release_may_call = false;
         self.make(fields)
+    }
+
+    /// A tuple or list of exactly these elements.
+    pub fn sequence(&mut self, kind: Kind, elements: &[ResultId]) -> ResultId {
+        let mut display = Display::default();
+        display.start();
+        for &element in elements {
+            display.member(self, element, true);
+        }
+        self.display(kind, display)
     }
 
     fn display(&mut self, kind: Kind, display: Display) -> ResultId {

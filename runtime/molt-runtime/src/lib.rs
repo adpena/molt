@@ -164,8 +164,6 @@ pub use marshal::{
     molt_marshal_dump, molt_marshal_dumps, molt_marshal_load, molt_marshal_loads,
     molt_marshal_version,
 };
-#[cfg(feature = "stdlib_collections")]
-mod collections_bridge;
 mod concurrency;
 mod const_data_cache;
 #[cfg(feature = "stdlib_crypto")]
@@ -208,8 +206,6 @@ mod zoneinfo_bridge;
 pub use molt_runtime_asyncio;
 #[cfg(feature = "stdlib_asyncio")]
 pub use molt_runtime_asyncio::*;
-#[cfg(feature = "stdlib_collections")]
-pub use molt_runtime_collections;
 #[cfg(feature = "stdlib_compression")]
 pub use molt_runtime_compression;
 #[cfg(feature = "stdlib_crypto")]
@@ -620,6 +616,7 @@ pub use crate::builtins::abc::*;
 pub use crate::builtins::array_mod::*;
 #[cfg(feature = "stdlib_ast")]
 pub use crate::builtins::ast::*;
+pub use crate::builtins::ast_nodes::{molt_ast_is_abstract, molt_ast_node_types};
 pub use crate::builtins::atexit::*;
 pub(crate) use crate::builtins::attr::{
     AttributeLookup, attr_error, attr_error_with_message, attr_error_with_obj,
@@ -639,6 +636,7 @@ pub(crate) use crate::builtins::classes::{
 };
 pub use crate::builtins::codecs::*;
 pub use crate::builtins::codecs_ext::*;
+pub use crate::builtins::collections::*;
 pub use crate::builtins::concurrent::*;
 pub(crate) use crate::builtins::containers::{
     DictKeyKind, DictStorage, SetStorage, dict_entries, dict_keys, dict_len, dict_live_entries,
@@ -667,8 +665,8 @@ pub(crate) use crate::builtins::exceptions::{
     format_exception_message, format_exception_with_traceback, generator_raise_active,
     molt_async_work_poll_and_exception_last_pending, molt_async_work_poll_and_exception_pending,
     molt_exception_active, molt_exception_clear, molt_exception_clear_attached_body,
-    molt_exception_frame_origin, molt_exception_kind_attached_body, molt_exception_last,
-    molt_exception_last_attached_body, molt_exception_last_pending,
+    molt_exception_display, molt_exception_frame_origin, molt_exception_kind_attached_body,
+    molt_exception_last, molt_exception_last_attached_body, molt_exception_last_pending,
     molt_exception_last_pending_attached_body, molt_exception_match_handler,
     molt_exception_new_builtin_kw, molt_exception_pending, molt_exception_set_last_attached_body,
     molt_exception_trace_prepend_attached_body, molt_raise_attached_body,
@@ -705,7 +703,6 @@ pub use crate::builtins::json::*;
 #[cfg(all(feature = "stdlib_compression", target_arch = "wasm32"))]
 pub use crate::builtins::lzma::*;
 pub(crate) use crate::builtins::methods::*;
-pub use crate::builtins::module_table::molt_module_initialization_spec;
 pub use crate::builtins::modules::*;
 pub use crate::builtins::namespace_slots::{
     molt_global_slot_base, molt_global_slot_set, molt_static_cells_bind,
@@ -739,7 +736,7 @@ pub use crate::builtins::sqlite3::*;
 pub use crate::builtins::ssl::*;
 pub use crate::builtins::string_ext::*;
 pub(crate) use crate::builtins::strings::{
-    bytes_count_impl, bytes_find_impl, bytes_rfind_impl, bytes_strip_range, replace_bytes_impl,
+    bytes_count_impl, bytes_find_impl, bytes_rfind_impl, bytes_strip_range,
     replace_bytes_impl_limit, replace_string_impl, rsplit_bytes_whitespace_to_list_maxsplit,
     rsplit_string_whitespace_to_list_maxsplit, split_bytes_to_list_maxsplit,
     split_bytes_whitespace_to_list_maxsplit, split_string_bytes_to_list_maxsplit,
@@ -889,8 +886,6 @@ pub(crate) use molt_obj_model::{
     is_registered_ptr, opaque_handle_bits, release_ptr, reset_ptr_registry, resolve_opaque_ptr,
     resolve_ptr,
 };
-#[cfg(feature = "stdlib_collections")]
-pub use molt_runtime_collections::collections_ext::*;
 #[cfg(feature = "stdlib_compression")]
 pub use molt_runtime_compression::bz2::*;
 #[cfg(feature = "stdlib_compression")]

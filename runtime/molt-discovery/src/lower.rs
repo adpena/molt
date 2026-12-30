@@ -64,6 +64,8 @@ pub fn lower_module(module: &ast::ModModule, source: &str, target: TargetMinor) 
         target,
         lines: LineIndex::new(source),
         tree: Tree {
+            target,
+            symbols: Default::default(),
             nodes: Vec::new(),
             positions: Vec::new(),
             parents: Vec::new(),
@@ -72,6 +74,7 @@ pub fn lower_module(module: &ast::ModModule, source: &str, target: TargetMinor) 
             future_annotations: future_annotations(module, target),
             annotation_text: std::collections::HashMap::new(),
         },
+        unicode_literals: std::collections::HashSet::new(),
     };
     let root = lower.reserve(None);
     let body = lower.stmts(&module.body, root);
@@ -103,15 +106,15 @@ fn future_annotations(module: &ast::ModModule, target: TargetMinor) -> bool {
 /// A stringized annotation is the compiler's spelling of the decoded tree.
 /// The enclosing expression sets a minimum precedence. Only a subscript
 /// accepts an ungrouped tuple, and union associates to the left.
-fn annotation_text(tree: &Tree, root: NodeId) -> Option<Box<str>> {
+fn annotation_text(lower: &Lower, root: NodeId) -> Option<Box<str>> {
     #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
     enum Level {
         Tuple,
         Union,
         Primary,
     }
-    fn write(tree: &Tree, id: NodeId, level: Level, out: &mut String) -> Option<()> {
-        match tree.node(id) {
+    fn write(lower: &Lower, id: NodeId, level: Level, out: &mut String) -> Option<()> {
+        match lower.tree.node(id) {
             Node::Name { id, .. } => out.push_str(id),
             Node::Constant { value } => match value {
                 Constant::None => out.push_str("None"),
@@ -120,19 +123,22 @@ fn annotation_text(tree: &Tree, root: NodeId) -> Option<Box<str>> {
                 Constant::Ellipsis => out.push_str("..."),
                 // Other code points require the target's printability table.
                 Constant::Str(s) if s.as_surrogatepass_bytes().is_ascii() => {
+                    if lower.unicode_literals.contains(&id) {
+                        out.push('u');
+                    }
                     out.push_str(&s.repr())
                 }
                 _ => return None,
             },
             Node::Attribute { value, attr, .. } => {
-                write(tree, *value, Level::Primary, out)?;
+                write(lower, *value, Level::Primary, out)?;
                 out.push('.');
                 out.push_str(attr);
             }
             Node::Subscript { value, slice, .. } => {
-                write(tree, *value, Level::Primary, out)?;
+                write(lower, *value, Level::Primary, out)?;
                 out.push('[');
-                write(tree, *slice, Level::Tuple, out)?;
+                write(lower, *slice, Level::Tuple, out)?;
                 out.push(']');
             }
             Node::BinOp {
@@ -144,9 +150,9 @@ fn annotation_text(tree: &Tree, root: NodeId) -> Option<Box<str>> {
                 if group {
                     out.push('(');
                 }
-                write(tree, *left, Level::Union, out)?;
+                write(lower, *left, Level::Union, out)?;
                 out.push_str(" | ");
-                write(tree, *right, Level::Primary, out)?;
+                write(lower, *right, Level::Primary, out)?;
                 if group {
                     out.push(')');
                 }
@@ -163,7 +169,7 @@ fn annotation_text(tree: &Tree, root: NodeId) -> Option<Box<str>> {
                     if index != 0 {
                         out.push_str(", ");
                     }
-                    write(tree, item, Level::Union, out)?;
+                    write(lower, item, Level::Union, out)?;
                 }
                 if elts.len() == 1 && matches!(node, Node::Tuple { .. }) {
                     out.push(',');
@@ -176,9 +182,9 @@ fn annotation_text(tree: &Tree, root: NodeId) -> Option<Box<str>> {
                     if index != 0 {
                         out.push_str(", ");
                     }
-                    write(tree, key?, Level::Union, out)?;
+                    write(lower, key?, Level::Union, out)?;
                     out.push_str(": ");
-                    write(tree, value, Level::Union, out)?;
+                    write(lower, value, Level::Union, out)?;
                 }
                 out.push('}');
             }
@@ -187,7 +193,7 @@ fn annotation_text(tree: &Tree, root: NodeId) -> Option<Box<str>> {
         Some(())
     }
     let mut out = String::new();
-    write(tree, root, Level::Union, &mut out)?;
+    write(lower, root, Level::Union, &mut out)?;
     Some(out.into_boxed_str())
 }
 
@@ -196,6 +202,9 @@ struct Lower<'a> {
     target: TargetMinor,
     lines: LineIndex,
     tree: Tree,
+    /// Strings whose first token starts with a lowercase `u`: the tokens
+    /// whose `Constant.kind` CPython sets.
+    unicode_literals: std::collections::HashSet<NodeId>,
 }
 
 /// A literal piece of an implicitly concatenated string expression.
@@ -260,11 +269,11 @@ impl<'a> Lower<'a> {
         }
     }
 
-    fn stmts(&mut self, body: &[Stmt], parent: NodeId) -> Vec<NodeId> {
+    fn stmts(&mut self, body: &[Stmt], parent: NodeId) -> Box<[NodeId]> {
         body.iter().map(|stmt| self.stmt(stmt, parent)).collect()
     }
 
-    fn exprs(&mut self, exprs: &[Expr], parent: NodeId) -> Vec<NodeId> {
+    fn exprs(&mut self, exprs: &[Expr], parent: NodeId) -> Box<[NodeId]> {
         exprs.iter().map(|expr| self.expr(expr, parent)).collect()
     }
 
@@ -317,7 +326,7 @@ impl<'a> Lower<'a> {
     fn annotation(&mut self, expr: &Expr, parent: NodeId) -> NodeId {
         let id = self.expr(expr, parent);
         if self.tree.future_annotations
-            && let Some(text) = annotation_text(&self.tree, id)
+            && let Some(text) = annotation_text(self, id)
         {
             self.tree.annotation_text.insert(id, text);
         }
@@ -370,7 +379,7 @@ impl<'a> Lower<'a> {
                         self.exprs(&arguments.args, id),
                         self.keywords(&arguments.keywords, id),
                     ),
-                    None => (Vec::new(), Vec::new()),
+                    None => (Box::default(), Box::default()),
                 };
                 let body = self.stmts(&class.body, id);
                 let decorator_list = class
@@ -630,9 +639,9 @@ impl<'a> Lower<'a> {
         clauses: &[ast::ElifElseClause],
         end: TextSize,
         parent: NodeId,
-    ) -> Vec<NodeId> {
+    ) -> Box<[NodeId]> {
         let Some((first, rest)) = clauses.split_first() else {
-            return Vec::new();
+            return Box::default();
         };
         match &first.test {
             None => self.stmts(&first.body, parent),
@@ -643,12 +652,12 @@ impl<'a> Lower<'a> {
                 let body = self.stmts(&first.body, id);
                 let orelse = self.elif_chain(rest, end, id);
                 self.set(id, Node::If { test, body, orelse });
-                vec![id]
+                Box::new([id])
             }
         }
     }
 
-    fn aliases(&mut self, aliases: &[ast::Alias], parent: NodeId) -> Vec<NodeId> {
+    fn aliases(&mut self, aliases: &[ast::Alias], parent: NodeId) -> Box<[NodeId]> {
         aliases
             .iter()
             .map(|alias| {
@@ -666,7 +675,7 @@ impl<'a> Lower<'a> {
             .collect()
     }
 
-    fn keywords(&mut self, keywords: &[ast::Keyword], parent: NodeId) -> Vec<NodeId> {
+    fn keywords(&mut self, keywords: &[ast::Keyword], parent: NodeId) -> Box<[NodeId]> {
         keywords
             .iter()
             .map(|keyword| {
@@ -685,9 +694,9 @@ impl<'a> Lower<'a> {
             .collect()
     }
 
-    fn type_params(&mut self, params: Option<&ast::TypeParams>, parent: NodeId) -> Vec<NodeId> {
+    fn type_params(&mut self, params: Option<&ast::TypeParams>, parent: NodeId) -> Box<[NodeId]> {
         let Some(params) = params else {
-            return Vec::new();
+            return Box::default();
         };
         params
             .type_params
@@ -758,23 +767,23 @@ impl<'a> Lower<'a> {
             self.set(
                 id,
                 Node::Arguments {
-                    posonlyargs: Vec::new(),
-                    args: Vec::new(),
+                    posonlyargs: Box::default(),
+                    args: Box::default(),
                     vararg: None,
-                    kwonlyargs: Vec::new(),
-                    kw_defaults: Vec::new(),
+                    kwonlyargs: Box::default(),
+                    kw_defaults: Box::default(),
                     kwarg: None,
-                    defaults: Vec::new(),
+                    defaults: Box::default(),
                 },
             );
             return id;
         };
-        let posonlyargs: Vec<NodeId> = parameters
+        let posonlyargs: Box<[NodeId]> = parameters
             .posonlyargs
             .iter()
             .map(|param| self.parameter(&param.parameter, id))
             .collect();
-        let args: Vec<NodeId> = parameters
+        let args: Box<[NodeId]> = parameters
             .args
             .iter()
             .map(|param| self.parameter(&param.parameter, id))
@@ -783,7 +792,7 @@ impl<'a> Lower<'a> {
             .vararg
             .as_deref()
             .map(|param| self.star_parameter(param, id));
-        let kwonlyargs: Vec<NodeId> = parameters
+        let kwonlyargs: Box<[NodeId]> = parameters
             .kwonlyargs
             .iter()
             .map(|param| self.parameter(&param.parameter, id))
@@ -819,7 +828,11 @@ impl<'a> Lower<'a> {
         id
     }
 
-    fn comprehensions(&mut self, generators: &[ast::Comprehension], parent: NodeId) -> Vec<NodeId> {
+    fn comprehensions(
+        &mut self,
+        generators: &[ast::Comprehension],
+        parent: NodeId,
+    ) -> Box<[NodeId]> {
         generators
             .iter()
             .map(|generator| {
@@ -863,7 +876,13 @@ impl<'a> Lower<'a> {
                 for part in parts {
                     value.push_python_string(&literal::ordinary(self.source, part));
                 }
-                return self.constant(Constant::Str(value), string.range, parent);
+                let id = self.constant(Constant::Str(value), string.range, parent);
+                if self.tree.future_annotations
+                    && self.source[string.range.start().to_usize()..].starts_with('u')
+                {
+                    self.unicode_literals.insert(id);
+                }
+                return id;
             }
             Expr::BytesLiteral(bytes) => {
                 return self.constant(
@@ -1010,7 +1029,7 @@ impl<'a> Lower<'a> {
                 let left = self.expr(left, id);
                 Node::Compare {
                     left,
-                    ops: compare.ops.to_vec(),
+                    ops: compare.ops.clone(),
                     comparators: self.exprs(rest, id),
                 }
             }
@@ -1024,7 +1043,7 @@ impl<'a> Lower<'a> {
                         Expr::Generator(generator) if !generator.parenthesized
                     );
                 let args = if sole_generator {
-                    vec![self.expr_at(&arguments.args[0], id, Some(arguments.range))]
+                    Box::from([self.expr_at(&arguments.args[0], id, Some(arguments.range))])
                 } else {
                     self.exprs(&arguments.args, id)
                 };
@@ -1254,7 +1273,7 @@ impl<'a> Lower<'a> {
 
     /// Merge adjacent literal pieces into `Constant` nodes, dropping empty
     /// ones. The merged constant spans from its first piece to its last.
-    fn merge(&mut self, elements: Vec<Element>, parent: NodeId) -> Vec<NodeId> {
+    fn merge(&mut self, elements: Vec<Element>, parent: NodeId) -> Box<[NodeId]> {
         let mut values = Vec::new();
         let mut pending: Option<Piece> = None;
         for element in elements {
@@ -1283,7 +1302,7 @@ impl<'a> Lower<'a> {
         if let Some(piece) = pending.take() {
             values.push(self.constant(Constant::Str(piece.value), piece.range, parent));
         }
-        values
+        values.into_boxed_slice()
     }
 
     fn pattern(&mut self, pattern: &Pattern, parent: NodeId) -> NodeId {
@@ -1465,6 +1484,7 @@ mod tests {
             "alias: Literal[\"\"\"original\"\"\"]\n",
             "proj: Callable [ [Missing, (A, B)], dict[str, T] | (U | V) ] = 1\n",
             "shapes: [{A:B},{C,D},tuple[E,],tuple[()],\"a'b\"]\n",
+            "prefix: Literal[u'a' 'b', U'c', 'd' u'e']\n",
             "fallback: build_type()\n",
         );
         for target in TargetMinor::ALL {
@@ -1490,6 +1510,7 @@ mod tests {
                     Some("Literal['original']"),
                     Some("Callable[[Missing, (A, B)], dict[str, T] | (U | V)]"),
                     Some(r#"[{A: B}, {C, D}, tuple[E,], tuple[()], "a'b"]"#),
+                    Some("Literal[u'ab', 'c', 'de']"),
                     None,
                 ]
             );

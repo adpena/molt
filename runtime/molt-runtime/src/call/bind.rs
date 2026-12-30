@@ -403,6 +403,8 @@ pub(crate) unsafe fn call_bind_with_receiver(
             StaticmethodCallTarget::NotStaticmethod => {}
         }
         let mut func_bits = call_bits;
+        // A receiver given apart from its function is its first argument.
+        let mut receiver_origin = ReceiverOrigin::Explicit;
         // A public dictionary call lends its mapping directly to native tp_call
         // and tuple-based C methods. Vector C conventions validate after unpack;
         // source CALL still validates at its original instruction boundary.
@@ -429,6 +431,7 @@ pub(crate) unsafe fn call_bind_with_receiver(
             TYPE_ID_BOUND_METHOD => {
                 func_bits = bound_method_func_bits(call_ptr);
                 self_bits = Some(bound_method_self_bits(call_ptr));
+                receiver_origin = ReceiverOrigin::of_method(_py, call_ptr);
             }
             TYPE_ID_TYPE => {
                 // The exact, immutable metaclass type owns the native type.__call__
@@ -488,7 +491,7 @@ pub(crate) unsafe fn call_bind_with_receiver(
             let target_obj = obj_from_bits(func_bits);
             let target_ptr = target_obj.as_ptr();
             if target_ptr.is_none_or(|ptr| object_type_id(ptr) != TYPE_ID_FUNCTION) {
-                if let Err(err) = args.prepend_positional(bound_self_bits) {
+                if let Err(err) = args.prepend_positional(bound_self_bits, receiver_origin) {
                     return err;
                 }
                 return call_bind_with_arguments(_py, func_bits, args);
@@ -564,7 +567,7 @@ pub(crate) unsafe fn call_bind_with_receiver(
                 return result;
             }
             // The argument vector owns the receiver like any other positional.
-            if let Err(err) = args.prepend_positional(self_bits) {
+            if let Err(err) = args.prepend_positional(self_bits, receiver_origin) {
                 return err;
             }
         }
@@ -593,7 +596,8 @@ unsafe fn call_with_adopted_callable<'a, 'py>(
             let func_bits = bound_method_func_bits(method_ptr);
             // The argument vector retains the receiver and the call holds the
             // function: releasing the bound method runs no finalizer of either.
-            if let Err(err) = args.prepend_positional(bound_method_self_bits(method_ptr)) {
+            let origin = ReceiverOrigin::of_method(py, method_ptr);
+            if let Err(err) = args.prepend_positional(bound_method_self_bits(method_ptr), origin) {
                 drop(args);
                 dec_ref_bits(py, callable_bits);
                 return err;

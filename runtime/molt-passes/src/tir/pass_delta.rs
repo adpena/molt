@@ -508,22 +508,33 @@ enum RecordKind {
     MoltTirPassDelta,
 }
 
-/// Work identity excludes invocation order. Timings of nested stages overlap.
-#[derive(Debug, Clone, Copy, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CompilerStage {
-    Read,
-    Parse,
-    Bind,
-    Provider,
-    Settle,
-    Demand,
-    Initializer,
-    Lower,
-    Lift,
-    Verify,
-    Pass,
-    Serialize,
+macro_rules! compiler_stages {
+    ($($stage:ident),+ $(,)?) => {
+        /// Work identity excludes invocation order. Timings of nested stages overlap.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum CompilerStage { $($stage),+ }
+
+        impl CompilerStage {
+            pub const ALL: &[Self] = &[$(Self::$stage),+];
+        }
+    };
+}
+
+compiler_stages! {
+    Read, Parse, Bind, Provider, Settle, Demand, Initializer, Lower, Lift, Verify,
+    ImageBind, Seal, Judge, Pass, Serialize,
+}
+
+impl CompilerStage {
+    /// Checkpoints of a settled module on the route to a judged image.
+    pub fn required(self) -> bool {
+        use CompilerStage::*;
+        match self {
+            Settle | Lower | Lift | Verify | ImageBind | Seal | Judge => true,
+            Read | Parse | Bind | Provider | Demand | Initializer | Pass | Serialize => false,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -612,11 +623,7 @@ impl<'a> CompilerEvent<'a> {
         }
     }
 
-    pub fn with_function(mut self, func: &TirFunction) -> Self {
-        let mut footprint = molt_ir::tir::footprint::OpFootprint::default();
-        for op in func.blocks().flat_map(|block| &block.ops) {
-            footprint.observe(op);
-        }
+    pub fn with_footprint(mut self, footprint: molt_ir::tir::footprint::OpFootprint) -> Self {
         self.footprint = Some(footprint);
         self
     }

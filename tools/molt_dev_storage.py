@@ -10,11 +10,13 @@ from __future__ import annotations
 from collections.abc import Mapping, Callable
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass
+from itertools import islice
 import json
 import hashlib
 import os
 from pathlib import Path
 import shutil
+import signal
 import stat
 import time
 import tempfile
@@ -309,8 +311,17 @@ def external_providers(
     return rows
 
 
+def _action(
+    kind: StorageClass | Literal["retired-lock-files", "guard-scratch"],
+    path: Path,
+    action: str,
+    **detail: object,
+) -> dict[str, object]:
+    return {"class": kind, "path": str(path), "action": action, **detail}
+
+
 def retire_idle_controllers(
-    directory: Path, *, current: Path, now: float, apply: bool = True
+    directory: Path, *, current: Path | None = None, now: float, apply: bool = True
 ) -> list[dict[str, object]]:
     """Keep current/recent versions; lock and recheck older idle generations."""
     from tools import controller_source
@@ -318,24 +329,17 @@ def retire_idle_controllers(
 
     entries = []
     rows: list[dict[str, object]] = []
+
     for entry in directory.iterdir():
         if entry == current:
-            rows.append(
-                {"class": "controllers", "path": str(entry), "action": "current"}
-            )
+            rows.append(_action("controllers", entry, "current"))
             continue
         try:
             admitted = controller_source.controller_for_source(entry, allow_staged=True)
         except DriverError:
             admitted = None
         if admitted is None:
-            rows.append(
-                {
-                    "class": "controllers",
-                    "path": str(entry),
-                    "action": "unproven-preimage",
-                }
-            )
+            rows.append(_action("controllers", entry, "unproven-preimage"))
             continue
         marker = entry / controller_source.RECORD_NAME
         try:
@@ -343,18 +347,15 @@ def retire_idle_controllers(
         except FileNotFoundError:
             continue
     entries.sort(reverse=True)
-    recent = set(
-        [entry for _, entry, published in entries if published][
-            : max(0, CONTROLLER_KEEP - 1)
-        ]
-    )
+    published = (entry for _, entry, ready in entries if ready)
+    if current is None:
+        current = next(published, None)
+    recent = set(islice(published, max(0, CONTROLLER_KEEP - 1)))
     for last_use, entry, _published in entries:
-        row: dict[str, object] = {
-            "class": "controllers",
-            "path": str(entry),
-            "last_use": last_use,
-            "action": "recent",
-        }
+        if entry == current:
+            rows.append(_action("controllers", entry, "current"))
+            continue
+        row = _action("controllers", entry, "recent", last_use=last_use)
         rows.append(row)
         if entry in recent or now - last_use < CONTROLLER_IDLE_S:
             continue
@@ -397,82 +398,53 @@ def trim(
     *,
     apply: bool,
     policy_source: Path | None = None,
+    swept: frozenset[Path] | None = None,
 ) -> list[dict[str, object]]:
     """Run existing provider GC and version retention, never sweep evidence."""
-    from molt.tool_releases import load_tool_releases, tool_prefix
-    from molt.llvm_toolchain import load_llvm_releases, wasi_sdk_install_prefix
-    from molt.binaryen_toolchain import load_binaryen_manifest
     from molt.checkout_state import read_checkout_owner
     from typing import get_args
     from tools.molt_dev_common import _COMMANDS
-    from tools import controller_source
-    from tools.disk_guard import _guard_protection
+    from tools.disk_guard import _guard_protection, registered_worktree_roots
 
     result: list[dict[str, object]] = []
     source = repo if policy_source is None else policy_source
     directory = storage_path(repo, "controllers", environment)
     if directory.is_dir():
-        entries = []
-        for entry in directory.iterdir():
-            try:
-                admitted = controller_source.controller_for_source(entry)
-            except DriverError:
-                admitted = None
-            if admitted is not None:
-                entries.append(entry)
-        if entries:
-            current = max(
-                entries,
-                key=lambda path: (path / ".molt-controller.json").stat().st_mtime,
-            )
-            result.extend(
-                retire_idle_controllers(
-                    directory, current=current, now=time.time(), apply=apply
-                )
-            )
-        else:
-            result.extend(
-                retire_idle_controllers(
-                    directory, current=directory, now=time.time(), apply=apply
-                )
-            )
+        result.extend(retire_idle_controllers(directory, now=time.time(), apply=apply))
+    artifact = artifact_root(repo, environment)
     tool_root = storage_path(repo, "toolchains", environment)
-    guards = _guard_protection((repo, artifact_root(repo, environment), tool_root))
-    current = set(
-        tool_prefix(tool_root, release)
-        for release in load_tool_releases(source).values()
-    )
-    llvm = load_llvm_releases(source)
-    current.update(
-        tool_root / "toolchains" / f"llvm-{release.version}"
-        for release in llvm.releases
-    )
-    current.update(
-        wasi_sdk_install_prefix(tool_root, asset) for asset in llvm.wasi_sdk.targets
-    )
-    current.add(
-        tool_root
-        / "toolchains"
-        / f"binaryen-version_{load_binaryen_manifest(source).release.version}"
-    )
-    from tools.disk_guard import registered_worktree_roots
+    guards = _guard_protection((repo, artifact, tool_root))
 
-    for kind in get_args(PackageEnvironmentKind):
-        roots = [
-            storage_path(checkout, kind, environment)
-            for checkout in (registered_worktree_roots(repo) or (repo,))
-        ]
+    def retire(
+        kind: StorageClass,
+        roots: list[Path],
+        *,
+        owner: Path | None = None,
+        current: frozenset[Path] = frozenset(),
+    ) -> None:
+        def active(path: Path) -> bool:
+            return owner is not None and guards.protects(
+                path, owner, recorded_owner=repo
+            )
+
         result.extend(
             retire_regenerable(
                 roots,
                 kind=kind,
                 now=time.time(),
                 apply=apply,
-                live_protection=lambda path: guards.protects(
-                    path, artifact_root(repo, environment), recorded_owner=repo
-                ),
+                current=current,
+                live_protection=active if owner is not None else None,
                 free_space_low=below_free_space_floor,
             )
+        )
+
+    checkouts = registered_worktree_roots(repo) or (repo,)
+    for kind in get_args(PackageEnvironmentKind):
+        retire(
+            kind,
+            [storage_path(path, kind, environment) for path in checkouts],
+            owner=artifact,
         )
     versions = tool_root / "toolchains"
     if versions.is_dir():
@@ -492,19 +464,26 @@ def trim(
             and owner.kind == "toolchains"
             and owner.path == tool_root
         ]
-        result.extend(
-            retire_regenerable(
-                roots,
-                kind="toolchains",
-                now=time.time(),
-                apply=apply,
-                current=frozenset(current),
-                live_protection=lambda path: guards.protects(
-                    path, tool_root, recorded_owner=repo
+        if roots:
+            from molt.tool_releases import load_tool_releases, tool_prefix
+            from molt.llvm_toolchain import load_llvm_releases, wasi_sdk_install_prefix
+            from molt.binaryen_toolchain import load_binaryen_manifest
+
+            llvm = load_llvm_releases(source)
+            binaryen = load_binaryen_manifest(source).release
+            current = {
+                *(
+                    tool_prefix(tool_root, release)
+                    for release in load_tool_releases(source).values()
                 ),
-                free_space_low=below_free_space_floor,
-            )
-        )
+                *(versions / f"llvm-{release.version}" for release in llvm.releases),
+                *(
+                    wasi_sdk_install_prefix(tool_root, asset)
+                    for asset in llvm.wasi_sdk.targets
+                ),
+                versions / f"binaryen-version_{binaryen.version}",
+            }
+            retire("toolchains", roots, owner=tool_root, current=frozenset(current))
     uv_root = storage_path(repo, "uv-cache", environment)
     if uv_root.is_dir():
         # uv's objects and locks are its own protocol and its prune collects
@@ -528,34 +507,15 @@ def trim(
                 ):
                     raise DriverError(proc.stderr)
                 action = "provider-cache-in-use"
-        result.append(
-            {
-                "class": "uv-cache",
-                "path": str(uv_root),
-                "action": action,
-            }
-        )
+        result.append(_action("uv-cache", uv_root, action))
     for kind in ("pip-cache", "ruff-cache"):
         cache = storage_path(repo, kind, environment)
-        if cache.is_dir():
-            if cache.name != storage_rule(kind).relative[0]:
-                result.append(
-                    {
-                        "class": kind,
-                        "path": str(cache),
-                        "action": "custom-placement-needs-use-protocol",
-                    }
-                )
-                continue
-            result.extend(
-                retire_regenerable(
-                    [cache],
-                    kind=kind,
-                    now=time.time(),
-                    apply=apply,
-                    free_space_low=below_free_space_floor,
-                )
-            )
+        if not cache.is_dir():
+            continue
+        if cache.name == storage_rule(kind).relative[0]:
+            retire(kind, [cache])
+        else:
+            result.append(_action(kind, cache, "custom-placement-needs-use-protocol"))
     # The per-key lock families the stripes replaced (HF-942): unheld files go.
     from molt.default_paths import (
         RETIRED_CACHE_LOCK_NAMES,
@@ -566,10 +526,7 @@ def trim(
 
     for directory, names in (
         (
-            artifact_root(repo, environment)
-            / "target"
-            / ".disk_guard"
-            / "checkout-state-locks",
+            artifact / "target" / ".disk_guard" / "checkout-state-locks",
             RETIRED_CHECKOUT_STATE_LOCK_NAMES,
         ),
         (
@@ -580,14 +537,9 @@ def trim(
         removed, kept = retire_unheld_lock_files(
             directory, names, min_idle_s=RETIRED_LOCK_MIN_IDLE_S, apply=apply
         )
+        action = "removed" if apply else "removable"
         result.append(
-            {
-                "class": "retired-lock-files",
-                "path": str(directory),
-                "action": "removed" if apply else "removable",
-                "count": removed,
-                "kept": kept,
-            }
+            _action("retired-lock-files", directory, action, count=removed, kept=kept)
         )
     # A hot binding can place guards on either volume. Use the same terminal
     # sweep as a finishing guard, including for roots that are currently idle.
@@ -598,56 +550,77 @@ def trim(
             sweep = temporary_artifacts.reclaim_terminal_scratch(
                 root, dry_run=not apply
             )
+            action = "reclaimed" if apply else "reclaimable"
+            count = len(cast(list[object], sweep["reclaimed"]))
             result.append(
-                {
-                    "class": "guard-scratch",
-                    "path": str(root),
-                    "action": "reclaimed" if apply else "reclaimable",
-                    "count": len(cast(list[object], sweep["reclaimed"])),
-                    "errors": sweep["errors"],
-                }
+                _action(
+                    "guard-scratch", root, action, count=count, errors=sweep["errors"]
+                )
             )
-    result.extend(_collect_cargo_targets(repo, environment, apply=apply))
+    result.extend(_collect_cargo_targets(repo, environment, apply=apply, swept=swept))
     return result
 
 
+class _DiscoveryExpired(Exception):
+    """Escape even a filesystem lookup that handles OSError or retries EINTR."""
+
+
 def _collect_cargo_targets(
-    repo: Path, environment: Mapping[str, str], *, apply: bool
+    repo: Path,
+    environment: Mapping[str, str],
+    *,
+    apply: bool,
+    swept: frozenset[Path] | None,
 ) -> list[dict[str, object]]:
-    """The one Cargo-target collector over every root the environment names
-    (`molt.artifact_index`, HF-1047): ghosts and targets whose leased
-    checkout is gone. A space shortfall reclaims through build admission."""
+    """Keep protection across the full scope. Only visit outstanding roots."""
     from molt.artifact_index import CollectMode, collect_cargo_targets
     from molt.dx import reclaimable_artifact_roots
     from tools.disk_guard import cargo_target_keeper
 
-    roots = reclaimable_artifact_roots(environment, relative_to=repo)
+    try:
+        if swept is not None and os.name == "posix":
+            # Only the detached daily worker owns the process timer. Bound
+            # read-only discovery, never interrupt a retirement transaction.
+            from molt.checkout_state import WALK_BUDGET_S
+
+            def expired(_signum: int, _frame: object) -> None:
+                raise _DiscoveryExpired(
+                    "external artifact root discovery exceeded the daily walk budget"
+                )
+
+            if signal.getsignal(signal.SIGALRM) != signal.SIG_DFL or any(
+                signal.getitimer(signal.ITIMER_REAL)
+            ):
+                raise RuntimeError("daily collector does not own the process timer")
+            signal.signal(signal.SIGALRM, expired)
+            try:
+                signal.setitimer(signal.ITIMER_REAL, WALK_BUDGET_S)
+                roots = reclaimable_artifact_roots(environment, relative_to=repo)
+            finally:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        else:
+            roots = reclaimable_artifact_roots(environment, relative_to=repo)
+    except (OSError, _DiscoveryExpired) as exc:
+        return [{"class": "cargo-target", "action": "failed", "error": str(exc)}]
+    pending = tuple(root for root in roots if not swept or root not in swept)
+    if not pending:
+        return []
     report = collect_cargo_targets(
-        roots,
+        pending,
         mode=CollectMode.APPLY if apply else CollectMode.DRY_RUN,
-        protected=(
-            cargo_target_keeper(roots, environment, owner_root=roots[0])
-            if roots
-            else None
-        ),
+        protected=cargo_target_keeper(roots, environment, owner_root=roots[0]),
     )
-    rows: list[dict[str, object]] = []
+    rows = []
     for decision in report.decisions:
         row = decision.row()
-        retired = decision.retire is not None
-        rows.append(
-            {
-                "class": "cargo-target",
-                "path": row["path"],
-                "bytes": row["bytes"],
-                "last_use": row["last_use"],
-                "lease": row["lease"],
-                "reason": row["reason"],
-                "action": (
-                    ("retired" if apply else "retirable") if retired else "keep"
-                ),
-            }
-        )
+        del row["adopted"]
+        row["class"] = "cargo-target"
+        if decision.error:
+            row.update(action="failed", error=decision.error)
+        elif decision.retire is not None:
+            row["action"] = "retired" if apply else "retirable"
+        rows.append(row)
     return rows
 
 
@@ -676,7 +649,7 @@ def retire_regenerable(
     entries = sorted(
         (
             (checkout_state_last_use(root), root)
-            for root in roots
+            for root in set(roots)
             if (root.is_dir() or root.is_file()) and not root.is_symlink()
         ),
         reverse=True,
@@ -692,44 +665,34 @@ def retire_regenerable(
         )
         else {}
     )
-    total = sum(sizes.get(root, 0) for _, root in entries)
+    total = sum(sizes.values())
     rows: list[dict[str, object]] = []
-    for last_use, root in reversed(entries):
-        from molt.checkout_state import _managed_coordinate, read_checkout_owner
+    from molt.checkout_state import (
+        CheckoutOwner,
+        _managed_coordinate,
+        read_checkout_owner,
+    )
 
+    for last_use, root in reversed(entries):
         size = sizes.get(root)
         coordinate = _managed_coordinate(root)
         owner = read_checkout_owner(root)
+        row = {"class": kind, "path": str(root), "bytes": size, "last_use": last_use}
+        rows.append(row)
         if (
             coordinate is None
             or coordinate.kind != kind
             or owner is None
             or owner.kind != kind
-        ):
-            rows.append(
-                {
-                    "class": kind,
-                    "path": str(root),
-                    "bytes": allocated_bytes(root) if size is None else size,
-                    "last_use": last_use,
-                    "action": "unproven-preimage",
-                }
+            or (
+                kind in {"pip-cache", "ruff-cache"}
+                and owner != CheckoutOwner(root.parent, kind)
             )
+        ):
+            if size is None:
+                row["bytes"] = allocated_bytes(root)
+            row["action"] = "unproven-preimage"
             continue
-        if kind in {"pip-cache", "ruff-cache"}:
-            from molt.checkout_state import read_checkout_owner, CheckoutOwner
-
-            if read_checkout_owner(root) != CheckoutOwner(root.parent, kind):
-                rows.append(
-                    {
-                        "class": kind,
-                        "path": str(root),
-                        "bytes": allocated_bytes(root) if size is None else size,
-                        "last_use": last_use,
-                        "action": "unproven-preimage",
-                    }
-                )
-                continue
         reason = "current-or-recent" if root in kept else "within-budget"
         eligible = root not in kept and (
             now - last_use >= policy.max_idle_s
@@ -770,15 +733,7 @@ def retire_regenerable(
                         if not ok:
                             raise OSError(error)
                     total -= sizes[root]
-        rows.append(
-            {
-                "class": kind,
-                "path": str(root),
-                "bytes": size,
-                "last_use": last_use,
-                "action": reason,
-            }
-        )
+        row["action"] = reason
     return rows
 
 

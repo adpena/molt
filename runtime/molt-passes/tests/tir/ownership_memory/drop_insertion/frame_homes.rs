@@ -10,8 +10,8 @@
 //! or the frame's exit releases it when CPython would. A block argument that
 //! carries only views is a view. Nothing releases a view, and an operation that
 //! takes one gets a retained reference. A heap view reaching a `Return` fails
-//! the pass: the frame's exit has released its home by then, so the frontend
-//! returns an owned capture taken before the exit. Each case runs concrete
+//! the pass, with or without a frame exit before it: a view has no reference to
+//! give the caller, so the frontend returns an owned capture. Each case runs concrete
 //! paths through the reference-count model in `mod.rs`, whose homes follow the
 //! spellings' runtime semantics, not the pass's facts.
 //!
@@ -831,7 +831,9 @@ fn retain_after_frame_exit_names_a_released_view() {
 /// SimpleIR frame-lifecycle rule checks only that `trace_exit` precedes the
 /// return. The capture is the frontend's obligation (pass INTERFACE §9.13).
 #[test]
-#[should_panic(expected = "return of frame binding view")]
+#[should_panic(
+    expected = "of home slot(s) [0] after a write to that slot or the frame's exit; retain it first with binding_alias"
+)]
 fn view_returned_without_a_capture_is_refused() {
     let mut func = function("returns_an_uncaptured_local", &[TRANSFERRED]);
     let param = parameter(&func, 0);
@@ -847,7 +849,9 @@ fn view_returned_without_a_capture_is_refused() {
 /// A loop-carried view returned after the loop is a view too, through its
 /// block argument, and is refused the same way.
 #[test]
-#[should_panic(expected = "return of frame binding view")]
+#[should_panic(
+    expected = "of home slot(s) [0] after a write to that slot or the frame's exit; retain it first with binding_alias"
+)]
 fn joined_view_returned_without_a_capture_is_refused() {
     let mut func = function("returns_a_loop_local", &[TRANSFERRED]);
     let param = parameter(&func, 0);
@@ -875,6 +879,19 @@ fn joined_view_returned_without_a_capture_is_refused() {
         jump(header, vec![rebound]),
     ));
     func.insert_block(block(after, vec![exit()], done(vec![current])));
+    insert(&mut func);
+}
+
+/// A body with an `Inherited` context, as a split function's chunk is, has no
+/// frame exit. Its returned view is still fresh, and is refused because it has
+/// no reference to give the caller.
+#[test]
+#[should_panic(expected = "DropInsertion: 'returns_a_view_of_its_callers_home'")]
+fn view_returned_from_an_inherited_frame_is_refused() {
+    let mut func = function("returns_a_view_of_its_callers_home", &[]);
+    func.execution_context = molt_ir::ExecutionContextPolicy::Inherited;
+    let current = owned(&mut func);
+    body(&mut func, vec![load(0, current)], done(vec![current]));
     insert(&mut func);
 }
 

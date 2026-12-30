@@ -3,7 +3,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::lexical::{AnnotationExecution, scope_declarations};
 use crate::tree::{Node, NodeId, SourceKey, Tree};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -99,12 +98,6 @@ impl Candidates {
 
     fn observe(&mut self, tree: &Tree, id: NodeId) {
         match tree.node(id) {
-            Node::Global { names } => self.invalid.extend(names.iter().cloned()),
-            Node::NamedExpr { target, .. } => {
-                if let Node::Name { id, .. } = tree.node(*target) {
-                    self.invalid.insert(id.clone());
-                }
-            }
             Node::Call { func, .. } if !self.facts.leading_imports.is_empty() => {
                 if let Node::Attribute { value, attr, .. } = tree.node(*func)
                     && let Node::Name { id: binding, .. } = tree.node(*value)
@@ -120,21 +113,15 @@ impl Candidates {
     }
 
     fn finish(mut self, tree: &Tree) -> ModulePublications {
-        let Node::Module { body } = tree.node(Tree::ROOT) else {
-            return self.facts;
+        let Ok(table) = tree.symbol_table() else {
+            return ModulePublications::default();
         };
+        self.invalid.extend(table.writes.global_names());
         let mut bound = BTreeSet::new();
-        for &statement in body {
-            // Defaults and annotation binders can publish before a
-            // declaration's STORE_NAME; use the conservative eager inventory.
-            let declarations =
-                scope_declarations(tree, &[statement], [], AnnotationExecution::Eager);
-            for name in declarations.bound {
-                if bound.contains(&name) {
-                    self.invalid.insert(name);
-                } else {
-                    bound.insert(name);
-                }
+        for &id in table.writes.module.values().flatten() {
+            let name = table.writes.names.get(id);
+            if !bound.insert(name) {
+                self.invalid.insert(name.into());
             }
         }
         self.facts.module_getattr =

@@ -18,23 +18,42 @@ def _unix_socket_path_exceeds_limit(path: Path, *, os_name: str | None = None) -
     return len(os.fsencode(os.fspath(path))) >= _UNIX_SOCKET_PATH_MAX_BYTES
 
 
+def unix_socket_parent(
+    default: Path,
+    leaf: str,
+    *,
+    short_subdirectory: str = "",
+    os_name: str | None = None,
+    path_exceeds_limit: Callable[[Path], bool] | None = None,
+) -> Path:
+    """The directory under which a socket at ``leaf`` fits in sun_path.
+
+    ``default`` when it fits there, else the first short system root where it
+    fits. ``default`` again when none does, so the bind reports the real path.
+    """
+    if (os.name if os_name is None else os_name) == "nt":
+        return default
+    exceeds_limit = path_exceeds_limit or _unix_socket_path_exceeds_limit
+    short_roots = (Path("/tmp"), Path("/private/tmp"))
+    for parent in (default, *(root / short_subdirectory for root in short_roots)):
+        if not exceeds_limit(parent / leaf):
+            return parent
+    return default
+
+
 def _short_backend_daemon_socket_dir(
     default_dir: Path,
     *,
     os_name: str | None = None,
     path_exceeds_limit: Callable[[Path], bool] | None = None,
 ) -> Path:
-    if (os.name if os_name is None else os_name) == "nt":
-        return default_dir
-    exceeds_limit = path_exceeds_limit or _unix_socket_path_exceeds_limit
-    probe = default_dir / _BACKEND_DAEMON_SOCKET_BASENAME
-    if not exceeds_limit(probe):
-        return default_dir
-    for root in (Path("/tmp"), Path("/private/tmp")):
-        candidate = root / "molt-backend-daemon"
-        if not exceeds_limit(candidate / _BACKEND_DAEMON_SOCKET_BASENAME):
-            return candidate
-    return default_dir
+    return unix_socket_parent(
+        default_dir,
+        _BACKEND_DAEMON_SOCKET_BASENAME,
+        short_subdirectory="molt-backend-daemon",
+        os_name=os_name,
+        path_exceeds_limit=path_exceeds_limit,
+    )
 
 
 def _backend_daemon_socket_path_error(socket_path: Path) -> str:

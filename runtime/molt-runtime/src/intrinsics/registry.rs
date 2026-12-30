@@ -11,12 +11,12 @@ use crate::builtins::module_table::ModuleNamespaceRole;
 #[cfg(test)]
 use crate::intrinsics::generated::resolve_symbol;
 use crate::{
-    MoltObject, NameId, PyToken, TYPE_ID_DICT, TYPE_ID_FUNCTION, TYPE_ID_MODULE, TYPE_ID_STRING,
-    TYPE_ID_TUPLE, alloc_dict_with_pairs, alloc_string, dec_ref_bits, dict_get_in_place,
-    dict_set_in_place, exception_pending, inc_ref_bits, module_dict_bits, obj_from_bits,
-    object_type_id, raise_exception, runtime_state, string_bytes, string_len,
+    MoltObject, PyToken, TYPE_ID_DICT, TYPE_ID_FUNCTION, TYPE_ID_MODULE, TYPE_ID_STRING,
+    TYPE_ID_TUPLE, alloc_string, dec_ref_bits, dict_get_in_place, dict_set_in_place,
+    exception_pending, inc_ref_bits, module_dict_bits, obj_from_bits, object_type_id,
+    raise_exception, runtime_state, string_bytes, string_len,
 };
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 /// Per-app runtime-callable resolver function pointer.
 ///
@@ -144,8 +144,9 @@ struct OwnedExactDict<'guard> {
 }
 
 impl<'guard> OwnedExactDict<'guard> {
+    #[cfg(test)]
     fn empty(py: &'guard PyToken<'guard>) -> Option<Self> {
-        let ptr = alloc_dict_with_pairs(py, &[]);
+        let ptr = crate::alloc_dict_with_pairs(py, &[]);
         if ptr.is_null() {
             ensure_registry_memory_error(py, "intrinsic registry dictionary allocation failed");
             return None;
@@ -180,15 +181,6 @@ impl<'guard> OwnedExactDict<'guard> {
             return None;
         }
         Some(Self { ptr, _owner: owner })
-    }
-
-    /// Retain a live dictionary for the duration of one transition.
-    fn retain(py: &'guard PyToken<'guard>, live: *mut u8) -> Self {
-        inc_ref_bits(py, MoltObject::from_ptr(live).bits());
-        Self {
-            ptr: live,
-            _owner: crate::PtrDropGuard::new(py, live),
-        }
     }
 }
 
@@ -452,113 +444,56 @@ pub(crate) fn publish_python_builtin_aliases(py: &PyToken<'_>, module_bits: u64)
     !exception_pending(py)
 }
 
-pub(crate) fn install_into_builtins(_py: &PyToken<'_>, module_ptr: *mut u8) {
-    let Some(module_dict) = module_dict_ptr(module_ptr) else {
-        return;
-    };
-    // One runtime registry serves every module namespace. The first namespace,
-    // or one created after the anchor's binding was edited away, materializes
-    // it; every later namespace binds that dictionary instead of rebuilding it.
-    let shared = match published_registry(_py) {
-        Ok(shared) => shared,
-        Err(()) => return,
-    };
-    // Key allocation can collect; no finalizer may release the registry this
-    // namespace is about to bind.
-    let _shared_owner = shared.map(|registry| OwnedExactDict::retain(_py, registry));
-    let created = match shared {
-        Some(_) => None,
-        None => match new_runtime_registry(_py) {
-            Some(registry) => Some(registry),
-            None => return,
-        },
-    };
-    let Some(registry) = shared.or_else(|| created.as_ref().map(|registry| registry.ptr)) else {
-        return;
-    };
-    let registry_bits = MoltObject::from_ptr(registry).bits();
-    let enabled = MoltObject::from_bool(true).bits();
-    // Both loader entry paths share the registry's one resolver callable.
-    let lookup = match created.as_ref() {
-        Some(created) => unsafe {
-            exact_name_value(
-                _py,
-                created.ptr,
-                NameId::PrivateMoltLazyResolve.as_c_str().to_bytes(),
-            )
+/// The position of one intrinsic in the generated `INTRINSICS` list.
+#[derive(Clone, Copy)]
+struct IntrinsicRow(usize);
+
+impl IntrinsicRow {
+    fn find(name: &str) -> Option<Self> {
+        INTRINSICS
+            .binary_search_by_key(&name, |spec| spec.name)
+            .ok()
+            .map(Self)
+    }
+
+    fn spec(self) -> &'static IntrinsicSpec {
+        &INTRINSICS[self.0]
+    }
+}
+
+/// The shared function of each intrinsic, one slot per row of `INTRINSICS`.
+/// Each filled slot owns one reference. No Python namespace holds the table, so
+/// no program reads or edits it. A function's binding metadata refuses writes,
+/// so a filled slot needs no check on reuse.
+pub(crate) struct IntrinsicFunctions(std::sync::OnceLock<Box<[AtomicU64]>>);
+
+impl IntrinsicFunctions {
+    pub(crate) const fn new() -> Self {
+        Self(std::sync::OnceLock::new())
+    }
+
+    fn slot(&self, row: IntrinsicRow) -> &AtomicU64 {
+        &self
+            .0
+            .get_or_init(|| INTRINSICS.iter().map(|_| AtomicU64::new(0)).collect())[row.0]
+    }
+
+    /// Detach every shared function at runtime teardown, then release them: a
+    /// release can run Python, which can ask for an intrinsic again.
+    pub(crate) fn clear(&self, py: &PyToken<'_>) -> bool {
+        let detached: Vec<u64> = self
+            .0
+            .get()
+            .into_iter()
+            .flatten()
+            .map(|slot| slot.swap(0, Ordering::AcqRel))
+            .filter(|&bits| bits != 0)
+            .collect();
+        for &bits in &detached {
+            dec_ref_bits(py, bits);
         }
-        .ok()
-        .flatten()
-        .inspect(|&bits| inc_ref_bits(_py, bits)),
-        None => registry_lookup_helper(_py, registry),
-    };
-    let Some(lookup) = lookup else {
-        ensure_registry_memory_error(_py, "intrinsic resolver allocation failed");
-        return;
-    };
-    let _lookup_owner = obj_from_bits(lookup)
-        .as_ptr()
-        .map(|ptr| crate::PtrDropGuard::new(_py, ptr));
-    let bindings = [
-        (NameId::PrivateMoltIntrinsics.as_str(), registry_bits),
-        (NameId::PrivateMoltIntrinsicsStrict.as_str(), enabled),
-        (NameId::PrivateMoltRuntime.as_str(), enabled),
-        (NameId::PrivateMoltIntrinsicLookup.as_str(), lookup),
-    ];
-    let Some(displaced) = bind_names(_py, module_dict, &bindings) else {
-        return;
-    };
-    // Only the first namespace anchors the registry. The anchor lives in
-    // RuntimeState, not a process global, because tests and embedders
-    // re-initialize runtime state in-process. It is never swapped: releasing a
-    // prior anchor that the module cache still referenced was a use-after-free.
-    let registry_module = &runtime_state(_py).intrinsic_registry_module;
-    if registry_module.load(Ordering::Acquire).is_null() {
-        inc_ref_bits(_py, MoltObject::from_ptr(module_ptr).bits());
-        registry_module.store(module_ptr, Ordering::Release);
+        !detached.is_empty()
     }
-    // A replaced value may reenter module construction from its finalizer.
-    // Both the namespace and its runtime anchor must be visible by then.
-    drop(displaced);
-}
-
-/// Materialize the runtime registry for the first module namespace. The
-/// dictionary stays private until a namespace binds it.
-fn new_runtime_registry<'guard>(_py: &'guard PyToken<'guard>) -> Option<OwnedExactDict<'guard>> {
-    let registry = OwnedExactDict::empty(_py)?;
-
-    let resolver = fn_ref!(molt_intrinsic_resolve);
-    let Some(resolver_bits) = build_intrinsic_func(_py, resolver, 1, &[], None) else {
-        ensure_registry_memory_error(_py, "intrinsic resolver allocation failed");
-        return None;
-    };
-    let installed = checked_dict_insert(
-        _py,
-        registry.ptr,
-        NameId::PrivateMoltLazyResolve.as_c_str().to_bytes(),
-        resolver_bits,
-    );
-    dec_ref_bits(_py, resolver_bits);
-    installed.then_some(registry)
-}
-
-/// The lookup helper a namespace binds when it shares the registry: the
-/// registry's resolver materialization while it is intact, otherwise a fresh
-/// one. The shared registry itself is never rewritten here.
-fn registry_lookup_helper(_py: &PyToken<'_>, registry: *mut u8) -> Option<u64> {
-    let resolver_fn_ptr = fn_ref!(molt_intrinsic_resolve);
-    if let Ok(Some(bits)) = unsafe {
-        exact_name_value(
-            _py,
-            registry,
-            NameId::PrivateMoltLazyResolve.as_c_str().to_bytes(),
-        )
-    } && is_runtime_materialization(_py, bits, resolver_fn_ptr.key, 1, &[], None)
-    {
-        inc_ref_bits(_py, bits);
-        return Some(bits);
-    }
-    build_intrinsic_func(_py, resolver_fn_ptr, 1, &[], None)
 }
 
 /// Bind a bounded set of names in a live namespace as one transition. Keys are
@@ -601,146 +536,9 @@ fn bind_names<'a, 'py>(
     }
 }
 
-/// Resolve a single intrinsic by name through the runtime registry: reuse its
-/// published materialization or publish one, and return the function bits.
-///
-/// Called from Python-side `_intrinsics.py` as a fallback when a dict
-/// lookup on the registry misses.
-pub(crate) fn molt_intrinsic_resolve_attached_body(
-    _py: &crate::PyToken<'_>,
-    name_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let trace = runtime_flags::enabled(RuntimeFlag::MOLT_TRACE_REQUIRE_INTRINSIC);
-        let name_obj = obj_from_bits(name_bits);
-        let Some(name_ptr) = name_obj.as_ptr() else {
-            if trace {
-                eprintln!("molt intrinsic_resolve: non-pointer arg bits=0x{name_bits:x}");
-            }
-            return MoltObject::none().bits();
-        };
-        unsafe {
-            if object_type_id(name_ptr) != TYPE_ID_STRING {
-                if trace {
-                    eprintln!(
-                        "molt intrinsic_resolve: arg type={} bits=0x{name_bits:x}",
-                        crate::type_name(_py, name_obj),
-                    );
-                }
-                return MoltObject::none().bits();
-            }
-        }
-
-        inc_ref_bits(_py, name_bits);
-        let _name_owner = crate::PtrDropGuard::new(_py, name_ptr);
-        // Extract the name as a &str.
-        let name_str = unsafe {
-            let len = string_len(name_ptr);
-            let bytes = core::slice::from_raw_parts(string_bytes(name_ptr), len);
-            match core::str::from_utf8(bytes) {
-                Ok(s) => s,
-                Err(_) => return MoltObject::none().bits(),
-            }
-        };
-        let resolved = resolve_intrinsic_func(_py, name_str, true);
-        if trace {
-            eprintln!(
-                "molt intrinsic_resolve: name={} status={:?}",
-                name_str, resolved
-            );
-        }
-        resolved.unwrap_or_else(|_| MoltObject::none().bits())
-    })
-}
-
-fn find_spec_by_name(name: &str) -> Option<&'static crate::intrinsics::generated::IntrinsicSpec> {
-    INTRINSICS
-        .binary_search_by_key(&name, |spec| spec.name)
-        .ok()
-        .map(|index| &INTRINSICS[index])
-}
-
-/// Find an `IntrinsicSpec` by primary name or `_molt_` alias.
-fn find_spec(name: &str) -> Option<&'static crate::intrinsics::generated::IntrinsicSpec> {
-    // Try primary name first.
-    if let Some(spec) = find_spec_by_name(name) {
-        return Some(spec);
-    }
-    // Try alias: `_molt_foo` -> `molt_foo`.
-    if let Some(primary) = name
-        .strip_prefix('_')
-        .filter(|name| name.starts_with("molt_"))
-    {
-        return find_spec_by_name(primary);
-    }
-    // Python builtin spellings belong to python_builtin_function_info, not the
-    // intrinsic namespace. Some valid ABI-backed builtins have no IntrinsicSpec.
-    None
-}
-
-const fn bootstrap_export(
-    name: NameId,
-    target: RuntimeCallableRef,
-) -> (NameId, &'static IntrinsicSpec, RuntimeCallableRef) {
-    let mut spec = None;
-    let mut index = 0;
-    while index < INTRINSICS.len() {
-        let row = &INTRINSICS[index];
-        if let Some(callable) = row.callable
-            && callable.key() == target.key
-        {
-            assert!(
-                spec.is_none(),
-                "bootstrap callable has multiple intrinsic specs"
-            );
-            spec = Some(row);
-        }
-        index += 1;
-    }
-    let Some(spec) = spec else {
-        panic!("bootstrap callable has no intrinsic spec");
-    };
-    (name, spec, target)
-}
-
-fn install_intrinsics_module_exports(_py: &PyToken<'_>, module_ptr: *mut u8) -> bool {
-    let Some(namespace) = module_dict_ptr(module_ptr) else {
-        return false;
-    };
-    const EXPORTS: [(NameId, &IntrinsicSpec, RuntimeCallableRef); 3] = [
-        bootstrap_export(
-            NameId::RequireIntrinsic,
-            fn_ref!(molt_require_intrinsic_runtime),
-        ),
-        bootstrap_export(NameId::LoadIntrinsic, fn_ref!(molt_load_intrinsic_runtime)),
-        bootstrap_export(NameId::RuntimeActive, fn_ref!(molt_runtime_active_runtime)),
-    ];
-    let mut owners: [Option<crate::PtrDropGuard<'_>>; 3] = Default::default();
-    let mut bindings = [("", 0); 3];
-    for ((binding, owner), (name, spec, fn_ptr)) in
-        bindings.iter_mut().zip(&mut owners).zip(EXPORTS)
-    {
-        let Some(bits) = build_bootstrap_function(_py, fn_ptr, spec) else {
-            return false;
-        };
-        *owner = obj_from_bits(bits)
-            .as_ptr()
-            .map(|__ptr| crate::PtrDropGuard::new(_py, __ptr));
-        *binding = (name.as_str(), bits);
-    }
-    bind_names(_py, namespace, &bindings).is_some()
-}
-
-fn alias_name(name: &str) -> Option<String> {
-    let rest = name.strip_prefix("molt_")?;
-    if rest.is_empty() {
-        return None;
-    }
-    // Avoid `format!` here to keep wasm startup free of fmt call_indirect traffic.
-    let mut alias = String::with_capacity(6 + rest.len());
-    alias.push_str("_molt_");
-    alias.push_str(rest);
-    Some(alias)
+#[cfg(any(feature = "molt_gpu_primitives", test))]
+fn find_spec(name: &str) -> Option<&'static IntrinsicSpec> {
+    IntrinsicRow::find(name).map(IntrinsicRow::spec)
 }
 
 pub(crate) fn materialize_intrinsic_defaults(
@@ -784,30 +582,6 @@ fn build_runtime_function(
         )
     };
     (bits != 0).then_some(bits)
-}
-
-fn build_bootstrap_function(
-    _py: &PyToken<'_>,
-    fn_ptr: RuntimeCallableRef,
-    spec: &IntrinsicSpec,
-) -> Option<u64> {
-    // Bootstrap precedes builtin-class publication, but consumes the same
-    // signature/default authority as later compiled and registry callables.
-    let defaults = materialize_intrinsic_defaults(_py, spec.defaults)?;
-    let ptr =
-        crate::builtins::functions::alloc_runtime_function_obj(_py, fn_ptr, u64::from(spec.arity));
-    if ptr.is_null() {
-        ensure_registry_memory_error(_py, "bootstrap callable allocation failed");
-        return None;
-    }
-    let fn_bits = MoltObject::from_ptr(ptr).bits();
-    if !defaults.is_empty()
-        && !unsafe { crate::builtins::methods::set_function_defaults(_py, ptr, &defaults) }
-    {
-        dec_ref_bits(_py, fn_bits);
-        return None;
-    }
-    Some(fn_bits)
 }
 
 fn build_intrinsic_func(
@@ -883,51 +657,12 @@ enum IntrinsicResolveError {
     AllocFailed,
 }
 
-/// Registry and namespace reads decided without allocation or Python equality.
-/// `Err(())` means a same-hash key of another kind leaves the decision to
-/// ordinary lookup.
-unsafe fn exact_name_value(
-    py: &PyToken<'_>,
-    dict: *mut u8,
-    name: &[u8],
-) -> Result<Option<u64>, ()> {
-    unsafe { crate::builtins::namespace_slots::namespace_exact_value(py, dict, name) }
-}
-
-/// The dictionary the registry anchor module binds as `_molt_intrinsics`, or
-/// `None` when no registry is published and resolution neither reads nor
-/// writes one.
-fn published_registry(py: &PyToken<'_>) -> Result<Option<*mut u8>, ()> {
-    let anchor = runtime_state(py)
-        .intrinsic_registry_module
-        .load(Ordering::Acquire);
-    let Some(namespace) = module_dict_ptr(anchor) else {
-        return Ok(None);
-    };
-    let bound = match unsafe {
-        exact_name_value(
-            py,
-            namespace,
-            NameId::PrivateMoltIntrinsics.as_c_str().to_bytes(),
-        )
-    } {
-        Ok(bound) => bound,
-        Err(()) => named_dict_value(
-            py,
-            namespace,
-            NameId::PrivateMoltIntrinsics.as_c_str().to_bytes(),
-        )?,
-    };
-    Ok(bound
-        .and_then(|bits| obj_from_bits(bits).as_ptr())
-        .filter(|ptr| unsafe { object_type_id(*ptr) } == TYPE_ID_DICT))
-}
-
 /// Whether `bits` is the runtime's materialization of one callable: an exact
 /// builtin function whose identity is the catalog key `key`, this arity, the
 /// positional call ABI and exactly the canonical `__defaults__`, whose callable
 /// shape user code never mutated. Declared immutable public names must also
 /// match; a name, type name or callability alone never admits reuse.
+#[cfg(any(feature = "molt_gpu_primitives", test))]
 fn is_runtime_materialization(
     py: &PyToken<'_>,
     bits: u64,
@@ -1175,104 +910,15 @@ unsafe fn function_default_bits_are(
     }
 }
 
-/// Canonical spelling first, then each distinct requested or `_molt_` alias
-/// spelling one registry materialization is bound under.
-fn intrinsic_binding_names<'n>(
-    canonical: &'n str,
-    requested: &'n str,
-    alias: Option<&'n str>,
-) -> ([&'n str; 3], usize) {
-    let mut names = [canonical; 3];
-    let mut count = 1;
-    for name in [Some(requested), alias].into_iter().flatten() {
-        if !names[..count].contains(&name) {
-            names[count] = name;
-            count += 1;
-        }
-    }
-    (names, count)
-}
-
-/// An allocation- and Python-free registry hit: the canonical spelling binds
-/// this intrinsic's materialization and every other spelling binds that same
-/// object, so nothing needs publishing.
-unsafe fn bound_materialization(
-    py: &PyToken<'_>,
-    registry: *mut u8,
-    names: &[&str],
-    spec: &IntrinsicSpec,
-    fn_ptr: RuntimeCallableRef,
-) -> Option<u64> {
-    let (canonical, spellings) = names.split_first()?;
-    let bits = unsafe { exact_name_value(py, registry, canonical.as_bytes()) }.ok()??;
-    if !is_runtime_materialization(py, bits, fn_ptr.key, spec.arity, spec.defaults, spec.public) {
-        return None;
-    }
-    for name in spellings {
-        if unsafe { exact_name_value(py, registry, name.as_bytes()) } != Ok(Some(bits)) {
-            return None;
-        }
-    }
-    Some(bits)
-}
-
-/// Bind one materialization under every spelling in a single bounded registry
-/// transition; the registry is never copied. A valid canonical materialization
-/// keeps its identity, otherwise the app resolver's callable is materialized
-/// afresh. Displaced values are released only after the binding commits.
-fn publish_materialization(
-    py: &PyToken<'_>,
-    registry: *mut u8,
-    names: &[&str],
-    spec: &IntrinsicSpec,
-    fn_ptr: RuntimeCallableRef,
-) -> Result<u64, IntrinsicResolveError> {
-    // Key allocation can collect and a same-hash key's equality can run
-    // Python; neither may release the registry under this transition.
-    let registry = OwnedExactDict::retain(py, registry);
-    let canonical = names[0].as_bytes();
-    let bound = match unsafe { exact_name_value(py, registry.ptr, canonical) } {
-        Ok(bound) => bound,
-        Err(()) => named_dict_value(py, registry.ptr, canonical)
-            .map_err(|()| IntrinsicResolveError::AllocFailed)?,
-    };
-    let reusable = bound.filter(|&bits| {
-        is_runtime_materialization(py, bits, fn_ptr.key, spec.arity, spec.defaults, spec.public)
-    });
-    let value = match reusable {
-        Some(bits) => {
-            inc_ref_bits(py, bits);
-            bits
-        }
-        None => build_intrinsic_func(py, fn_ptr, spec.arity, spec.defaults, spec.public)
-            .ok_or(IntrinsicResolveError::AllocFailed)?,
-    };
-    let mut value_owner = obj_from_bits(value)
-        .as_ptr()
-        .map(|__ptr| crate::PtrDropGuard::new(py, __ptr));
-    let mut bindings = [("", value); 3];
-    for (binding, &name) in bindings.iter_mut().zip(names) {
-        binding.0 = name;
-    }
-    let Some(displaced) = bind_names(py, registry.ptr, &bindings[..names.len()]) else {
-        return Err(IntrinsicResolveError::AllocFailed);
-    };
-    drop(displaced);
-    // The registry retains its own references; the caller owns this one.
-    if let Some(owner) = value_owner.as_mut() {
-        owner.release();
-    }
-    Ok(value)
-}
-
 fn resolve_intrinsic_func(
     _py: &PyToken<'_>,
     requested_name: &str,
     cache_result: bool,
 ) -> Result<u64, IntrinsicResolveError> {
-    let Some(spec) = find_spec(requested_name) else {
+    let Some(row) = IntrinsicRow::find(requested_name) else {
         return Err(IntrinsicResolveError::Unknown);
     };
+    let spec = row.spec();
     if spec.callable.is_none() {
         return Err(IntrinsicResolveError::NotCallable);
     }
@@ -1284,29 +930,24 @@ fn resolve_intrinsic_func(
     if exception_pending(_py) {
         return Err(IntrinsicResolveError::AllocFailed);
     }
+    let build = || build_intrinsic_func(_py, fn_ptr, spec.arity, spec.defaults, spec.public);
     // Public native functions have one identity even when compiled modules
-    // acquire them before their public provider initializes. Reuse the existing
-    // registry; internal implementation handles remain private to their caller.
+    // acquire them before their public provider initializes. Internal
+    // implementation handles remain private to their caller.
     let public_function = spec
         .public
         .is_some_and(|public| public.identity().kind == PublicObjectKind::BuiltinFunctionOrMethod);
-    let registry = if cache_result || public_function {
-        published_registry(_py).map_err(|()| IntrinsicResolveError::AllocFailed)?
-    } else {
-        None
-    };
-    let Some(registry) = registry else {
-        return build_intrinsic_func(_py, fn_ptr, spec.arity, spec.defaults, spec.public)
-            .ok_or(IntrinsicResolveError::AllocFailed);
-    };
-    let alias = alias_name(spec.name);
-    let (names, count) = intrinsic_binding_names(spec.name, requested_name, alias.as_deref());
-    let names = &names[..count];
-    if let Some(bits) = unsafe { bound_materialization(_py, registry, names, spec, fn_ptr) } {
-        inc_ref_bits(_py, bits);
-        return Ok(bits);
+    if !cache_result && !public_function {
+        return build().ok_or(IntrinsicResolveError::AllocFailed);
     }
-    publish_materialization(_py, registry, names, spec, fn_ptr)
+    let slot = runtime_state(_py).intrinsic_functions.slot(row);
+    let bits = crate::object::init_atomic_bits(_py, slot, || build().unwrap_or(0));
+    if bits == 0 {
+        return Err(IntrinsicResolveError::AllocFailed);
+    }
+    // The slot keeps its own reference; the caller owns this one.
+    inc_ref_bits(_py, bits);
+    Ok(bits)
 }
 
 pub(crate) fn try_resolve_intrinsic_func(
@@ -1351,93 +992,6 @@ pub(crate) fn class_builder_bits(py: &PyToken<'_>) -> Option<u64> {
     })
 }
 
-/// Register a synthetic `_intrinsics` module in the module cache so that
-/// stdlib Python files can `from _intrinsics import require_intrinsic`.
-/// The module contains a `require_intrinsic` function that delegates to
-/// the runtime's intrinsic lookup.
-pub(crate) fn register_intrinsics_module(_py: &PyToken<'_>) {
-    use crate::object::builders::alloc_module_obj;
-
-    #[cfg(target_arch = "wasm32")]
-    {
-        // WASM builds ship the compiled stdlib `_intrinsics` module in the
-        // application artifact. Prefer that canonical Python module over the
-        // legacy synthetic cache entry so direct-link hosts do not depend on
-        // bootstrap-only wrapper function semantics.
-        return;
-    }
-
-    // Create the _intrinsics module
-    let name_ptr = alloc_string(_py, b"_intrinsics");
-    if name_ptr.is_null() {
-        ensure_registry_memory_error(_py, "_intrinsics module name allocation failed");
-        return;
-    }
-    let name_bits = MoltObject::from_ptr(name_ptr).bits();
-
-    let existing_bits =
-        crate::builtins::modules::molt_module_cache_get_attached_body(_py, name_bits);
-    if exception_pending(_py) {
-        if !obj_from_bits(existing_bits).is_none() {
-            dec_ref_bits(_py, existing_bits);
-        }
-        dec_ref_bits(_py, name_bits);
-        return;
-    }
-    if let Some(existing_ptr) = obj_from_bits(existing_bits).as_ptr() {
-        unsafe {
-            if object_type_id(existing_ptr) == TYPE_ID_MODULE {
-                let _ = install_intrinsics_module_exports(_py, existing_ptr);
-                dec_ref_bits(_py, existing_bits);
-                dec_ref_bits(_py, name_bits);
-                return;
-            }
-        }
-        dec_ref_bits(_py, existing_bits);
-        raise_exception::<()>(
-            _py,
-            BuiltinExc::RuntimeError,
-            "_intrinsics cache entry is not a module",
-        );
-        dec_ref_bits(_py, name_bits);
-        return;
-    }
-    if !obj_from_bits(existing_bits).is_none() {
-        raise_exception::<()>(
-            _py,
-            BuiltinExc::RuntimeError,
-            "_intrinsics cache entry is not a module",
-        );
-        dec_ref_bits(_py, name_bits);
-        return;
-    }
-
-    let module_ptr = alloc_module_obj(_py, name_bits);
-    if module_ptr.is_null() {
-        ensure_registry_memory_error(_py, "_intrinsics module allocation failed");
-        dec_ref_bits(_py, name_bits);
-        return;
-    }
-    let module_bits = MoltObject::from_ptr(module_ptr).bits();
-
-    // Mirror the public helpers exposed by src/_intrinsics.py so module-form
-    // imports (`import _intrinsics as mod`) and from-imports see the same API.
-    // If `_intrinsics` was already constructed by generic module creation,
-    // the cached branch above repairs that module in place instead of trying
-    // to replace the first-init-wins cache entry.
-    if !install_intrinsics_module_exports(_py, module_ptr) {
-        dec_ref_bits(_py, module_bits);
-        dec_ref_bits(_py, name_bits);
-        return;
-    }
-
-    // Register in module cache
-    let _ =
-        crate::builtins::modules::molt_module_cache_set_attached_body(_py, name_bits, module_bits);
-    dec_ref_bits(_py, module_bits);
-    dec_ref_bits(_py, name_bits);
-}
-
 /// Clear the per-app callable resolver after runtime shutdown in tests.
 #[cfg(test)]
 pub(crate) fn reset_for_testing() {
@@ -1446,8 +1000,8 @@ pub(crate) fn reset_for_testing() {
 
 /// Runtime implementation of require_intrinsic(name, namespace=None) -> function.
 ///
-/// The optional namespace is accepted for API compatibility with
-/// `src/molt/stdlib/_intrinsics.py`; resolution is runtime-global today.
+/// `_intrinsics` exports this function. The optional namespace is accepted and
+/// not read: resolution is runtime-global.
 pub(crate) fn molt_require_intrinsic_runtime_attached_body(
     _py: &crate::PyToken<'_>,
     name_bits: u64,
@@ -1486,7 +1040,8 @@ pub(crate) fn molt_require_intrinsic_runtime_attached_body(
             std::str::from_utf8(bytes).unwrap_or("")
         };
         if trace {
-            let resolved = find_spec(name).and_then(resolve_intrinsic_callable);
+            let resolved =
+                IntrinsicRow::find(name).and_then(|row| resolve_intrinsic_callable(row.spec()));
             eprintln!(
                 "molt require_intrinsic: name={} resolved={}",
                 name,
@@ -1595,141 +1150,12 @@ mod tests {
     use super::*;
     use core::sync::atomic::Ordering;
 
-    /// Cold runtime bootstrap exports the synthetic `_intrinsics` API only.
-    /// The compiled module-construction path publishes the owning registry.
-    fn construct_registry_owner(_py: &PyToken<'_>) -> u64 {
-        assert!(
-            runtime_state(_py)
-                .intrinsic_registry_module
-                .load(Ordering::Acquire)
-                .is_null()
-        );
-        let name_ptr = alloc_string(_py, b"builtins");
-        assert!(!name_ptr.is_null());
-        let name_bits = MoltObject::from_ptr(name_ptr).bits();
-        let module_bits = crate::builtins::modules::molt_module_new_attached_body(_py, name_bits);
-        dec_ref_bits(_py, name_bits);
-        assert!(
-            !exception_pending(_py),
-            "compiled module construction must install the intrinsic registry"
-        );
-        let module_ptr = obj_from_bits(module_bits)
-            .as_ptr()
-            .expect("constructed builtins module");
-        assert_eq!(
-            runtime_state(_py)
-                .intrinsic_registry_module
-                .load(Ordering::Acquire),
-            module_ptr,
-            "module construction must publish this exact registry owner",
-        );
-        module_bits
-    }
-
-    static OBSERVED_ANCHOR: AtomicUsize = AtomicUsize::new(0);
-    static OBSERVED_SHARED_REGISTRY: AtomicUsize = AtomicUsize::new(0);
-
-    extern "C" fn observe_anchor_during_reentry(__context: u64, _self: u64) -> u64 {
-        assert_eq!(
-            __context,
-            crate::state::molt_attached_context(),
-            "Python callback context identity"
-        );
-        let __py = unsafe { crate::PyToken::from_attached_context(__context) };
-
-        {
-            let py = __py;
-            let anchor = runtime_state(py)
-                .intrinsic_registry_module
-                .load(Ordering::Acquire);
-            OBSERVED_ANCHOR.store(anchor as usize, Ordering::Release);
-            let name = alloc_string(py, b"registry_finalizer_peer");
-            let name_bits = MoltObject::from_ptr(name).bits();
-            let peer = crate::object::builders::alloc_module_obj(py, name_bits);
-            assert!(!peer.is_null());
-            install_into_builtins(py, peer);
-            let peer_registry =
-                named_dict_value(py, module_dict_ptr(peer).unwrap(), b"_molt_intrinsics").unwrap();
-            let shared = published_registry(py)
-                .unwrap()
-                .map(|ptr| MoltObject::from_ptr(ptr).bits());
-            OBSERVED_SHARED_REGISTRY.store(
-                usize::from(!anchor.is_null() && peer_registry == shared),
-                Ordering::Release,
-            );
-            dec_ref_bits(py, MoltObject::from_ptr(peer).bits());
-            dec_ref_bits(py, name_bits);
-            MoltObject::none().bits()
-        }
-    }
-
-    #[test]
-    fn namespace_anchor_precedes_displaced_value_finalizer_reentry() {
-        crate::test_support::RuntimeTestTransaction::with_trusted_fresh_runtime(|| {
-            crate::with_gil_entry_nopanic!(py, {
-                OBSERVED_ANCHOR.store(0, Ordering::Release);
-                OBSERVED_SHARED_REGISTRY.store(0, Ordering::Release);
-                let name = alloc_string(py, b"RegistryAnchorFinalizer");
-                let name_bits = MoltObject::from_ptr(name).bits();
-                let class = crate::molt_class_new_attached_body(py, name_bits);
-                crate::molt_class_set_base_attached_body(
-                    py,
-                    class,
-                    crate::builtin_classes(py).object,
-                );
-                let method_name = alloc_string(py, b"__del__");
-                let method_bits = MoltObject::from_ptr(method_name).bits();
-                let function = crate::builtins::functions::alloc_runtime_function_obj(
-                    py,
-                    test_fn_ref!(observe_anchor_during_reentry),
-                    1,
-                );
-                let function_bits = MoltObject::from_ptr(function).bits();
-                crate::molt_set_attr_name_attached_body(py, class, method_bits, function_bits);
-                let class_ptr = obj_from_bits(class).as_ptr().unwrap();
-                unsafe {
-                    crate::object::class_finish_definition(py, class_ptr).unwrap();
-                }
-                let size =
-                    unsafe { crate::object::layout::class_cached_layout_size(class_ptr).unwrap() };
-                let value = crate::object::builders::alloc_class_instance(py, size, class);
-                unsafe {
-                    crate::object::gc::gc_publish_initialized(
-                        py,
-                        obj_from_bits(value).as_ptr().unwrap(),
-                    );
-                }
-                let module = crate::object::builders::alloc_module_obj(py, name_bits);
-                assert!(!module.is_null());
-                assert!(checked_dict_insert(
-                    py,
-                    module_dict_ptr(module).unwrap(),
-                    b"_molt_runtime",
-                    value
-                ));
-                dec_ref_bits(py, value);
-                assert!(
-                    runtime_state(py)
-                        .intrinsic_registry_module
-                        .load(Ordering::Acquire)
-                        .is_null()
-                );
-
-                install_into_builtins(py, module);
-                assert!(!exception_pending(py));
-                assert_eq!(OBSERVED_ANCHOR.load(Ordering::Acquire), module as usize);
-                assert_eq!(OBSERVED_SHARED_REGISTRY.load(Ordering::Acquire), 1);
-                for bits in [
-                    MoltObject::from_ptr(module).bits(),
-                    class,
-                    function_bits,
-                    method_bits,
-                    name_bits,
-                ] {
-                    dec_ref_bits(py, bits);
-                }
-            });
-        });
+    /// The shared function an intrinsic's slot holds.
+    fn shared_function(py: &PyToken<'_>, name: &str) -> Option<u64> {
+        let slot = runtime_state(py)
+            .intrinsic_functions
+            .slot(IntrinsicRow::find(name).expect("intrinsic row"));
+        Some(slot.load(Ordering::Acquire)).filter(|&bits| bits != 0)
     }
 
     #[test]
@@ -1790,7 +1216,6 @@ mod tests {
     fn intrinsic_apis_borrow_names_without_leaking_a_reference() {
         crate::test_support::RuntimeTestTransaction::with_trusted_fresh_runtime(|| {
             crate::with_gil_entry_nopanic!(py, {
-                let owner = construct_registry_owner(py);
                 let name =
                     crate::object::builders::alloc_string_nointern(py, b"molt_capabilities_has");
                 assert!(!name.is_null());
@@ -1810,16 +1235,7 @@ mod tests {
                     );
                     dec_ref_bits(py, function);
                 }
-                let function = molt_intrinsic_resolve_attached_body(py, bits);
-                assert!(!exception_pending(py));
-                assert!(obj_from_bits(function).as_ptr().is_some());
-                assert_eq!(
-                    unsafe { (*crate::header_from_obj_ptr(name)).ref_count_snapshot() },
-                    owners
-                );
-                dec_ref_bits(py, function);
                 dec_ref_bits(py, bits);
-                dec_ref_bits(py, owner);
             });
         });
     }
@@ -1893,25 +1309,14 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing generated builtin mapping for {python_name}"));
             assert_eq!(info.runtime_name, runtime_name);
             assert!(find_spec(python_name).is_none());
-            // Intrinsic membership is independent of builtin membership.
-            if let Some(spec) = find_spec(runtime_name) {
-                let alias = format!("_molt_{}", &runtime_name[5..]);
-                assert!(core::ptr::eq(
-                    spec,
-                    find_spec(&alias).expect("canonical alias")
-                ));
-            }
         }
 
         assert!(
             find_spec("getframe").is_none(),
             "an unlisted Python spelling must not prefix-guess molt_getframe"
         );
-        assert_eq!(
-            find_spec("_molt_getframe").map(|spec| spec.name),
-            Some("molt_getframe"),
-            "explicit _molt_ intrinsic aliases remain supported"
-        );
+        assert!(find_spec("molt_getframe").is_some());
+        assert!(find_spec("_molt_getframe").is_none());
 
         let import_info = crate::builtins::functions::python_builtin_function_info("__import__")
             .expect("generated __import__ callable metadata");
@@ -1934,7 +1339,6 @@ mod tests {
     fn public_intrinsic_names_and_identity_survive_compiled_materialization() {
         crate::test_support::RuntimeTestTransaction::with_trusted_fresh_runtime(|| {
             crate::with_gil_entry_nopanic!(py, {
-                let owner = construct_registry_owner(py);
                 // Independent CPython method declarations: suffix stripping
                 // loses spelling/case; socketserver.time retains monotonic.
                 // A row exists only in builds whose resolver provides it.
@@ -1967,8 +1371,7 @@ mod tests {
                     let compiled = resolve_intrinsic_func(py, runtime, false)
                         .expect("compiled public intrinsic");
                     for cache in [false, true] {
-                        let alias = alias_name(runtime).unwrap();
-                        let function = resolve_intrinsic_func(py, &alias, cache)
+                        let function = resolve_intrinsic_func(py, runtime, cache)
                             .expect("public intrinsic materialization");
                         assert_eq!(function, compiled, "{runtime}/{cache}");
                         for field in ["__name__", "__qualname__"] {
@@ -2006,18 +1409,8 @@ mod tests {
                             crate::function_fn_ptr(original_ptr)
                         );
                     }
-                    // Swapping same-code objects in the mutable registry cannot
-                    // cause reuse under the wrong public declaration name.
-                    let registry = published_registry(py).unwrap().unwrap();
-                    assert!(checked_dict_insert(
-                        py,
-                        registry,
-                        alias.as_bytes(),
-                        original_bits
-                    ));
-                    let repaired = resolve_intrinsic_func(py, alias, true).unwrap();
                     let key = string_bits(py, "__name__");
-                    let value = crate::molt_get_attr_name_attached_body(py, repaired, key);
+                    let value = crate::molt_get_attr_name_attached_body(py, alias_bits, key);
                     assert_eq!(
                         crate::string_obj_to_owned(obj_from_bits(value)).as_deref(),
                         find_spec(alias)
@@ -2025,12 +1418,11 @@ mod tests {
                             .public
                             .map(|id| id.identity().name.as_str())
                     );
-                    for bits in [value, key, repaired, alias_bits, original_bits] {
+                    for bits in [value, key, alias_bits, original_bits] {
                         dec_ref_bits(py, bits);
                     }
                     assert!(!exception_pending(py));
                 }
-                dec_ref_bits(py, owner);
             });
         });
     }
@@ -2039,9 +1431,6 @@ mod tests {
     fn non_callable_intrinsics_cannot_be_materialized_through_runtime_lookup() {
         let _guard = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(_py, {
-            let registry_before = runtime_state(_py)
-                .intrinsic_registry_module
-                .load(Ordering::Acquire);
             for name in [
                 "molt_dict_getitem_borrowed",
                 "molt_list_getitem_borrowed",
@@ -2055,50 +1444,40 @@ mod tests {
                 "molt_gpu_prim_contiguous",
                 "molt_gpu_prim_numel",
             ] {
-                let alias = alias_name(name).expect("intrinsic alias");
-                for requested in [name, alias.as_str()] {
-                    assert_eq!(
-                        resolve_intrinsic_func(_py, requested, false),
-                        Err(IntrinsicResolveError::NotCallable),
-                        "{requested} must remain a compiler/C-ABI-only primitive"
-                    );
-                    let name_ptr = alloc_string(_py, requested.as_bytes());
-                    assert!(!name_ptr.is_null());
-                    let name_bits = MoltObject::from_ptr(name_ptr).bits();
-                    let required = molt_require_intrinsic_runtime_attached_body(
-                        _py,
-                        name_bits,
-                        MoltObject::none().bits(),
-                    );
-                    assert_eq!(required, MoltObject::none().bits());
-                    assert!(exception_pending(_py));
-                    let error =
-                        crate::builtins::exceptions::molt_exception_last_pending_attached_body(_py);
-                    assert!(crate::builtins::exceptions::exception_matches_kind(
-                        _py,
-                        error,
-                        crate::BuiltinExc::RuntimeError
-                    ));
-                    crate::clear_exception(_py);
-                    dec_ref_bits(_py, error);
+                assert_eq!(
+                    resolve_intrinsic_func(_py, name, false),
+                    Err(IntrinsicResolveError::NotCallable),
+                    "{name} must remain a compiler/C-ABI-only primitive"
+                );
+                let name_ptr = alloc_string(_py, name.as_bytes());
+                assert!(!name_ptr.is_null());
+                let name_bits = MoltObject::from_ptr(name_ptr).bits();
+                let required = molt_require_intrinsic_runtime_attached_body(
+                    _py,
+                    name_bits,
+                    MoltObject::none().bits(),
+                );
+                assert_eq!(required, MoltObject::none().bits());
+                assert!(exception_pending(_py));
+                let error =
+                    crate::builtins::exceptions::molt_exception_last_pending_attached_body(_py);
+                assert!(crate::builtins::exceptions::exception_matches_kind(
+                    _py,
+                    error,
+                    crate::BuiltinExc::RuntimeError
+                ));
+                crate::clear_exception(_py);
+                dec_ref_bits(_py, error);
 
-                    let loaded = molt_load_intrinsic_runtime_attached_body(
-                        _py,
-                        name_bits,
-                        MoltObject::none().bits(),
-                    );
-                    assert_eq!(loaded, MoltObject::none().bits());
-                    assert!(!exception_pending(_py));
-                    dec_ref_bits(_py, name_bits);
-                }
+                let loaded = molt_load_intrinsic_runtime_attached_body(
+                    _py,
+                    name_bits,
+                    MoltObject::none().bits(),
+                );
+                assert_eq!(loaded, MoltObject::none().bits());
+                assert!(!exception_pending(_py));
+                dec_ref_bits(_py, name_bits);
             }
-            assert_eq!(
-                runtime_state(_py)
-                    .intrinsic_registry_module
-                    .load(Ordering::Acquire),
-                registry_before,
-                "rejected lookups must not publish an intrinsic registry"
-            );
         });
     }
 
@@ -2154,16 +1533,6 @@ mod tests {
         crate::test_support::restore_unlimited_tracker_on_drop()
     }
 
-    fn runtime_registry(py: &PyToken<'_>) -> *mut u8 {
-        published_registry(py)
-            .expect("registry lookup")
-            .expect("published runtime registry")
-    }
-
-    fn bound_value(py: &PyToken<'_>, dict: *mut u8, name: &str) -> Option<u64> {
-        named_dict_value(py, dict, name.as_bytes()).expect("ordinary lookup")
-    }
-
     fn string_bits(py: &PyToken<'_>, text: &str) -> u64 {
         let ptr = alloc_string(py, text.as_bytes());
         assert!(!ptr.is_null());
@@ -2211,137 +1580,24 @@ mod tests {
     fn published_materialization_is_reused_without_allocation() {
         crate::test_support::RuntimeTestTransaction::with_trusted_fresh_runtime(|| {
             crate::with_gil_entry_nopanic!(_py, {
-                let owner_bits = construct_registry_owner(_py);
-                let registry = runtime_registry(_py);
-                // The WASM bootstrap binds eager materializations exactly so.
-                let spec = find_spec("molt_operator_length_hint").expect("intrinsic with defaults");
-                let eager = build_intrinsic_func(
-                    _py,
-                    app_fn_ptr(spec.name),
-                    spec.arity,
-                    spec.defaults,
-                    spec.public,
-                )
-                .expect("eager materialization");
-                assert!(checked_dict_insert(
-                    _py,
-                    registry,
-                    spec.name.as_bytes(),
-                    eager
-                ));
-                assert!(checked_dict_insert(
-                    _py,
-                    registry,
-                    b"_molt_operator_length_hint",
-                    eager,
-                ));
-                dec_ref_bits(_py, eager);
-                // Native resolution publishes on the first request.
-                let lazy = resolve_intrinsic_func(_py, "_molt_capabilities_has", true)
-                    .expect("first resolution publishes");
-                dec_ref_bits(_py, lazy);
-                for (canonical, alias, expected) in [
-                    (
-                        "molt_operator_length_hint",
-                        "_molt_operator_length_hint",
-                        eager,
-                    ),
-                    ("molt_capabilities_has", "_molt_capabilities_has", lazy),
-                ] {
-                    assert_eq!(bound_value(_py, registry, canonical), Some(expected));
-                    assert_eq!(bound_value(_py, registry, alias), Some(expected));
-                    let entries = unsafe { crate::dict_len(registry) };
-                    // Every allocation and growth is denied, so copying,
-                    // rebuilding or rebinding the registry would fail here.
-                    let denial = deny_allocation();
-                    for requested in [canonical, alias] {
-                        assert_eq!(resolve_intrinsic_func(_py, requested, true), Ok(expected));
-                        assert!(!exception_pending(_py));
-                        dec_ref_bits(_py, expected);
-                    }
-                    drop(denial);
-                    assert_eq!(unsafe { crate::dict_len(registry) }, entries);
-                    assert_eq!(bound_value(_py, registry, canonical), Some(expected));
-                }
-                dec_ref_bits(_py, owner_bits);
-            });
-        });
-    }
-
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "reuse compares callable addresses from separate fn-pointer casts, which Miri's provenance model exposes as distinct"
-    )]
-    fn registry_edits_remain_authoritative_over_reuse() {
-        crate::test_support::RuntimeTestTransaction::with_trusted_fresh_runtime(|| {
-            crate::with_gil_entry_nopanic!(_py, {
-                let owner_bits = construct_registry_owner(_py);
-                let registry = runtime_registry(_py);
-                let (canonical, alias) = ("molt_capabilities_has", "_molt_capabilities_has");
-                let fn_ptr = app_fn_ptr(canonical);
-                let binds = |value: u64| {
-                    assert_eq!(bound_value(_py, registry, canonical), Some(value));
-                    assert_eq!(bound_value(_py, registry, alias), Some(value));
-                };
-                let canonical_key = string_bits(_py, canonical);
-                let alias_key = string_bits(_py, alias);
-                let first = resolve_intrinsic_func(_py, canonical, true).expect("publication");
-                binds(first);
-
-                // A deleted spelling is rebound to the surviving materialization.
+                let name = "molt_capabilities_has";
+                // A failed first request leaves the slot empty for the next one.
+                let denial = deny_allocation();
                 assert_eq!(
-                    unsafe { crate::object::ops::dict_del_in_place(_py, registry, alias_key) },
-                    Ok(true)
+                    resolve_intrinsic_func(_py, name, true),
+                    Err(IntrinsicResolveError::AllocFailed)
                 );
-                assert_eq!(resolve_intrinsic_func(_py, alias, true), Ok(first));
-                dec_ref_bits(_py, first);
-                binds(first);
-
-                // A non-callable replacement is never returned.
-                unsafe {
-                    assert!(dict_set_in_place(
-                        _py,
-                        registry,
-                        canonical_key,
-                        MoltObject::from_int(7).bits()
-                    ));
-                }
-                let second = resolve_intrinsic_func(_py, canonical, true).expect("republication");
-                assert_ne!(second, first);
-                assert_eq!(fn_ptr_of(second), fn_ptr.key);
-                binds(second);
-
-                // Another executable identity is never admitted under this name.
-                let foreign = resolve_intrinsic_func(_py, "molt_capabilities_trusted", true)
-                    .expect("foreign materialization");
-                unsafe { assert!(dict_set_in_place(_py, registry, canonical_key, foreign)) };
-                let third = resolve_intrinsic_func(_py, alias, true).expect("republication");
-                assert!(third != foreign && third != second);
-                assert_eq!(fn_ptr_of(third), fn_ptr.key);
-                binds(third);
-
-                // Public metadata writes reject before changing the native
-                // callable, so the existing valid materialization is retained.
-                reject_user_defaults(_py, third, 1);
-                let fourth = resolve_intrinsic_func(_py, canonical, true).expect("reuse");
-                assert_eq!(fourth, third);
-                assert_eq!(fn_ptr_of(fourth), fn_ptr.key);
-                binds(fourth);
-
-                for bits in [
-                    first,
-                    second,
-                    third,
-                    fourth,
-                    foreign,
-                    canonical_key,
-                    alias_key,
-                    owner_bits,
-                ] {
-                    dec_ref_bits(_py, bits);
-                }
+                drop(denial);
+                crate::clear_exception(_py);
+                assert_eq!(shared_function(_py, name), None);
+                let first = resolve_intrinsic_func(_py, name, true).expect("first resolution");
+                assert_eq!(shared_function(_py, name), Some(first));
+                let denial = deny_allocation();
+                assert_eq!(resolve_intrinsic_func(_py, name, true), Ok(first));
                 assert!(!exception_pending(_py));
+                drop(denial);
+                dec_ref_bits(_py, first);
+                dec_ref_bits(_py, first);
             });
         });
     }
@@ -2351,7 +1607,6 @@ mod tests {
     fn public_dictionary_cannot_forge_intrinsic_binding_metadata() {
         crate::test_support::RuntimeTestTransaction::with_trusted_fresh_runtime(|| {
             crate::with_gil_entry_nopanic!(_py, {
-                let owner = construct_registry_owner(_py);
                 let name = "molt_capabilities_has";
                 // Public dictionary spellings never replace the actual typed
                 // binder owner or invalidate an unchanged intrinsic callable.
@@ -2400,137 +1655,11 @@ mod tests {
                         let replacement = resolve_intrinsic_func(_py, name, true).unwrap();
                         assert_eq!(replacement, original, "{field}");
                         assert_eq!(fn_ptr_of(replacement), fn_ptr_of(original));
-                        assert_eq!(
-                            bound_value(_py, runtime_registry(_py), name),
-                            Some(replacement)
-                        );
+                        assert_eq!(shared_function(_py, name), Some(replacement));
                         dec_ref_bits(_py, key);
                         dec_ref_bits(_py, replacement);
                     }
                     dec_ref_bits(_py, original);
-                }
-                dec_ref_bits(_py, owner);
-                assert!(!exception_pending(_py));
-            });
-        });
-    }
-
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "reuse compares callable addresses from separate fn-pointer casts, which Miri's provenance model exposes as distinct"
-    )]
-    fn failed_registry_binding_is_atomic_and_preserves_identity() {
-        crate::test_support::RuntimeTestTransaction::with_trusted_fresh_runtime(|| {
-            crate::with_gil_entry_nopanic!(_py, {
-                let owner_bits = construct_registry_owner(_py);
-                let module_dict = module_dict_ptr(obj_from_bits(owner_bits).as_ptr().unwrap())
-                    .expect("anchor namespace");
-                let registry = runtime_registry(_py);
-                let registry_bits = MoltObject::from_ptr(registry).bits();
-                let alias = "_molt_capabilities_has";
-                let first = resolve_intrinsic_func(_py, alias, true).expect("publication");
-                let alias_key = string_bits(_py, alias);
-                assert_eq!(
-                    unsafe { crate::object::ops::dict_del_in_place(_py, registry, alias_key) },
-                    Ok(true)
-                );
-                // Exhaust entry storage so rebinding the alias must grow it.
-                let spare = || unsafe {
-                    2 * (crate::dict_entries(registry).capacity()
-                        - crate::dict_entries(registry).len())
-                };
-                let mut filler = 0;
-                while spare() >= 2 {
-                    let key = string_bits(_py, &format!("registry_filler_{filler}"));
-                    unsafe {
-                        assert!(dict_set_in_place(
-                            _py,
-                            registry,
-                            key,
-                            MoltObject::none().bits()
-                        ))
-                    };
-                    dec_ref_bits(_py, key);
-                    filler += 1;
-                }
-                let entries = unsafe {
-                    crate::dict_live_entries(registry)
-                        .flat_map(|row| [row.key, row.value])
-                        .collect::<Vec<_>>()
-                };
-                let denial = deny_allocation();
-                let denied = resolve_intrinsic_func(_py, alias, true);
-                drop(denial);
-                assert_eq!(denied, Err(IntrinsicResolveError::AllocFailed));
-                assert!(exception_pending(_py));
-                let _ = crate::molt_exception_clear_attached_body(_py);
-                assert!(unsafe {
-                    crate::dict_live_entries(registry)
-                        .flat_map(|row| [row.key, row.value])
-                        .eq(entries)
-                });
-                assert_eq!(
-                    bound_value(_py, module_dict, "_molt_intrinsics"),
-                    Some(registry_bits)
-                );
-                assert_eq!(resolve_intrinsic_func(_py, alias, true), Ok(first));
-                assert_eq!(bound_value(_py, registry, alias), Some(first));
-                for bits in [first, first, alias_key, owner_bits] {
-                    dec_ref_bits(_py, bits);
-                }
-                assert!(!exception_pending(_py));
-            });
-        });
-    }
-
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "reuse compares callable addresses from separate fn-pointer casts, which Miri's provenance model exposes as distinct"
-    )]
-    fn same_hash_registry_key_leaves_the_decision_to_ordinary_lookup() {
-        crate::test_support::RuntimeTestTransaction::with_trusted_fresh_runtime(|| {
-            crate::with_gil_entry_nopanic!(_py, {
-                let owner_bits = construct_registry_owner(_py);
-                let registry = runtime_registry(_py);
-                let canonical = "molt_capabilities_has";
-                // A key of another kind stored under the canonical spelling's
-                // hash: the allocation-free read cannot decide past it.
-                let forged = MoltObject::from_int(9).bits();
-                let marker = MoltObject::from_int(42).bits();
-                unsafe {
-                    assert!(crate::object::ops::dict_set_with_hash_in_place(
-                        _py,
-                        registry,
-                        forged,
-                        marker,
-                        crate::object::ops::hash_string_bytes(_py, canonical.as_bytes()) as u64,
-                    ));
-                    assert_eq!(
-                        exact_name_value(_py, registry, canonical.as_bytes()),
-                        Err(())
-                    );
-                }
-                let first = resolve_intrinsic_func(_py, canonical, true).expect("publication");
-                assert_eq!(
-                    resolve_intrinsic_func(_py, canonical, true),
-                    Ok(first),
-                    "ordinary lookup keeps the published identity"
-                );
-                assert_eq!(bound_value(_py, registry, canonical), Some(first));
-                assert_eq!(
-                    bound_value(_py, registry, "_molt_capabilities_has"),
-                    Some(first)
-                );
-                let order = unsafe {
-                    crate::dict_live_entries(registry)
-                        .flat_map(|row| [row.key, row.value])
-                        .collect::<Vec<_>>()
-                };
-                assert!(order.as_chunks::<2>().0.contains(&[forged, marker]));
-                for bits in [first, first, owner_bits] {
-                    dec_ref_bits(_py, bits);
                 }
                 assert!(!exception_pending(_py));
             });
@@ -2545,14 +1674,12 @@ mod tests {
     fn internal_compiled_resolution_is_private_to_its_caller() {
         crate::test_support::RuntimeTestTransaction::with_trusted_fresh_runtime(|| {
             crate::with_gil_entry_nopanic!(_py, {
-                let owner_bits = construct_registry_owner(_py);
-                let registry = runtime_registry(_py);
                 let canonical = "molt_require_intrinsic_runtime";
                 let shared = resolve_intrinsic_func(_py, canonical, true).expect("publication");
                 let private =
                     resolve_intrinsic_func(_py, canonical, false).expect("private callable");
                 assert_ne!(private, shared);
-                assert_eq!(bound_value(_py, registry, canonical), Some(shared));
+                assert_eq!(shared_function(_py, canonical), Some(shared));
                 // Private and published handles use the same default authority.
                 // Neither permits public writes to its internal binder metadata.
                 reject_user_defaults(_py, private, 3);
@@ -2568,286 +1695,11 @@ mod tests {
                     assert_eq!(mutation_version(function), 0);
                 }
                 assert_eq!(resolve_intrinsic_func(_py, canonical, true), Ok(shared));
-                for bits in [shared, shared, private, owner_bits] {
+                for bits in [shared, shared, private] {
                     dec_ref_bits(_py, bits);
                 }
                 assert!(!exception_pending(_py));
             });
-        });
-    }
-
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "reuse compares callable addresses from separate fn-pointer casts, which Miri's provenance model exposes as distinct"
-    )]
-    fn module_namespaces_bind_one_runtime_registry() {
-        crate::test_support::RuntimeTestTransaction::with_trusted_fresh_runtime(|| {
-            crate::with_gil_entry_nopanic!(_py, {
-                let owner_bits = construct_registry_owner(_py);
-                let anchor = obj_from_bits(owner_bits).as_ptr().unwrap();
-                let anchor_dict = module_dict_ptr(anchor).expect("anchor namespace");
-                let registry = runtime_registry(_py);
-                let registry_bits = MoltObject::from_ptr(registry).bits();
-                let entries = unsafe { crate::dict_len(registry) };
-                let name_bits = string_bits(_py, "registry_consumer");
-                let module_bits =
-                    crate::builtins::modules::molt_module_new_attached_body(_py, name_bits);
-                assert!(!exception_pending(_py));
-                let module_dict = module_dict_ptr(obj_from_bits(module_bits).as_ptr().unwrap())
-                    .expect("consumer namespace");
-                // Later namespaces reference the one registry; nothing is rebuilt.
-                assert_eq!(
-                    bound_value(_py, module_dict, "_molt_intrinsics"),
-                    Some(registry_bits)
-                );
-                assert_eq!(unsafe { crate::dict_len(registry) }, entries);
-                for flag in ["_molt_intrinsics_strict", "_molt_runtime"] {
-                    assert_eq!(
-                        bound_value(_py, module_dict, flag),
-                        Some(MoltObject::from_bool(true).bits())
-                    );
-                }
-                #[cfg(not(target_arch = "wasm32"))]
-                assert_eq!(
-                    bound_value(_py, module_dict, "_molt_intrinsic_lookup"),
-                    bound_value(_py, registry, "_molt_lazy_resolve"),
-                    "native namespaces share the registry's resolver callable"
-                );
-                assert_eq!(
-                    runtime_state(_py)
-                        .intrinsic_registry_module
-                        .load(Ordering::Acquire),
-                    anchor
-                );
-
-                // Unbinding the anchor's registry is authoritative: resolution
-                // stops publishing and the anchor namespace is never refilled.
-                let registry_key = string_bits(_py, "_molt_intrinsics");
-                assert_eq!(
-                    unsafe {
-                        crate::object::ops::dict_del_in_place(_py, anchor_dict, registry_key)
-                    },
-                    Ok(true)
-                );
-                let private = resolve_intrinsic_func(_py, "molt_capabilities_has", true)
-                    .expect("private callable");
-                assert_eq!(bound_value(_py, registry, "molt_capabilities_has"), None);
-                assert_eq!(bound_value(_py, anchor_dict, "_molt_intrinsics"), None);
-                for bits in [private, registry_key, module_bits, name_bits, owner_bits] {
-                    dec_ref_bits(_py, bits);
-                }
-                assert!(!exception_pending(_py));
-            });
-        });
-    }
-
-    #[test]
-    fn registry_reuses_one_lazy_resolver_callable() {
-        crate::test_support::RuntimeTestTransaction::with_trusted_fresh_runtime(|| {
-            crate::with_gil_entry_nopanic!(_py, {
-                let owner_bits = construct_registry_owner(_py);
-                let registry_module = runtime_state(_py)
-                    .intrinsic_registry_module
-                    .load(Ordering::Acquire);
-                assert!(!registry_module.is_null());
-                let module_dict = module_dict_ptr(registry_module).expect("module dictionary");
-                let lookup_bits = named_dict_value(_py, module_dict, b"_molt_intrinsic_lookup")
-                    .unwrap()
-                    .expect("module lazy resolver");
-                let registry_bits = named_dict_value(_py, module_dict, b"_molt_intrinsics")
-                    .unwrap()
-                    .expect("intrinsic registry");
-                let registry_ptr = obj_from_bits(registry_bits).as_ptr().unwrap();
-                let resolver_bits = named_dict_value(_py, registry_ptr, b"_molt_lazy_resolve")
-                    .unwrap()
-                    .expect("registry lazy resolver");
-
-                assert_eq!(
-                    lookup_bits, resolver_bits,
-                    "module lookup and registry fallback must share one callable",
-                );
-                assert!(!exception_pending(_py));
-                dec_ref_bits(_py, owner_bits);
-            });
-        });
-    }
-
-    #[test]
-    #[cfg(not(target_arch = "wasm32"))]
-    #[cfg_attr(
-        miri,
-        ignore = "function pointer identity assertion via `as *const () as usize as u64` is not supported under Miri's pointer-provenance model: separate casts of the same fn-pointer expose distinct addresses, so the stored payload won't equal a freshly-cast comparator"
-    )]
-    fn register_intrinsics_module_exports_public_helpers() {
-        let _guard = crate::test_support::RuntimeTestTransaction::new();
-        // Pending exceptions from prior parallel tests cause
-        // `molt_load_intrinsic_runtime`'s wrapper to early-return None via
-        // the GIL macro's exception fast-path; explicitly clear before
-        // exercising the resolver to keep this test independent of order.
-        crate::with_gil_entry_nopanic!(_py, {
-            let _ = crate::molt_exception_clear_attached_body(_py);
-            register_intrinsics_module(_py);
-
-            let module_name_ptr = alloc_string(_py, b"_intrinsics");
-            assert!(!module_name_ptr.is_null());
-            let module_name_bits = MoltObject::from_ptr(module_name_ptr).bits();
-            let module_bits = crate::builtins::modules::molt_module_cache_get_attached_body(
-                _py,
-                module_name_bits,
-            );
-            let module_ptr = obj_from_bits(module_bits)
-                .as_ptr()
-                .expect("_intrinsics module should exist");
-            assert_eq!(unsafe { object_type_id(module_ptr) }, TYPE_ID_MODULE);
-
-            let runtime_active_name_ptr = alloc_string(_py, b"runtime_active");
-            let runtime_active_name_bits = MoltObject::from_ptr(runtime_active_name_ptr).bits();
-            let runtime_active_bits =
-                crate::molt_get_attr_name_attached_body(_py, module_bits, runtime_active_name_bits);
-            assert!(obj_from_bits(runtime_active_bits).as_ptr().is_some());
-            let runtime_active_out = molt_runtime_active_runtime_attached_body(_py);
-            assert!(crate::is_truthy(_py, obj_from_bits(runtime_active_out)));
-
-            let load_name_ptr = alloc_string(_py, b"load_intrinsic");
-            let load_name_bits = MoltObject::from_ptr(load_name_ptr).bits();
-            let load_bits =
-                crate::molt_get_attr_name_attached_body(_py, module_bits, load_name_bits);
-            assert!(obj_from_bits(load_bits).as_ptr().is_some());
-            let intrinsic_name_ptr = alloc_string(_py, b"molt_capabilities_has");
-            let intrinsic_name_bits = MoltObject::from_ptr(intrinsic_name_ptr).bits();
-            let resolved_bits = molt_load_intrinsic_runtime_attached_body(
-                _py,
-                intrinsic_name_bits,
-                MoltObject::none().bits(),
-            );
-            let resolved_ptr = obj_from_bits(resolved_bits)
-                .as_ptr()
-                .expect("load_intrinsic should resolve known intrinsics");
-            assert_eq!(
-                unsafe { object_type_id(resolved_ptr) },
-                crate::TYPE_ID_FUNCTION
-            );
-
-            let split_name_ptr =
-                alloc_string(_py, b"molt_gpu_tensor__tensor_linear_split_last_dim");
-            let split_name_bits = MoltObject::from_ptr(split_name_ptr).bits();
-            let split_bits = molt_load_intrinsic_runtime_attached_body(
-                _py,
-                split_name_bits,
-                MoltObject::none().bits(),
-            );
-            #[cfg(feature = "molt_gpu_primitives")]
-            {
-                let split_ptr = obj_from_bits(split_bits)
-                    .as_ptr()
-                    .expect("split intrinsic should resolve to a function");
-                assert_eq!(
-                    unsafe { object_type_id(split_ptr) },
-                    crate::TYPE_ID_FUNCTION
-                );
-                assert_eq!(
-                    unsafe { crate::function_fn_ptr(split_ptr) },
-                    crate::builtins::functions::RuntimeCallable::molt_gpu_tensor__tensor_linear_split_last_dim
-                        .key()
-                );
-            }
-            #[cfg(not(feature = "molt_gpu_primitives"))]
-            assert!(
-                obj_from_bits(split_bits).is_none(),
-                "disabled GPU intrinsic must not resolve"
-            );
-
-            let missing_name_ptr = alloc_string(_py, b"molt_missing_intrinsic");
-            let missing_name_bits = MoltObject::from_ptr(missing_name_ptr).bits();
-            let missing_bits = molt_load_intrinsic_runtime_attached_body(
-                _py,
-                missing_name_bits,
-                MoltObject::none().bits(),
-            );
-            assert!(obj_from_bits(missing_bits).is_none());
-
-            dec_ref_bits(_py, missing_bits);
-            dec_ref_bits(_py, missing_name_bits);
-            dec_ref_bits(_py, split_bits);
-            dec_ref_bits(_py, split_name_bits);
-            dec_ref_bits(_py, resolved_bits);
-            dec_ref_bits(_py, intrinsic_name_bits);
-            dec_ref_bits(_py, load_bits);
-            dec_ref_bits(_py, load_name_bits);
-            dec_ref_bits(_py, runtime_active_out);
-            dec_ref_bits(_py, runtime_active_bits);
-            dec_ref_bits(_py, runtime_active_name_bits);
-            dec_ref_bits(_py, module_bits);
-            dec_ref_bits(_py, module_name_bits);
-        });
-    }
-
-    #[test]
-    #[cfg(not(target_arch = "wasm32"))]
-    fn register_intrinsics_module_repairs_existing_cache_entry() {
-        let _guard = crate::test_support::RuntimeTestTransaction::new();
-        crate::with_gil_entry_nopanic!(_py, {
-            let _ = crate::molt_exception_clear_attached_body(_py);
-            let module_name_ptr = alloc_string(_py, b"_intrinsics");
-            assert!(!module_name_ptr.is_null());
-            let module_name_bits = MoltObject::from_ptr(module_name_ptr).bits();
-            let _ = crate::builtins::modules::molt_module_cache_del_attached_body(
-                _py,
-                module_name_bits,
-            );
-            let _ = crate::molt_exception_clear_attached_body(_py);
-
-            let generic_module_bits =
-                crate::builtins::modules::molt_module_new_attached_body(_py, module_name_bits);
-            let generic_module_ptr = obj_from_bits(generic_module_bits)
-                .as_ptr()
-                .expect("generic _intrinsics module allocation should succeed");
-            let generic_dict_bits = unsafe { module_dict_bits(generic_module_ptr) };
-            assert_eq!(
-                unsafe { object_type_id(generic_module_ptr) },
-                TYPE_ID_MODULE
-            );
-            let set_bits = crate::builtins::modules::molt_module_cache_set_attached_body(
-                _py,
-                module_name_bits,
-                generic_module_bits,
-            );
-            assert!(obj_from_bits(set_bits).is_none());
-            assert!(!crate::exception_pending(_py));
-
-            register_intrinsics_module(_py);
-
-            let cached_bits = crate::builtins::modules::molt_module_cache_get_attached_body(
-                _py,
-                module_name_bits,
-            );
-            assert_eq!(cached_bits, generic_module_bits);
-            assert_eq!(
-                unsafe { module_dict_bits(generic_module_ptr) },
-                generic_dict_bits,
-                "repair must preserve the existing module dictionary identity",
-            );
-
-            let runtime_active_name_ptr = alloc_string(_py, b"runtime_active");
-            assert!(!runtime_active_name_ptr.is_null());
-            let runtime_active_name_bits = MoltObject::from_ptr(runtime_active_name_ptr).bits();
-            let runtime_active_bits =
-                crate::molt_get_attr_name_attached_body(_py, cached_bits, runtime_active_name_bits);
-            let runtime_active_ptr = obj_from_bits(runtime_active_bits)
-                .as_ptr()
-                .expect("cached _intrinsics module should be repaired in place");
-            assert_eq!(
-                unsafe { object_type_id(runtime_active_ptr) },
-                crate::TYPE_ID_FUNCTION
-            );
-            assert!(!crate::exception_pending(_py));
-
-            dec_ref_bits(_py, runtime_active_bits);
-            dec_ref_bits(_py, runtime_active_name_bits);
-            dec_ref_bits(_py, cached_bits);
-            dec_ref_bits(_py, generic_module_bits);
-            dec_ref_bits(_py, module_name_bits);
         });
     }
 

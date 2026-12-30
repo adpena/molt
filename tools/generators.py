@@ -68,6 +68,8 @@ from tools import harness_memory_guard  # noqa: E402
 from tools.generator_io import (  # noqa: E402
     display_path,
     merge_eligible,
+    row_in_check,
+    row_reproducible,
     stale_outputs,
     write_outputs,
 )
@@ -103,7 +105,7 @@ def manifest_generators(manifest: Path = MANIFEST) -> list[Generator]:
         str(row["tool"]): Generator(
             tool=str(row["tool"]),
             upstream=tuple(str(item) for item in row.get("upstream_generators", ())),
-            reproducible=bool(row.get("ci_checkable", True)),
+            reproducible=row_reproducible(row),
             toolchains=tuple(row["toolchains"]),
             outputs=tuple(str(item) for item in row.get("outputs", ())),
             sources=tuple(
@@ -113,7 +115,7 @@ def manifest_generators(manifest: Path = MANIFEST) -> list[Generator]:
             ),
         )
         for row in rows
-        if row.get("check_mode") and not row.get("discovery_only")
+        if row_in_check(row)
     }
     order: list[Generator] = []
     placed: set[str] = set()

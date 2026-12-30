@@ -1,22 +1,13 @@
 use super::*;
 use crate::BuiltinExc;
 
-pub(crate) fn molt_importlib_find_in_path_package_context_attached_body(
-    _py: &crate::PyToken<'_>,
-    fullname_bits: u64,
-    search_paths_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        importlib_find_in_path_payload(_py, fullname_bits, search_paths_bits, true)
-    })
-}
-
 /// The single ordered meta-path protocol, available before Python facades run.
 /// CPython v3.12.15 walks the live iterable; v3.13.16+ copies it first
 /// (gh-130094). Each finder lookup/call holds the interpreter import lock;
 /// cache/spec reconciliation deliberately runs after releasing that lock.
 pub(in super::super) fn importlib_find_spec_impl(
     py: &PyToken<'_>,
+    sys: ImportlibSystemModule<'_, '_>,
     name: u64,
     path: u64,
     target: u64,
@@ -25,7 +16,6 @@ pub(in super::super) fn importlib_find_spec_impl(
     let _name_owner = ExceptionValue::pin(py, name);
     let _path_owner = ExceptionValue::pin(py, path);
     let _target_owner = ExceptionValue::pin(py, target);
-    let sys = importlib_system_module(py)?;
     let read = |object, key: crate::NameId| -> Result<ExceptionValue<'_, '_>, u64> {
         let key = key.bits(py);
         if key == 0 {
@@ -187,7 +177,9 @@ pub(crate) fn molt_importlib_find_spec_attached_body(
     target: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        importlib_find_spec_impl(py, name, path, target).unwrap_or_else(|error| error)
+        importlib_system_module(py)
+            .and_then(|sys| importlib_find_spec_impl(py, sys, name, path, target))
+            .unwrap_or_else(|error| error)
     })
 }
 

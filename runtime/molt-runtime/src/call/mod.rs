@@ -7,7 +7,7 @@ pub(crate) mod dispatch;
 pub(crate) mod function;
 pub(crate) mod type_policy;
 
-use crate::builtins::attr::{class_attr_lookup_raw_mro, descriptor_bind};
+use crate::builtins::attr::{DescriptorCallPolicy, bind_slot_method, class_attr_lookup_raw_mro};
 use crate::{
     MoltObject, PyToken, TYPE_ID_STATICMETHOD, TYPE_ID_TYPE, builtin_classes, dec_ref_bits,
     inc_ref_bits, obj_from_bits, object_class_bits, object_type_id, raise_exception,
@@ -241,7 +241,8 @@ pub(crate) unsafe fn lookup_call_attr(_py: &PyToken<'_>, obj_ptr: *mut u8) -> At
         let call_name_bits = crate::NameId::DunderCall.bits(_py);
         let result = match class_attr_lookup_raw_mro(_py, class_ptr, call_name_bits) {
             Ok(Some(raw_bits)) => {
-                match descriptor_bind(_py, raw_bits, Some(class_bits), Some(obj_bits)) {
+                let policy = DescriptorCallPolicy::of_slot(crate::NameId::DunderCall);
+                match bind_slot_method(_py, raw_bits, class_bits, obj_bits, policy) {
                     Ok(Some(bits)) => AttributeLookup::Found(bits),
                     Ok(None) => AttributeLookup::Missing,
                     Err(()) => AttributeLookup::Error,

@@ -4228,6 +4228,18 @@ pub unsafe extern "C" fn PyType_GetFlags(tp: *mut PyTypeObject) -> std::os::raw:
     unsafe { (*tp).tp_flags }
 }
 
+/// The part of `tp_name` after its last dot, borrowed from the type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _PyType_Name(tp: *mut PyTypeObject) -> *const c_char {
+    let name = unsafe { (*tp).tp_name };
+    let bytes = unsafe { std::ffi::CStr::from_ptr(name) }.to_bytes();
+    let start = bytes
+        .iter()
+        .rposition(|byte| *byte == b'.')
+        .map_or(0, |dot| dot + 1);
+    unsafe { name.add(start) }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyType_GetName(tp: *mut PyTypeObject) -> *mut PyObject {
     if tp.is_null() {
@@ -5275,6 +5287,15 @@ pub unsafe extern "C" fn molt_generic_hash(op: *mut PyObject) -> isize {
         return unsafe { molt_type_identity_hash(op) };
     }
     unsafe { hash_not_implemented(op) }
+}
+
+/// The hash that `bytes` gives the same data.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Py_HashBuffer(
+    data: *const std::ffi::c_void,
+    len: crate::abi_types::Py_ssize_t,
+) -> Py_hash_t {
+    unsafe { (crate::hooks::hooks_or_stubs().bytes_hash_data)(data.cast(), len as usize) }
 }
 
 /// Shared bytes hash slot for managed objects and physical extension subtypes.

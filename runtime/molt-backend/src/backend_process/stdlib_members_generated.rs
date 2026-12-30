@@ -15912,6 +15912,41 @@ pub(super) fn inventory(minor: u8) -> Option<(&'static str, &'static [Member])> 
         _ => None,
     }
 }
+/// The modules CPython runs before any import, and the Lib module
+/// whose source each one freezes (Python/frozen.c).
+pub(super) fn frozen_sources(minor: u8) -> &'static [(&'static str, &'static str)] {
+    match minor {
+        12 => &[
+            ("_frozen_importlib", "importlib._bootstrap"),
+            (
+                "_frozen_importlib_external",
+                "importlib._bootstrap_external",
+            ),
+        ],
+        13 => &[
+            ("_frozen_importlib", "importlib._bootstrap"),
+            (
+                "_frozen_importlib_external",
+                "importlib._bootstrap_external",
+            ),
+        ],
+        14 => &[
+            ("_frozen_importlib", "importlib._bootstrap"),
+            (
+                "_frozen_importlib_external",
+                "importlib._bootstrap_external",
+            ),
+        ],
+        15 => &[
+            ("_frozen_importlib", "importlib._bootstrap"),
+            (
+                "_frozen_importlib_external",
+                "importlib._bootstrap_external",
+            ),
+        ],
+        _ => &[],
+    }
+}
 pub(super) fn absent_stdlib_roots(minor: u8) -> &'static [&'static str] {
     match minor {
         12 => &[

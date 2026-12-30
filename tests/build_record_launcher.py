@@ -50,10 +50,9 @@ _PATH_SUFFIXES = {"OutputChanged": "output", "ProductChanged": "product"}
 
 @dataclass(frozen=True)
 class LauncherHit:
-    """A current record: the product a user runs and the success-line choice."""
+    """A current record: the product a user runs."""
 
     consumer: Path
-    quiet: bool
     use_stamp: Path | None
 
 
@@ -226,7 +225,6 @@ def launcher_check(
         stamp = verdict["use_stamp"]
         return LauncherHit(
             Path(verdict["consumer"]),
-            verdict["quiet"],
             None if stamp is None else Path(stamp),
         )
     kind, path = verdict["miss"], verdict["path"]
@@ -244,8 +242,9 @@ def emulate_launcher(
 
     The launcher keys argv and the environment; a test keys the resolved
     request, the environment and the working directory, which distinguish the
-    same requests. A hit prints the success line and skips the build; a miss
-    hands the build the launcher's handoff, as the real launcher's exec does.
+    same requests. A hit prints the success line when the request in front of
+    it shows one, and skips the build; a miss hands the build the launcher's
+    handoff, as the real launcher's exec does.
     """
     import hashlib
     import re
@@ -253,6 +252,7 @@ def emulate_launcher(
 
     from molt import build_record
     from molt import build_record_schema_generated as schema
+    from molt.cli import progress
     from molt.cli.build_command import recording_launcher_build
     from molt.cli.build_request import build_request_values
     from molt.default_paths import _default_molt_cache
@@ -270,7 +270,7 @@ def emulate_launcher(
         record = build_record.record_path(_default_molt_cache(), key.hex())
         verdict = launcher_verdict(record, key)
         if verdict["hit"]:
-            if not verdict["quiet"]:
+            if progress.success_is_visible():
                 print(
                     f"Successfully built {verdict['consumer']} (inputs unchanged)",
                     file=sys.stderr,

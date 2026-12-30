@@ -187,6 +187,8 @@ immutable pins. It hands each typed recipe to the existing
 `source_extension_producer` and `source_extension_input_custody` owners.
 Generated sources or headers bind their tool, inputs and output digests.
 The public SDK and the default recipe exclude CPython private headers.
+The stdlib recipe below is the one exception, under the owner's ruling of
+December 21.
 The distinct linked
 header tier declares CPython 3.12 object layouts. A Python 3.15 semantic
 target supplies no higher layout claim. Each module and target has one
@@ -224,6 +226,559 @@ accelerator needs a named provider and recipe under the C-API authority.
 `urllib.parse` is the Python-owned control. Its first product witness combines
 upstream source identity, tuple results, a mutable scheme table and exact
 output.
+
+### The stdlib build compiles the pinned C modules (December 23)
+
+Status: design, not built. Amended on December 23 after a fresh critic
+(`logs/agents/flagship-20261206/handoff-20261208/c_provider_sheet_critic_20261223.md`,
+13 findings) and one compile experiment. The owner ruled on December 21 that
+the stdlib build may compile pinned `Modules/*.c` against one Molt header that
+declares the CPython-private names, and that a Rust port per module is a
+defect of method. This section is the plan for that ruling.
+
+**End state.** Molt has one C-API: the bridge in `runtime/molt-cpython-abi`.
+A stdlib C module is a statically linked client of it, the same as a
+third-party extension. It compiles from its unmodified pinned source, native
+and WASM, in the runtime build. The change that admits a module deletes
+its hand-written provider and its Python glue. No glue imports its client,
+because no glue remains: `Lib/struct.py` imports `_struct`, and `_struct` is
+the object that `Modules/_struct.c` built. That removes the cycle class of
+HF-1336 and HF-1405 for each admitted module.
+
+The first version of this section proposed a second representation of
+`PyObject *` for stdlib modules ("B": a Molt address as the pointer). It is
+withdrawn. Molt's object header holds a `type_id` at a negative offset and no
+type pointer, tuple items are 8-byte words, and `str` is a byte encoding. A C
+module that reads `ob_type`, `ob_item` or PEP 393 data cannot read those, and
+the Rust exports that the sheet counted as existing all take bridge views. B
+was a second C-API.
+
+**One link.** C can enter an image four ways today. This design keeps one link and one start, with two builders: the runtime build for the stdlib's C, the producer for packages.
+
+| Route | Where | State after this design |
+| --- | --- | --- |
+| 1. `dlopen` of an allowlisted `.so` | `molt-cpython-abi/src/loader.rs` (278 lines), feature `extension-loader` | Deleted with route 2 |
+| 2. The runtime's dynamic extension loader | `platform_importlib_ffi/bootstrap_loader.rs`, feature `cext_loader` | Deleted in the change that admits the first stdlib C module |
+| 3. Producer archives, started by address | `source_extension_producer` (`.molt.a`, `.molt.wasm`, manifest with initializer symbol and object closure), `run_static_extension_init` | The one route for packages |
+| 4. The runtime build | `molt-stdlib-c`, beside the bridge's own C shim | The stdlib's own C enters here. Its archive takes route 3's link and start; see "The pinned C archive" |
+
+No product build sets `cext_loader`: `src/molt` names it nowhere. Its other
+consumer is the `molt-cext-discovery` crate; inventory that crate's readers
+before the deletion. The tests of routes 1 and 2 leave with them, by ledger
+row with their exact IDs.
+
+The archive's member enters the program link only
+when discovery reaches the module. There is no table of admitted modules.
+Each program's module registry has one row per reached module, and the row's
+`init_symbol` is the address of `PyInit_<module>`, a constant of the link. Nothing is loaded or found by name at run time. A compiled call
+site that discovery binds to a C function converts each argument to its view,
+places the views in the fast-call array and makes one direct call. It builds
+no tuple and no keyword dict, and it does no lookup.
+
+**What the header adds.** The bridge's headers stay the C contract:
+`include/molt/Python.h` and the linked tier with its CPython 3.12 object
+layouts. The stdlib rows add one generated header for the private names and
+one `pyconfig.h` per target. Each `pycore_*.h` that a module includes is a
+stand-in that includes that one header. A private name is a general entry of
+the bridge, never one module's helper. The header compiles Argument Clinic
+output in its module form, where `KWTUPLE` is `NULL`. So no statically laid
+out tuple enters an object file, and `_Py_ID(name)` is a read of an interned
+string by generated index.
+
+**Hardest first: `_collectionsmodule.c`, measured.** HF-1385 (no `deque`, no
+`defaultdict`) stops 1,910 of 3,462 measured programs, and the module is the
+hardest of the four: a C subtype of a builtin, five collected types, critical
+sections. Runs `20261223T223413Z-1ef8d75c4d73dfd658c0842691620627` (my error:
+one include root left out) and `20261223T223808Z-e0d66564efeedd83adec20660f5f5caa`
+on `molt-linux`, pinned 3.15.2 source (84,000 bytes, 2,906 lines). Compilers:
+`/usr/bin/clang` 21.1.8 native, wasi-sdk 34.0 clang 23.1.0 for wasm32.
+
+| Question | Result |
+| --- | --- |
+| Compiles against the bridge headers, 10 empty `pycore` stand-ins | No. Canonical root: native 71 errors, wasm32 76. Linked root: 81 |
+| Why not | 26 undeclared functions or macros, 6 undeclared identifiers, 1 unknown type. The same sets on both targets |
+| `defdictobject` embeds `PyDictObject` | No error. The bridge's dict layout is complete enough to embed |
+| Compiles against CPython's own headers, native | Yes. Object 58,528 bytes, text 24,665, 77 functions |
+| Compiles against CPython's headers, wasm32 with the aarch64 `pyconfig.h` | No: data model (`LONG_BIT`, signal types). A WASM cell needs its own `pyconfig.h` |
+| Undefined names of that object | 86 `Py` names, 0 libc names |
+| Those 86 against the bridge | 60 exported and declared. 7 declared only (seven `PyExc_` names; my text search does not find their export). 2 exported only. 17 missing |
+| The 17 missing | 4 come only from CPython's own inline bodies (`_PyRuntime`, `_Py_tss_tstate`, `_PyObject_MakeTpCall`, `_Py_CheckFunctionResult`) and leave with the bridge's headers. 13 are real |
+| Signatures | 49 bridge declarations read back under CPython's headers: 49 agree |
+| Layout reads in the module's own expanded text | 21: `ob_item` 7, `tp_name` 4, `tp_iternext` 3, `tp_init` 2, `tp_alloc` 2, `tp_free` 2, `ob_size` 1 |
+| Writable data objects | 25: method, slot, member and spec tables, and the clinic parser caches |
+
+The 13 real missing names are 12 functions (`PyType_GetBaseByToken`,
+`Py_ReprEnter`, `Py_ReprLeave`, `_PyArg_CheckPositional`,
+`_PyArg_NoKeywords`, `_PyArg_UnpackKeywords`, `_PyDict_SetItem_KnownHash`,
+`_PyEval_SliceIndexNotNone`, `_PyNumber_Index`, `_PyObject_GetState`,
+`_PyType_LookupRef`, `_PyType_Name`) and the data symbol `PyODict_Type`. The
+header-level gap adds macros and inline bodies: `_Py_ID`, the `FT_ATOMIC` and
+`FT_CLEAR_WEAKREFS` macros, three cast macros, `_PyLong_GetZero`,
+`_PyLong_GetOne`, `_PyObject_HashFast`, `_PyObject_CallNoArgs`,
+`_PyObject_SIZE`, `_PyType_GetModuleState`, `_PyModule_GetState`, the
+`_PyArg_Parser` type and the slot ids `Py_tp_token`, `Py_TP_USE_SPEC` and
+`_Py_ABI_SLOT`.
+
+I predicted that 55 to 70 percent of the link names exist. 80 percent exist
+(69 of 86), and 15 percent are really missing. The critic predicted that
+`defdictobject` fails to compile and that over 80 percent of the exports need
+new bodies; that prediction was for the withdrawn representation B and does
+not apply to the bridge. The gap is about 30 private names and one
+`pyconfig.h` per target. It is not a layout problem. Three clinic functions
+and one struct unblock every clinic-generated module: 1,892 `_impl` functions
+at 3.15.2.
+
+Not tested: linking, running, and any cost per call.
+
+**The other three modules.** Single-file `clang -fsyntax-only` and `clang -E`
+probes against `include/molt` with empty stand-ins. Nothing was compiled to
+an object.
+
+| Module | C lines | Called `Py` names | Exist today | Not declared | Parse errors |
+| --- | --- | --- | --- | --- | --- |
+| `_struct.c` | 2,951 | 89 | 73 | 16 | 61 |
+| `_randommodule.c` | 683 | 39 | 31 | 8 | 24 |
+| `_csv.c` | 1,865 | 61 | 56 | 5 | 17 |
+
+Their union is 135 called names, of which 112 exist. Their missing set is 32
+names. 21 are private: the three clinic functions and `_PyArg_Parser` again,
+`_PyArg_BadArgument`, `_PyLong_UInt64_Converter`, `_PyLong_AsByteArray` (six
+arguments from 3.13; the bridge exports that form, and the header passes the sixth for
+the versions before 3.13),
+`_PyOnceFlag` and `_PyOnceFlag_CallOnce`, `_PyOS_URandomNonblock`,
+`_Py_FALLTHROUGH` and names already listed above. 11 are public at 3.15 and
+absent from the SDK: `PyBytesWriter` and its four functions, `PyTime_t`,
+`PyTime_Time`, `PyTime_Monotonic`, `Py_ISSPACE`, `PY_LITTLE_ENDIAN` and the
+declaration of `PyUnicode_FindChar`.
+
+**The cost of a crossing is a property of the bridge.** Every client pays it,
+NumPy included. So the fix belongs to the bridge and serves all of them.
+
+Today (`bridge/publication.rs:1577`, `bridge/identity.rs:245`,
+`api/numbers.rs:292`):
+
+| Value | Molt to C | C to Molt |
+| --- | --- | --- |
+| `None`, `True`, `False` | A constant address | Three pointer compares |
+| Inline int in the small cache | Range check and index into a static array. No lock, no map | Range check on the pointer |
+| Other inline int, float | First time: one allocation and one entry in each of two maps, each under its shard lock. Later: one lock, one probe | Address shard lock and one probe |
+| Heap object | First time: allocation, two map entries, and its projection. Later: one lock, one probe | Two shard locks, three or four probes |
+| `str` | As a heap object. The projection copies every unit into a non-compact PEP 393 buffer | As a heap object |
+| Tuple item | The tuple's projection publishes every item when the tuple crosses. `PyTuple_GET_ITEM` is then one load in C | - |
+
+The first version of this section counted six map transactions for
+`struct.pack("<iHd", 1, 2, 3.0)`. That was too many: `1` and `2` cross through
+the static cache with no transaction.
+
+The change, the critic's option 7: the view carries the Molt word. The bridge
+allocates every view, and every object that C allocates through `tp_alloc`,
+`PyObject_Malloc` or `PyObject_GC_New`, from its own arena, with the word in
+a prefix before the CPython head. A pointer inside the arena has that word. The check is an address compare on a 64-bit target and one bit of a
+page map on wasm32. It uses no bit of the CPython head, which has none to
+spare at 3.12 or on a 32-bit target. A static object (a static type, a
+singleton, the small-int cache) and an object that C placed in memory of its
+own lie outside the arena and keep today's path. This keeps one C-API on every target and Python version.
+
+| Value | Molt to C | C to Molt |
+| --- | --- | --- |
+| `None`, `True`, `False` | Unchanged | Unchanged |
+| Inline int in the small cache | Unchanged: about 5 instructions | Unchanged |
+| Other inline int, float | One probe of one table keyed by the word. A miss allocates the box from a free list | Arena check and one load: about 4 instructions, no lock |
+| Heap object | One probe of one table keyed by the word. The address map is gone | Arena check and one load |
+| `str` | As a heap object. An ASCII string needs no copy: its UTF-8 bytes are its PEP 393 kind-1 units, so the view's data pointer is Molt's buffer. Any other string keeps one projected copy | Arena check and one load |
+| Tuple item | Unchanged in C. The projection costs one Molt-to-C step per item | - |
+
+Two limits of option 7, stated now. First, an inline float or large int keeps
+its table. C compares pointers, so equal words must give one view while that
+view lives: CPython answers `nan in deque([nan])` with `True` by identity, and
+two boxes would answer `False`. Second, the ASCII case needs Molt's string
+bytes to end in a zero byte, as PEP 393 data does. If they do not, the ASCII
+view keeps its copy. I have not checked which holds.
+
+**The measurement, with a rule for every result.** On `molt-linux`. Cases:
+`struct.pack` and `struct.unpack` on `<iHd`, `random.random()`, one 10-field
+`csv.reader` row, and a `deque` `append` then `popleft`. Three columns:
+CPython 3.15.2 with `-I -S -B`, today's Rust intrinsic in a Molt program, and
+the C module through the bridge in a Molt program. Each cell is retired
+instructions per call under valgrind, as the difference of two loop counts,
+and wall time beside it. One run holds one slot.
+
+Let R be C through the bridge over the Rust intrinsic, and P be C through the
+bridge over CPython, both in instructions per call.
+
+| Result | Rule |
+| --- | --- |
+| R at or under 1.0 | The module is admitted. Its Rust intrinsic and glue leave in that change |
+| R over 1.0 | The Rust intrinsic stays and the module is not admitted. The profile splits the excess into Molt-to-C steps, C-to-Molt steps, call entry and the C body. The bridge change that removes the largest part lands for every client, and the case is measured again |
+| No Rust intrinsic passes its tests (`_collections`: 1 of 4 differentials) | R has no meaning. The module is admitted on its tests and one kill number for P that its change names. P decides the ledger row |
+| P at or under 1.0 | No row |
+| P over 1.0 | The module's ledger row stays open with the excess per call, its split, and me as owner |
+
+Prediction, before the run. On `struct.pack` today's bridge pays one float
+box with two map entries, one string probe, the cache lookup inside the
+module (two C-to-Molt steps and one Molt-to-C step) and the result: 800 to
+1,400 instructions of crossing over a body of 300 to 500. So P is 2.5 to 4
+and R is 2 to 4, and the first run keeps every Rust intrinsic. With the word
+in the view the crossing falls to 250 to 450 instructions: P is 1.5 to 2 and
+R is 1 to 1.5. `random.random()` crosses one float out and nothing in: P
+under 1.5 today. The `deque` pair crosses one value each way: P 1.5 to 2.5
+today. Refuted if `struct.pack` measures P under 1.5 today (the derivation is
+then wrong and option 7 is not the first slice) or over 6 (a cost is missing
+from the table).
+
+**No regression.** Three things work today through the Rust providers and
+must still work.
+
+- Isolates. A static C extension raises `RuntimeError` in an isolated runtime
+  today (`cpython_abi_hooks.rs:5745`), and `struct`, `random` and `csv` work
+  there. All four sources declare `Py_MOD_PER_INTERPRETER_GIL_SUPPORTED`, as
+  do 81 of the 101 top-level `Modules/*.c` files at the pin. A module that
+  replaces a working provider is admitted only when its tests pass in an
+  isolate. That needs per-isolate module instances, heap types and view tables
+  in a bridge whose state is one per process today. This is not designed here.
+  It is open, mine, and it comes before the first module that replaces a
+  working provider. A module without the declaration is not admitted.
+- Locks. Molt serializes runtime entry with its own lock on native targets
+  (`gil_declarations.rs:19`). The first version of this section said that
+  Molt has no GIL; that was wrong. So the SDK's empty
+  `Py_BEGIN_CRITICAL_SECTION` is correct today. For the free-threaded
+  runtime the rule is CPython's, taken whole: a per-thread stack of held
+  sections, re-entrant for the holding thread, all released when the thread
+  blocks or detaches and taken again when it returns, and two-object sections
+  taken in address order. There is no lock per module: one held across
+  `__index__` deadlocks on itself, and two of them deadlock on each other. A
+  module that does not declare `Py_MOD_GIL_NOT_USED` runs under one
+  process-wide extension lock with the same release rule, as CPython turns
+  its GIL back on.
+- Writable statics. The first version refused them and so refused its own
+  first module. `_collectionsmodule.c` has 25. The gate reads the type of
+  each writable data symbol, never its name. Tables of the C-API's own struct
+  types (`PyMethodDef`, `PyMemberDef`, `PyGetSetDef`, `PyType_Slot`,
+  `PyType_Spec`, `PyModuleDef_Slot`, `PyModuleDef`) are admitted: nothing
+  writes them after the initializer, and CPython shares them between
+  interpreters. A `_PyArg_Parser` is admitted and is never written: the
+  bridge compares each keyword with the parser's own C names and keeps no
+  parsed form. Any other writable
+  static stops the build and names the symbol.
+
+**The pinned C archive.** Status: design, December 24, second version, not
+built. The first version made each module a row of the package producer. Its
+fresh critic (`c_producer_row_critic_20261224.md`, 11 findings) refused it:
+that producer has no content key to reuse, and the row's key left out six
+inputs.
+
+End state. The standard library's C is Molt's own runtime code, so the runtime
+build compiles it, as it compiles `pyarg_variadic.c` today. Packages of other
+people go through the package producer. Both give a static archive, both enter
+the same link, and both start by the address of `PyInit_<module>`. An
+installed Molt can then ship the archive, and a user's build needs neither the
+C source nor a C compiler. The measurement that refutes this version: a
+program that does not reach a pinned module starts a C compiler or links one
+more byte.
+
+*One crate, one key.* `runtime/molt-stdlib-c` is a static library that holds
+every admitted module, one object for each. There is one archive per cell, so
+an installed Molt ships one file and no feature selects a module. The crate is
+no dependency of `molt-runtime`, so admitting a module does not rebuild the
+runtime. A program that reaches no pinned C module does not ask for the
+archive. A program that reaches one gets that object and nothing of the
+others, because only its registry row names the `PyInit`. The key is a
+`RuntimeBuildIdentity`, the type that the standalone CPython-ABI archive
+already has. Its inputs, and where each one is captured today:
+
+| Input | Captured by |
+| --- | --- |
+| Module sources, clinic header, the `Include` closure | The pin digest that names their directory, checked by `verify_member` |
+| Private-header generator, `pyconfig.h`, bridge headers | The crate's declared `build-inputs`, hashed as one source tree |
+| Compiler, its content, sysroot, linker tools | The toolchain content manifest |
+| `CFLAGS` and the other names that `cc` reads | `ambient_c_build_environment` |
+| Target, profile, features | The family configuration |
+| Python release | New: one field. The archive is built for one release. A 3.12, 3.13 or 3.14 target that reaches the module stops with a message that names the module and the release |
+| libc | The target triple and the sysroot content on WASM. New on native: the libc name and its floor. The floor is the highest `GLIBC_` version that the archive's undefined symbols need, read from the build host's libc. A shipped archive states it, and a link against an older libc is refused with both versions |
+| Bridge exports | New: the digest of the generated export list |
+
+The input digest is that identity. The archive digest is the output hash in
+its receipt. They are two types already, and neither can stand in for the
+other.
+
+*An undeclared read fails.* The build script compiles with `-MD` and reports
+each file of the depfile as a build input. `uncovered_build_inputs`
+(`cargo_build_reads.py:621`) already refuses to publish a Cargo product that
+read a file outside its declared tree, and it names the file. A depfile also
+lists the system headers, and the native build passes no toolchain root today
+(`runtime_native_build.py:1059`), so it would refuse `stdio.h`. The native
+plan therefore passes two roots, both from the compiler that it already
+records: the compiler's resource directory and its system include directories.
+`-MMD` is not used, because it would hide those reads.
+
+*Where the sources are.* `molt setup` owns them. They are in the repository's
+toolchain store, `cpython-stdlib/<revision>/c-<pins>/`, and
+`upstream_c_sources` (`stdlib_sources.py`) is the one function that names the
+place.
+
+*Each pinned file outside `Lib` has a typed use.* One list holds the pins
+(`pinned_sources` in `config/cpython_stdlib_members.json`), and each row says
+`build`, `reference` or `test_input`. One path rule for each use admits a
+row (`_SOURCE_PATHS`, `gen_stdlib_members.py`); any other row is one typed
+refusal, `SourcePinRefusal`, which names the release, the row and the
+allowed uses. `build` is `Include` and `Modules`. `reference` and
+`test_input` are the files the owner approved by name on 2026-12-24 for the
+syntax work (HF-1416): CPython's parser helpers, tokenizer and
+`c_generator.py`, and five files of `Lib/test`. `Parser/parser.c` is not
+among them and the rule refuses it.
+
+*A build is keyed on the build rows only.* The generator projects the
+`build` rows into `_stdlib_members_generated.py`, which is a keyed input of
+the frontend cache (`cache_fingerprints.py`), and the other rows into
+`_stdlib_reference_pins_generated.py`, which no frontend producer imports.
+So a new reference row changes no frontend key. The check: the lane that
+added 37 reference rows leaves `_stdlib_members_generated.py` byte for byte
+as it was, and a probe that drops or changes a reference row changes only
+the reference projection, where a changed build row changes only the keyed
+one. Each use also has its own directory, named by the digest of its own
+pins: `c-`, `reference-` and `test-input-`. A new reference row does not
+rename the build directory, and the root a build admits holds build files
+only.
+
+*Who reads the reference files.* Nothing at this head: the rows and the
+install path land first, and nobody fetches before they are on main. The
+first reader is the generator of the parser's helper records (HF-1416,
+slice 3), and it adds the function that names a reference root. `molt
+setup --install-stdlib-sources` installs every use. `molt doctor` verifies
+a reference directory that is installed, reports one that is absent
+without failing, and refuses a root that is a plain file or a link.
+
+*The build's place.* The store belongs to the repository and not to a checkout, so every
+linked worktree reads the same files, and they are outside the worktree. The
+build admits that directory as one declared root whose identity is the pin
+digest in its name. `verify_member` checks each file against its Git blob id
+before the build and again before publication, so bytes that change during the
+compile are not published. The test of this build runs in a linked worktree.
+
+*The compiler.* The one that the runtime's Cargo plan selects and records. On
+WASM that is the pinned wasi-sdk clang. On native it is the `cc` crate's
+choice; the first version of this section said that the build never uses the
+system `cc`, and that was false. The content of that compiler is part of the
+key. A missing compiler fails the archive build with the name of the module
+that needs it. The compiler must be Clang or GCC 11 or newer; the build script
+asks it and refuses any other.
+
+*The row.* One entry in one table names the module, its sources and its
+releases. The generated `c_sources` pins of `molt setup` (the `build` rows) are then derived from
+it. Discovery gets a new typed provider, `PinnedC`, with two generated facts.
+`RuntimeOnly` cannot serve: it is a bare variant without facts, and it means
+that no body is linked.
+
+| Fact | Producer | Check |
+| --- | --- | --- |
+| Public names | `dir()` of the module in the pinned CPython 3.15.2, recorded on the farm, as the module surfaces are | A differential prints `sorted(vars(module))` from the initialized module and must equal CPython |
+| Modules that the C code imports | The import calls with a literal name in the preprocessed source | A call without a literal refuses the row and names file and line |
+
+`_sre` has one such import, `re._compile_template` (`sre.c:1175`). It becomes
+a typed root of the row.
+
+*One provider per module.* Generation refuses a row if the same name has a
+file under `src/molt/stdlib`, a manifest entry or another provider row, and
+names both. So a change that admits `_struct` must delete `_struct.py` and its
+intrinsics, or it does not generate.
+
+*Slots.* All four probed modules and `_sre` start with `_Py_ABI_SLOT`, and
+`PyModule_ExecDef` refuses that slot today. The bridge gets `Py_mod_abi`
+(109 at the pin) in `[cpython_module]` with CPython's check
+(`PyABIInfo_Check`, `Python/modsupport.c`): a wrong version, both internal and
+stable flags, or a wrong free-threading bit raises `ImportError`. Its test initializes a module with a
+right record and one with a wrong record.
+
+**The first module is `_sre`.** Not `_struct` and not `_collections`. Both have
+a provider that works or is on its way, so the rule for R decides them, and
+the forecast says that they fail it at first. `_sre` has no provider, `import
+re` fails in every program today, and 10 of the 48 imports in the December 23
+table stop on it. The risk that a large first module hides defects of the
+producer is smaller now, because this version adds no producer.
+
+| Question | Answer |
+| --- | --- |
+| Target | aarch64 Linux, Cranelift dev, Python 3.15.2 |
+| Slice 1 | `import _sre`, `sorted(vars(_sre))`, and one direct `_sre.compile` call with a code list taken from CPython, whose pattern then matches. Linked, run and equal to CPython 3.15.2 |
+| Slice 2 | `import re`, one `search`, one `sub` with a template and one `finditer`. It needs HF-1408: `re` imports `functools`, which calls `namedtuple` at import, and that call fails at 3.15.2 |
+| Refusing case | One changed byte in the fetched `sre.c`: the build stops and names the file and `molt setup` |
+| Bar and kill number | Per match, in retired instructions: CPython's count is the bar. Over 2.0 times it, in either match case below, the module does not ship |
+
+One long scan measures the C text, which is the same on both sides. Matches
+measure the boundary. So the kill number is per match, as the difference of
+two input lengths under valgrind.
+
+| Case | Crossings per match | Prediction against CPython |
+| --- | --- | --- |
+| `finditer` over 1 MB with 100,000 short matches | One call of `scanner.search`, one new C object to Molt | 1.5 to 3 |
+| `sub` with a Python callable, same input | One C object to Molt, one call from C, one string back | 1.5 to 2.5 |
+| One `search` over 1 MB without a match | None in the loop | 1.0 to 1.05. Over 1.10 is a defect of the compile or of the string view |
+| `match(text, pos)` in a loop, text of 10,000 and of 1,000,000 characters | One call, one new C object | The cost per call is the same at both lengths. A cost that grows with the text is a copy of the subject, and the module does not ship |
+
+CPython is the floor, so the bar is 1.0. At or under it the module ships
+clean. Between 1.0 and 2.0 it ships with an open release-blocking ledger row
+that names the boundary cost per call and the mechanism that removes it. Over
+2.0 it does not ship, and the word in the view comes first. The prediction
+allows that.
+
+*Isolates.* A static C extension raises `RuntimeError` in an isolated runtime
+(`cpython_abi_hooks.rs:5745`). `_sre` works in no runtime today, so that named
+refusal takes nothing away, and a differential fixes its text. The condition
+"tests pass in an isolate" stays for each module that replaces a working
+provider. The design for it is owed before `_struct`, `_random` or `_csv`, not
+before `_sre`.
+
+*Cells.* A cell is qualified by a run, or refused by name when the program
+reaches the module.
+
+| Cell | State at the first landing |
+| --- | --- |
+| aarch64 Linux, Cranelift | Qualified by the differential |
+| x86-64 Linux; aarch64 macOS; LLVM release on each | Same archive. Qualified by the same differential in the postsubmit cell; refused until it passed once |
+| wasm32-wasip1, linked | Qualified in the same change: no linked WASM program has run a pinned module yet |
+| wasm32-unknown-unknown | Refused. `_sre` calls `tolower` and `isalnum`, and no libc is there |
+| Windows | Refused. No run of the bridge's C shim there is on record in this design |
+| Free-threaded | Refused. The headers stop with `#error` on `Py_GIL_DISABLED` |
+| Python 3.12, 3.13, 3.14 | Refused. The archive holds 3.15.2 |
+
+*Size.* Prediction: `_sre` adds 90 to 160 KB of text, and the bridge entries
+it names add under 400 KB to a program that used no C before. The link takes
+archive members by undefined symbol, so no export list enters a program that
+loads nothing. Refused: a growth over 1 MB, which means that the whole bridge
+came in.
+
+*Speed at a proven site.* The first form makes one direct call of the C
+function with boxed arguments. The trigger for the next form is a number:
+crossings are over 10 percent of the retired instructions, under valgrind, of
+the SQLGlot flagship program once it runs. Its path is typed and needs no LLVM. The unit that the archive
+compiles is a generated file that includes the unmodified source and then
+defines one exported function per clinic `_impl`, with the C types that the
+clinic file declares. A site with proven argument types calls it with raw
+integers and pointers from Cranelift, LLVM or WASM. 10 of 15 `_struct`
+functions have such an `_impl`.
+
+*Not chosen.* A mechanical C-to-Rust translation keeps the same boundary and
+adds a source that Molt must maintain.
+
+Two more conditions hold before the first landing: a layout check compiles
+once per cell and compares the size and offsets of each C struct that the
+module reads with the linked header tier, and the licence text of the pinned
+source ships with the archive. The writable-static gate above reads the
+archive's symbols.
+
+**Lifetime of each built thing.**
+
+| Thing | Owner | Bound | Ends when |
+| --- | --- | --- | --- |
+| Fetched source file | `molt setup` source store | The admitted rows for one revision | The pin changes: the setup run that writes the new tree deletes the old one. Not built; setup deletes no old tree today (HF-1474) |
+| Private-name header, `pyconfig.h` | The archive's build | One per archive generation | The generation is evicted |
+| Registry row with `PyInit_<module>` | The program's build | One per reached module | The program's object is evicted |
+| Object in the archive | The archive's build | One per admitted module and target | The generation is evicted |
+| Box of an inline int or float | The bridge's word table | One per live word; the free list is bounded | Its count reaches zero: the entry and the box leave together |
+| String projection | The string's view | One per published non-ASCII string | The view ends |
+| Type view | The bridge, per isolate | One per runtime type that C has seen, plus one per C-defined type | The isolate ends; a heap type's view ends with the type |
+| Object lock | The object's view | One per view, in the prefix beside the word | The view ends |
+| Parser cache | The bridge, per isolate | One per `_PyArg_Parser` in the admitted objects, a count known at link time | The isolate ends |
+| Module state | The module object | One per module and isolate | The module is collected |
+
+No object file has a cache entry of its own, so nothing is left to sweep.
+
+**Libc.** The program link owns libc on WASM: wasi-libc from
+that sysroot, linked once. The symbol gate admits five sets and refuses any
+other undefined symbol by name: the bridge's exports, a listed freestanding
+set (`memcpy`, `memset`, `strlen`, the `math.h` functions), `tolower` and
+`isalnum` from the target's libc, which `_sre` calls, the compiler's
+own helpers from its builtins library, and the WASM linker's symbols
+(`__stack_pointer`, `__memory_base`, `__table_base`,
+`__indirect_function_table`). The `_collections` object has no undefined libc
+name. `pyconfig.h` leaves `HAVE_GETPID` and its like undefined, so
+`_randommodule.c` reaches entropy and time only through
+`_PyOS_URandomNonblock` and `PyTime_*`, which the runtime owns. A module that
+needs files, sockets or processes waits for the capability gate.
+
+**Fetch.** Approved on December 18 and 19: opt-in through `molt setup`, the
+pinned `Modules/<m>.c` and `Modules/clinic/<m>.c.h` of admitted modules only,
+each checked against its Git blob id at the revision in
+`config/cpython_regrtest_sources.toml`. `stdlib_sources.verify_member` is the
+one checker. The build never downloads. A missing or changed file stops the
+build and names the file and the `molt setup` command.
+
+**What `_collections` still needs.** Beyond the names:
+
+1. Five types carry `Py_TPFLAGS_HAVE_GC`. The collector must call their C
+   `tp_traverse` and `tp_clear`.
+2. 57 lines open or close a critical section (22 in the module, 35 in its
+   clinic header). They are empty under today's lock and real under the rule
+   above.
+3. `defdictobject` calls `PyDict_Type.tp_init`, `tp_repr`, `tp_traverse`,
+   `tp_clear` and `tp_dealloc` as fields. The embedding compiles. Whether the
+   bridge's dict type view fills those five slots for a C subtype is not
+   tested.
+4. Line 2873 publishes `PyODict_Type`. CPython defines it in
+   `Objects/odictobject.c` on dict internals that no bridge header may pin.
+   The runtime owns the ordered dict as its own type, and `PyODict_Type` is
+   that type's view. It stays hand-written.
+
+The next farm step: link the object against the bridge, and run CPython's
+`test_deque` and `test_defaultdict` in a Molt program.
+
+**Order.** `_sre` first, by its differential and its kill number (HF-1350).
+Then the isolate design. Then `_collections`, `_struct`, `_random` and `_csv`,
+each by the measurement's rule.
+
+**The oracle, and what each admission deletes.** CPython's own `test_deque`,
+`test_defaultdict`, `test_struct`, `test_random` and `test_csv` at the pin,
+through the regrtest harness, on native and WASM, plus the existing
+differentials. Admitting `_struct`, `_random` and `_csv` deletes 5,902 Rust
+lines (`structs.rs` 1,691, `random_mod.rs` 1,975, `csv.rs` 2,236), 68 glue
+lines and 56 manifest rows (7, 24, 25) with their generated resolvers,
+against 5,499 upstream C lines that Molt does not maintain. That number is
+for three modules. It is no claim about the rest. What stays hand-written:
+`_ast`, `_codecs`, `_imp` and the missing-name check; every module with host
+access until the capability gate admits it; the ordered dict; and the bridge
+itself, which grows by the private names above. Inventory every reader of a
+provider's entries before its deletion: the GPU runtime reads struct origins
+today. A fast path that stays is a client of a proven fact with a measured
+gain, never a second implementation. A test that pins the deleted provider
+leaves with it, by ledger row with its exact IDs.
+
+**Regrets of others.**
+
+- PyPy `cpyext` gave each object a C proxy and kept the link in a dictionary.
+  PyPy 5.8 ran C-API microbenchmarks 2.5x to 10x slower than CPython 2.7, and
+  one integer argument about doubled the cost of an empty call. PyPy 6.0 moved
+  the hot API into C and passed CPython on most of them; `allocate_int` and
+  `allocate_tuple` stayed slower. Today's bridge is that design. The word in
+  the view removes the dictionary in one direction; the box of an inline
+  number is the case that stayed slow there. Source: pypy.org, "Inside
+  cpyext: Why emulating CPython C API is so Hard", September 2018.
+- The same post names the cost that lasted: one object lives in two memory
+  models, so its lifetime and its identity have two owners. Every row of the
+  lifetime table above answers that for one kind of state. Representation B
+  would have added a third model.
+- HPy hides every layout behind handles and removes borrowed references, at
+  the price of a source port from `Python.h` to `hpy.h`. Pinned, unmodified
+  sources cannot pay that price. Source: hpyproject.org.
+- GraalPy's documentation says that extension code gains little from its JIT
+  and that speed varies with how native and Python code interact. A C module
+  is opaque to Molt's optimizer in the same way. Option (b) below is the
+  reply. Source: graalpy.org, Python Performance, "Execution Performance".
+- CPython's free-threaded build found extensions with unguarded static state
+  one module at a time. The gate above reads every writable static at build
+  time.
+
+**Options not taken.** (a) Keep the Rust ports: 5,902 lines for three
+modules, moved by each CPython release, and 1 of 4 differentials passing on
+the `_collections` port. (b) Compile the C to LLVM bitcode and inline the
+bridge's entries across the boundary on the LLVM release backend: it removes
+call cost, it cannot repair a representation, and it does nothing for the
+Cranelift development backend. It follows the word in the view if a named
+case still misses its bar. (c) Call Argument Clinic's typed `_impl` functions
+past argument parsing: 10 of 15 `_struct`, 1 of 6 `_random` and 0 of 4 `_csv`
+functions take an unboxed C argument, so it is a later gain, with
+the trigger that "Speed at a proven site" states, and not the mechanism. (d) Representation B, a Molt address as the pointer:
+withdrawn above. (e) A word bijection in the pointer on 64-bit targets: a
+wasm32 pointer has 32 bits, so it needs a second scheme.
 
 ### CPython source conformance
 
@@ -979,7 +1534,7 @@ mechanism joins the slice before landing; an unreconciled consumer blocks it.
 | Memory and timeout readers | `src/molt/environment_registry.toml` and generated `_environment_registry.py`, `tools/harness_memory_guard.py`, `tools/memory_guard_core/harness_outcomes.py`, `tools/ci_resource_env.py`, `tests/conftest.py`, `tests/process_guard_common.py`, `tests/test_molt_diff_memory_guard.py`, `tests/test_cpython_regrtest_memory_guard.py`, `tests/test_harness_memory_guard.py`, `tests/tools/test_ci_resource_env.py`: reuse the existing registered limits, verify effective child environments, and retain guard receipts; no new environment selector or guard registry. |
 | Pins and capture | `config/cpython_regrtest_sources.toml`, `config/cpython_stdlib_snapshot.json`, `tools/gen_stdlib_module_union.py`, `tools/cpython_regrtest.py`, `src/molt/_python_release_generated.py`, `src/molt/target_python.py`, `src/molt/target_python_policy.py`: preserve pin/admission split; extend existing capture and typed source projections. |
 | Generated source and patches | Sealed compiler payload, generated provider catalog, `runtime/molt-discovery`, `config/cpython_stdlib_patches/manifest.toml` and construct patches: source selection and reproducible subset changes. `tools/generator_manifest.toml` owns all output registration. |
-| Resolution and package closure | `src/molt/cli/module_resolution.py`, `build_inputs.py`, `models.py`, `module_graph.py`, `module_dependencies.py`, `module_import_scanner.py`, `module_stdlib_policy.py`, `python_import_resolution.py`, `python_import_topology.py`, `frontend_pipeline.py`: pass selection instead of assuming one unversioned path; keep existing topology/lease authority. |
+| Resolution and package closure | `src/molt/cli/module_resolution.py`, `build_inputs.py`, `models.py`, `module_graph.py`, `module_dependencies.py`, `module_stdlib_policy.py`, `python_import_resolution.py`, `python_import_topology.py`, `frontend_pipeline.py`: pass selection instead of assuming one unversioned path; keep existing topology/lease authority. |
 | Source identity and artifacts | `src/molt/cli/module_source.py`, `module_graph_cache.py`, `cache_fingerprints.py`, `python_source_closure.py`, `python_source_closure.toml`, `backend_cache_setup.py`, `src/molt/logical_source_paths.py`, `src/molt/typed_cache.py`: update role tables, source captures and shared-stdlib identity consumers; no new cache. |
 | Packaging | `pyproject.toml`, `tools/release/compiler_payload.py`, `tools/release/build_bundle.py`, `packaging/bootstrap.py`: package versioned source, resources and notices; preserve snapshot omission; test installed paths without checkout borrowing. |
 | Audits and inventories | `src/molt/stdlib_intrinsic_policy.py`, `tools/check_stdlib_intrinsics.py`, `tools/check_stdlib_intrinsic_surface.py`, `tools/stdlib_full_coverage_manifest.py`, `tools/stdlib_intrinsics_ratchet.json`, `tools/gen_stdlib_members.py`, generated `tools/stdlib_module_union*.py`: iterate target-selected sources; refuse provenance-free Python ownership and stub regeneration over migrated modules. Intrinsic backing is not source origin. |

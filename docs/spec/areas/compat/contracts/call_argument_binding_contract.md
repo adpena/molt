@@ -157,8 +157,8 @@ CPython's restrictions. Python-defined function defaults remain mutable through
 the existing function metadata/version authority.
 
 Native and Wasm resolve dynamic intrinsic names on demand through the
-compiler-emitted application callable resolver. The runtime publishes the
-canonical name and its alias together under one callable identity. A name
+compiler-emitted application callable resolver. The runtime keeps one shared
+function per intrinsic, so a public function has one identity. A name
 absent from the application resolver keeps the loader's missing-name behavior.
 
 Published native constructors share their ordinary `__new__` descriptor with

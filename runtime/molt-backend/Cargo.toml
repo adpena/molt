@@ -36,10 +36,10 @@ ar_archive_writer = { version = "0.5.2", optional = true }
 memmap2 = { version = "0.9", optional = true }
 rmp = "0.8"
 rmp-serde = "1"
+tempfile = "3"
 
 [dev-dependencies]
 object = { version = "0.40", default-features = false, features = ["read", "write", "std"] }
-tempfile = "3"
 # Re-import molt-tir with the test-util feature so molt-backend's own tests can
 # reach the crate-private accessor seams (representation-plan / tir-cache /
 # value-range) that molt-tir exposes only under #[cfg(any(test, feature = "test-util"))].

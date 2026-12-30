@@ -120,7 +120,32 @@ pub fn reserve_code_symbols(
                 suites.push((prefix.clone(), orelse.iter()));
                 suites.push((prefix, body.iter()));
             }
-            _ => (),
+            Node::Module { .. }
+            | Node::Return { .. }
+            | Node::Delete { .. }
+            | Node::Assign { .. }
+            | Node::TypeAlias { .. }
+            | Node::AugAssign { .. }
+            | Node::AnnAssign { .. }
+            | Node::Raise { .. }
+            | Node::Assert { .. }
+            | Node::Import { .. }
+            | Node::ImportFrom { .. }
+            | Node::Global { .. }
+            | Node::Nonlocal { .. }
+            | Node::Expr { .. }
+            | Node::Pass
+            | Node::Break
+            | Node::Continue
+            | expressions!()
+            | Node::Comprehension { .. }
+            | Node::Arguments { .. }
+            | Node::Arg { .. }
+            | Node::Keyword { .. }
+            | Node::Alias { .. }
+            | Node::WithItem { .. }
+            | patterns!()
+            | type_parameters!() => (),
         }
     }
     for scope in source.lexical_scopes().nested_scopes(ScopeId::MODULE) {

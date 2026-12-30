@@ -100,46 +100,48 @@ impl Constant {
 }
 
 /// One node, with the fields of the CPython class of the same name.
-/// Child references are [`NodeId`]s; identifiers are owned strings.
+/// Child references are [`NodeId`]s. Lists have their final length when
+/// published. A capacity field on each list in the widest variant would
+/// increase the stride of every node in the arena.
 #[derive(Clone, Debug)]
 pub enum Node {
     Module {
-        body: Vec<NodeId>,
+        body: Box<[NodeId]>,
     },
     FunctionDef {
         is_async: bool,
         name: Box<str>,
         args: NodeId,
-        body: Vec<NodeId>,
-        decorator_list: Vec<NodeId>,
+        body: Box<[NodeId]>,
+        decorator_list: Box<[NodeId]>,
         returns: Option<NodeId>,
-        type_params: Vec<NodeId>,
+        type_params: Box<[NodeId]>,
     },
     ClassDef {
         name: Box<str>,
-        bases: Vec<NodeId>,
-        keywords: Vec<NodeId>,
-        body: Vec<NodeId>,
-        decorator_list: Vec<NodeId>,
-        type_params: Vec<NodeId>,
+        bases: Box<[NodeId]>,
+        keywords: Box<[NodeId]>,
+        body: Box<[NodeId]>,
+        decorator_list: Box<[NodeId]>,
+        type_params: Box<[NodeId]>,
     },
     Return {
         value: Option<NodeId>,
     },
     Delete {
-        targets: Vec<NodeId>,
+        targets: Box<[NodeId]>,
     },
     /// `annotation` is not a field: canonicalization keeps a function-local
     /// annotated assignment's annotation here, off the tree (CPython's
     /// `ANNOTATION` attribute in `python_canonical_ast`).
     Assign {
-        targets: Vec<NodeId>,
+        targets: Box<[NodeId]>,
         value: NodeId,
         annotation: Option<NodeId>,
     },
     TypeAlias {
         name: NodeId,
-        type_params: Vec<NodeId>,
+        type_params: Box<[NodeId]>,
         value: NodeId,
     },
     AugAssign {
@@ -157,27 +159,27 @@ pub enum Node {
         is_async: bool,
         target: NodeId,
         iter: NodeId,
-        body: Vec<NodeId>,
-        orelse: Vec<NodeId>,
+        body: Box<[NodeId]>,
+        orelse: Box<[NodeId]>,
     },
     While {
         test: NodeId,
-        body: Vec<NodeId>,
-        orelse: Vec<NodeId>,
+        body: Box<[NodeId]>,
+        orelse: Box<[NodeId]>,
     },
     If {
         test: NodeId,
-        body: Vec<NodeId>,
-        orelse: Vec<NodeId>,
+        body: Box<[NodeId]>,
+        orelse: Box<[NodeId]>,
     },
     With {
         is_async: bool,
-        items: Vec<NodeId>,
-        body: Vec<NodeId>,
+        items: Box<[NodeId]>,
+        body: Box<[NodeId]>,
     },
     Match {
         subject: NodeId,
-        cases: Vec<NodeId>,
+        cases: Box<[NodeId]>,
     },
     Raise {
         exc: Option<NodeId>,
@@ -185,30 +187,30 @@ pub enum Node {
     },
     Try {
         is_star: bool,
-        body: Vec<NodeId>,
-        handlers: Vec<NodeId>,
-        orelse: Vec<NodeId>,
-        finalbody: Vec<NodeId>,
+        body: Box<[NodeId]>,
+        handlers: Box<[NodeId]>,
+        orelse: Box<[NodeId]>,
+        finalbody: Box<[NodeId]>,
     },
     Assert {
         test: NodeId,
         msg: Option<NodeId>,
     },
     Import {
-        names: Vec<NodeId>,
+        names: Box<[NodeId]>,
         is_lazy: bool,
     },
     ImportFrom {
         module: Option<Box<str>>,
-        names: Vec<NodeId>,
+        names: Box<[NodeId]>,
         level: u32,
         is_lazy: bool,
     },
     Global {
-        names: Vec<Box<str>>,
+        names: Box<[Box<str>]>,
     },
     Nonlocal {
-        names: Vec<Box<str>>,
+        names: Box<[Box<str>]>,
     },
     Expr {
         value: NodeId,
@@ -218,7 +220,7 @@ pub enum Node {
     Continue,
     BoolOp {
         op: BoolOp,
-        values: Vec<NodeId>,
+        values: Box<[NodeId]>,
     },
     NamedExpr {
         target: NodeId,
@@ -243,28 +245,28 @@ pub enum Node {
         orelse: NodeId,
     },
     Dict {
-        keys: Vec<Option<NodeId>>,
-        values: Vec<NodeId>,
+        keys: Box<[Option<NodeId>]>,
+        values: Box<[NodeId]>,
     },
     Set {
-        elts: Vec<NodeId>,
+        elts: Box<[NodeId]>,
     },
     ListComp {
         elt: NodeId,
-        generators: Vec<NodeId>,
+        generators: Box<[NodeId]>,
     },
     SetComp {
         elt: NodeId,
-        generators: Vec<NodeId>,
+        generators: Box<[NodeId]>,
     },
     DictComp {
         key: NodeId,
         value: Option<NodeId>,
-        generators: Vec<NodeId>,
+        generators: Box<[NodeId]>,
     },
     GeneratorExp {
         elt: NodeId,
-        generators: Vec<NodeId>,
+        generators: Box<[NodeId]>,
     },
     Await {
         value: NodeId,
@@ -277,13 +279,13 @@ pub enum Node {
     },
     Compare {
         left: NodeId,
-        ops: Vec<CmpOp>,
-        comparators: Vec<NodeId>,
+        ops: Box<[CmpOp]>,
+        comparators: Box<[NodeId]>,
     },
     Call {
         func: NodeId,
-        args: Vec<NodeId>,
-        keywords: Vec<NodeId>,
+        args: Box<[NodeId]>,
+        keywords: Box<[NodeId]>,
     },
     FormattedValue {
         value: NodeId,
@@ -297,10 +299,10 @@ pub enum Node {
         format_spec: Option<NodeId>,
     },
     JoinedStr {
-        values: Vec<NodeId>,
+        values: Box<[NodeId]>,
     },
     TemplateStr {
-        values: Vec<NodeId>,
+        values: Box<[NodeId]>,
     },
     Constant {
         value: Constant,
@@ -324,11 +326,11 @@ pub enum Node {
         ctx: Ctx,
     },
     List {
-        elts: Vec<NodeId>,
+        elts: Box<[NodeId]>,
         ctx: Ctx,
     },
     Tuple {
-        elts: Vec<NodeId>,
+        elts: Box<[NodeId]>,
         ctx: Ctx,
     },
     Slice {
@@ -339,22 +341,22 @@ pub enum Node {
     Comprehension {
         target: NodeId,
         iter: NodeId,
-        ifs: Vec<NodeId>,
+        ifs: Box<[NodeId]>,
         is_async: bool,
     },
     ExceptHandler {
         type_: Option<NodeId>,
         name: Option<Box<str>>,
-        body: Vec<NodeId>,
+        body: Box<[NodeId]>,
     },
     Arguments {
-        posonlyargs: Vec<NodeId>,
-        args: Vec<NodeId>,
+        posonlyargs: Box<[NodeId]>,
+        args: Box<[NodeId]>,
         vararg: Option<NodeId>,
-        kwonlyargs: Vec<NodeId>,
-        kw_defaults: Vec<Option<NodeId>>,
+        kwonlyargs: Box<[NodeId]>,
+        kw_defaults: Box<[Option<NodeId>]>,
         kwarg: Option<NodeId>,
-        defaults: Vec<NodeId>,
+        defaults: Box<[NodeId]>,
     },
     Arg {
         arg: Box<str>,
@@ -375,7 +377,7 @@ pub enum Node {
     MatchCase {
         pattern: NodeId,
         guard: Option<NodeId>,
-        body: Vec<NodeId>,
+        body: Box<[NodeId]>,
     },
     MatchValue {
         value: NodeId,
@@ -384,18 +386,18 @@ pub enum Node {
         value: Constant,
     },
     MatchSequence {
-        patterns: Vec<NodeId>,
+        patterns: Box<[NodeId]>,
     },
     MatchMapping {
-        keys: Vec<NodeId>,
-        patterns: Vec<NodeId>,
+        keys: Box<[NodeId]>,
+        patterns: Box<[NodeId]>,
         rest: Option<Box<str>>,
     },
     MatchClass {
         cls: NodeId,
-        patterns: Vec<NodeId>,
-        kwd_attrs: Vec<Box<str>>,
-        kwd_patterns: Vec<NodeId>,
+        patterns: Box<[NodeId]>,
+        kwd_attrs: Box<[Box<str>]>,
+        kwd_patterns: Box<[NodeId]>,
     },
     MatchStar {
         name: Option<Box<str>>,
@@ -405,7 +407,7 @@ pub enum Node {
         name: Option<Box<str>>,
     },
     MatchOr {
-        patterns: Vec<NodeId>,
+        patterns: Box<[NodeId]>,
     },
     TypeVar {
         name: Box<str>,
@@ -465,6 +467,23 @@ impl ImportMode {
 }
 
 impl Node {
+    /// Borrow the clauses and visit the output expressions in evaluation
+    /// order, including a dictionary unpack with no separate value.
+    pub(crate) fn comprehension_parts(&self) -> Option<(&[NodeId], impl Iterator<Item = NodeId>)> {
+        let (generators, first, second) = match self {
+            Self::ListComp { elt, generators }
+            | Self::SetComp { elt, generators }
+            | Self::GeneratorExp { elt, generators } => (generators, *elt, None),
+            Self::DictComp {
+                key,
+                value,
+                generators,
+            } => (generators, *key, *value),
+            _ => return None,
+        };
+        Some((generators, std::iter::once(first).chain(second)))
+    }
+
     pub fn is_stmt(&self) -> bool {
         matches!(self.family(), NodeFamily::Statement)
     }
@@ -764,6 +783,10 @@ impl Node {
 
 /// One module's tree.
 pub struct Tree {
+    pub(crate) target: crate::TargetMinor,
+    pub(crate) symbols: std::sync::OnceLock<
+        Result<std::sync::Arc<crate::symtable::SymbolTable>, crate::symtable::SymtableError>,
+    >,
     pub(crate) nodes: Vec<Node>,
     pub(crate) positions: Vec<Option<Position>>,
     pub(crate) parents: Vec<Option<NodeId>>,

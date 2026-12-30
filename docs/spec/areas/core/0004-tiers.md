@@ -3,7 +3,7 @@
 ## 1. Tier 0: "Frozen Python"
 This is the "Gold Standard" for performance.
 - **Constraints**:
-    - No `eval()` or `exec()`.
+    - No `eval()` or `exec()` of a text that the build did not compile ([contract](../compat/contracts/dynamic_execution_policy_contract.md)).
     - No monkeypatching of classes/modules after initialization.
     - No dynamic `__bases__` changes.
     - All imports must be statically resolvable.

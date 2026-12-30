@@ -5,7 +5,7 @@ use crate::object::memoryview::{
     memoryview_adjust_format, memoryview_assign_slice, memoryview_is_index_key,
     memoryview_read_item_at, memoryview_slice, memoryview_write_item_at,
 };
-use crate::object::ops_string::wtf8_step;
+use molt_obj_model::text_storage::step as wtf8_step;
 
 #[cfg(test)]
 mod comparison_consumer_tests;
@@ -240,7 +240,13 @@ pub(crate) fn index_impl(
                         }
                     };
                 }
-                if !builtin_only && !crate::object::iterable::builtin_receiver(_py, obj_ptr) {
+                // Native aliases expose the common parameter substitution
+                // descriptor. They have no dedicated container read below.
+                if matches!(
+                    object_type_id(obj_ptr),
+                    TYPE_ID_UNION | TYPE_ID_GENERIC_ALIAS
+                ) || (!builtin_only && !crate::object::iterable::builtin_receiver(_py, obj_ptr))
+                {
                     if let Some(method) = match crate::builtins::attr::lookup_special_method(
                         _py,
                         obj_bits,
@@ -268,7 +274,9 @@ pub(crate) fn index_impl(
                             BuiltinExc::TypeError,
                             &format!(
                                 "'{}' object is not subscriptable",
-                                type_name(_py, obj_from_bits(obj_bits))
+                                crate::builtins::classes::c_message_name(
+                                    type_name(_py, obj_from_bits(obj_bits)).as_bytes()
+                                )
                             ),
                         );
                         return Err(());
@@ -279,6 +287,16 @@ pub(crate) fn index_impl(
                         crate::object::tuple_storage::TupleStorage::from_bits(_py, obj_bits)
                             .unwrap();
                     return tuple.getitem(key_bits, normalize_negative);
+                }
+                if builtin_only
+                    && let Some(item) = crate::builtins::collections::deque::native_item(
+                        _py,
+                        obj_bits,
+                        key_bits,
+                        normalize_negative,
+                    )
+                {
+                    return item;
                 }
                 // list_int: flat i64 storage — delegate to specialized getitem
                 let tid = object_type_id(obj_ptr);
@@ -1133,7 +1151,10 @@ pub(crate) fn index_impl(
                         class_name, obj_bits, key_bits
                     );
                 }
-                format!("type '{}' is not subscriptable", class_name)
+                format!(
+                    "type '{}' is not subscriptable",
+                    crate::builtins::classes::c_message_name(class_name)
+                )
             } else {
                 let tn = type_name(_py, obj);
                 let tid = unsafe { object_type_id(ptr) };
@@ -1143,7 +1164,10 @@ pub(crate) fn index_impl(
                         tn, tid, obj_bits, key_bits
                     );
                 }
-                format!("'{}' object is not subscriptable", tn)
+                format!(
+                    "'{}' object is not subscriptable",
+                    crate::builtins::classes::c_message_name(tn.as_bytes())
+                )
             };
             raise_exception::<()>(_py, BuiltinExc::TypeError, &msg);
             return Err(());
@@ -2298,7 +2322,11 @@ fn iterable_contains(_py: &PyToken<'_>, container_bits: u64, item_bits: u64) -> 
     // OwnedIterator already owns __iter__/__getitem__ fallback,
     // item custody, exhaustion and errors. Membership adds only
     // identity-or-rich-equality and releases each owned item.
-    let Some(mut iter) = crate::object::iterable::OwnedIterator::new(_py, container_bits) else {
+    let Some(mut iter) = crate::object::iterable::OwnedIterator::for_search(
+        _py,
+        container_bits,
+        crate::object::iterable::IterationSearch::Contains,
+    ) else {
         return MoltObject::none().bits();
     };
     loop {
@@ -2323,6 +2351,32 @@ fn iterable_contains(_py: &PyToken<'_>, container_bits: u64, item_bits: u64) -> 
     }
 }
 
+/// Call an owned `__contains__`. None there says that the class is no container.
+fn call_contains(py: &PyToken<'_>, container: u64, method: u64, item: u64) -> u64 {
+    if obj_from_bits(method).is_none() {
+        let class = type_of_bits(py, container);
+        let name = crate::builtins::classes::class_c_message_name(py, class);
+        return raise_exception::<_>(
+            py,
+            BuiltinExc::TypeError,
+            &format!("'{name}' object is not a container"),
+        );
+    }
+    let result = unsafe { call_callable1(py, method, item) };
+    dec_ref_bits(py, method);
+    if exception_pending(py) {
+        dec_ref_bits(py, result);
+        return MoltObject::none().bits();
+    }
+    let truth = is_truthy(py, obj_from_bits(result));
+    dec_ref_bits(py, result);
+    if exception_pending(py) {
+        MoltObject::none().bits()
+    } else {
+        MoltObject::from_bool(truth).bits()
+    }
+}
+
 fn contains_impl(container_bits: u64, item_bits: u64, builtin_only: bool) -> u64 {
     crate::with_gil_entry_nopanic!(_py, {
         let container = obj_from_bits(container_bits);
@@ -2337,33 +2391,27 @@ fn contains_impl(container_bits: u64, item_bits: u64, builtin_only: bool) -> u64
                             .unwrap();
                     return tuple.contains(item_bits);
                 }
-                if !builtin_only
+                let dispatches = !builtin_only
                     && (object_type_id(ptr) == crate::TYPE_ID_FOREIGN
-                        || !crate::object::iterable::builtin_receiver(_py, ptr))
-                    && let Some(method) = match crate::builtins::attr::lookup_special_method(
-                        _py,
-                        container_bits,
-                        crate::NameId::DunderContains,
-                    )
-                    .into_result()
-                    {
-                        Ok(value) => value,
+                        || !crate::object::iterable::builtin_receiver(_py, ptr));
+                if dispatches {
+                    use crate::builtins::attr::{
+                        DescriptorCallPolicy, SlotMethod, lookup_slot_method,
+                    };
+                    let name = crate::NameId::DunderContains;
+                    let policy = DescriptorCallPolicy::of_slot(name);
+                    match lookup_slot_method(_py, container_bits, name, policy) {
+                        Ok(SlotMethod::Found(method)) => {
+                            return call_contains(_py, container_bits, method, item_bits);
+                        }
+                        // `slot_sq_contains` searches the iterator. The
+                        // storage is not consulted.
+                        Ok(SlotMethod::Absent) => {
+                            return iterable_contains(_py, container_bits, item_bits);
+                        }
+                        Ok(SlotMethod::Undeclared) => {}
                         Err(()) => return MoltObject::none().bits(),
                     }
-                {
-                    let result = call_callable1(_py, method, item_bits);
-                    dec_ref_bits(_py, method);
-                    if exception_pending(_py) {
-                        dec_ref_bits(_py, result);
-                        return MoltObject::none().bits();
-                    }
-                    let truth = is_truthy(_py, obj_from_bits(result));
-                    dec_ref_bits(_py, result);
-                    return if exception_pending(_py) {
-                        MoltObject::none().bits()
-                    } else {
-                        MoltObject::from_bool(truth).bits()
-                    };
                 }
                 let type_id = object_type_id(ptr);
                 if let Some(dict_bits) = match dict_read_backing_bits(_py, container_bits) {
@@ -2466,31 +2514,11 @@ fn contains_impl(container_bits: u64, item_bits: u64, builtin_only: bool) -> u64
                     Ok(value) => value,
                     Err(()) => return MoltObject::none().bits(),
                 } {
-                    let result = call_callable1(_py, call_bits, item_bits);
-                    dec_ref_bits(_py, call_bits);
-                    if exception_pending(_py) {
-                        dec_ref_bits(_py, result);
-                        return MoltObject::none().bits();
-                    }
-                    let truth = is_truthy(_py, obj_from_bits(result));
-                    dec_ref_bits(_py, result);
-                    return if exception_pending(_py) {
-                        MoltObject::none().bits()
-                    } else {
-                        MoltObject::from_bool(truth).bits()
-                    };
+                    return call_contains(_py, container_bits, call_bits, item_bits);
                 }
-                return iterable_contains(_py, container_bits, item_bits);
             }
         }
-        raise_exception::<_>(
-            _py,
-            BuiltinExc::TypeError,
-            &format!(
-                "argument of type '{}' is not iterable",
-                type_name(_py, container)
-            ),
-        )
+        iterable_contains(_py, container_bits, item_bits)
     })
 }
 

@@ -10,7 +10,7 @@ import msgspec
 
 # The SHA-256 of the schema and pass-registry TOML; a record and its key bind it.
 SCHEMA_DIGEST: Final = bytes.fromhex(
-    "2bc5f3ecf4e5b534961f7b672df199a9e1c32f54bc5ccde44ec566f0e500b077"
+    "32e13d514f187278280a55284fc4c012f2c244184d392049d9726edd13254988"
 )
 # The path field value that names no path.
 NO_PATH: Final = 0xFFFFFFFF
@@ -65,11 +65,13 @@ class LaunchMode(enum.IntEnum):
 
 
 class ProbeKind(enum.IntEnum):
-    """What one strict lookup (`realpath(strict=True)` and `stat`) found."""
+    """Strict path lookup. Entry probes also require exact directory spelling, even on case-insensitive volumes."""
 
     ABSENT = 0
     FAILED = 1
     RESOLVED = 2
+    ENTRY_ABSENT = 3
+    ENTRY_RESOLVED = 4
 
 
 class EntryKind(enum.IntEnum):
@@ -205,7 +207,7 @@ class ProbeRow(
     array_like=True,
     forbid_unknown_fields=True,
 ):
-    """A lookup the build made, with its outcome."""
+    """A lookup the build made, including passed-over import providers, with its observed outcome."""
 
     path: U32
     kind: ProbeKind
@@ -276,8 +278,6 @@ class BuildRecord(
     output_token: StatToken
     # The product a user runs: the output or one of the products.
     consumer: U32
-    # The request hides its success line.
-    quiet: bool
     products: tuple[ProductRow, ...]
     files: tuple[FileRow, ...]
     directories: tuple[DirectoryRow, ...]
@@ -358,7 +358,7 @@ class KeyMaterial(
     """Everything a request's key covers; the key is the SHA-256 of this value's encoding."""
 
     schema_digest: Bytes32
-    # The command's arguments after the program name.
+    # The command's arguments after the program name. For build: without the options that only change what it prints, each other option in one spelling.
     argv: tuple[bytes, ...]
     cwd: bytes
     # Sorted by name bytes, without session, output-neutral and handoff names.

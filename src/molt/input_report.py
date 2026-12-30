@@ -20,8 +20,9 @@ import os
 import stat
 import sys
 import threading
+from contextlib import contextmanager
 from enum import IntFlag, StrEnum
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping
 from importlib.util import source_from_cache
 from pathlib import Path
 from typing import (
@@ -196,7 +197,9 @@ class FactSink(Protocol):
 
     def directory(self, path: Path | str, token: StatToken | None) -> None: ...
 
-    def probe(self, path: Path | str, outcome: ProbeOutcome) -> None: ...
+    def probe(
+        self, path: Path | str, outcome: ProbeOutcome, *, exact: bool = False
+    ) -> None: ...
 
     def refuse(self, reason: str) -> None: ...
 
@@ -367,6 +370,17 @@ def _observe(entry: tuple[str, str]) -> None:
             _worker_log([WorkerFactKind.OBSERVED, kind, observed])
 
 
+@contextmanager
+def acquiring_artifact_lock(path: Path) -> Generator[None]:
+    """The shared lock uses a read-write descriptor without consuming bytes."""
+    previous = getattr(_READ_CAPTURE, "lock", None)
+    _READ_CAPTURE.lock = (os.fspath(path), _RECORDING_SESSION)
+    try:
+        yield
+    finally:
+        _READ_CAPTURE.lock = previous
+
+
 def _audit_hook(event: str, args: tuple[Any, ...]) -> None:
     if event not in _HOOK_EVENTS or (_SINK is None and _WORKER_LOG_DIR is None):
         return
@@ -384,6 +398,14 @@ def _audit_hook(event: str, args: tuple[Any, ...]) -> None:
                 flags
             ):
                 name = os.path.abspath(os.fsdecode(path))
+                if (
+                    _mode is None
+                    and flags & _O_RDWR
+                    and flags & os.O_CREAT
+                    and getattr(_READ_CAPTURE, "lock", None)
+                    == (name, _RECORDING_SESSION)
+                ):
+                    return
                 pending = getattr(_READ_CAPTURE, "pending", None)
                 if (
                     pending is not None
@@ -548,8 +570,10 @@ def _merge_worker_fact(sink: FactSink, entry: list[Any]) -> None:
         _, name, token = entry
         sink.directory(name, None if token is None else StatToken.from_payload(token))
     elif kind is WorkerFactKind.PROBE:
-        _, name, outcome = entry
-        sink.probe(name, None if outcome is None else (outcome[0], outcome[1]))
+        _, name, outcome, exact = entry
+        sink.probe(
+            name, None if outcome is None else (outcome[0], outcome[1]), exact=exact
+        )
     elif kind is WorkerFactKind.REFUSE:
         sink.refuse(entry[1])
     elif kind is WorkerFactKind.BUILD_OUTPUT:
@@ -605,12 +629,14 @@ def _report_file_fact(
         _worker_log([WorkerFactKind.FILE, os.fspath(path), token, sha256])
 
 
-def _report_probe_fact(path: Path | str, outcome: ProbeOutcome) -> None:
+def _report_probe_fact(
+    path: Path | str, outcome: ProbeOutcome, *, exact: bool = False
+) -> None:
     sink = _SINK
     if sink is not None:
-        sink.probe(path, outcome)
+        sink.probe(path, outcome, exact=exact)
     else:
-        _worker_log([WorkerFactKind.PROBE, os.fspath(path), outcome])
+        _worker_log([WorkerFactKind.PROBE, os.fspath(path), outcome, exact])
 
 
 class _ReadCapture:
@@ -912,12 +938,19 @@ def report_directory(path: Path | str) -> None:
         _worker_log([WorkerFactKind.DIRECTORY, os.fspath(path), token])
 
 
-def report_probe(path: Path | str) -> ProbeOutcome:
+def report_absent(path: Path | str, *, exact: bool) -> None:
+    """Retain an observed absence even when a new provider has since appeared."""
+    report_use(path, kind=WorkerFactKind.PROBE)
+    if active():
+        _report_probe_fact(path, None, exact=exact)
+
+
+def report_probe(path: Path | str, *, exact: bool = False) -> ProbeOutcome:
     report_use(path, kind=WorkerFactKind.PROBE)
     if not active():
         return None
     outcome = resolved_probe(path)
-    _report_probe_fact(path, outcome)
+    _report_probe_fact(path, outcome, exact=exact)
     return outcome
 
 

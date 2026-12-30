@@ -1,3 +1,4 @@
+use crate::backend_process::origin::EmittedArtifact;
 use molt_ir::backend_environment::BackendEnvironment;
 use std::io;
 use std::path::Path;
@@ -10,7 +11,7 @@ use molt_ir::code_slots::CodeSlotBindings;
 use molt_ir::ir::FunctionIrContractDigest;
 use serde::Serialize;
 
-use super::super::super::{NativeApplicationArtifactOptions, NativeApplicationArtifactResult};
+use super::super::super::NativeApplicationArtifactOptions;
 use crate::backend_process::shared_stdlib_cache::NativeObjectCache;
 
 /// All inputs consumed before constituent keys exist. Keep the unspecialized
@@ -109,9 +110,8 @@ impl ApplicationPlanRecord {
         pools: &molt_backend::tir::pipeline_cache::CompileThreadPools,
         cache: &NativeObjectCache,
         output_path: &Path,
-        function_count: usize,
         log_prefix: &str,
-    ) -> io::Result<Option<NativeApplicationArtifactResult>> {
+    ) -> io::Result<Option<EmittedArtifact>> {
         let Some(bytes) = self.store.get(&self.key) else {
             return Ok(None);
         };
@@ -137,9 +137,8 @@ impl ApplicationPlanRecord {
             "{log_prefix}: application archive plan reuse ({} objects, no terminal TIR preparation)",
             keys.len()
         );
-        Ok(Some(NativeApplicationArtifactResult {
-            function_count,
-            batch_count: keys.len(),
+        Ok(Some(EmittedArtifact {
+            standalone_key: None,
             codegen: crate::backend_process::origin::CodegenOrigin::NativeWorkers {
                 workers: origins,
             },

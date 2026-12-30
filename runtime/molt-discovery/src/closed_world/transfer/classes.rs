@@ -476,7 +476,7 @@ impl<'a> Evaluator<'a> {
     /// `class_result` through this scope's cache: the class body's captured
     /// bindings and the statement's arguments decide the creation.
     pub(super) fn class_creation(&mut self, results: &mut Results, definition: NodeId) -> ResultId {
-        let mut captures: Vec<((NodeId, LocalSymbol), ValueId)> = self
+        let mut captures: Vec<((NodeId, Var), ValueId)> = self
             .captures
             .iter()
             .filter(|((node, _), _)| *node == definition)

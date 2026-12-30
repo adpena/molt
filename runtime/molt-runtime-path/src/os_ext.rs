@@ -1783,20 +1783,15 @@ pub fn molt_os_dup2_attached_body(
         }
         #[cfg(windows)]
         {
-            use molt_runtime_platform::windows_abi::{HANDLE_FLAG_INHERIT, SetHandleInformation};
             if unsafe { libc::dup2(fd, fd2) } < 0 {
                 return os_err_bits(_py, std::io::Error::last_os_error(), "dup2");
             }
-            if !inheritable {
-                let handle = unsafe { libc::get_osfhandle(fd2) };
-                if handle == -1
-                    || unsafe { SetHandleInformation(handle as *mut _, HANDLE_FLAG_INHERIT, 0) }
-                        == 0
-                {
-                    let error = std::io::Error::last_os_error();
-                    unsafe { libc::close(fd2) };
-                    return os_err_bits(_py, error, "dup2");
-                }
+            if !inheritable
+                && let Err(error) =
+                    molt_runtime_platform::windows_abi::clear_descriptor_inheritance(fd2)
+            {
+                unsafe { libc::close(fd2) };
+                return os_err_bits(_py, error, "dup2");
             }
             // The Windows CRT returns zero on success.
             MoltObject::from_int(i64::from(fd2)).bits()

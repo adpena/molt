@@ -14,6 +14,7 @@ from molt.source_root import compiler_source_root
 from molt.exact_json import string_keyed_mapping
 from molt.file_hashing import _sha256_file
 from molt.cli.models import _ExternalNativeCallableExport
+from molt.cli.module_source import PythonSourceSnapshot
 from molt.native_target import _host_target_triple, resolve_native_target_spec
 from molt.python_module_names import (
     canonical_python_module_name,
@@ -191,6 +192,7 @@ def _manifest_support_file_payloads(
     field_name: str,
     root: Path,
     errors: list[str],
+    snapshots: dict[Path, PythonSourceSnapshot] | None = None,
 ) -> tuple[ExtensionSupportFile, ...]:
     if value is None:
         return ()
@@ -280,7 +282,12 @@ def _manifest_support_file_payloads(
         if rel_path in seen:
             errors.append(f"{label} duplicates support file {rel_path!r}")
             continue
-        actual_sha = _sha256_file(source_path).lower()
+        if snapshots is not None and source_path.suffix == ".py":
+            if source_path not in snapshots:
+                snapshots[source_path] = PythonSourceSnapshot.capture(source_path)
+            actual_sha = snapshots[source_path].sha256
+        else:
+            actual_sha = _sha256_file(source_path).lower()
         if expected_sha is not None and expected_sha != actual_sha:
             errors.append(
                 f"{label}.sha256 mismatch for {rel_path}: expected "

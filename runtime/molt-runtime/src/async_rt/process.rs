@@ -2127,6 +2127,7 @@ mod process_wait_state_tests {
 
     #[test]
     fn native_blocking_wait_observes_cancellation_predicate() {
+        let _transaction = crate::test_support::RuntimeTestTransaction::new();
         let state = process_state();
         let waiter = PtrSlot(std::ptr::dangling_mut::<u8>());
         assert!(matches!(
@@ -2157,6 +2158,7 @@ mod process_wait_state_tests {
 
     #[test]
     fn native_terminal_publish_wakes_blocking_wait_exactly_once() {
+        let _transaction = crate::test_support::RuntimeTestTransaction::new();
         let state = process_state();
         let waiter = PtrSlot(2usize as *mut u8);
         assert!(matches!(

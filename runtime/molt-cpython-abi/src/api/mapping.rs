@@ -110,6 +110,36 @@ pub(crate) unsafe fn dict_mutate(
     publish: Option<crate::hooks::DictPublishCallback>,
     context: *mut std::ffi::c_void,
 ) -> c_int {
+    unsafe {
+        dict_transaction(op, key, value, delete, |dict, key, value| {
+            (hooks_or_stubs().dict_mutate)(dict, key, value, delete as u8, publish, context)
+        })
+    }
+}
+
+/// `PyDict_SetItem` under a hash that the caller already has.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _PyDict_SetItem_KnownHash(
+    op: *mut PyObject,
+    key: *mut PyObject,
+    value: *mut PyObject,
+    hash: crate::abi_types::Py_hash_t,
+) -> c_int {
+    unsafe {
+        dict_transaction(op, key, value, false, |dict, key, value| {
+            (hooks_or_stubs().dict_set_with_hash)(dict, key, value, hash as i64)
+        })
+    }
+}
+
+/// Admit the operands, run one runtime mutation, and report its error once.
+unsafe fn dict_transaction(
+    op: *mut PyObject,
+    key: *mut PyObject,
+    value: *mut PyObject,
+    delete: bool,
+    mutate: impl FnOnce(u64, u64, u64) -> c_int,
+) -> c_int {
     if op.is_null() || key.is_null() || (!delete && value.is_null()) {
         bad_dict_argument();
         return -1;
@@ -146,17 +176,11 @@ pub(crate) unsafe fn dict_mutate(
         };
         Some(value)
     };
-    let h = hooks_or_stubs();
-    let rc = unsafe {
-        (h.dict_mutate)(
-            dict_bits,
-            key_value.bits(),
-            value_value.as_ref().map_or(0, RuntimeValue::bits),
-            delete as u8,
-            publish,
-            context,
-        )
-    };
+    let rc = mutate(
+        dict_bits,
+        key_value.bits(),
+        value_value.as_ref().map_or(0, RuntimeValue::bits),
+    );
     let had_error = crate::api::errors::transfer_runtime_pending_to_current();
     drop(key_value);
     drop(value_value);
@@ -771,6 +795,18 @@ pub unsafe extern "C" fn PyDict_Next(
     key: *mut *mut PyObject,
     value: *mut *mut PyObject,
 ) -> c_int {
+    unsafe { _PyDict_Next(op, pos, key, value, ptr::null_mut()) }
+}
+
+/// [`PyDict_Next`] that also gives the hash stored with the key.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _PyDict_Next(
+    op: *mut PyObject,
+    pos: *mut Py_ssize_t,
+    key: *mut *mut PyObject,
+    value: *mut *mut PyObject,
+    hash: *mut crate::abi_types::Py_hash_t,
+) -> c_int {
     if op.is_null() || pos.is_null() {
         return 0;
     }
@@ -785,12 +821,14 @@ pub unsafe extern "C" fn PyDict_Next(
     let mut cursor = index as usize;
     let mut key_bits = 0;
     let mut val_bits = 0;
+    let mut stored_hash = 0;
     if unsafe {
         (hooks_or_stubs().dict_next)(
             dict_bits,
             &raw mut cursor,
             &raw mut key_bits,
             &raw mut val_bits,
+            &raw mut stored_hash,
         )
     } != 1
     {
@@ -826,6 +864,9 @@ pub unsafe extern "C" fn PyDict_Next(
         }
         if !value.is_null() {
             *value = value_view;
+        }
+        if !hash.is_null() {
+            *hash = stored_hash as crate::abi_types::Py_hash_t;
         }
     }
     1

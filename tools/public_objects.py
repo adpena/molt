@@ -148,6 +148,22 @@ def _signature(row: dict, *, constructor: bool = False) -> PublicSignature:
 
 
 @dataclass(frozen=True)
+class PinnedClass:
+    """The pinned stdlib class statement that binds a runtime-owned class.
+
+    ``native`` maps each member that the runtime supplies to the differential
+    that compares it with CPython. The class statement stores every other
+    member. The member receipt is captured from the source, never typed here.
+    ``issued_early`` is false when a program gets the class only from the body
+    that has its functions.
+    """
+
+    module: str
+    native: dict[str, str]
+    issued_early: bool = True
+
+
+@dataclass(frozen=True)
 class PublicObjectIdentity:
     kind: PublicObjectKind
     name: str
@@ -167,6 +183,7 @@ class PublicObjectIdentity:
     min_python_minor: int = 12
     module_315: str | None = None
     publisher_315: str | None = None
+    pinned_class: PinnedClass | None = None
 
     @property
     def publication_bindings(self) -> tuple[str, ...]:
@@ -196,6 +213,41 @@ def load_builtin_type_names(path: Path = DECLARATIONS) -> dict[str, str]:
     return names
 
 
+DIFFERENTIALS = Path(__file__).resolve().parents[1] / "tests/differential"
+
+
+def _pinned_class(runtime: str, row: dict[str, object]) -> PinnedClass | None:
+    if "pinned_class" not in row:
+        return None
+    record = row["pinned_class"]
+    if not isinstance(record, dict) or set(record) - {"issued_early"} != {
+        "module",
+        "native",
+    }:
+        raise ValueError(f"{runtime}: pinned class requires its module and members")
+    module, native = record["module"], record["native"]
+    if (
+        row["kind"] != "type"
+        or not row.get("class_factory")
+        or "." in row["qualname"]
+        or row["bindings"] != [f"{module}.{row['qualname']}"]
+    ):
+        raise ValueError(
+            f"{runtime}: a pinned class is one top-level native type bound by its "
+            "own class statement"
+        )
+    if not isinstance(native, dict) or not native:
+        raise ValueError(f"{runtime}: pinned class names no native member")
+    for member, evidence in native.items():
+        path = DIFFERENTIALS / str(evidence)
+        if not path.is_file() or member not in path.read_text(encoding="utf-8"):
+            raise ValueError(
+                f"{runtime}: native member {member!r} needs a differential that "
+                f"reads it, got {evidence!r}"
+            )
+    return PinnedClass(module, native, record.get("issued_early", True))
+
+
 def load_public_objects(path: Path = DECLARATIONS) -> dict[str, PublicObjectIdentity]:
     with path.open("rb") as source:
         document = tomllib.load(source)
@@ -221,6 +273,7 @@ def load_public_objects(path: Path = DECLARATIONS) -> dict[str, PublicObjectIden
             "min_python_minor",
             "module_315",
             "publisher_315",
+            "pinned_class",
         }:
             raise ValueError(f"{runtime}: incomplete or unknown public identity field")
         if not runtime.isidentifier() or not runtime.startswith("molt_"):
@@ -295,6 +348,7 @@ def load_public_objects(path: Path = DECLARATIONS) -> dict[str, PublicObjectIden
             min_minor,
             row.get("module_315"),
             row.get("publisher_315"),
+            _pinned_class(runtime, row),
         )
         if identities[runtime].producer is PublicObjectProducer.COMPILED and (
             identities[runtime].kind is not PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD
@@ -319,7 +373,11 @@ def load_public_objects(path: Path = DECLARATIONS) -> dict[str, PublicObjectIden
             and not row.get("class_factory")
         ):
             raise ValueError(f"{runtime}: native type requires its class producer")
-        if row.get("class_factory") and not row.get("constructor"):
+        if (
+            row.get("class_factory")
+            and not row.get("constructor")
+            and "pinned_class" not in row
+        ):
             raise ValueError(f"{runtime}: native type requires its constructor")
         if "call" in row and row["kind"] != "builtin_function_or_method":
             raise ValueError(

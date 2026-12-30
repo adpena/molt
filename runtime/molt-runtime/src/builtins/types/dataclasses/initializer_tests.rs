@@ -47,8 +47,8 @@ fn initializer_globals_inherit_the_frame_and_preserve_an_explicit_override() {
 
         inc_ref_bits(py, frame_builtins.bits);
         crate::builtins::frames::frame_stack_push_owned(py, 0, 0, frame_builtins.bits);
-        let inherited_result = prepare_globals(py, globals.bits);
-        let explicit_result = prepare_globals(py, explicit.bits);
+        let inherited_result = crate::builtins::frames::bind_missing_builtins(py, globals.bits);
+        let explicit_result = crate::builtins::frames::bind_missing_builtins(py, explicit.bits);
         crate::builtins::frames::frame_stack_pop(py);
 
         assert!(inherited_result.is_ok() && explicit_result.is_ok());
@@ -74,6 +74,7 @@ fn native_initializer_observes_its_entry_and_captures_one_escaping_origin() {
         let class_name = text(py, b"NativeInitializerLocation").unwrap();
         let class =
             dc_result(py, crate::molt_class_new_attached_body(py, class_name.bits)).unwrap();
+        crate::molt_class_set_base_attached_body(py, class.bits, crate::builtin_classes(py).object);
         let receiver = text(py, b"dc_receiver").unwrap();
         let field = text(py, b"dc_value").unwrap();
         let capture = text(py, b"__dataclass_dflt_dc_value__").unwrap();

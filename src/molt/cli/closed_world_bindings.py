@@ -37,12 +37,13 @@ from functools import cached_property
 from typing import Any
 
 from molt.source_callable_bodies import (
+    describe_namespace_write,
     may_contain_operations,
     published_initializer_facts,
     published_facts,
 )
 from molt._intrinsic_symbols import INTRINSIC_DEFAULTS, INTRINSIC_SIGNATURES
-from molt.backend_protocol_generated import SourceKey
+from molt.backend_protocol_generated import OpenNamespaceWrite, SourceKey
 from molt._public_objects_generated import PUBLIC_DIRECT_CALL_BINDINGS
 from molt._wasm_abi_generated import WASM_NON_RUNTIME_CALLABLE_INTRINSICS
 from molt.compiler_analysis.python_import_redirects import ImportRedirects
@@ -151,6 +152,7 @@ class _BodyStore:
     line: int | None
     index: int
     class_stamps: tuple[_ClassStamp, ...] = ()
+    unconditional: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -313,8 +315,8 @@ class CallablePublication:
 @dataclass(frozen=True)
 class ModuleInitializerFacts:
     stores: dict[str, list[_BodyStore]]
-    deletes: set[str]
-    star: bool
+    deletes: Collection[str]
+    open_write: OpenNamespaceWrite | None
     # Value identities are scoped to their initializer function.
     builtins: dict[tuple[str, str], str]
     import_results: dict[tuple[str, str], str]
@@ -329,17 +331,15 @@ class ModuleInitializerFacts:
     # ``import p.m as m`` both read ``p.m`` -> ``"p.m"``. A candidate only;
     # ``ClosedWorldBinder._submodule_reason`` decides whether it holds.
     submodule_imports: dict[tuple[str, str], str] = field(default_factory=dict)
-    unconditional_stores: frozenset[tuple[str, int]] | None = None
 
     @cached_property
     def chain(self) -> InitChain:
         return InitChain(self.module, self.body, self.controls)
 
     def unconditional(self, store: _BodyStore) -> bool:
-        point = store.function, store.index
-        if self.unconditional_stores is not None:
-            return point in self.unconditional_stores
-        return self.chain.unconditional(point)
+        if store.unconditional is not None:
+            return store.unconditional
+        return self.chain.unconditional((store.function, store.index))
 
     def class_definition(self, store: _BodyStore) -> str | None:
         # A later stamp supersedes an earlier one only if its maker and
@@ -354,7 +354,7 @@ class ModuleInitializerFacts:
         return None
 
 
-_EMPTY_INITIALIZER = ModuleInitializerFacts({}, set(), False, {}, {}, {}, {}, "", ())
+_EMPTY_INITIALIZER = ModuleInitializerFacts({}, set(), None, {}, {}, {}, {}, "", ())
 
 
 def _intrinsic_result_candidates(
@@ -403,29 +403,31 @@ def summarize_module_initializer(
     if len(body) == 1 and (source := published_initializer_facts(body[0])) is not None:
         symbol = body[0]["name"]
         literal_producers: dict[tuple[str, str], Mapping[str, object]] = {}
-        unconditional: set[tuple[str, int]] = set()
         for store in source.stores:
             stores.setdefault(store.name, []).append(
-                _BodyStore(store.value, symbol, store.source_line, store.index, ())
+                _BodyStore(
+                    store.value,
+                    symbol,
+                    store.source_line,
+                    store.index,
+                    unconditional=store.unconditional,
+                )
             )
             if store.producer is not None:
                 literal_producers[symbol, store.value] = store.producer
-            if store.unconditional:
-                unconditional.add((symbol, store.index))
         return ModuleInitializerFacts(
             stores,
-            set(),
-            False,
+            source.deletes,
+            source.open_write,
             {},
             {},
             literal_producers,
             {},
             module,
             body,
-            unconditional_stores=frozenset(unconditional),
         )
     deletes: set[str] = set()
-    star = False
+    open_write: OpenNamespaceWrite | None = None
     builtins: dict[tuple[str, str], str] = {}
     imports: dict[tuple[str, str], str] = {}
     submodules: dict[tuple[str, str], str] = {}
@@ -487,7 +489,7 @@ def summarize_module_initializer(
                         _ClassStamp(definition, maker, index)
                     )
             elif kind is not None and "import_star" in kind:
-                star = True
+                open_write = "import_all"
             if len(args) < 2 or args[1] not in constants:
                 continue
             name = constants[args[1]]
@@ -509,7 +511,7 @@ def summarize_module_initializer(
     return ModuleInitializerFacts(
         stores,
         deletes,
-        star,
+        open_write,
         builtins,
         imports,
         producers,
@@ -554,8 +556,8 @@ class ClosedWorldBinder:
         if reason is not None:
             return f"{module}.{name} may be rebound: {reason}"
         body = self._body(module)
-        if body.star:
-            return f"{module}'s body star-imports, which may rebind {name}"
+        if body.open_write:
+            return f"{module}'s body {describe_namespace_write(body.open_write)}, which may rebind {name}"
         if name in body.deletes:
             return f"{module}'s body deletes {name}"
         rows = body.stores.get(name, [])
@@ -584,8 +586,8 @@ class ClosedWorldBinder:
         if reason is not None:
             return f"{parent}.{leaf} may be rebound: {reason}"
         body = self._body(parent)
-        if body.star:
-            return f"{parent}'s body star-imports, which may rebind {leaf}"
+        if body.open_write:
+            return f"{parent}'s body {describe_namespace_write(body.open_write)}, which may rebind {leaf}"
         if leaf in body.stores or leaf in body.deletes:
             return f"{parent}'s body binds {leaf} itself"
         return None
@@ -615,8 +617,10 @@ class ClosedWorldBinder:
         body = self._body(user)
         if binding in body.deletes:
             return Refused(f"{user} deletes {binding}")
-        if body.star:
-            return Refused(f"{user}'s body star-imports, which may rebind {binding}")
+        if body.open_write:
+            return Refused(
+                f"{user}'s body {describe_namespace_write(body.open_write)}, which may rebind {binding}"
+            )
         rows = body.stores.get(binding, [])
         if not rows:
             return Refused(f"{user}'s body never binds {binding}")
@@ -886,8 +890,8 @@ class ClosedWorldBinder:
         if reason is not None:
             return f"{module}.{name} may be rebound: {reason}"
         body = self._body(module)
-        if body.star:
-            return f"{module}'s body star-imports, which may rebind {name}"
+        if body.open_write:
+            return f"{module}'s body {describe_namespace_write(body.open_write)}, which may rebind {name}"
         if name in body.deletes:
             return f"{module}'s body deletes {name}"
         binding = _receiver_binding(attribute, defs, own_modules)

@@ -3,7 +3,7 @@ use molt_obj_model::python_version::PythonVersionInfo;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{
-    AtomicBool, AtomicPtr, AtomicU8, AtomicU64, AtomicUsize, Ordering as AtomicOrdering,
+    AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering as AtomicOrdering,
 };
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
@@ -105,6 +105,9 @@ fn ensure_debug_sigtrap_handler() {}
 pub(crate) struct SpecialCache {
     pub(crate) awaitable_await: AtomicU64,
     pub(crate) weakref_callback_descriptor: AtomicU64,
+    /// The code of each text that the build compiled for one `eval` or
+    /// `exec` call (`builtins/functions/text_calls.rs`).
+    pub(crate) text_table: AtomicU64,
     /// CPython 3.15 shares one `__dict__` and one `__weakref__` getset,
     /// declared on `object`, among every heap type that adds the capability.
     pub(crate) instance_dict_descriptor: AtomicU64,
@@ -226,9 +229,26 @@ impl Drop for StatefulLocalsLease<'_, '_> {
     }
 }
 
+/// What a weak reference object names.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum WeakLink {
+    Live(crate::object::gc::GcNode),
+    /// The referent is gone. A reference whose callback is due names the next
+    /// one that is due; `null` ends that queue.
+    Cleared {
+        next: PtrSlot,
+    },
+}
+
+impl WeakLink {
+    pub(crate) const DEAD: Self = Self::Cleared {
+        next: PtrSlot(std::ptr::null_mut()),
+    };
+}
+
 #[derive(Clone)]
 pub(crate) struct WeakRefEntry {
-    pub(crate) target: PtrSlot,
+    pub(crate) link: WeakLink,
     pub(crate) callback_bits: u64,
     pub(crate) container_cookie: Option<WeakContainerCookie>,
 }
@@ -264,6 +284,15 @@ impl ExitRegistry {
     }
 }
 
+impl WeakRefEntry {
+    pub(crate) fn target(&self) -> Option<crate::object::gc::GcNode> {
+        match self.link {
+            WeakLink::Live(target) => Some(target),
+            WeakLink::Cleared { .. } => None,
+        }
+    }
+}
+
 pub(crate) struct WeakBorrowEntry {
     pub(crate) generation: u64,
     pub(crate) borrowers: usize,
@@ -271,7 +300,9 @@ pub(crate) struct WeakBorrowEntry {
 
 pub(crate) struct WeakRefRegistry {
     pub(crate) by_ref: HashMap<PtrSlot, WeakRefEntry>,
-    pub(crate) by_target: HashMap<PtrSlot, Vec<PtrSlot>>,
+    /// A C object is keyed by its own address: its runtime wrapper can die and
+    /// be made again while the object lives.
+    pub(crate) by_target: HashMap<crate::object::gc::GcNode, Vec<PtrSlot>>,
     // Internal allocation-lifetime observation. These are not Python weakrefs:
     // public weakref admission, enumeration and callbacks use only by_ref/target.
     pub(crate) borrowed_targets: HashMap<PtrSlot, WeakBorrowEntry>,
@@ -299,6 +330,7 @@ impl SpecialCache {
         Self {
             awaitable_await: AtomicU64::new(0),
             weakref_callback_descriptor: AtomicU64::new(0),
+            text_table: AtomicU64::new(0),
             instance_dict_descriptor: AtomicU64::new(0),
             instance_weakref_descriptor: AtomicU64::new(0),
         }
@@ -396,6 +428,38 @@ fn next_runtime_serial() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The Python target that the compiled startup committed, as its
+/// `PY_VERSION_HEX`. Zero means that no target is committed. Each operation
+/// with a rule of one version reads it, so the read takes no lock.
+#[derive(Default)]
+pub(crate) struct TargetVersion(AtomicU32);
+
+impl TargetVersion {
+    #[inline]
+    pub(crate) fn get(&self) -> Option<PythonVersionInfo> {
+        PythonVersionInfo::from_hex(self.0.load(AtomicOrdering::Acquire))
+    }
+
+    /// Commit `info` once. Returns the committed target when there is one.
+    pub(crate) fn commit(&self, info: PythonVersionInfo) -> Option<PythonVersionInfo> {
+        self.0
+            .compare_exchange(
+                0,
+                info.hex(),
+                AtomicOrdering::AcqRel,
+                AtomicOrdering::Acquire,
+            )
+            .err()
+            .and_then(PythonVersionInfo::from_hex)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replace(&self, info: Option<PythonVersionInfo>) -> Option<PythonVersionInfo> {
+        let hex = info.map_or(0, PythonVersionInfo::hex);
+        PythonVersionInfo::from_hex(self.0.swap(hex, AtomicOrdering::AcqRel))
+    }
+}
+
 pub(crate) struct RuntimeState {
     policy: OnceLock<RuntimePolicy>,
     // Scoped to one cold replay, through shared worker cleanup.
@@ -414,7 +478,6 @@ pub(crate) struct RuntimeState {
     /// Unique across the process; never reused, unlike `identity`.
     serial: u64,
     pub(crate) gc: crate::object::gc::GcRuntimeState,
-    pub(crate) gc_running: AtomicBool,
     pub(crate) gc_last_failure: AtomicU8,
     /// CPython's interpreter `finalizing` fact (`sys.is_finalizing()`): set
     /// once the atexit phase has run, before module and root teardown, in
@@ -431,13 +494,13 @@ pub(crate) struct RuntimeState {
     /// Interpreter-owned canonical module dictionary with lazy compiled-module
     /// initialization/transaction metadata. Owned by builtins::module_table.
     pub(crate) module_table: OnceLock<crate::builtins::module_table::ModuleTable>,
-    pub(crate) intrinsic_registry_module: AtomicPtr<u8>,
+    pub(crate) intrinsic_functions: crate::intrinsics::registry::IntrinsicFunctions,
     /// Owned exception classes indexed by `ExcKind` code (slot 0 is invalid).
     pub(crate) exception_kind_slots: [AtomicU64; molt_obj_model::ExcKind::SLOTS],
     pub(crate) exceptions: ExceptionsRuntimeState,
     pub(crate) codec_error_handlers: Mutex<HashMap<String, u64>>,
     pub(crate) argv: Mutex<Vec<Vec<u8>>>,
-    pub(crate) sys_version_info: Mutex<Option<PythonVersionInfo>>,
+    pub(crate) sys_version_info: TargetVersion,
     pub(crate) hash_secret: OnceLock<HashSecret>,
     pub(crate) utf8_index_cache: Mutex<Utf8CacheStore>,
     pub(crate) utf8_count_cache: Vec<Mutex<Utf8CountCacheStore>>,
@@ -473,6 +536,7 @@ pub(crate) struct RuntimeState {
     pub(crate) io: IoRuntimeState,
     pub(crate) modules: ModulesRuntimeState,
     pub(crate) operator: OperatorRuntimeState,
+    pub(crate) collections: crate::builtins::collections::CollectionsRuntimeState,
     pub(crate) platform: PlatformRuntimeState,
     pub(crate) types: TypesRuntimeState,
     pub(crate) sys_ext: SysRuntimeState,
@@ -572,7 +636,6 @@ impl RuntimeState {
             reference_document: OnceLock::new(),
             recursion_limit: AtomicU64::new(super::recursion::DEFAULT_RECURSION_LIMIT as u64),
             gc: crate::object::gc::GcRuntimeState::new(pending_work.clone()),
-            gc_running: AtomicBool::new(false),
             gc_last_failure: AtomicU8::new(0),
             interpreter_finalizing: AtomicBool::new(false),
             builtin_classes: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
@@ -585,7 +648,7 @@ impl RuntimeState {
             interpreter_builtins: crate::builtins::module_table::InterpreterBuiltinsNamespace::new(
             ),
             module_table: OnceLock::new(),
-            intrinsic_registry_module: AtomicPtr::new(std::ptr::null_mut()),
+            intrinsic_functions: crate::intrinsics::registry::IntrinsicFunctions::new(),
             exception_kind_slots: [const { AtomicU64::new(0) }; molt_obj_model::ExcKind::SLOTS],
             exceptions: ExceptionsRuntimeState::new(),
             codec_error_handlers: Mutex::new({
@@ -605,7 +668,7 @@ impl RuntimeState {
                 handlers
             }),
             argv: Mutex::new(Vec::new()),
-            sys_version_info: Mutex::new(None),
+            sys_version_info: TargetVersion::default(),
             hash_secret: OnceLock::new(),
             utf8_index_cache: Mutex::new(Utf8CacheStore::new()),
             utf8_count_cache: build_utf8_count_cache(),
@@ -640,6 +703,7 @@ impl RuntimeState {
             io: IoRuntimeState::new(),
             modules: ModulesRuntimeState::new(),
             operator: OperatorRuntimeState::new(),
+            collections: Default::default(),
             platform: PlatformRuntimeState::new(),
             types: TypesRuntimeState::new(),
             sys_ext: SysRuntimeState::new(),
@@ -1877,13 +1941,6 @@ fn initialize_runtime_state(
     runtime_reset_for_init(gil.token(), state);
     trace_runtime_init("runtime_reset_for_init");
 
-    // Register synthetic _intrinsics module so stdlib .py files can import it.
-    {
-        let nested = GilGuard::new();
-        crate::intrinsics::registry::register_intrinsics_module(nested.token());
-    }
-    trace_runtime_init("intrinsics_registered");
-
     #[cfg(feature = "stdlib_serial")]
     molt_runtime_serial::bridge::init_vtable();
     trace_runtime_init("serial_vtable");
@@ -2326,10 +2383,7 @@ pub(crate) fn molt_runtime_reset_for_testing() {
     // `runtime_state_tls()`.
     clear_thread_runtime_state();
 
-    // Clear the intrinsic registry's one-shot flags so the next init can
-    // re-register intrinsics into a fresh builtins module.  Without this,
-    // BUILTINS_MODULE_PTR holds a dangling pointer to the destroyed module
-    // and the manifest publication state prevents re-setting the manifest.
+    // The next runtime registers its own application resolver.
     crate::intrinsics::registry::reset_for_testing();
 }
 

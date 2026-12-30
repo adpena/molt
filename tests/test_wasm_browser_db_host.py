@@ -475,6 +475,7 @@ try {{ host.run(); }} finally {{ host.dispose(); }}
         server.shutdown()
 
 
+@pytest.mark.slow
 def test_browser_host_direct_mode_run_bootstraps_split_runtime_once(
     tmp_path: Path,
 ) -> None:
@@ -695,6 +696,7 @@ try {{ host.run(); }} finally {{ host.dispose(); }}
         server.shutdown()
 
 
+@pytest.mark.slow
 def test_browser_host_direct_mode_can_invoke_export_with_host_args(
     tmp_path: Path,
 ) -> None:
@@ -850,6 +852,7 @@ console.log(JSON.stringify(result));
         server.shutdown()
 
 
+@pytest.mark.slow
 def test_browser_host_direct_mode_can_invoke_export_with_host_args_split_runtime(
     tmp_path: Path,
 ) -> None:
@@ -1042,6 +1045,7 @@ console.log(JSON.stringify(result));
         server.shutdown()
 
 
+@pytest.mark.slow
 def test_browser_host_direct_mode_scalar_and_none_results_do_not_poison_next_export(
     tmp_path: Path,
 ) -> None:
@@ -1274,6 +1278,7 @@ try {{ host.run(); }} finally {{ host.dispose(); }}
         server.shutdown()
 
 
+@pytest.mark.slow
 def test_browser_direct_run_wasm_import_os_name(tmp_path: Path) -> None:
     if shutil.which("node") is None:
         pytest.skip("node is required for browser direct-mode os.name test")
@@ -1331,6 +1336,7 @@ def test_browser_direct_run_wasm_import_os_name(tmp_path: Path) -> None:
     ]
 
 
+@pytest.mark.slow
 def test_browser_direct_run_wasm_bool_or_call_result(tmp_path: Path) -> None:
     if shutil.which("node") is None:
         pytest.skip("node is required for browser direct-mode bool-or test")
@@ -1399,6 +1405,7 @@ def test_browser_direct_run_wasm_bool_or_call_result(tmp_path: Path) -> None:
     ]
 
 
+@pytest.mark.slow
 def test_browser_direct_run_wasm_namedtuple_replace(tmp_path: Path) -> None:
     if shutil.which("node") is None:
         pytest.skip("node is required for browser direct-mode namedtuple test")

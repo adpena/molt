@@ -2778,13 +2778,14 @@ def _source_extension_required_c_api_by_object(
         filtered_required: list[str] = []
         project_generated_required: list[str] = []
         for symbol in required:
-            status = scan_surface.status_for(symbol)
-            if status == "missing" and _matches_project_generated_c_api_prefix(
-                symbol, generated_prefixes
+            status = scan_surface.link_status_for(symbol)
+            if (
+                status == "missing"
+                and scan_surface.status_for(symbol) == "missing"
+                and _matches_project_generated_c_api_prefix(symbol, generated_prefixes)
             ):
                 project_generated_required.append(symbol)
                 continue
-            status = scan_surface.link_status_for(symbol)
             filtered_required.append(symbol)
             if status == "missing":
                 missing.add(symbol)

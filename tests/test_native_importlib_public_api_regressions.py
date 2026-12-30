@@ -87,7 +87,8 @@ def test_native_importlib_public_api_validation_matches_cpython(
 
 def test_native_importlib_discovery_preserves_capability_policy(tmp_path: Path) -> None:
     # CPython 3.12's _resolve_name('', package, 1) returns package; importing
-    # that name then calls finders. Denial is Molt policy, not CPython absence.
+    # that name then calls finders. A denied path entry holds no module, as an
+    # unreadable one does in CPython; the audit log names the denial.
     source = """import importlib
 import importlib.machinery
 import sys
@@ -101,8 +102,6 @@ try:
     importlib.import_module('.', missing)
 except ImportError as exc:
     print('import-error', type(exc).__name__, str(exc))
-except PermissionError as exc:
-    print('permission-error', type(exc).__name__, str(exc))
 print('missing-unpublished', missing not in sys.modules)
 
 # The same name must import from the public cache without host discovery.
@@ -161,13 +160,8 @@ print('cache-hit', importlib.import_module('.', missing) is cached)
         )
         assert run.returncode == 0, policy + run.stdout + run.stderr
         missing = "_molt_public_import_policy_absent_39c5b8"
-        discovery = (
-            f"import-error ModuleNotFoundError No module named '{missing}'"
-            if allowed
-            else "permission-error PermissionError missing [fs.read] capabilities for 'os.stat'"
-        )
         assert run.stdout.splitlines() == [
-            discovery,
+            f"import-error ModuleNotFoundError No module named '{missing}'",
             "missing-unpublished True",
             "cache-hit True",
         ], policy + run.stdout + run.stderr
@@ -420,8 +414,9 @@ show_error('hook-key-error', lambda: importlib.util.find_spec('_molt_hf297_hook_
 print('hook-error-calls', len(hook_error_calls), len(later_hook_calls))
 print('hook-error-uncached', 'molt://hook-error' not in sys.path_importer_cache)
 
-# Admission applies to the selected public spec, not just the provisional
-# callback result. The uncreated extension path must never be inspected.
+# The spec of the published module wins over the finder's, as in CPython. A
+# search reads no extension file, so it needs no capability. The load of the
+# file fails.
 selected_name = '_molt_hf297_selected_extension'
 selected = types.ModuleType(selected_name)
 extension_path = '/__molt_hf297_uncreated_extension__.so'
@@ -441,6 +436,10 @@ class PublishingExtensionFinder:
 
 sys.meta_path[:] = [PublishingExtensionFinder()]
 show_error('selected-extension', lambda: importlib.util.find_spec(selected_name))
+try:
+    importlib.util.module_from_spec(selected_spec)
+except ImportError as error:
+    print('selected-extension-load', type(error).__name__)
 print('selected-extension-cache', sys.modules[selected_name] is selected,
       selected.__spec__ is selected_spec)
 """
@@ -495,7 +494,8 @@ print('selected-extension-cache', sys.modules[selected_name] is selected,
         "hook-key-error KeyError 'path-hook-body'",
         "hook-error-calls 1 0",
         "hook-error-uncached True",
-        "selected-extension PermissionError missing [fs.read] capabilities for 'importlib.spec.extension'",
+        "selected-extension no-error",
+        "selected-extension-load ImportError",
         "selected-extension-cache True True",
     ]
 
@@ -505,9 +505,9 @@ def test_native_importlib_raw_filesystem_finders_obey_capability_policy(
 ) -> None:
     import zipfile
 
-    # CPython independently finds these actual local files through both raw
-    # finders. PermissionError is Molt policy; a named stdlib spelling must
-    # require the same authority as an otherwise unknown source filename.
+    # CPython finds these local files through both raw finders. Without fs.read
+    # each finder answers as CPython does for a directory it may not read; a
+    # named stdlib spelling needs the same authority as an unknown filename.
     source = """import importlib.machinery
 import os.path
 import sys
@@ -524,17 +524,13 @@ sys.path[:] = [entry]
 for kind in ('file', 'path'):
     for fullname in ('math', '_molt_hf297_disk_module'):
         sys.path_importer_cache.clear()
-        try:
-            if kind == 'file':
-                finder = importlib.machinery.FileFinder(entry, details)
-                spec = finder.find_spec(fullname)
-            else:
-                spec = importlib.machinery.PathFinder.find_spec(fullname, [entry])
-        except PermissionError as exc:
-            print(kind, fullname, type(exc).__name__, str(exc))
+        if kind == 'file':
+            finder = importlib.machinery.FileFinder(entry, details)
+            spec = finder.find_spec(fullname)
         else:
-            print(kind, fullname, 'source', spec is not None,
-                  spec is not None and spec.origin == os.path.join(entry, fullname + '.py'))
+            spec = importlib.machinery.PathFinder.find_spec(fullname, [entry])
+        print(kind, fullname, 'source', spec is not None,
+              spec is not None and spec.origin == os.path.join(entry, fullname + '.py'))
 
 # Exercise actual default archive admission before later directory/custom hooks.
 archive = os.path.join(entry, 'cache.zip', 'app.zip')
@@ -553,8 +549,6 @@ for label, path, expected_prefix in (
 ):
     try:
         importer = zipimport.zipimporter(path)
-    except PermissionError as exc:
-        print(label, type(exc).__name__, str(exc))
     except zipimport.ZipImportError as exc:
         print(label, type(exc).__name__)
     else:
@@ -597,13 +591,9 @@ for label, path, name, origin in (
     ('zip-invalid-path', invalid_entry, fallback_name, 'hook://invalid-archive'),
 ):
     sys.path_importer_cache.clear()
-    try:
-        spec = importlib.machinery.PathFinder.find_spec(name, [path])
-    except PermissionError as exc:
-        print(label, type(exc).__name__, str(exc))
-    else:
-        print(label, 'spec', spec is not None,
-              spec is not None and spec.origin == origin)
+    spec = importlib.machinery.PathFinder.find_spec(name, [path])
+    print(label, 'spec', spec is not None,
+          spec is not None and spec.origin == origin)
 print('zip-fallback-hooks', len(fallback_calls))
 print('zip-modules-unpublished', archive_name not in sys.modules,
       directory_name not in sys.modules, fallback_name not in sys.modules)
@@ -633,18 +623,18 @@ print('zip-modules-unpublished', archive_name not in sys.modules,
         (
             "allow = []\n",
             [
-                "file math PermissionError missing [fs.read] capabilities for 'importlib.filefinder.find_spec'",
-                "file _molt_hf297_disk_module PermissionError missing [fs.read] capabilities for 'importlib.filefinder.find_spec'",
-                "path math PermissionError missing [fs.read] capabilities for 'os.stat'",
-                "path _molt_hf297_disk_module PermissionError missing [fs.read] capabilities for 'os.stat'",
-                "zip-archive PermissionError missing [fs.read] capabilities for 'importlib.zip.archive_path'",
-                "zip-prefix PermissionError missing [fs.read] capabilities for 'importlib.zip.archive_path'",
-                "zip-directory PermissionError missing [fs.read] capabilities for 'importlib.zip.archive_path'",
-                "zip-invalid PermissionError missing [fs.read] capabilities for 'importlib.zip.archive_path'",
-                "zip-path PermissionError missing [fs.read] capabilities for 'importlib.zip.archive_path'",
-                "zip-directory-path PermissionError missing [fs.read] capabilities for 'importlib.zip.archive_path'",
-                "zip-invalid-path PermissionError missing [fs.read] capabilities for 'importlib.zip.archive_path'",
-                "zip-fallback-hooks 0",
+                "file math source False False",
+                "file _molt_hf297_disk_module source False False",
+                "path math source False False",
+                "path _molt_hf297_disk_module source False False",
+                "zip-archive ZipImportError",
+                "zip-prefix ZipImportError",
+                "zip-directory ZipImportError",
+                "zip-invalid ZipImportError",
+                "zip-path spec False False",
+                "zip-directory-path spec False False",
+                "zip-invalid-path spec True True",
+                "zip-fallback-hooks 1",
                 "zip-modules-unpublished True True True",
             ],
         ),
@@ -720,12 +710,12 @@ print('default-finders',
 print('initially-absent', '_molt_catalog_pkg' not in sys.modules,
       '_molt_catalog_pkg.child' not in sys.modules)
 spec = importlib.util.find_spec('_molt_catalog_pkg')
-print('package-spec', spec.name, spec.loader is importlib.machinery._MOLT_LOADER,
+print('package-spec', spec.name, type(spec.loader).__name__,
       bool(spec.submodule_search_locations))
 print('description-unpublished', '_molt_catalog_pkg' not in sys.modules)
 child_spec = importlib.util.find_spec('_molt_catalog_pkg.child')
 print('child-spec', child_spec.name,
-      child_spec.loader is importlib.machinery._MOLT_LOADER,
+      type(child_spec.loader).__name__,
       child_spec.submodule_search_locations is None)
 print('parent-ready', sys.modules['_molt_catalog_pkg'].value == 297)
 print('child-unpublished', '_molt_catalog_pkg.child' not in sys.modules)
@@ -761,10 +751,10 @@ print('child-ready', _molt_catalog_pkg.child.value == 298)
         "package-metadata True",
         "default-finders True True",
         "initially-absent True True",
-        "package-spec _molt_catalog_pkg True True",
+        "package-spec _molt_catalog_pkg BuiltinImporter True",
         "description-unpublished True",
         "package-exec",
-        "child-spec _molt_catalog_pkg.child True True",
+        "child-spec _molt_catalog_pkg.child BuiltinImporter True",
         "parent-ready True",
         "child-unpublished True",
         "child-exec",

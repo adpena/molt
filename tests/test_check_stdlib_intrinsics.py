@@ -1,5 +1,6 @@
 from __future__ import annotations
 from molt.python_interpreter import readonly_bytecode_arguments
+from molt.stdlib_intrinsic_policy import import_site_unresolved
 
 import json
 import sys
@@ -209,6 +210,67 @@ def test_runtime_boundary_is_enforced_for_both_source_roots(
     assert "Line 3: Importing the host molt compiler package" in output
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
+def test_lazy_client_cycle_needs_a_read_of_that_alias(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    audit = check_stdlib_intrinsics
+    overlay = tmp_path / "providers"
+    overlay.mkdir()
+    monkeypatch.setattr(audit, "STDLIB_ROOT", overlay)
+    paths = {
+        "_pair": overlay / "_pair.py",
+        "pkg": tmp_path / "__init__.py",
+        "pkg.live": tmp_path / "live.py",
+        "pkg.client": tmp_path / "client.py",
+    }
+    paths["pkg"].touch()
+    paths["pkg.live"].touch()
+    paths["pkg.client"].write_text("from _pair import value\n", encoding="utf-8")
+    target = audit._parse_target_python_version("3.15")
+    for body, expected in (
+        ("value = used", False),
+        ("other = None\nvalue = other", False),
+        ("value = other", True),
+    ):
+        paths["_pair"].write_text(
+            "lazy from pkg import live as used, client as other\n" + body + "\n",
+            encoding="utf-8",
+        )
+        cycles, unread = audit._provider_cycles(paths, target)
+        assert not unread
+        assert ("_pair" in cycles) is expected
+
+    paths["_pair"].write_text("import pkg.live\n", encoding="utf-8")
+    paths["pkg"].write_text("__all__ = ['client']\n", encoding="utf-8")
+    for body in (
+        "if cond: __package__ = 'other'\nelse: __package__ = None\nclass C:\n    from . import client\n",
+        "from importlib import import_module\nclass C:\n    x = import_module('.client', __package__)\n",
+        "class C:\n    x = [__import__('client', globals(), level=1) for _ in (0,)]\n",
+        "import importlib\nimportlib.import_module('.client' if flag else user(), 'pkg')\n",
+        "__import__('pkg', fromlist=('client', other))\n",
+        "__import__('pkg', fromlist=('*', other))\n",
+        "if cond: __package__ = 'pkg.live'\nfrom . import *\n",
+    ):
+        paths["pkg.live"].write_text(body, encoding="utf-8")
+        cycles, unread = audit._provider_cycles(paths, target)
+        assert not unread
+        assert cycles["_pair"].client == "pkg.client", body
+    paths["pkg.live"].write_text("import pkg\n", encoding="utf-8")
+    assert not audit._provider_cycles(paths, target)[0]
+    paths["pkg"].write_text("__all__ = []\n", encoding="utf-8")
+    paths["pkg.live"].write_text(
+        "import pkg\npkg.__all__ = ['client']\nfrom pkg import *\n", encoding="utf-8"
+    )
+    with pytest.raises(audit.UnresolvedStaticImportError, match="pkg.live.*pkg"):
+        audit._provider_cycles(paths, target)
+    paths["pkg.live"].write_text("from pkg import *\n", encoding="utf-8")
+    for text in ("__all__ = choose()\n", "broken(\n"):
+        paths["pkg"].write_text(text, encoding="utf-8")
+        with pytest.raises(audit.UnresolvedStaticImportError, match="pkg.live.*pkg"):
+            audit._provider_cycles(paths, target)
+
+
 @pytest.mark.parametrize(
     ("provider", "listed", "code"),
     [
@@ -216,6 +278,8 @@ def test_runtime_boundary_is_enforced_for_both_source_roots(
         ("import between", False, "provider-cycles"),
         ("from pair import value", True, None),
         ("def late():\n    import pair", False, None),
+        ("def load():\n    import pair\nload()", False, "provider-cycles"),
+        ("def load():\n    __import__('pair')\nload()", False, "provider-cycles"),
         ("value = 1", True, "stale-provider-cycles"),
     ],
 )
@@ -447,14 +511,14 @@ def _stub_source(name: str) -> str:
 
 
 def _seed_intrinsic_loader(stdlib_root: Path) -> None:
-    # Model the real required-loader boundary: only the injected native lookup
-    # can supply a callable; absent or invalid providers fail closed. These are
+    # Model the real required-loader boundary: only the host registry can
+    # supply a callable; absent or invalid providers fail closed. These are
     # source-policy fixtures, not evidence of native provider execution.
     stdlib_root.mkdir(parents=True, exist_ok=True)
     (stdlib_root / "_intrinsics.py").write_text(
+        "import builtins\n"
         "def require_intrinsic(name, namespace=None):\n"
-        "    lookup = globals().get('_molt_intrinsic_lookup')\n"
-        "    value = lookup(name) if callable(lookup) else None\n"
+        "    value = getattr(builtins, '_molt_intrinsics', {}).get(name)\n"
         "    if not callable(value):\n"
         "        raise RuntimeError('missing required intrinsic: ' + name)\n"
         "    return value\n",
@@ -512,13 +576,13 @@ def _configure_required_top_level(module, monkeypatch, stdlib_root: Path) -> Non
                 required_submodules.add(sub_name)
     monkeypatch.setattr(
         module,
-        "_load_required_top_level_stdlib",
-        lambda: (frozenset(required_modules), frozenset(required_packages)),
-    )
-    monkeypatch.setattr(
-        module,
-        "_load_required_stdlib_submodules",
-        lambda: (frozenset(required_submodules), frozenset(required_subpackages)),
+        "_load_required_stdlib",
+        lambda: module._RequiredStdlib(
+            frozenset(required_modules),
+            frozenset(required_packages),
+            frozenset(required_submodules),
+            frozenset(required_subpackages),
+        ),
     )
     monkeypatch.setattr(
         module,
@@ -788,8 +852,6 @@ def test_manifest_evaluation_failure_replaces_stale_report(
 @pytest.mark.parametrize(
     "loader",
     [
-        "_load_required_top_level_stdlib",
-        "_load_required_stdlib_submodules",
         "_load_fully_covered_stdlib_modules",
         "_load_full_coverage_required_intrinsics",
     ],
@@ -800,10 +862,44 @@ def test_all_manifest_loaders_normalize_evaluation_errors(
     module = check_stdlib_intrinsics
     manifest = tmp_path / "broken_manifest.py"
     manifest.write_text("BROKEN = UNDEFINED\n", encoding="utf-8")
-    monkeypatch.setattr(module, "STDLIB_UNION_BASELINE", manifest)
-    args = () if loader.startswith("_load_required_") else (manifest,)
     with pytest.raises(RuntimeError, match="failed to evaluate.*NameError"):
-        getattr(module, loader)(*args)
+        getattr(module, loader)(manifest)
+
+
+@pytest.mark.parametrize(
+    ("names", "packages"), [("modules", "packages"), ("submodules", "subpackages")]
+)
+def test_invalid_coverage_inventory_cannot_publish_success(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    names: str,
+    packages: str,
+) -> None:
+    module = check_stdlib_intrinsics
+    data = json.loads(module.STDLIB_UNION_BASELINE.read_bytes())
+    path = tmp_path / "baseline.json"
+    report = tmp_path / "audit.json"
+    doc = tmp_path / "audit.md"
+    doc.write_text("prior", encoding="utf-8")
+    monkeypatch.setattr(module, "STDLIB_UNION_BASELINE", path)
+    monkeypatch.setattr(module, "AUDIT_DOC", doc)
+    monkeypatch.setattr(
+        sys, "argv", ["audit", "--update-doc", "--json-out", str(report)]
+    )
+    for field, values in (
+        ("versions", data["versions"][:-1]),
+        (names, []),
+        (names, [*data[names], data[names][0]]),
+        (names, [None]),
+        (packages, ["absent_package"]),
+    ):
+        path.write_text(json.dumps({**data, field: values}), encoding="utf-8")
+        report.write_text('{"ok":true}', encoding="utf-8")
+        assert module.main() == 1
+        payload = json.loads(report.read_bytes())
+        assert payload["ok"] is False and payload["analysis_complete"] is False
+        assert "stdlib module baseline" in payload["diagnostics"][0]["messages"][0]
+        assert doc.read_text(encoding="utf-8") == "prior"
 
 
 def test_report_publication_failure_is_not_a_success(
@@ -1300,13 +1396,10 @@ def test_top_level_union_gate_rejects_missing_entries(
 
     monkeypatch.setattr(
         module,
-        "_load_required_top_level_stdlib",
-        lambda: (frozenset({"alpha", "beta"}), frozenset()),
-    )
-    monkeypatch.setattr(
-        module,
-        "_load_required_stdlib_submodules",
-        lambda: (frozenset(), frozenset()),
+        "_load_required_stdlib",
+        lambda: module._RequiredStdlib(
+            frozenset({"alpha", "beta"}), frozenset(), frozenset(), frozenset()
+        ),
     )
     _disable_full_coverage_contract(module, monkeypatch)
     monkeypatch.setattr(module, "STDLIB_ROOT", stdlib_root)
@@ -1336,10 +1429,9 @@ def _run_union_gate(
     sub: frozenset[str],
 ) -> int:
     monkeypatch.setattr(
-        module, "_load_required_top_level_stdlib", lambda: (top, frozenset())
-    )
-    monkeypatch.setattr(
-        module, "_load_required_stdlib_submodules", lambda: (sub, frozenset())
+        module,
+        "_load_required_stdlib",
+        lambda: module._RequiredStdlib(top, frozenset(), sub, frozenset()),
     )
     _disable_full_coverage_contract(module, monkeypatch)
     monkeypatch.setattr(module, "AUDIT_DOC", tmp_path / "audit.md")
@@ -1409,13 +1501,10 @@ def test_top_level_union_gate_rejects_module_package_collision(
 
     monkeypatch.setattr(
         module,
-        "_load_required_top_level_stdlib",
-        lambda: (frozenset({"alpha"}), frozenset({"alpha"})),
-    )
-    monkeypatch.setattr(
-        module,
-        "_load_required_stdlib_submodules",
-        lambda: (frozenset(), frozenset()),
+        "_load_required_stdlib",
+        lambda: module._RequiredStdlib(
+            frozenset({"alpha"}), frozenset({"alpha"}), frozenset(), frozenset()
+        ),
     )
     _disable_full_coverage_contract(module, monkeypatch)
     monkeypatch.setattr(module, "STDLIB_ROOT", stdlib_root)
@@ -1447,13 +1536,10 @@ def test_top_level_union_gate_rejects_package_kind_mismatch(
 
     monkeypatch.setattr(
         module,
-        "_load_required_top_level_stdlib",
-        lambda: (frozenset({"xml"}), frozenset({"xml"})),
-    )
-    monkeypatch.setattr(
-        module,
-        "_load_required_stdlib_submodules",
-        lambda: (frozenset(), frozenset()),
+        "_load_required_stdlib",
+        lambda: module._RequiredStdlib(
+            frozenset({"xml"}), frozenset({"xml"}), frozenset(), frozenset()
+        ),
     )
     _disable_full_coverage_contract(module, monkeypatch)
     monkeypatch.setattr(module, "STDLIB_ROOT", stdlib_root)
@@ -1485,13 +1571,13 @@ def test_submodule_union_gate_rejects_missing_entries(
 
     monkeypatch.setattr(
         module,
-        "_load_required_top_level_stdlib",
-        lambda: (frozenset({"alpha"}), frozenset({"alpha"})),
-    )
-    monkeypatch.setattr(
-        module,
-        "_load_required_stdlib_submodules",
-        lambda: (frozenset({"alpha.beta", "alpha.gamma"}), frozenset({"alpha"})),
+        "_load_required_stdlib",
+        lambda: module._RequiredStdlib(
+            frozenset({"alpha"}),
+            frozenset({"alpha"}),
+            frozenset({"alpha.beta", "alpha.gamma"}),
+            frozenset({"alpha"}),
+        ),
     )
     _disable_full_coverage_contract(module, monkeypatch)
     monkeypatch.setattr(module, "STDLIB_ROOT", stdlib_root)
@@ -1523,13 +1609,13 @@ def test_submodule_union_gate_rejects_subpackage_kind_mismatch(
 
     monkeypatch.setattr(
         module,
-        "_load_required_top_level_stdlib",
-        lambda: (frozenset({"alpha"}), frozenset({"alpha"})),
-    )
-    monkeypatch.setattr(
-        module,
-        "_load_required_stdlib_submodules",
-        lambda: (frozenset({"alpha.beta"}), frozenset({"alpha.beta"})),
+        "_load_required_stdlib",
+        lambda: module._RequiredStdlib(
+            frozenset({"alpha"}),
+            frozenset({"alpha"}),
+            frozenset({"alpha.beta"}),
+            frozenset({"alpha.beta"}),
+        ),
     )
     _disable_full_coverage_contract(module, monkeypatch)
     monkeypatch.setattr(module, "STDLIB_ROOT", stdlib_root)
@@ -1905,7 +1991,8 @@ def test_source_inventory_keeps_named_queries_across_possible_import_redirects(
     ]
     assert {site.request.name for site in sites} == names
     assert all(
-        site.owner_plan.modules == (site.request.name,) and not site.unresolved
+        site.owner_plan.modules == (site.request.name,)
+        and not import_site_unresolved(site)
         for site in sites
     )
     assert not names.intersection(classification.statuses)
@@ -1946,7 +2033,8 @@ def test_source_inventory_distinguishes_absent_unknown_and_implemented_providers
     )
     if provider == "opaque":
         assert any(
-            site.unresolved for site in classification.import_evidence["provider"].sites
+            import_site_unresolved(site)
+            for site in classification.import_evidence["provider"].sites
         )
     elif provider == "missing-child":
         assert "pkg.missing" in _inventory_owners(classification)
@@ -2105,7 +2193,7 @@ def test_package_star_source_inventory_preserves_actual_import_names_and_unknown
         package_name
     }
     if imported_names[1] not in evidence.proven_modules:
-        assert any(site.unresolved for site in evidence.sites)
+        assert any(import_site_unresolved(site) for site in evidence.sites)
     else:
         assert evidence.proven_modules == set(imported_names)
     assert classification.statuses[imported_names[1]] == (
@@ -2400,7 +2488,7 @@ def test_unknown_package_exports_are_not_absent_exports(tmp_path, declaration):
         target_python=module._DEFAULT_TARGET_PYTHON_VERSION,
     )
     [site] = classification.import_evidence["consumer"].sites
-    assert site.unresolved and site.plan.requires_runtime
+    assert import_site_unresolved(site) and site.plan.requires_runtime
 
 
 @pytest.mark.parametrize("invoke", [False, True])

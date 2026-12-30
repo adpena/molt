@@ -26,6 +26,13 @@ extern PyObject * PyObject_Bytes(PyObject *object);
 extern PyObject * PyObject_Format(PyObject *object, PyObject *spec);
 extern PyObject * PyObject_Dir(PyObject *object);
 
+extern int PyWeakref_Check(PyObject *object);
+extern PyObject * PyWeakref_NewRef(PyObject *object, PyObject *callback);
+extern PyObject * PyWeakref_NewProxy(PyObject *object, PyObject *callback);
+extern int PyWeakref_GetRef(PyObject *reference, PyObject **object);
+extern PyObject * PyWeakref_GetObject(PyObject *reference);
+extern void PyObject_ClearWeakRefs(PyObject *object);
+
 extern Py_ssize_t PyUnicode_GetLength(PyObject *object);
 extern int PyUnicode_IS_ASCII(PyObject *object);
 /* CPython inquiry macros also accept pointers to concrete Unicode objects. */

@@ -880,7 +880,7 @@ impl ImportPolicy {
             result
         } else {
             let super::modules::ModuleImportOutcome::Imported(module) =
-                super::modules::module_import_attempt(absolute.bits()).map_err(|_| ())?
+                super::modules::from_import_child_attempt(absolute.bits()).map_err(|_| ())?
             else {
                 return Ok(None);
             };

@@ -58,7 +58,6 @@ fn main() {
         Verdict::Hit(hit) => serde_json::json!({
             "hit": true,
             "consumer": bytes(&hit.consumer),
-            "quiet": hit.quiet,
             "use_stamp": hit.use_stamp.as_deref().map(bytes),
         }),
         Verdict::Miss(miss) => serde_json::json!({

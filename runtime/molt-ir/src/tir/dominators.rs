@@ -13,7 +13,7 @@ use super::blocks::{BlockId, Terminator, TirBlock};
 use super::function::TirFunction;
 use super::op_kinds_generated::{
     ExceptionRegionNestingRole, kind_to_opcode_table, opcode_exception_region_nesting_role_table,
-    opcode_is_exception_transfer_edge_table,
+    opcode_is_exception_transfer_edge_table, opcode_publishes_resume_state_table,
 };
 use super::ops::{OpCode, TirOp};
 
@@ -267,12 +267,12 @@ pub fn build_pred_map_with(
     policy: CfgEdgePolicy,
 ) -> HashMap<BlockId, Vec<BlockId>> {
     let mut pred_map: HashMap<BlockId, Vec<BlockId>> = HashMap::default();
-    for &bid in func.blocks.keys() {
+    for bid in func.block_ids() {
         pred_map.entry(bid).or_default();
     }
     let label_to_block = exception_label_to_block(func);
     let mut successors = Vec::new();
-    for (&bid, block) in &func.blocks {
+    for (bid, block) in func.block_entries() {
         successors.clear();
         append_block_successors(block, &label_to_block, policy, &mut successors);
         for succ in &successors {
@@ -327,17 +327,17 @@ fn reverse_postorder_from_roots_with(
     roots: impl IntoIterator<Item = BlockId>,
     policy: CfgEdgePolicy,
 ) -> Vec<BlockId> {
-    let mut visited = HashSet::with_capacity_and_hasher(func.blocks.len(), Default::default());
+    let mut visited = HashSet::with_capacity_and_hasher(func.block_count(), Default::default());
     let label_to_block = exception_label_to_block(func);
-    super::traversal::reverse_postorder_by(roots, func.blocks.len(), |bid, output| {
-        let Some(block) = func.blocks.get(&bid) else {
+    super::traversal::reverse_postorder_by(roots, func.block_count(), |bid, output| {
+        let Some(block) = func.get_block(bid) else {
             return false;
         };
         if !visited.insert(bid) {
             return false;
         }
         append_block_successors(block, &label_to_block, policy, output);
-        output.retain(|next| func.blocks.contains_key(next) && !visited.contains(next));
+        output.retain(|next| func.contains_block(*next) && !visited.contains(next));
         true
     })
 }
@@ -345,6 +345,59 @@ fn reverse_postorder_from_roots_with(
 /// The executable full-CFG order used by backend lowering.
 pub fn executable_reverse_postorder(func: &TirFunction) -> Vec<BlockId> {
     reverse_postorder_with(func, CfgEdgePolicy::Full)
+}
+
+/// The executable blocks that one activation can run more than once: every
+/// block of a cycle, reducible or not.
+///
+/// A suspension ends the invocation and not the activation, so the block it
+/// resumes at follows it here. No CFG edge says so: a loop that suspends on
+/// each path is no cycle of the CFG, and one that suspends on some paths has a
+/// second entry, so it is no natural loop.
+pub fn repeated_blocks(func: &TirFunction) -> HashSet<BlockId> {
+    let order = executable_reverse_postorder(func);
+    let positions: HashMap<BlockId, usize> = order
+        .iter()
+        .enumerate()
+        .map(|(position, &block)| (block, position))
+        .collect();
+    let mut resumes: HashMap<i64, BlockId> = HashMap::default();
+    for &block in &order {
+        if let Terminator::StateDispatch { cases, .. } = &func.block(block).terminator {
+            resumes.extend(cases.iter().map(|&(state, target, _)| (state, target)));
+        }
+    }
+    let label_to_block = exception_label_to_block(func);
+    let mut targets = Vec::new();
+    let successors: Vec<Vec<usize>> = order
+        .iter()
+        .map(|block| {
+            let block = func.block(*block);
+            targets.clear();
+            append_block_successors(block, &label_to_block, CfgEdgePolicy::Full, &mut targets);
+            targets.extend(
+                block
+                    .ops
+                    .iter()
+                    .filter(|op| opcode_publishes_resume_state_table(op.opcode))
+                    .filter_map(TirOp::resume_state)
+                    .filter_map(|state| resumes.get(&state).copied()),
+            );
+            targets
+                .iter()
+                .filter_map(|target| positions.get(target).copied())
+                .collect()
+        })
+        .collect();
+    let mut repeated = HashSet::default();
+    IndexedDominance::compute_observing_cycles(
+        &successors,
+        0,
+        Some(&mut |position| {
+            repeated.insert(order[position]);
+        }),
+    );
+    repeated
 }
 
 // ---------------------------------------------------------------------------
@@ -569,7 +622,7 @@ pub fn collect_loop_blocks(
     // Every consumer (optimization, drop placement and WASM layout) needs the
     // same header-dominated body under the supplied CFG policy. An absent or
     // unreachable header therefore has no body either.
-    loop_blocks.retain(|bid| func.blocks.contains_key(bid) && tree.dominates(header_bid, *bid));
+    loop_blocks.retain(|bid| func.contains_block(*bid) && tree.dominates(header_bid, *bid));
     loop_blocks
 }
 
@@ -590,23 +643,20 @@ mod tests {
         let header = func.fresh_block();
         let latch = func.fresh_block();
         let dead_feeder = func.fresh_block();
-        func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::Branch {
+        func.block_mut(func.entry_block).terminator = Terminator::Branch {
             target: header,
             args: vec![],
         };
         for (id, target) in [(header, latch), (latch, header), (dead_feeder, latch)] {
-            func.blocks.insert(
+            func.insert_block(TirBlock {
                 id,
-                TirBlock {
-                    id,
+                args: vec![],
+                ops: vec![],
+                terminator: Terminator::Branch {
+                    target,
                     args: vec![],
-                    ops: vec![],
-                    terminator: Terminator::Branch {
-                        target,
-                        args: vec![],
-                    },
                 },
-            );
+            });
         }
         for policy in [CfgEdgePolicy::Full, CfgEdgePolicy::TerminatorOnly] {
             let preds = build_pred_map_with(&func, policy);
@@ -629,7 +679,7 @@ mod tests {
             TirType::None,
             crate::FunctionReturnAbi::Void,
         );
-        func.blocks.clear();
+        func.clear_blocks();
         for policy in [CfgEdgePolicy::Full, CfgEdgePolicy::TerminatorOnly] {
             let preds = build_pred_map_with(&func, policy);
             let tree = compute_dominator_tree_with(&func, &preds, policy);
@@ -655,7 +705,7 @@ mod tests {
             crate::FunctionReturnAbi::Void,
         );
         let missing = BlockId(99);
-        func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::Branch {
+        func.block_mut(func.entry_block).terminator = Terminator::Branch {
             target: missing,
             args: vec![],
         };
@@ -696,7 +746,7 @@ mod tests {
             crate::FunctionReturnAbi::Void,
         );
         {
-            let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+            let entry = func.block_mut(func.entry_block);
             entry.terminator = Terminator::Return { values: vec![] };
         }
         let pred_map = build_pred_map(&func);
@@ -717,35 +767,29 @@ mod tests {
         let bb2 = func.fresh_block();
 
         {
-            let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+            let entry = func.block_mut(func.entry_block);
             entry.terminator = Terminator::Branch {
                 target: bb1,
                 args: vec![],
             };
         }
 
-        func.blocks.insert(
-            bb1,
-            TirBlock {
-                id: bb1,
+        func.insert_block(TirBlock {
+            id: bb1,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Branch {
+                target: bb2,
                 args: vec![],
-                ops: vec![],
-                terminator: Terminator::Branch {
-                    target: bb2,
-                    args: vec![],
-                },
             },
-        );
+        });
 
-        func.blocks.insert(
-            bb2,
-            TirBlock {
-                id: bb2,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+        func.insert_block(TirBlock {
+            id: bb2,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Return { values: vec![] },
+        });
 
         let pred_map = build_pred_map(&func);
         let tree = compute_dominator_tree(&func, &pred_map);
@@ -772,7 +816,7 @@ mod tests {
 
         // Entry has a ConstBool to use as condition.
         {
-            let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+            let entry = func.block_mut(func.entry_block);
             entry
                 .ops
                 .push(crate::tir::ops::TirOp::const_bool(true, cond));
@@ -785,41 +829,32 @@ mod tests {
             };
         }
 
-        func.blocks.insert(
-            bb1,
-            TirBlock {
-                id: bb1,
+        func.insert_block(TirBlock {
+            id: bb1,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Branch {
+                target: bb3,
                 args: vec![],
-                ops: vec![],
-                terminator: Terminator::Branch {
-                    target: bb3,
-                    args: vec![],
-                },
             },
-        );
+        });
 
-        func.blocks.insert(
-            bb2,
-            TirBlock {
-                id: bb2,
+        func.insert_block(TirBlock {
+            id: bb2,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Branch {
+                target: bb3,
                 args: vec![],
-                ops: vec![],
-                terminator: Terminator::Branch {
-                    target: bb3,
-                    args: vec![],
-                },
             },
-        );
+        });
 
-        func.blocks.insert(
-            bb3,
-            TirBlock {
-                id: bb3,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+        func.insert_block(TirBlock {
+            id: bb3,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Return { values: vec![] },
+        });
 
         let pred_map = build_pred_map(&func);
         let tree = compute_dominator_tree(&func, &pred_map);
@@ -846,10 +881,10 @@ mod tests {
         );
         let normal = func.fresh_block();
         let handler = func.fresh_block();
-        let entry_arg = func.blocks[&func.entry_block].args[0].id;
+        let entry_arg = func.block(func.entry_block).args[0].id;
 
         {
-            let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+            let entry = func.block_mut(func.entry_block);
             entry.ops.push(
                 TirOp::new(OpCode::CheckException, vec![entry_arg], vec![])
                     .with_exception_label(100),
@@ -860,28 +895,22 @@ mod tests {
             };
         }
 
-        func.blocks.insert(
-            normal,
-            TirBlock {
-                id: normal,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+        func.insert_block(TirBlock {
+            id: normal,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Return { values: vec![] },
+        });
         let handler_arg = func.fresh_value();
-        func.blocks.insert(
-            handler,
-            TirBlock {
-                id: handler,
-                args: vec![TirValue {
-                    id: handler_arg,
-                    ty: TirType::DynBox,
-                }],
-                ops: vec![],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+        func.insert_block(TirBlock {
+            id: handler,
+            args: vec![TirValue {
+                id: handler_arg,
+                ty: TirType::DynBox,
+            }],
+            ops: vec![],
+            terminator: Terminator::Return { values: vec![] },
+        });
         func.label_id_map.insert(handler.0, 100);
 
         let pred_map = build_pred_map(&func);
@@ -924,7 +953,7 @@ mod tests {
         let handler = func.fresh_block();
 
         {
-            let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+            let entry = func.block_mut(func.entry_block);
             entry
                 .ops
                 .push(TirOp::new(OpCode::TryEnd, vec![], vec![]).with_exception_label(200));
@@ -934,28 +963,22 @@ mod tests {
             };
         }
 
-        func.blocks.insert(
-            normal,
-            TirBlock {
-                id: normal,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
-        func.blocks.insert(
-            handler,
-            TirBlock {
-                id: handler,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+        func.insert_block(TirBlock {
+            id: normal,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Return { values: vec![] },
+        });
+        func.insert_block(TirBlock {
+            id: handler,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Return { values: vec![] },
+        });
         func.label_id_map.insert(handler.0, 200);
 
         let label_to_block = exception_label_to_block(&func);
-        let entry = &func.blocks[&func.entry_block];
+        let entry = func.block(func.entry_block);
         assert!(exception_successors(entry, &label_to_block).is_empty());
 
         let full_reach = executable_reachable_blocks(&func);

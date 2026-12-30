@@ -220,6 +220,9 @@ primitive_operator_effect_cases = [
 #   - refcount_balance_inc_opcodes / refcount_balance_dec_opcodes -
 #                  opcode-role facts for reference-count balance accounting.
 #                  Rendered as one exhaustive role table for refcount_elim.rs.
+#   - resume_state_publisher_opcodes - ops that set the state their activation
+#                  resumes at. dominators.rs reads it to follow a suspension to
+#                  the block it resumes at.
 #   - lowered_state_machine_body_opcodes - body-op half of
 #                  TirFunction::has_state_machine. StateDispatch terminators
 #                  are the other half, so this remains distinct from the broad
@@ -1268,6 +1271,16 @@ lowered_state_machine_body_opcodes = [
     "StateYield",
 ]
 
+# resume_state_publisher_opcodes: ops that set the state their activation
+# resumes at, so the block of that state follows the op's own block. The
+# block markers name the same state and set nothing. TaskWait registers the
+# sleeping task after the StateSet of its own block and carries no state.
+resume_state_publisher_opcodes = [
+    "StateSet",
+    "StateTransition",
+    "StateYield",
+]
+
 # drop_insertion_return_deferral_barrier_opcodes: explicit ownership rails that
 # make a touched finalizer-sensitive root ineligible for return-boundary
 # deferral. IncRef/DecRef/Free already encode an RC/free transition at that
@@ -1637,6 +1650,9 @@ alias_code_free_read_opcodes = ["Index"]
 
 # A value rooted in another owner, with no independent reference credit.
 ownership_held_view_opcodes = ["StaticCellLoad", "FunctionClosure", "ProbeInlineField"]
+
+# Held views whose owner keeps the object for the rest of the program.
+ownership_program_view_opcodes = ["StaticCellLoad"]
 
 # TIR-only operands that can name a compiled function without a wire kind.
 late_compiled_function_reference_opcodes = ["DirectCall", "CodeIs", "StringLiteralCellReady"]
@@ -2071,7 +2087,9 @@ classifier_transparent_alias = [
 # copy_kind_is_binding_view: the result borrows a binding its frame's home owns
 # (a store's view of its operand, a load's view of the home), valid until the
 # slot's next write. Never an owner: no release, no phi retain on any arc, a
-# retain where it is returned or adopted (frame-slot-custody COORDINATION P2).
+# retain where it is adopted (frame-slot-custody COORDINATION P2). A heap view
+# has no reference to give a caller, so DropInsertion refuses its return, from
+# a body that owns its frame and from one with an Inherited context alike.
 classifier_binding_view = [
     "frame_home_cell",
     "frame_home_load",

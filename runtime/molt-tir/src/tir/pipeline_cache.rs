@@ -544,6 +544,21 @@ impl CompileThreadPools {
         self.pool(tir_optimization_cpu_thread_limit(environment))
     }
 
+    /// Run independent work at the admitted memory and CPU width. A
+    /// singleton never creates a pool. Preserve input order in either case.
+    pub fn map_admitted<T: Sync, O: Send>(
+        &self,
+        plan: TirOptimizationResourcePlan,
+        items: &[T],
+        work: impl Fn(&T) -> O + Sync + Send,
+    ) -> Vec<O> {
+        if plan.threads <= 1 || items.len() <= 1 {
+            return items.iter().map(work).collect();
+        }
+        self.pool(plan.threads)
+            .install(|| items.par_iter().map(work).collect())
+    }
+
     /// Map independently on the owner's compiler pool, keeping input order.
     /// A blocking item holds one slot of the current request's CPU limit.
     pub fn map<I, O>(
@@ -804,7 +819,7 @@ where
         let mut cache_prefix =
             preparation_key_prefix(options.cache_flavor, &cached_tir_custody.target_contract);
         if retain_local_inputs {
-            cache_prefix.field(b"archive-local-answer", b"summary-v1");
+            cache_prefix.field(b"archive-local-answer", b"summary-v2");
         }
         if defer_native_preparation {
             cache_prefix.field(
@@ -872,13 +887,13 @@ where
                             // A fixed-width fired set ends every entry.
                             let (payload, fired) = payload.split_last_chunk::<8>()?;
                             let fired = PassSet::from_bits(u64::from_le_bytes(*fired))?;
-                            let (wire, summary) = if retain_local_inputs {
-                                // A fixed-width offset ends the local cache record.
-                                // Only the prefix is canonical TIR wire.
+                            let (wire, summary_bytes) = if retain_local_inputs {
+                                // Split the envelope without opening the summary. A withdrawn
+                                // callee can refuse the whole entry from its relocation prefix.
                                 let (record, offset) = payload.split_last_chunk::<8>()?;
                                 let offset = usize::try_from(u64::from_le_bytes(*offset)).ok()?;
                                 let (wire, summary) = record.split_at_checked(offset)?;
-                                (wire, Some(rmp_serde::from_slice(summary).ok()?))
+                                (wire, Some(summary))
                             } else {
                                 (payload, None)
                             };
@@ -886,12 +901,17 @@ where
                                 super::serialize::deserialize_tir_function(wire, &|symbol| {
                                     symbol_ids.get(symbol).copied()
                                 })?;
-                            Some((
-                                body,
-                                fired,
-                                summary
-                                    .map(|facts| LocalTirAnswer::of_wire(wire).with_summary(facts)),
-                            ))
+                            let answer = if let Some(bytes) = summary_bytes {
+                                let facts: LocalFunctionSummary =
+                                    rmp_serde::from_slice(bytes).ok()?;
+                                if !facts.valid_call_positions(&body) {
+                                    return None;
+                                }
+                                Some(LocalTirAnswer::of_wire(wire).with_summary(facts))
+                            } else {
+                                None
+                            };
+                            Some((body, fired, answer))
                         },
                         |indices, read| {
                             if indices.len() <= 1 {
@@ -929,6 +949,11 @@ where
                 admission_time += start.elapsed();
             }
 
+            // Hits already passed ABI validation and transferred custody.
+            // An empty wave would only submit a no-op to the worker pool.
+            if misses.is_empty() {
+                continue;
+            }
             let (ordinary_wave, archive_waves) = if batch_native_admission {
                 (
                     None,
@@ -947,7 +972,7 @@ where
                 .into_iter()
                 .chain(archive_waves.into_iter().flatten())
             {
-                optimization_waves += usize::from(!misses.is_empty());
+                optimization_waves += 1;
                 uncached_count += misses.len();
                 let authored_ops = if batch_native_admission {
                     misses.iter().map(|input| input.authored_ops).sum::<usize>()
@@ -962,9 +987,7 @@ where
                     .iter()
                     .filter(|input| addressed_bodies.contains_key(&input.id))
                     .count();
-                if let Some(prefix) = options.progress_prefix
-                    && !misses.is_empty()
-                {
+                if let Some(prefix) = options.progress_prefix {
                     if ordinary_batch_count == 1 {
                         eprintln!(
                             "{prefix}: TIR optimizing {} uncached functions with {} worker(s)",
@@ -1037,42 +1060,42 @@ where
                         "optimized TIR must preserve the authored function return ABI"
                     );
                     let name = &func_ir.name;
-                    let mut bytes =
-                        super::serialize::serialize_tir_function(&output.tir_func, &table)
-                            .unwrap_or_else(|error| {
-                                panic!(
-                                    "cached TIR serialization failed for '{}': {error}",
-                                    output.tir_func.name
-                                )
-                            });
-                    let local_answer = summary.map(|summary| {
-                        let answer = LocalTirAnswer::of_wire(&bytes);
-                        let offset = bytes.len() as u64;
-                        rmp_serde::encode::write_named(&mut bytes, &summary)
-                            .expect("local TIR summary serialization");
-                        bytes.extend_from_slice(&offset.to_le_bytes());
-                        answer.with_summary(summary)
-                    });
-                    bytes.extend_from_slice(&output.fired.bits().to_le_bytes());
-                    if let Some(Err(error)) = tir_cache
-                        .as_mut()
-                        .map(|cache| cache.put(&output.content_hash, &bytes))
-                    {
-                        match error {
-                            CompilationCacheWriteError::Integrity(error) => {
-                                panic!(
-                                    "persistent TIR cache rejected artifact for '{}': {error}",
-                                    name
-                                )
-                            }
-                            CompilationCacheWriteError::Unavailable(error) => {
-                                eprintln!(
-                                    "MOLT_CACHE: TIR cache unavailable for '{}': {error}",
-                                    name
-                                );
+                    let local_answer = tir_cache.as_mut().and_then(|cache| {
+                        let mut bytes =
+                            super::serialize::serialize_tir_function(&output.tir_func, &table)
+                                .unwrap_or_else(|error| {
+                                    panic!(
+                                        "cached TIR serialization failed for '{}': {error}",
+                                        output.tir_func.name
+                                    )
+                                });
+                        let local_answer = summary.map(|summary| {
+                            let answer = LocalTirAnswer::of_wire(&bytes);
+                            let offset = bytes.len() as u64;
+                            rmp_serde::encode::write_named(&mut bytes, &summary)
+                                .expect("local TIR summary serialization");
+                            bytes.extend_from_slice(&offset.to_le_bytes());
+                            answer.with_summary(summary)
+                        });
+                        bytes.extend_from_slice(&output.fired.bits().to_le_bytes());
+                        if let Err(error) = cache.put_owned(&output.content_hash, bytes) {
+                            match error {
+                                CompilationCacheWriteError::Integrity(error) => {
+                                    panic!(
+                                        "persistent TIR cache rejected artifact for '{}': {error}",
+                                        name
+                                    )
+                                }
+                                CompilationCacheWriteError::Unavailable(error) => {
+                                    eprintln!(
+                                        "MOLT_CACHE: TIR cache unavailable for '{}': {error}",
+                                        name
+                                    );
+                                }
                             }
                         }
-                    }
+                        local_answer
+                    });
                     cached_tir_custody.insert(
                         output.id,
                         output.tir_func,
@@ -1831,7 +1854,11 @@ mod tests {
             );
             assert!(run.cached_tir.archive_local_inputs.is_none());
             let table = molt_ir::FunctionTable::of(source);
-            let reused = typed.archive_bodies.len();
+            let origins = typed
+                .archive_bodies
+                .values()
+                .map(ArchiveTerminalBody::origin)
+                .collect::<Vec<_>>();
             let bodies = typed
                 .functions
                 .into_iter()
@@ -1847,19 +1874,23 @@ mod tests {
                 })
                 .collect::<Vec<_>>();
             assert!(typed.archive_bodies.is_empty());
-            (run.uncached_count, reused, bodies)
+            (run.uncached_count, origins, bodies)
         };
-        let (cold_misses, cold_reused, cold) = finish(&source, true);
+        use super::super::drop_phase::TerminalWireOrigin::{Published, Restored};
+        let (cold_misses, cold_origins, cold) = finish(&source, true);
         assert_eq!(cold_misses, 2);
-        assert_eq!(cold_reused, 0);
-        assert_eq!(finish(&source, true), (0, 2, cold.clone()));
+        assert_eq!(cold_origins, [Published, Published]);
+        assert_eq!(
+            finish(&source, true),
+            (0, vec![Restored, Restored], cold.clone())
+        );
         source[0].ops[0].value = Some(43);
-        let (edit_misses, edit_reused, edit) = finish(&source, true);
+        let (edit_misses, edit_origins, edit) = finish(&source, true);
         assert_eq!(edit_misses, 1);
-        assert_eq!(edit_reused, 1);
+        assert_eq!(edit_origins, [Published, Restored]);
         assert_ne!(edit[0], cold[0]);
         assert_eq!(edit[1], cold[1]);
-        assert_eq!(finish(&source, false), (2, 0, edit));
+        assert_eq!(finish(&source, false), (2, vec![], edit));
         let _ = std::fs::remove_dir_all(root);
     }
 

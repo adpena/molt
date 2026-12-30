@@ -325,6 +325,22 @@ pub(crate) fn is_cached_small_int_handle(bits: u64) -> bool {
         .is_some_and(|value| (CPYTHON_LONG_SMALL_MIN..=CPYTHON_LONG_SMALL_MAX).contains(&value))
 }
 
+/// True when the type word of `op` is `base` or a subtype of it.
+///
+/// The exact comparison reads the word but not what it points to. Private
+/// storage has no type there, so the hierarchy walk asks admission first.
+#[inline]
+unsafe fn has_layout_of(op: *mut PyObject, base: *mut crate::abi_types::PyTypeObject) -> bool {
+    if op.is_null() {
+        return false;
+    }
+    if std::ptr::eq(unsafe { (*op).ob_type }, base) {
+        return true;
+    }
+    let ob_type = unsafe { crate::bridge::object_type(op) };
+    !ob_type.is_null() && unsafe { crate::api::typeobj::PyType_IsSubtype(ob_type, base) } != 0
+}
+
 /// True when `op` carries the public CPython long layout directly.
 ///
 /// Molt numeric carriers, bool singletons, and foreign int subclasses all own
@@ -332,34 +348,16 @@ pub(crate) fn is_cached_small_int_handle(bits: u64) -> bool {
 /// consulting the bridge maps; generic managed views use `MoltManaged_Type`
 /// and therefore cannot enter this path.
 pub(crate) unsafe fn has_layout_long(op: *mut PyObject) -> bool {
-    if op.is_null() {
-        return false;
-    }
-    let ob_type = unsafe { (*op).ob_type };
-    if ob_type.is_null() {
-        return false;
-    }
-    std::ptr::eq(ob_type, &raw const crate::abi_types::PyLong_Type)
-        || std::ptr::eq(ob_type, &raw const crate::abi_types::PyBool_Type)
-        || unsafe {
-            crate::api::typeobj::PyType_IsSubtype(ob_type, &raw mut crate::abi_types::PyLong_Type)
-                != 0
-        }
+    let is_bool = !op.is_null()
+        && std::ptr::eq(
+            unsafe { (*op).ob_type },
+            &raw const crate::abi_types::PyBool_Type,
+        );
+    is_bool || unsafe { has_layout_of(op, &raw mut crate::abi_types::PyLong_Type) }
 }
 
 unsafe fn has_layout_float(op: *mut PyObject) -> bool {
-    if op.is_null() {
-        return false;
-    }
-    let ob_type = unsafe { (*op).ob_type };
-    if ob_type.is_null() {
-        return false;
-    }
-    std::ptr::eq(ob_type, &raw const crate::abi_types::PyFloat_Type)
-        || unsafe {
-            crate::api::typeobj::PyType_IsSubtype(ob_type, &raw mut crate::abi_types::PyFloat_Type)
-                != 0
-        }
+    unsafe { has_layout_of(op, &raw mut crate::abi_types::PyFloat_Type) }
 }
 
 unsafe fn layout_float_value(op: *mut PyObject) -> Option<f64> {
@@ -373,20 +371,7 @@ unsafe fn layout_float_value(op: *mut PyObject) -> Option<f64> {
 }
 
 unsafe fn has_layout_complex(op: *mut PyObject) -> bool {
-    if op.is_null() {
-        return false;
-    }
-    let ob_type = unsafe { (*op).ob_type };
-    if ob_type.is_null() {
-        return false;
-    }
-    std::ptr::eq(ob_type, &raw const crate::abi_types::PyComplex_Type)
-        || unsafe {
-            crate::api::typeobj::PyType_IsSubtype(
-                ob_type,
-                &raw mut crate::abi_types::PyComplex_Type,
-            ) != 0
-        }
+    unsafe { has_layout_of(op, &raw mut crate::abi_types::PyComplex_Type) }
 }
 
 unsafe fn layout_complex_value(op: *mut PyObject) -> Option<Py_complex> {
@@ -496,11 +481,10 @@ unsafe fn layout_long_as_byte_array(
     n: usize,
     little_endian: c_int,
     is_signed: c_int,
-) -> c_int {
+) -> Result<(), &'static std::ffi::CStr> {
     let sign = tag.sign.as_number();
     if sign < 0 && is_signed == 0 {
-        set_long_overflow_msg(c"can't convert negative int to unsigned");
-        return -1;
+        return Err(c"can't convert negative int to unsigned");
     }
     let width = n.saturating_mul(8);
     if n != 0 {
@@ -555,10 +539,9 @@ unsafe fn layout_long_as_byte_array(
             || (num_bits == width && unsafe { layout_long_magnitude_is_power_of_two(op, tag) })
     };
     if fits {
-        0
+        Ok(())
     } else {
-        set_long_overflow();
-        -1
+        Err(c"int too big to convert")
     }
 }
 
@@ -594,7 +577,10 @@ pub(crate) unsafe fn copy_layout_long_to_exact(op: *mut PyObject) -> *mut PyObje
         return ptr::null_mut();
     }
     bytes.resize(width, 0);
-    if unsafe { layout_long_as_byte_array(op, tag, bytes.as_mut_ptr(), width, 1, 1) } != 0 {
+    if let Err(overflow) =
+        unsafe { layout_long_as_byte_array(op, tag, bytes.as_mut_ptr(), width, 1, 1) }
+    {
+        set_long_overflow_msg(overflow);
         return ptr::null_mut();
     }
     unsafe { _PyLong_FromByteArray(bytes.as_ptr(), width, 1, 1) }
@@ -919,6 +905,18 @@ unsafe fn set_digit_limit_error(limit: usize, digits: usize) {
             message.as_ptr(),
         )
     };
+}
+
+/// The cached zero, borrowed.
+#[unsafe(no_mangle)]
+pub extern "C" fn _PyLong_GetZero() -> *mut PyObject {
+    cached_small_int_ptr(0).expect("zero is in the small integer cache")
+}
+
+/// The cached one, borrowed.
+#[unsafe(no_mangle)]
+pub extern "C" fn _PyLong_GetOne() -> *mut PyObject {
+    cached_small_int_ptr(1).expect("one is in the small integer cache")
 }
 
 #[unsafe(no_mangle)]
@@ -1685,12 +1683,10 @@ unsafe fn layout_long_as_native_bytes(
         bits.saturating_add(1).div_ceil(8).max(1)
     };
     if n_bytes != 0 {
-        let rc = unsafe {
+        // A short buffer keeps the low bytes; the result reports the full width.
+        let _ = unsafe {
             layout_long_as_byte_array(op, tag, buffer.cast(), n_bytes as usize, little as c_int, 1)
         };
-        if rc != 0 {
-            unsafe { crate::api::errors::PyErr_Clear() };
-        }
     }
     native_bytes_width_result(required)
 }
@@ -1801,18 +1797,10 @@ pub unsafe extern "C" fn PyLong_AsInt(op: *mut PyObject) -> c_int {
     unsafe { _PyLong_AsInt(op) }
 }
 
-fn set_long_overflow() {
-    unsafe {
-        crate::api::errors::PyErr_SetString(
-            (&raw mut crate::abi_types::PyExc_OverflowError).cast::<crate::abi_types::PyObject>(),
-            c"int too big to convert".as_ptr(),
-        );
-    }
-}
-
 /// CPython fixed-width integer byte export. Magnitude overflow writes the low
 /// requested bytes before raising; unsigned-negative refusal leaves output
 /// untouched. Reads use canonical physical digits without runtime conversion.
+/// The header passes `with_exceptions` for the versions before 3.13.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _PyLong_AsByteArray(
     v: *mut crate::abi_types::PyLongObject,
@@ -1820,13 +1808,14 @@ pub unsafe extern "C" fn _PyLong_AsByteArray(
     n: usize,
     little_endian: c_int,
     is_signed: c_int,
+    with_exceptions: c_int,
 ) -> c_int {
     if v.is_null() || (bytes.is_null() && n != 0) {
         unsafe { crate::api::errors::PyErr_BadInternalCall() };
         return -1;
     }
     if let Some(tag) = unsafe { layout_long_shape(v.cast::<PyObject>()) } {
-        return unsafe {
+        let exported = unsafe {
             layout_long_as_byte_array(
                 v.cast::<PyObject>(),
                 tag,
@@ -1835,6 +1824,15 @@ pub unsafe extern "C" fn _PyLong_AsByteArray(
                 little_endian,
                 is_signed,
             )
+        };
+        return match exported {
+            Ok(()) => 0,
+            Err(overflow) => {
+                if with_exceptions != 0 {
+                    set_long_overflow_msg(overflow);
+                }
+                -1
+            }
         };
     }
     if crate::bridge::admit_reference(v.cast()) {
@@ -2861,8 +2859,19 @@ pub unsafe extern "C" fn PyNumber_Check(op: *mut PyObject) -> c_int {
     {
         return 1;
     }
-    if unsafe { has_layout_long(op) || has_layout_float(op) || has_layout_complex(op) } {
-        return 1;
+    // The comparisons above follow no pointer. The rest does.
+    let tp = unsafe { crate::bridge::object_type(op) };
+    if tp.is_null() {
+        return 0;
+    }
+    for base in [
+        &raw mut crate::abi_types::PyLong_Type,
+        &raw mut crate::abi_types::PyFloat_Type,
+        &raw mut crate::abi_types::PyComplex_Type,
+    ] {
+        if unsafe { crate::api::typeobj::PyType_IsSubtype(tp, base) } != 0 {
+            return 1;
+        }
     }
     // Membership is sufficient for classification; observing a value would
     // needlessly adopt fresh carriers or commit mutable payloads.
@@ -2877,10 +2886,6 @@ pub unsafe extern "C" fn PyNumber_Check(op: *mut PyObject) -> c_int {
                 Err(_) => return 0,
             }
         }
-        return 0;
-    }
-    let tp = unsafe { (*op).ob_type };
-    if tp.is_null() {
         return 0;
     }
     let num = unsafe { (*tp).tp_as_number };

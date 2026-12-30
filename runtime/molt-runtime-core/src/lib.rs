@@ -40,7 +40,7 @@ pub mod numeric_ratio;
 pub mod result_cache;
 pub mod unicode_target;
 
-pub use molt_codegen_abi::{RUNTIME_ROOTS_FINGERPRINT, RuntimeRoot};
+pub use molt_codegen_abi::{CompletionStep, RUNTIME_ROOTS_FINGERPRINT, RuntimeRoot};
 
 // ---------------------------------------------------------------------------
 // Convenience helpers (mirror the signatures in molt-runtime/src/object/mod.rs)

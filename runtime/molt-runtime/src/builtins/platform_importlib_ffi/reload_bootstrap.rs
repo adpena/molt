@@ -141,72 +141,7 @@ pub(crate) fn molt_importlib_bootstrap_payload_attached_body(
     })
 }
 
-pub(crate) fn molt_importlib_search_paths_attached_body(
-    _py: &crate::PyToken<'_>,
-    search_paths_bits: u64,
-    module_file_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let search_paths =
-            match string_sequence_arg_from_bits(_py, search_paths_bits, "search paths") {
-                Ok(value) => value,
-                Err(bits) => return bits,
-            };
-        let module_file = match module_file_from_bits(_py, module_file_bits) {
-            Ok(value) => value,
-            Err(bits) => return bits,
-        };
-        let resolved = importlib_search_paths(_py, &search_paths, module_file);
-        match alloc_string_list_bits(_py, &resolved) {
-            Some(bits) => bits,
-            None => crate::builtins::exceptions::ExceptionSentinel::exception_sentinel(),
-        }
-    })
-}
-
-pub(crate) fn molt_importlib_namespace_paths_attached_body(
-    _py: &crate::PyToken<'_>,
-    package_bits: u64,
-    search_paths_bits: u64,
-    module_file_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, crate::CapabilityId::FsRead);
-        audit_capability_decision(
-            "importlib.namespace_paths",
-            "fs.read",
-            AuditArgs::None,
-            allowed,
-        );
-        if !allowed {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::PermissionError,
-                "missing fs.read capability",
-            );
-        }
-        let package = match string_arg_from_bits(_py, package_bits, "package") {
-            Ok(value) => value,
-            Err(bits) => return bits,
-        };
-        let search_paths =
-            match string_sequence_arg_from_bits(_py, search_paths_bits, "search paths") {
-                Ok(value) => value,
-                Err(bits) => return bits,
-            };
-        let module_file = match module_file_from_bits(_py, module_file_bits) {
-            Ok(value) => value,
-            Err(bits) => return bits,
-        };
-        let resolved = importlib_namespace_paths(_py, &package, &search_paths, module_file);
-        match alloc_string_list_bits(_py, &resolved) {
-            Some(bits) => bits,
-            None => crate::builtins::exceptions::ExceptionSentinel::exception_sentinel(),
-        }
-    })
-}
-
-fn import_state_retired(py: &PyToken<'_>) -> bool {
+pub(crate) fn import_state_retired(py: &PyToken<'_>) -> bool {
     platform_state(py)
         .import_retired
         .load(std::sync::atomic::Ordering::Acquire)
@@ -271,6 +206,109 @@ pub(crate) fn molt_imp_release_lock_attached_body(_py: &crate::PyToken<'_>) -> u
 pub(crate) fn molt_imp_lock_held_attached_body(_py: &crate::PyToken<'_>) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
         MoltObject::from_bool(platform_state(py).import_lock.locked()).bits()
+    })
+}
+
+/// `_imp.pyc_magic_number_token` of the target, from CPython's pinned header.
+pub(crate) fn molt_imp_pyc_magic_number_token_attached_body(_py: &crate::PyToken<'_>) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, py, {
+        let (major, minor) = crate::object::ops_sys::runtime_target_version(py);
+        match super::pyc_magic_generated::pyc_magic_number_token(major, minor) {
+            Some(token) => MoltObject::from_int(token).bits(),
+            None => raise_exception::<_>(
+                py,
+                BuiltinExc::SystemError,
+                &format!("CPython {major}.{minor} has no _imp.pyc_magic_number_token"),
+            ),
+        }
+    })
+}
+
+/// Argument Clinic's `unicode` converter: str and its subclasses, else TypeError.
+fn imp_require_str(py: &PyToken<'_>, function: &str, index: usize, bits: u64) -> Result<(), u64> {
+    let is_str = obj_from_bits(bits)
+        .as_ptr()
+        .is_some_and(|ptr| unsafe { object_type_id(ptr) == TYPE_ID_STRING });
+    if is_str {
+        return Ok(());
+    }
+    let given = if obj_from_bits(bits).is_none() {
+        "None".to_owned()
+    } else {
+        crate::object::ops::protocol_type_name(py, bits, 50)
+    };
+    Err(raise_exception::<_>(
+        py,
+        BuiltinExc::TypeError,
+        &format!("{function}() argument {index} must be str, not {given}"),
+    ))
+}
+
+/// A compiled program holds no frozen code objects, so every name is
+/// `FROZEN_NOT_FOUND` (CPython `Python/import.c`, `_imp_find_frozen_impl`).
+pub(crate) fn molt_imp_find_frozen_attached_body(
+    _py: &crate::PyToken<'_>,
+    name_bits: u64,
+    withdata_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, py, {
+        if let Err(error) = imp_require_str(py, "find_frozen", 1, name_bits) {
+            return error;
+        }
+        // The `bool` converter runs `__bool__`, which can raise.
+        is_truthy(py, obj_from_bits(withdata_bits));
+        MoltObject::none().bits()
+    })
+}
+
+/// CPython refuses this override in the main interpreter. Molt has no other.
+pub(crate) fn molt_imp_override_multi_interp_extensions_check_attached_body(
+    _py: &crate::PyToken<'_>,
+    override_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, py, {
+        if crate::builtins::numbers::index_c_int_from_obj(py, override_bits).is_none() {
+            return MoltObject::none().bits();
+        }
+        raise_exception::<_>(
+            py,
+            BuiltinExc::RuntimeError,
+            "_imp._override_multi_interp_extensions_check() cannot be used in the main interpreter",
+        )
+    })
+}
+
+/// CPython removes the resolved name from `sys.lazy_modules` and clears the
+/// parent's lazy submodule. The frontend refuses lazy imports (HF-1164), so no
+/// name is pending. Raises when lazy state exists: a silent return would keep it.
+pub(crate) fn molt_imp_set_lazy_attributes_attached_body(
+    _py: &crate::PyToken<'_>,
+    _modobj_bits: u64,
+    name_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, py, {
+        if let Err(error) = imp_require_str(py, "_set_lazy_attributes", 2, name_bits) {
+            return error;
+        }
+        let pending = importlib_system_module(py).and_then(|sys| {
+            getattr_optional_bits(py, sys.bits(), crate::NameId::LazyModules.bits(py))
+        });
+        let Some(lazy_modules) = (match pending {
+            Ok(value) => value,
+            Err(error) => return error,
+        }) else {
+            return MoltObject::none().bits();
+        };
+        let exists = is_truthy(py, obj_from_bits(lazy_modules));
+        dec_ref_bits(py, lazy_modules);
+        if exists && !exception_pending(py) {
+            return raise_exception::<_>(
+                py,
+                BuiltinExc::SystemError,
+                "_imp._set_lazy_attributes() cannot clear lazy import state (HF-1164)",
+            );
+        }
+        MoltObject::none().bits()
     })
 }
 

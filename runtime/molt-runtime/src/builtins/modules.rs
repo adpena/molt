@@ -50,27 +50,12 @@ pub(crate) use type_protocol::publish_module_methods;
 
 pub(crate) use execution::{
     ExecutionMetadata, clear_module_execution_tls_storage, execute_compiled_module,
+    publish_execution_metadata, publish_main_annotations, publish_script_metadata,
 };
 use execution::{copy_dict_entries, execution_sys_path_entries, module_dict_ptr};
 pub use type_attributes::*;
 pub use type_protocol::*;
 pub use {runpy::molt_runpy_run_module, runpy::molt_runpy_run_path};
-
-/// The defining globals (borrowed) of the admitted body of `name` that this
-/// thread runs now: its private execution, else its initializing row. A
-/// declaration that only the body itself may make checks it here.
-pub(crate) fn module_body_globals(py: &PyToken<'_>, name: &str) -> Option<u64> {
-    execution::execution_globals(py, name)
-        .or_else(|| crate::builtins::module_table::module_execution_initializing_globals(py, name))
-}
-
-/// Original defining globals for an admitted initializer/private body.
-pub(crate) fn module_body_owns_globals(py: &PyToken<'_>, name: &str, globals: u64) -> bool {
-    execution::execution_owns_globals(py, name, globals)
-        || crate::builtins::module_table::module_execution_owns_initializing_globals(
-            py, name, globals,
-        )
-}
 
 fn trace_module_cache() -> bool {
     runtime_flags::enabled(RuntimeFlag::MOLT_TRACE_MODULE_CACHE)
@@ -758,11 +743,6 @@ pub(crate) fn molt_module_new_attached_body(_py: &crate::PyToken<'_>, name_bits:
         if ptr.is_null() {
             return MoltObject::none().bits();
         }
-        crate::intrinsics::install_into_builtins(_py, ptr);
-        if exception_pending(_py) {
-            dec_ref_bits(_py, MoltObject::from_ptr(ptr).bits());
-            return MoltObject::none().bits();
-        }
         MoltObject::from_ptr(ptr).bits()
     })
 }
@@ -871,6 +851,26 @@ fn molt_module_import_inner(name_bits: u64) -> u64 {
 /// ordered finder transaction as importlib. Missing remains a typed outcome so
 /// a fromlist probe can distinguish absence from a loader's actual exception.
 pub(crate) fn module_import_attempt(name_bits: u64) -> Result<ModuleImportOutcome, u64> {
+    module_import_attempt_as(
+        name_bits,
+        crate::builtins::platform::ImportlibImportMode::Builtin,
+    )
+}
+
+/// The submodule try of a from-import, eager or deferred. A cached child wins.
+/// Otherwise only a package can have the child, so any other parent is Missing
+/// and the later IMPORT_FROM read raises the ImportError.
+pub(crate) fn from_import_child_attempt(name_bits: u64) -> Result<ModuleImportOutcome, u64> {
+    module_import_attempt_as(
+        name_bits,
+        crate::builtins::platform::ImportlibImportMode::ChildProbe,
+    )
+}
+
+fn module_import_attempt_as(
+    name_bits: u64,
+    mode: crate::builtins::platform::ImportlibImportMode,
+) -> Result<ModuleImportOutcome, u64> {
     crate::with_gil_entry_nopanic!(py, {
         if exception_pending(py) {
             return Err(MoltObject::none().bits());
@@ -887,11 +887,7 @@ pub(crate) fn module_import_attempt(name_bits: u64) -> Result<ModuleImportOutcom
         };
         let pointer = ptr_from_bits(dictionary);
         crate::builtins::platform::importlib_import_resolved_attempt(
-            py,
-            &name,
-            name_bits,
-            pointer,
-            crate::builtins::platform::ImportlibImportMode::Builtin,
+            py, &name, name_bits, pointer, mode,
         )
     })
 }
@@ -2697,7 +2693,7 @@ pub(crate) fn prepare_from_import_child(
         }
     }
 
-    let ModuleImportOutcome::Imported(imported_bits) = module_import_attempt(child_name_bits)?
+    let ModuleImportOutcome::Imported(imported_bits) = from_import_child_attempt(child_name_bits)?
     else {
         return Ok(());
     };
@@ -2996,14 +2992,6 @@ fn lookup_global_namespace(
         Err(()) => return MoltObject::none().bits(),
     }
     let name = global_name_text(name_bits);
-    if name == "exec" || name == "eval" {
-        let message = format!(
-            "MOLT_COMPAT_ERROR: {name}() is unsupported in compiled Molt binaries; \
-dynamic code execution is outside the verified subset. \
-Use static modules or pre-generated code paths instead."
-        );
-        return raise_exception::<_>(py, BuiltinExc::RuntimeError, &message);
-    }
     if trace_name_error() {
         eprintln!(
             "molt name error module={} name={} pending={}",
@@ -3319,22 +3307,7 @@ pub(crate) fn module_set_attr(
             }
             return Ok(());
         }
-        let (effective_val_bits, owned) =
-            match execution::module_metadata_store(_py, module_bits, attr_bits, attr) {
-                Ok(execution::MetadataStore::Body) => (val_bits, None),
-                Ok(execution::MetadataStore::Value { bits, owned }) => {
-                    (bits, owned.then_some(bits))
-                }
-                Ok(execution::MetadataStore::Absent) => return Ok(()),
-                Err(_) => return Err(()),
-            };
-        let stored = dict_set_in_place(_py, dict_ptr, attr_bits, effective_val_bits)
-            && execution::after_module_metadata_set(_py, module_bits, attr, effective_val_bits)
-                .is_ok();
-        if let Some(bits) = owned {
-            dec_ref_bits(_py, bits);
-        }
-        if !stored {
+        if !dict_set_in_place(_py, dict_ptr, attr_bits, val_bits) {
             return Err(());
         }
         super::module_table::lazy_import_policy(_py).assigned(

@@ -1,4 +1,5 @@
-//! A frame binding view is valid until the next write to its slot.
+//! A frame binding view is valid until the next write to its slot or the
+//! frame's exit.
 //!
 //! A binding view (`classifier_binding_view`, and a block argument that carries
 //! only views) holds no reference of its own. It borrows the object its home
@@ -14,8 +15,16 @@
 //! defect, and the check names it.
 //!
 //! The writers are the operations that write a home in place: every
-//! frame-home operation except a load. A frame proxy writer reaches a home
-//! only through the runtime; this check does not model it.
+//! frame-home operation except a load. The frame's exit (`trace_exit`)
+//! releases or moves every home, so it expires every view, saved ones too. An
+//! exit left in a body is the body's own: a splice removes its callee's.
+//!
+//! A frame proxy write reaches a home only through the runtime, in any
+//! operation that can run Python and in any release placed later. The runtime
+//! releases the value it displaces during the write for target 3.13 only. This
+//! check cannot place such a write and does not model it: a pass that moves a
+//! read of a view takes an owner (`Replacements::record_held`), as a producer
+//! does.
 //!
 //! A take and its restore follow the TIR judge's saved-home rule
 //! (`molt-runtime` `tir_reference.rs`, `Source::SavedHome`): this module and
@@ -31,16 +40,29 @@ use crate::tir::dominators::{
 use molt_ir::OpKind;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 
-use super::{binding_view_roots, original_kind};
-use crate::tir::blocks::BlockId;
+use super::{DropEligibility, binding_view_roots, original_kind};
+use crate::tir::blocks::{BlockId, Terminator};
 use crate::tir::function::TirFunction;
 use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::passes::alias_analysis::AliasUnionFind;
 use crate::tir::values::ValueId;
 
-/// A read of a binding view after a write to its slot.
+/// What a refused use of a binding view lacks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ViewRefusalCause {
+    /// A write to the view's slot, or the frame's exit, ran before the read.
+    Expired,
+    /// A return gives its caller one reference, and a view holds none. The
+    /// home keeps the object, so the view itself is still valid: a body with
+    /// an `Inherited` context returns while its owner's frame stays open.
+    Returned,
+}
+
+/// A use of a binding view that DropInsertion refuses. The producer's remedy
+/// is the same for each cause: take an owner first (`binding_alias`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ExpiredViewRead {
+pub(crate) struct ViewRefusal {
+    pub(crate) cause: ViewRefusalCause,
     pub(crate) block: BlockId,
     /// The reading operation's index, or `None` for the terminator.
     pub(crate) op: Option<usize>,
@@ -48,16 +70,52 @@ pub(crate) struct ExpiredViewRead {
     pub(crate) slots: Vec<i64>,
 }
 
-impl ExpiredViewRead {
+impl ViewRefusal {
+    /// The first heap view that `block` returns. It is still fresh:
+    /// [`expired_binding_view_read`] has refused the others.
+    pub(crate) fn returned(
+        func: &TirFunction,
+        aliases: &AliasUnionFind,
+        eligibility: &DropEligibility<'_>,
+        block: BlockId,
+    ) -> Option<Self> {
+        let Terminator::Return { values } = &func.block(block).terminator else {
+            return None;
+        };
+        let value = values
+            .iter()
+            .find(|value| eligibility.returns_heap_view(**value))?;
+        let mut views = Views::compute(func, aliases);
+        let view = aliases.root(*value);
+        let index = views.index[&view];
+        Some(Self {
+            cause: ViewRefusalCause::Returned,
+            block,
+            op: None,
+            view,
+            slots: views.slots.swap_remove(index),
+        })
+    }
+
     pub(crate) fn describe(&self, func: &TirFunction) -> String {
         let reader = match self.op {
             Some(index) => format!("{:?}", func.block(self.block).ops[index]),
             None => format!("{:?}", func.block(self.block).terminator),
         };
+        if self.cause == ViewRefusalCause::Returned {
+            return format!(
+                "'{}' returns binding view {:?} of home slot(s) {:?}, which holds no reference \
+                 to give the caller; retain it first with binding_alias. \
+                 Reader in {:?}: {reader}",
+                func.name, self.view, self.slots, self.block
+            );
+        }
         let mut writers: Vec<String> = Vec::new();
         for block in func.blocks() {
             for (index, op) in block.ops.iter().enumerate() {
-                if written_slot(op).is_some_and(|slot| self.slots.contains(&slot)) {
+                if is_frame_exit(op)
+                    || written_slot(op).is_some_and(|slot| self.slots.contains(&slot))
+                {
                     writers.push(format!("{:?}:{index} {:?}", block.id, op.origin));
                 }
             }
@@ -65,8 +123,8 @@ impl ExpiredViewRead {
         writers.sort();
         format!(
             "'{}' reads binding view {:?} of home slot(s) {:?} after a write to that slot \
-             (view read after its slot is rewritten); retain it first with binding_alias. \
-             Reader in {:?}: {reader}. Writers of the slot: [{}]",
+             or the frame's exit; retain it first with binding_alias. \
+             Reader in {:?}: {reader}. Writers of the slot and exits: [{}]",
             func.name,
             self.view,
             self.slots,
@@ -83,6 +141,11 @@ fn written_slot(op: &TirOp) -> Option<i64> {
         return None;
     }
     op.frame_home_index()
+}
+
+/// Whether `op` is the frame's exit, which releases or moves every home.
+fn is_frame_exit(op: &TirOp) -> bool {
+    original_kind(op) == Some(OpKind::TraceExit)
 }
 
 /// The slot whose home an operation's view result borrows.
@@ -245,7 +308,7 @@ impl Expired {
 pub(crate) fn expired_binding_view_read(
     func: &TirFunction,
     aliases: &AliasUnionFind,
-) -> Option<ExpiredViewRead> {
+) -> Option<ViewRefusal> {
     let views = Views::compute(func, aliases);
     if views.roots.is_empty() || views.by_slot.is_empty() {
         return None;
@@ -287,6 +350,10 @@ pub(crate) fn expired_binding_view_read(
                 && let Some(handler) = exception_transfer_target(op, &labels)
             {
                 edge(handler, &state);
+            }
+            if is_frame_exit(op) {
+                (0..width).for_each(|i| state.expired.set(i, true));
+                state.saved.clear();
             }
             if let Some(slot) = written_slot(op) {
                 let mut fresh = Expired::new(width);
@@ -370,7 +437,8 @@ pub(crate) fn expired_binding_view_read(
                     return false;
                 };
                 if state.get(i) {
-                    witness = Some(ExpiredViewRead {
+                    witness = Some(ViewRefusal {
+                        cause: ViewRefusalCause::Expired,
                         block: id,
                         op,
                         view: views.roots[i],

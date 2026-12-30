@@ -1,4 +1,4 @@
-"""Unit tests for tools/drift_harvest.py classification (git mocked).
+"""Unit tests for tools/drift_harvest.py classification.
 
 Pin the safety invariants: protected/locked/fresh worktrees are NEVER classified
 prunable; a gone directory is STALE; only clean+old worktrees with no unique
@@ -9,6 +9,7 @@ commits are SUPERSEDED (prunable); clean+old WITH unique commits is SIGNAL
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Literal
 
@@ -55,7 +56,9 @@ def test_classify_assigns_states(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(dh, "_worktrees", lambda _root: wts)
     monkeypatch.setattr(dh, "_worktree_exists", lambda p: p.name != "gone")
     monkeypatch.setattr(
-        dh, "_dirty_count", lambda p: 4 if p.name == "fresh-dirty" else 0
+        dh,
+        "_dirty_paths",
+        lambda p: (Path(__file__),) if p.name == "fresh-dirty" else (),
     )
     monkeypatch.setattr(
         dh,
@@ -98,7 +101,7 @@ def test_classify_runs_only_the_probes_a_state_needs(
 ) -> None:
     """Classification is lazy: a state the listing settles runs no Git probe;
     a recent commit settles FRESH without walking the tree (`git status`);
-    only a clean, idle worktree pays for patch ids (`git cherry`)."""
+    only an idle worktree pays for patch ids (`git cherry`)."""
     now = 1_000_000.0
     wts = [
         _reg("/d/Molt/molt-src", "main"),
@@ -111,8 +114,8 @@ def test_classify_runs_only_the_probes_a_state_needs(
     ]
     probes: list[tuple[Probe, str]] = []
 
-    def probe(kind: Probe, result: Callable[[Path], int]) -> Callable[[Path], int]:
-        def run(path: Path) -> int:
+    def probe[T](kind: Probe, result: Callable[[Path], T]) -> Callable[[Path], T]:
+        def run(path: Path) -> T:
             probes.append((kind, path.name))
             return result(path)
 
@@ -122,13 +125,16 @@ def test_classify_runs_only_the_probes_a_state_needs(
     monkeypatch.setattr(dh, "_worktree_exists", lambda _p: True)
     monkeypatch.setattr(
         dh,
-        "_dirty_count",
-        probe("status", lambda p: 4 if p.name == "fresh-dirty" else 0),
+        "_dirty_paths",
+        probe("status", lambda p: (Path(__file__),) if p.name == "fresh-dirty" else ()),
     )
     monkeypatch.setattr(
         dh,
         "_last_commit_epoch",
-        probe("log", lambda p: int(now - 60) if p.name == "fresh-recent" else 0),
+        probe(
+            "log",
+            lambda p: int(now - 60) if p.name in {"fresh-recent", "managed"} else 0,
+        ),
     )
 
     def cherry(ref: str, _root: Path) -> int:
@@ -144,6 +150,7 @@ def test_classify_runs_only_the_probes_a_state_needs(
     for kind, name in probes:
         by_worktree.setdefault("old-clean" if name == "oc" else name, []).append(kind)
     assert by_worktree == {
+        "managed": ["log"],
         "fresh-recent": ["log"],
         "fresh-dirty": ["log", "status"],
         "old-clean": ["log", "status", "cherry"],
@@ -166,7 +173,7 @@ def test_classify_protects_executing_repository_without_name_conventions(
             for path in (tmp_path / "main", repository, sibling)
         ],
     )
-    monkeypatch.setattr(dh, "_dirty_count", lambda _path: 0)
+    monkeypatch.setattr(dh, "_dirty_paths", lambda _path: ())
     monkeypatch.setattr(dh, "_last_commit_epoch", lambda _path: 0)
     monkeypatch.setattr(dh, "_unique_commit_count", lambda _ref, _root: 0)
 
@@ -284,7 +291,9 @@ def test_free_lane_slots_are_neither_live_nor_prunable(monkeypatch, tmp_path, en
     monkeypatch.setattr(dh, "_worktrees", lambda _root: wts)
     monkeypatch.setattr(dh, "_worktree_exists", lambda _path: True)
     monkeypatch.setattr(
-        dh, "_dirty_count", lambda path: 1 if path.name == "slot-03" else 0
+        dh,
+        "_dirty_paths",
+        lambda path: (Path(__file__),) if path.name == "slot-03" else (),
     )
     monkeypatch.setattr(dh, "_last_commit_epoch", lambda _path: 0)
     monkeypatch.setattr(dh, "_unique_commit_count", lambda _ref, _root: 0)
@@ -301,12 +310,16 @@ def test_free_lane_slots_are_neither_live_nor_prunable(monkeypatch, tmp_path, en
     }
     assert states["slot-01"] is S.SLOT
     # A managed lane is `lane retire`'s, which also closes its record.
-    assert states["slot-02"] is (S.PROTECTED if entry == "busy-slot" else S.MANAGED)
+    assert states["slot-02"] is (S.PROTECTED if entry == "busy-slot" else S.IDLE)
     assert states["molt-src"] is S.MAIN
     assert states["slot-03"] is S.FRESH
     assert states["slot-04"] is S.SLOT
     rows = dh.classify(fresh_hours=24.0, now=1_000_000.0, root=root)
-    assert not dh.gate(rows, 1_000_000.0, max_worktrees=3, max_signal_age_hours=1.0)
+    violations = dh.gate(rows, 1_000_000.0, max_worktrees=3, max_signal_age_hours=1.0)
+    if entry == "busy-slot":
+        assert not violations
+    else:
+        assert len(violations) == 1 and "lane/busy" in violations[0]
 
 
 def test_classify_keeps_the_queue_sandbox_on_every_volume(
@@ -336,7 +349,7 @@ def test_classify_keeps_the_queue_sandbox_on_every_volume(
     ]
     monkeypatch.setattr(dh, "_worktrees", lambda _root: wts)
     monkeypatch.setattr(dh, "_worktree_exists", lambda _path: True)
-    monkeypatch.setattr(dh, "_dirty_count", lambda _path: 0)
+    monkeypatch.setattr(dh, "_dirty_paths", lambda _path: ())
     monkeypatch.setattr(dh, "_last_commit_epoch", lambda _path: 0)
     monkeypatch.setattr(dh, "_unique_commit_count", lambda _ref, _root: 0)
 
@@ -354,57 +367,100 @@ def test_classify_keeps_the_queue_sandbox_on_every_volume(
     assert not dh.gate(rows, 1_000_000.0, max_worktrees=2, max_signal_age_hours=1.0)
 
 
+def _harvest_repository(tmp_path: Path) -> Path:
+    main = tmp_path / "molt-src"
+    main.mkdir()
+    for args in (
+        ["init", "-b", "main"],
+        [
+            "-c",
+            "user.name=fixture",
+            "-c",
+            "user.email=test@example.org",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "base",
+        ],
+        ["update-ref", "refs/remotes/origin/main", "HEAD"],
+    ):
+        dh._git(args, main).check_returncode()
+    return main
+
+
 def test_prune_releases_a_landed_slot_and_removes_other_worktrees(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """A slot keeps its path, detached at origin/main, so its Cargo target and
     environment stay warm (HF-491); any other superseded worktree goes."""
-    main = tmp_path / "molt-src"
-    slot = tmp_path / "worktrees" / "slot-04"
-    stray = tmp_path / "worktrees" / "wt-stray"
-    for path in (main, slot, stray):
-        path.mkdir(parents=True)
-    wts = [_reg(main, "main"), _reg(slot, "design/x"), _reg(stray, "perf/y")]
-    calls: list[tuple[list[str], Path]] = []
-
-    class _R:
-        returncode = 0
-        stdout = ""
-        stderr = ""
-
-    def fake_git(args: list[str], cwd: Path) -> _R:
-        calls.append((args, Path(cwd)))
-        return _R()
-
-    monkeypatch.setattr(dh, "_git", fake_git)
-    monkeypatch.setattr(dh, "_worktrees", lambda _root: wts)
+    main = _harvest_repository(tmp_path)
+    slot, stray = (tmp_path / "worktrees" / name for name in ("slot-04", "wt-stray"))
+    for path, branch in ((slot, "design/x"), (stray, "perf/y")):
+        dh._git(["worktree", "add", "-b", branch, str(path)], main).check_returncode()
     scratch = tmp_path / "scratch"
     scratch.mkdir()
     live_payload = scratch / "postsubmit"
     live_payload.write_bytes(b"current proof input")
-    monkeypatch.setattr("molt.dx.scratch_root", lambda _path: scratch)
+    monkeypatch.setattr("molt.dx.scratch_root", lambda _path, *_: scratch)
     monkeypatch.setattr(
         dh.lane_maturity, "complete_worktree_lanes_fail_open", lambda **_kw: None
     )
 
-    class _Retirement:
-        def __enter__(self) -> Callable[[], None]:
-            return lambda: None
-
-        def __exit__(self, *_exc: object) -> bool:
-            return False
-
-    monkeypatch.setattr(dh, "prepare_checkout_retirement", lambda _path: _Retirement())
+    monkeypatch.setattr(
+        dh, "prepare_checkout_retirement", lambda _path: nullcontext(lambda: None)
+    )
     rows = [
-        Worktree(_reg(slot, "design/x"), S.SUPERSEDED, dirty=0),
-        Worktree(_reg(stray, "perf/y"), S.SUPERSEDED, dirty=0),
-        # Kept: live work, and unlanded commits.
-        Worktree(_reg("/fresh", "f"), S.FRESH, dirty=1),
-        Worktree(_reg("/signal", "s"), S.SIGNAL, dirty=0, uniq=3),
+        Worktree(w, S.SUPERSEDED, dirty=0)
+        for w in dh._worktrees(main)
+        if w.path != main
     ]
     assert dh.prune(main, rows) == (2, 2)
-    assert (["switch", "--quiet", "--detach", "origin/main"], slot) in calls
-    assert (["worktree", "remove", str(stray)], main) in calls
+    remaining = [w for w in dh._worktrees(main) if w.path != main]
+    assert len(remaining) == 1 and remaining[0].path == slot and remaining[0].detached
+    assert not stray.exists()
     assert live_payload.read_bytes() == b"current proof input"
-    removed = {args[2] for args, _ in calls if args[:2] == ["worktree", "remove"]}
-    assert removed == {str(stray)}
+
+
+def test_landed_lane_with_idle_edits_requires_recall(tmp_path: Path) -> None:
+    """A four-day-old edit is neither active work nor safe to prune."""
+    main = _harvest_repository(tmp_path)
+    lane = tmp_path / "checkout"
+    dh._git(
+        ["worktree", "add", "-b", "lane/landed", str(lane)], main
+    ).check_returncode()
+    edits = lane / "new files"
+    edits.mkdir()
+    changed = edits / "draft"
+    changed.write_text("uncommitted", encoding="utf-8")
+    last = int(changed.stat().st_mtime)
+    now = last + 96 * 3600
+    rows = dh.classify(24, now, root=main)
+    row = next(r for r in rows if r.branch == "lane/landed")
+    assert (row.state, row.last, row.dirty, row.uniq) == (S.IDLE, last, 1, 0)
+    issues = dh.gate(rows, now, max_worktrees=2, max_signal_age_hours=72)
+    assert len(issues) == 1
+    for fact in ("IDLE", "96", "lane/landed", str(lane), "dirty=1", "uniq=0"):
+        assert fact in issues[0]
+
+    # A holder can disappear between the inventory and retirement.
+    stale = Worktree(_reg(tmp_path / "gone"), S.STALE)
+    old = Worktree(row.registration, S.SUPERSEDED)
+    dh._git(["config", "gc.worktreePruneExpire", "now"], main).check_returncode()
+    # Temporary-directory cleanup can remove only the Git pointer. Neither
+    # admission nor the postsubmit sweep may mistake the surviving draft for
+    # a free slot, or run git status in a parent checkout.
+    (lane / ".git").unlink()
+    rows = dh.classify(24, now, root=main)
+    row = next(r for r in rows if r.branch == "lane/landed")
+    assert row.state is S.BROKEN and row.dirty is None
+    assert dh.live_worktree_count(main) == 2
+    issues = dh.gate(rows, now, max_worktrees=2, max_signal_age_hours=72)
+    assert len(issues) == 1 and "BROKEN" in issues[0] and str(lane) in issues[0]
+    assert dh.prune(main, [old, stale]) == (0, 0)
+    assert row.registration in dh._worktrees(main)
+    assert changed.read_text(encoding="utf-8") == "uncommitted"
+    assert dh._git(["rev-parse", "lane/landed"], main).returncode == 0
+    lane.rename(tmp_path / "survivor")
+    assert dh.prune(main, [old, stale]) == (0, 0)
+    assert row.registration in dh._worktrees(main)
+    assert dh.live_worktree_count(main) == 2

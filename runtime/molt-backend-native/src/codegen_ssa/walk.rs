@@ -683,6 +683,8 @@ pub(crate) fn lower_function<B: super::frame::RecordPlacement>(
     let rpo = executable_reverse_postorder(func);
     let exception_targets = exception_labels_to_blocks(&func.label_id_map);
     let predecessors = std::cell::LazyCell::new(|| build_pred_map(func));
+    let inline_blocks = crate::tir::passes::fast_path_expansion::FastPathBlocks::of(func);
+    b.set_inline_fast_paths(inline_blocks.contains(entry_id));
     let exceptional_entry = exception_targets.values().any(|&target| target == entry_id);
     let entry_has_predecessor = rpo.iter().any(|id| {
         let block = func.block(*id);
@@ -814,6 +816,7 @@ pub(crate) fn lower_function<B: super::frame::RecordPlacement>(
         if id != entry_id || entry_has_predecessor {
             b.switch_to_block(blocks[&id]);
         }
+        b.set_inline_fast_paths(inline_blocks.contains(id));
         let block = func.block(id);
         let mut at = Position {
             source: id,
@@ -957,6 +960,7 @@ mod tests {
     use crate::tir::ops::OpPayload;
     use crate::tir::types::TirType;
     use crate::tir::values::{TirValue, ValueId};
+    use molt_codegen_abi::inline_refcount::RefcountOperation;
 
     const OBJECT: u64 = molt_codegen_abi::box_ptr_bits(0x2000) as u64;
 
@@ -1253,7 +1257,7 @@ mod tests {
     const BOXED_NONE: u64 = molt_codegen_abi::box_none_bits() as u64;
 
     #[test]
-    fn split_frame_publishes_location_and_returns_the_borrowed_binding() {
+    fn split_frame_publishes_location_and_returns_an_owned_capture() {
         let mut func = TirFunction::new(
             "chunk".into(),
             vec![],
@@ -1261,17 +1265,15 @@ mod tests {
             molt_ir::FunctionReturnAbi::Value,
         );
         func.execution_context = molt_ir::ir::ExecutionContextPolicy::Inherited;
-        let result = func.fresh_value();
+        let (view, result) = (func.fresh_value(), func.fresh_value());
         let block = func.block_mut(func.entry_block);
         block.ops.push(TirOp::publish_location(13));
-        let mut load = op(
-            OpCode::Copy,
-            &[],
-            &[result.0],
-            Some(OpPayload::FrameHome(0)),
-        );
+        let mut load = op(OpCode::Copy, &[], &[view.0], Some(OpPayload::FrameHome(0)));
         load.origin = Some(molt_ir::OpKind::FrameHomeLoad);
         block.ops.push(load);
+        let mut capture = op(OpCode::Copy, &[view.0], &[result.0], None);
+        capture.origin = Some(molt_ir::OpKind::BindingAlias);
+        block.ops.push(capture);
         block.terminator = Terminator::Return {
             values: vec![result],
         };
@@ -1298,11 +1300,11 @@ mod tests {
                 OBJECT
             ]
         );
-        assert!(run.runtime_calls.is_empty());
+        assert_eq!(run.refcounts, [(RefcountOperation::Retain, OBJECT)]);
         let missing = walk(&func, &[]);
         assert_eq!(missing.fact, Ok(()));
         assert_eq!(missing.results, [Value::Word(BOXED_NONE)]);
-        assert!(missing.runtime_calls.is_empty());
+        assert!(missing.refcounts.is_empty());
     }
 
     /// The boxed bool `bit`.

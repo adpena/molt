@@ -84,6 +84,50 @@ def test_admission_policy_snapshot_and_subprocess_role_binding(tmp_path, monkeyp
         admission.validate_link_selection_policy(
             path, {"selection_policy": "changed"}, roles={"linked", "app"}
         )
+    exports = admission.cpython_abi_link_exports() - {"PyLong_FromLong"}
+    monkeypatch.setattr(admission, "cpython_abi_link_exports", lambda: exports)
+    assert admission.link_selection_policy(surface) != policy
+
+
+@pytest.mark.parametrize(
+    "symbol,wasm,owned",
+    [
+        # A WASM module imports `fd_read` from its host. It is free on native.
+        ("fd_read", False, False),
+        ("fd_read", True, True),
+        # The bridge exports these names on every target.
+        ("_PyArg_BadArgument", False, True),
+        ("MoltManaged_Type", False, True),
+    ],
+)
+def test_a_dependency_may_define_what_its_target_leaves_free(
+    symbol: str, wasm: bool, owned: bool
+) -> None:
+    from molt.cli.extension_scan_surface import runtime_owned_link_symbol
+
+    assert runtime_owned_link_symbol(symbol, wasm=wasm) is owned
+
+
+@pytest.mark.parametrize(
+    "symbol,status",
+    [
+        # The bridge exports it, and no header declares it.
+        ("_PyArg_BadArgument", "runtime_backed"),
+        # The header declares this inline function, and nothing exports it.
+        ("PyImport_GetMagicNumber", "missing"),
+    ],
+)
+def test_an_undefined_symbol_of_a_native_archive_links_by_the_export_list(
+    symbol: str, status: str
+) -> None:
+    from molt.cli import external_native
+
+    records, errors = external_native._object_closure_c_api_symbol_board(
+        {"object_closure": {"undefined_symbols": [symbol]}}
+    )
+    assert records is not None
+    assert [record.status for record in records] == [status]
+    assert bool(errors) == (status == "missing")
 
 
 @pytest.mark.slow

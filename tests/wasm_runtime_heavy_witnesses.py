@@ -223,7 +223,7 @@ def finder_source(root: Path, tmp_path: Path) -> Path:
         "print('absent', name not in sys.modules)\n"
         "spec = importlib.util.find_spec(name)\n"
         "print('spec', spec.name == name,\n"
-        "      spec.loader is importlib.machinery._MOLT_LOADER)\n"
+        "      type(spec.loader).__name__ == 'BuiltinImporter')\n"
         "print('unpublished', name not in sys.modules)\n"
         "import _molt_wasm_catalog_subject\n"
         "print('ready', _molt_wasm_catalog_subject.value == 297)\n"

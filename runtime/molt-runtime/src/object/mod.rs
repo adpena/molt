@@ -1322,8 +1322,15 @@ pub(crate) unsafe fn class_can_inherit_instance_shape_id(
         current == ObjectShapeId::Plain as u16
             || policy.contains(ClassLayoutPolicyFlag::InstanceShapeExplicit)
     } else {
-        current == ObjectShapeId::Plain as u16 || current == inherited as u16
+        current == ObjectShapeId::Plain as u16
+            || current == inherited as u16
+            || shape_extends(current, inherited)
     }
+}
+
+/// A native class may put its own words in front of its base's storage.
+fn shape_extends(current: u16, inherited: ObjectShapeId) -> bool {
+    ObjectShapeId::from_u16(current).and_then(ObjectShapeId::extends) == Some(inherited)
 }
 
 pub(crate) unsafe fn class_inherit_instance_shape_id(
@@ -1337,6 +1344,9 @@ pub(crate) unsafe fn class_inherit_instance_shape_id(
             if inherited == ObjectShapeId::Plain {
                 return (plain || policy.contains(ClassLayoutPolicyFlag::InstanceShapeExplicit))
                     .then_some(policy);
+            }
+            if shape_extends(current, inherited) {
+                return Some(policy);
             }
             (plain || current == inherited as u16)
                 .then_some(policy.with_instance_shape(inherited as u16))
@@ -3142,7 +3152,8 @@ pub(crate) unsafe fn class_refresh_declared_finalizer_flag(_py: &PyToken<'_>, cl
 /// Bytes at the end of every instance payload that are owned by runtime
 /// backing, never by user-visible physical fields.
 pub(crate) unsafe fn class_reserved_layout_tail(_py: &PyToken<'_>, class_ptr: *mut u8) -> usize {
-    if unsafe { class_instance_shape_id(class_ptr) } == ObjectShapeId::DictSubclass {
+    let family = object_shape_lifecycle_family(unsafe { class_instance_shape_id(class_ptr) });
+    if family == ObjectShapeLifecycleFamily::DictSubclass {
         std::mem::size_of::<molt_codegen_abi::DictSubclassTail>()
     } else {
         std::mem::size_of::<molt_codegen_abi::InstanceDictTail>()
@@ -3879,15 +3890,21 @@ unsafe fn run_object_finalizer_in_revival_window(py: &PyToken<'_>, ptr: *mut u8)
             );
             let _exception_scope = crate::builtins::exceptions::ExceptionStackScope::push(py);
             let del_bits = match unsafe {
-                crate::builtins::attr::descriptor_bind(
+                crate::builtins::attr::bind_slot_method(
                     py,
                     raw_del_bits,
-                    Some(MoltObject::from_ptr(class_ptr).bits()),
-                    Some(obj_bits),
+                    MoltObject::from_ptr(class_ptr).bits(),
+                    obj_bits,
+                    crate::builtins::attr::DescriptorCallPolicy::Required,
                 )
             } {
                 Ok(Some(bits)) => bits,
-                Ok(None) | Err(()) => return,
+                Ok(None) => return,
+                Err(()) => {
+                    // `slot_tp_finalize` drops the error of the lookup.
+                    crate::clear_exception(py);
+                    return;
+                }
             };
             let _del_owner = (del_bits != 0)
                 .then(|| obj_from_bits(del_bits).as_ptr())
@@ -3910,7 +3927,7 @@ unsafe fn run_object_finalizer_in_revival_window(py: &PyToken<'_>, ptr: *mut u8)
         },
     );
     // CPython `PyObject_CallFinalizer` tail: an exception raised DURING the
-    // finalizer (`__del__` itself, or the `descriptor_bind` above) is ignored —
+    // finalizer `__del__` itself is ignored —
     // `PyErr_WriteUnraisable` writes it to stderr and clears it — and only THEN is
     // any saved surrounding exception restored (`_PyErr_SetRaisedException`). The
     // prior exception was fetched-and-cleared before the finalizer ran, so any
@@ -4037,12 +4054,16 @@ pub(crate) unsafe fn object_shape_visit_owned_edges(
                 if let Some(slot) = layout::dict_subclass_storage_slot(ptr) {
                     visit(*slot);
                 }
+                crate::builtins::collections::visit_owned_edges(shape, ptr, visit);
             }
             ObjectShapeLifecycleFamily::Operator => {
                 crate::builtins::operator::operator_visit_owned_edges(shape, ptr, visit);
             }
             ObjectShapeLifecycleFamily::Functools => {
                 crate::builtins::functools::functools_visit_owned_edges(shape, ptr, visit);
+            }
+            ObjectShapeLifecycleFamily::Collections => {
+                crate::builtins::collections::visit_owned_edges(shape, ptr, visit);
             }
             ObjectShapeLifecycleFamily::Contextvars => {
                 crate::builtins::contextvars::contextvars_visit_owned_edges(shape, ptr, visit);
@@ -4124,6 +4145,9 @@ pub(crate) unsafe fn object_shape_clear_cycle_edges(
                 if let Some(slot) = layout::dict_subclass_storage_slot(ptr) {
                     detached_sink.detach_if_heap(slot.replace(0));
                 }
+                crate::builtins::collections::detach_owned_edges(shape, ptr, |bits| {
+                    detached_sink.detach_if_heap(bits)
+                });
             }
             ObjectShapeLifecycleFamily::Operator => {
                 crate::builtins::operator::operator_detach_owned_edges(shape, ptr, |bits| {
@@ -4132,6 +4156,11 @@ pub(crate) unsafe fn object_shape_clear_cycle_edges(
             }
             ObjectShapeLifecycleFamily::Functools => {
                 crate::builtins::functools::functools_detach_owned_edges(shape, ptr, |bits| {
+                    detached_sink.detach_if_heap(bits)
+                });
+            }
+            ObjectShapeLifecycleFamily::Collections => {
+                crate::builtins::collections::detach_owned_edges(shape, ptr, |bits| {
                     detached_sink.detach_if_heap(bits)
                 });
             }

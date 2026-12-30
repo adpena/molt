@@ -30,14 +30,19 @@ from typing import TYPE_CHECKING
 import msgspec
 
 from molt.backend_environment import environment_keys, request_environment_inputs
-from molt.cli.owner_scans import ResidentOwnerScans
 from molt.process_spawn import native_popen_application
 from molt.backend_protocol import BACKEND_DAEMON_PROTOCOL_VERSION
 from molt.backend_protocol_generated import (
-    DeferredOwnerQuery,
-    OwnerScansRequest,
-    OwnerScansResponse,
-    OwnerScanPremise,
+    ImportInventory,
+    ImportInventoryResult,
+    InitializationImports,
+    ImportInventorySource,
+    ImportInventoryQuery,
+    InitializationPolicy,
+    IntrinsicInventoryPolicy,
+    ImportInventoryRequest,
+    ImportInventoryResponse,
+    ImportInventoryPremise,
     ModuleNamesFacts,
     ModulePublicationsFacts,
     ModuleSyntaxFacts,
@@ -64,6 +69,7 @@ from molt.backend_protocol_generated import (
     LinkReleaseRequest,
     ProgramRevisionRequest,
     ProgramRevisionResponse,
+    ProgramTexts,
     SourceKey,
     SyntaxFactsRequest,
     SyntaxFactsResponse,
@@ -71,12 +77,14 @@ from molt.backend_protocol_generated import (
     SyntaxFactsStoreRead,
 )
 from molt.compiler_analysis.python_namespace_graph import (
+    PythonNamespacePremise,
     SourceModuleNames,
     SourceModulePublications,
 )
 from molt.compiler_analysis.python_namespace_writes import (
     PythonNamespaceSummary,
     decode_python_namespace_write,
+    python_package_name,
 )
 from molt.target_python import (
     _DEFAULT_TARGET_PYTHON_VERSION,
@@ -115,7 +123,7 @@ class _Response(msgspec.Struct, frozen=True, kw_only=True):
     jobs: tuple[object, ...] = ()
     error: str | None = None
     syntax_facts: SyntaxFactsResponse | None = None
-    owner_scans: OwnerScansResponse | None = None
+    import_inventory: ImportInventoryResponse | None = None
     program_revision: ProgramRevisionResponse | None = None
     image: ImageResponse | None = None
     link_prepare: LinkPrepareResponse | None = None
@@ -172,11 +180,13 @@ class _CompilerHost:
             raise SyntaxFactsError("the producer omitted its syntax facts")
         return response.syntax_facts, sent, received
 
-    def owners(self, request: OwnerScansRequest) -> tuple[OwnerScansResponse, int, int]:
-        response, sent, received = self._exchange("owner_scans", request)
-        if response.owner_scans is None:
-            raise SyntaxFactsError("the producer omitted its owner scans")
-        return response.owner_scans, sent, received
+    def inventory(
+        self, request: ImportInventoryRequest
+    ) -> tuple[ImportInventoryResponse, int, int]:
+        response, sent, received = self._exchange("import_inventory", request)
+        if response.import_inventory is None:
+            raise SyntaxFactsError("the producer omitted its import inventory")
+        return response.import_inventory, sent, received
 
     def program(
         self, request: ProgramRevisionRequest
@@ -232,7 +242,7 @@ class _CompilerHost:
         self,
         operation: str,
         request: SyntaxFactsRequest
-        | OwnerScansRequest
+        | ImportInventoryRequest
         | ProgramRevisionRequest
         | ImageRequest
         | LinkPrepareRequest
@@ -502,20 +512,17 @@ class SyntaxFactsStats:
     module_declaration_rows: int = 0
     round_trip_s: float = 0.0
     resent_text: int = 0
-    owner_waves: int = 0
-    owner_queries: int = 0
-    owner_transfers: int = 0
-    owner_consumed: int = 0
-    owner_request_bytes: int = 0
-    owner_round_trip_s: float = 0.0
-    owner_response_bytes: int = 0
+    inventory_waves: int = 0
+    inventory_sources: int = 0
+    inventory_resent: int = 0
+    inventory_request_bytes: int = 0
+    inventory_response_bytes: int = 0
+    inventory_round_trip_s: float = 0.0
     program_waves: int = 0
     assessment_rounds: int = 0
     assessment_s: float = 0.0
     program_request_bytes: int = 0
     program_response_bytes: int = 0
-    owner_source_parses: int = 0
-    owner_initializer_solves: int = 0
     # Callable bodies Rust lowering refused: (module path or key, refusal row).
     source_body_refusals: list[tuple[str, SourceBodyRefusal]] = field(
         default_factory=list
@@ -537,15 +544,12 @@ class SyntaxFactsStats:
             "assessment_ms": round(self.assessment_s * 1000.0, 3),
             "program_request_bytes": self.program_request_bytes,
             "program_response_bytes": self.program_response_bytes,
-            "owner_waves": self.owner_waves,
-            "owner_queries": self.owner_queries,
-            "owner_transfers": self.owner_transfers,
-            "owner_consumed": self.owner_consumed,
-            "owner_request_bytes": self.owner_request_bytes,
-            "owner_round_trip_ms": round(self.owner_round_trip_s * 1000, 3),
-            "owner_response_bytes": self.owner_response_bytes,
-            "owner_source_parses": self.owner_source_parses,
-            "owner_initializer_solves": self.owner_initializer_solves,
+            "inventory_waves": self.inventory_waves,
+            "inventory_sources": self.inventory_sources,
+            "inventory_resent": self.inventory_resent,
+            "inventory_request_bytes": self.inventory_request_bytes,
+            "inventory_response_bytes": self.inventory_response_bytes,
+            "inventory_round_trip_ms": round(self.inventory_round_trip_s * 1000, 3),
             "sources": self.sources,
             "store_reads": dict(sorted(self.store_reads.items())),
             "producer_ms": round(self.producer_us / 1000, 3),
@@ -565,11 +569,31 @@ class SyntaxFactsStats:
     def _initializer_refusals(self) -> dict[str, object]:
         by_reason: dict[str, int] = {}
         for _, refusal in self.initializer_refusals:
-            by_reason[refusal.reason] = by_reason.get(refusal.reason, 0) + 1
+            for site in refusal.sites:
+                if site.provenance == "root":
+                    by_reason[site.reason] = by_reason.get(site.reason, 0) + 1
         return {
             "initializers_owned": self.initializers_owned,
             "initializer_refusals": [
-                {"module": module, "reason": refusal.reason, "line": refusal.line}
+                {
+                    "module": module,
+                    "reason": refusal.reason,
+                    "line": refusal.line,
+                    "sites": [
+                        {
+                            "site": source_key(site.site),
+                            "reason": site.reason,
+                            "provenance": site.provenance,
+                            "unopened_nodes": site.unopened_nodes,
+                            "origin": (
+                                source_key(site.origin)
+                                if site.origin is not None
+                                else None
+                            ),
+                        }
+                        for site in refusal.sites
+                    ],
+                }
                 for module, refusal in self.initializer_refusals
             ],
             "initializer_refusals_by_reason": dict(sorted(by_reason.items())),
@@ -578,7 +602,14 @@ class SyntaxFactsStats:
     def _source_body_refusals(self) -> dict[str, object]:
         by_cause: dict[str, int] = {}
         by_cause_node: dict[str, dict[str, int]] = {}
-        for _, row in self.source_body_refusals:
+        seen: set[tuple[str, SourceKey, str]] = set()
+        for module, row in self.source_body_refusals:
+            if row.provenance != "root":
+                continue
+            identity = (module, row.site or row.owner, row.cause)
+            if identity in seen:
+                continue
+            seen.add(identity)
             by_cause[row.cause] = by_cause.get(row.cause, 0) + 1
             nodes = by_cause_node.setdefault(row.cause, {})
             node = row.node or "owner"
@@ -587,9 +618,15 @@ class SyntaxFactsStats:
             "source_body_refusals": [
                 {
                     "module": module,
-                    "owner": _source_key(row.owner),
+                    "owner": source_key(row.owner),
                     "cause": row.cause,
                     "node": row.node,
+                    "site": source_key(row.site) if row.site is not None else None,
+                    "provenance": row.provenance,
+                    "unopened_nodes": row.unopened_nodes,
+                    "origin": source_key(row.origin)
+                    if row.origin is not None
+                    else None,
                 }
                 for module, row in self.source_body_refusals
             ],
@@ -601,7 +638,43 @@ class SyntaxFactsStats:
         }
 
 
-def _source_key(site: SourceKey) -> PythonSourceKey:
+def _wire_key(key: PythonSourceKey) -> SourceKey:
+    line, col, end_line, end_col, kind = key
+    return SourceKey(line=line, col=col, end_line=end_line, end_col=end_col, kind=kind)
+
+
+def _member_words(mask: int) -> tuple[int, ...]:
+    if mask < 0 or mask.bit_length() > 192:
+        raise ValueError("invalid canonical member mask")
+    word = (1 << 64) - 1
+    return tuple((mask >> shift) & word for shift in (0, 64, 128))
+
+
+def identity_words(mask: int) -> tuple[int, ...]:
+    if mask < 0 or mask.bit_length() > 256:
+        raise ValueError("invalid canonical identity mask")
+    word = (1 << 64) - 1
+    return tuple((mask >> shift) & word for shift in (0, 64, 128, 192))
+
+
+def inventory_premise(premise: PythonNamespacePremise) -> ImportInventoryPremise:
+    return ImportInventoryPremise(
+        foreign_writes=premise.foreign_writes,
+        foreign_universe=None
+        if premise.foreign_universe is None
+        else tuple(sorted(premise.foreign_universe)),
+        normal_none_intrinsics=identity_words(premise.normal_none_intrinsics),
+        member_writes=_member_words(premise.member_writes),
+        entry_member_writes=_member_words(premise.entry_member_writes),
+        noncanonical_imports=premise.noncanonical_imports,
+        code_rebinding=premise.code_rebinding,
+        opaque_activation_sources=None
+        if premise.opaque_activation_sources is None
+        else tuple(map(_wire_key, premise.opaque_activation_sources)),
+    )
+
+
+def source_key(site: SourceKey) -> PythonSourceKey:
     return (site.line, site.col, site.end_line, site.end_col, site.kind)
 
 
@@ -630,22 +703,22 @@ def _decode_namespace(facts: NamespaceSummaryFacts) -> PythonNamespaceSummary:
 def _decode_publications(facts: ModulePublicationsFacts) -> SourceModulePublications:
     return SourceModulePublications(
         leading_imports={row.binding: row.module for row in facts.leading_imports},
-        functions={row.name: _source_key(row.key) for row in facts.functions},
+        functions={row.name: source_key(row.key) for row in facts.functions},
         qualified_calls={
-            _source_key(row.site): (row.binding, row.member)
+            source_key(row.site): (row.binding, row.member)
             for row in facts.qualified_calls
         },
         module_getattr=facts.module_getattr,
     )
 
 
-def _decode_names(names: ModuleNamesFacts) -> SourceModuleNames:
+def decode_names(names: ModuleNamesFacts) -> SourceModuleNames:
     return SourceModuleNames(
         frozenset(names.universe),
         frozenset(names.initializer_bindings),
         names.isolate_spawn_line,
         tuple(
-            (_source_key(candidate.key), candidate.name)
+            (source_key(candidate.key), candidate.name)
             for candidate in names.callable_candidates
         ),
         names.has_star_import,
@@ -672,6 +745,9 @@ class _Pending:
 
 # A record's identity within one target minor: text key, package and sorted
 # native support roots (empty for the complete source).
+type _InventoryBatch = tuple[
+    tuple[str, Path, str, PythonNamespacePremise | ImportInventoryPremise | None], ...
+]
 type _Record = tuple[str, str | None, tuple[str, ...]]
 type _Slot = tuple[int, str, str | None, tuple[str, ...]]
 type _TextSlot = tuple[int, str]
@@ -692,13 +768,13 @@ class SyntaxFactsTable:
         self._producer = producer
         self._operation = next(_OPERATIONS)
         self._program_operations: dict[tuple[int, str | None], int] = {}
-        self.resident_owners = ResidentOwnerScans()
-        self._owner_candidates: dict[_TextSlot, frozenset[PythonSourceKey]] = {}
         self._resolved: SyntaxFactsProducer | None = None
         self._fingerprint: str | None = None
         self._wire_summaries: dict[_Slot, NamespaceSummaryFacts | None] = {}
         # Declarations belong to the text, independent of its package or slice.
-        self._names: dict[_TextSlot, SourceModuleNames | ModuleNamesFacts | None] = {}
+        self._names: dict[
+            _TextSlot, tuple[str | None, SourceModuleNames | ModuleNamesFacts | None]
+        ] = {}
         self._summaries: dict[_Slot, PythonNamespaceSummary | None] = {}
         # The source's resolved from-import reads, by record.
         self._from_imports: dict[_Slot, frozenset[tuple[str, str]] | None] = {}
@@ -796,19 +872,11 @@ class SyntaxFactsTable:
                 package=None,
                 support_roots=(),
             )
-        names = self._names[slot]
+        origin, names = self._names[slot]
         if isinstance(names, ModuleNamesFacts):
-            names = self._names[slot] = _decode_names(names)
+            names = decode_names(names)
+            self._names[slot] = origin, names
         return names if isinstance(names, SourceModuleNames) else None
-
-    def admitted_names(
-        self, target: TargetPythonVersion, key: str, declarations: ModuleNamesFacts
-    ) -> SourceModuleNames:
-        """Consume the selected revision without issuing a separate syntax request."""
-        self._owner_candidates[target.feature_version[1], key] = frozenset(
-            map(_source_key, declarations.transfer_owners)
-        )
-        return _decode_names(declarations)
 
     def namespace_summary(
         self,
@@ -946,80 +1014,169 @@ class SyntaxFactsTable:
                     ],
                 )
 
-    def candidate_owners(
-        self, text: str, target_python: TargetPythonVersion
-    ) -> frozenset[PythonSourceKey]:
-        return self._owner_candidates.get(
-            (target_python.feature_version[1], self._key(text)), frozenset()
-        )
-
-    def scan_owners(
+    def import_inventory(
         self,
-        text: str,
-        path: Path,
         target_python: TargetPythonVersion,
-        platform: str | None,
-        module_name: str,
-        is_package: bool,
-        package: str | None,
-        premise: OwnerScanPremise,
-        queries: tuple[DeferredOwnerQuery, ...],
-    ) -> OwnerScansResponse:
-        digest = self._key(text)
-        source = SyntaxFactsSource(
-            key=digest,
-            path=str(path),
-            text=None,
-            package=package,
-            support_roots=(),
-        )
-        from molt.compiler_analysis.python_import_scan import (
-            _STATIC_SOURCE_EXECUTION_NAMES,
+        sources: _InventoryBatch,
+    ) -> tuple[ImportInventory, ...]:
+        """A full source audit requires a definite answer for every input."""
+        from molt.stdlib_intrinsic_policy import (
+            INTRINSIC_CALL_NAMES,
+            LAZY_INTRINSIC_CALL_NAMES,
+            STDLIB_STUB_MARKER,
         )
 
-        request = OwnerScansRequest(
-            source_execution_names=tuple(sorted(_STATIC_SOURCE_EXECUTION_NAMES)),
+        policy = IntrinsicInventoryPolicy(
+            loaders=tuple(sorted(INTRINSIC_CALL_NAMES | LAZY_INTRINSIC_CALL_NAMES)),
+            stub_marker=STDLIB_STUB_MARKER,
+        )
+        answers = self._inventory(target_python, sources, policy)
+        return tuple(
+            answer.inventory for answer in answers if answer.inventory is not None
+        )
+
+    def initialization_imports(
+        self,
+        target_python: TargetPythonVersion,
+        sources: _InventoryBatch,
+        *,
+        declarations: bool = False,
+    ) -> tuple[InitializationImports | None, ...]:
+        """Separate initialization dependencies from dormant client declarations.
+
+        A refused program has no inventory. A lost result is a protocol failure.
+        """
+        return tuple(
+            row.initialization
+            for row in self._inventory(
+                target_python, sources, InitializationPolicy(declarations=declarations)
+            )
+        )
+
+    def _inventory(
+        self,
+        target_python: TargetPythonVersion,
+        sources: _InventoryBatch,
+        query: ImportInventoryQuery,
+    ) -> tuple[ImportInventoryResult, ...]:
+        """Resolve the held revisions together. Only a missing revision needs text."""
+        if not sources:
+            return ()
+        minor = target_python.feature_version[1]
+
+        def row(
+            name: str,
+            path: Path,
+            text: str,
+            premise: PythonNamespacePremise | ImportInventoryPremise | None,
+        ) -> ImportInventorySource:
+            key = self._key(text)
+            package = path.name == "__init__.py"
+            # Identical text can have several module names and premises.
+            # The path only locates the interned tree, never the package.
+            held = self._names.get((minor, key))
+            return ImportInventorySource(
+                source=SyntaxFactsSource(
+                    key=key,
+                    path=str(path) if held is None else held[0] or str(path),
+                    text=text if held is None else None,
+                    package=python_package_name(name, is_package=package),
+                    support_roots=(),
+                ),
+                module_name=name,
+                is_package=package,
+                premise=inventory_premise(premise)
+                if isinstance(premise, PythonNamespacePremise)
+                else premise,
+            )
+
+        batch = ImportInventoryRequest(
             operation=self._operation,
-            target_minor=target_python.feature_version[1],
-            target_sys_platform=platform,
-            module_name=module_name,
-            source=source,
-            is_package=is_package,
-            premise=premise,
-            queries=queries,
+            target_minor=minor,
+            target_sys_platform=None,
+            query=query,
+            sources=tuple(row(*source) for source in sources),
         )
         if self._resolved is None:
             self._resolved = self._producer()
         started = time.perf_counter()
+        pending = list(range(len(sources)))
+        answers: dict[int, ImportInventoryResult] = {}
         with _producer_host(self._resolved) as host:
-            response, sent, received = host.owners(request)
-            if response.source_missing:
-                source = msgspec.structs.replace(source, text=text)
-                response, retry_sent, retry_received = host.owners(
-                    msgspec.structs.replace(request, source=source)
-                )
-                sent += retry_sent
-                received += retry_received
-            if (
-                response.source_missing
-                or response.producer != self._fingerprint
-                or response.source_key != digest
-                or len(response.answers) != len(queries)
-            ):
-                raise SyntaxFactsError(
-                    "the producer returned owner scans for another source"
-                )
-        self.stats.owner_waves += 1
-        self.stats.owner_queries += len(queries)
-        self.stats.owner_source_parses += int(response.source_parsed)
-        self.stats.owner_initializer_solves += response.initializer_solves
-        self.stats.owner_transfers += sum(
-            a.transfer is not None for a in response.answers
-        )
-        self.stats.owner_request_bytes += sent
-        self.stats.owner_response_bytes += received
-        self.stats.owner_round_trip_s += time.perf_counter() - started
-        return response
+            while pending:
+                response, sent, received = host.inventory(batch)
+                self.stats.inventory_waves += 1
+                self.stats.inventory_request_bytes += sent
+                self.stats.inventory_response_bytes += received
+                self._check_producer(response.producer)
+                if len(response.results) != len(pending):
+                    raise SyntaxFactsError("the producer skipped an inventory source")
+                missing: list[int] = []
+                retry: list[ImportInventorySource] = []
+                for index, admitted, result in zip(
+                    pending, batch.sources, response.results, strict=True
+                ):
+                    source = admitted.source
+                    if (
+                        result.key != source.key
+                        or result.module_name != admitted.module_name
+                    ):
+                        raise SyntaxFactsError(
+                            "the producer returned another source's inventory"
+                        )
+                    if result.refusal is not None:
+                        if (
+                            result.inventory is not None
+                            or result.initialization is not None
+                        ):
+                            raise SyntaxFactsError(
+                                "both refused and answered an import inventory"
+                            )
+                        if isinstance(query, IntrinsicInventoryPolicy):
+                            raise SyntaxFactsRefusal(
+                                f"{sources[index][1]}: {result.refusal.message}"
+                            )
+                    elif result.inventory is None and result.initialization is None:
+                        if source.text is not None:
+                            raise SyntaxFactsError(
+                                "the producer lost an admitted inventory source"
+                            )
+                        missing.append(index)
+                        retry.append(
+                            msgspec.structs.replace(
+                                admitted,
+                                source=msgspec.structs.replace(
+                                    source, text=sources[index][2]
+                                ),
+                            )
+                        )
+                        continue
+                    elif isinstance(query, InitializationPolicy):
+                        if (
+                            result.inventory is not None
+                            or result.initialization is None
+                            or (result.initialization.declarations is not None)
+                            != query.declarations
+                        ):
+                            raise SyntaxFactsError(
+                                "the producer returned the wrong initialization scope"
+                            )
+                    elif (
+                        result.initialization is not None
+                        or result.inventory is None
+                        or result.inventory.intrinsics is None
+                    ):
+                        raise SyntaxFactsError(
+                            "the producer returned the wrong inventory scope"
+                        )
+                    answers[index] = result
+                if missing:
+                    self.stats.inventory_resent += len(missing)
+                    batch = msgspec.structs.replace(batch, sources=tuple(retry))
+                pending = missing
+        self.stats.inventory_sources += len(sources)
+        self.stats.inventory_round_trip_s += time.perf_counter() - started
+        return tuple(answers[index] for index in range(len(sources)))
 
     def _program_step(
         self,
@@ -1092,10 +1249,10 @@ class SyntaxFactsTable:
                 if started is not None:
                     # Assessment and every repeated request after the first.
                     self.stats.assessment_s += time.perf_counter() - started
-                if response.lowering is not None and response.lowering.plan is not None:
+                if response.lowering is not None:
                     self.stats.builtin_refusals = [
                         (row.name, refusal.name, refusal.writer)
-                        for row in response.lowering.plan.modules
+                        for row in response.lowering.modules
                         for refusal in row.builtin_refusals
                     ]
                 return response
@@ -1154,18 +1311,18 @@ class SyntaxFactsTable:
         target: TargetPythonVersion,
         platform: str | None,
         plan: ProgramApplicationEntries,
-    ) -> tuple[Path, tuple[ProgramInitializerBody, ...]]:
+    ) -> tuple[Path, tuple[ProgramInitializerBody, ...], ProgramTexts]:
         from msgspec.structs import replace
 
         store = self.publication_store()
         response = self._program_step(
             target, platform, application_entries=replace(plan, store=str(store))
         )
-        if response.application_entries is None:
+        if response.application_entries is None or response.texts is None:
             raise SyntaxFactsError(
                 "the compiler omitted its synthetic application bodies"
             )
-        return store, response.application_entries
+        return store, response.application_entries, response.texts
 
     def source_request(
         self,
@@ -1308,6 +1465,14 @@ class SyntaxFactsTable:
         with _producer_host(self._resolved):
             pass
 
+    def _check_producer(self, producer: str) -> None:
+        if self._fingerprint is None:
+            self._fingerprint = producer
+        elif self._fingerprint != producer:
+            raise SyntaxFactsError(
+                "the syntax facts producer changed within an operation"
+            )
+
     def _request(
         self, minor: int, sources: list[SyntaxFactsSource]
     ) -> list[ModuleSyntaxFacts | None]:
@@ -1325,12 +1490,7 @@ class SyntaxFactsTable:
                 )
             )
         self.stats.round_trip_s += time.perf_counter() - started
-        if self._fingerprint is None:
-            self._fingerprint = response.producer
-        elif self._fingerprint != response.producer:
-            raise SyntaxFactsError(
-                "the syntax facts producer changed within an operation"
-            )
+        self._check_producer(response.producer)
         self.stats.request_bytes += sent
         self.stats.response_bytes += received
         self.stats.waves += 1
@@ -1365,13 +1525,7 @@ class SyntaxFactsTable:
                     ),
                 )
                 text_slot = (minor, source.key)
-                if text_slot not in self._owner_candidates:
-                    self._owner_candidates[text_slot] = (
-                        frozenset(map(_source_key, facts.names.transfer_owners))
-                        if facts.names is not None
-                        else frozenset()
-                    )
-                self._names.setdefault(text_slot, facts.names)
+                self._names.setdefault(text_slot, (source.path, facts.names))
             out.append(result.facts)
         return out
 

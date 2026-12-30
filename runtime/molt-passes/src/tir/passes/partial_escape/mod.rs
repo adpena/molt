@@ -41,14 +41,23 @@
 //! paths, refuse the candidate.
 //!
 //! Invariants:
-//! 1. Identity: one object per path. A materialization happens at most once
-//!    per path, at the first write or escape; every later use reads that
-//!    object.
+//! 1. Identity: one object per path, whatever its names. A materialization
+//!    happens at most once per path, at the first write or escape; every
+//!    later use reads that object. An object may have several names (an edge
+//!    passes it to a parameter while the old name lives on), and the pass
+//!    keeps its state by name. So the dataflow also carries which names may
+//!    have one object: a build or a store through one puts the others out of
+//!    date, and a candidate read through such a name is refused.
 //! 2. Reference counts: a virtual object owns no reference. Each field value
 //!    keeps its own SSA reference until its last use; a materialization's
 //!    stores retain it as the eager stores did. Drop insertion runs after this
 //!    pass. The field values are exact builtin scalars or quiet instances, so
-//!    their release time is unobservable (fact 1).
+//!    their release time is unobservable (fact 1). A lifetime boundary of a
+//!    field value would end that reference while the virtual object still
+//!    holds the value, so it goes too, and so does one of an instance's class:
+//!    a materialization reads the class. A field value that borrows another
+//!    owner's reference gets one where the object took its own
+//!    (`held_owners`).
 //! 3. Frame state: a reader sees the object a write materializes from the
 //!    field values the eager object held at that point, or `None` where the
 //!    binding held `None`.
@@ -61,6 +70,7 @@
 use crate::tir::op_kinds_generated::ProofKind;
 use molt_ir::backend_environment::BackendEnvironment;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use molt_ir::OpKind;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
@@ -73,8 +83,11 @@ use crate::tir::values::{TirValue, ValueId};
 
 use super::PassStats;
 
+mod held_owners;
 #[cfg(test)]
 mod tests;
+
+use held_owners::HeldOwners;
 
 /// One field word's value at a program point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,10 +95,19 @@ enum Field {
     /// The allocation's immortal missing word: never stored.
     Missing,
     Value(ValueId),
+    /// The parameter that this block gives the field of the object that this
+    /// name names: the paths into the block hold different values.
+    Merged(BlockId, ValueId),
+    /// The paths disagree and no parameter can say how: one never stored the
+    /// field, or the block is an exception handler, which takes none.
+    Unknown,
 }
 
 /// Field values by offset.
 type Fields = BTreeMap<i64, Field>;
+
+/// The parameter of each merged field: by block, object name and offset.
+type Replacement = HashMap<(BlockId, ValueId, i64), ValueId>;
 
 /// Whether the web's home slot holds the materialized object, on the paths
 /// that materialized it.
@@ -153,6 +175,167 @@ impl Publication {
 /// Publication of each object root (the allocation, the web parameters).
 type Publications = BTreeMap<ValueId, Publication>;
 
+/// What the paths reaching a point did to the web's objects, by name: the
+/// allocation and each web parameter are names, and two may name one object.
+#[derive(Clone, Default, PartialEq, Eq)]
+struct Names {
+    publications: Publications,
+    /// For each name, the others that may name its object: a symmetric
+    /// relation. An edge into a web parameter makes it; an allocation makes
+    /// an object no other name has. States share it until one changes it: a
+    /// state is copied at each check and edge, and few of them change names.
+    same: Rc<BTreeMap<ValueId, BTreeSet<ValueId>>>,
+    /// The names whose object may have been built or stored into under
+    /// another name while the pass still held it as fields: what the pass
+    /// knows of them is out of date (invariant 1). A `Real` name reads the
+    /// object itself and is never one of them.
+    outdated: BTreeSet<ValueId>,
+}
+
+impl Names {
+    /// The other names of `name`'s object.
+    fn others(&self, name: ValueId) -> impl Iterator<Item = ValueId> + '_ {
+        self.same.get(&name).into_iter().flatten().copied()
+    }
+
+    /// `name` stops naming what it named.
+    fn forget(&mut self, name: ValueId) {
+        if self.same.contains_key(&name) {
+            let same = Rc::make_mut(&mut self.same);
+            for other in same.remove(&name).into_iter().flatten() {
+                if let Some(names) = same.get_mut(&other) {
+                    names.remove(&name);
+                    if names.is_empty() {
+                        same.remove(&other);
+                    }
+                }
+            }
+        }
+        self.outdated.remove(&name);
+        self.publications.remove(&name);
+    }
+
+    /// `name` names a new object.
+    fn allocate(&mut self, name: ValueId) {
+        self.forget(name);
+        self.publications.insert(name, Publication::Virtual);
+    }
+
+    /// `name` names the object itself from here on.
+    fn publish(&mut self, name: ValueId, publication: Publication) {
+        self.outdated.remove(&name);
+        self.publications.insert(name, publication);
+    }
+
+    /// The object `name` names is built or stored into.
+    fn change(&mut self, name: ValueId) {
+        let same = Rc::clone(&self.same);
+        for &other in same.get(&name).into_iter().flatten() {
+            if !matches!(self.publications.get(&other), Some(Publication::Real(_))) {
+                self.outdated.insert(other);
+            }
+        }
+    }
+
+    /// The state of the object a write or an escape reads through `name`,
+    /// which builds it on the paths where it is still virtual.
+    fn read(
+        &mut self,
+        name: ValueId,
+        unknown: EscapeRefusal,
+    ) -> Result<Publication, EscapeRefusal> {
+        let before = *self.publications.get(&name).ok_or(unknown)?;
+        if self.outdated.contains(&name) {
+            return Err(EscapeRefusal::ChangedUnderAnotherName);
+        }
+        if !matches!(before, Publication::Real(_)) {
+            self.change(name);
+        }
+        Ok(before)
+    }
+
+    /// Bind each web parameter of an edge out of `from` to the name the edge
+    /// passes, or to `None`.
+    fn bind(&mut self, from: &Self, passed: &[(ValueId, Option<ValueId>)]) {
+        for &(param, _) in passed {
+            self.forget(param);
+        }
+        for (at, &(param, input)) in passed.iter().enumerate() {
+            let publication = input.and_then(|input| from.publications.get(&input));
+            let publication = publication.copied().unwrap_or(Publication::Virtual);
+            self.publications.insert(param, publication);
+            let Some(input) = input else {
+                continue;
+            };
+            if from.outdated.contains(&input) {
+                self.outdated.insert(param);
+            }
+            // The names of the object that live on, and the parameters this
+            // edge gave one of them.
+            let named = |name: ValueId| {
+                name == input
+                    || from
+                        .same
+                        .get(&input)
+                        .is_some_and(|names| names.contains(&name))
+            };
+            let kept = from
+                .others(input)
+                .chain([input])
+                .filter(|name| self.publications.contains_key(name))
+                .filter(|name| passed.iter().all(|(param, _)| param != name));
+            let bound = passed[..at]
+                .iter()
+                .filter(|(_, input)| input.is_some_and(named))
+                .map(|&(param, _)| param);
+            let names: BTreeSet<ValueId> = kept.chain(bound).collect();
+            if names.is_empty() {
+                continue;
+            }
+            let same = Rc::make_mut(&mut self.same);
+            for &name in &names {
+                same.entry(name).or_default().insert(param);
+            }
+            same.entry(param).or_default().extend(names);
+        }
+    }
+
+    /// Meet `other` into this state; whether it changed.
+    fn meet(&mut self, other: &Self) -> bool {
+        let mut changed = false;
+        self.publications
+            .retain(|name, publication| match other.publications.get(name) {
+                Some(&other) => {
+                    let met = publication.meet(other);
+                    changed |= met != *publication;
+                    *publication = met;
+                    true
+                }
+                None => {
+                    changed = true;
+                    false
+                }
+            });
+        if !Rc::ptr_eq(&self.same, &other.same) {
+            for (name, names) in other.same.iter() {
+                if !self
+                    .same
+                    .get(name)
+                    .is_some_and(|known| names.is_subset(known))
+                {
+                    let known = Rc::make_mut(&mut self.same).entry(*name).or_default();
+                    known.extend(names.iter().copied());
+                    changed = true;
+                }
+            }
+        }
+        for &name in &other.outdated {
+            changed |= self.outdated.insert(name);
+        }
+        changed
+    }
+}
+
 /// The publication dataflow's result for one candidate.
 struct PublicationPlan {
     /// The state before each write and escape.
@@ -198,13 +381,13 @@ struct Plan {
     span: Option<(u32, u32)>,
     /// Web block parameters: block -> parameter indices.
     params: BTreeMap<BlockId, Vec<usize>>,
-    /// Field offsets each web parameter carries.
-    param_fields: BTreeMap<ValueId, Vec<i64>>,
+    /// The field parameters each block takes: by object name, the offsets.
+    merged: BTreeMap<BlockId, BTreeMap<ValueId, Vec<i64>>>,
     uses: BTreeMap<(BlockId, usize), Use>,
     /// The field values at each load or materialization, by site.
     fields_at: BTreeMap<(BlockId, usize), Fields>,
-    /// The fields each edge passes into a web parameter: (pred, edge index,
-    /// param value) -> fields, or `None` when the edge passes `None`.
+    /// The fields each edge passes for a name its target merges: (pred, edge
+    /// index, name) -> fields, or `None` when the edge passes `None`.
     edge_fields: BTreeMap<(BlockId, usize, ValueId), Option<Fields>>,
     /// The object root each edge passes into a web parameter, or `None`.
     edge_roots: BTreeMap<(BlockId, usize, ValueId), Option<ValueId>>,
@@ -217,6 +400,30 @@ struct Plan {
     /// Web parameters some edge passes `None`: each carries a presence flag.
     maybe_none: BTreeSet<ValueId>,
     publication: PublicationPlan,
+}
+
+impl Plan {
+    /// The values the virtual object holds: its fields, and an instance's
+    /// class, each by the name `object_of` resolves it to (invariant 2).
+    fn held_values(&self) -> HashSet<ValueId> {
+        let fields = self
+            .fields_at
+            .values()
+            .chain(self.edge_fields.values().flatten())
+            .flat_map(BTreeMap::values)
+            .filter_map(|field| match field {
+                Field::Value(value) => Some(*value),
+                Field::Missing | Field::Merged(..) | Field::Unknown => None,
+            });
+        let class = match &self.kind {
+            Kind::Instance { class, .. } => Some(*class),
+            Kind::Constructor { .. } => None,
+        };
+        fields
+            .chain(class)
+            .map(|value| super::value_identity::resolve_copy(&self.object_of, value))
+            .collect()
+    }
 }
 
 /// Why the pass leaves an allocation on the heap: the fact it lacks.
@@ -234,14 +441,21 @@ pub enum EscapeRefusal {
     LoadOutsideLayout,
     EagerHomeStore,
     StoreObjectUnknown,
+    /// The object is read where one path stored this field and another did
+    /// not, or where a handler joins paths with different values.
+    PathsDisagree {
+        field: i64,
+    },
     LoadWordUnheld,
     EdgeFieldsUnknown,
-    EdgeFieldNeverStored,
     NothingToDefer,
     ClassDoesNotDominate,
     GuardInLoopBoundary,
     TwoGuardsInBlock,
     AccessAfterMaterialization,
+    /// The object may be built or stored into under one name and read under
+    /// another (invariant 1).
+    ChangedUnderAnotherName,
     /// An exception handler, which takes no block arguments, joins paths
     /// where the object is materialized and paths where it is not.
     ExceptionEdgeMerge {
@@ -252,6 +466,12 @@ pub enum EscapeRefusal {
     ReaderObjectUnknown,
     ClassUndefined,
     WriteObjectUnknown,
+    /// A block that no path reaches names the object: the rewrite, which
+    /// follows the paths, would leave that name without a value.
+    NamedOffEveryPath,
+    /// The class is borrowed, and the borrow may end before a
+    /// materialization reads it.
+    ClassBorrowEnds,
 }
 
 impl std::fmt::Display for EscapeRefusal {
@@ -267,13 +487,20 @@ impl std::fmt::Display for EscapeRefusal {
             Self::LoadOutsideLayout => "a load outside the layout",
             Self::EagerHomeStore => "an eager home store keeps a view of the object",
             Self::StoreObjectUnknown => "a store's object is not known here",
+            Self::PathsDisagree { field } => {
+                return write!(f, "paths disagree on the field at {field}");
+            }
             Self::LoadWordUnheld => "a load of a word the object may not hold",
             Self::EdgeFieldsUnknown => "an edge passes an object whose fields are not known",
-            Self::EdgeFieldNeverStored => "an edge passes a field the object never stored",
-            Self::NothingToDefer => "every materialization already sits with the allocation",
+            Self::NothingToDefer => {
+                "every path from the allocation reaches its materializations and reads no field"
+            }
             Self::ClassDoesNotDominate => "the class does not dominate a materialization",
             Self::GuardInLoopBoundary => "a guarded materialization sits in loop boundary metadata",
             Self::TwoGuardsInBlock => "a block holds two guarded materializations",
+            Self::ChangedUnderAnotherName => {
+                "the object may change under one name and be read under another"
+            }
             Self::AccessAfterMaterialization => {
                 "a field access after the object may be materialized"
             }
@@ -290,6 +517,8 @@ impl std::fmt::Display for EscapeRefusal {
             Self::ReaderObjectUnknown => "a reader's object is not known here",
             Self::ClassUndefined => "the class has no definition",
             Self::WriteObjectUnknown => "a write's object is not known here",
+            Self::NamedOffEveryPath => "a block that no path reaches names the object",
+            Self::ClassBorrowEnds => "the class is borrowed and may end before a materialization",
         })
     }
 }
@@ -348,45 +577,185 @@ pub fn run(environment: &BackendEnvironment, func: &mut TirFunction) -> PassStat
 pub fn run_recording(func: &mut TirFunction) -> (PassStats, Vec<DeclinedSite>) {
     let mut stats = PassStats::default();
     let mut refused: BTreeMap<(BlockId, usize), EscapeRefusal> = BTreeMap::new();
-    // The objects this pass's own materializations make: each sits where an
-    // escape or a write needs it, so it is never a candidate again.
-    let mut made: HashSet<ValueId> = HashSet::default();
+    let mut owners: Option<HeldOwners> = None;
+    // The objects still to try. A round takes one out, so the rounds end. This
+    // pass's own materializations never enter: each sits where an escape or a
+    // write needs it.
+    let mut open: Option<HashSet<ValueId>> = None;
     loop {
-        let candidates: Vec<(BlockId, usize)> = candidate_sites(func)
-            .into_iter()
-            .filter(|(site, object)| !refused.contains_key(site) && !made.contains(object))
-            .map(|(site, _)| site)
-            .collect();
-        let Some(plan) = candidates
-            .into_iter()
-            .find_map(|site| match plan(func, site) {
-                Ok(plan) => Some(plan),
+        let facts = BodyFacts::of(func);
+        let candidates = candidate_sites(func, &facts.executable);
+        let open = open.get_or_insert_with(|| candidates.iter().map(|&(_, root)| root).collect());
+        // Positions moved: plan again from the rewritten body.
+        refused.clear();
+        let mut rewrote = false;
+        for (site, root) in candidates {
+            if !open.contains(&root) {
+                continue;
+            }
+            let planned = plan(func, &facts, site).and_then(|plan| {
+                let owners = owners.get_or_insert_with(|| HeldOwners::new(func));
+                owners.hold(func, plan)
+            });
+            match planned {
+                Ok(plan) => {
+                    apply(func, plan, &mut stats);
+                    assert!(
+                        !allocates(func, root),
+                        "partial escape left {root:?} of {} allocated after its rewrite",
+                        func.name
+                    );
+                    open.remove(&root);
+                    rewrote = true;
+                    break;
+                }
                 Err(refusal) => {
                     refused.insert(site, refusal);
-                    None
                 }
-            })
-        else {
+            }
+        }
+        if !rewrote {
+            if let Some(owners) = owners {
+                owners.finish(func);
+            }
             let unproven = unproven_sites(func).map(|site| (site, EscapeRefusal::NotQuiet));
             refused.extend(unproven);
             let declined = refused
                 .into_iter()
                 .map(|(site, refusal)| DeclinedSite { site, refusal });
             return (stats, declined.collect());
-        };
-        let before: HashSet<ValueId> = candidate_sites(func)
-            .into_iter()
-            .map(|(_, object)| object)
-            .collect();
-        apply(func, plan, &mut stats);
-        made.extend(
-            candidate_sites(func)
-                .into_iter()
-                .map(|(_, object)| object)
-                .filter(|object| !before.contains(object)),
+        }
+    }
+}
+
+/// Whether an operation of `func` makes `root`.
+fn allocates(func: &TirFunction, root: ValueId) -> bool {
+    func.blocks()
+        .flat_map(|block| &block.ops)
+        .any(|op| op.results.contains(&root))
+}
+
+/// What every candidate of one body reads. Built again after each rewrite of
+/// the body. A plan that is not refused early still sweeps every executable
+/// block, and a refused candidate is planned again in each round.
+struct BodyFacts {
+    has_handlers: bool,
+    /// The blocks a path from the entry reaches.
+    executable: HashSet<BlockId>,
+    /// The blocks an exception enters.
+    handlers: HashSet<BlockId>,
+    labels: HashMap<i64, BlockId>,
+    /// Each value's object, through copies and home-store views.
+    object_of: HashMap<ValueId, ValueId>,
+    nones: HashSet<ValueId>,
+    param_site: HashMap<ValueId, (BlockId, usize)>,
+    /// Each block parameter's incoming edges: (pred, edge index, object).
+    inputs: HashMap<ValueId, Vec<(BlockId, usize, ValueId)>>,
+    /// The parameters outside a handler that an edge passes each object.
+    passed_to: HashMap<ValueId, Vec<ValueId>>,
+    /// The operations and terminators (index `ops.len()`) that name each
+    /// object, once each, in body order.
+    sites_of: HashMap<ValueId, Vec<(BlockId, usize)>>,
+    /// The first block of each block's line: a chain of jumps into blocks
+    /// with one incoming edge. Apart from an exit that raises, control that
+    /// enters a line runs all of it, once and in order.
+    line: HashMap<BlockId, BlockId>,
+}
+
+impl BodyFacts {
+    fn of(func: &TirFunction) -> Self {
+        let object_of = super::value_identity::build_forwarding_map(
+            func,
+            super::value_identity::forwarded_python_value_source,
         );
-        // Positions moved: plan again from the rewritten body.
-        refused.clear();
+        let object = |value: ValueId| super::value_identity::resolve_copy(&object_of, value);
+        let mut nones = HashSet::default();
+        let mut param_site: HashMap<ValueId, (BlockId, usize)> = HashMap::default();
+        let mut inputs: HashMap<ValueId, Vec<(BlockId, usize, ValueId)>> = HashMap::default();
+        let mut sites_of: HashMap<ValueId, Vec<(BlockId, usize)>> = HashMap::default();
+        let mut incoming: HashMap<BlockId, usize> = HashMap::default();
+        let handlers: HashSet<BlockId> = crate::tir::type_refine::handler_entry_blocks(func)
+            .into_iter()
+            .collect();
+        for (bid, block) in func.block_entries() {
+            for (index, arg) in block.args.iter().enumerate() {
+                param_site.insert(arg.id, (bid, index));
+            }
+            let mut name = |value: ValueId, index: usize| {
+                let sites = sites_of.entry(object(value)).or_default();
+                if sites.last() != Some(&(bid, index)) {
+                    sites.push((bid, index));
+                }
+            };
+            for (index, op) in block.ops.iter().enumerate() {
+                if op.opcode == OpCode::ConstNone {
+                    nones.extend(op.results.iter().copied());
+                }
+                op.operands.iter().for_each(|&value| name(value, index));
+            }
+            let end = block.ops.len();
+            block
+                .terminator
+                .for_each_direct_value(|value| name(value, end));
+            let mut edge = 0;
+            block.terminator.for_each_edge(|target, args| {
+                args.iter().for_each(|&arg| name(arg, end));
+                *incoming.entry(target).or_default() += 1;
+                if let Some(params) = func.get_block(target).map(|t| &t.args) {
+                    for (param, &arg) in params.iter().zip(args) {
+                        inputs
+                            .entry(param.id)
+                            .or_default()
+                            .push((bid, edge, object(arg)));
+                    }
+                }
+                edge += 1;
+            });
+        }
+        let mut passed_to: HashMap<ValueId, Vec<ValueId>> = HashMap::default();
+        for (&param, edges) in &inputs {
+            if !handlers.contains(&param_site[&param].0) {
+                for &(_, _, input) in edges {
+                    passed_to.entry(input).or_default().push(param);
+                }
+            }
+        }
+        let next = |bid: BlockId| match func.block(bid).terminator {
+            Terminator::Branch { target, .. }
+                if incoming[&target] == 1
+                    && target != func.entry_block
+                    && !handlers.contains(&target) =>
+            {
+                Some(target)
+            }
+            _ => None,
+        };
+        let inner: HashSet<BlockId> = func.block_ids().filter_map(next).collect();
+        let mut line = HashMap::default();
+        // A closed ring of jumps has no first block and no entry: it is
+        // unreachable, and its blocks stay out of the map.
+        for first in func.block_ids().filter(|bid| !inner.contains(bid)) {
+            let mut at = Some(first);
+            while let Some(bid) = at {
+                line.insert(bid, first);
+                at = next(bid);
+            }
+        }
+        Self {
+            has_handlers: func.has_exception_handlers(),
+            executable: crate::tir::dominators::executable_reverse_postorder(func)
+                .into_iter()
+                .collect(),
+            labels: crate::tir::dominators::exception_label_to_block(func),
+            handlers,
+            nones,
+            param_site,
+            inputs,
+            passed_to,
+            sites_of,
+            line,
+            object_of,
+        }
     }
 }
 
@@ -402,9 +771,16 @@ fn unproven_sites(func: &TirFunction) -> impl Iterator<Item = (BlockId, usize)> 
 }
 
 /// Every candidate allocation (a quiet planned instance or fresh container)
-/// with the object it makes.
-fn candidate_sites(func: &TirFunction) -> Vec<((BlockId, usize), ValueId)> {
-    func.block_entries()
+/// that a path reaches, with the object it makes.
+fn candidate_sites(
+    func: &TirFunction,
+    executable: &HashSet<BlockId>,
+) -> Vec<((BlockId, usize), ValueId)> {
+    // Planning restarts after the first accepted allocation. Pick that
+    // site in identity order regardless of physical storage or cache restore.
+    let mut sites: Vec<_> = func
+        .block_entries()
+        .filter(|(bid, _)| executable.contains(bid))
         .flat_map(|(bid, block)| {
             block
                 .ops
@@ -419,10 +795,16 @@ fn candidate_sites(func: &TirFunction) -> Vec<((BlockId, usize), ValueId)> {
                     op.results.first().map(|&object| ((bid, index), object))
                 })
         })
-        .collect()
+        .collect();
+    sites.sort_unstable_by_key(|&(site, _)| site);
+    sites
 }
 
-fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusal> {
+fn plan(
+    func: &TirFunction,
+    facts: &BodyFacts,
+    site: (BlockId, usize),
+) -> Result<Plan, EscapeRefusal> {
     let allocation_op = &func.block(site.0).ops[site.1];
     let layout = super::typed_slot_access::boxed_allocation_layout(allocation_op);
     let (root, kind) = match (layout, allocation_op.fresh_container()) {
@@ -446,52 +828,26 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusa
     };
     // A materialization may sit in another exception region than the
     // allocation; region facts per point are the next slice.
-    if func.has_exception_handlers() {
+    if facts.has_handlers {
         return Err(EscapeRefusal::Handlers);
     }
-    let labels = crate::tir::dominators::exception_label_to_block(func);
-    let object_of = super::value_identity::build_forwarding_map(
-        func,
-        super::value_identity::forwarded_python_value_source,
-    );
-    let object = |value: ValueId| super::value_identity::resolve_copy(&object_of, value);
-    let nones: HashSet<ValueId> = func
-        .blocks()
-        .flat_map(|block| &block.ops)
-        .filter(|op| op.opcode == OpCode::ConstNone)
-        .flat_map(|op| op.results.iter().copied())
-        .collect();
+    let BodyFacts {
+        labels,
+        object_of,
+        nones,
+        param_site,
+        inputs,
+        ..
+    } = facts;
+    let object = |value: ValueId| super::value_identity::resolve_copy(object_of, value);
 
     // Web parameters: every edge passes the web or `None` (optimistic).
-    let mut inputs: HashMap<ValueId, Vec<(BlockId, usize, ValueId)>> = HashMap::default();
-    let mut param_site: HashMap<ValueId, (BlockId, usize)> = HashMap::default();
-    for (bid, block) in func.block_entries() {
-        for (index, arg) in block.args.iter().enumerate() {
-            param_site.insert(arg.id, (bid, index));
-        }
-    }
-    for (bid, block) in func.block_entries() {
-        let mut edge = 0;
-        block.terminator.for_each_edge(|target, args| {
-            if let Some(params) = func.get_block(target).map(|t| &t.args) {
-                for (param, &arg) in params.iter().zip(args) {
-                    inputs
-                        .entry(param.id)
-                        .or_default()
-                        .push((bid, edge, object(arg)));
-                }
-            }
-            edge += 1;
-        });
-    }
-    let handlers = crate::tir::type_refine::handler_entry_blocks(func);
-    let mut web: HashSet<ValueId> = inputs
-        .iter()
-        .filter(|(param, edges)| {
-            !handlers.contains(&param_site[param].0)
-                && edges.iter().any(|&(_, _, input)| input == root)
-        })
-        .map(|(&param, _)| param)
+    let mut web: HashSet<ValueId> = facts
+        .passed_to
+        .get(&root)
+        .into_iter()
+        .flatten()
+        .copied()
         .collect();
     loop {
         let refuted: Vec<ValueId> = web
@@ -517,12 +873,10 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusa
     let mut maybe_none: BTreeSet<ValueId> = BTreeSet::new();
     loop {
         let before = maybe_none.len();
-        for (&param, edges) in &inputs {
-            if web.contains(&param)
-                && param != root
-                && edges
-                    .iter()
-                    .any(|&(_, _, input)| nones.contains(&input) || maybe_none.contains(&input))
+        for &param in web.iter().filter(|&&param| param != root) {
+            if inputs[&param]
+                .iter()
+                .any(|&(_, _, input)| nones.contains(&input) || maybe_none.contains(&input))
             {
                 maybe_none.insert(param);
             }
@@ -557,15 +911,19 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusa
             }
             Ok(root)
         };
-    for (bid, block) in func.block_entries() {
-        for (index, op) in block.ops.iter().enumerate() {
-            if (bid, index) == site {
-                uses.insert((bid, index), Use::Allocation);
-                continue;
-            }
-            if !op.operands.iter().any(|&value| in_web(value)) {
-                continue;
-            }
+    uses.insert(site, Use::Allocation);
+    let sites: BTreeSet<(BlockId, usize)> = web
+        .iter()
+        .filter_map(|object| facts.sites_of.get(object))
+        .flatten()
+        .copied()
+        .collect();
+    for (bid, index) in sites {
+        if !facts.executable.contains(&bid) {
+            return Err(EscapeRefusal::NamedOffEveryPath);
+        }
+        let block = func.block(bid);
+        if let Some(op) = block.ops.get(index) {
             if let Some((target, offset)) = op.plain_typed_slot_store() {
                 if !in_web(target) {
                     // The object is stored into another object: an escape.
@@ -621,6 +979,7 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusa
                 escape_of(&mut op.operands.iter().copied())?.expect("the operation reads the web");
             uses.insert((bid, index), Use::Escape);
             escape_root.insert((bid, index), root);
+            continue;
         }
         // A terminator that returns the object, tests it, or passes it to a
         // parameter outside the web escapes it at the block's end.
@@ -643,6 +1002,23 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusa
         }
     }
 
+    // An allocation whose every materialization sits on its own line, with no
+    // field read and no parameter, is built once on every path that does not
+    // raise, wherever the pass puts it: nothing moves (and this pass's own
+    // materializations stay put).
+    let materializes = |use_: &Use| matches!(use_, Use::Materialize | Use::Escape);
+    let line = facts.line.get(&site.0);
+    if web.len() == 1
+        && line.is_some()
+        && uses
+            .iter()
+            .all(|(&(bid, _), use_)| !materializes(use_) || facts.line.get(&bid) == line)
+        && !uses.values().any(|use_| *use_ == Use::Load)
+        && uses.values().any(materializes)
+    {
+        return Err(EscapeRefusal::NothingToDefer);
+    }
+
     // Field values along the CFG: a must analysis over the web's roots.
     let order = crate::tir::dominators::executable_reverse_postorder(func);
     let preds = crate::tir::dominators::build_pred_map(func);
@@ -663,55 +1039,92 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusa
                 .collect()
         }
     };
-    let mut exits: HashMap<BlockId, HashMap<ValueId, Fields>> = HashMap::default();
-    let mut handler_states: HashMap<BlockId, Vec<HashMap<ValueId, Fields>>> = HashMap::default();
-    let mut fields_at: BTreeMap<(BlockId, usize), Fields> = BTreeMap::new();
-    let mut param_fields: BTreeMap<ValueId, Vec<i64>> = BTreeMap::new();
-    let mut param_values: HashMap<ValueId, Fields> = HashMap::default();
-    // A web parameter carries each field every non-None edge passes.
+    // The object each edge passes into a web parameter, or `None`.
+    let mut edge_roots: BTreeMap<(BlockId, usize, ValueId), Option<ValueId>> = BTreeMap::new();
     for &param in web.iter().filter(|&&param| param != root) {
-        param_fields.insert(param, offsets.iter().copied().collect());
-        param_values.insert(param, Fields::new());
+        for &(pred, edge, input) in &inputs[&param] {
+            let passed = (!nones.contains(&input)).then_some(input);
+            edge_roots.insert((pred, edge, param), passed);
+        }
     }
-    // Two sweeps: the first settles loop-carried parameters' fields from
-    // their latches, the second records every site.
-    let mut edge_fields: BTreeMap<(BlockId, usize, ValueId), Option<Fields>> = BTreeMap::new();
-    for sweep in 0..2 {
-        exits.clear();
-        handler_states.clear();
+    let mut arcs: HashMap<BlockId, Vec<(BlockId, usize)>> = HashMap::default();
+    for &bid in &order {
+        let mut edge = 0;
+        func.block(bid).terminator.for_each_edge(|target, _| {
+            arcs.entry(target).or_default().push((bid, edge));
+            edge += 1;
+        });
+    }
+    type State = HashMap<ValueId, Fields>;
+    let mut exits: HashMap<BlockId, State> = HashMap::default();
+    // By the operation that may leave for the handler.
+    let mut handler_states: HashMap<BlockId, BTreeMap<(BlockId, usize), State>> =
+        HashMap::default();
+    let mut fields_at: BTreeMap<(BlockId, usize), Fields> = BTreeMap::new();
+    // The fields some sweep gave a parameter: they keep it, so a field's
+    // state only goes up (a value, a parameter, unknown) and the sweeps end.
+    let mut widened: HashSet<(BlockId, ValueId, i64)> = HashSet::default();
+    // Sweeps run until no exit changes, so a loop's header sees what its
+    // latches store; one more records every site.
+    let mut settled = false;
+    loop {
+        let mut changed = false;
         for &bid in &order {
             let block = func.block(bid);
-            // Entry state: what every executed predecessor agrees on.
-            let mut state: Option<HashMap<ValueId, Fields>> = None;
-            let incoming = preds.get(&bid).map(Vec::as_slice).unwrap_or(&[]);
-            let mut sources: Vec<&HashMap<ValueId, Fields>> =
-                incoming.iter().filter_map(|pred| exits.get(pred)).collect();
+            let mut state = State::default();
+            let mut sources: Vec<&State> = arcs
+                .get(&bid)
+                .into_iter()
+                .flatten()
+                .filter_map(|(pred, _)| exits.get(pred))
+                .collect();
             if let Some(handled) = handler_states.get(&bid) {
-                sources.extend(handled.iter());
+                sources.extend(handled.values());
             }
-            for source in sources {
-                state = Some(match state {
-                    None => source.clone(),
-                    Some(mut current) => {
-                        current.retain(|root, fields| source.get(root) == Some(fields));
-                        current
+            let takes_params = bid != func.entry_block && !facts.handlers.contains(&bid);
+            // An object is known where every executed path into the block
+            // knows it; each field is what those paths agree on.
+            if let [first, others @ ..] = &sources[..] {
+                for &name in first.keys() {
+                    if others.iter().all(|source| source.contains_key(&name)) {
+                        let inputs = sources.iter().map(|source| &source[&name]).collect();
+                        let merge = Merge {
+                            block: bid,
+                            name,
+                            takes_params,
+                            always: false,
+                        };
+                        state.insert(name, merge.fields(&offsets, inputs, &mut widened));
                     }
-                });
-            }
-            let mut state = state.unwrap_or_default();
-            for arg in &block.args {
-                if web.contains(&arg.id) && arg.id != root {
-                    state.insert(arg.id, param_values[&arg.id].clone());
                 }
             }
+            // A web parameter takes one parameter per field.
+            for param in block.args.iter().map(|arg| arg.id) {
+                if !web.contains(&param) || param == root {
+                    continue;
+                }
+                let inputs = arcs
+                    .get(&bid)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|&(pred, edge)| {
+                        exits.get(&pred)?.get(&edge_roots[&(pred, edge, param)]?)
+                    })
+                    .collect();
+                let merge = Merge {
+                    block: bid,
+                    name: param,
+                    takes_params,
+                    always: true,
+                };
+                state.insert(param, merge.fields(&offsets, inputs, &mut widened));
+            }
             for (index, op) in block.ops.iter().enumerate() {
-                if let Some(handler) =
-                    crate::tir::dominators::exception_transfer_target(op, &labels)
+                if let Some(handler) = crate::tir::dominators::exception_transfer_target(op, labels)
                 {
-                    handler_states
-                        .entry(handler)
-                        .or_default()
-                        .push(state.clone());
+                    let states = handler_states.entry(handler).or_default();
+                    let before = states.insert((bid, index), state.clone());
+                    changed |= before.as_ref() != Some(&state);
                 }
                 match uses.get(&(bid, index)) {
                     Some(Use::Allocation) => {
@@ -719,107 +1132,89 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusa
                     }
                     Some(Use::Store) => {
                         let (target, offset) = op.plain_typed_slot_store().expect("store");
-                        let Some(fields) = state.get_mut(&object(target)) else {
-                            if sweep == 1 {
-                                return Err(EscapeRefusal::StoreObjectUnknown);
+                        match state.get_mut(&object(target)) {
+                            Some(fields) => {
+                                fields.insert(offset, Field::Value(op.operands[1]));
                             }
-                            continue;
-                        };
-                        fields.insert(offset, Field::Value(op.operands[1]));
-                    }
-                    Some(Use::Escape) => {
-                        if sweep == 1 {
-                            let fields = state
-                                .get(&escape_root[&(bid, index)])
-                                .cloned()
-                                .ok_or(EscapeRefusal::EscapeObjectUnknown)?;
-                            fields_at.insert((bid, index), fields);
+                            None if settled => return Err(EscapeRefusal::StoreObjectUnknown),
+                            None => {}
                         }
                     }
-                    Some(Use::Load | Use::Materialize) => {
+                    Some(Use::Escape) if settled => {
+                        let fields = state.get(&escape_root[&(bid, index)]).cloned();
+                        let fields = fields.ok_or(EscapeRefusal::EscapeObjectUnknown)?;
+                        fields_at.insert((bid, index), fields);
+                    }
+                    Some(Use::Load | Use::Materialize) if settled => {
                         let fields = state.get(&object(op.operands[0])).cloned();
-                        if sweep == 1 {
-                            let fields = fields.ok_or(EscapeRefusal::ReaderObjectUnknown)?;
-                            if let Some((_, offset)) = op.plain_typed_slot_load()
-                                && !matches!(fields.get(&offset), Some(Field::Value(_)))
-                            {
-                                return Err(EscapeRefusal::LoadWordUnheld);
-                            }
-                            fields_at.insert((bid, index), fields);
-                        }
-                    }
-                    Some(Use::Copy) | None => {}
-                }
-            }
-            if sweep == 1 {
-                let end = (bid, block.ops.len());
-                if let Some(root) = escape_root.get(&end) {
-                    let fields = state
-                        .get(root)
-                        .cloned()
-                        .ok_or(EscapeRefusal::EscapeObjectUnknown)?;
-                    fields_at.insert(end, fields);
-                }
-                let mut edge = 0;
-                let mut unknown = false;
-                block.terminator.for_each_edge(|target, args| {
-                    for (param, &arg) in func.block(target).args.iter().zip(args) {
-                        if !web.contains(&param.id) {
-                            continue;
-                        }
-                        let passed = if nones.contains(&object(arg)) {
-                            None
-                        } else {
-                            match state.get(&object(arg)) {
-                                Some(fields) => Some(fields.clone()),
-                                None => {
-                                    unknown = true;
-                                    None
+                        let fields = fields.ok_or(EscapeRefusal::ReaderObjectUnknown)?;
+                        if let Some((_, offset)) = op.plain_typed_slot_load() {
+                            match fields.get(&offset) {
+                                Some(Field::Value(_) | Field::Merged(..)) => {}
+                                Some(Field::Unknown) => {
+                                    return Err(EscapeRefusal::PathsDisagree { field: offset });
+                                }
+                                Some(Field::Missing) | None => {
+                                    return Err(EscapeRefusal::LoadWordUnheld);
                                 }
                             }
-                        };
-                        edge_fields.insert((bid, edge, param.id), passed);
+                        }
+                        fields_at.insert((bid, index), fields);
                     }
-                    edge += 1;
-                });
-                if unknown {
-                    return Err(EscapeRefusal::EdgeFieldsUnknown);
+                    Some(Use::Escape | Use::Load | Use::Materialize | Use::Copy) | None => {}
                 }
             }
-            exits.insert(bid, state);
+            let end = (bid, block.ops.len());
+            if settled && let Some(root) = escape_root.get(&end) {
+                let fields = state.get(root).cloned();
+                fields_at.insert(end, fields.ok_or(EscapeRefusal::EscapeObjectUnknown)?);
+            }
+            if exits.get(&bid) != Some(&state) {
+                changed = true;
+                exits.insert(bid, state);
+            }
         }
-        // Parameter fields: one fresh value per carried field; the values
-        // are placeholders the rewrite allocates.
-        for (&param, carried) in &param_fields {
-            let fields = carried
-                .iter()
-                .map(|&offset| (offset, Field::Value(param)))
-                .collect();
-            param_values.insert(param, fields);
+        if settled {
+            break;
         }
+        settled = !changed;
     }
-    // A field one non-None edge leaves missing cannot ride in a parameter.
-    for (&(_, _, param), passed) in &edge_fields {
-        if let Some(fields) = passed
-            && param_fields[&param]
-                .iter()
-                .any(|offset| fields.get(offset) == Some(&Field::Missing))
-        {
-            return Err(EscapeRefusal::EdgeFieldNeverStored);
-        }
-    }
-    // An allocation every materialization of which sits in its own block
-    // already is its own materialization: nothing moves (and this pass's own
-    // materializations stay put).
-    let materializes = |use_: &Use| matches!(use_, Use::Materialize | Use::Escape);
-    if uses
-        .iter()
-        .all(|(&(bid, _), use_)| !materializes(use_) || bid == site.0)
-        && web.len() == 1
-        && !uses.values().any(|use_| *use_ == Use::Load)
-        && uses.values().any(&materializes)
+    // The parameters the settled state reads, and what each edge passes them.
+    let mut merged: BTreeMap<BlockId, BTreeMap<ValueId, Vec<i64>>> = BTreeMap::new();
+    for field in exits
+        .values()
+        .chain(handler_states.values().flat_map(BTreeMap::values))
+        .flat_map(HashMap::values)
+        .chain(fields_at.values())
+        .flatten()
     {
-        return Err(EscapeRefusal::NothingToDefer);
+        if let (&offset, &Field::Merged(block, name)) = field {
+            let taken = merged.entry(block).or_default().entry(name).or_default();
+            if let Err(at) = taken.binary_search(&offset) {
+                taken.insert(at, offset);
+            }
+        }
+    }
+    let mut edge_fields: BTreeMap<(BlockId, usize, ValueId), Option<Fields>> = BTreeMap::new();
+    for (&target, names) in &merged {
+        for &(pred, edge) in &arcs[&target] {
+            for &name in names.keys() {
+                let passed = match edge_roots.get(&(pred, edge, name)) {
+                    Some(input) => *input,
+                    None => Some(name),
+                };
+                let passed = match passed {
+                    Some(input) => Some(
+                        exits[&pred]
+                            .get(&input)
+                            .cloned()
+                            .ok_or(EscapeRefusal::EdgeFieldsUnknown)?,
+                    ),
+                    None => None,
+                };
+                edge_fields.insert((pred, edge, name), passed);
+            }
+        }
     }
     // An instance's class must be available at every materialization (a
     // constructor's operands are its fields, whose values the dataflow
@@ -850,24 +1245,26 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusa
         let (bid, index) = param_site[&param];
         params.entry(bid).or_default().push(index);
     }
-    let mut edge_roots: BTreeMap<(BlockId, usize, ValueId), Option<ValueId>> = BTreeMap::new();
-    for (&param, edges) in &inputs {
-        if web.contains(&param) {
-            for &(pred, edge, input) in edges {
-                let passed = (!nones.contains(&input)).then_some(input);
-                edge_roots.insert((pred, edge, param), passed);
-            }
-        }
-    }
     let publication = publications(
         func,
-        &labels,
+        labels,
         &uses,
         &escape_root,
         &object,
         root,
         &edge_roots,
     )?;
+    // A materialization reads every field, unless the object is built there
+    // already.
+    for (site, before) in &publication.at {
+        if !matches!(before, Publication::Real(_))
+            && let Some((&field, _)) = fields_at[site]
+                .iter()
+                .find(|(_, field)| **field == Field::Unknown)
+        {
+            return Err(EscapeRefusal::PathsDisagree { field });
+        }
+    }
     // A guarded site splits its block (`apply`, step 5): the block's later
     // operations move to the join, so a block holds at most one split, and
     // the split sits outside the structured-loop metadata. After the site
@@ -896,7 +1293,7 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusa
         kind,
         span: allocation_op.source_span,
         params,
-        param_fields,
+        merged,
         uses,
         fields_at,
         edge_fields,
@@ -907,6 +1304,49 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusa
         maybe_none,
         publication,
     })
+}
+
+/// A block's view of one object, from the paths into it.
+struct Merge {
+    block: BlockId,
+    name: ValueId,
+    /// Whether the block can take a parameter for a field.
+    takes_params: bool,
+    /// Whether every field takes one: the name itself is a parameter, and an
+    /// edge may pass `None` for it.
+    always: bool,
+}
+
+impl Merge {
+    fn fields(
+        &self,
+        offsets: &BTreeSet<i64>,
+        inputs: Vec<&Fields>,
+        widened: &mut HashSet<(BlockId, ValueId, i64)>,
+    ) -> Fields {
+        let mut field = |offset: i64| {
+            let unstored = |field: &Field| matches!(field, Field::Missing | Field::Unknown);
+            let mut values = inputs.iter().map(|fields| fields[&offset]);
+            let first = values.next();
+            let agree = values.all(|value| Some(value) == first);
+            if agree && first.as_ref().is_some_and(unstored) {
+                return first.expect("a field");
+            }
+            let key = (self.block, self.name, offset);
+            if agree && !self.always && !widened.contains(&key) {
+                return first.expect("a name every path knows has fields");
+            }
+            if !self.takes_params || inputs.iter().any(|fields| unstored(&fields[&offset])) {
+                return Field::Unknown;
+            }
+            widened.insert(key);
+            Field::Merged(self.block, self.name)
+        };
+        offsets
+            .iter()
+            .map(|&offset| (offset, field(offset)))
+            .collect()
+    }
 }
 
 /// Each object's publication along the CFG (module docs): the state before
@@ -921,7 +1361,7 @@ fn publications(
     root: ValueId,
     edge_roots: &BTreeMap<(BlockId, usize, ValueId), Option<ValueId>>,
 ) -> Result<PublicationPlan, EscapeRefusal> {
-    let mut entry: HashMap<BlockId, Publications> = HashMap::default();
+    let mut entry: HashMap<BlockId, Names> = HashMap::default();
     let mut incoming: HashMap<BlockId, usize> = HashMap::default();
     let mut exception_targets: HashSet<BlockId> = HashSet::default();
     for block in func.blocks() {
@@ -935,34 +1375,15 @@ fn publications(
             }
         }
     }
-    let meet_into = |entry: &mut HashMap<BlockId, Publications>,
-                     target: BlockId,
-                     state: Publications|
-     -> bool {
-        match entry.get_mut(&target) {
-            None => {
-                entry.insert(target, state);
-                true
-            }
-            Some(current) => {
-                let before = current.clone();
-                current.retain(|key, publication| match state.get(key) {
-                    Some(&other) => {
-                        *publication = publication.meet(other);
-                        true
-                    }
-                    None => false,
-                });
-                *current != before
-            }
-        }
-    };
     // One walk of a block: the state before each site, and the states each
     // successor receives.
-    type Walk = (
-        Vec<((BlockId, usize), Publication)>,
-        Vec<(BlockId, Publications)>,
-    );
+    type Walk = (Vec<((BlockId, usize), Publication)>, Vec<(BlockId, Names)>);
+    // A frame proxy may write a home wherever Python code runs, a finalizer
+    // that the home write itself releases included: no slot is known then.
+    let written = match func.frame_locals_exposed() {
+        true => Slot::Stale,
+        false => Slot::Holds,
+    };
     // The slots the web writes.
     let slots: BTreeSet<Option<usize>> = uses
         .iter()
@@ -971,78 +1392,89 @@ fn publications(
             super::frame_location_placement::home_slot(&func.block(bid).ops[index])
         })
         .collect();
-    let walk = |bid: BlockId, mut state: Publications| -> Result<Walk, EscapeRefusal> {
+    let walk = |bid: BlockId, mut state: Names| -> Result<Walk, EscapeRefusal> {
         let block = func.block(bid);
         let mut sites = Vec::new();
         let mut out = Vec::new();
         for (index, op) in block.ops.iter().enumerate() {
-            if let Some(handler) = crate::tir::dominators::exception_transfer_target(op, labels) {
-                out.push((handler, state.clone()));
-            }
             if !uses.contains_key(&(bid, index)) && rewrites_slot(op, &slots) {
-                state.values_mut().for_each(|p| *p = p.clobbered());
+                let publications = state.publications.values_mut();
+                publications.for_each(|p| *p = p.clobbered());
             }
             match uses.get(&(bid, index)) {
                 Some(Use::Allocation) => {
-                    state.insert(root, Publication::Virtual);
+                    state.allocate(root);
                 }
-                Some(Use::Store | Use::Load) => {
-                    let target = op.operands[0];
-                    if state.get(&object(target)) != Some(&Publication::Virtual) {
+                Some(use_ @ (Use::Store | Use::Load)) => {
+                    let key = object(op.operands[0]);
+                    if state.publications.get(&key) != Some(&Publication::Virtual) {
                         return Err(EscapeRefusal::AccessAfterMaterialization);
+                    }
+                    if state.outdated.contains(&key) {
+                        return Err(EscapeRefusal::ChangedUnderAnotherName);
+                    }
+                    if *use_ == Use::Store {
+                        state.change(key);
                     }
                 }
                 Some(Use::Materialize) => {
                     let key = object(op.operands[0]);
-                    let before = *state.get(&key).ok_or(EscapeRefusal::WriteObjectUnknown)?;
+                    let before = state.read(key, EscapeRefusal::WriteObjectUnknown)?;
                     sites.push(((bid, index), before));
-                    for (other, publication) in state.iter_mut() {
+                    for (other, publication) in state.publications.iter_mut() {
                         if *other != key {
                             *publication = publication.clobbered();
                         }
                     }
-                    state.insert(key, Publication::Real(Slot::Holds));
+                    state.publish(key, Publication::Real(written));
                 }
                 Some(Use::Escape) => {
                     let key = escape_root[&(bid, index)];
-                    let before = *state.get(&key).ok_or(EscapeRefusal::EscapeObjectUnknown)?;
+                    let before = state.read(key, EscapeRefusal::EscapeObjectUnknown)?;
                     sites.push(((bid, index), before));
-                    state.insert(key, before.escaped());
+                    state.publish(key, before.escaped());
                 }
                 Some(Use::Copy) | None => {}
+            }
+            // An operation reads its operands before it can leave for the
+            // handler: an object it reads is built on that path too.
+            if let Some(handler) = crate::tir::dominators::exception_transfer_target(op, labels) {
+                out.push((handler, state.clone()));
             }
         }
         let end = (bid, block.ops.len());
         if let Some(&key) = escape_root.get(&end) {
-            let before = *state.get(&key).ok_or(EscapeRefusal::EscapeObjectUnknown)?;
+            let before = state.read(key, EscapeRefusal::EscapeObjectUnknown)?;
             sites.push((end, before));
-            state.insert(key, before.escaped());
+            state.publish(key, before.escaped());
         }
         let mut edge = 0;
         block.terminator.for_each_edge(|target, _| {
             let mut passed = state.clone();
+            let mut objects = Vec::new();
             for arg in &func.block(target).args {
-                if let Some(input) = edge_roots.get(&(bid, edge, arg.id)) {
-                    let publication = match input {
-                        None => Publication::Virtual,
-                        Some(input) => state.get(input).copied().unwrap_or(Publication::Virtual),
-                    };
-                    passed.insert(arg.id, publication);
+                if let Some(&input) = edge_roots.get(&(bid, edge, arg.id)) {
+                    objects.push((arg.id, input));
                 }
             }
+            passed.bind(&state, &objects);
             out.push((target, passed));
             edge += 1;
         });
         Ok((sites, out))
     };
-    entry.insert(func.entry_block, Publications::new());
+    entry.insert(func.entry_block, Names::default());
     let mut pending = vec![func.entry_block];
     let mut queued: HashSet<BlockId> = HashSet::default();
     while let Some(bid) = pending.pop() {
         queued.remove(&bid);
         let (_, out) = walk(bid, entry[&bid].clone())?;
         for (target, state) in out {
-            if meet_into(&mut entry, target, state) && queued.insert(target) {
+            let grew = match entry.get_mut(&target) {
+                Some(known) => known.meet(&state),
+                None => entry.insert(target, state).is_none(),
+            };
+            if grew && queued.insert(target) {
                 pending.push(target);
             }
         }
@@ -1052,7 +1484,7 @@ fn publications(
     for (&bid, state) in &entry {
         let (sites, _) = walk(bid, state.clone())?;
         at.extend(sites);
-        for (&key, &publication) in state {
+        for (&key, &publication) in &state.publications {
             if publication != Publication::Virtual && incoming.get(&bid).copied().unwrap_or(0) > 1 {
                 if exception_targets.contains(&bid) {
                     return Err(EscapeRefusal::ExceptionEdgeMerge { handler: bid });
@@ -1071,6 +1503,10 @@ fn publications(
     {
         return Err(EscapeRefusal::ReuseWritesTwoSlots);
     }
+    let entry = entry
+        .into_iter()
+        .map(|(bid, state)| (bid, state.publications))
+        .collect();
     Ok(PublicationPlan { at, params, entry })
 }
 
@@ -1166,43 +1602,80 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
     let (absent, absent_op) = flag(func, false);
     let (present, present_op) = flag(func, true);
 
-    // 1. Each web parameter becomes one parameter per carried field, and a
-    // presence flag when some edge passes it `None`.
-    let mut replacement: HashMap<ValueId, HashMap<i64, ValueId>> = HashMap::default();
-    for (&param, offsets) in &plan.param_fields {
-        let mut types: BTreeMap<i64, TirType> = BTreeMap::new();
-        for passed in plan
-            .edge_fields
-            .iter()
-            .filter(|((_, _, p), _)| *p == param)
-            .filter_map(|(_, passed)| passed.as_ref())
-        {
+    // 1. Each merged field becomes a block parameter, and a web parameter
+    // some edge passes `None` a presence flag.
+    let mut replacement: Replacement = HashMap::default();
+    for (&block, names) in &plan.merged {
+        for (&name, offsets) in names {
             for &offset in offsets {
-                if let Some(Field::Value(value)) = passed.get(&offset) {
-                    let ty = func
-                        .value_types
-                        .get(value)
-                        .cloned()
-                        .unwrap_or(TirType::DynBox);
-                    types
-                        .entry(offset)
-                        .and_modify(|known| {
-                            if *known != ty {
-                                *known = TirType::DynBox;
-                            }
-                        })
-                        .or_insert(ty);
-                }
+                replacement.insert((block, name, offset), func.fresh_value());
             }
         }
-        let mut fresh = HashMap::default();
-        for &offset in offsets {
-            let value = func.fresh_value();
-            let ty = types.get(&offset).cloned().unwrap_or(TirType::DynBox);
-            func.value_types.insert(value, ty);
-            fresh.insert(offset, value);
+    }
+    let resolve = |fields: &Fields, replacement: &Replacement| {
+        fields
+            .iter()
+            .map(|(&offset, &field)| {
+                let field = match field {
+                    Field::Merged(block, name) => Field::Value(replacement[&(block, name, offset)]),
+                    Field::Value(_) | Field::Missing | Field::Unknown => field,
+                };
+                (offset, field)
+            })
+            .collect::<Fields>()
+    };
+    let passed_value = |passed: &Fields, offset: i64| match resolve(passed, &replacement)[&offset] {
+        Field::Value(value) => value,
+        field => unreachable!("an edge passes {field:?} for a merged field"),
+    };
+    // A merged field has the one type of the values its edges pass, else a
+    // boxed one. Parameters that feed each other settle from their inputs.
+    let mut inputs: Vec<(ValueId, ValueId)> = Vec::new();
+    for (&(pred, edge, name), passed) in &plan.edge_fields {
+        let mut at = 0;
+        func.block(pred).terminator.for_each_edge(|target, _| {
+            if let (true, Some(passed)) = (at == edge, passed) {
+                for &offset in &plan.merged[&target][&name] {
+                    let param = replacement[&(target, name, offset)];
+                    inputs.push((param, passed_value(passed, offset)));
+                }
+            }
+            at += 1;
+        });
+    }
+    let params: HashSet<ValueId> = replacement.values().copied().collect();
+    let mut types: HashMap<ValueId, TirType> = HashMap::default();
+    loop {
+        let mut changed = false;
+        for &(param, input) in &inputs {
+            let input = if params.contains(&input) {
+                types.get(&input).cloned()
+            } else {
+                let ty = func.value_types.get(&input).cloned();
+                Some(ty.unwrap_or(TirType::DynBox))
+            };
+            let Some(ty) = input else {
+                continue;
+            };
+            match types.get_mut(&param) {
+                None => {
+                    types.insert(param, ty);
+                    changed = true;
+                }
+                Some(known) if *known != ty && *known != TirType::DynBox => {
+                    *known = TirType::DynBox;
+                    changed = true;
+                }
+                Some(_) => {}
+            }
         }
-        replacement.insert(param, fresh);
+        if !changed {
+            break;
+        }
+    }
+    for &param in &params {
+        let ty = types.remove(&param).unwrap_or(TirType::DynBox);
+        func.value_types.insert(param, ty);
     }
     let presence_of: HashMap<ValueId, ValueId> = plan
         .maybe_none
@@ -1213,63 +1686,62 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
             (param, value)
         })
         .collect();
-    let resolve = |fields: &Fields, replacement: &HashMap<ValueId, HashMap<i64, ValueId>>| {
-        fields
-            .iter()
-            .map(|(&offset, &field)| {
-                let field = match field {
-                    Field::Value(value) => match replacement.get(&value) {
-                        Some(fresh) => Field::Value(fresh[&offset]),
-                        None => Field::Value(value),
-                    },
-                    Field::Missing => Field::Missing,
-                };
-                (offset, field)
-            })
-            .collect::<Fields>()
+    // The names a block takes parameters for, with the offsets of each: the
+    // edges and the block's own list follow this one order.
+    let taken: BTreeMap<BlockId, Vec<(ValueId, &[i64])>> = {
+        let mut taken: BTreeMap<BlockId, Vec<(ValueId, &[i64])>> = BTreeMap::new();
+        for (&block, names) in &plan.merged {
+            let names = names.iter().map(|(&name, offsets)| (name, &offsets[..]));
+            taken.entry(block).or_default().extend(names);
+        }
+        for (&block, indices) in &plan.params {
+            let names = taken.entry(block).or_default();
+            for &index in indices {
+                let param = func.block(block).args[index].id;
+                if names.iter().all(|&(name, _)| name != param) {
+                    names.push((param, &[]));
+                }
+            }
+        }
+        taken
     };
     // Rewrite each edge into a web parameter: drop the object argument and
     // pass the field values (zeros on a `None` edge), then its presence.
-    let block_ids: Vec<BlockId> = func.block_ids().collect();
+    let block_ids = func.ordered_block_ids();
     for bid in &block_ids {
         let mut appended: Vec<TirOp> = Vec::new();
         let mut edits: Vec<(usize, Vec<usize>, Vec<ValueId>)> = Vec::new();
         let mut edge = 0;
         let terminator = func.block(*bid).terminator.clone();
         terminator.for_each_edge(|target, _| {
-            if let Some(indices) = plan.params.get(&target) {
+            if let Some(names) = taken.get(&target) {
                 let mut extra = Vec::new();
-                for &index in indices {
-                    let param = func.block(target).args[index].id;
-                    let passed = plan
-                        .edge_fields
-                        .get(&(*bid, edge, param))
-                        .cloned()
-                        .flatten();
-                    for &offset in &plan.param_fields[&param] {
-                        let fresh = replacement[&param][&offset];
-                        match passed.as_ref().map(|fields| resolve(fields, &replacement)) {
-                            Some(fields) => match fields.get(&offset) {
-                                Some(Field::Value(value)) => extra.push(*value),
-                                _ => unreachable!("planned edges carry stored fields"),
-                            },
+                for &(name, offsets) in names {
+                    // An edge that no path runs passes what a `None` edge does.
+                    let passed = plan.edge_fields.get(&(*bid, edge, name));
+                    let passed = passed.and_then(Option::as_ref);
+                    for &offset in offsets {
+                        extra.push(match passed {
+                            Some(fields) => passed_value(fields, offset),
                             None => {
                                 let zero = func.fresh_value();
-                                let ty = func.value_types[&fresh].clone();
+                                let param = replacement[&(target, name, offset)];
+                                let ty = func.value_types[&param].clone();
                                 func.value_types.insert(zero, ty.clone());
                                 appended.push(zero_for(&ty, zero));
-                                extra.push(zero);
+                                zero
                             }
-                        }
+                        });
                     }
-                    if plan.maybe_none.contains(&param) {
-                        extra.push(match plan.edge_roots[&(*bid, edge, param)] {
+                    if plan.maybe_none.contains(&name) {
+                        extra.push(match plan.edge_roots[&(*bid, edge, name)] {
                             None => absent,
                             Some(input) => presence_of.get(&input).copied().unwrap_or(present),
                         });
                     }
                 }
-                edits.push((edge, indices.clone(), extra));
+                let indices = plan.params.get(&target).cloned().unwrap_or_default();
+                edits.push((edge, indices, extra));
             }
             edge += 1;
         });
@@ -1297,10 +1769,11 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
     // Edges name the original web parameters after the block arguments
     // have expanded into separate field values.
     let mut web_parameters: HashMap<BlockId, Vec<ValueId>> = HashMap::default();
-    for (&bid, indices) in &plan.params {
+    for (&bid, names) in &taken {
+        let indices = plan.params.get(&bid).map_or(&[][..], Vec::as_slice);
         let (block, value_types) = func
             .get_block_mut_with_value_types(bid)
-            .expect("web parameter block");
+            .expect("a block that takes a field");
         let removed: Vec<ValueId> = indices.iter().map(|&index| block.args[index].id).collect();
         let mut index = 0;
         block.args.retain(|_| {
@@ -1308,13 +1781,13 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
             index += 1;
             keep
         });
-        for &param in &removed {
-            for &offset in &plan.param_fields[&param] {
-                let value = replacement[&param][&offset];
+        for &(name, offsets) in names {
+            for &offset in offsets {
+                let value = replacement[&(bid, name, offset)];
                 let ty = value_types[&value].clone();
                 block.args.push(TirValue { id: value, ty });
             }
-            if let Some(&flag) = presence_of.get(&param) {
+            if let Some(&flag) = presence_of.get(&name) {
                 block.args.push(TirValue {
                     id: flag,
                     ty: TirType::Bool,
@@ -1374,6 +1847,10 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
             edge += 1;
         });
     }
+    let held_values = plan.held_values();
+    let held = |value: ValueId| {
+        held_values.contains(&super::value_identity::resolve_copy(&plan.object_of, value))
+    };
     let is_key = |value: ValueId, key: ValueId| {
         value == key || super::value_identity::resolve_copy(&plan.object_of, value) == key
     };
@@ -1416,7 +1893,12 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
             }
         }
         let end = original_len[&bid];
-        let has_work = plan.uses.keys().any(|(block, _)| *block == bid);
+        let has_work = plan.uses.keys().any(|(block, _)| *block == bid)
+            || func
+                .block(bid)
+                .ops
+                .iter()
+                .any(|op| op.is_custody_end() && op.operands.iter().any(|&value| held(value)));
         let old = if has_work {
             std::mem::take(&mut func.get_block_mut(bid).expect("block").ops)
         } else {
@@ -1424,9 +1906,11 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
         };
         let mut ops = Vec::with_capacity(old.len());
         for (index, mut op) in old.into_iter().enumerate() {
-            if let Some(handler) = crate::tir::dominators::exception_transfer_target(&op, &labels) {
-                handler_entry.insert(handler, current.clone());
+            if op.is_custody_end() && op.operands.iter().any(|&value| held(value)) {
+                stats.ops_removed += 1;
+                continue;
             }
+            let handler = crate::tir::dominators::exception_transfer_target(&op, &labels);
             let site = (bid, index);
             let use_ = if index < end {
                 plan.uses.get(&site)
@@ -1554,6 +2038,10 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
                     ops.push(op);
                 }
             }
+            // As in `publications`: the operation read its operands first.
+            if let Some(handler) = handler {
+                handler_entry.insert(handler, current.clone());
+            }
         }
         if let Some(&key) = plan.escape_root.get(&(bid, end)) {
             let site = (bid, end);
@@ -1587,7 +2075,7 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
 
     // 4. Each edge into a publication parameter passes its object: the
     // object, or `None` where it is still virtual.
-    let block_ids: Vec<BlockId> = func.block_ids().collect();
+    let block_ids = func.ordered_block_ids();
     for pred in block_ids {
         let exit = exits.get(&pred).cloned().unwrap_or_default();
         let mut edge = 0;
@@ -1726,6 +2214,7 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
         carried
             .values()
             .chain(presence_of.values())
+            .chain(&params)
             .copied()
             .collect(),
     );
@@ -1740,8 +2229,8 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
 fn fields_for(
     plan: &Plan,
     site: (BlockId, usize),
-    replacement: &HashMap<ValueId, HashMap<i64, ValueId>>,
-    resolve: &dyn Fn(&Fields, &HashMap<ValueId, HashMap<i64, ValueId>>) -> Fields,
+    replacement: &Replacement,
+    resolve: &dyn Fn(&Fields, &Replacement) -> Fields,
 ) -> Fields {
     resolve(&plan.fields_at[&site], replacement)
 }
@@ -1909,12 +2398,7 @@ fn prune_publication_params(func: &mut TirFunction, candidates: HashSet<ValueId>
 
 /// The object root a write names: the allocation or a web parameter.
 fn object_root(plan: &Plan, write: &TirOp) -> ValueId {
-    let operand = write.operands[0];
-    if plan.param_fields.contains_key(&operand) {
-        operand
-    } else {
-        plan.object_of.get(&operand).copied().unwrap_or(operand)
-    }
+    super::value_identity::resolve_copy(&plan.object_of, write.operands[0])
 }
 
 /// Emit the allocation and its fields, in layout order; returns the
@@ -1948,8 +2432,10 @@ fn materialize(
             allocation.source_span = plan.span;
             ops.push(allocation);
             for (&offset, &field) in fields {
-                let Field::Value(value) = field else {
-                    continue;
+                let value = match field {
+                    Field::Value(value) => value,
+                    Field::Missing => continue,
+                    field => unreachable!("a materialization reads {field:?}"),
                 };
                 let mut store = TirOp::new(OpCode::StoreAttr, vec![object, value], vec![])
                     .with_field_offset(offset);
@@ -1974,7 +2460,7 @@ fn materialize(
                 .values()
                 .map(|field| match field {
                     Field::Value(value) => *value,
-                    Field::Missing => unreachable!("a constructor's fields are its operands"),
+                    field => unreachable!("a constructor's field is {field:?}"),
                 })
                 .collect();
             construct.results = vec![object];

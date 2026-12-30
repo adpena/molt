@@ -1038,6 +1038,7 @@ def _write_extension_scan_project(project_root: Path) -> None:
                 "static PyObject *scan_probe(PyObject *self, PyObject *args) {",
                 "    PyObject *value = PyLong_FromLong(7);",
                 "    (void)PyType_FromSpec;",
+                "    (void)_PyArg_BadArgument;",
                 "    (void)PyType_FromModuleAndSpec;",
                 "    (void)PyType_GetModule;",
                 "    (void)PyType_GetModuleState;",
@@ -1309,6 +1310,8 @@ def test_extension_scan_reports_missing_symbols_without_gate(
     assert payload["status"] == "ok"
     data = payload["data"]
     assert "PyType_FromSpec" in data["supported_symbols"]
+    # No public header has this word; the bridge exports the symbol.
+    assert "_PyArg_BadArgument" in data["supported_symbols"]
     assert "PyType_FromModuleAndSpec" in data["supported_symbols"]
     assert "PyType_GetModule" in data["supported_symbols"]
     assert "PyType_GetModuleState" in data["supported_symbols"]
@@ -2950,6 +2953,7 @@ def test_extension_build_threads_source_plan_roots_to_cython_regeneration(
     assert manifest["cython_standalone"][0]["compile_args"] == list(profile_args)
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_extension_build_derives_module_attr_support_source_closure(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -3028,6 +3032,12 @@ def test_extension_build_derives_module_attr_support_source_closure(
         (out_dir / "extension_manifest.json").read_text(encoding="utf-8")
     )
     assert manifest["support_files"] == [
+        {
+            "path": "pkg/__init__.py",
+            "sha256": hashlib.sha256(
+                (project_root / "pkg" / "__init__.py").read_bytes()
+            ).hexdigest(),
+        },
         {
             "path": "pkg/ndimage/_filters.py",
             "sha256": hashlib.sha256(
@@ -4238,7 +4248,10 @@ def test_wasm_cxx_runtime_archives_resolve_matching_no_exception_variant(
     [
         ("source-compat", "PyLong_FromLong", True),
         ("cpython-abi", "PyOS_strtol", True),
-        ("source-compat", "PyOS_strtol", False),
+        # No header of this tier declares it, and the bridge exports it.
+        ("source-compat", "PyOS_strtol", True),
+        # The header declares it, and the bridge does not export it.
+        ("source-compat", "PyImport_GetMagicNumber", False),
     ],
 )
 def test_extension_build_wasm_target_emits_static_link_artifact_and_manifest(
@@ -4972,6 +4985,7 @@ def test_extension_audit_reports_required_callable_exports_json(
     assert payload["data"]["missing_callable_exports"] == []
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_extension_seal_publishes_package_root_export_for_existing_static_artifact(
     tmp_path: Path,
     capsys,
@@ -7076,7 +7090,7 @@ def test_l7_numeric_headers_expose_one_external_authority(
             "    converted += _PyLong_UnsignedInt_Converter(value, out);",
             "    converted += _PyLong_UnsignedLong_Converter(value, out);",
             "    converted += _PyLong_UnsignedLongLong_Converter(value, out);",
-            "    converted += _PyLong_AsByteArray(long_value, bytes, 2, 1, 1);",
+            "    converted += _PyLong_AsByteArray(long_value, bytes, 2, 1, 1, 1);",
             "    converted += PyFloat_Pack2(1.0, packed, 0);",
             "    converted += PyFloat_Pack4(1.0, packed, 1);",
             "    converted += PyFloat_Pack8(1.0, packed, 0);",

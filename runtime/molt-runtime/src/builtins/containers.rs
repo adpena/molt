@@ -185,7 +185,7 @@ macro_rules! dict_read_method {
         dict_read_method!(@plain $py, $owner, DunderContains, MethodDescriptor, molt_contains_builtin, 2, "($self, key, /)")
     };
     ($py:ident, $owner:ident, DunderReversed) => {
-        dict_read_method!(@plain $py, $owner, DunderReversed, MethodDescriptor, molt_reversed_builtin, 1, "($self, /)")
+        dict_read_method!(@plain $py, $owner, DunderReversed, MethodDescriptor, builtin_reversed_slot, 1, "($self, /)")
     };
     (@plain $py:ident, $owner:ident, $name:ident, $kind:ident, $entry:ident, $arity:literal $(, $signature:literal)?) => {
         Some(builtin_func_bits(

@@ -46,6 +46,7 @@ import math
 import os
 import signal
 import subprocess
+import sys
 import time
 from collections.abc import Generator
 from pathlib import Path
@@ -61,6 +62,14 @@ if TYPE_CHECKING:
     from xdist.workermanage import WorkerController
 
 _GIB = 1024**3
+
+# Only facts fixed for the life of a proof cell. Runtime probes stay skipif.
+_HOSTS = {
+    "posix": os.name == "posix",
+    "windows": os.name == "nt",
+    "non_windows": os.name != "nt",
+    "darwin": sys.platform == "darwin",
+}
 
 LONG_POLE_MARKER = "long_pole"
 # xdist keeps two tests queued on each worker, the running one and the next.
@@ -88,6 +97,22 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     group.addoption("--molt-replay-part", metavar="INDEX/COUNT")
     group.addoption("--molt-replay-inventory", type=Path)
     group.addoption("--molt-replay-digest")
+    group.addoption(
+        "--molt-settled-nodes",
+        default=None,
+        metavar="FILE",
+        help="the node IDs a landing's candidate passed, as a JSON list",
+    )
+    group.addoption(
+        "--molt-replay-open",
+        type=Path,
+        metavar="FILE",
+        help=(
+            "with the replay inventory, write the collected node IDs, and "
+            "those of them that are neither settled nor skipped by a mark: "
+            "what this base could still pass"
+        ),
+    )
     group.addoption(
         "--molt-run-nodes",
         default=None,
@@ -208,6 +233,36 @@ def _select_nodes(config: pytest.Config, items: list[pytest.Item]) -> None:
         config.hook.pytest_deselected(items=dropped)
 
 
+def _skipped_by_mark(item: pytest.Item) -> bool:
+    """Whether a mark that every process reads the same way stops ``item``.
+
+    pytest reads the marks at setup, before the body runs
+    (``evaluate_skip_marks`` in ``_pytest.skipping``): each ``skipif``, then
+    ``skip``. A ``skipif`` with no condition, or a ``skip`` with a reason,
+    stops the item. A ``skipif`` condition is different. Each process that
+    imports the test computes it again. A probe of the host (the network, a
+    tool on the path) can answer one way in the collection and another way
+    in the run, and a condition that raises fails the setup. An item that
+    carries one decides nothing here, whatever its other marks. A ``skip``
+    mark whose arguments pytest refuses fails the setup too.
+    """
+    if not item.config.pluginmanager.hasplugin("skipping"):
+        return False
+    unconditional = False
+    for mark in item.iter_markers(name="skipif"):
+        if mark.args or "condition" in mark.kwargs:
+            return False
+        unconditional = True
+    if unconditional:
+        return True
+    mark = next(item.iter_markers(name="skip"), None)
+    return (
+        mark is not None
+        and len(mark.args) + len(mark.kwargs) <= 1
+        and mark.kwargs.keys() <= {"reason"}
+    )
+
+
 def _covered_by_selection(item: pytest.Item, selections: frozenset[str]) -> bool:
     parent = item.parent
     if (
@@ -253,6 +308,9 @@ def _load_scheduled(config: pytest.Config) -> bool:
 
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
+        "markers", f"host(name, reason): requires one of {', '.join(_HOSTS)}"
+    )
+    config.addinivalue_line(
         "markers",
         f"{LONG_POLE_MARKER}: a test that takes far longer than most (measured "
         "10 s or more); xdist load scheduling starts it first",
@@ -275,8 +333,33 @@ def pytest_collection_modifyitems(
     config: pytest.Config, items: list[pytest.Item]
 ) -> None:
     _select_nodes(config, items)
+    # Resolve before replay inventory, including on workers. Keep the literal
+    # pytest mark so isolated body edits remain selectable by the test graph.
+    for item in items:
+        if "host" not in item.keywords:
+            continue
+        marks = list(item.iter_markers("host"))
+        if not marks:
+            continue
+        mark = marks[0]
+        if (
+            len(marks) != 1
+            or mark.kwargs
+            or len(mark.args) != 2
+            or not all(isinstance(arg, str) for arg in mark.args)
+            or mark.args[0] not in _HOSTS
+        ):
+            raise pytest.UsageError(
+                f"{item.nodeid}: expected one @pytest.mark.host(name, reason) with name in {tuple(_HOSTS)}"
+            )
+        name, reason = mark.args
+        if not _HOSTS[name]:
+            item.add_marker(pytest.mark.skip(reason=reason), append=False)
     inventory = config.getoption("molt_replay_inventory")
     part = config.getoption("molt_replay_part")
+    still_open = config.getoption("molt_replay_open")
+    if still_open is not None and inventory is None:
+        raise pytest.UsageError("--molt-replay-open requires the replay inventory")
     if inventory is not None or part is not None:
         nodes = sorted(item.nodeid for item in items)
         if not nodes or len(set(nodes)) != len(nodes):
@@ -286,6 +369,27 @@ def pytest_collection_modifyitems(
             if not config.option.collectonly:
                 raise pytest.UsageError("replay inventory requires collection")
             inventory.write_text(digest, encoding="ascii")
+            if still_open is not None:
+                # A pass the candidate lost is a node that can pass here and
+                # that the candidate did not pass. With none, no result of
+                # this base can change the landing's verdict. The driver
+                # closes the base only when ``collected`` is also what the
+                # candidate reported: this process cannot know that list.
+                settled = _node_list(config, "molt_settled_nodes") or frozenset()
+                still_open.write_text(
+                    json.dumps(
+                        {
+                            "collected": nodes,
+                            "open": sorted(
+                                item.nodeid
+                                for item in items
+                                if item.nodeid not in settled
+                                and not _skipped_by_mark(item)
+                            ),
+                        }
+                    ),
+                    encoding="utf-8",
+                )
         if part is not None:
             if config.getoption("molt_replay_digest") != digest:
                 raise pytest.UsageError("base collection changed during replay")

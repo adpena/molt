@@ -64,6 +64,7 @@ proof never extends to foreign imports.
 from __future__ import annotations
 
 from molt.source_callable_bodies import (
+    describe_namespace_write,
     SourceModuleBodyFacts,
     may_contain_operations,
     published_facts,
@@ -270,8 +271,8 @@ def _module_reason(
             "a handler can swallow a failure of its body, and the next import "
             "re-runs it: " + ", ".join(map(str, writers[:3]))
         )
-    if initializer.star:
-        return "its body star-imports"
+    if initializer.open_write:
+        return f"its body {describe_namespace_write(initializer.open_write)}"
     if module_object_site(module, funcs) is None:
         return "its body does not create its module object"
     return None

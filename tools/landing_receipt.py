@@ -31,6 +31,7 @@ import sys
 import tempfile
 import textwrap
 import time
+import tomllib
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, TypeGuard
 from dataclasses import asdict, dataclass
@@ -86,12 +87,27 @@ ADMITTING: frozenset[ReceiptStatus] = frozenset(
 )
 
 
+class FailureChange(StrEnum):
+    REDUCED = "reduced"
+    UNCHANGED = "unchanged"
+
+    @classmethod
+    def compare(cls, before: set[str], after: set[str]) -> FailureChange:
+        """Only identities decide. A changed diagnostic is a note in the receipt."""
+        if added := after - before:
+            raise ValueError(
+                "candidate adds a failure or changes its observation: "
+                + ", ".join(sorted(added)[:3])
+            )
+        return cls.UNCHANGED if after == before else cls.REDUCED
+
+
 def _red_refusal(red: object, expected_base: object) -> str | None:
     """Why a passed-on-red record does not admit, or None.
 
     The record names the red verdict's commit, the base's failures and the
     tree's failures, each identified by subject and cell, plus the observation for non-test failures.
-    The tree must remove at least one failure and introduce none. A full
+    The tree may retain any subset of the failures, including all. A full
     repair records an empty remaining set."""
     if not isinstance(red, Mapping):
         return "a passed-on-red receipt must name its red verdict"
@@ -106,7 +122,8 @@ def _red_refusal(red: object, expected_base: object) -> str | None:
         return "a passed-on-red receipt lists its failures as text"
     if not base:
         return "a passed-on-red receipt needs a red base"
-    if not _text_list(red.get("diagnostic_changes", [])):
+    diagnostics = red.get("diagnostic_changes", [])
+    if not _text_list(diagnostics):
         return "diagnostic changes must be a list of messages"
     retired = red.get("retired", {})
     if not isinstance(retired, Mapping) or not set(retired) <= set(base) - set(
@@ -123,17 +140,20 @@ def _red_refusal(red: object, expected_base: object) -> str | None:
             or not _OBJECT_ID.fullmatch(proof["commit"])
         ):
             return "a retirement must cite the ruling, source and deleting commit"
-    if set(candidate) == set(base):
-        return "a repair requires a strict reduction"
-    new = sorted(set(candidate) - set(base))
-    if new:
-        return f"failures the red base lacks: {', '.join(new[:3])}"
+    before, after = set(base), set(candidate)
+    if len(before) != len(base) or len(after) != len(candidate):
+        return "failure identities must be unique"
+    try:
+        expected = FailureChange.compare(before, after)
+    except ValueError as error:
+        return str(error)
+    if red.get("change") != expected:
+        return "failure change disagrees with the recorded identities"
     return None
 
 
 class ApprovalReason(StrEnum):
     BUDGET = "budget"
-    NO_SHRINK = "no-shrink"
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,13 +257,6 @@ def refusal_proof(
         or not str(prior.get("controller", "")).startswith("pinned:")
         or prior.get("comparison_refusal") != reason
         or not prior.get("failures")
-        or (
-            reason is ApprovalReason.NO_SHRINK
-            and (
-                not prior.get("unchanged_failures")
-                or not _text_list(prior["unchanged_failures"])
-            )
-        )
     ):
         raise ValueError(f"missing {reason} refusal on this tree and base")
     return hashlib.sha256(json.dumps(prior, sort_keys=True).encode()).hexdigest()
@@ -596,9 +609,12 @@ def commit_message(subject: str, receipt: Mapping[str, Any]) -> str:
     gates = list(receipt["gates"])
     static = [gate for gate in gates if gate["phase"] == "static"]
     tried = [gate for gate in gates if gate["phase"] != "static"]
+    action = (
+        "compared" if receipt["status"] == ReceiptStatus.PASSED_ON_RED else "passed"
+    )
     lines = [
         f"Landed by molt_dev.py land --fast: tree {str(receipt['tree'])[:12]} "
-        f"passed on base {str(receipt['base'])[:12]} (tested commit "
+        f"{action} on base {str(receipt['base'])[:12]} (tested commit "
         f"{str(receipt['tested_commit'])[:12]}).",
         f"Static gates: {len(static)} passed.",
     ]
@@ -619,8 +635,9 @@ def commit_message(subject: str, receipt: Mapping[str, Any]) -> str:
     ):
         candidate = list(red["candidate_failures"])
         lines.append(
-            f"Landed on a red main: verdict {str(red['verdict_commit'])[:12]} "
-            f"names {len(red['base_failures'])} failure(s); this tree fails "
+            f"Landed on a red main with failures {red['change']}. "
+            f"Verdict {str(red['verdict_commit'])[:12]} names "
+            f"{len(red['base_failures'])} failure(s). This tree fails "
             f"{len(candidate)} of them and no other"
             + (f": {'; '.join(candidate)}." if candidate else ".")
         )
@@ -668,10 +685,13 @@ def commit_message(subject: str, receipt: Mapping[str, Any]) -> str:
 # --------------------------------------------------------------------------
 
 
-def _git(arguments: Sequence[str], *, cwd: Path) -> subprocess.CompletedProcess[str]:
+def _git(
+    arguments: Sequence[str], *, cwd: Path, stdin: str | None = None
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", *arguments],
         cwd=cwd,
+        input=stdin,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -717,6 +737,11 @@ def push_refusals(lines: Iterable[str], *, cwd: Path) -> list[str]:
             refusals.append(f"refused main update to {local}: unknown commit")
             continue
         tree_id = tree.stdout.strip()
+        # Every main update passes here, whichever tool wrote its receipt.
+        try:
+            refuse_donor_growth(remote, local, cwd=cwd)
+        except ValueError as exc:
+            refusals.append(f"refused main update to {local}: {exc}")
         if common_dir is None:
             common_dir = _common_dir(cwd)
         receipt = _read_receipt(
@@ -757,6 +782,164 @@ def push_refusals(lines: Iterable[str], *, cwd: Path) -> list[str]:
     return refusals
 
 
+REVIEW_STORE = Path("molt") / "landing-reviews"
+REVIEW_VERDICTS = ("LAND", "LAND WITH NAMED OPEN DEFECTS")
+COMPILER_PATHS = ("runtime", "src/molt", ":(exclude)*generated*")
+
+
+def compiler_patch_id(base: str, head: str, *, cwd: Path) -> str | None:
+    """Identify a landing's compiler change by content, across rebases.
+
+    None means the landing changes no compiler source.
+    """
+    diff = _git(["diff", base, head, "--", *COMPILER_PATHS], cwd=cwd)
+    if diff.returncode != 0:
+        raise ValueError(f"cannot read the compiler change: {diff.stderr.strip()}")
+    if not diff.stdout:
+        return None
+    ident = _git(["patch-id", "--stable"], cwd=cwd, stdin=diff.stdout)
+    fields = ident.stdout.split()
+    if ident.returncode != 0 or not fields or not _OBJECT_ID.fullmatch(fields[0]):
+        raise ValueError("cannot identify the compiler change")
+    return fields[0]
+
+
+DONOR_PATHS = ("src/molt/frontend", "src/molt/compiler_analysis")
+GENERATOR_MANIFEST = "tools/generator_manifest.toml"
+
+
+class DonorGrowth(ValueError):
+    """The change adds a line to the frozen Python front end."""
+
+
+def _manifest_outputs(commit: str, *, cwd: Path, trusted: bool) -> set[str]:
+    """Checked generator outputs under the donor paths in one commit's manifest.
+
+    The base is main and is trusted: a manifest that cannot be read there
+    stops the check. The head is the candidate: one that cannot be read
+    excepts nothing. A commit with no manifest has no generated file.
+    """
+    # generator_io costs 1 ms to import. tools.generators costs 329 ms.
+    from tools.generator_io import row_compared_by_check
+
+    donor = tuple(f"{path}/" for path in DONOR_PATHS)
+    try:
+        listed = _git(["ls-tree", commit, "--", GENERATOR_MANIFEST], cwd=cwd)
+        if listed.returncode != 0:
+            raise ValueError(listed.stderr.strip())
+        if not listed.stdout.strip():
+            return set()
+        shown = _git(["show", f"{commit}:{GENERATOR_MANIFEST}"], cwd=cwd)
+        if shown.returncode != 0:
+            raise ValueError(shown.stderr.strip())
+        return {
+            output
+            for row in tomllib.loads(shown.stdout).get("generator", ())
+            if row_compared_by_check(row)
+            for output in row.get("outputs", ())
+            if output.startswith(donor)
+        }
+    except (AttributeError, TypeError, ValueError) as exc:
+        if trusted:
+            raise ValueError(f"cannot read the generator manifest: {exc}") from exc
+        return set()
+
+
+def _generated_donor_paths(base: str, head: str, *, cwd: Path) -> list[str]:
+    """The generated files under the donor paths that both manifests list.
+
+    The base is main, so a change cannot widen its own exception. The head
+    must still list the file in a row that the generator check compares, so
+    a hand edit cannot hide in one.
+    """
+    return sorted(
+        _manifest_outputs(base, cwd=cwd, trusted=True)
+        & _manifest_outputs(head, cwd=cwd, trusted=False)
+    )
+
+
+def refuse_donor_growth(base: str, head: str, *, cwd: Path) -> None:
+    """Refuse a landing that adds a line to the frozen Python front end.
+
+    The Rust path is the only compile path being built. The Python front end
+    is donor text until the switch deletes it: lines may leave it, none enter.
+    """
+    generated = [
+        f":(exclude,literal){path}"
+        for path in _generated_donor_paths(base, head, cwd=cwd)
+    ]
+    stat = _git(
+        ["diff", "--numstat", base, head, "--", *DONOR_PATHS, *generated], cwd=cwd
+    )
+    if stat.returncode != 0:
+        raise ValueError(f"cannot read the donor change: {stat.stderr.strip()}")
+    grown = [
+        f"{path} (+{added})"
+        for added, _removed, path in (
+            line.split("\t", 2) for line in stat.stdout.splitlines()
+        )
+        if added != "0"
+    ]
+    if grown:
+        raise DonorGrowth(
+            "the Python front end is frozen donor text and takes no new line: "
+            + ", ".join(grown)
+            + "; change the Rust producer instead"
+        )
+
+
+def review_path(common_dir: Path, patch: str) -> Path:
+    if not _OBJECT_ID.fullmatch(patch):
+        raise ValueError(f"review patch must be a full object id: {patch!r}")
+    return common_dir / REVIEW_STORE / f"{patch}.json"
+
+
+def record_review(
+    common_dir: Path, *, patch: str, verdict: str, reviewer: str, report: str
+) -> Path:
+    """Store an independent reviewer's verdict on one compiler change."""
+    if verdict not in REVIEW_VERDICTS:
+        raise ValueError(f"only {REVIEW_VERDICTS} admit a landing, not {verdict!r}")
+    if not reviewer.strip() or not report.strip():
+        raise ValueError("a review names its reviewer and carries its report")
+    path = review_path(common_dir, patch)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = {
+        "patch": patch,
+        "verdict": verdict,
+        "reviewer": reviewer.strip(),
+        "report_sha256": hashlib.sha256(report.encode("utf-8")).hexdigest(),
+        "report": report,
+    }
+    with tempfile.NamedTemporaryFile(
+        "w", dir=path.parent, delete=False, encoding="utf-8"
+    ) as handle:
+        json.dump(body, handle, indent=2, sort_keys=True)
+        handle.write("\n")
+    os.replace(handle.name, path)
+    return path
+
+
+def require_review(common_dir: Path, base: str, head: str, *, cwd: Path) -> str | None:
+    """Refuse a compiler change that no independent reviewer admitted."""
+    patch = compiler_patch_id(base, head, cwd=cwd)
+    if patch is None:
+        return None
+    path = review_path(common_dir, patch)
+    try:
+        body = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise ValueError(
+            f"compiler change {patch[:12]} has no independent review; record one "
+            "with `python -B tools/landing_receipt.py review`"
+        ) from None
+    if body.get("patch") != patch or body.get("verdict") not in REVIEW_VERDICTS:
+        raise ValueError(
+            f"review {path.name} does not admit compiler change {patch[:12]}"
+        )
+    return patch
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -765,7 +948,32 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     check.add_argument("remote_name", nargs="?")
     check.add_argument("remote_url", nargs="?")
+    review = sub.add_parser(
+        "review", help="record an independent review of a lane's compiler change"
+    )
+    review.add_argument("--repo", type=Path, default=Path.cwd())
+    review.add_argument("--base", required=True)
+    review.add_argument("--head", required=True)
+    review.add_argument("--verdict", required=True, choices=REVIEW_VERDICTS)
+    review.add_argument("--reviewer", required=True)
+    review.add_argument("--report", type=Path, required=True)
     args = parser.parse_args(argv)
+    if args.command == "review":
+        cwd = args.repo.resolve()
+        common = _git(["rev-parse", "--git-common-dir"], cwd=cwd).stdout.strip()
+        patch = compiler_patch_id(args.base, args.head, cwd=cwd)
+        if patch is None:
+            print("review: this change touches no compiler source", file=sys.stderr)
+            return 1
+        path = record_review(
+            (cwd / common).resolve(),
+            patch=patch,
+            verdict=args.verdict,
+            reviewer=args.reviewer,
+            report=args.report.read_text(encoding="utf-8"),
+        )
+        print(path)
+        return 0
     if args.command == "check-push":
         try:
             refusals = push_refusals(sys.stdin, cwd=Path.cwd())

@@ -717,7 +717,6 @@ FBFB_REACH = (
     "molt-passes",
     "molt-runtime-asyncio",
     "molt-runtime-capi",
-    "molt-runtime-collections",
     "molt-runtime-compression",
     "molt-runtime-constants",
     "molt-runtime-core",

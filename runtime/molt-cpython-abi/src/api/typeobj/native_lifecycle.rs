@@ -259,11 +259,17 @@ pub(crate) unsafe extern "C" fn subtype_dealloc(object: *mut PyObject) {
             .tp_dealloc
             .is_some_and(|slot| ptr::fn_addr_eq(slot, subtype_dealloc as Dealloc))
         {
-            clear_members(base, object);
             base = (*base).tp_base;
             if base.is_null() {
                 memory::Py_FatalError(c"heap subtype has no base destructor".as_ptr());
             }
+        }
+        // Weak reference callbacks run before any member is released.
+        crate::api::weakref::clear_subtype_weakrefs(object, base);
+        let mut subtype = type_;
+        while subtype != base {
+            clear_members(subtype, object);
+            subtype = (*subtype).tp_base;
         }
         let _base_pin = refcount::OwnedPyObject::from_borrowed(base.cast());
         clear_subtype_dict(object, base);
@@ -383,6 +389,10 @@ pub(crate) unsafe extern "C" fn type_dealloc(object: *mut PyObject) {
         let Some(deallocation) = NativeDeallocation::storage(object) else {
             return;
         };
+        // Callbacks see a complete type, as in CPython's type_dealloc.
+        if crate::api::weakref::native_supports_weakrefs(object.expose_provenance()) {
+            crate::api::weakref::PyObject_ClearWeakRefs(object);
+        }
         super::unregister_type_address(object.addr());
         // Detach the entire inventory before DECREF can invoke callbacks.
         let edges = [

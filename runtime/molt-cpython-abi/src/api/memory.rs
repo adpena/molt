@@ -243,9 +243,9 @@ pub(crate) unsafe fn raise_native_gc_admission_error(reason: &'static str) {
 
 /// Return the exact unsupported surface that prevents a native object type
 /// from entering the runtime-owned mixed collector.  Admission is deliberately
-/// fail-closed: until weakref ordering and legacy ``tp_del`` finalization are
-/// modeled by the unified collector, publishing either shape would make cycle
-/// reclamation observably incorrect.
+/// fail-closed: until the unified collector models legacy ``tp_del``
+/// finalization, publishing that shape would make cycle reclamation
+/// observably incorrect.
 pub(crate) unsafe fn native_gc_type_admission_error(
     typeobj: *mut PyTypeObject,
 ) -> Option<&'static str> {
@@ -263,9 +263,6 @@ pub(crate) unsafe fn native_gc_type_admission_error(
     // its slots) newly allocatable as an invented C container layout.
     if unsafe { crate::api::typeobj::gc_uses_managed_storage(typeobj) } {
         return Some("native allocation cannot use managed builtin GC storage slots");
-    }
-    if unsafe { (*typeobj).tp_weaklistoffset } != 0 {
-        return Some("native GC weakref ordering is not implemented");
     }
     if unsafe { (*typeobj).tp_del }.is_some() {
         return Some("native GC legacy tp_del finalization is not implemented");
@@ -394,7 +391,7 @@ pub unsafe extern "C" fn PyObject_GC_Track(op: *mut c_void) {
         }
         return;
     }
-    let ty = unsafe { (*object).ob_type };
+    let ty = unsafe { crate::bridge::object_type(object) };
     if let Some(reason) = unsafe { native_gc_type_admission_error(ty) } {
         eprintln!("PyObject_GC_Track: {reason}");
         unsafe { Py_FatalError(c"PyObject_GC_Track rejected native GC admission".as_ptr()) };
@@ -783,7 +780,7 @@ pub unsafe extern "C" fn PyObject_CallFinalizerFromDealloc(op: *mut PyObject) ->
     if op.is_null() {
         return 0;
     }
-    let typeobj = unsafe { (*op).ob_type };
+    let typeobj = unsafe { crate::bridge::native_type(op) };
     if typeobj.is_null() {
         return 0;
     }
@@ -1274,12 +1271,6 @@ mod object_allocator_tests {
             None
         );
 
-        type_.tp_weaklistoffset = 8;
-        assert_eq!(
-            unsafe { native_gc_type_admission_error(&raw mut type_) },
-            Some("native GC weakref ordering is not implemented")
-        );
-        type_.tp_weaklistoffset = 0;
         type_.tp_del = Some(noop_del);
         assert_eq!(
             unsafe { native_gc_type_admission_error(&raw mut type_) },

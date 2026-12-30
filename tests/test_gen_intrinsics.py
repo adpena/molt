@@ -253,7 +253,8 @@ def test_public_intrinsic_names_are_explicit_declarations() -> None:
         ("molt_time_monotonic", "monotonic"),  # socketserver.time is an alias.
         ("molt_process_spawn", "fork_exec"),
     ):
-        assert by_name[intrinsic].public.name == expected
+        public = by_name[intrinsic].public
+        assert public is not None and public.name == expected
     assert by_name["molt_capabilities_has"].public is None
     with pytest.raises(ValueError, match="public_objects.toml"):
         parse_intrinsic_manifest(
@@ -326,8 +327,9 @@ def test_distinct_public_aliases_share_only_the_executable_symbol() -> None:
         ("molt_binascii_unhexlify", "molt_binascii_a2b_hex", "unhexlify"),
     ):
         assert by_name[alias].symbol == target
-        assert by_name[alias].public.name == public_name
-        assert by_name[alias].public.name != by_name[target].public.name
+        public, original = by_name[alias].public, by_name[target].public
+        assert public is not None and original is not None
+        assert public.name == public_name and public.name != original.name
         assert by_name[alias].arity == by_name[target].arity
         assert by_name[alias].defaults == by_name[target].defaults
 
@@ -744,7 +746,12 @@ def test_intrinsic_signature_projection_counts_slots_not_required_arguments() ->
         ") -> Any: ...\n"
     )
     namespace = {}
-    exec(gen_intrinsics._render_intrinsic_symbols_py(entries), namespace)
+    exec(
+        gen_intrinsics._render_intrinsic_symbols_py(
+            entries, gen_intrinsics._registry(entries)
+        ),
+        namespace,
+    )
     assert namespace["INTRINSIC_SIGNATURES"] == {
         "molt_zero": ("molt_zero", 0),
         "molt_target": ("molt_target", 2),
@@ -849,71 +856,6 @@ def test_stringprep_resolver_is_leaf_owned() -> None:
     assert "runtime_fn_addr" not in leaf_resolver
     assert "molt_runtime_stringprep::stringprep::molt_stringprep_in_table" not in (
         leaf_resolver
-    )
-
-
-def test_collections_categories_are_toml_owned() -> None:
-    module = gen_intrinsics
-    builtin_symbols, internal_prefixes, stdlib_modules = module._load_categories()
-
-    assert stdlib_modules["collections"] == [
-        "molt_namedtuple_",
-        "molt_ordereddict_",
-        "molt_defaultdict_",
-        "molt_deque_",
-    ]
-    for prefix in (
-        "molt_namedtuple_",
-        "molt_ordereddict_",
-        "molt_defaultdict_",
-        "molt_deque_",
-    ):
-        assert all(prefix != extra[0] for extra in module._EXTRA_PREFIX_MODULES)
-
-    assert (
-        module._classify_symbol(
-            "molt_deque_append",
-            builtin_symbols,
-            internal_prefixes,
-            stdlib_modules,
-        )
-        == "collections"
-    )
-    assert (
-        module._classify_symbol(
-            "molt_collections_abc_runtime_types",
-            builtin_symbols,
-            internal_prefixes,
-            stdlib_modules,
-        )
-        == "core"
-    )
-
-
-def test_collections_resolvers_are_leaf_owned() -> None:
-    resolver_root = ROOT / "runtime/molt-runtime/src/intrinsics/generated_resolvers"
-    facade_collections = (resolver_root / "collections_resolver.rs").read_text(
-        encoding="utf-8"
-    )
-    leaf_root = ROOT / "runtime/molt-runtime-collections/src/intrinsics_generated"
-    leaf_index = (leaf_root / "mod.rs").read_text(encoding="utf-8")
-    leaf_collections = (leaf_root / "collections_resolver.rs").read_text(
-        encoding="utf-8"
-    )
-    assert "pub mod collections_resolver;" in leaf_index
-
-    assert (
-        "molt_runtime_collections::intrinsics_generated::collections_resolver"
-        "::resolve_symbol_with" in facade_collections
-    )
-    assert "crate::molt_deque_append as *const ()" not in facade_collections
-    assert "runtime_fn_addr" not in facade_collections
-
-    assert "crate::collections_ext::molt_deque_append as *const ()" in (
-        leaf_collections
-    )
-    assert "molt_runtime_collections::collections_ext::molt_deque_append" not in (
-        leaf_collections
     )
 
 
@@ -1042,11 +984,37 @@ def test_retired_outputs_fail_closed(monkeypatch, tmp_path: Path) -> None:
     assert retired.exists()
 
 
+def test_registry_fingerprint_binds_object_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = gen_intrinsics
+    before = module._registry([])
+    left, right = list(before.methods.values())[:2]
+    original = module.RUNTIME_ABI_TOML.read_text(encoding="utf-8")
+    path = tmp_path / "abi.toml"
+    monkeypatch.setattr(module, "RUNTIME_ABI_TOML", path)
+    first, second = (f'object_member = "{name}"' for name in (left, right))
+    path.write_text(
+        original.replace(first, "@swap")
+        .replace(second, first)
+        .replace("@swap", second),
+        encoding="utf-8",
+    )
+    after = module._registry([])
+    assert before.declarations == after.declarations
+    assert before.roots_fingerprint != after.roots_fingerprint
+    path.write_text(original.replace(first, second), encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate rooted object method"):
+        module._registry([])
+
+
 def test_resolver_render_covers_every_owned_directory() -> None:
     module = gen_intrinsics
     _raw, entries = module._load_manifest()
 
-    sources, owned_dirs = module._render_generated_rs(entries)
+    sources, owned_dirs = module._render_generated_rs(
+        entries, module._registry(entries)
+    )
 
     assert module.OUT_RS in sources
     assert module.OUT_RS_RESOLVERS_DIR / "mod.rs" in sources

@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime
 from dataclasses import asdict, replace
 import shlex
 from dataclasses import dataclass
@@ -33,6 +34,7 @@ bind_repository_imports(__file__)
 
 from tools.cross_run import (  # noqa: E402
     ExecutionIdentity,
+    SSH_CONNECT_TIMEOUT_S,
     FarmPurpose,
     Host,
     parse_inventory,
@@ -56,11 +58,13 @@ from tools.trunk_loop import RunLimit as RunLimit  # noqa: E402
 
 if TYPE_CHECKING:
     from molt.disk_capacity import BatchReservation
-    from molt.host_capacity import Lease
+    from molt.host_capacity import HostBudget, Lease
     from tools.molt_dev_gates import GateRuntime
 
 SCHEMA = "molt.remote-landing.v2"
-REACHABILITY_TIMEOUT_S = 5
+# The connection may take ssh's whole connect timeout (a WSL guest that has
+# idled starts slowly). The probe script itself then needs a few seconds.
+REACHABILITY_TIMEOUT_S = SSH_CONNECT_TIMEOUT_S + 15
 
 
 def _inventory_path(repo: Path) -> Path:
@@ -125,6 +129,26 @@ class FarmState:
     leases: tuple[Lease, ...] = ()
     used_bytes: int = 0
     integration_holder: str | None = None
+
+    def budget(self) -> HostBudget:
+        from molt.host_capacity import HostBudget, reserve_bytes
+
+        reserve = reserve_bytes(self.memory_bytes)
+        return HostBudget(
+            self.cpus,
+            max(0, self.memory_bytes - reserve),
+            max(0, self.available_bytes - reserve),
+        )
+
+    def fits_comparison(self, minimum: int) -> bool:
+        """Simulate both arms at their largest one-worker phase, including live peers."""
+        from molt.host_capacity import Demand, HostWorkClass, Lease, admit
+
+        # One projection charges both arms against the same free-memory
+        # sample. Two successive probes would count that sample twice.
+        demand = Demand(2, max(1, minimum), minimum_cpus=1)
+        grant = admit(self.budget(), demand, self.leases, work=HostWorkClass.TRY_RUN)
+        return isinstance(grant, Lease) and grant.cpus == 2
 
     def protects_postsubmit(self) -> bool:
         # A live run can outlast the inventory that placed it. Only a
@@ -267,26 +291,29 @@ def placement_score(
     cpus: int,
 ) -> tuple[int, ...]:
     """Prefer immediate admission, then less contention. Name breaks ties."""
-    from molt.host_capacity import Demand, HostBudget, Refusal, admit, reserve_bytes
+    from molt.host_capacity import Demand, Refusal, admit
 
     occupied = len(state.busy_slots) if numbered else 0
     queued = state.queued if numbered else 0
     blocked = int(occupied >= host.max_workers or queued > 0)
     wait_integration = int(purpose.integration and state.integration_holder is not None)
     short = int(state.free_bytes < floor)
-    reserve = reserve_bytes(state.memory_bytes)
-    budget = HostBudget(
-        state.cpus,
-        max(0, state.memory_bytes - reserve),
-        max(0, state.available_bytes - reserve),
-    )
+    budget = state.budget()
     # The largest minimum is the phase every viable host must admit.
     grant = (
         admit(budget, Demand(1, memory), state.leases, work=purpose.work_class)
         if memory
         else None
     )
-    pressure = isinstance(grant, Refusal)
+    # A service owns its workspace before the first gate publishes a lease.
+    # Do not pin a pair to a host whose other slot already excludes it.
+    pressure = isinstance(grant, Refusal) or (
+        not purpose.integration
+        and any(
+            purpose.work_class.conflicts_with(peer.work_class if peer else None)
+            for peer in state.holders
+        )
+    )
     # Compare occupied fractions in thousandths. A large build can fit
     # both hosts yet leave too little room for its parallel reader phases.
     # The lease already accounts for the lesser of free and uncommitted RAM.
@@ -321,6 +348,45 @@ class FarmHeld(DriverError):
 # The longest a client waits for holders to finish: one post-submit run.
 FARM_HOLDER_WAIT_SECONDS = 3600
 FARM_HOLDER_POLL_SECONDS = 30
+# A short network break must not pass as an absent host.
+SILENCE_CONFIRM_SECONDS = 5
+
+
+def silent_hosts(
+    repo: Path,
+    purpose: FarmPurpose,
+    gates: Sequence[SelectedGate],
+    *,
+    config: GateConfig,
+    sleep: Callable[[float], None] = time.sleep,
+) -> tuple[str, ...]:
+    """The hosts whose cells admit ``gates``, when no such host answers.
+
+    Silence is two probes, some seconds apart, that reach no machine. A host
+    that answers late, refuses or fails its probe is not silent: placement
+    judges it."""
+    from molt.uv_environment import pinned_python
+    from tools.cross_run import HostSilent
+
+    pin = pinned_python(repo)
+    hosts = [
+        host
+        for host in _pinned_hosts(_inventory_path(repo))
+        if purpose in host.gate_purposes
+        and not config.refused(host.identity(pin), gates)
+    ]
+    for host in hosts:
+        for pause in (0, SILENCE_CONFIRM_SECONDS):
+            if pause:
+                sleep(pause)
+            try:
+                farm_state(host)
+            except HostSilent:
+                continue
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+                return ()
+            return ()
+    return tuple(host.name for host in hosts)
 
 
 def place_when_free(
@@ -334,22 +400,20 @@ def place_when_free(
     sleep: Callable[[float], None] = time.sleep,
     replay_host: str | None = None,
 ) -> tuple[str, dict]:
-    """Place the run, waiting while every eligible host is held by another
-    run, up to FARM_HOLDER_WAIT_SECONDS. Any other refusal raises at once."""
+    """Queue a try run at its executor, including a same-cell replay.
 
-    return wait_for_holder(
-        lambda: place_run(
-            repo,
-            purpose,
-            gates,
-            config=config,
-            replay_host=replay_host,
-            wait_busy=purpose is FarmPurpose.PRECHECK,
-        ),
-        limit=limit,
-        clock=clock,
-        sleep=sleep,
-    )
+    A busy eligible host is a placement, not a refusal. Waiting here would
+    hide the try run from the worker queue while later products take slots.
+    """
+
+    def place() -> tuple[str, dict]:
+        return place_run(repo, purpose, gates, config=config, replay_host=replay_host)
+
+    if purpose is FarmPurpose.PRECHECK:
+        if limit.stopped():
+            raise RemoteGateSuperseded("controller stopped farm admission")
+        return place()
+    return wait_for_holder(place, limit=limit, clock=clock, sleep=sleep)
 
 
 _Result = TypeVar("_Result")
@@ -448,7 +512,6 @@ def place_run(
     *,
     config: GateConfig,
     replay_host: str | None = None,
-    wait_busy: bool = False,
 ) -> tuple[str, dict]:
     """Choose the host for ``gates``: among the hosts ``purpose`` allows that
     admit every gate of the share by full executor identity (a host that
@@ -537,6 +600,7 @@ def place_run(
                     below_floor=True,
                 )
                 continue
+            observed: tuple[GateObservation | None, ...] = (None,) * len(gates)
             if gates and demand.builds:
                 observed = _observations(
                     repo, gates, purpose, _farm_history(repo, host.name, commit)
@@ -587,7 +651,10 @@ def place_run(
                     backing = host.wsl_disk_gb * 1024**3 - state.used_bytes - growth
             # Peak minimum of independent phases. Actual groups size to
             # the live worker lease, including the pytest worker limit.
-            work = [_gate_work_demand(g, repo, 1) for g in gates]
+            work = [
+                _gate_work_demand(g, repo, 1, seen)
+                for g, seen in zip(gates, observed, strict=True)
+            ]
             memory = max((w.memory_for(1) for w in work), default=0)
             cpus = max((w.cpus for w in work), default=1)
             try:
@@ -610,6 +677,11 @@ def place_run(
                 asdict(state),
                 backing_margin=backing,
                 minimum_memory=memory,
+                parallel_comparison=(
+                    purpose is FarmPurpose.PRECHECK
+                    and host.max_workers - len(state.busy_slots) >= 2
+                    and state.fits_comparison(memory)
+                ),
                 minimum_cpus=cpus,
                 growth_bytes=growth,
                 reclaim_first=bool(score[0]),
@@ -634,19 +706,6 @@ def place_run(
             f"farm: no reachable eligible execution host: {json.dumps(report, sort_keys=True)}"
         )
     _, selected = min(scores)
-    waits = [
-        key
-        for key in ("wait_resources", "wait_target", "wait_integration")
-        if facts[selected][key]
-    ]
-    if (replay_host is not None or wait_busy) and waits:
-        role = "base replay" if replay_host is not None else "precheck"
-        reasons = [f"{role} host {selected} is busy ({', '.join(waits)})"]
-        for name, fact in facts.items():
-            reason = fact.get(GateVerdict.REFUSED) or fact.get(GateVerdict.UNREACHED)
-            if reason:
-                reasons.append(f"{name}: {reason}")
-        raise FarmHeld("; ".join(reasons))
     report["selected"] = selected
     print(f"farm placement: {json.dumps(report, sort_keys=True)}", flush=True)
     return selected, report
@@ -1156,6 +1215,31 @@ def reclaim_remote(repo: Path, host: str, *, reason: str, deficit: int = 0) -> N
     print(f"farm: collection completed on {host}, logs: {run.logs}")
 
 
+def farm_time(record: Mapping, collected: datetime) -> str:
+    """Where the caller's wall time went in one run, from the record's events.
+
+    The gate summary counts commands only. On 2026-12-25 two runs of 3 s each
+    held a landing for nine minutes, and no line of its output said so.
+    The middle two stamps are the host's clock, the others this machine's.
+    """
+    terminal = record["terminal"]
+    events = (
+        ("prepare", record["launch_attempted_at"]),
+        ("launch, provision and slot", terminal["slot_acquired_at"]),
+        ("run and archive", terminal["finished_at"]),
+        ("collect", collected.isoformat()),
+    )
+    last = datetime.fromisoformat(record["created_at"])
+    parts = []
+    for name, stamp in events:
+        # A run that ended before its slot has no stamp; its time joins the next.
+        if stamp is not None:
+            now = datetime.fromisoformat(stamp)
+            parts.append(f"{name} {(now - last).total_seconds():.0f} s")
+            last = now
+    return "farm time: " + ", ".join(parts)
+
+
 def _run_remote(
     repo: Path,
     commit: str,
@@ -1256,6 +1340,7 @@ def _run_remote(
     record = json.loads(record_path.read_text(encoding="utf-8"))
     if record.get("state") != "collected":
         raise DriverError(f"remote landing completion unknown: {record_path}")
+    print(farm_time(record, datetime.now(UTC)), flush=True)
     result = record_path.parents[2] / "landing" / record["run_id"] / "receipt.json"
     if not result.is_file():
         # No receipt: the worker failed before the landing cell (provision,
@@ -1663,7 +1748,9 @@ def main() -> int:
 
         failures = []
         for host in _pinned_hosts(_inventory_path(repo)):
-            if FarmPurpose.EXEC not in host.gate_purposes:
+            # Reclaim is maintenance of every farm host, whatever work
+            # its inventory row admits.
+            if not host.gate_purposes:
                 continue
             try:
                 state = farm_state(host)

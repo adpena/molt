@@ -7,6 +7,7 @@ use crate::object::ops_compare::{CompareBoolOutcome, compare_object_eq_bool};
 use crate::object::ops_format::with_string_bytes;
 use crate::object::seq_access::{PinnedSequenceSnapshot, PinnedTuple};
 use crate::*;
+use molt_obj_model::argument_diagnostics::{ArgumentDiagnostics, calculate_suggestion};
 
 #[derive(Clone, Copy)]
 pub(crate) struct NativeKeywords<'a> {
@@ -48,7 +49,7 @@ impl<'a> NativeKeywords<'a> {
         }
     }
 
-    fn names(self) -> impl ExactSizeIterator<Item = u64> + 'a {
+    pub(crate) fn names(self) -> impl ExactSizeIterator<Item = u64> + 'a {
         self.names.iter().step_by(self.stride).copied()
     }
 
@@ -194,7 +195,6 @@ impl<'a, 'py> NativeArguments<'a, 'py> {
             py,
             base,
             self.positional.first().copied(),
-            &class_name_for_error(base),
         )
         .map(|(class, _)| class)
     }
@@ -262,30 +262,91 @@ pub(crate) fn bind_named<'guard, const N: usize>(
     names: [&str; N],
     required: usize,
 ) -> Option<NamedBinding<'guard, [Option<u64>; N]>> {
-    let mut parameter_bits = [0; N];
+    let mut parameters = [0; N];
+    let _owners = pin_parameters(py, &names, &mut parameters)?;
+    bind_named_slots(
+        py,
+        label,
+        values,
+        keywords,
+        &parameters,
+        required,
+        N,
+        [None; N],
+    )
+}
+
+fn pin_parameters<'guard>(
+    py: &'guard PyToken<'guard>,
+    names: &[&str],
+    parameters: &mut [u64],
+) -> Option<Vec<PtrDropGuard<'guard>>> {
     let mut owners = Vec::new();
-    if owners.try_reserve_exact(N).is_err() {
+    if owners.try_reserve_exact(names.len()).is_err() {
         return raise_exception(
             py,
             BuiltinExc::MemoryError,
             "native parameter custody allocation failed",
         );
     }
-    for (slot, name) in parameter_bits.iter_mut().zip(names) {
+    for (slot, name) in parameters.iter_mut().zip(names) {
         let bits = dynamic_attr_name_bits(py, name.as_bytes())?;
         *slot = bits;
         if let Some(ptr) = obj_from_bits(bits).as_ptr() {
             owners.push(PtrDropGuard::preserving(py, ptr));
         }
     }
-    bind_named_slots(
+    Some(owners)
+}
+
+/// The positional arguments of a callable whose named parameters are all
+/// keyword-only.
+#[derive(Clone, Copy)]
+pub(crate) enum KeywordOnlyCall {
+    /// The callable takes none; the call gives this many.
+    NoPositional(usize),
+    /// `*args` collects them.
+    Variadic,
+}
+
+/// Bind the named parameters of a callable that takes them by keyword only.
+/// `N` is at least `names.len()`; the slots beyond the names stay empty.
+pub(crate) fn bind_keyword_only<'guard, const N: usize>(
+    py: &'guard PyToken<'guard>,
+    label: &str,
+    call: KeywordOnlyCall,
+    keywords: NativeKeywords<'_>,
+    names: &[&str],
+) -> Option<NamedBinding<'guard, [Option<u64>; N]>> {
+    let diagnostics = ArgumentDiagnostics {
+        function: Some(label),
+    };
+    if let KeywordOnlyCall::NoPositional(positional) = call {
+        let given = positional + keywords.names().len();
+        if given > names.len() {
+            return raise_exception(
+                py,
+                BuiltinExc::TypeError,
+                &diagnostics.too_many(names.len(), positional, given),
+            );
+        }
+        if positional > 0 {
+            return raise_exception(
+                py,
+                BuiltinExc::TypeError,
+                &diagnostics.positional_count("exactly", 0, positional),
+            );
+        }
+    }
+    let mut parameters = [0; N];
+    let _owners = pin_parameters(py, names, &mut parameters)?;
+    match_parameters(
         py,
-        label,
-        values,
+        diagnostics,
+        &[],
         keywords,
-        &parameter_bits,
-        required,
-        N,
+        &parameters[..names.len()],
+        0,
         [None; N],
     )
 }
@@ -308,35 +369,29 @@ pub(crate) fn bind_named_slots<'guard, T: AsRef<[Option<u64>]> + AsMut<[Option<u
             "invalid native parameter metadata",
         );
     }
+    let diagnostics = ArgumentDiagnostics {
+        function: Some(label),
+    };
     let given = values.len() + keywords.names().len();
     if given > count {
         return raise_exception(
             py,
             BuiltinExc::TypeError,
-            &format!(
-                "{label}() takes at most {count} {}argument{} ({given} given)",
-                if values.is_empty() { "keyword " } else { "" },
-                if count == 1 { "" } else { "s" },
-            ),
+            &diagnostics.too_many(count, values.len(), given),
         );
     }
     // Keyword-only parameters follow the first `max_positional`.
     if values.len() > max_positional {
-        let message = if max_positional == 0 {
-            format!("{label}() takes no positional arguments")
+        let limit = if max_positional > 0 && required < max_positional {
+            "at most"
         } else {
-            format!(
-                "{label}() takes {} {max_positional} positional argument{} ({} given)",
-                if required < max_positional {
-                    "at most"
-                } else {
-                    "exactly"
-                },
-                if max_positional == 1 { "" } else { "s" },
-                values.len(),
-            )
+            "exactly"
         };
-        return raise_exception(py, BuiltinExc::TypeError, &message);
+        return raise_exception(
+            py,
+            BuiltinExc::TypeError,
+            &diagnostics.positional_count(limit, max_positional, values.len()),
+        );
     }
     // A required positional-only parameter (empty name) that no positional
     // argument fills: `_PyArg_UnpackKeywords` reports the positional count.
@@ -351,18 +406,31 @@ pub(crate) fn bind_named_slots<'guard, T: AsRef<[Option<u64>]> + AsMut<[Option<u
         return raise_exception(
             py,
             BuiltinExc::TypeError,
-            &format!(
-                "{label}() takes {} {required_positional} positional argument{} ({} given)",
+            &diagnostics.positional_count(
                 if required_positional < max_positional {
                     "at least"
                 } else {
                     "exactly"
                 },
-                if required_positional == 1 { "" } else { "s" },
+                required_positional,
                 values.len(),
             ),
         );
     }
+    match_parameters(py, diagnostics, values, keywords, names, required, slots)
+}
+
+/// Fill the slots in parameter order, then refuse what no parameter took.
+fn match_parameters<'guard, T: AsRef<[Option<u64>]> + AsMut<[Option<u64>]>>(
+    py: &'guard PyToken<'guard>,
+    diagnostics: ArgumentDiagnostics<'_>,
+    values: &[u64],
+    keywords: NativeKeywords<'_>,
+    names: &[u64],
+    required: usize,
+    slots: T,
+) -> Option<NamedBinding<'guard, T>> {
+    let count = names.len();
     let mut bound = NamedBinding {
         slots,
         owners: Vec::new(),
@@ -400,10 +468,7 @@ pub(crate) fn bind_named_slots<'guard, T: AsRef<[Option<u64>]> + AsMut<[Option<u
             return raise_exception(
                 py,
                 BuiltinExc::TypeError,
-                &format!(
-                    "{label}() missing required argument '{name}' (pos {})",
-                    index + 1,
-                ),
+                &diagnostics.missing(&name, index + 1),
             );
         }
     }
@@ -420,20 +485,17 @@ pub(crate) fn bind_named_slots<'guard, T: AsRef<[Option<u64>]> + AsMut<[Option<u
             return raise_exception(
                 py,
                 BuiltinExc::TypeError,
-                &format!(
-                    "argument for {label}() given by name ('{name}') and position ({})",
-                    index + 1,
-                ),
+                &diagnostics.given_twice(&name, index + 1),
             );
         }
     }
-    unexpected_keyword(py, label, keywords.names(), names)?;
+    unexpected_keyword(py, diagnostics, keywords.names(), names)?;
     None
 }
 
 fn unexpected_keyword(
     py: &PyToken<'_>,
-    label: &str,
+    diagnostics: ArgumentDiagnostics<'_>,
     keywords: impl Iterator<Item = u64>,
     parameters: &[u64],
 ) -> Option<()> {
@@ -484,32 +546,14 @@ fn unexpected_keyword(
                             .collect();
                         let candidates = candidates?;
                         let candidates: Vec<&str> = candidates.iter().map(String::as_str).collect();
-                        crate::builtins::diagnostic_suggestions::calculate_suggestion(
-                            source,
-                            &candidates,
-                        )
-                        .map(str::to_owned)
+                        calculate_suggestion(source, &candidates).map(str::to_owned)
                     })
                     .flatten()
                 }
             })
             .flatten();
-        let (prefix, suffix) = if !suggestions_enabled {
-            (
-                "'".to_owned(),
-                format!("' is an invalid keyword argument for {label}()"),
-            )
-        } else if let Some(suggestion) = suggestion {
-            (
-                format!("{label}() got an unexpected keyword argument '"),
-                format!("'. Did you mean '{suggestion}'?"),
-            )
-        } else {
-            (
-                format!("{label}() got an unexpected keyword argument '"),
-                "'".to_owned(),
-            )
-        };
+        let (prefix, suffix) =
+            diagnostics.unexpected_keyword(suggestions_enabled.then_some(suggestion.as_deref()));
         use crate::object::ops_format::{FormatError, format_obj_str_output};
         let result: Result<Vec<u8>, FormatError> =
             format_obj_str_output(py, obj_from_bits(keyword)).with_bytes(py, |display| {
@@ -541,9 +585,5 @@ fn unexpected_keyword(
             ),
         };
     }
-    raise_exception(
-        py,
-        BuiltinExc::TypeError,
-        &format!("invalid keyword argument for {label}()"),
-    )
+    raise_exception(py, BuiltinExc::TypeError, &diagnostics.invalid_keyword())
 }

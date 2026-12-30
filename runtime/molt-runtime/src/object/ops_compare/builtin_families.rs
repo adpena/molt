@@ -16,7 +16,7 @@ mod memoryview;
 // One declaring-owner map drives both directions, without a parallel ordinal
 // registry. The C ABI carries the actual declaring class handle and operation.
 macro_rules! comparison_families {
-    ($( $family:ident => $owner:ident, $name:literal; )*) => {
+    ($( $family:ident => $owner:ident; )*) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub(crate) enum BuiltinComparison { $( $family, )* }
         impl BuiltinComparison {
@@ -29,28 +29,25 @@ macro_rules! comparison_families {
                 $( if owner == classes.$owner { return Some(Self::$family); } )*
                 None
             }
-            fn name(self) -> &'static str {
-                match self { $( Self::$family => $name, )* }
-            }
         }
     };
 }
 
 comparison_families! {
-    Int => int, "int";
-    Float => float, "float";
-    Complex => complex, "complex";
-    Dict => dict, "dict";
-    Frozendict => frozendict, "frozendict";
-    Set => set, "set";
-    Frozenset => frozenset, "frozenset";
-    Range => range, "range";
-    MemoryView => memoryview, "memoryview";
-    Slice => slice, "slice";
-    GenericAlias => generic_alias, "types.GenericAlias";
-    Union => union_type, "types.UnionType";
-    DictKeys => dict_keys, "dict_keys";
-    DictItems => dict_items, "dict_items";
+    Int => int;
+    Float => float;
+    Complex => complex;
+    Dict => dict;
+    Frozendict => frozendict;
+    Set => set;
+    Frozenset => frozenset;
+    Range => range;
+    MemoryView => memoryview;
+    Slice => slice;
+    GenericAlias => generic_alias;
+    Union => union_type;
+    DictKeys => dict_keys;
+    DictItems => dict_items;
 }
 
 fn physical_type(value: MoltObject) -> Option<u32> {
@@ -126,7 +123,7 @@ impl BuiltinComparison {
                 &format!(
                     "descriptor '{}' requires a '{}' object but received a '{}'",
                     rich_compare_name_id(op).as_str(),
-                    self.name(),
+                    crate::builtins::classes::class_tp_name_text(py, self.owner(py)),
                     type_name(py, left),
                 ),
             );
@@ -142,7 +139,7 @@ impl BuiltinComparison {
                 BuiltinExc::TypeError,
                 &format!(
                     "descriptor '__contains__' requires a '{}' object but received a '{}'",
-                    self.name(),
+                    crate::builtins::classes::class_tp_name_text(py, self.owner(py)),
                     type_name(py, obj_from_bits(view)),
                 ),
             );

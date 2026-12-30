@@ -538,6 +538,12 @@ class GateRuntime:
     observation_commit: str | None = None
     base_controller: str | None = None
     inventories: dict[tuple[str, ...], str] = field(default_factory=dict)
+    # The base replays with nothing left to observe, as (collection command,
+    # settled nodes, reported nodes): that candidate passed every test this
+    # base could pass, and this base collected exactly what it reported.
+    settled_bases: set[tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]] = (
+        field(default_factory=set)
+    )
     cancelled: Callable[[], bool] = lambda: False
     # The owner's reason; required of every runtime that can be cancelled.
     cancel_reason: CancelReason | None = None
@@ -1008,8 +1014,14 @@ def _gate_work_demand(
 
     uses_cargo = gate.cargo_target_access is not CargoTargetAccess.NONE
     floor = LOCAL_CARGO_GATE_BYTES if uses_cargo else 0
+    # A changed-program differential owns the same compiler tree as a
+    # corpus shard even though its command requests just one job.
+    if gate.changed_differential:
+        floor = max(floor, NATIVE_SHARD_BYTES)
     if observation is not None:
         floor = max(floor, observation.budget_bytes)
+    if gate.pytest_grant is not None:
+        floor = max(floor, gate.pytest_grant.memory_bytes)
     if gate.native_corpus:
         shard_bytes = NATIVE_SHARD_BYTES
     if shard_bytes is not None:
@@ -1030,8 +1042,13 @@ def _gate_work_demand(
     workers = (
         worker_limit if requested is None else max(1, min(requested, worker_limit))
     )
+    # A direct farm cell passes the lease to pytest via --cpu-grant. Only
+    # automatic workers can shrink with live capacity, never an exact replay.
     return Demand(
-        workers, max(CONCURRENT_GATE_BYTES, worker_memory), memory_floor_bytes=floor
+        workers,
+        max(CONCURRENT_GATE_BYTES, worker_memory),
+        minimum_cpus=1 if requested is None and gate.pytest_grant is None else None,
+        memory_floor_bytes=floor,
     )
 
 
@@ -1289,15 +1306,34 @@ def _heavy_gate_batches(
         )
         for ordinal, gate in heavy
     )
-    for (memory, floor, _corpus), same_memory in groupby(
+
+    for (memory, floor, _corpus, replay), same_memory in groupby(
         demands,
         key=lambda entry: (
             entry[2].bytes_per_cpu,
             entry[2].memory_floor_bytes,
             entry[1].native_corpus,
+            # The candidate already paid for this many workers. An exact
+            # replay owns its grant, never a fraction left by another arm.
+            entry[0] if entry[1].pytest_grant is not None else None,
         ),
     ):
         group = list(same_memory)
+        if replay is not None:
+            ordinal, gate, demand = group[0]
+            if runtime.base_controller is None or not gate_runs_pytest(
+                gate, repo=runtime.repo
+            ):
+                raise DriverError("a pytest grant requires a base pytest replay")
+            grant = gate.pytest_grant
+            assert grant is not None
+            if demand.cpus != max(1, grant.workers) or floor > grant.memory_bytes:
+                raise DriverError("candidate pytest grant cannot fit this replay")
+            yield (
+                [(ordinal, gate)],
+                demand,
+            )
+            continue
         yield (
             [(ordinal, gate) for ordinal, gate, _demand in group],
             Demand(
@@ -1367,8 +1403,8 @@ def recorded_gate_history(
             if not record.get("argv"):
                 continue
             key = gate_cost_key(record["argv"])
-            # Timing history is advisory and never admits a pass. It has
-            # only command status, without an executor failure scope.
+            # Timing history is advisory and never admits a pass, so a
+            # passing status alone orders it.
             try:
                 outcome = GateVerdict(record.get("status"))
             except ValueError:
@@ -1379,6 +1415,16 @@ def recorded_gate_history(
                 outcome is GateVerdict.FAILED
                 and (record.get("guard_outcome") or {}).get("descendants_closed")
                 is True
+                # Only a command that ended by itself measures its demand.
+                # A killed run has global scope, and a deadline stop keeps
+                # the command's own scope: both measure a fault. On
+                # 2026-12-23 a nested guard killed one runaway program at
+                # 75.5 GB (return code 137, no violation record on the gate):
+                # its command then asked 94.4 GB on a host that can free 91
+                # and held the head of the queue for 16 minutes. Such a run's
+                # partial disk growth is dropped with it.
+                and record.get("failure_scope") == "partition"
+                and (record.get("guard_outcome") or {}).get("timed_out") is not True
                 and type(record.get("build_growth_bytes")) is int
                 and record["build_growth_bytes"] > 0
             ):
@@ -1498,6 +1544,9 @@ def _observe_attempt(
     directory: Path,
     outcome: GateOutcome,
     classified: Mapping[str, object],
+    *,
+    pytest_workers: int | None = None,
+    memory_bytes: int | None = None,
 ) -> None:
     if runtime.observation_commit is None:
         return
@@ -1511,6 +1560,7 @@ def _observe_attempt(
     ):
         return
     from tools.landing_verdicts import record_unit
+    from tools.molt_dev_policy import PytestGrant
 
     record_unit(
         gate,
@@ -1521,6 +1571,9 @@ def _observe_attempt(
         commit=runtime.observation_commit,
         mode=runtime.mode,
         base_replay=runtime.base_controller is not None,
+        pytest_grant=PytestGrant(pytest_workers, memory_bytes)
+        if pytest_workers is not None and memory_bytes is not None
+        else None,
         passed=verdict is GateVerdict.PASSED,
         returncode=outcome.returncode,
         pytest=gate_runs_pytest(gate, repo=runtime.repo),
@@ -1696,9 +1749,18 @@ def _run_selected_phases(
         if command in runtime.inventories:
             continue
         inventory = runtime.output_dir / f"gate-{ordinal:03d}.inventory"
-        collect = with_pytest_options(
-            command, f"--molt-replay-inventory={inventory}", repo=runtime.repo
-        )
+        options = [f"--molt-replay-inventory={inventory}"]
+        still_open = runtime.output_dir / f"gate-{ordinal:03d}.open.json"
+        if gate.settled:
+            from molt.file_publication import atomic_write_bytes
+
+            settled = runtime.output_dir / f"gate-{ordinal:03d}.settled.json"
+            atomic_write_bytes(settled, json.dumps(gate.settled).encode())
+            options += [
+                f"--molt-settled-nodes={settled}",
+                f"--molt-replay-open={still_open}",
+            ]
+        collect = with_pytest_options(command, *options, repo=runtime.repo)
         _run_serial_gate(
             ordinal,
             replace(gate, collection_command=collect),
@@ -1710,6 +1772,10 @@ def _run_selected_phases(
         if not re.fullmatch("[0-9a-f]{64}", digest):
             raise DriverError("incomplete base collection")
         runtime.inventories[command] = digest
+        if gate.settled and _collection_closes(
+            gate, json.loads(still_open.read_text(encoding="utf-8"))
+        ):
+            runtime.settled_bases.add((command, gate.settled, gate.known))
     if collections:
         _check_cancellation(runtime)
         workers = min(len(collections), host_limit())
@@ -2577,6 +2643,10 @@ def _run_serial_gate(
     *,
     collection: bool = False,
 ) -> None:
+    if not collection and _settled_base(
+        ordinal, gate, runtime, gate_seconds, runtime.output_dir
+    ):
+        return
     if (
         not collection
         and runtime.base_controller
@@ -2902,10 +2972,64 @@ def _base_observation(
         base=runtime.observation_commit,
         controller=runtime.base_controller,
         cell=execution_cell(gate),
-        gate=gate.record(),
+        # One slot per stride: what a candidate settled is no part of the run.
+        gate=replace(gate, settled=(), known=()).record(),
         toolchains=runtime.toolchains,
         inventory=digest,
     )
+
+
+def _collection_closes(gate: SelectedGate, answer: Mapping[str, object]) -> bool:
+    """Whether a base collection leaves its replay nothing to observe.
+
+    ``answer`` is what ``--molt-replay-open`` wrote. The base could still
+    pass none of its nodes, and it collected exactly the nodes the candidate
+    reported. A collection that is not that report proves nothing: a probe
+    of the host can skip a module, or pick a parametrization, in one process
+    and not in the next.
+    """
+    return not answer["open"] and tuple(answer["collected"]) == gate.known
+
+
+def _settled_base(
+    ordinal: int,
+    gate: SelectedGate,
+    runtime: GateRuntime,
+    gate_seconds: list[tuple[float, str]],
+    log_dir: Path,
+) -> bool:
+    """Close a base replay whose collection found no test it could still pass.
+
+    Its candidate passed every test this base can pass
+    (``landing_verdicts.settled_nodes``), and the base collected exactly the
+    nodes that candidate reported, so no result of the replay can change the
+    verdict. It records every collected node as not run and stores nothing:
+    there is no run to reuse.
+    """
+    # The collection answered for one settled list and one report. A replay
+    # that carries other lists, or none, has no answer and runs.
+    if (
+        not gate.settled
+        or (gate.collection_command, gate.settled, gate.known)
+        not in runtime.settled_bases
+        or runtime.observation_commit is None
+    ):
+        return False
+    from tools.landing_verdicts import record_settled
+
+    log_dir.mkdir(parents=True, exist_ok=True)
+    record_settled(gate, log_dir, ordinal, runtime.observation_commit)
+    shown = display(gate.command)
+    stdout = log_dir / f"gate-{ordinal:03d}.stdout.log"
+    stdout.write_text(
+        "not run: the candidate passed every test this base could pass\n",
+        encoding="utf-8",
+    )
+    runtime.passed.append(gate)
+    runtime.passed_logs[shown] = stdout
+    gate_seconds.append((0.0, shown))
+    runtime.ok(f"base has no test the candidate did not pass: {shown}")
+    return True
 
 
 def _reuse_result(
@@ -3066,7 +3190,8 @@ def _run_executor_block(
     gates = [
         (ordinal, gate)
         for ordinal, gate in gates
-        if not _reuse_result(
+        if not _settled_base(ordinal, gate, runtime, gate_seconds, log_dir)
+        and not _reuse_result(
             ordinal, gate, keys[ordinal], runtime, gate_seconds, log_dir
         )
     ]
@@ -3222,6 +3347,7 @@ def _run_executor_block(
                         {"CARGO_BUILD_JOBS": str(cargo_jobs)}
                     )
             argv = command.gate.command
+            workers = None
             if allocation.pytest_cpus is not None:
                 from tools.proof_command_argv import allocated_pytest_argv
 
@@ -3232,6 +3358,14 @@ def _run_executor_block(
                     environment=environment.environment,
                 )
                 record["pytest_workers"] = workers
+            grant = command.gate.pytest_grant
+            if grant is not None and (workers, allocation.memory_bytes) != (
+                grant.workers,
+                grant.memory_bytes,
+            ):
+                raise DriverError(
+                    f"pytest replay requires {grant}, admitted {workers} workers and {allocation.memory_bytes} bytes"
+                )
             argv = _pytest_report_command(
                 argv, command.gate, runtime, command.ordinal, attempt_dir
             )
@@ -3284,7 +3418,14 @@ def _run_executor_block(
                 selected=command.gate,
             )
             _observe_attempt(
-                runtime, command.gate, command.ordinal, attempt_dir, outcome, classified
+                runtime,
+                command.gate,
+                command.ordinal,
+                attempt_dir,
+                outcome,
+                classified,
+                pytest_workers=workers,
+                memory_bytes=allocation.memory_bytes,
             )
             record["executed_argv"] = list(outcome.guard_result.args)
             record["child_cpu_seconds"] = outcome.guard_result.child_cpu_seconds
@@ -3366,8 +3507,10 @@ def _run_executor_block(
         granted_memory_bytes=memory_budget,
         granted_cpus=pytest_cpu_budget,
         # A block's only command (a rerun alone) takes the whole budget.
-        distribute_spare_memory=runtime.mode is LandingMode.POSTSUBMIT
-        or len(commands) == 1,
+        distribute_spare_memory=(
+            runtime.mode is LandingMode.POSTSUBMIT or len(commands) == 1
+        )
+        and not any(command.gate.pytest_grant for command in commands),
         _source_tree_changes=runtime.source_changes,
         toolchain_fingerprints=lambda _policies, _names: dict(runtime.toolchains),
         _authority_sha256=lambda _plan: authority.hexdigest(),

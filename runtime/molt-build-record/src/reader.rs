@@ -5,7 +5,8 @@
 //! Python process starts. A hit needs every row to hold; the lowest changed row
 //! decides the miss, independent of thread timing (I5).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -33,7 +34,6 @@ use super::schema_generated::{
 #[derive(Debug, PartialEq, Eq)]
 pub struct Hit {
     pub consumer: PathBuf,
-    pub quiet: bool,
     pub result_json: Option<String>,
     pub use_stamp: Option<PathBuf>,
     pub native_run: Option<Box<NativeRunHit>>,
@@ -184,6 +184,31 @@ struct RowScratch {
     target: PathScratch,
     digest_buffer: Vec<u8>,
     memo: ProbeMemo,
+    names: EntryNames,
+}
+
+/// Directory names are case-sensitive import facts even on a folding
+/// filesystem. Read each demanded parent at most once per checking worker.
+/// An unsuccessful enumeration cannot certify either presence or absence.
+#[derive(Default)]
+struct EntryNames(BTreeMap<u32, BTreeSet<OsString>>);
+
+impl EntryNames {
+    fn contains(&mut self, parent: u32, path: &Path) -> Option<bool> {
+        use std::collections::btree_map::Entry;
+        let names = match self.0.entry(parent) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let names = fs::read_dir(path.parent()?)
+                    .ok()?
+                    .map(|item| item.map(|child| child.file_name()))
+                    .collect::<io::Result<_>>()
+                    .ok()?;
+                entry.insert(names)
+            }
+        };
+        Some(names.contains(path.file_name()?))
+    }
 }
 
 /// One row of the record, in row-index order.
@@ -254,23 +279,39 @@ impl Row<'_> {
             Row::Directory(row) => (stat_token(path).as_ref() != Some(&row.token))
                 .then_some(MissKind::DirectoryChanged),
             Row::Probe(row) => {
+                let node = &certificate.record.paths[row.path as usize];
                 let current = resolved_probe(
-                    &certificate.record.paths[row.path as usize],
+                    node,
                     path.as_os_str().as_bytes(),
                     cwd.as_os_str().as_bytes(),
                     &mut scratch.memo,
                 );
                 let holds = match (row.kind, current) {
-                    (ProbeKind::Absent, ProbeOutcome::Absent) => true,
+                    (ProbeKind::Absent | ProbeKind::EntryAbsent, ProbeOutcome::Absent) => true,
+                    // A differently spelled sibling can satisfy stat() even
+                    // though the importer's exact entry is still absent.
+                    (ProbeKind::EntryAbsent, ProbeOutcome::Resolved { .. }) => {
+                        scratch.names.contains(node.parent, path) == Some(false)
+                    }
                     (ProbeKind::Failed, ProbeOutcome::Failed(errno)) => row.errno == errno,
-                    (ProbeKind::Resolved, ProbeOutcome::Resolved { path, file_type }) => {
+                    (
+                        ProbeKind::Resolved | ProbeKind::EntryResolved,
+                        ProbeOutcome::Resolved {
+                            path: resolved,
+                            file_type,
+                        },
+                    ) => {
                         row.file_type == file_type
+                            && (row.kind != ProbeKind::EntryResolved
+                                || scratch.names.contains(node.parent, path) == Some(true))
                             && if row.target == row.path {
-                                scratch.path.bytes == path
+                                scratch.path.bytes == resolved
                             } else {
                                 certificate
                                     .expand(row.target, &mut scratch.target)
-                                    .is_some_and(|expected| expected.as_os_str().as_bytes() == path)
+                                    .is_some_and(|expected| {
+                                        expected.as_os_str().as_bytes() == resolved
+                                    })
                             }
                     }
                     _ => false,
@@ -582,6 +623,19 @@ fn open_record(
     ))
 }
 
+fn check_parents(parents: &[&Path]) -> Result<(), Miss> {
+    for &parent in parents {
+        match publication_residue(parent) {
+            Ok(Some(residue)) => {
+                return Err(Miss::at(MissKind::PublicationResidue, Some(&residue)));
+            }
+            Ok(None) => {}
+            Err(_) => return Err(Miss::at(MissKind::Unreadable, Some(parent))),
+        }
+    }
+    Ok(())
+}
+
 fn check_before_close(
     record_path: &Path,
     key: &[u8; 32],
@@ -614,36 +668,39 @@ fn check_before_close(
     {
         return miss(MissKind::Unreadable, Some(record_path));
     }
-    // Keep one owned path per product ID. A repeated reference must not
-    // multiply the path table's admitted expansion budget.
-    let mut products = BTreeMap::new();
+    // Admit each ID once, in observation order. Repeated roles must
+    // agree on the same generation, even when their path is unchanged.
+    let mut products: Vec<(PathBuf, &StatToken)> = Vec::new();
+    let mut positions = BTreeMap::<u32, usize>::new();
     for row in &record.products {
-        if let std::collections::btree_map::Entry::Vacant(entry) = products.entry(row.path) {
-            let Some(product) = path(row.path) else {
-                return miss(MissKind::Unreadable, Some(record_path));
-            };
-            entry.insert(product);
-        }
-        let product = &products[&row.path];
-        if stat_token(product).as_ref() != Some(&row.token) {
-            return miss(MissKind::ProductChanged, Some(product));
+        match positions.entry(row.path) {
+            std::collections::btree_map::Entry::Occupied(entry) => {
+                let (product, token) = &products[*entry.get()];
+                if *token != &row.token {
+                    return miss(MissKind::ProductChanged, Some(product));
+                }
+            }
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                let Some(product) = path(row.path) else {
+                    return miss(MissKind::Unreadable, Some(record_path));
+                };
+                if stat_token(&product).as_ref() != Some(&row.token) {
+                    return miss(MissKind::ProductChanged, Some(&product));
+                }
+                entry.insert(products.len());
+                products.push((product, &row.token));
+            }
         }
     }
-    let mut parents: Vec<&Path> = output.parent().into_iter().collect();
-    for row in &record.products {
-        let product = &products[&row.path];
-        if let Some(parent) = product.parent()
-            && !parents.contains(&parent)
-        {
-            parents.push(parent);
-        }
-    }
-    for parent in parents {
-        match publication_residue(parent) {
-            Ok(Some(residue)) => return miss(MissKind::PublicationResidue, Some(&residue)),
-            Ok(None) => {}
-            Err(_) => return miss(MissKind::Unreadable, Some(parent)),
-        }
+    let mut seen = BTreeSet::new();
+    let parents: Vec<_> = output
+        .parent()
+        .into_iter()
+        .chain(products.iter().filter_map(|(product, _)| product.parent()))
+        .filter(|parent| seen.insert(*parent))
+        .collect();
+    if let Err(reason) = check_parents(&parents) {
+        return Verdict::Miss(reason);
     }
     if let Err(reason) = certificate.validate(cwd) {
         return Verdict::Miss(reason);
@@ -674,14 +731,7 @@ fn check_before_close(
         let token = if record.consumer == record.output {
             &record.output_token
         } else {
-            let Some(product) = record
-                .products
-                .iter()
-                .find(|row| row.path == record.consumer)
-            else {
-                return miss(MissKind::Unreadable, Some(record_path));
-            };
-            &product.token
+            products[positions[&record.consumer]].1
         };
         if !reference.record_path.is_absolute()
             || reference.record_path == record_path
@@ -700,14 +750,18 @@ fn check_before_close(
         }
     }
     before_close();
+    // A publisher may have staged a journal without replacing any file.
+    // Scan before token checks so a replacement during the scan is fenced.
+    if let Err(reason) = check_parents(&parents) {
+        return Verdict::Miss(reason);
+    }
     // A different build can publish a journal-free atomic replacement while
     // input validation runs. Fence every published generation at the decision.
     if stat_token(&output).as_ref() != Some(&record.output_token) {
         return miss(MissKind::OutputChanged, Some(&output));
     }
-    for row in &record.products {
-        let product = &products[&row.path];
-        if stat_token(product).as_ref() != Some(&row.token) {
+    for (product, token) in &products {
+        if stat_token(product).as_ref() != Some(*token) {
             return miss(MissKind::ProductChanged, Some(product));
         }
     }
@@ -721,22 +775,21 @@ fn check_before_close(
         // writing could block on a FIFO substituted after the check.
         let _ = record_file.set_modified(SystemTime::now());
     }
-    let native_run = native_plan.map(|plan| {
-        let mut admitted = vec![(output.clone(), record.output_token.clone())];
-        // Both fences checked every role. Transfer each distinct path ID
-        // only once, even if many roles share the same published file.
-        admitted.extend(record.products.iter().filter_map(|row| {
-            let product = products.remove(&row.path)?;
-            (product != output).then(|| (product, row.token.clone()))
-        }));
-        Box::new(NativeRunHit {
-            plan,
-            products: admitted,
-        })
-    });
+    let native_run =
+        native_plan.map(|plan| {
+            let mut admitted = vec![(output.clone(), record.output_token.clone())];
+            // Both fences checked every role. Transfer each distinct path ID
+            // only once, even if many roles share the same published file.
+            admitted.extend(products.into_iter().filter_map(|(product, token)| {
+                (product != output).then(|| (product, token.clone()))
+            }));
+            Box::new(NativeRunHit {
+                plan,
+                products: admitted,
+            })
+        });
     Verdict::Hit(Hit {
         consumer,
-        quiet: record.quiet,
         result_json,
         use_stamp: record
             .use_stamp
@@ -822,11 +875,12 @@ fn render_build_result(
     text: &str,
     output: &Path,
     consumer: &Path,
-    products: &BTreeMap<u32, PathBuf>,
+    products: &[(PathBuf, &StatToken)],
 ) -> Option<(String, Option<NativeRunPlan>)> {
     let mut result: RecordedCommand = serde_json::from_str(text).ok()?;
     let RecordedCommand::Build(BuildReport::Ok { data, .. }) = &mut result;
-    let published = |path: &Path| path == output || products.values().any(|entry| entry == path);
+    let paths: BTreeSet<_> = products.iter().map(|(path, _)| path.as_path()).collect();
+    let published = |path: &Path| path == output || paths.contains(path);
     if !published(&data.output)
         || data.consumer_output != consumer
         || !data.artifacts.values().all(|path| published(path))
@@ -921,7 +975,6 @@ mod tests {
             output: output_id,
             output_token: stat_token(output).expect("output token"),
             consumer: output_id,
-            quiet: false,
             result_json: None,
             late_tir: None,
             products: Vec::<ProductRow>::new(),
@@ -1094,7 +1147,7 @@ mod tests {
             Err(Miss::at(MissKind::FileChanged, Some(&unrelated)))
         );
 
-        record.quiet = !record.quiet;
+        record.result_json = Some(String::from("{}"));
         let replacement = scratch.path.join("replacement.record");
         fs::write(&replacement, rmp_serde::to_vec(&record).unwrap()).expect("replacement");
         fs::rename(&replacement, &record_path).expect("publish replacement");
@@ -1156,7 +1209,6 @@ mod tests {
             hit,
             Verdict::Hit(Hit {
                 consumer: output.clone(),
-                quiet: false,
                 result_json: None,
                 use_stamp: None,
                 native_run: None,
@@ -1202,6 +1254,45 @@ mod tests {
         assert_eq!(
             kind(check(&record_path, &key, &scratch.path)),
             Some(MissKind::Unreadable)
+        );
+    }
+
+    #[test]
+    fn exact_names_do_not_follow_case_only_renames() {
+        let scratch = Scratch::new("case-rename");
+        let root = scratch.path.canonicalize().unwrap();
+        let old = root.join("widget.py");
+        let new = root.join("Widget.py");
+        let output = root.join("out");
+        fs::write(&old, b"value = 1").unwrap();
+        fs::write(&output, b"image").unwrap();
+        let mut record = record_for(&root, &output, &old, [7; 32]);
+        let path = record.files[0].path;
+        record.directories.clear();
+        record.probes[0].kind = ProbeKind::EntryAbsent;
+        record.probes.push(ProbeRow {
+            path,
+            kind: ProbeKind::EntryResolved,
+            errno: 0,
+            target: path,
+            file_type: 0o100000, // S_IFREG on both Darwin and Linux
+        });
+        let certificate = BuildInputCertificate {
+            path_lengths: path_lengths(&record.paths).unwrap(),
+            record,
+            publication_sha256: None,
+        };
+        fs::write(root.join("Absent.py"), b"other spelling").unwrap();
+        assert_eq!(certificate.validate(&root), Ok(()));
+        fs::rename(&old, &new).unwrap();
+        let reason = if old.exists() {
+            MissKind::LookupChanged
+        } else {
+            MissKind::FileChanged
+        };
+        assert_eq!(
+            certificate.validate(&root),
+            Err(Miss::at(reason, Some(&old)))
         );
     }
 
@@ -1387,21 +1478,57 @@ mod tests {
     }
 
     #[test]
-    fn a_publication_journal_beside_a_product_is_residue() {
+    fn a_late_journal_in_a_product_only_parent_refuses_replay_without_refresh() {
         let scratch = Scratch::new("residue");
         let output = scratch.path.join("app.wasm");
-        fs::write(&output, b"module").expect("output");
-        fs::write(
-            scratch
-                .path
-                .join(".molt-artifact-publication-v3-0123456789abcdef0123456789abcdef.json"),
-            b"{}",
-        )
-        .expect("journal");
-        assert!(
-            publication_residue(&scratch.path)
-                .expect("listing")
-                .is_some()
+        let source = scratch.path.join("app.py");
+        let sidecars = scratch.path.join("sidecars");
+        let product = sidecars.join("linked");
+        let record_path = scratch.path.join("record.rec");
+        fs::create_dir(&sidecars).unwrap();
+        fs::write(&source, b"print(1)\n").unwrap();
+        fs::write(&output, b"module").unwrap();
+        fs::write(&product, b"linked").unwrap();
+        fs::write(&record_path, []).unwrap();
+        let key = [7; 32];
+        let mut record = record_for(&scratch.path, &output, &source, key);
+        let parent = record.paths.len() as u32;
+        record.paths.push(PathNode {
+            parent: record.paths[record.output as usize].parent,
+            name: ByteBuf::from(b"sidecars".to_vec()),
+        });
+        record.paths.push(PathNode {
+            parent,
+            name: ByteBuf::from(b"linked".to_vec()),
+        });
+        let row = ProductRow {
+            path: parent + 1,
+            token: stat_token(&product).unwrap(),
+        };
+        record.products = vec![row.clone(), row];
+        let journal =
+            sidecars.join(".molt-artifact-publication-v3-0123456789abcdef0123456789abcdef.json");
+        let stage = sidecars.join(".molt-artifact-publication-v3-0123456789abcdef0123456789abcdef.json.stage-0123456789abcdef0123456789abcdef.tmp");
+        let file = File::create(&record_path).unwrap();
+        fs::write(&record_path, rmp_serde::to_vec(&record).unwrap()).unwrap();
+        for (capture, residue) in [(true, &stage), (false, &journal)] {
+            file.set_modified(UNIX_EPOCH).unwrap();
+            let verdict = check_before_close(&record_path, &key, &scratch.path, capture, || {
+                fs::write(residue, b"{}").unwrap();
+            });
+            assert_eq!(verdict, miss(MissKind::PublicationResidue, Some(residue)));
+            assert_eq!(file.metadata().unwrap().modified().unwrap(), UNIX_EPOCH);
+            fs::remove_file(residue).unwrap();
+            assert!(matches!(
+                check(&record_path, &key, &scratch.path),
+                Verdict::Hit(_)
+            ));
+        }
+        record.products[1].token.size += 1;
+        fs::write(&record_path, rmp_serde::to_vec(&record).unwrap()).unwrap();
+        assert_eq!(
+            check(&record_path, &key, &scratch.path),
+            miss(MissKind::ProductChanged, Some(&product))
         );
     }
 }

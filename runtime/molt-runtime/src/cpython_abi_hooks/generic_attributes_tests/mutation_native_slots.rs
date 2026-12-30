@@ -1182,8 +1182,9 @@ fn native_optional_slot_policies_preserve_missing_none_and_lookup_errors() {
             assert_eq!(unchanged.as_ptr(), instance.as_ptr());
             assert!((*tp).tp_descr_get.is_none());
 
-            // Descriptor lookup failures have slot-specific policies: repr
-            // clears them, async replaces them, and contains preserves them.
+            // Descriptor lookup failures have slot-specific policies. repr and
+            // the async slots drop every error before 3.14 and only an
+            // AttributeError after it. contains keeps this error.
             let descriptor_class = attribute_class(py, crate::builtin_classes(py).object, false);
             method(
                 py,
@@ -1198,14 +1199,22 @@ fn native_optional_slot_policies_preserve_missing_none_and_lookup_errors() {
                 GLOBAL_BRIDGE.borrowed_handle_to_new_pyobj(descriptor_bits),
             );
             set(class.as_ptr(), c"__repr__", broken.as_ptr());
-            let representation =
-                OwnedPyObject::from_owned(typeobj::PyObject_Repr(instance.as_ptr()));
-            assert!(!representation.as_ptr().is_null());
-            assert!(
-                std::ffi::CStr::from_ptr(strings::PyUnicode_AsUTF8(representation.as_ptr()))
-                    .to_bytes()
-                    .starts_with(b"<mutation.OptionalSlots object at ")
-            );
+            let modern = crate::object::ops_sys::runtime_target_at_least(py, 3, 14);
+            let representation = typeobj::PyObject_Repr(instance.as_ptr());
+            if modern {
+                assert!(representation.is_null());
+                optional_error(
+                    (&raw mut PyExc_RuntimeError).cast(),
+                    "optional lookup sentinel",
+                );
+            } else {
+                let representation = OwnedPyObject::from_owned(representation);
+                assert!(
+                    std::ffi::CStr::from_ptr(strings::PyUnicode_AsUTF8(representation.as_ptr()))
+                        .to_bytes()
+                        .starts_with(b"<mutation.OptionalSlots object at ")
+                );
+            }
             set(class.as_ptr(), c"__contains__", broken.as_ptr());
             assert_eq!(
                 molt_cpython_abi::api::abstract_sequence::PySequence_Contains(
@@ -1239,14 +1248,30 @@ fn native_optional_slot_policies_preserve_missing_none_and_lookup_errors() {
                 let callback: unsafe extern "C" fn(*mut PyObject) -> *mut PyObject =
                     std::mem::transmute(typeobj::PyType_GetSlot(tp, slot));
                 assert!(callback(instance.as_ptr()).is_null());
-                optional_error((&raw mut PyExc_AttributeError).cast(), expected);
+                if modern {
+                    optional_error(
+                        (&raw mut PyExc_RuntimeError).cast(),
+                        "optional lookup sentinel",
+                    );
+                } else {
+                    optional_error((&raw mut PyExc_AttributeError).cast(), expected);
+                }
                 raw_slot_value(class.as_ptr(), name, ptr::null_mut());
                 assert!(callback(instance.as_ptr()).is_null());
                 optional_error((&raw mut PyExc_AttributeError).cast(), expected);
             }
             set(class.as_ptr(), c"__iter__", broken.as_ptr());
-            let fallback = OwnedPyObject::from_owned(object::PyObject_GetIter(instance.as_ptr()));
-            assert!(!fallback.as_ptr().is_null());
+            // Before 3.14 slot_tp_iter cleared every error of its lookup.
+            let iterator = object::PyObject_GetIter(instance.as_ptr());
+            if modern {
+                assert!(iterator.is_null());
+                optional_error(
+                    (&raw mut PyExc_RuntimeError).cast(),
+                    "optional lookup sentinel",
+                );
+            } else {
+                assert!(!OwnedPyObject::from_owned(iterator).as_ptr().is_null());
+            }
             assert!(errors::PyErr_Occurred().is_null());
 
             let sys_name = crate::dynamic_attr_name_bits(py, b"sys").unwrap();

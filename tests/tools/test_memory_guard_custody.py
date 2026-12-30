@@ -955,6 +955,32 @@ def test_oversized_history_can_identify_a_publisher_but_never_close_it(
         assert record.guard is None and record.error
 
 
+def test_layout_seal_selects_captured_pids_and_rejects_mixed_roots(
+    tmp_path: Path,
+) -> None:
+    active = _active(tmp_path)
+    marker = _marker(active, pid=11)
+    keyed = active.with_name("active-v2")
+    bucket = keyed / "11"
+    bucket.mkdir(parents=True)
+    with pytest.raises(custody.ActiveCustodyError, match="unsealed"):
+        custody.guard_marker_records(active, (11,))
+    assert custody.has_active_guard_marker(active)
+    moved = marker.rename(bucket / marker.name)
+    marker.with_suffix(".lock").unlink(missing_ok=True)
+    active.rmdir()
+    active.touch()
+    assert [r.path for r in custody.iter_marker_records(active)] == [moved]
+    # A family lookup cannot list or follow this unrelated, invalid bucket.
+    (keyed / "12").write_bytes(b"not a directory")
+    assert [r.path for r in custody.guard_marker_records(active, (11,))] == [moved]
+    with pytest.raises(custody.ActiveCustodyError, match="not direct"):
+        list(custody.iter_marker_records(active))
+    active.write_bytes(b"x")
+    with pytest.raises(custody.ActiveCustodyError, match="layout seal"):
+        custody.guard_marker_records(active, (11,))
+
+
 def test_guard_marker_lookup_reads_active_and_retired_records_of_one_pid(
     tmp_path, monkeypatch
 ):

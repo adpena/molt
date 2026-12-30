@@ -48,13 +48,16 @@ fn super_receiver_class(_py: &PyToken<'_>, type_bits: u64, obj_bits: u64) -> Opt
     // receiver's class again; diagnostics below observe that later boundary.
     dec_ref_bits(_py, claimed_class);
     let message = if crate::object::ops_sys::runtime_target_at_least(_py, 3, 13) {
-        let owner = class_name_for_error(type_bits);
-        let received = class_name_for_error(if obj_is_type {
-            obj_bits
-        } else {
-            // The user __class__ getter may have changed the actual type.
-            type_of_bits(_py, obj_bits)
-        });
+        let owner = crate::builtins::classes::class_tp_name_text(_py, type_bits);
+        let received = crate::builtins::classes::class_tp_name_text(
+            _py,
+            if obj_is_type {
+                obj_bits
+            } else {
+                // The user __class__ getter may have changed the actual type.
+                type_of_bits(_py, obj_bits)
+            },
+        );
         let kind = if obj_is_type { "type" } else { "instance of" };
         format!(
             "super(type, obj): obj ({kind} {received}) is not an instance or subtype of type ({owner})."

@@ -3,6 +3,7 @@ pub(crate) mod annotations;
 pub(crate) mod array_mod;
 #[cfg(feature = "stdlib_ast")]
 pub(crate) mod ast;
+pub(crate) mod ast_nodes;
 pub(crate) mod atexit;
 pub(crate) mod attr;
 pub(crate) mod attributes;
@@ -12,6 +13,7 @@ pub(crate) mod class_builder;
 pub(crate) mod classes;
 pub(crate) mod codecs;
 pub(crate) mod codecs_ext;
+pub(crate) mod collections;
 pub(crate) mod compatibility_error;
 #[cfg(feature = "stdlib_compression")]
 pub(crate) mod compression_bridge;

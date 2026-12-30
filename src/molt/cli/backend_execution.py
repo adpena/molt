@@ -76,7 +76,6 @@ from molt.cli.backend_daemon_logs import (
 from molt.backend_daemon_paths import (
     _backend_daemon_paths as _backend_daemon_paths_bundle,
     _backend_daemon_socket_path_error,
-    _short_backend_daemon_socket_dir as _short_backend_daemon_socket_dir_impl,
     _unix_socket_path_exceeds_limit,
 )
 from molt.cli.backend_daemon_startup import _backend_daemon_spawn_probe_timeout
@@ -450,13 +449,6 @@ def _backend_daemon_config_digest(
         raise
     except (OSError, ValueError) as exc:
         raise CompilerIdentityError(f"Daemon compiler identity: {exc}") from exc
-
-
-def _short_backend_daemon_socket_dir(default_dir: Path) -> Path:
-    return _short_backend_daemon_socket_dir_impl(
-        default_dir,
-        path_exceeds_limit=_unix_socket_path_exceeds_limit,
-    )
 
 
 @typed_cache(maxsize=256)

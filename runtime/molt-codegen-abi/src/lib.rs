@@ -26,8 +26,11 @@ pub use attached_context_generated::*;
 /// Typed runtime callable identity (HF-881).
 mod runtime_callables_generated;
 pub use runtime_callables_generated::*;
-mod runtime_roots_generated;
-pub use runtime_roots_generated::{RUNTIME_ROOTS_FINGERPRINT, RuntimeRoot};
+mod runtime_roots;
+pub use runtime_roots::{
+    CompletionStep, INTRINSIC_MANIFEST_FINGERPRINT, ImporterEntry, ImporterSource,
+    RUNTIME_ROOTS_FINGERPRINT, RuntimeRoot,
+};
 
 pub mod boxed_word;
 pub mod builtin_field;

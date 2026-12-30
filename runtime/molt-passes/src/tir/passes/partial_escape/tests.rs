@@ -926,3 +926,116 @@ fn a_lifetime_boundary_is_no_escape() {
         "{ops:?}"
     );
 }
+
+/// Nested tuples that every path builds stay where they are. Moving each
+/// one to its reader, block after block, took one whole-body plan and one
+/// whole-body rewrite per tuple: 35 s for a 20,014-operation body.
+#[test]
+fn tuples_that_every_path_builds_stay_put() {
+    const ROWS: u32 = 40;
+    let mut func = TirFunction::new(
+        "f".into(),
+        vec![],
+        TirType::None,
+        molt_ir::FunctionReturnAbi::Void,
+    );
+    func.execution_context = ExecutionContextPolicy::Local;
+    func.next_value = 1000;
+    func.next_block = 1000;
+    let tuple = |operands: Vec<ValueId>, result: ValueId| {
+        let mut tuple = copy(OpKind::TupleNew, operands, vec![result]);
+        tuple.mark_proof(ProofKind::ReleaseUnobservable);
+        tuple
+    };
+    for row in 0..ROWS {
+        let ops = vec![
+            const_int(i64::from(row), ValueId(500 + row)),
+            tuple(vec![ValueId(500 + row)], ValueId(100 + row)),
+            check(),
+        ];
+        let terminator = Terminator::Branch {
+            target: BlockId(row + 1),
+            args: vec![],
+        };
+        if row == 0 {
+            let entry = func.block_mut(BlockId(0));
+            entry.ops = ops;
+            entry.terminator = terminator;
+        } else {
+            func.insert_block(block(row, vec![], ops, terminator));
+        }
+    }
+    let rows = (0..ROWS).map(|row| ValueId(100 + row)).collect();
+    let publish = op(OpCode::Call, vec![ValueId(200)], vec![ValueId(201)]);
+    func.insert_block(block(
+        ROWS,
+        vec![],
+        vec![tuple(rows, ValueId(200)), publish],
+        Terminator::Return { values: vec![] },
+    ));
+    let before = func.clone();
+    let (stats, declined) = run_recording(&mut func);
+    assert_eq!(stats.total_changes(), 0);
+    assert_eq!(func, before);
+    assert_eq!(declined.len(), ROWS as usize + 1);
+    assert!(
+        declined
+            .iter()
+            .all(|site| site.refusal == EscapeRefusal::NothingToDefer),
+        "{declined:?}"
+    );
+}
+
+mod judged;
+
+#[test]
+fn materializations_are_numbered_in_site_order_across_cache_restoration() {
+    use molt_ir::tir::serialize::{deserialize_tir_function, serialize_tir_function};
+    let mut f = diamond([vec![], vec![], vec![]]);
+    let owner = f.intern_name("f");
+    f.block_mut(BlockId(0)).ops[0].set_name(Some(owner));
+    let entry = f.block_mut(BlockId(0));
+    entry
+        .ops
+        .retain(|op| !matches!(op.opcode, OpCode::ObjectAllocPlanned | OpCode::StoreAttr));
+    for (id, object) in [(1, ValueId(10)), (2, ValueId(12))] {
+        f.value_types.insert(object, TirType::DynBox);
+        let allocation = quiet_allocation(f.names_mut(), ValueId(5), object);
+        let path = f.block_mut(BlockId(id));
+        path.ops = vec![allocation, field_store(object, ValueId(11), 0)];
+        path.terminator = Terminator::CondBranch {
+            cond: ValueId(3),
+            then_block: BlockId(id + 3),
+            then_args: vec![],
+            else_block: BlockId(3),
+            else_args: vec![],
+        };
+        f.insert_block(block(
+            id + 3,
+            vec![],
+            vec![home_store(object, 1)],
+            Terminator::Branch {
+                target: BlockId(3),
+                args: vec![],
+            },
+        ));
+    }
+    let earlier = f.remove_block(BlockId(1)).unwrap();
+    f.insert_block(earlier);
+    let wire = |body: &TirFunction| serialize_tir_function(body, &Default::default()).unwrap();
+    crate::tir::verify::verify_function(&f).unwrap();
+    let mut restored = deserialize_tir_function(&wire(&f), &|_| None).unwrap();
+    let mut removed = None;
+    for body in [&mut f, &mut restored] {
+        let (stats, refused) = run_recording(body);
+        assert!(refused.is_empty(), "{refused:?}");
+        assert!(stats.ops_removed >= 2, "{stats:?}");
+        assert_eq!(all_allocations(body).len(), 2);
+        if let Some(previous) = removed.replace(stats.ops_removed) {
+            assert_eq!(previous, stats.ops_removed);
+        }
+        crate::tir::verify::verify_function(body).unwrap();
+    }
+    let (a, b) = (wire(&f), wire(&restored));
+    assert!(a == b, "renumbered materializations after cache restore");
+}

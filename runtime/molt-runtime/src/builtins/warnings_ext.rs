@@ -150,8 +150,8 @@ fn category_name_from_bits(py: &PyToken<'_>, bits: u64, default: &str) -> String
     string_from_bits(py, bits).unwrap_or_else(|| default.to_string())
 }
 
-fn alloc_string_result(_py: &PyToken<'_>, s: &str) -> u64 {
-    let ptr = alloc_string(_py, s.as_bytes());
+fn alloc_string_result(_py: &PyToken<'_>, s: impl AsRef<[u8]>) -> u64 {
+    let ptr = alloc_string(_py, s.as_ref());
     if ptr.is_null() {
         return crate::builtins::exceptions::ExceptionSentinel::exception_sentinel();
     }
@@ -1087,13 +1087,13 @@ fn get_category<'a, 'py>(
 }
 
 /// Runtime warnings share one filter/emission authority with warning intrinsics.
-pub(crate) fn emit_deprecation_warning(py: &PyToken<'_>, message: &str) -> bool {
+pub(crate) fn emit_deprecation_warning(py: &PyToken<'_>, message: impl AsRef<[u8]>) -> bool {
     emit_runtime_warning(py, message, crate::BuiltinExc::DeprecationWarning)
 }
 
 pub(crate) fn emit_runtime_warning(
     py: &PyToken<'_>,
-    message: &str,
+    message: impl AsRef<[u8]>,
     category: crate::BuiltinExc,
 ) -> bool {
     let Some(category) = exception_class(py, category) else {

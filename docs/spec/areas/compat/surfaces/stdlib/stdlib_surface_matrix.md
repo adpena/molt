@@ -13,7 +13,7 @@
 - **Enforcement:** use `molt.capabilities` to check or require capability tokens in stdlib shims.
 - **Implementation statuses (spec 0016):** a compiled binary may import any implemented stdlib module: `intrinsic-backed`, `intrinsic-partial`, `intrinsic-support`, or `python-compiled` (Molt compiles the module's own Python source; no host interpreter runs). A `stub` raises the canonical gap error on any attribute until lowered. Intrinsic status counts only intrinsics a module reads; see `stdlib_intrinsics_audit.generated.md`.
 - **Import-only stubs (tooling-only):** stubs may be used for dependency tracking in tooling, but are forbidden in compiled binaries.
-- **CPython union coverage:** Molt must include one top-level stdlib module/package for each CPython stdlib entry and one `.py` submodule/subpackage for each CPython stdlib submodule entry in the 3.12/3.13/3.14 union baseline (`tools/stdlib_module_union.py`), enforced by `tools/check_stdlib_intrinsics.py`. Update process: [docs/spec/areas/compat/surfaces/stdlib/stdlib_union_baseline.md](stdlib_union_baseline.md).
+- **CPython union coverage:** Molt must include one top-level stdlib module/package for each CPython stdlib entry and one `.py` submodule/subpackage for each CPython stdlib submodule entry in the 3.12–3.15 union baseline (`tools/stdlib_module_union.json`), enforced by `tools/check_stdlib_intrinsics.py`. Update process: [docs/spec/areas/compat/surfaces/stdlib/stdlib_union_baseline.md](stdlib_union_baseline.md).
 - **Status ratchet:** the `intrinsic-partial` and `stub` counts must remain at or below `tools/stdlib_intrinsics_ratchet.json` (`max_intrinsic_partial`, `max_stub`), enforced by `tools/check_stdlib_intrinsics.py`.
 - **Execution sequencing:** blocker-first lowering order and tranche acceptance criteria are tracked in [docs/spec/areas/compat/plans/stdlib_lowering_plan.md](../../plans/stdlib_lowering_plan.md).
 
@@ -63,7 +63,7 @@ acceptance.
 
 ## 2. Decorators, Dataclasses, and Typing Policy
 - **Decorator whitelist:** only approved decorators are allowed in Tier 0 (e.g., `@dataclass`, `@lru_cache`); other decorators must be pure and deterministic or are rejected.
-- **Compile-time lowering:** known decorators are lowered into explicit IR (no dynamic `exec`/metaclass evaluation).
+- **Methods made from a text:** the build works out and compiles the methods that the standard library makes from a text, for example with `@dataclass` ([contract](../../contracts/dynamic_execution_policy_contract.md)).
 - **Typing:** annotations are preserved in `__annotations__` and used at compile time; runtime typing helpers are scoped and deterministic.
 - With `--type-hints=trust`, annotations guide lowering. The default `--type-hints=check` treats source annotations as hints and preserves Python behavior when runtime values disagree.
 - **Safety bound:** decorators or typing helpers that mutate globals/types at runtime require explicit opt-in and Tier 1 guards.
@@ -357,7 +357,7 @@ Scope is based on the compatibility matrix and current stubs in `src/molt/stdlib
 - Goal: Implement `deque`, `Counter`, `defaultdict`.
 - Scope: Basic operations and methods; omit advanced views initially.
 - Semantics: `deque` append/pop/iter plus rotate/index/insert/remove; `Counter` arithmetic/in-place ops + `most_common`/`total` + keys/values/items + clear/pop/popitem/setdefault; `defaultdict` default factories.
-- Runtime/IR: Current shim uses list-backed `deque` + dict-subclass parity for `Counter`/`defaultdict`; top-level `_collections.OrderedDict` now routes through runtime intrinsics.
+- Runtime/IR: `deque`, `defaultdict`, `OrderedDict` and `_tuplegetter` are native types in `runtime/molt-runtime/src/builtins/collections/`; `Counter`, `ChainMap` and `namedtuple` are pinned CPython source.
 - Tests: Unit + differential tests; deterministic iteration and repr.
 - Docs: Matrix update: `collections` Partial/SL1.
 - Acceptance: Behavior parity for common methods; deterministic iteration.
@@ -450,7 +450,6 @@ This mechanism does not qualify the remaining JSON parity matrix.
 - TODO(stdlib-compat, owner:stdlib, milestone:SL1, priority:P1, status:planned): `functools` fast paths (`lru_cache`, `partial`, `reduce`).
 - TODO(stdlib-compat, owner:stdlib, milestone:SL1, priority:P1, status:planned): `itertools` + `operator` core-adjacent intrinsics.
 - TODO(stdlib-compat, owner:stdlib, milestone:SL1, priority:P1, status:partial): fill out remaining `math` intrinsics (determinism policy).
-- TODO(stdlib-compat, owner:stdlib, milestone:SL1, priority:P1, status:planned): `collections` runtime `deque` type + O(1) ops + view parity.
 - TODO(stdlib-compat, owner:stdlib, milestone:SL1, priority:P2, status:planned): `heapq` randomized stress + perf tracking.
 - TODO(stdlib-compat, owner:runtime, milestone:SL1, priority:P2, status:planned): `array` deterministic layout + buffer protocol.
 - TODO(stdlib-compat, owner:stdlib, milestone:SL1, priority:P1, status:partial): `struct` alignment + full format table parity.

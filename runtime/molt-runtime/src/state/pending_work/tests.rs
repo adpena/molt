@@ -247,6 +247,9 @@ fn allocation_pressure_notifies_the_inline_gate_and_service_collects_it() {
     let _transaction = crate::test_support::RuntimeTestTransaction::with_gc_isolation();
     crate::with_gil_entry_nopanic!(py, {
         let state = crate::runtime_state(py);
+        // Allocation notifies the word this thread polls, which is the runtime's
+        // word only on the main thread.
+        let word = crate::state::thread_state::current_word(&state.pending_work);
         state.gc.set_enabled(false);
         unsafe { crate::object::gc::collect_cycles(py) };
         state.gc.set_thresholds([2, 10, 10]);
@@ -255,16 +258,19 @@ fn allocation_pressure_notifies_the_inline_gate_and_service_collects_it() {
         let roots: Vec<_> = (0..3).map(|_| crate::alloc_list(py, &[])).collect();
         assert_eq!(state.gc.generation_stats()[0].collections, before);
         assert_ne!(
-            state.pending_work.0.load(Ordering::Relaxed)
-                & PendingWorkKind::GarbageCollection.mask(),
+            word.0.load(Ordering::Relaxed) & PendingWorkKind::GarbageCollection.mask(),
             0
         );
         crate::builtins::exceptions::molt_async_work_poll_and_exception_pending_attached_body(py);
         assert_eq!(state.gc.generation_stats()[0].collections, before + 1);
         assert_eq!(
-            state.pending_work.0.load(Ordering::Relaxed)
-                & PendingWorkKind::GarbageCollection.mask(),
-            0
+            word.0.load(Ordering::Relaxed) & PendingWorkKind::GarbageCollection.mask(),
+            0,
+            "counts {:?}, scheduled {}, stats {:?}, runtime word {}",
+            state.gc.counts(),
+            state.gc.collection_scheduled(),
+            state.gc.generation_stats()[0],
+            std::ptr::eq(word, &*state.pending_work),
         );
         for ptr in roots {
             crate::dec_ref_bits(py, crate::MoltObject::from_ptr(ptr).bits());

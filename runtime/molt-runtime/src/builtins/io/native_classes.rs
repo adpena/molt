@@ -11,13 +11,11 @@ use crate::BuiltinExc;
 use crate::NameId;
 use crate::builtins::functions::native_callable::NativeCallableKind as Kind;
 use crate::builtins::native_arguments::NativeArguments;
-use crate::builtins::types::native_descriptors::{
-    NativeDescriptorFlavor, NativeDescriptorSelector, NativeDescriptorSpec, alloc_native_descriptor,
-};
+use crate::builtins::types::native_descriptors::publish_getter;
 use crate::builtins::types::{
     ClassSemanticPolicy, NO_RUNTIME_ARGUMENT_NAMES, RuntimeClassLayout,
     RuntimeClassMethodSpec as Method, RuntimeMethodSignature, SELF_RUNTIME_ARGUMENT_NAMES,
-    configure_runtime_class_methods, init_cached_runtime_class_with_base, set_class_method,
+    configure_runtime_class_methods, init_cached_runtime_class_with_base,
 };
 use crate::object::ObjectShapeId;
 use molt_runtime_core::OwnedRuntimeValue;
@@ -107,43 +105,6 @@ fn layout<T>(shape: ObjectShapeId, instance_dict: bool) -> RuntimeClassLayout {
     }
 }
 
-fn getter(
-    py: &PyToken<'_>,
-    owner: u64,
-    dict: *mut u8,
-    name: NameId,
-    callable: crate::builtins::functions::RuntimeCallableRef,
-) -> bool {
-    let getter = crate::builtins::methods::alloc_builtin_function(py, callable, 2);
-    if getter == 0 || exception_pending(py) {
-        return false;
-    }
-    let getter = owned(py, getter);
-    let key = name.bits(py);
-    if key == 0 {
-        return false;
-    }
-    let descriptor = alloc_native_descriptor(
-        py,
-        NativeDescriptorSpec {
-            flavor: NativeDescriptorFlavor::GetSet,
-            operation: NativeDescriptorSelector::NoSelector,
-            owner,
-            name: key,
-            doc: none(),
-            getter: getter.bits(),
-            setter: none(),
-            deleter: none(),
-        },
-    );
-    if exception_pending(py) {
-        return false;
-    }
-    let published = set_class_method(py, dict, name, descriptor);
-    dec_ref_bits(py, descriptor);
-    published
-}
-
 fn keywords(
     name: NameId,
     kind: Kind,
@@ -201,7 +162,7 @@ pub(super) fn rw_pair_class(py: &PyToken<'_>) -> u64 {
         layout::<RwPair>(ObjectShapeId::IoRwPair, true),
         |owner, dict| {
             configure_runtime_class_methods(py, owner, dict, &methods)
-                && getter(py, owner, dict, NameId::Closed, fn_ref!(rw_pair_closed))
+                && publish_getter(py, owner, dict, NameId::Closed, fn_ref!(rw_pair_closed))
         },
     )
 }
@@ -247,7 +208,7 @@ pub(super) fn newline_decoder_class(py: &PyToken<'_>) -> u64 {
         layout::<NewlineDecoder>(ObjectShapeId::IoNewlineDecoder, false),
         |owner, dict| {
             configure_runtime_class_methods(py, owner, dict, &methods)
-                && getter(
+                && publish_getter(
                     py,
                     owner,
                     dict,

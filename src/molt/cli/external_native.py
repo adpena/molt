@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from molt.compilation_target import Target, TargetKind, target_name, is_wasm_target
 
-from molt.compiler_analysis import python_import_scan as _source_import_scan
+from molt.cli.extension_support import PackageSupportSources
 
 import contextlib
 import json
@@ -47,7 +47,7 @@ from molt.cli.models import (
 )
 from molt.cli.build_output_layout import _BuildOutputLayout
 from molt.cli.module_resolution import _case_exact_file
-from molt.python_module_names import canonical_python_module_names
+from molt.python_module_names import canonical_python_module_names, module_prefixes
 from molt.cli.output import CliFailure as _CliFailure
 from molt.cli.output import fail as _fail
 from molt.cli.extension_scan_surface import _load_c_api_scan_surface
@@ -86,7 +86,6 @@ from molt.cli.source_extension_object_closure import (
 from molt.target_python import (
     TargetPythonVersion,
     _DEFAULT_TARGET_PYTHON_VERSION,
-    _parse_source_for_target,
 )
 
 
@@ -507,6 +506,7 @@ def _required_manifest_str(
 
 
 def _manifest_support_file_sha256(
+    sources: PackageSupportSources,
     manifest: Mapping[str, Any],
     *,
     manifest_path: Path,
@@ -569,7 +569,11 @@ def _manifest_support_file_sha256(
             )
             continue
         expected = sha_value.strip().lower()
-        actual = _sha256_file(support_path).lower()
+        actual = (
+            sources.snapshot(support_path).sha256
+            if support_path.suffix == ".py"
+            else _sha256_file(support_path).lower()
+        )
         if actual != expected:
             errors.append(
                 f"{label}.sha256 mismatch for {rel_text}: expected {expected}, got {actual}"
@@ -1012,18 +1016,18 @@ def _object_closure_c_api_symbol_board(
     records: list[_ExternalNativeCapiSymbol] = []
     errors: list[str] = []
     for symbol in c_api_symbols:
+        # The headers say what is declared. Only the bridge's export list says
+        # what an undefined symbol can link.
+        declared = surface.status_for(symbol)
         if symbol in defined_symbols:
             status = "project_defined"
+        elif symbol in undefined_symbols:
+            status = surface.link_status_for(symbol)
+            if status == "runtime_backed" and symbol in runtime_symbols:
+                status = "cpython_abi_link"
         else:
-            status = surface.status_for(symbol)
+            status = declared
         primitive_class = c_api_primitive_class(symbol)
-        if (
-            symbol in runtime_symbols
-            and symbol in undefined_symbols
-            and is_cpython_abi_link_symbol(symbol)
-            and status not in {"project_defined", "fail_fast"}
-        ):
-            status = "cpython_abi_link"
         if (
             status == "missing"
             and primitive_class == "numpy_c_api"
@@ -1033,6 +1037,7 @@ def _object_closure_c_api_symbol_board(
             status = "source_compile_only"
         if (
             status == "missing"
+            and declared == "missing"
             and symbol in undefined_symbols
             and symbol in package_defined_symbols
             and not is_cpython_abi_link_symbol(symbol)
@@ -1045,11 +1050,7 @@ def _object_closure_c_api_symbol_board(
             sources.add("undefined_symbols")
         if symbol in runtime_symbols:
             sources.add("runtime_symbols")
-        if "undefined_symbols" in sources and status in {
-            "source_compile_only",
-            "fail_fast",
-            "missing",
-        }:
+        if "undefined_symbols" in sources and status in {"fail_fast", "missing"}:
             errors.append(
                 f"object_closure undefined C-API symbol {symbol!r} is {status}; "
                 f"primitive_class={primitive_class}"
@@ -1071,6 +1072,7 @@ def _object_closure_c_api_symbol_board(
 
 
 def _validate_external_package_native_artifact(
+    sources: PackageSupportSources,
     *,
     package: str,
     package_dir: Path,
@@ -1220,6 +1222,7 @@ def _validate_external_package_native_artifact(
     )
     package_source_root = _external_package_source_root(package_dir, package)
     manifest_support_file_sha256 = _manifest_support_file_sha256(
+        sources,
         manifest,
         manifest_path=manifest_path,
         package_source_root=package_source_root,
@@ -1307,51 +1310,11 @@ def _validate_external_package_native_artifact(
         return None, errors
     assert c_api_symbols is not None
     package_init_support_file_sha256 = _external_native_support_file_sha256(
+        sources,
         package=package,
         package_dir=package_dir,
         module=module_name,
     )
-    # Package-internal Python modules the extension imports dynamically at
-    # runtime travel through the same sidecar/support custody as declared
-    # support files; only non-package names (stdlib) go to the import-graph
-    # closure. Molt never synthesizes package modules from visibility.
-    package_prefix = f"{package}."
-    runtime_import_support_file_sha256: list[tuple[str, str]] = []
-    external_runtime_python_imports: list[str] = []
-    runtime_python_import_modules: list[str] = []
-
-    def _package_module_candidate(import_name: str) -> Path | None:
-        rel_parts = import_name.split(".")
-        module_candidate = package_source_root.joinpath(*rel_parts).with_suffix(".py")
-        init_candidate = package_source_root.joinpath(*rel_parts, "__init__.py")
-        for candidate in (module_candidate, init_candidate):
-            if candidate.is_file():
-                return candidate
-        return None
-
-    def _package_module_imports(module_name: str, source_path: Path) -> set[str]:
-        try:
-            text = source_path.read_text(encoding="utf-8", errors="replace")
-            tree = _parse_source_for_target(
-                text,
-                filename=str(source_path),
-                target_python=expected_target_python,
-            )
-        except (OSError, SyntaxError) as exc:
-            errors.append(
-                f"{package}: cannot read runtime import source {source_path}: {exc}"
-            )
-            return set()
-        names = _source_import_scan.module_init_import_candidates(
-            tree,
-            module_name=module_name,
-            is_package=source_path.name == "__init__.py",
-            target_python=expected_target_python,
-        )
-        return {
-            name for name in names if name == package or name.startswith(package_prefix)
-        }
-
     package_init_support_modules = _support_python_module_names(
         package_init_support_file_sha256
     )
@@ -1362,32 +1325,17 @@ def _validate_external_package_native_artifact(
         for export in callable_exports
         if export.module in package_init_support_modules
     }
-    pending_names = list(runtime_python_imports)
-    pending_names.extend(sorted(exported_package_init_modules))
-    seen_names: set[str] = set()
-    while pending_names:
-        import_name = pending_names.pop()
-        if import_name in seen_names:
-            continue
-        seen_names.add(import_name)
-        if import_name != package and not import_name.startswith(package_prefix):
-            external_runtime_python_imports.append(import_name)
-            continue
-        candidate = _package_module_candidate(import_name)
-        if candidate is None:
-            # An attested root may be a sibling native extension, not a .py
-            # file. Preserve it for exact module-graph admission; only
-            # speculative from-import attributes may stop here.
-            if import_name in runtime_python_imports:
-                external_runtime_python_imports.append(import_name)
-            continue
-        rel_path = candidate.relative_to(package_source_root).as_posix()
-        runtime_import_support_file_sha256.append((rel_path, _sha256_file(candidate)))
-        runtime_python_import_modules.append(import_name)
-        # The sealed support surface is the transitive package-internal
-        # Python closure of every runtime-imported module: its imports run
-        # at module exec and need the same sidecar custody.
-        pending_names.extend(_package_module_imports(import_name, candidate))
+    runtime_support = sources.closure(
+        source_root=package_source_root,
+        package=package,
+        roots=set(runtime_python_imports) | exported_package_init_modules,
+        errors=errors,
+    )
+    # An attested root may be a sibling native extension with no Python
+    # source. Only speculative from-import attributes may stop here.
+    external_runtime_python_imports = (
+        set(runtime_python_imports) - runtime_support.imports
+    )
     if errors:
         return None, errors
     support_file_sha256 = tuple(
@@ -1395,7 +1343,7 @@ def _validate_external_package_native_artifact(
             {
                 *package_init_support_file_sha256,
                 *manifest_support_file_sha256,
-                *runtime_import_support_file_sha256,
+                *((f.rel_path, f.sha256) for f in runtime_support.files),
             }
         )
     )
@@ -1430,7 +1378,7 @@ def _validate_external_package_native_artifact(
             abi_symbols=abi_symbols,
             c_api_symbols=c_api_symbols,
             runtime_python_imports=tuple(sorted(external_runtime_python_imports)),
-            runtime_python_import_modules=tuple(sorted(runtime_python_import_modules)),
+            runtime_python_import_modules=tuple(sorted(runtime_support.imports)),
         ),
         [],
     )
@@ -2052,6 +2000,7 @@ def _external_package_native_artifact_catalog(
                 )
     symbol_edges, symbol_errors = _package_symbol_provider_edges(candidates)
     errors.extend(symbol_errors)
+    sources = PackageSupportSources(target_python, statements_only=False)
     for candidate in candidates:
         assert requested_target_triple is not None
         package = candidate.package
@@ -2065,6 +2014,7 @@ def _external_package_native_artifact_catalog(
             provider.candidate.path for provider in selected_providers.values()
         )
         artifact, artifact_errors = _validate_external_package_native_artifact(
+            sources,
             package=package,
             package_dir=candidate.package_dir,
             artifact_path=candidate.path,
@@ -2408,13 +2358,8 @@ def _external_native_support_source_paths_for(
             out.append(path)
 
     package_source_root = _external_package_source_root(package_dir, package)
-    module_parent_parts = tuple(part for part in module.split(".")[:-1] if part)
-    for index in range(1, len(module_parent_parts) + 1):
-        init_path = package_source_root.joinpath(
-            *module_parent_parts[:index],
-            "__init__.py",
-        )
-        add(init_path)
+    for parent in module_prefixes(module)[:-1]:
+        add(package_source_root.joinpath(*parent.split("."), "__init__.py"))
 
     return tuple(out)
 
@@ -2447,6 +2392,7 @@ def _external_native_support_source_paths(
 
 
 def _external_native_support_file_sha256(
+    sources: PackageSupportSources,
     *,
     package: str,
     package_dir: Path,
@@ -2464,7 +2410,7 @@ def _external_native_support_file_sha256(
         rel_path = (
             source_path.resolve().relative_to(package_source_root.resolve()).as_posix()
         )
-        support.append((rel_path, _sha256_file(source_path).lower()))
+        support.append((rel_path, sources.snapshot(source_path).sha256))
     return tuple(sorted(support))
 
 

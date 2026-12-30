@@ -13,7 +13,6 @@ mod chan_resolver;
 mod cmath_resolver;
 mod codecs_resolver;
 mod codeop_resolver;
-mod collections_resolver;
 mod compile_resolver;
 mod compileall_resolver;
 mod compression_resolver;
@@ -153,9 +152,6 @@ pub(crate) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         return Some(v);
     }
     if let Some(v) = codeop_resolver::resolve_symbol(symbol) {
-        return Some(v);
-    }
-    if let Some(v) = collections_resolver::resolve_symbol(symbol) {
         return Some(v);
     }
     if let Some(v) = compile_resolver::resolve_symbol(symbol) {

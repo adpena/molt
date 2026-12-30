@@ -385,24 +385,28 @@ pub(crate) fn report_captured_unraisable(
     }
 }
 
+/// A `sys` attribute, or None where it is absent.
 pub(super) fn sys_attr_bits(_py: &PyToken<'_>, name: crate::NameId) -> u64 {
-    let Some(sys_bits) = crate::builtins::modules::interpreter_sys_module(_py) else {
-        return MoltObject::none().bits();
-    };
+    sys_attr(_py, name).unwrap_or_else(|| MoltObject::none().bits())
+}
+
+/// `PySys_GetOptionalAttr`: a failed read is an absent attribute.
+pub(super) fn sys_attr(_py: &PyToken<'_>, name: crate::NameId) -> Option<u64> {
+    let sys_bits = crate::builtins::modules::interpreter_sys_module(_py)?;
     inc_ref_bits(_py, sys_bits);
     let name = name.bits(_py);
     if name == 0 {
         dec_ref_bits(_py, sys_bits);
-        return MoltObject::none().bits();
+        return None;
     }
     let result = crate::lookup_attribute(_py, sys_bits, name);
     dec_ref_bits(_py, sys_bits);
     match result {
-        crate::AttributeLookup::Found(bits) => bits,
-        crate::AttributeLookup::Missing => MoltObject::none().bits(),
+        crate::AttributeLookup::Found(bits) => Some(bits),
+        crate::AttributeLookup::Missing => None,
         crate::AttributeLookup::Error => {
             discard_current_raised(_py);
-            MoltObject::none().bits()
+            None
         }
     }
 }
@@ -411,13 +415,19 @@ pub(crate) fn context_repr(_py: &PyToken<'_>, context_bits: u64) -> String {
     if obj_from_bits(context_bits).is_none() {
         return "<callback>".to_string();
     }
-    let repr_bits = crate::molt_repr_from_obj_attached_body(_py, context_bits);
+    repr_or(_py, context_bits, "<callback>")
+}
+
+/// The repr of a value as text, or `fallback` when the repr raises or is not
+/// a string. The raised error is discarded, as CPython's display paths do.
+pub(crate) fn repr_or(_py: &PyToken<'_>, bits: u64, fallback: &str) -> String {
+    let repr_bits = crate::molt_repr_from_obj_attached_body(_py, bits);
     if exception_pending(_py) {
         discard_current_raised(_py);
-        return "<callback>".to_string();
+        return fallback.to_string();
     }
     let rendered = crate::object::ops::string_obj_to_owned(obj_from_bits(repr_bits))
-        .unwrap_or_else(|| "<callback>".to_string());
+        .unwrap_or_else(|| fallback.to_string());
     if !obj_from_bits(repr_bits).is_none() {
         dec_ref_bits(_py, repr_bits);
     }

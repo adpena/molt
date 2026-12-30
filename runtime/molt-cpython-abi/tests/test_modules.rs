@@ -1463,7 +1463,13 @@ fn test_module_new_non_null() {
         };
         let (mut name_key, mut name_value) = (0, 0);
         assert_eq!(
-            support::fake_runtime::dict_next(dict, &mut 0, &mut name_key, &mut name_value),
+            support::fake_runtime::dict_next(
+                dict,
+                &mut 0,
+                &mut name_key,
+                &mut name_value,
+                std::ptr::null_mut()
+            ),
             1
         );
         let text = strings::PyUnicode_FromString(c"projected string lifetime".as_ptr());
@@ -2804,7 +2810,13 @@ fn module_dictionary_publication_precedes_foreign_retirement_and_preserves_error
         };
         let (mut original_key, mut original_value) = (0, 0);
         assert_eq!(
-            (hooks.dict_next)(dict, &mut 1, &mut original_key, &mut original_value),
+            (hooks.dict_next)(
+                dict,
+                &mut 1,
+                &mut original_key,
+                &mut original_value,
+                std::ptr::null_mut()
+            ),
             1
         );
         assert_eq!(original_value, old);
@@ -2869,7 +2881,13 @@ fn module_dictionary_publication_precedes_foreign_retirement_and_preserves_error
         let mut stored_key = 0;
         let mut stored_value = 0;
         assert_eq!(
-            (hooks.dict_next)(dict, &mut 1, &mut stored_key, &mut stored_value),
+            (hooks.dict_next)(
+                dict,
+                &mut 1,
+                &mut stored_key,
+                &mut stored_value,
+                std::ptr::null_mut()
+            ),
             1
         );
         assert_eq!(stored_key, original_key);

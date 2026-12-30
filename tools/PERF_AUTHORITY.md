@@ -740,8 +740,13 @@ publishes a performance result.
 
 - `anatomy prog.py` builds `prog.py` with symbols and reports, for every
   compiled function and every natural loop, the instruction count, the branches
-  and the calls by callee. Calls through a register resolve when the function
-  materialized the address (`adrp` + `add`, or a GOT slot).
+  and the calls by callee. Supply LLVM objdump and an admitted native facts
+  scanner, or select a diagnostic backend with `--native-facts-scanner PATH`.
+  The [call view](../docs/design/optimization_evidence_registry.md#linked-call-identity)
+  requires a thin linked ARM64 or x86-64 Mach-O or ELF image. Only an
+  adjacent definition within one block can establish an ARM64 register
+  target. `observed` spans can include alignment. `symbol` spans cover a
+  declared extent. Both count static sites.
 - `profile prog.py --callers SYMBOL` samples one run with macOS
   `/usr/bin/sample` and splits self time into cost buckets: compiled code,
   runtime entry, reference counting, allocation, attribute access, call

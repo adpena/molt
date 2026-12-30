@@ -17,7 +17,6 @@ _HANDLE_FINALIZERS = [
     ("_sqlite3.py", "Cursor", "_handle", "_MOLT_SQLITE3_CURSOR_DROP"),
     ("_sqlite3.py", "Connection", "_handle", "_MOLT_SQLITE3_CLOSE"),
     ("_queue.py", "SimpleQueue", "_handle", "_MOLT_QUEUE_DROP"),
-    ("_collections.py", "OrderedDict", "_handle", "_MOLT_ORDEREDDICT_DROP"),
     ("_multiprocessing.py", "SemLock", "_handle", "_molt_semlock_drop"),
     ("_thread.py", "LockType", "_handle", "_lock_drop"),
     ("_thread.py", "RLock", "_handle", "_rlock_drop"),
@@ -51,7 +50,7 @@ def test_native_payload_field_owns_lifetime_after_module_retirement(
         calls.append("raw-drop")
         raise AssertionError("managed native storage must retire through its field")
 
-    namespace = {
+    namespace: dict[str, object] = {
         n.id: forbidden_drop
         for n in ast.walk(source)
         if isinstance(n, ast.Name) and n.id.startswith(("_MOLT_", "_molt_"))
@@ -73,6 +72,7 @@ def test_native_payload_field_owns_lifetime_after_module_retirement(
     unit.body.append(source)
     exec(compile(ast.fix_missing_locations(unit), str(path), "exec"), namespace)
     owner = namespace[class_name]
+    assert isinstance(owner, type)
     assert "__del__" not in owner.__dict__, "the field owns native storage retirement"
     instance = object.__new__(owner)
 
@@ -84,7 +84,7 @@ def test_native_payload_field_owns_lifetime_after_module_retirement(
     reference = weakref.ref(payload)
     object.__setattr__(instance, "_handle", payload)
     del payload
-    borrowed = instance._handle
+    borrowed = object.__getattribute__(instance, "_handle")
     namespace.clear()
     del instance
     gc.collect()
@@ -99,14 +99,12 @@ _SUPPRESSED_FINALIZERS = {
     ("_sqlite3.py", "Cursor"),
     ("_sqlite3.py", "Connection"),
     ("_queue.py", "SimpleQueue"),
-    ("_collections.py", "OrderedDict"),
     ("_multiprocessing.py", "SemLock"),
 }
 _MIGRATED_FINALIZERS = {
     ("_sqlite3.py", "Cursor"),
     ("_sqlite3.py", "Connection"),
     ("_queue.py", "SimpleQueue"),
-    ("_collections.py", "OrderedDict"),
     ("_multiprocessing.py", "SemLock"),
     ("_thread.py", "LockType"),
     ("_thread.py", "RLock"),
@@ -157,6 +155,7 @@ def test_handle_finalizer_survives_retired_globals_exactly_once(
         calls.append(handle)
         # A native owner's retirement can release Python payloads and reenter.
         # The handle must have been detached before that callback.
+        assert instance is not None
         instance.__del__()
 
     owner, namespace = _handle_finalizer_class(
@@ -253,9 +252,26 @@ def _cleanup_owner(
         methods.add("close")
     unit = ast.parse("from __future__ import annotations\nclass Owner: pass\n")
     owner = unit.body[1]
-    owner.body = [
-        n for n in source.body if isinstance(n, ast.FunctionDef) and n.name in methods
-    ]
+    assert isinstance(owner, ast.ClassDef)
+
+    def cleanup_body(cls: ast.ClassDef) -> list[ast.stmt]:
+        return [
+            n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in methods
+        ] or [ast.Pass()]
+
+    owner.body = cleanup_body(source)
+    # Exercise the actual inheritance edge. A missing base or a shadowing
+    # release method on either concrete adapter must fail its own cases.
+    for base in source.bases:
+        if isinstance(base, ast.Name) and base.id == "_SelectorHandle":
+            parent = next(
+                n
+                for n in tree.body
+                if isinstance(n, ast.ClassDef) and n.name == base.id
+            )
+            parent.body = cleanup_body(parent)
+            unit.body.insert(1, parent)
+            owner.bases.append(base)
     # Keep helper definition order: captured defaults may name an earlier
     # helper (gzip's header constructor), just as in the real module.
     helper_names = {
@@ -282,28 +298,25 @@ def _cleanup_owner(
     return namespace["Owner"], namespace
 
 
-# Pinned Lib/selectors.py owns the registration map. The two select providers
-# below own the native handles and their close/drop callbacks.
+# One lifetime owner, exercised both directly and through its public adapters.
 _CLOSE_DROP_OWNERS = [
     (
         "select.py",
-        "_SelectorBackend",
-        "_handle",
-        "_MOLT_SELECTOR_CLOSE",
-        "_MOLT_SELECTOR_DROP",
-    ),
-    (
-        "select.py",
-        "_PollObject",
+        "_SelectorHandle",
         "_handle",
         "_MOLT_SELECTOR_CLOSE",
         "_MOLT_SELECTOR_DROP",
     ),
 ]
+_CLOSE_DROP_CASES = [
+    (path, cls, field, close, drop)
+    for path, owner, field, close, drop in _CLOSE_DROP_OWNERS
+    for cls in (owner, "_SelectorBackend", "_PollObject")
+]
 
 
 @pytest.mark.parametrize(
-    "relative_path,class_name,field,close_name,drop_name", _CLOSE_DROP_OWNERS
+    "relative_path,class_name,field,close_name,drop_name", _CLOSE_DROP_CASES
 )
 @pytest.mark.parametrize("failure_stage", [None, "close", "drop"])
 def test_compound_cleanup_retires_owner_before_callbacks_and_preserves_errors(
@@ -314,6 +327,7 @@ def test_compound_cleanup_retires_owner_before_callbacks_and_preserves_errors(
     instance = None
 
     def callback(stage, handle):
+        assert instance is not None
         assert getattr(instance, field) is None
         calls.append((stage, handle))
         instance.__del__()
@@ -345,7 +359,7 @@ def test_compound_cleanup_retires_owner_before_callbacks_and_preserves_errors(
 
 
 @pytest.mark.parametrize(
-    "relative_path,class_name,field,close_name,drop_name", _CLOSE_DROP_OWNERS
+    "relative_path,class_name,field,close_name,drop_name", _CLOSE_DROP_CASES
 )
 def test_compound_finalizer_preserves_suppression_after_namespace_retirement(
     relative_path, class_name, field, close_name, drop_name
@@ -430,12 +444,7 @@ _SUPPRESSED_ATTRIBUTE_READS = {
 
 @pytest.mark.parametrize(
     "relative_path,class_name,field,drop_name",
-    [
-        row
-        for row in _HANDLE_FINALIZERS
-        if row[:2] in _SUPPRESSED_ATTRIBUTE_READS
-        or row[:2] == ("_collections.py", "OrderedDict")
-    ],
+    [row for row in _HANDLE_FINALIZERS if row[:2] in _SUPPRESSED_ATTRIBUTE_READS],
 )
 def test_finalizer_preserves_attribute_read_failure_policy(
     relative_path, class_name, field, drop_name

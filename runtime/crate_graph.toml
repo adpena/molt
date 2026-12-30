@@ -315,13 +315,6 @@ layer = 3
 role = "stdlib satellite"
 
 [[crate]]
-name = "molt-runtime-collections"
-runtime_layer = "stdlib"
-stdlib_domain = "collections"
-layer = 3
-role = "stdlib satellite"
-
-[[crate]]
 name = "molt-runtime-compression"
 runtime_layer = "stdlib"
 stdlib_domain = "compression"

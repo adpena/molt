@@ -129,7 +129,7 @@ This is development-side policy and adds no work to emitted programs.
 
 **END-STATE (the 5-to-100-year outcome this arc makes inevitable):**
 
-> Any conforming Python 3.12+ program — restricted only by the four documented carve-outs (no `exec`/`eval`/`compile`, no runtime monkeypatching, no unrestricted reflection) — runs **byte-identically** on every molt backend (native/Cranelift, WASM, LLVM, Luau) across every supported CPython baseline version (3.12 / 3.13 / 3.14), with identical stdout, identical exception type+message, and a compatible exit-code contract. **Backend-specific behavioral divergence is not a bug we chase case-by-case; it is a state the IR cannot represent.**
+> Any conforming Python 3.12+ program — restricted only by the four documented carve-outs (no `exec`/`eval` of a text that the build did not compile, no runtime monkeypatching, no unrestricted reflection) — runs **byte-identically** on every molt backend (native/Cranelift, WASM, LLVM, Luau) across every supported CPython baseline version (3.12 / 3.13 / 3.14), with identical stdout, identical exception type+message, and a compatible exit-code contract. **Backend-specific behavioral divergence is not a bug we chase case-by-case; it is a state the IR cannot represent.**
 
 Working backward from that outcome, the question is never "which failing test do we fix next?" It is: **which structural FACT, if it existed, would make a whole CLASS of parity divergence UNEXPRESSIBLE?** The compression ladder for this arc retires *categories* of wrongness, one per month, by adding first-class facts/representations:
 

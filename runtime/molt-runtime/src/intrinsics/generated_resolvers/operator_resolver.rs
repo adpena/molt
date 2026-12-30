@@ -35,6 +35,7 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_operator_setitem" => Some(crate::molt_operator_setitem as *const ()),
         "molt_operator_delitem" => Some(crate::molt_operator_delitem as *const ()),
         "molt_operator_countof" => Some(crate::molt_operator_countof as *const ()),
+        "molt_operator_indexof" => Some(crate::molt_operator_indexof as *const ()),
         "molt_operator_length_hint" => Some(crate::molt_operator_length_hint as *const ()),
         "molt_operator_concat" => Some(crate::molt_operator_concat as *const ()),
         "molt_operator_iconcat" => Some(crate::molt_operator_iconcat as *const ()),

@@ -1,8 +1,8 @@
 """`molt_dev.py land --fast`: test and publish an enrolled branch (HF-701).
 
 The command merges main into a managed lane and runs the static gates and
-the selected try run, including direct-reader pytest cohorts and
-changed-crate Clippy. Postsubmit owns changed-crate library tests.
+the selected try run, including direct-reader pytest cohorts. Postsubmit
+owns changed-crate Clippy and changed-crate library tests.
 The command writes a landing receipt, then pushes one landing commit whose text the
 receipt generates, with ``--force-with-lease=refs/heads/main:<base>``. A main
 that moved is merged; the static gates and the try-run gates the move can
@@ -276,7 +276,7 @@ def _receipt_for(
 ) -> dict:
     from tools.molt_dev_gates import display
 
-    if precheck.deferred and not failures:
+    if not failures and not all(item.unanswered for item in precheck.deferred):
         raise DriverError("cannot certify a landing with unplaced gates")
     seconds = dict(precheck.seconds)
     passed = set(precheck.passed)
@@ -306,6 +306,11 @@ def _receipt_for(
         postsubmit_only=precheck.postsubmit_only,
         deferred=[
             f"deferred: {item.owner or 'no proof cell'}: {display(item.command.command)}"
+            + (
+                f" (unproven: no answer from {', '.join(m.name for m in item.missing)})"
+                if item.unanswered
+                else ""
+            )
             for item in precheck.deferred
         ],
         status=(
@@ -713,6 +718,12 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
             amend=False,
         )
         tree = git.rev_parse(f"{head}^{{tree}}")
+        if not args.keep_going:
+            try:
+                landing_receipt.refuse_donor_growth(base, head, cwd=repo)
+                landing_receipt.require_review(common_dir, base, head, cwd=repo)
+            except (OSError, ValueError) as exc:
+                raise DriverError(f"landing refused: {exc}") from exc
         approval = None
         prior_digest = None
         if (finding := getattr(args, "owner_approval", None)) is not None:
@@ -733,6 +744,13 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
             mode = PrecheckMode.REPAIR
         else:
             mode = PrecheckMode.LAND
+        if receipt is not None and receipt["deferred"]:
+            # Its silent host may answer now. A gate that then fails must not
+            # leave an admission that a push by hand still finds.
+            landing_receipt.receipt_path(common_dir, tree=tree, base=base).unlink(
+                missing_ok=True
+            )
+            receipt = None
         if (
             receipt is not None
             and receipt["status"] == landing_receipt.ReceiptStatus.PASSED
@@ -850,12 +868,7 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                     started_at=started_at,
                     failures=(detail,),
                 )
-                if verdict.unchanged_failures:
-                    record["comparison_refusal"] = (
-                        landing_receipt.ApprovalReason.NO_SHRINK
-                    )
-                    record["unchanged_failures"] = list(verdict.unchanged_failures)
-                elif verdict.exhausted_budget:
+                if verdict.exhausted_budget:
                     record["comparison_refusal"] = landing_receipt.ApprovalReason.BUDGET
                 return landing_receipt.write_receipt(common_dir, record)
 
@@ -905,7 +918,13 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                             (run.output_dir, run.farm_host) for run in precheck.runs
                         ),
                         parallel_base=precheck.parallel_base,
-                        incomplete=bool(failed_gates and precheck.deferred),
+                        unanswered=tuple(
+                            item.command
+                            for item in precheck.deferred
+                            if item.unanswered
+                        ),
+                        incomplete=bool(failed_gates)
+                        and not all(item.unanswered for item in precheck.deferred),
                         advanced=advanced.is_set,
                         remaining_seconds=FAST_LANDING_BUDGET.seconds
                         - (time.monotonic() - comparison_start),
@@ -918,7 +937,7 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                 )
             if prior_digest and decision.forced:
                 decision.forced["prior_receipt_sha256"] = prior_digest
-            if decision.outcome is Outcome.LANDED or decision.unchanged_failures:
+            if decision.outcome is Outcome.LANDED:
                 try:
                     regressions = _differential_regressions(
                         git, base, precheck, added=programs.added

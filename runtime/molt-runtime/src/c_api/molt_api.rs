@@ -3,9 +3,8 @@
 use super::*;
 use crate::BuiltinExc;
 use molt_codegen_abi::{C_HEAP_MAGIC, CHeapHeader, CHeapKind};
+use molt_cpython_abi::bridge::private_storage;
 
-static C_HEAP_OBJECTS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<usize>>> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
 static C_HEAP_TYPES: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<CHeapKind, usize>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
@@ -113,10 +112,7 @@ pub extern "C" fn molt_c_heap_register(ptr: usize) -> i32 {
     if ptr == 0 {
         return -1;
     }
-    C_HEAP_OBJECTS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(ptr);
+    private_storage::register(ptr);
     0
 }
 
@@ -125,10 +121,7 @@ pub extern "C" fn molt_c_heap_unregister(ptr: usize) -> i32 {
     if ptr == 0 {
         return -1;
     }
-    C_HEAP_OBJECTS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .remove(&ptr);
+    private_storage::unregister(ptr);
     // Revoke any canonical type mapping and buffer exporter/releaser hooks owned
     // by this type pointer. A stale type authority must not keep future buffer
     // exports alive after its type object is unregistered: without this, a kind
@@ -147,18 +140,7 @@ pub extern "C" fn molt_c_heap_unregister(ptr: usize) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn molt_c_heap_contains(ptr: usize) -> i32 {
-    if ptr == 0 {
-        return 0;
-    }
-    if C_HEAP_OBJECTS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .contains(&ptr)
-    {
-        1
-    } else {
-        0
-    }
+    private_storage::contains(ptr).into()
 }
 
 #[unsafe(no_mangle)]
@@ -175,10 +157,7 @@ pub extern "C" fn molt_c_heap_type_canonicalize(kind: u32, ptr: usize) -> usize 
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *guard.entry(kind).or_insert(ptr)
     };
-    C_HEAP_OBJECTS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(canonical);
+    private_storage::register(canonical);
     canonical
 }
 
@@ -206,13 +185,6 @@ unsafe fn c_heap_header(ptr: usize) -> Option<(&'static CHeapHeader, CHeapKind)>
         return None;
     }
     Some((header, CHeapKind::decode(header.kind)?))
-}
-
-fn c_heap_object_registered(ptr: usize) -> bool {
-    C_HEAP_OBJECTS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .contains(&ptr)
 }
 
 fn c_heap_header_has_self_typed_type_shape(
@@ -336,7 +308,7 @@ pub extern "C" fn molt_c_heap_register_buffer_exporter(
     let Some(kind) = CHeapKind::decode(kind) else {
         return -1;
     };
-    if kind.is_type() || !c_heap_object_registered(type_ptr) {
+    if kind.is_type() || !private_storage::contains(type_ptr) {
         return -1;
     }
     let Some((type_header, type_kind)) = (unsafe { c_heap_header(type_ptr) }) else {
@@ -374,7 +346,7 @@ pub extern "C" fn molt_c_heap_register_buffer_releaser(
     let Some(kind) = CHeapKind::decode(kind) else {
         return -1;
     };
-    if kind.is_type() || !c_heap_object_registered(type_ptr) {
+    if kind.is_type() || !private_storage::contains(type_ptr) {
         return -1;
     }
     let Some((type_header, type_kind)) = (unsafe { c_heap_header(type_ptr) }) else {
@@ -406,7 +378,7 @@ pub(crate) unsafe fn molt_c_heap_export_buffer_attached_body(
     ptr: usize,
     out_view: *mut MoltBufferView,
 ) -> i32 {
-    if out_view.is_null() || ptr == 0 || !c_heap_object_registered(ptr) {
+    if out_view.is_null() || ptr == 0 || !private_storage::contains(ptr) {
         return -1;
     }
     let Some((header, kind)) = (unsafe { c_heap_header(ptr) }) else {
@@ -453,7 +425,7 @@ pub(crate) unsafe fn molt_c_heap_release_buffer_attached_body(
     ptr: usize,
     view: *mut MoltBufferView,
 ) -> i32 {
-    if view.is_null() || ptr == 0 || !c_heap_object_registered(ptr) {
+    if view.is_null() || ptr == 0 || !private_storage::contains(ptr) {
         return -1;
     }
     let Some((header, kind)) = (unsafe { c_heap_header(ptr) }) else {

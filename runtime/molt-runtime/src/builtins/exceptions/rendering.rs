@@ -369,12 +369,7 @@ impl<'a, 'py> ExceptionRenderContext for ManagedRender<'a, 'py> {
     }
 
     fn type_short_name(&self, class: u64) -> Option<Vec<u8>> {
-        let bytes = crate::object::ops_format::format_class_name_bytes(class);
-        let start = bytes
-            .iter()
-            .rposition(|&byte| byte == b'.')
-            .map_or(0, |index| index + 1);
-        Some(bytes[start..].to_vec())
+        Some(crate::builtins::classes::class_short_name(class))
     }
 
     fn tuple_len(&self, value: Option<u64>) -> Option<usize> {

@@ -28,7 +28,7 @@ fn response(error: Option<String>, pong: bool) -> DaemonResponse {
         error,
         health: None,
         syntax_facts: None,
-        owner_scans: None,
+        import_inventory: None,
         program_revision: None,
         image: None,
         link_prepare: None,
@@ -187,7 +187,7 @@ fn handle_answer(
         if request.jobs.is_some()
             || request.link_prepare.is_some()
             || request.program_revision.is_some()
-            || request.owner_scans.is_some()
+            || request.import_inventory.is_some()
             || request.syntax_facts.is_some()
         {
             return (
@@ -207,7 +207,7 @@ fn handle_answer(
     if let Some(link) = &request.link_prepare {
         if request.jobs.is_some()
             || request.program_revision.is_some()
-            || request.owner_scans.is_some()
+            || request.import_inventory.is_some()
             || request.syntax_facts.is_some()
         {
             return (
@@ -253,11 +253,11 @@ fn handle_answer(
             None,
         );
     }
-    if let Some(batch) = &request.owner_scans {
+    if let Some(batch) = &request.import_inventory {
         return (
-            match owners.answer(batch) {
+            match owners.import_inventory(batch) {
                 Ok(batch) => DaemonResponse {
-                    owner_scans: Some(batch),
+                    import_inventory: Some(batch),
                     ..response(None, false)
                 },
                 Err(error) => response(Some(error), false),
@@ -382,7 +382,8 @@ mod tests {
                         "context": {
                             "module": "sample", "symbol": "pyinit.sample",
                             "function_prefix": "py.sample.", "filename": "sample.py",
-                            "mode": "imported", "global_layout": [],
+                            "mode": "imported", "requires_app_bindings": false,
+                            "global_layout": [],
                             "import_hook": "canonical", "frame_locals": "stable",
                             "own_namespace_deletes": []
                         }
@@ -392,17 +393,28 @@ mod tests {
         }));
         assert_eq!(publication["ok"], true, "{publication}");
         let rows = &publication["program_revision"]["callables"][0]["refusals"];
-        assert_eq!(
-            rows[0]["owner"]["kind"], "AsyncFunctionDef",
-            "{publication}"
-        );
-        assert_eq!(rows[0]["cause"], "execution_kind");
-        assert_eq!(rows[0].get("node"), Some(&serde_json::Value::Null));
-        assert_eq!(rows[1]["owner"]["kind"], "FunctionDef");
-        // A generator is not a synchronous body, so it refuses at its
-        // declaration before any node is read.
-        assert_eq!(rows[1]["cause"], "execution_kind", "{publication}");
-        assert_eq!(rows[1].get("node"), Some(&serde_json::Value::Null));
+        // A refusal to enter a callable names the declaration. The
+        // untouched suite is reported separately against the same root.
+        let rows = rows.as_array().expect("callable refusals");
+        assert_eq!(rows.len(), 4, "{publication}");
+        for (index, (owner, node, unopened)) in [
+            ("AsyncFunctionDef", "async_function_def", 1),
+            ("FunctionDef", "function_def", 3),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let root = &rows[index];
+            assert_eq!(root["owner"]["kind"], owner, "{publication}");
+            assert_eq!(root["cause"], "execution_kind");
+            assert_eq!(root["node"], node);
+            assert_eq!(root["provenance"], "root");
+            assert_eq!(root["site"], root["owner"]);
+            let region = &rows[index + 2];
+            assert_eq!(region["provenance"], "not_examined");
+            assert_eq!(region["origin"], root["site"]);
+            assert_eq!(region["unopened_nodes"], unopened);
+        }
     }
 
     #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
@@ -592,18 +604,25 @@ mod tests {
                 .map(|at| (at.root, at.relative_path.as_str())),
             Some((0, "helper.py"))
         );
-        let plan = result.lowering.unwrap().plan.unwrap();
+        let plan = result.lowering.unwrap();
         let application = plan.modules.iter().find(|row| row.name == "app").unwrap();
-        assert!(application.dependencies.iter().any(|name| name == "helper"));
+        let requests = |name: &str| {
+            plan.requests
+                .iter()
+                .any(|&slot| plan.closure_names[slot as usize] == name)
+        };
+        let reaches = |name: &str| {
+            plan.closures[application.closure as usize]
+                .modules
+                .iter()
+                .any(|&slot| plan.closure_names[slot as usize] == name)
+        };
+        assert!(requests("helper") && reaches("helper"));
         assert!(has(&graph, "vendor"));
         assert!(!has(&graph, "unused"));
         assert!(!has(&graph, "only_for_lowering"));
-        assert!(
-            application
-                .dependencies
-                .iter()
-                .any(|name| name == "only_for_lowering")
-        );
+        assert!(requests("only_for_lowering") && reaches("only_for_lowering"));
+        assert!(!requests("unused"));
 
         // A modified source path cannot change this operation's held input.
         // The initializer request carries a source identity, with no bytes or path.
@@ -622,6 +641,7 @@ mod tests {
                     "function_prefix": "py.helper.",
                     "filename": "helper.py",
                     "mode": "imported",
+                    "requires_app_bindings": false,
                     "global_layout": [],
                     "import_hook": "observe_frame",
                     "frame_locals": "may_write",

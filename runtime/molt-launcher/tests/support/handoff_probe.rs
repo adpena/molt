@@ -59,7 +59,6 @@ fn main() {
         output: parent,
         output_token: stat_token(&output).expect("output token"),
         consumer: parent,
-        quiet: false,
         result_json: None,
         late_tir: None,
         products: Vec::new(),

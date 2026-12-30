@@ -528,12 +528,9 @@ pub(super) unsafe fn call_function_with_arguments(
                         MoltObject::none().bits()
                     };
                 }
-                if let Some(bound_args) = builtin_args::bind_positional_builtin_call(
-                    _py,
-                    func_bits,
-                    func_ptr,
-                    &view,
-                ) {
+                if let Some(bound_args) =
+                    builtin_args::bind_positional_builtin_call(_py, func_bits, func_ptr, &view)
+                {
                     return call_function_obj_bound_vec(_py, func_bits, bound_args.as_ref());
                 }
                 if exception_pending(_py) {
@@ -955,7 +952,7 @@ unsafe fn bind_python_frame<'a, 'py>(
                     let candidates: Vec<&str> = candidates.iter().map(String::as_str).collect();
                     crate::object::ops_format::with_string_bytes(obj_from_bits(name), |bytes| {
                         std::str::from_utf8(bytes).ok().and_then(|source| {
-                            crate::builtins::diagnostic_suggestions::calculate_suggestion(
+                            molt_obj_model::argument_diagnostics::calculate_suggestion(
                                 source,
                                 &candidates,
                             )

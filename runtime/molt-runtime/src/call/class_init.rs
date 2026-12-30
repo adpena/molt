@@ -1,17 +1,19 @@
 use crate::BuiltinExc;
 use crate::PyToken;
+use crate::builtins::attr::lookup_special_method;
 use crate::builtins::exceptions::{
     exception_layout_kind_for_class, exception_typed_fields_replace_internal,
     molt_exception_init_attached_body, molt_exceptiongroup_init_attached_body,
     record_memory_error_without_allocation,
 };
+use crate::builtins::native_arguments::{KeywordOnlyCall, NativeKeywords, bind_keyword_only};
 use crate::call::type_policy::{
     InitArgPolicy, callable_matches_runtime_symbol, resolved_callable_identity,
     resolved_constructor_init_policy, resolved_new_is_default_object_new,
 };
 use crate::runtime_flags::{self, RuntimeFlag};
 use crate::*;
-use molt_obj_model::ExceptionTypedField;
+use molt_obj_model::{ExceptionTypedField, MAX_EXCEPTION_TYPED_FIELDS};
 
 /// Allocation reads the concrete size sealed with the physical row record.
 /// Construction is the only fallible path; there is no ancestor sizing lane.
@@ -53,7 +55,7 @@ pub(crate) unsafe fn alloc_instance_for_class(_py: &PyToken<'_>, class_ptr: *mut
             || classes.is_weak_proxy_class(class_bits)
             || class_bits == classes.encoding_map
     }) {
-        let name = class_name_for_error(class_bits);
+        let name = crate::builtins::classes::class_tp_name_text(_py, class_bits);
         return raise_exception::<_>(
             _py,
             BuiltinExc::TypeError,
@@ -179,54 +181,36 @@ pub(crate) fn apply_builtin_exception_keywords(
         return true;
     }
     let layout = exception_layout_kind_for_class(_py, constructor_class_bits);
-    let keyword_policies = layout.constructor_keyword_policies();
-    let max_keywords = keyword_policies.clone().count();
-    if max_keywords == 0 {
+    // CPython's parser names the class that declares the keywords, not the
+    // subclass that the program calls.
+    let Some(owner) = layout.constructor_keyword_owner() else {
         return reject_builtin_exception_keywords(_py, constructor_class_bits, kw_names);
+    };
+    let mut names = [""; MAX_EXCEPTION_TYPED_FIELDS];
+    let mut updates =
+        [(ExceptionTypedField::ImportName, MoltObject::none().bits()); MAX_EXCEPTION_TYPED_FIELDS];
+    let mut count = 0;
+    for policy in layout.constructor_keyword_policies() {
+        names[count] = policy.python_name.expect("public exception keyword");
+        updates[count].0 = policy.field;
+        count += 1;
     }
-    let constructor_name = class_name_for_error(constructor_class_bits);
-    if kw_names.len() > max_keywords {
-        let msg = format!(
-            "{constructor_name}() takes at most {max_keywords} keyword argument{} ({} given)",
-            if max_keywords == 1 { "" } else { "s" },
-            kw_names.len(),
-        );
-        let _ = raise_exception::<u64>(_py, BuiltinExc::TypeError, &msg);
+    let Some(bound) = bind_keyword_only::<MAX_EXCEPTION_TYPED_FIELDS>(
+        _py,
+        owner,
+        KeywordOnlyCall::NoPositional(0),
+        NativeKeywords::vector(kw_names, kw_values),
+        &names[..count],
+    ) else {
         return true;
+    };
+    for (update, value) in updates[..count].iter_mut().zip(bound.iter()) {
+        if let Some(value) = value {
+            update.1 = *value;
+        }
     }
 
-    let none = MoltObject::none().bits();
-    let mut updates = [(ExceptionTypedField::ImportName, none); 3];
-    for (slot, policy) in updates.iter_mut().zip(keyword_policies) {
-        *slot = (policy.field, none);
-    }
-    for (&name_bits, &value_bits) in kw_names.iter().zip(kw_values) {
-        let Some(name) = string_obj_to_owned(obj_from_bits(name_bits)) else {
-            let _ =
-                raise_exception::<u64>(_py, BuiltinExc::SystemError, "keyword name must be str");
-            return true;
-        };
-        let field = layout
-            .constructor_keyword_policy(&name)
-            .map(|policy| policy.field);
-        let Some(field) = field else {
-            let msg = if crate::object::ops_sys::runtime_target_at_least(_py, 3, 13) {
-                format!("{constructor_name}() got an unexpected keyword argument '{name}'")
-            } else {
-                format!("'{name}' is an invalid keyword argument for {constructor_name}()")
-            };
-            let _ = raise_exception::<u64>(_py, BuiltinExc::TypeError, &msg);
-            return true;
-        };
-        let slot = updates[..max_keywords]
-            .iter_mut()
-            .find(|(candidate, _)| *candidate == field)
-            .expect("canonical exception keyword field");
-        slot.1 = value_bits;
-    }
-
-    if let Err(message) =
-        exception_typed_fields_replace_internal(_py, inst_bits, &updates[..max_keywords])
+    if let Err(message) = exception_typed_fields_replace_internal(_py, inst_bits, &updates[..count])
     {
         if !exception_pending(_py) {
             let _ = raise_exception::<u64>(_py, BuiltinExc::SystemError, message);
@@ -333,14 +317,11 @@ pub(crate) unsafe fn construct_exception_from_args(
             (MoltObject::from_ptr(exc_ptr).bits(), true)
         };
 
-        let Some(inst_ptr) = obj_from_bits(inst_bits).as_ptr() else {
+        if obj_from_bits(inst_bits).as_ptr().is_none() {
             return inst_bits;
-        };
-        let init_name_bits = crate::NameId::DunderInit.bits(_py);
+        }
         let init_bits =
-            match class_attr_lookup(_py, class_ptr, class_ptr, Some(inst_ptr), init_name_bits)
-                .into_result()
-            {
+            match lookup_special_method(_py, inst_bits, crate::NameId::DunderInit).into_result() {
                 Ok(Some(value)) => value,
                 Ok(None) => return inst_bits,
                 Err(()) => {
@@ -368,7 +349,7 @@ pub(crate) unsafe fn construct_exception_from_args(
             let (kw_names, kw_values) = (view.kw_names, view.kw_values);
             let failed =
                 apply_builtin_exception_keywords(_py, class_bits, inst_bits, kw_names, kw_values);
-            // `class_attr_lookup` returns an owned descriptor result.  For
+            // The lookup returns an owned descriptor result.  For
             // builtin exception roots this is a bound method that owns `self`;
             // retaining it keeps every constructed exception (and its args
             // graph) alive after local rebinding.
@@ -395,7 +376,11 @@ pub(crate) unsafe fn construct_exception_from_args(
             let (kw_names, kw_values) = (view.kw_names, view.kw_values);
             let failed = exception_pending(_py)
                 || apply_builtin_exception_keywords(
-                    _py, class_bits, inst_bits, kw_names, kw_values,
+                    _py,
+                    type_of_bits(_py, inst_bits),
+                    inst_bits,
+                    kw_names,
+                    kw_values,
                 );
             dec_ref_bits(_py, init_bits);
             if failed {
@@ -508,15 +493,8 @@ pub(crate) unsafe fn construct_regular_class(
 ) -> u64 {
     unsafe {
         let class_bits = MoltObject::from_ptr(class).bits();
-        if crate::builtins::structseq::disallows_instantiation(py, class) {
-            return raise_exception(
-                py,
-                BuiltinExc::TypeError,
-                &format!(
-                    "cannot create '{}' instances",
-                    crate::builtins::structseq::native_name(py, class_bits)
-                ),
-            );
+        if crate::object::class_storage::refuse_instantiation(py, class) {
+            return MoltObject::none().bits();
         }
         // The exact class's vectorcall can reuse an immutable input. Calling
         // the declaring __new__ descriptor still performs a fresh allocation.
@@ -677,19 +655,15 @@ pub(crate) unsafe fn initialize_constructed_regular_instance(
             }
             InitArgPolicy::ForwardArgs => {}
         }
-        let Some(instance_ptr) = obj_from_bits(instance).as_ptr() else {
-            return instance;
-        };
-        let init = match class_attr_lookup(py, actual, actual, Some(instance_ptr), init_name)
-            .into_result()
-        {
-            Ok(Some(value)) => value,
-            Ok(None) => return instance,
-            Err(()) => {
-                dec_ref_bits(py, instance);
-                return MoltObject::none().bits();
-            }
-        };
+        let init =
+            match lookup_special_method(py, instance, crate::NameId::DunderInit).into_result() {
+                Ok(Some(value)) => value,
+                Ok(None) => return instance,
+                Err(()) => {
+                    dec_ref_bits(py, instance);
+                    return MoltObject::none().bits();
+                }
+            };
         let result = match arguments.constructor_child(None, arguments.positional()) {
             Ok(child) => crate::call::bind::call_bind_with_arguments(py, init, child),
             Err(error) => error,

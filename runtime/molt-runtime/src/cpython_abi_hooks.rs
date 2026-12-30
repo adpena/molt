@@ -1314,6 +1314,32 @@ unsafe extern "C" fn hook_dict_mutate(
     })
 }
 
+unsafe extern "C" fn hook_dict_set_with_hash(
+    dict_bits: u64,
+    key_bits: u64,
+    val_bits: u64,
+    hash: i64,
+) -> i32 {
+    with_gil(|py| {
+        let Some(pointer) = MoltObject::from_bits(dict_bits).as_ptr() else {
+            return -1;
+        };
+        if unsafe { object_type_id(pointer) } != TYPE_ID_DICT {
+            return -1;
+        }
+        let stored = unsafe {
+            crate::object::ops::dict_set_with_hash_in_place(
+                py,
+                pointer,
+                key_bits,
+                val_bits,
+                hash as u64,
+            )
+        };
+        if stored { 0 } else { -1 }
+    })
+}
+
 unsafe extern "C" fn hook_dict_get(
     dict_bits: u64,
     key_bits: u64,
@@ -1403,6 +1429,7 @@ unsafe extern "C" fn hook_dict_next(
     position: *mut usize,
     out_key: *mut u64,
     out_val: *mut u64,
+    out_hash: *mut i64,
 ) -> i32 {
     if position.is_null() {
         return 0;
@@ -1424,6 +1451,10 @@ unsafe extern "C" fn hook_dict_next(
         }
         if !out_val.is_null() {
             *out_val = row.value;
+        }
+        if !out_hash.is_null() {
+            let hash = row.hash.expect("a live dictionary row has a hash");
+            *out_hash = hash.get() as i64;
         }
         1
     })
@@ -1525,10 +1556,14 @@ unsafe extern "C" fn hook_bytes_hash_data(
     len: usize,
 ) -> molt_cpython_abi::abi_types::Py_hash_t {
     with_gil(|py| {
-        if data.is_null() {
+        // An empty buffer may have a null pointer.
+        let bytes = if len == 0 {
+            &[]
+        } else if data.is_null() {
             return molt_cpython_abi::abi_types::C_SEQUENCE_HASH_UNSET;
-        }
-        let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+        } else {
+            unsafe { std::slice::from_raw_parts(data, len) }
+        };
         crate::object::ops_hash::hash_string_bytes(py, bytes)
             as molt_cpython_abi::abi_types::Py_hash_t
     })
@@ -1891,6 +1926,38 @@ unsafe extern "C" fn hook_native_gc_is_finalized(address: usize) -> c_int {
 
 unsafe extern "C" fn hook_native_gc_claim_finalizer(address: usize) -> c_int {
     with_gil(|_| crate::object::gc::native_gc_claim_finalizer(address))
+}
+
+unsafe extern "C" fn hook_native_weakrefs_clear(address: usize) {
+    with_gil(|py| crate::object::weakref::clear_native_weakrefs(py, address));
+}
+
+unsafe extern "C" fn hook_weakref_new(
+    object: u64,
+    callback: u64,
+    proxy: bool,
+) -> OwnedHandleResult {
+    with_gil(|py| {
+        owned_result_from_pending(if proxy {
+            crate::builtins::weakref_type::molt_weakref_proxy_attached_body(py, object, callback)
+        } else {
+            crate::builtins::weakref_type::new_reference(py, object, callback)
+        })
+    })
+}
+
+unsafe extern "C" fn hook_weakref_check(bits: u64) -> c_int {
+    with_gil(|_| c_int::from(crate::object::weakref::is_weak_handle(bits)))
+}
+
+unsafe extern "C" fn hook_weakref_referent(bits: u64) -> OwnedHandleResult {
+    with_gil(
+        |py| match crate::object::weakref::weakref_peek_owned(py, bits) {
+            Ok(Some(referent)) => OwnedHandleResult::ok(referent),
+            Ok(None) => OwnedHandleResult::missing(),
+            Err(_) => OwnedHandleResult::error(),
+        },
+    )
 }
 
 unsafe extern "C" fn hook_gc_collect() -> isize {
@@ -3484,6 +3551,29 @@ unsafe extern "C" fn hook_object_dir(obj_bits: u64) -> OwnedHandleResult {
     })
 }
 
+unsafe extern "C" fn hook_bytes_join(separator_bits: u64, items_bits: u64) -> OwnedHandleResult {
+    with_gil(|py| {
+        owned_result_from_pending(crate::object::ops_bytes::molt_bytes_join_attached_body(
+            py,
+            separator_bits,
+            items_bits,
+        ))
+    })
+}
+
+unsafe extern "C" fn hook_call_iter_new(
+    callable_bits: u64,
+    sentinel_bits: u64,
+) -> OwnedHandleResult {
+    with_gil(|py| {
+        owned_result_from_pending(crate::object::ops_iter::call_iter_new(
+            py,
+            callable_bits,
+            sentinel_bits,
+        ))
+    })
+}
+
 unsafe extern "C" fn hook_object_bytes(obj_bits: u64, special: bool) -> OwnedHandleResult {
     with_gil(|py| {
         owned_result_from_pending(crate::object::ops_bytes::bytes_from_object(
@@ -3764,6 +3854,7 @@ unsafe extern "C" fn hook_type_metadata(
                 crate::MoltObject::from_int(protocols.bits() as i64).bits()
             }
             TypeMetadataField::SemanticFlags => {
+                use crate::builtins::functions::native_callable::NativeCallableKind;
                 let mut flags = crate::object::class_storage::ClassSemanticPolicy::of(py, class)
                     .cpython_flags()
                     | crate::object::class_storage::class_pattern_flags(class);
@@ -3771,6 +3862,13 @@ unsafe extern "C" fn hook_type_metadata(
                     == crate::object::ObjectShapeId::TypesSentinel
                 {
                     flags |= molt_cpython_abi::abi_types::Py_TPFLAGS_HAVE_GC;
+                }
+                let bits = crate::MoltObject::from_ptr(class).bits();
+                if bits == crate::builtin_classes(py).function
+                    || NativeCallableKind::from_class(py, bits)
+                        .is_some_and(NativeCallableKind::is_method_descriptor)
+                {
+                    flags |= molt_cpython_abi::abi_types::Py_TPFLAGS_METHOD_DESCRIPTOR;
                 }
                 crate::MoltObject::from_int(flags as i64).bits()
             }
@@ -6093,6 +6191,7 @@ pub(crate) fn prepare_cpython_hooks() -> bool {
                 mappingproxy_new: hook_mappingproxy_new,
                 dict_resolve: hook_dict_resolve,
                 dict_mutate: hook_dict_mutate,
+                dict_set_with_hash: hook_dict_set_with_hash,
                 dict_get: hook_dict_get,
                 dict_pop: hook_dict_pop,
                 dict_len: hook_dict_len,
@@ -6220,6 +6319,10 @@ pub(crate) fn prepare_cpython_hooks() -> bool {
                 native_gc_is_tracked: hook_native_gc_is_tracked,
                 native_gc_is_finalized: hook_native_gc_is_finalized,
                 native_gc_claim_finalizer: hook_native_gc_claim_finalizer,
+                native_weakrefs_clear: hook_native_weakrefs_clear,
+                weakref_new: hook_weakref_new,
+                weakref_check: hook_weakref_check,
+                weakref_referent: hook_weakref_referent,
                 gc_collect: hook_gc_collect,
                 gc_enable: hook_gc_enable,
                 gc_disable: hook_gc_disable,
@@ -6234,7 +6337,8 @@ pub(crate) fn prepare_cpython_hooks() -> bool {
                 object_length_hint: hook_object_length_hint,
                 tuple_uses_length_hint: hook_tuple_uses_length_hint,
                 exception_group_admit: hook_exception_group_admit,
-                private_c_heap_contains: crate::c_api::molt_c_heap_contains,
+                bytes_join: hook_bytes_join,
+                call_iter_new: hook_call_iter_new,
                 object_bytes: hook_object_bytes,
                 memoryview_new: hook_memoryview_new,
                 memoryview_release: hook_memoryview_release,
@@ -6286,6 +6390,8 @@ mod immortal_ownership_tests;
 #[cfg(test)]
 mod inquiry_tests;
 #[cfg(test)]
+mod keyword_binding_tests;
+#[cfg(test)]
 mod native_deallocation_tests;
 #[cfg(test)]
 mod native_lifecycle_tests;
@@ -6297,6 +6403,8 @@ mod native_namespace_tests;
 mod native_raised_state_tests;
 #[cfg(test)]
 pub(crate) mod native_test_fixture;
+#[cfg(test)]
+mod native_weakref_tests;
 #[cfg(test)]
 mod pending_cleanup_tests;
 #[cfg(test)]
@@ -11017,7 +11125,7 @@ mod tests {
             for minor in [12, 13, 14] {
                 let mut target = previous;
                 target.minor = minor;
-                *state.sys_version_info.lock().unwrap() = Some(target);
+                state.sys_version_info.replace(Some(target));
                 SYS_LOOKUP_REPORTS.store(0, AtomicOrdering::SeqCst);
                 for raising in [false, true] {
                     molt_cpython_abi::api::errors::PyErr_SetString(
@@ -11092,7 +11200,7 @@ mod tests {
             assert!(!crate::exception_pending(py));
             // Release the adversarial namespace before cache restoration.
             crate::dict_clear_in_place(py, dict);
-            *state.sys_version_info.lock().unwrap() = Some(previous);
+            state.sys_version_info.replace(Some(previous));
             for bits in [modules_name, modules_key, modules_class, key, class, sys] {
                 dec_ref_bits(py, bits);
             }

@@ -458,7 +458,7 @@ fn byte_case(width: usize) -> CaseResult {
             "byte preflight construction failed for {width}"
         );
         assert_eq!(
-            _PyLong_AsByteArray(value.cast(), output.as_mut_ptr(), width, 1, 0),
+            _PyLong_AsByteArray(value.cast(), output.as_mut_ptr(), width, 1, 0, 1),
             0,
             "byte preflight export failed for {width}"
         );
@@ -481,7 +481,8 @@ fn byte_case(width: usize) -> CaseResult {
             if value.is_null() {
                 return 0;
             }
-            let export_status = _PyLong_AsByteArray(value.cast(), output.as_mut_ptr(), width, 1, 0);
+            let export_status =
+                _PyLong_AsByteArray(value.cast(), output.as_mut_ptr(), width, 1, 0, 1);
             let num_bits = _PyLong_NumBits(value);
             let valid = export_status == 0
                 && num_bits == width * 8

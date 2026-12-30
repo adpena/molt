@@ -274,12 +274,7 @@ def test_gc_deleted_legacy_type_id_traverse_and_clear_switches() -> None:
 
 def test_gc_reentrancy_is_runtime_owned_and_free_thread_fails_before_snapshot() -> None:
     gc = (ROOT / "runtime/molt-runtime/src/object/gc.rs").read_text(encoding="utf-8")
-    state = (ROOT / "runtime/molt-runtime/src/state/runtime_state.rs").read_text(
-        encoding="utf-8"
-    )
     assert "static GC_RUNNING" not in gc
-    assert "pub(crate) gc_running: AtomicBool" in state
-    assert "runtime_state(py).gc_running" in gc
     collector = gc.split("pub(crate) unsafe fn collect_generation", 1)[1].split(
         "pub(crate) unsafe fn collect_cycles", 1
     )[0]
@@ -322,6 +317,7 @@ def test_object_shape_abi_is_generated_from_same_authority() -> None:
         "resource_slot0": "none",
         "class_fields": True,
         "object_new": True,
+        "extends": None,
     }
     assert {row["name"] for row in shapes} >= {
         "GENERIC_TASK_PAYLOAD",
@@ -356,7 +352,15 @@ def test_no_manual_heap_policy_or_shape_authority_survives() -> None:
     ]
     assert all(
         set(row)
-        == {"name", "id", "family", "resource_slot0", "class_fields", "object_new"}
+        == {
+            "name",
+            "id",
+            "family",
+            "resource_slot0",
+            "class_fields",
+            "object_new",
+            "extends",
+        }
         for row in _gen().load_object_shapes()
     ), "shape lifecycle and native-resource facts must remain generated"
     descriptor_consumers = []

@@ -7,7 +7,7 @@ import importlib.machinery
 import importlib.resources
 import importlib.util
 import sys
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
@@ -558,9 +558,8 @@ _HOST_SCRIPT_ROOTS = (
 )
 
 
-@functools.cache
-def _repository_python(*roots: str) -> tuple[Path, ...]:
-    """Python files under ``roots`` that git tracks or would track.
+def _repository_python(*roots: str) -> list[str]:
+    """Relative Python paths under ``roots`` that git tracks or would track.
 
     Ignored trees (virtualenvs, node_modules, cloned upstream repos) are
     not repository code.
@@ -579,11 +578,7 @@ def _repository_python(*roots: str) -> tuple[Path, ...]:
         cwd=ROOT,
         check=True,
     ).stdout
-    return tuple(
-        path
-        for path in sorted({ROOT / item for item in listed.split("\0") if item})
-        if path.is_file()
-    )
+    return sorted(set(listed.split("\0")) - {""})
 
 
 def _is_root_insertion(node: ast.stmt) -> bool:
@@ -740,24 +735,30 @@ class _ImportPolicyFindings:
     library_path_edits: list[str]
 
 
+# These are compiler inputs. Their grammar can be newer than the host.
+_GUEST_ROOTS = (
+    "tests/differential/",
+    "tests/harness/corpus/fixtures/",
+    "src/molt/stdlib/",
+)
+
+
 def _import_policy_findings(
-    paths: Iterable[Path], *, host_paths: Collection[Path], root: Path
+    paths: Iterable[str], *, root: Path
 ) -> _ImportPolicyFindings:
     bootstrap: dict[str, str] = {}
     bare: dict[str, list[str]] = {}
     edits: list[str] = []
-    for path in paths:
-        host = path in host_paths
-        bare_scope = not path.is_relative_to(
-            root / "tests" / "differential"
-        ) and not path.is_relative_to(root / "src" / "molt" / "stdlib")
-        if not host and not bare_scope:
+    for relative in paths:
+        if relative.startswith(_GUEST_ROOTS):
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        relative = path.relative_to(root).as_posix()
-        if bare_scope and (imports := _bare_tool_imports(tree)):
+        path = root / relative
+        if not path.is_file():  # A tracked file can be deleted in the checkout.
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=relative)
+        if imports := _bare_tool_imports(tree):
             bare[relative] = imports
-        if host:
+        if relative.partition("/")[0] in _HOST_SCRIPT_ROOTS:
             if (failure := _bootstrap_failure(path, tree, root=root)) is not None:
                 bootstrap[relative] = failure
             if not _is_entrypoint(tree):
@@ -779,29 +780,28 @@ def test_import_policy_scopes_keep_independent_violations(tmp_path: Path) -> Non
         ),
         "tools/library.py": "import sys\nsys.path.insert(0, '/x')\n",
         "src/client.py": "import import_file\n",
+        "tests/harness/corpus/client.py": "import import_file\n",
         "tests/helper.py": (
             "from tools import import_file\nimport sys\nsys.path.insert(0, '/x')\n"
             'if __name__ == "__main__":\n    pass\n'
         ),
         # Program-only roots can use syntax this host cannot parse.
         "tests/differential/program.py": "not legal Python !",
+        "tests/harness/corpus/fixtures/program.py": "lazy import import_file",
         "src/molt/stdlib/program.py": "not legal Python !",
     }
-    paths = []
     for relative, body in bodies.items():
         path = tmp_path / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(body, encoding="utf-8")
-        paths.append(path)
-    findings = _import_policy_findings(
-        paths,
-        host_paths=frozenset(path for path in paths if path.parent.name == "tools"),
-        root=tmp_path,
-    )
+    findings = _import_policy_findings(bodies, root=tmp_path)
     assert findings.bootstrap_failures == {
         "tools/bad.py": "line 1: import before the repository binding"
     }
-    assert findings.bare_imports == {"src/client.py": ["line 1: import import_file"]}
+    assert findings.bare_imports == {
+        "src/client.py": ["line 1: import import_file"],
+        "tests/harness/corpus/client.py": ["line 1: import import_file"],
+    }
     assert findings.library_path_edits == ["tools/library.py:2"]
 
 
@@ -811,7 +811,6 @@ def test_repository_import_policies() -> None:
         _repository_python(
             *_HOST_SCRIPT_ROOTS, "tests", "src", "demos", "demo", "examples"
         ),
-        host_paths=frozenset(_repository_python(*_HOST_SCRIPT_ROOTS)),
         root=ROOT,
     )
     assert findings == _ImportPolicyFindings(

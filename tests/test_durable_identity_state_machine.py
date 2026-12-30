@@ -721,9 +721,7 @@ def test_former_namespace_selection_grants_no_new_storage_write(tmp_path):
     assert not (artifact / "undeclared-sibling").exists()
 
 
-@pytest.mark.skipif(
-    sys.platform != "darwin", reason="native Darwin held-parent protocol"
-)
+@pytest.mark.host("darwin", "native Darwin held-parent protocol")
 def test_native_directory_identity_survives_concurrent_entry_changes(
     tmp_path, monkeypatch
 ):
@@ -768,9 +766,7 @@ def test_native_directory_identity_survives_concurrent_entry_changes(
     assert list(target.iterdir()) == []
 
 
-@pytest.mark.skipif(
-    sys.platform != "darwin", reason="native Darwin held-parent protocol"
-)
+@pytest.mark.host("darwin", "native Darwin held-parent protocol")
 @pytest.mark.parametrize("query_number", [1, 2])
 def test_native_directory_identity_refuses_rename_replacement(
     tmp_path, monkeypatch, query_number
@@ -802,9 +798,7 @@ def test_native_directory_identity_refuses_rename_replacement(
     assert os.path.samestat(original_stat, (tmp_path / "retained-original").lstat())
 
 
-@pytest.mark.skipif(
-    sys.platform != "darwin", reason="native Darwin held-parent protocol"
-)
+@pytest.mark.host("darwin", "native Darwin held-parent protocol")
 def test_native_regular_file_identity_still_refuses_content_mutation(
     tmp_path, monkeypatch
 ):

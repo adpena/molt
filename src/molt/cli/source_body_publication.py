@@ -106,7 +106,7 @@ def inline_callable_bodies(
     module: str,
     filename: str,
     version: tuple[int, int],
-    mode: ProgramInitializerMode,
+    execution_kind: str,
     premise: PythonNamespacePremise | None,
 ) -> SourceCallableBodies | None:
     """Use the selected source producer for an in-memory compilation unit."""
@@ -120,7 +120,12 @@ def inline_callable_bodies(
     target = _parse_target_python_version(f"{version[0]}.{version[1]}")
     try:
         publication = publish_callable_source(
-            lease, module, filename, target, mode, premise
+            lease,
+            module,
+            filename,
+            target,
+            "imported" if execution_kind == "imported" else "main",
+            premise,
         )
     except SyntaxFactsRefusal:
         diagnose_rejected_source(text, filename=filename, target_python=target)
@@ -149,7 +154,6 @@ def publish_callable_source(
         filename=filename,
         mode=mode,
         requires_app_bindings=False,
-        package_directory=None,
         global_layout=(),
         import_hook="observe_frame",
         frame_locals=_frame_locals(premise),
@@ -225,6 +229,44 @@ def _read_module_body(
     return FunctionWireSeed(function, digest, encoded=load)
 
 
+def _read_application_body(
+    store: Path, plan: ProgramApplicationEntries, body: ProgramInitializerBody
+) -> FunctionWireSeed:
+    facts, header = msgspec.msgpack.decode(
+        bytes.fromhex(body.assembly),
+        type=tuple[SourceAssemblyFacts, dict[str, Any] | None],
+    )
+    if (
+        body.wire_size is None
+        or body.wire_size <= 0
+        or (header is not None) != plan.hold_for_link
+    ):
+        raise ValueError("synthetic application body has invalid lease custody")
+    return _read_module_body(
+        store, body, facts, header, None, retained=plan.hold_for_link
+    )
+
+
+def read_text_bodies(
+    store: Path,
+    plan: ProgramApplicationEntries,
+    records: tuple[ProgramInitializerBody, ...],
+) -> tuple[FunctionWireSeed, ...]:
+    """The bodies of the texts that `eval` and `exec` calls run."""
+    try:
+        seeds = tuple(_read_application_body(store, plan, body) for body in records)
+        for seed in seeds:
+            if (
+                not str(seed.function.get("name")).startswith("pytext.")
+                or seed.function.get("module") is not None
+                or seed.function.get("is_extern", False)
+            ):
+                raise ValueError("a text body has a different owner")
+        return seeds
+    except (OSError, ValueError, msgspec.DecodeError) as error:
+        raise SourceBodyPublicationError(str(error)) from error
+
+
 def read_application_entries(
     store: Path,
     plan: ProgramApplicationEntries,
@@ -242,19 +284,7 @@ def read_application_entries(
     try:
         seeds = []
         for body, (name, module, abi, params) in zip(records, expected, strict=True):
-            facts, header = msgspec.msgpack.decode(
-                bytes.fromhex(body.assembly),
-                type=tuple[SourceAssemblyFacts, dict[str, Any] | None],
-            )
-            if (
-                body.wire_size is None
-                or body.wire_size <= 0
-                or (header is not None) != plan.hold_for_link
-            ):
-                raise ValueError("synthetic application body has invalid lease custody")
-            seed = _read_module_body(
-                store, body, facts, header, None, retained=plan.hold_for_link
-            )
+            seed = _read_application_body(store, plan, body)
             function = seed.function
             if (
                 function.get("name") != name
@@ -440,9 +470,7 @@ def publish_module_initializers(
         mode: ProgramInitializerMode
         if module != entry_module:
             mode = "imported"
-        elif metadata.module_execution_kind_by_module[module] == "script":
-            mode = "script"
-        elif "multiprocessing.spawn" in execution.known_modules:
+        elif frontend.spawn_enabled:
             mode = "main_unless_spawning"
         else:
             mode = "main"
@@ -453,11 +481,6 @@ def publish_module_initializers(
             filename=filename,
             mode=mode,
             requires_app_bindings=requires_app_bindings and module == entry_module,
-            package_directory=(
-                Path(filename).parent.as_posix()
-                if metadata.module_is_package_by_module[module]
-                else None
-            ),
             global_layout=row.globals,
             import_hook=import_hook,
             frame_locals=_frame_locals(premise),
@@ -468,9 +491,6 @@ def publish_module_initializers(
         if declaration.needs_body_publication:
             sources.append(ProgramCallableSource(source=source, context=context))
         if source.support_roots or module in native_modules:
-            continue
-        if mode == "script" and "multiprocessing.spawn" in execution.known_modules:
-            # Script metadata and the spawn guard still belong together.
             continue
         candidates[module] = ProgramInitializer(
             source=source,

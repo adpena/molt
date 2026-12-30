@@ -1,24 +1,12 @@
 use std::fs;
 
-/// Install an executable fixture through a short child process. A copy made
-/// here would hold a write descriptor in this process; a sibling test thread
-/// that forks before it closes hands that descriptor to its child, and exec of
-/// the copy fails with ETXTBSY until that child execs (Linux
-/// deny_write_access). A hard link has no descriptor but bumps the shared
-/// inode's ctime, which the launcher's build records bind.
-fn install_executable(source: impl AsRef<std::path::Path>, destination: &std::path::Path) {
-    #[cfg(unix)]
-    {
-        let status = std::process::Command::new("cp")
-            .arg(source.as_ref())
-            .arg(destination)
-            .status()
-            .expect("run cp");
-        assert!(status.success(), "cp executable fixture: {status}");
-    }
-    #[cfg(not(unix))]
-    fs::copy(source, destination).expect("copy executable fixture");
+mod executable_fixture {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../test_support/executable_fixture.rs"
+    ));
 }
+use executable_fixture::install_executable;
 
 #[allow(dead_code)]
 mod cargo_test_artifacts {
@@ -267,11 +255,30 @@ fn an_unchanged_build_hits_in_the_launcher_without_starting_python() {
         )),
         "{hit}"
     );
+    let shown = run(&["build", "--progress", "off", "--headless", "app.py"]);
+    let quiet = run(&["build", "app.py", "-q"]);
+    assert_eq!(
+        starts(),
+        "NoRecord\n",
+        "what changes only printed text is not in the key"
+    );
+    assert!(shown.contains("(inputs unchanged)"), "{shown}");
+    assert_eq!(quiet, "", "a quiet hit prints nothing");
+    run(&["build", "app.py", "--progress=bogus"]);
+    assert_eq!(
+        starts(),
+        "NoRecord\nNoHandoff\n",
+        "a value the parser refuses gets no record: Python parses the request"
+    );
     run(&["build", "app.py", "--verbose"]);
-    assert_eq!(starts(), "NoRecord\nNoRecord\n", "argv is keyed");
+    assert_eq!(
+        starts(),
+        "NoRecord\nNoHandoff\nNoRecord\n",
+        "what selects the output is keyed"
+    );
     fs::write(&output, b"tampered").expect("tamper");
     run(&["build", "app.py"]);
-    assert_eq!(starts(), "NoRecord\nNoRecord\nOutputChanged\n");
+    assert_eq!(starts(), "NoRecord\nNoHandoff\nNoRecord\nOutputChanged\n");
     run(&["check", "app.py"]);
     assert_eq!(
         starts().lines().last(),

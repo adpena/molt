@@ -1,6 +1,7 @@
 # The compiler pipeline moves from Python to Rust
 
-Front-half order updated 2026-12-12. The integrator accepted the architecture on 2026-11-28. Public main
+The order of work is [the switch](#the-switch-adopted-2026-12-23), adopted 2026-12-23. It replaces the front-half order of
+2026-12-12. The integrator accepted the architecture on 2026-11-28. Public main
 `4fc623e19fcc` carries the admitted Rust discovery and binding reuse slice (HF-938).
 Public main `db23eff1b68d` carries opaque Rust callable
 operations through Python module and program assembly. Whole-module Rust lowering (HF-981) and
@@ -24,6 +25,10 @@ design reaches it; the discovery lane measured the floor above.
 
 ## Decision
 
+Under [the switch](#the-switch-adopted-2026-12-23) there is one cut. Item 1
+is the earlier plan and is history: move no query group before the switch.
+Item 2 describes the boundary that remains until the switch.
+
 1. **Choose the product cut from the work it eliminates.** A typed query owns
    a content-addressed answer such as an import selection, a binding,
    an effect summary or one definition's lowering. Move groups of queries
@@ -45,11 +50,9 @@ design reaches it; the discovery lane measured the floor above.
    one request per build naming the entry and target, and receives one content-addressed result
    artifact holding exactly the answers its unported code reads, generated from the one boundary
    schema and read lazily, so Python decodes only what it touches. No per-wave or per-module round
-   trips, and no answer crosses back into Rust. Develop the Rust driver (HF-982) alongside
-   the query producers. Move each command when it can send the native compiler a complete
-   typed request and consume its result. Remove the corresponding Python producer and wire
-   fields in the same change. Compare ordinary build wall, CPU and peak memory including
-   the boundary, with the five-import program and SQLGlot.
+   trips, and no answer crosses back into Rust. This boundary serves only the period before
+   [the switch](#the-switch-adopted-2026-12-23), which deletes it with every other crossing in one change.
+   No producer moves alone.
 3. **Parser: Ruff's `ruff_python_parser` and `ruff_python_ast`** (MIT), the parser Ruff, ty and
    Pyrefly share. They are not on crates.io: pin a git revision with provenance, apply the
    newest-release-at-least-7-days rule, and record the license notice. Parse acceptance must match
@@ -209,10 +212,10 @@ operations that capture a read across callbacks. The
 build's binding facts select the required captures. Python assembles
 declarations in the remaining Python scopes and lowers their closures,
 suspended functions and generated helpers.
-Each refused body carries its owner, its first refusal and the innermost
-statement or expression that met it. The callable publisher issues these
+Each refused body carries its owner, independent refusal sites and the
+origin of dependent and unexamined sites. The callable publisher issues these
 typed facts with the selected program revision after import settlement. The build
-diagnostics list the rows as `source_body_refusals` and count them by cause and
+diagnostics list the rows as `source_body_refusals` and count roots by cause and
 by cause and node class. Missing direct bodies are compiler errors.
 
 Discovery owns the constructor list in `syntax_node_classes!`. It distinguishes
@@ -495,8 +498,8 @@ None of them produces the typed, per-module, incremental design the targets need
 - **Self-hosting: compile the Python compiler with Molt.** Attractive later, but today the compiler
   uses Python outside the verified subset and Molt's generated code does not yet meet the C bar.
   Revisit when it does.
-- **Optimizing the Python implementation.** Kept only as bridge work that the Rust design reuses
-  (the discovery lane's typed premise questions, M1). The measured floor is still ~70 s.
+- **Optimizing the Python implementation.** Refused. The Python front end is frozen donor text,
+  and its discovery gets no more work. The measured floor was about 70 s.
 
 ## Open alternative: coarse stages with summaries
 
@@ -527,8 +530,11 @@ The corpus driver runs independent discovery operations in one source session. U
 Compare [hybrid incrementality](https://arxiv.org/abs/2002.06183), [Bazel workers](https://bazel.build/remote/persistent) (Apache-2.0) and [rustdoc](https://github.com/rust-lang/rust/blob/main/src/librustdoc/lib.rs) (MIT/Apache-2.0). No persistent result cache. Count direct live allocations separately from allocator churn and nested payloads.
 
 Baseline `41d9dfe873` has 197,063 authored Python lines in this boundary.
-The December 20 cutover is slipping. Completion requires every production
-row to have zero Python producers and no Python invocation from the driver.
+[The switch](#the-switch-adopted-2026-12-23) replaced the route-by-route cutover dated
+December 20. The order column below records that older plan. Read it as the
+remaining dependency of each stage, never as the order of work. Completion
+requires every production row to have zero Python producers and no Python
+invocation from the driver.
 The two native diagnostic cells do not cover packaging, extensions, JIT or
 Wasm. A percentage measures a timer interval, including nested Rust calls,
 never the share attributable to a language.
@@ -538,7 +544,7 @@ never the share attributable to a language.
 | Command and entry | 20,517 | 7,521 | 0.73 / 1.08 | 26.06 / 40.53 | 4. Rust ready launcher delegates misses to Python build resolution |
 | Discovery and graph | 10,980 | 49,235 | 42.71 / 94.81 | 4.58 / 17.14 | 1. Reuse the admitted declarations, retire the diagnostic callback and Python graph projections |
 | Module analysis | 27,713 | 192 | 0.04 / 0.02 | 0.05 / 0.14 | 2. Transfer namespace and closure readers with remaining Python body owners |
-| Lowering and integration | 46,947 | 11,611 | 8.20 / 2.54 | 16.38 / 8.22 | 2. The cold build missed all 109 lowering requests. Move complete modules into addressed bodies |
+| Lowering and integration | 46,947 | 11,611 | 8.20 / 2.54 | 16.38 / 8.22 | 2. The cold build missed all 109 Python worker lowering-cache requests. Move complete modules into addressed bodies |
 | Backend preparation | 7,111 | 3,447 | 1.10 / 0.95 | 5.88 / 20.32 | 3. Registry, code slots and cell proofs live in the driver |
 | Cache and dispatch | 9,902 | 13,597 | 0.20 / <0.01 | 0.40 / <0.01 | 4. The driver still transports and identifies compiled artifacts |
 | Held compilation | 0 | 186,848 | 46.37 / 0 | 38.88 / 0 | 3. Rust needs sealed bodies before global assembly for independent codegen |
@@ -554,12 +560,28 @@ The unassigned shares were 0.45 / 0.40% and 5.09 / 10.22% respectively.
 Both pairs matched the CPython oracle. The diagnostic ready build enters
 the compiler and differs from an ordinary launcher hit. SQLGlot discovery
 alone took 251.507 / 235.382 seconds, with zero assessment rounds and
-0 / 109 lowering hits out of 109 requests. Measure provider demand,
-binding closure and graph publication separately before changing reuse.
+0 / 109 Python worker cache hits out of 109 requests. These numbers are
+history. The solver replaces this discovery at the switch, and the old
+discovery gets no new measurement.
 
 The Rust corpus entry takes one filesystem policy and ordered entry selectors
 on stdin with `--corpus`. It emits one JSON line per program, distinguishing
-verified modules from partial and refused closures. The frontend stop is after
+partial and refused closures from failed checks and complete judgments.
+For each required stage, `not_examined` counts module occurrences that never
+entered it. Zero counts are omitted. A null map means no plan was available.
+Refused source leaves count as entering nothing. Stage counts use one occurrence
+per module per selector. Refusal groups count distinct module revisions across
+published selectors, including both provider and lowering refusals.
+Programs examined at a stage have entered it for every module occurrence.
+Unpublished programs remain in the selector total and have their own count,
+but contribute neither examined work nor refusal groups. A published selector
+without a plan counts as unknown. Source site counts remain independent. Reuse
+credits only the stages entered by that exact fragment. Only a
+complete closure with no diagnostics and no missing stage through image
+binding, sealing and judgment can contribute to `judged_complete`.
+The switch counts whole judged programs, currently zero because the route
+ends at verified fragments.
+The frontend stop is after
 the first lift. Optimization also runs each admitted fragment through the
 module pipeline. Neither constitutes a linked differential result. Compiler
 errors fail the run even when later programs finish. In `0e239b77` on
@@ -567,6 +589,132 @@ molt-linux, TirOp occupied 216 bytes. The initial fragment lift missed callee
 resolution and measured only 18/181 and 2/26 modules. Exclude these samples
 from allocation and layout decisions. Count the live operand and result
 buffers, boxes and their nested storage, excluding shared interners and churn.
+
+The cache denominator excludes timings tagged `rust_module_initializer`
+(`build_diagnostics.py::_frontend_lowering_cache_stats`). At the inventory
+base, `publish_module_initializers` also filtered declarations by shape.
+Since `db255dc740` the publication result decides ownership for eligible
+sources. The driver still requires registry and body-source rows and
+excludes support views and native owners. Both script and named entries
+consume discovery's spawn support role. It selects a guard on publishing
+the main alias, independent of the script's absent spec and package.
+HF-1186 tracks the precision of that support role.
+The corpus entry attempts planned modules directly. Compare ownership by
+module and admitted inputs before attributing a cache miss to a refusal.
+
+#### Assignment expressions (PEP 572)
+
+Evaluate the right operand once and keep its value alive across the store.
+Write the target through the same place as a statement assignment before
+the next operand runs. Yield the captured object even if releasing the old
+binding runs a finalizer that changes the target. Never reload the target.
+
+The symbol table records the destination at binding time. A lambda starts a function scope. A
+comprehension passes the write to its nearest enclosing non-comprehension
+scope, respecting global and nonlocal declarations. Iteration variables
+stay private. Reject rebinding one, assignment in an iterable, and escape
+to a class namespace from a comprehension during scope validation. A
+direct class-body assignment follows its declared storage. Record each
+crossed comprehension's destination and each nested write to module
+storage together. The scope graph consumes those destinations. Missing
+required owners refuse lowering. Namespace stability consumes the nested
+writes even when a callable or generator runs after initialization.
+
+At the initializer, use generated operation effects and receiver provenance
+to count both module attribute stores and item writes on the frame globals.
+A store to a separate dictionary cannot invalidate a module binding. An
+unknown key opens the namespace. A single store in the initializer cannot
+prove stability in the presence of a nested writer.
+
+Reuse the entered frame and ordinary capture and store operations from
+`6d2e70ab0b`. Avoid the Python visitor's separate alias emission, scan for
+comprehension cells and special routing for module writes. Compare object
+identity, effect order and binding visibility with pinned CPython, including
+a generator suspended between writes.
+
+A single store site can run repeatedly. The initializer publishes a
+once-only binding only if its store dominates normal returns and lies
+outside executable cycles. Preserve deletes and unknown writes through
+the same publication (HF-981, landed in `b92fb66daa` from donor `279bb63501`). Without that proof,
+on Linux ARM the first read after a module-level loop condition assigned
+a value returned the pending sentinel. Across four CPython 3.15.2
+differentials the entered-frame change alone passed three. Adding the
+initializer proof passed all four, including the original module loop.
+
+The storage differential uses CPython's public compile and disassembly
+interfaces for executable operands. For the per-block and binder comparison
+it reads `Symbol._Symbol__scope` from the pinned symtable implementation. This is a private
+field. It distinguishes the actual scope bits when a function named
+`top` would otherwise be treated as a module by Symbol.is_global().
+The frame layout gives each lexical binding a typed home. A comprehension
+borrows its enclosing frame's slot without becoming the enclosing variable.
+Compare ordered locals, cells and free variables against each physical code
+object. In CPython 3.15.2, `codegen_push_inlined_comprehension_locals`
+reserves save slots before the first iteration. A name already used as a
+global can still need a local slot. A nested function capturing that slot
+does not acquire it as a local. Likewise, `codegen_unwind_fblock_stack`
+can emit a cleanup on an early transfer before the next local is assigned.
+Record the first use in emission order, including that cleanup.
+
+A task publishes a cell once. Its saved local must stay a cell even while
+a captured target shadows a free variable. Replace the activation's free
+cell tuple at that point so the resumed body and frame observers read the
+same cells. The defining function keeps its original closure. Restore the
+saved local on normal and exceptional exit.
+
+The opcode comparison checks selection. To check emission, follow the
+prepared class mapping probe through the missing branch to the cell or
+global load and the join. A type parameter used in bases or keywords
+carries its cell from its own evaluator even inside another class.
+Execution also requires the provider graph to initialize successfully.
+
+#### Refusal census
+
+The admitted source tree and target drive one lowering traversal. The
+discovery grammar names the rejected syntax. Exhaustive Rust matches
+distinguish syntax from binding, layout and execution failures. Recover
+at statement and expression boundaries. A refused operand records its originating node.
+Visit remaining expressions in the enclosing lexical region once. A
+declaration can fail before opening its own frame. Report an unopened region once as `NOT_EXAMINED`, with its owner, span
+and count of unvisited statements and expressions. Restore lexical homes,
+inline targets, control regions and exception destinations on a failed
+scope exit before examining siblings. Discard speculative operations
+before publication.
+
+Each independent error is a `ROOT`, including an operation that detects
+its own failure after one of its operands refused. Only on refusal, follow
+the admitted program's SSA definitions to entered reads. One reverse
+graph belongs to the admitted source revision across initializer and
+callable queries. Every binding edge participates, including intermediate
+nodes the emitter never visits. The visit bit controls reporting. Writes replace
+old bindings, phi inputs join paths and definition captures feed nested
+entries. Report those uses and consuming parents as `DERIVED` with a
+direct link to the root. Count a root once per source site and cause across enclosing
+owners. Only roots contribute to coverage or live cause counters. The callable and module wires project the same origins.
+Both ordinary compilation and
+`--corpus` use that rule. The latter writes a summary to stderr after
+the per-program JSON lines. Each group counts distinct source sites,
+module revisions (module name and source digest) and selectors. The
+greedy order covers the most previously uncovered selectors with a root
+of that kind, breaking ties by first occurrence. It measures reach.
+A selector can need several fixes before it compiles. Report unavailable
+inputs, admission errors and compiler failures separately.
+
+Compare matched selectors, target, filesystem policy and compiler profile.
+Check accepted closures independently of refused ones. The lowering
+timer excludes discovery and serialization. A dropped independent sibling,
+a second root for a dependent read, a leaked operand, or admission of a
+previously refused body invalidates the measurement.
+
+The source-lowering refusal type does not yet cover the whole compiler.
+First unify `ParseRefusal` with `ProgramSourceRefusal` at source admission,
+preserving spans for invalid trees. Next join `RefusalKind` and `Decline`
+at the decision that owns each unsupported fact. Finally carry typed
+backend causes through `CodegenRefusal` in place of strings. Keep those
+outcomes separate from lowering coverage until their producers and
+readers share the typed projection.
+
+#### Corpus measurements
 
 Keep the optimization and frontend stops separate. Source activation depends
 on its literal argument lattice. Separating contextual arguments from the
@@ -582,7 +730,7 @@ benchmark answers took 20.518 s and matched `ce77ab92` outside timers
 and selectors. The benchmark baseline was 17.010 s. These are single
 observations, without a speedup claim for the benchmark corpus.
 
-| Corpus | Partial | Source refusals | Verified / reached module occurrences | Imported bodies reused | Discovery s | Optimization s |
+| Corpus | Partial | Source refusals | Verified / planned occurrences (before refused leaves counted) | Imported bodies reused | Discovery s | Optimization s |
 |---|---:|---:|---:|---:|---:|---:|
 | Differential | 3,544 | 3 | 27,571 / 153,750 | 22,390 | 1,545.720 | 194.517 |
 | Benchmark | 65 | 0 | 329 / 1,901 | 218 | 17.061 | 2.727 |
@@ -608,11 +756,13 @@ entries and send one request per shared policy.
 ```sh
 jq '{target_minor,target_sys_platform,filesystem,through:"frontend"}' revision.json |
   molt-backend --corpus > rows.jsonl
-jq -c '{index,selector,outcome,diagnostics,declines,timings}' rows.jsonl
+jq -c '{index,selector,outcome,reached,not_examined,diagnostics,declines,timings}' rows.jsonl
 ```
 
-Use `through: "optimization"` to obtain pass declines. Only a complete
-closure may proceed to a result comparison. Report execution separately.
+Use `through: "optimization"` to obtain pass declines. The current route ends at
+fragment verification, so even a clean closure reports partial. Compare
+stage work on those rows. Result comparison requires a judged image and
+a separate execution record.
 The provider interval includes demand solves. Propagation, initializer
 evaluation and local scans can be nested in those solves. Count an observed
 transfer once per demand fixpoint, even if it is visited on each round.
@@ -620,6 +770,191 @@ Only equal reads justify cross-program sharing. Never union two programs'
 writers or roots. Compare [semi-naive evaluation](https://arxiv.org/abs/2105.14435)
 and [rustc query validation](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation.html)
 (MIT/Apache-2.0).
+
+#### Native image measurements (HF-981, 2026-12-27)
+
+Compare the combined changes with `2bbfefff9e` on macOS arm64 using
+`release-fast` builds of `molt-backend --image`. Both read the same
+3.15.2 library and runtime callable inventory. Each process gets a fresh
+destination. Within each pair the helper starts with a fresh cache,
+runs unchanged and then changes a sibling's value from 42 to 47. A
+defining-scope closure then runs twice with that cache. Cache hits must
+report a cached object. Fresh compilations must identify the running
+compiler process. Compare object bytes and all other answer fields except
+timing and memory. The edit must change the object.
+
+The scanner, binding inventories, namespace summaries, value solver and module
+initializer now ask `CompilerImport::of` for the same generated binding.
+An eager, absolute member import can supply a runtime callable or an
+inert value directly. Activation writes the original destination. A
+registry import, including an actual import of the enclosing module,
+retains the ordinary lookup, parent-package and hook obligations.
+
+Keep acquiring a callable separate from invoking it. A callable can be
+discarded, passed on, invoked or escape to unseen code. Only activation
+creates the value. A call or escape demands the callable's runtime roots.
+The generated acquisition identities cover both source and native
+functions. The optional contract can also return `None` after a name
+arrives. This distinction is observable when fetching a provider would fail.
+
+The native helper build that imports the running module and a sibling
+reached six modules instead of seven. It emitted 102 functions instead
+of 113, 13,997 operations instead of 16,596 and 100 code slots instead
+of 111. The arm64 object shrank from 1,602,720 to 1,344,792 bytes.
+This comparison uses the native image request with a pinned runtime
+symbol inventory. It covers neither installer startup nor Wasm.
+
+Eight linked cases per build agreed with CPython 3.15.2, including both
+helper results, a computed literal import, a closure, an inline cell,
+a class-private name, sum and Fibonacci. The command above measures
+through object publication. Linking and execution were separate checks.
+An earlier comparison during concurrent builds gave cold medians of
+957 and 1,028 ms, unchanged 84 and 74 ms, edited 363 and 243 ms over
+nine pairs. A repeat balanced which build ran first across 16 pairs.
+Cold wall time went from 722 to 575 ms, unchanged from 71 to 65 ms and
+edited from 223 to 188 ms. The corresponding median child CPU times
+were 1,069 to 866 ms, 69 to 63 ms and 309 to 257 ms. The closure went
+from 303 to 262 ms and its repeat from 75 to 69 ms of wall time. The
+shared host precludes a release speed claim.
+
+After integrating direct assembly, a fresh comparison of `f858b106b5`
+with `3b719a199b` used 16 balanced pairs after warmup. This pair predates
+the final refinement of [forwarded arguments](discovery_value_flow.md#call-operands-and-provider-demand-hf-981-2026-12-27). The table gives medians in ms. All
+eight objects in each build matched their respective versions before the
+merge byte for byte. The four refusal probes also reproduced their
+respective answers, excluding timing and memory.
+
+| Native request | Wall before | Wall after | Child CPU before | Child CPU after |
+| --- | ---: | ---: | ---: | ---: |
+| Cold helper | 622.80 | 495.25 | 944.96 | 768.37 |
+| Same source, reused object | 54.61 | 50.45 | 52.64 | 48.64 |
+| Edited helper | 191.16 | 155.06 | 275.45 | 227.54 |
+| Closure after helper | 262.96 | 222.45 | 400.42 | 348.72 |
+| Repeated closure | 56.99 | 52.66 | 55.05 | 50.80 |
+
+The two larger probes still refused publication. `import functools` reached
+419 modules and the SQLGlot 30.24.0 pipeline reached 503. Their required
+diagnostics fell from 649 to 648 and 676 to 675. The one removed export
+diagnostic in both was at CPython's `doctest.py:228`. Passing a dictionary
+to `DocFileTest` had supplied the key spelling `package` as a possible
+module name. Restoring the aggregate input reproduced the diagnostic.
+The unresolved target at the same call remains. The regression
+`only_the_bound_keyword_value_can_name_the_import` requires the actual
+module and rejects both the key and an unrelated value in both work orders.
+Absent-name counts changed from 1,331 to 1,326 and 1,427 to 1,390.
+These are resolver candidates, separate from the required diagnostics.
+At matching cause, module and source span, the full traces added no sites.
+Besides the export change, they removed one open and one native observation
+per direct provider import at 46 and 47 sites respectively.
+
+Against `2bbfefff9e`, seven shuffled pairs per probe after warmup gave
+the following medians.
+The backend reports the highest stage peak in KiB. These times end at
+refusal. The installed CLI, linked Wasm and flagship execution goals remain
+open.
+
+| Probe | Wall time before and after | Peak KiB before and after |
+| --- | ---: | ---: |
+| `import functools` | 1,556 and 1,398 ms | 749,104 and 640,448 |
+| SQLGlot pipeline | 2,873 and 2,385 ms | 1,175,840 and 976,368 |
+
+#### Rust initializer ownership and image admission (HF-981, HF-1487, 2026-12-27)
+
+The Python driver can issue every module initializer to Rust while the
+standalone Rust compiler still refuses the same source. Measure both.
+
+* In the CLI test with the real frontend and a stand-in backend, the two
+  entry points shared five initializer digests. The hash-seed program had
+  seven Rust owners. In the `ChainMap` program the cold and warm builds
+  each had 388 Rust initializers and zero initializer source reparses.
+  No Python lowering cache observation exists for these inputs. Equal
+  digests establish identity. They do not show that lowering was skipped.
+* Start with the admitted `binary_image_closure.compile_modules` list.
+  Account for each module exactly once in the worker records. Subtract
+  the expected Python hits and misses to get the required Rust owners.
+  A missing transitive module can leave every frontend report consistent.
+  Even a matching total can hide an incorrect module count. Read the
+  original function records after assembly, including pruned bodies.
+  Match each Rust owner's initializer digest, body count and operation
+  count using only the headers and typed facts. Count all published
+  source functions separately. Python workers can contribute Rust
+  callables even on cache hits. A Python miss can add lowering work, so
+  initializer rows give a lower bound on Rust work in that case. With
+  no misses the lowering totals must agree exactly.
+* Check the final CLI cache result and the number of one-shot backend
+  invocations. A new entry must miss and dispatch once. An exact repeat
+  must hit and dispatch zero times, even under a different output name.
+  The mixed cases exercise Python cache hits with non-annotation future
+  imports. Compare the binary lease and streamed JSON byte for byte,
+  along with the payload digest and both cache keys. The large case has
+  12,888 functions and writes
+  2.40 GB of JSON and 1.75 GB of binary data per build. Compare one
+  representation at a time. The smaller cases retain all four byte
+  comparisons across hash seeds and worker counts.
+* With `molt-backend --image`, both `f858b106b5` and `413eae763e` produced
+  linked native programs for hello, the shared import and the hash-seed
+  source. Their stdout matched CPython 3.15.2 (`hello`, `42`, `18`).
+  The latter compiler admitted five, six and seven modules respectively.
+  This exercises direct native compilation. The installed driver and
+  linked Wasm still need separate qualification.
+
+On `413eae763e` the 419-module `ChainMap` image stopped at the same 648
+import refusals as `import functools`. All 648 also occur in the 503-module
+SQLGlot image, matching by cause, module and source span with multiplicity.
+SQLGlot adds 21 export and six target refusals.
+
+| Shared cause | Operations | Distinct source spans |
+| --- | ---: | ---: |
+| Relative package anchor | 553 | 405 |
+| Export | 57 | 57 |
+| Target | 38 | 38 |
+
+The first question at those 405 statements in 104 modules is which writes
+can change the package that resolves the import. A known child alone
+cannot answer it. In the [package write fixture](../../tests/harness/corpus/fixtures/discovery/package_store_pkg/first/entry.py),
+line 3 imports the same spelling throughout. With line 1 removed, present
+and removed again, CPython 3.15.2 printed `first`, `second`, `first`.
+The Rust image visited 9, 11 and 9 modules. It refused the anchor at
+line 3 each time and emitted no object.
+
+A smaller [solver test](../../runtime/molt-discovery/src/flow/solve/image.rs)
+uses an empty builtins module with only `globals` supplied. Both work
+orders request `first.leaf` in both versions. Only the version with the
+write reports a named `__package__` store at line 1 and requests
+`second.leaf`. The namespace remains open even without a store through
+an unknown key. Both versions report an unresolved anchor at the import
+on line 3. Compare names and source locations across edits because adding
+the store renumbers the import operation. A fresh solve after removing
+the write restored the original loaded modules and diagnostics.
+Incremental invalidation and linked execution remain unproved.
+
+One route to an unknown writer starts with an attribute request on the
+package. The loader has supplied a package name and the child can already
+be known. A missing member in a partial inventory still leaves native
+dispatch possible. Its unknown effects can expose the module registry,
+opening the cell that holds the package name. Distinguish a proven
+absence along the entire lookup chain from an unexamined member. Check
+other routes to the registry independently. A positive child or one
+complete descriptor table cannot rule out another writer.
+
+Derive [writer and premise facts in the solver](discovery_value_flow.md#the-four-kinds-are-not-all-reads)
+from loader initialization through reachable stores and native effects.
+Resolve cycles together. A consumer records the facts it actually used.
+If an edit leaves an answer unchanged, stop at that consumer. If it changes
+an import, revisit the affected bindings, bodies, objects and link inputs.
+Keep the source span and cause for an unknown writer. Never publish an
+object on that path. Check both work orders against a fresh solve and
+compare the linked output with CPython after each edit.
+
+Judge a representation by the work it removes across the whole build.
+A no-change hit should return the verified product before opening the
+graph. A leaf edit should read only the dependency columns it needs.
+On a cold build include the cost of constructing those columns, retained
+memory, bytes crossing process boundaries, link time and guest performance.
+Count full IR materializations separately from the test's byte comparisons.
+Recount refusals on all three images and name the last completed stage.
+The table counts import operations before judgment. Later stages can still
+expose additional root refusals.
 
 #### Corpus work and completeness
 
@@ -930,9 +1265,8 @@ not a replay of inlining or a record of all module transformations.
 (Apache-2.0) and [incremental computation with names](https://arxiv.org/abs/1503.07792)
 motivate one stream with stable work identities. Sampling alone cannot
 count exact duplicate solves. The translation validator now shares the
-pass reader. Existing `profile_hotspots` measures guard telemetry,
-`profile_source_extension_set` measures extension production and
-`profile_typing_lazy_once` measures lazy values. Python binding flow,
+pass reader. Existing `profile_hotspots` measures guard telemetry and
+`profile_source_extension_set` measures extension production. Python binding flow,
 source closure and frontend hot-pass scripts still measure live Python
 producers. Retire each with its producer. None read this Rust stream.
 
@@ -1024,7 +1358,8 @@ The held Rust graph removes work from discovery. Retiring the last production
 TIR-to-SimpleIR translation changes neither Python column. Whole-module
 production, source and command admission, typed function and runtime identity
 (HF-1086), the native driver and persisted dependency queries (HF-982) remain
-open. The December 20 completion date will slip. The target remains zero
+open. The December 20 completion date passed, and
+[the switch](#the-switch-adopted-2026-12-23) now sets the order. The target remains zero
 Python producers and the matched cold and ready throughput goals below.
 
 Before extending call binding, preserve activation and descriptor identity.
@@ -1167,7 +1502,7 @@ unrelated earlier name, resolving a previously absent provider, withdrawing
 that provider and refusing an invalid successor without invalidating readers
 of the last successful revision.
 
-Use the warm native stdlib partition as the first product cut.
+Under step 6 of [the order](#execution-and-acceptance), the warm native stdlib partition is the first reuse cut.
 `read_daemon_job_document` reads the addressed lease and shipped bodies, then
 pins resident bodies. `PreparedLinkSession` obtains link requirements from
 admitted declarations and symbolic dependencies while the resident wire stays
@@ -1328,7 +1663,323 @@ wait for that solve. This breaks the apparent cycle between HF-981 and HF-938.
 HF-900 supplies the namespace proof for this same graph. HF-908 measures the work
 the entire change removes from real builds.
 
+### The switch (adopted 2026-12-23)
+
+One switch replaces the route-by-route cutover (owner, 2026-12-23). This
+section governs the order of work. Where another section of this document
+states a different order, this section decides.
+
+**Contract.** In: a Python 3.15.2 program in the verified subset, the pinned
+stdlib sources and a target. Out: judged TIR for every unit, or the complete
+list of typed refusals. A panic is caught per unit and counted as
+`InternalFault`. That count must be zero. `InternalFault` is not built yet.
+
+**One path.** Rust owns source to sealed, judged TIR. A refusal is one closed
+Rust type. It travels as a poison value, so later stages still run and report
+their own refusals, each tagged ROOT or DERIVED. Lowering is typed by facts
+(callee proven, layout proven, range proven), never by a syntax name. The
+generic body of each operation comes from one semantics table
+(`op_kinds.toml`, extended) through one generator. A case keyed on a name or
+a shape must not type-check.
+
+**The donor is text.** `src/molt/frontend` and `src/molt/compiler_analysis`
+are frozen: lines may leave, none enter. `refuse_donor_growth` in
+`tools/landing_receipt.py` refuses one, generated files excepted. Section 4.4
+of the [landing design](landing_queue.md) owns where that check runs. Compare
+behaviour with CPython only, through the judge and through the built program.
+Never compare TIR shape with the donor. That comparison rewards a port. At
+the switch the donor moves to a tree outside the product and does not run.
+
+**Clean room.** One agent reads the donor and writes the sheet: contract,
+cases deleted, derived bound, representation, prior art and one experiment
+with its refutation limits. The implementer works from the sheet. A fresh
+reviewer with no context reads the sheet, then the code. `land --fast`
+refuses a compiler change without that recorded review. Main's settings deny
+Edit and Write on both donor trees. They do not deny Read. The adopted design also asks for a hook
+that denies the implementer reads of the donor tree. That hook does not
+exist yet.
+
+**Census.** The census (`--corpus`) is the work order. It has two columns.
+REFUSED lists the mechanisms with no correct body, ranked by set cover toward
+the flagship programs. ABOVE BAR lists the sites that are correct and miss
+the performance bar of `AGENTS.md` for what the site proves. The ABOVE BAR
+column is not built yet. The census must run as a gate while Python still
+ships. It is not wired into `tools/proof_plan.toml` yet. The generic body is
+itself a fallback that works. It removes the pressure unless ABOVE BAR gates
+the flagship.
+
+**Threshold.** The switch happens when hello and the flagship programs reach
+judged TIR with zero ROOT refusals. Publication (step 5) must also work for
+these programs, because the switch deletes the only other build path. A unit
+that stops early hides the refusals of later stages. Zero refusals at an
+earlier stage do not show readiness.
+
+**Residents.** The Python driver (HF-982), the runtime toolchain and the link
+step sequence work and decide no semantics. They stay in Python until a Rust
+orchestrator takes their sequencing. The adopted design requires a ledger row
+and an exit date for each. HF-982 is the driver's row, HF-1434 the runtime
+toolchain's and HF-1435 the link step's. No exit date is set, because that
+orchestrator has no design yet. The owner of whole-image binding names the
+exit dates. An open defect
+whose cause is in the Python driver waits for that replacement (owner,
+2026-12-23). It stays open as one ledger row whose ending event is the
+replacement. A wrong program result, a crash and a runtime or provider
+failure are fixed at once.
+
+**Before the switch.** Inventory the importers of the donor. The adopted
+design counts 256 files by grep, about 30 of them in `src/molt/cli`, plus
+generators and gates such as `tools/gen_protocol.py` and
+`tools/check_stdlib_intrinsics.py`. Each gets one outcome: owned by Rust
+output, deleted, or donor only. The source inventory, native package support
+and provider-cycle consumers are accounted for below. The full lowering
+and launcher census remains open.
+
+**Import consumers on protocol 65.** The CLI holds the source revision.
+The revision response carries its optional lowering plan directly. The
+revision number occurs once. Unresolved imports, outstanding provider
+queries and resolver context stay in Rust. The scheduler and its reuse
+check share one immutable plan with its original import inventories.
+Provider replacement cannot change the obligations in a retained plan.
+The backend reuses the admitted Ruff program or requests exactly the missing
+text. Its ordered answer binds each module, target, package and namespace
+premise. An unreadable source is an explicit per-source refusal for the cycle
+audit. A broken batch or a missing answer is a protocol error.
+
+* Rust owns source import sites, intrinsic reads and facade evidence. The CLI
+  completes star exports against the current providers. A source-only cache
+  entry cannot establish that a package or a member still exists.
+* Every source contributes namespace writes before filtering. A graph-wide
+  unknown writer absorbs the per-module keys, even on a package with children.
+  Only in that case can every module share the same scan view. Comparing all
+  3,039 views across the four pinned releases found no difference. For a
+  bounded writer each target still gets its own view. Other releases supply
+  their member reads without building unused writer graphs.
+* Native extension and external package support walk the same captured files
+  they hash, including dotted parents. Extension providers attest statements.
+  Native runtime roots also follow initializer calls. The provider audit uses the
+  initializer projection and retains line witnesses. Explicit lazy imports
+  stay in the package even without a read in the initializer. Relative
+  statements read globals at their execution point. An explicit package
+  operand uses ordinary name resolution, including class-local fallback.
+  Joined candidates keep possible files without authorizing a static call.
+  This projection cannot prove that a callback never runs.
+* A call can have a runtime obligation and still need files. A reaching
+  string and an exact package identify relative files. A known owner and
+  known members survive an open `fromlist`. They cannot close the site or
+  authorize static dispatch. A missing argument can take its default
+  only when no expansion can supply it. With an expanded fromlist a
+  dunder import may return the root or the named module. If several
+  importers reach a call, each signature contributes files to one
+  unresolved site. A class mapping can intercept an alias.
+  The reaching store supplies file candidates through alias assignments
+  and guarded member reads. An unconditional overwrite cuts off that path.
+  Relative star statements retain every reaching package for export
+  reads, even when the loader must select the owner at run time.
+  Independently joined names and packages do not establish a pairing. The lowering schedule observes both positive
+  and negative provider lookups independently of that site's obligations.
+  A relative call through the current globals uses the same package
+  observation in selection and scheduling. A known `*` still requires
+  reading the owner's exports when sibling operands are dynamic.
+  A package's initializer supplies possible files for this read. Only the
+  graph can prove exports against foreign writes. Direct and indirect
+  calls share the export reader. Indirect effects retain star owners
+  through a pending provider lookup and revisit them when a provider
+  arrives. A plain import does not activate the children. Provider-cycle
+  checks count the export read at the importing site and leave deferred
+  edges dormant. Only a demanded package star triggers the namespace
+  writer check over the captured sources. Unread owners, unknown exports
+  and possible external writes to `__all__` make the audit incomplete.
+* The cache publishes the same typed inventory on a hit and on a miss.
+  The classifier uses those sites directly. It holds graph-dependent
+  expansions separately and never writes them back to the source record.
+* The operation resolves source slots in request order. Projection shares
+  the syntax worker loop, reads immutable revisions and returns results in
+  request order. A singleton stays inline. Only the cycle audit requests
+  breadth-first declaration locations. Absence differs from an empty list.
+  The scope walk also collects star origins, eliminating a separate walk.
+* The Python owner queue, transfer wire and separate file record store are
+  retired. The Python import scanner survives as a differential donor. There
+  is no production import of it. This leaves semantic lowering and artifact
+  emission as separate switch obligations.
+
+On arm64 macOS against `ecde597ab0`, five new operations per workload
+through `SyntaxFactsTable.initialization_imports` gave the following medians.
+The inputs were a single batch of UTF-8 sources, CPython 3.12.16 on the
+host and 3.12 as target, with the compiler built before timing. File reads
+preceded timing. Immediate, deferred and statement results agreed for
+every module. The serial experiment omitted locations and predated the new
+star fields. It took slightly longer than main. These timings cover
+inventory alone.
+
+| Workload | Main | Serial candidate | Parallel candidate | Reply bytes, main → candidate |
+| --- | ---: | ---: | ---: | ---: |
+| Installed SQLGlot, 184 modules | 620.58 ms | 641.87 ms | 259.89 ms | 339,033 → 235,512 |
+| Molt stdlib overlay, 97 modules | 61.27 ms | 62.13 ms | 29.19 ms | 62,690 → 49,438 |
+
+On arm64 macOS against `493f46a5b3`, with compiler products already built,
+the 786-module classification on the reviewed source (`795eccc829`)
+took 1.879 → 0.413 s with empty records and
+0.995 → 0.173 s for the median of three warm repeats. The candidate sent
+98 sources in one inventory batch and none on each repeat. The ordinary
+syntax wave still admitted 782 sources on each run. The normalized status,
+intrinsic, facade and unresolved outputs agreed on all eight runs. Parent
+peak RSS across four calls went from 270,204,928 to 179,798,016 bytes.
+These figures exclude compiler construction and child RSS. They measure
+classification only. The full critical allowlist command took 24.20 → 3.51 s
+in one warm comparison, including process startup.
+
+**The switch itself** is one change. It deletes every crossing: the launcher's
+hand-off of a build miss to `python -m molt.cli`, the `--stdio` and daemon
+exchange in `src/molt/cli/syntax_facts.py`, the request that asks Python to
+diagnose a source Rust rejected, the `rust_owned_modules` routing predicate,
+the JSON projections and the donor's importers. No fallback stays on main.
+The owner ruled on 2026-12-23 to assume that nobody outside the team needs a
+working build in the red period.
+
+Open: the switch deletes the hand-off that starts the resident driver. Before
+the switch the owner of whole-image binding must state what starts a build
+miss. That owner names an image builder (admit, bind, seal, judge, publish)
+that the launcher calls. Two off-main experiments inform that work.
+At `340041a431`, the image prototype reaches native publication but does
+not feed bound answers back into bodies or judge the result. In the
+solver at `fdf31676d7`, `import_for` can return a cached module before
+checking whether the requester may see it. Replay both requester orders,
+including parent packages. Compare site refusals and effects as well as
+admitted modules. Reaching a resource limit must leave the run incomplete.
+The [solver replay](discovery_value_flow.md#work-order-and-import-diagnostics-hf-1445)
+also lost a relative import. Neither experiment establishes the launcher contract.
+
+**Risks.** Poison handling touches every pass. A fact can encode a case
+again under another name. A subtlety the donor handled can surface late,
+after the donor stopped running. The census, the fresh review and the
+CPython comparison are the checks for these three.
+
+**Verdict in the red period.** The set of programs judged correct never loses
+a member. No wrong result lands. Each landing shows work removed with
+counters: modules, bodies, crossings, wall time and peak memory, on a held-out
+workload as well.
+
+#### Entry bindings at the fragment boundary (HF-1509)
+
+The Rust corpus compiler retains the identity of each module-level callable
+when its body enters the function vector. It joins that identity to the
+stored value after decoration. Imported fragments need no such map. The
+initializer publisher and entry binder consume the same classified effects.
+The binder requires a successful write on every normal exit, at most once,
+with the earlier writes ordered before it. An open namespace, a possible
+writer or an uncertain final effect prevents selection. A conditional delete
+does not prove displacement. Capturing a type parameter changes argument
+custody even when the source signature looks ordinary.
+
+The binder borrows the ordered local and foreign writer names and searches
+each set directly. A finite foreign set includes escaped writes and keeps
+their sites for diagnostics. A computed key opens the target for this
+revision. Only a computed key can supply that witness. Entry binding then
+refuses selection for every name without enumerating escaped stores.
+Member and identity effects still apply. A new source revision can prove
+the set finite again.
+
+A candidate uses a fragment-local FunctionId. Only a verified fragment can
+report it. An empty table means the entry was examined and has no rows.
+A missing result means it was not verified. The whole-image solver must
+revalidate the writer set and translate the ID with the owning module before
+sealing. No candidate authorizes host dispatch. Keep the mixed publication
+refusal until the switch. Extending its metadata would create a second
+consumer and would leave the old discovery in the path.
+
+#### Reusing verified fragments and refusals
+
+One corpus invocation fixes the target, platform and pass selection.
+For each imported module, retain the last answer under its held source
+and full initializer context. A verified fragment keeps its bodies for the
+image consumer. Compute its storage counters and index nonempty declines
+once at verification. The profiler and the per-program report share that
+measurement. Building a TIR module now projects body names directly into
+the function table, without constructing a second vector of empty IR
+functions.
+
+A lowering refusal retains only its sites. Count those sites for every
+affected selector and keep the missing lift and verification stages.
+`reused` still counts successful modules. `timings.reused_refusals` counts
+avoided lowering attempts and `footprint_us` accounts for measurement
+separately from verification. Entry modules, invalid bodies and compiler
+faults cannot supply an import answer. A failed publication clears the
+retained set. The source fence still runs on every selector.
+
+For an entry, the key must also identify the **same revalidated graph**.
+A callable can lose eligibility when another module writes its name,
+without any change to its own source or initializer layout. The compiler
+retains a weak reference to the graph with the entry fragment. It can
+compare that identity only inside this invocation, after validating all
+providers and sources. Entry and import modes are distinct. Drop departed
+modules at selection, clear answers on a rejected or unassessed entry,
+and check the entire graph again at publication, including on hits.
+
+The Rust compiler reads admitted sources, namespace premises and typed
+delete sites directly. It needs the program-wide builtin writer analysis
+only for candidate own deletes. Only wire clients request scheduling
+closures and provider locations. On 2026-12-27 the CLI read the same
+65-module chain in a 151,740-byte response, down from 159,952 bytes on
+protocol 64. The remaining fields matched after removing the old wrapper
+and unused fields. Python still drives the installed build.
+
+On arm64 macOS, eleven alternating pairs of dev-fast processes compared
+`--corpus` to `12dca22ba9` with target 3.15. Each process read one request.
+Rows apart from timing and expected reuse counts and both summaries
+agreed. The table gives median process wall including startup, median
+selector time after the first, and median maximum resident memory.
+These measurements stop before image binding or emission.
+
+| Ordered file selectors | Wall ms before → after | Subsequent ms | Peak MiB |
+|---|---:|---:|---:|
+| Orders ETL ×12 through optimization | 1,856.3 → 183.4 | 152.899 → 1.096 | 33.11 → 33.34 |
+| Orders ETL ×12 through frontend | 87.0 → 34.5 | 5.876 → 1.101 | 24.77 → 24.67 |
+| Same entry and 64 imports ×12 through frontend | 78.1 → 72.0 | 2.355 → 1.797 | 32.36 → 32.23 |
+| 12 distinct entries over the same 64 imports | 152.6 → 148.1 | 9.035 → 8.677 | 33.67 → 33.39 |
+| Orders ETL, fib, dict comprehension and loop invariant shift twice | 54.7 → 55.1 | 2.691 → 2.704 | 25.41 → 25.52 |
+
+Orders ETL lowered once instead of twelve times. Its first optimized
+selector took 165.3 ms before and 165.2 ms after. The mixed run had no
+entry reuse and shows no speedup. An edit introducing an imported writer
+changed the entry from a callable candidate to dynamic dispatch. Removing
+that writer restored the candidate. The graph fence runs in both cases.
+
+On 2026-12-26, eleven alternating pairs of fresh dev-fast compiler
+processes each ran 30 different file selectors per workload. Excluding
+timings, all program rows and both census summaries matched `61dc9c612f`.
+With one refused import containing 30 conditional annotations, lowering
+calls fell from 61 to 32, median lowering time from 10.50 to 3.06 ms and
+retired instructions from 1.62 to 1.48 billion. Median process wall was
+90 vs 80 ms at 10 ms resolution. Importing `bench/pgo_training.py` took
+1.52 vs 1.50 billion instructions. The held-out eight-module mix took
+1.73 vs 1.72 billion and 100 ms both ways. Peak RSS differed by less than
+0.1 MiB on each. These are fragment qualification costs. The experiment
+says nothing about installed build speed or generated code quality.
+
+#### Namespace writes shared by lowering and publication
+
+Protocol 61 replaces the deferred-only field in each lowering row with
+`binding_writers`. The Rust resolver projects the union of deferred writes
+and the keys written through the initializer's namespace mapping. A computed
+writer with no key bound makes the answer unknown. An empty set proves no
+such writers. A read-only mapping lookup adds no writer. Mapping reach
+(`own_namespace_line`) still controls dictionary materialization. The
+discovery solver keeps the original ordered effects for source-order reads.
+
+The source catalog freezes the bound once. Name lowering and the host
+contract use that same set and the program's foreign-writer premise.
+A wildcard import or an open program premise (reflection, code rebinding
+or a frame-local writer) blocks direct host calls without a name-specific
+proof. Publication checks parameter custody even for these exclusions. The contract retains excluded symbols, so the linker can
+suppress stale public aliases. Its digest covers the decision. Adding a
+writer must withdraw the export, and removing it must restore the same
+answer as a clean build. Keep this invariant when the judged image replaces
+the current compiler. The contract consumes no fragment candidates.
+
 ### Execution and acceptance
+
+State on 2026-12-23: the route ends at verified fragments. The next work is
+step 3.
 
 1. **Produce bodies from the canonical tree.** Use lexical storage for every
    owner, preserve a callee across argument evaluation and bind from the resulting
@@ -1347,23 +1998,89 @@ the entire change removes from real builds.
    consumers. Keep the open-writer and unknown-owner cases conservative. Exercise
    PEP 562 cache reads from both sides of the module, rebinding, forwarded writes
    and a real builtin fold under the same revision.
-3. **Resolve the graph in waves.** A held resolver binds each import to its importer,
-   reach and provider. Feed it facts from the body, including argument flow and
-   string operations. A new binding can expose further imports. Publish only when
-   the source, filesystem observations and resolved graph still agree. Exercise
-   cold, retained and edited builds, including removal of a provider and replacement
-   at the same path. SQLGlot's computed dialect imports have to reach the actual
-   providers. An unresolved site requires a located diagnostic.
-4. **Replace the consumers together.** The normal build must consume the same
-   resolved graph and premise through stdio and the held session. Retire the
-   superseded Python graph production, premise replay and transport at that switch.
-   Bind every synchronous cell-free declaration to its published Rust body.
-   Keep generated code, suspension and closure counts separate. For each remaining owner explain where it left
-   the product path. Compare native and linked Wasm results with CPython, and
-   compare retired instructions and runtime calls on the receipt programs and
-   a held-out client. Measure cold, ready and edit work end to end.
+3. **Bind the whole image with one solve.** Steps 3 to 6 are the
+   integrator's order of 2026-12-23 under the adopted switch. The value-flow
+   solver is the stage after fragment verification. It binds what a fragment leaves open: imports,
+   globals, attributes and callees across modules. It hands on typed ids
+   (module, body ordinal, site), never spellings and never its own value
+   numbers. Its result is immutable, and one accessor answers every later
+   question, so a read can be recorded. It replaces the held resolver, its
+   waves and the demand loop. The old discovery gets no new diagnosis,
+   measurement or cache, and it ends at the switch. SQLGlot's computed dialect
+   imports have to reach the actual providers. An unresolved site requires a
+   located diagnostic, as a refusal of the one type.
+4. **Seal and judge.** Seal the bound image and run the judge on it. Hello's
+   judge output must equal CPython 3.15.2's. This is the first behaviour
+   verdict with no Python in it, and it is the unit the threshold counts.
+5. **Publish.** Hand the sealed image to the back ends and link. Build hello
+   with the donor imports forbidden, and state its exit code and first output
+   line. Compare native and linked Wasm results with CPython, and compare
+   retired instructions and runtime calls on the receipt programs and a
+   held-out client. Measure cold, ready and edit work end to end.
+6. **Add reuse to the same solver.** A sealed library layer and a per-program
+   delta are the solve with stored layers, not a second mechanism. They follow
+   the first judged program. Exercise cold, retained and edited builds,
+   including removal of a provider and replacement at the same path. A stored
+   fact records every process-state cell it read, an absent `sys.modules`
+   entry included. This extends the initializer rule in
+   `discovery_value_flow.md`, "Reuse stays monotone", to every stored fact:
+   the read below happens in a called function, not in an initializer.
+   Exercise two programs that answer one library read differently:
+   `dataclasses` reads `sys.modules.get('typing')`, so a program that never
+   loads `typing` and one that does must each get the right `ClassVar`
+   answer. The read happens when a class is decorated, not when
+   `dataclasses` is imported: decorate one class before `typing` loads and
+   one after.
 
-The schema for all four steps lives in `runtime/backend_protocol.toml` (version
+   **The release ships this library layer.** The owner approved shipped scan
+   summaries (the
+   [stdlib plan](../spec/areas/compat/plans/stdlib_lowering_plan.md), "Stdlib
+   summaries are a toolchain artifact") and raised the priority of the
+   library work (2026-12-18). To ship the compiled objects too is the
+   integrator's design of 2026-12-23. It has no critic record. An installed
+   Molt must not compile the standard library on the user's machine for its
+   first program. Each object carries the facts that its compilation
+   consulted. The link checks them and compiles again only the bodies whose
+   facts the program breaks.
+
+   No shipped layer is on main now. Main shipped stdlib source requests from
+   `5d3af87aa4` until `4f69625f3f` deleted them. The facts half was then built
+   twice, and neither landed. In the source layer of 2026-12-18 (design
+   `d2462c7152`, code up to `9922fa7148`, on `lane/reflected-demand`) a second
+   application opened, parsed and scanned no library file. Its library part
+   took 1.147 ms to map, validate and relocate, and 1.586 ms with selection
+   and demand (Darwin arm64, 149 forced occurrences, not the product). Its
+   product switch (`bf46055b98`) refused hello. The value-flow solver replaced
+   it: a program delta there takes 1.3 to 2.5 ms in memory, and the load of
+   the sealed state is not measured. Read the source layer as donor text.
+
+   The shipped objects half is not built. The local cache already reuses
+   library objects: a second program that imports `functools` compiled 0 of
+   12,875 library bodies. What remains is to ship the objects, so that a first
+   build compiles none ([discovery_value_flow.md](discovery_value_flow.md),
+   "The trace").
+
+   The baseline before the switch, not a removable amount: these are whole
+   phases on the path the switch deletes. Measured on main `1daaabffa3` (2026-12-24, ARM
+   guest under load, dev profile, Cranelift, tools built, run
+   `20261225T010750Z-e4f5f13f`): a tiny program reaches 388 modules and
+   1,133 standard-library units. Cold it takes 123.6 s: discovery 34.3,
+   lowering 10.3, code generation 72.3, link 2.1. Unchanged it takes 51.0 s:
+   discovery 29.5, lowering 9.9, code generation 4.5, link 1.9. After a
+   one-line edit it takes 54.5 s, of which discovery and lowering are 42.
+   In the unchanged and the edit run, code generation reuses 1,133 of 1,133
+   units. In this run discovery and
+   lowering cost almost as much unchanged as cold.
+   That run recorded build phases. A diagnostics request or `--verbose`
+   leaves the resident route that users get (`defer_link_policy` in
+   `src/molt/cli/build_pipeline.py`, HF-1436), so its unchanged and edit times
+   are not user times. In one run on main `edf1c4308e` (2026-12-23, ARM, run
+   `690d6395`) an edit of a program that imports `datetime` took 14.0 to
+   14.6 s and an edit of hello took 1.8 s. With `--verbose` the `datetime`
+   edit took about 47 s on the same day.
+
+The schema for the crossings that remain until the switch lives in
+`runtime/backend_protocol.toml` (version
 45 for source bodies and their tuple sites). Change the shape there and
 generate both language bindings
 and the daemon version together. The filesystem and namespace branches assigned
@@ -1371,6 +2088,9 @@ overlapping version numbers to different shapes. Importing a generated file from
 either branch would silently split the contract.
 
 ### Reuse of earlier work
+
+This subsection lists donors of the discovery that step 3 replaces. Read
+them as donor text for the solver. Do not extend that discovery.
 
 The discovery cut uses the resolver, import sites and publication fence
 from the work through `0c5b3f9c79`. The later work through `cc698cbd58`
@@ -1381,6 +2101,10 @@ protocol files. The separate fuzz workspace needs the filesystem dependencies
 from `671b2d1026` as well as the Python identity leaf.
 
 ### Filesystem and namespace publication
+
+Until the switch the Python driver supplies these inputs. After it the
+resident driver, and later the Rust orchestrator, supplies them. That
+orchestrator has no design yet.
 
 The driver supplies ordered roots, SDK membership, registry exports,
 admission policy and support roles. The Rust owner resolves entries and
@@ -1533,7 +2257,7 @@ order with the existing typed literal equality and publishes the
 source-site indices with the bodies. The application bootstrap installs
 the objects into interpreter-owned module slots. Nested functions read
 the defining source's slot, including after the initializer returns.
-The mixed Python and Rust emitters consume the same indices.
+Until the switch the mixed Python and Rust emitters consume the same indices.
 
 A tuple used just once as the immediate value of a module assignment
 or expression can stay at the use. A second equal site promotes both
@@ -1590,6 +2314,112 @@ unproved call keeps the original runtime protocol and exception edge.
 Binding resolves optional aliases before locations are sealed. Frames
 without a selected relocation retain the original encoded operations.
 This avoids rewalking a Python body or requesting a second lowering pass.
+
+#### Sheet: constants are image data (2026-12-23; for a fresh critic, no code)
+
+Second form. A critic read 7b39554597 and asked for twelve changes; this text has them.
+
+**End state.** A constant is an object the compiler writes into the object file. Loading it is an address. No code
+builds it, no cell guards it and no slot holds it. This holds for `str`, `bytes`, wide `int`, `float`, `complex`,
+constant slices, and every tuple and frozenset of constants, in library and user code, on every backend. The canonical
+objects (the empty `str`, the Latin-1 characters, the empty tuple) are among them, one of each for the process. It is stage B of
+[call_anatomy.md 4.9](foundation/call_anatomy.md) (HF-856, first slice of HF-673), and this sheet is its design.
+
+**Refuted if**, with every source wired, a program still runs one instruction to build a constant, or if the image costs
+more start-up time than the builders it removes.
+
+**Finding.** `molt_isolate_bootstrap` builds every constant tuple of every listed module before the program starts.
+No other program can reuse that function.
+
+| Fact (ARM; a `functools` user lists 388 modules) | Value |
+| --- | ---: |
+| Operations of the bootstrap at code generation | 34,874 (24,592 with `lane/partial-escape-line`) |
+| Time of `partial_escape` on it, before that lane | 31 to 46 s of each second build |
+| Start of hello, release: 388 modules / 5 modules | 59,332,017 / 41,869,761 instructions |
+| Bootstrap share of that, callees included | 20.1 M / 13.3 M (weak) |
+
+The last row is weak: callgrind gives some functions of these runs many times the program total, and I did not trace why.
+Its difference, 6.8 M, is the most the tuple constants of the wide program can cost. The other 10.7 M of the 17.5 M gap
+has no owner yet. **So the first step is to split both starts by phase.** If constants are not among the largest rows, the
+order of this work changes.
+
+**Why it can be data.** The header is 16 bytes: type number, count, flags, size class, auxiliary kind. It holds no
+pointer. The immortal count exists. A `str` keeps its text inline.
+
+**First, one of each per process.** Three facts of today make a shared object wrong, and they change before any image:
+
+1. *Hash secret.* `RuntimeState` owns `hash_secret`, and each isolate draws its own, while a `str` keeps its hash in the
+   object. A shared string would carry one isolate's hash into the dictionaries of another. The secret becomes one per
+   process, drawn once.
+2. *Canonical objects.* Each `RuntimeState` has its own slots for them. They become image objects, and the slots go.
+3. *Wide `int`.* Its digits sit in a Rust `BigInt`, in memory of its own. It gets a layout with the digits inline.
+
+**Design.**
+
+1. **One emitter.** `molt-codegen-abi` turns a constant into bytes plus the list of words that hold addresses. Its
+   layouts are the ones the runtime reads. No backend knows a layout. For each kind, a test compares the emitted bytes with
+   an object the runtime builds; the link checks `HEADER_LAYOUT_FINGERPRINT`.
+2. **The link step writes the region.** A compiled module lists its constants by content and refers to them by symbol. The
+   link step knows every module of the image, so it writes one region: each `str`, `bytes` and number once, each tuple once
+   for its source and slot. No object format has to merge duplicates.
+3. **One relocation form.** An address word needs 16 tag bits, and Mach-O's chained fixups keep 8. So the region does not
+   use the formats' own pointers. It holds offsets from its base, with the tag, and a bitmap of the words to adjust. One
+   loop adds the base at load, on every format. A WASM main module has a fixed base and runs no loop; a side module runs it.
+4. **Names.** Identifier-like strings must be the interned objects. The region carries a sorted index of them, and the
+   intern pool reads it before it adds a string. A dev build links the library as an image of its own: its index comes
+   first, and the application's region does not repeat a name the library has.
+5. **Frozensets.** A table of numbers has a fixed order. A table of strings depends on the secret, so its order is known
+   only at run time: the image holds the members, and the table is ordered at the first use. This is the one kind with
+   work left at run time, and the refuting measurement counts it.
+6. **What may change on an image object.** The hash word, the side-cache and ASCII bits, and the header bit that says a C
+   view exists. Nothing else: the count is immortal, the collector does not track it, and teardown clears none of its bits.
+   Today the shutdown of the intern pool clears `INTERNED` on immortal strings it does not own. That goes.
+7. **Readers.** A Rust body takes the address. The Python front end takes no new line, so
+   `molt_module_constant(slot, index)` stays for its bodies, over a table of addresses in the region. **It ends in the
+   change that deletes the last body the Python front end lowers.**
+
+**Deleted, when every source is wired.** `source_constants` and `emit_tuple_constants`; the `constants` argument of
+`application_entries::build` and its branches; `molt_module_constants_install` and its slots; the literal cells,
+`molt_literal_cell_fill`, the test at every literal load, and `StringLiteralCellReady` with its readers; the canonical
+slots of `RuntimeState`.
+
+**Slices.** Each one is this mechanism with fewer sources wired.
+
+1. One secret and one set of canonical objects per process.
+2. The emitter, the region, the name index, and the tuple constants with their members. It empties the bootstrap.
+3. Every `str`, `bytes` and wide `int` literal. It deletes the cells.
+4. Frozensets, code objects and other start-up data (HF-673).
+
+**What must stay true.**
+
+- *Identity.* One tuple for each slot of a source, as now. Interpreters share it. PEP 683 allows that for immortal
+  objects, and stage A already does it for literals.
+- *Collector.* CPython tracks a new tuple and untracks one that holds only atoms at a collection. A differential must
+  show what `gc.is_tracked` and `gc.get_objects` print for a constant tuple on 3.15.2.
+- *Isolates.* A lookup with an image string must work in a second isolate that started with another state.
+
+**The experiment before slice 2.** One region with a tuple that points at a string, on ELF, Mach-O and WASM, read by the
+runtime in two isolates. Then the region of the 388-module program: its address words, the size of the bitmap against the
+format's own relocations, the loop's instructions, the page faults and the wall time of the start. *Prediction:* the loop
+runs under 0.5 M instructions; the region adds fewer than 200 page faults. **It refutes the design if wall time rises.**
+
+**Predictions, weakly held.**
+
+- Slice 2: the bootstrap falls to under 60 operations, whatever the program lists. Hello with 388 modules runs 3 to 6 M
+  fewer instructions; 6.8 M is the ceiling.
+- Slice 2 saves 0.5 to 1.5 s of a 45 s second dev build. **It does not get that build under 40 s.** Discovery is the
+  row that can.
+- Slice 3: hello with 5 modules runs 1 to 3 M fewer instructions.
+
+**Rejected.** *Build at the first read* and *build in the initializer*: both keep code that builds a constant at run time,
+and slots to hold it. *The formats' own relocations*: Mach-O cannot hold the tag, and three forms would replace one.
+
+**Wider, for the same region.** Builtin classes, names, code objects and module tables are start-up data too (GraalVM's
+image heap). The phase split says whether they come before constants.
+
+**Proof.** Differentials against CPython 3.15.2 for identity: a default and a literal that share a tuple; two functions of
+one module; the same tuple in two modules; a module that runs again; two threads; an interned name against
+`sys.intern` of a computed string.
 
 ### Observed coverage
 
@@ -2327,13 +3157,14 @@ second resolver.
    interner would make the tree's numbers depend on interning order, so a
    resident tree could not be reused in the next build. Two types carry the
    two domains, and rustc refuses to compare them:
-   - `LocalSymbol(u32)`, one table per module. The table exists today:
-     `ModuleTable.names` (`cfg::Names`), filled by `module_table_with_scopes`
-     while it builds each scope's CFG, and immutable afterwards. That is
-     the boundary where every identifier, attribute and keyword selector of
-     the module is interned, once per occurrence. It becomes `LocalSymbol`
-     instead of `Id<Box<str>>`.
-   - `Symbol(u32)`, one domain per build. The catalog generator pre-seeds
+   - `LocalSymbol(u32)` belongs to its source table. Lexical analysis
+     records the mangled identifier once for the occurrence and reuses
+     its ID for definition, classification and storage. The CFG builder
+     fills a separate `ModuleTable.names` in evaluation order. A temporary
+     relocation owned by `cfg::ModuleGraphs` maps lexical IDs to graph IDs
+     on first use. Captures carry lexical IDs from their actual bindings.
+     An event's reported location alone cannot identify its variable.
+   - `Symbol(u32)`, one domain per build. The catalog generator reserves
      `[0, K)` with every catalogued spelling: builtin names, the member
      names of each catalog column, and the names the language fixes. Each
      is a generated constant (`sym::POP`, `sym::SUPER`,
@@ -2342,11 +3173,12 @@ second resolver.
      take ids from `K` in the build's join order. A change of `K` or of a
      catalog spelling changes the compiler fingerprint, which invalidates
      resident trees.
-   - The one conversion is the relocation. When a module joins a build,
-     the program interner maps the module's local table once: a
-     `Vec<Symbol>` indexed by `LocalSymbol`, one hash per distinct
-     spelling. Every later consumer converts by one array load. A
-     catalogued spelling relocates to its constant.
+   - On joining a module to a build, catalog IDs relocate to themselves.
+     Only the module's dynamic suffix needs a `Vec<Symbol>`, indexed by
+     local ID minus `K`. The generated `sym::SPELLINGS` defines the order
+     of a single lazy, immutable lookup index. A lookup can find a catalog
+     symbol before the module uses it. Only interning marks it as admitted
+     for that module's `spelled()` iterator.
    - Counters: `tree_intern` counts local interning calls and `build_join`
      counts program interner calls. Both appear in the build diagnostics.
      The demand solve holds no interner, so both stay unchanged while it
@@ -2356,16 +3188,20 @@ second resolver.
 2. **Resolution, once.** `ModuleTable.resolution` (`closed_world/resolved.rs`)
    is a column indexed by `NodeId`. It is a projection of the module's
    graphs: every read, write and delete event already carries the `Var`
-   that `cfg::var` resolved through the `ScopeTree`, and the column
-   classifies each event's var once. No consumer resolves a spelling again.
+   that `ScopeTree::resolve` projects from the occurrence, and the column
+   classifies the source occurrence. A class definition may also carry
+   multiple capture events with that node. The solver keeps them separate
+   by storage, lexical owner and symbol, including the global fallback
+   and a free cell of the same spelling. Inlined targets keep a lexical
+   identity even when the host lends them a physical frame slot.
    - `NotName`: no graph event names the node.
    - `NotEvaluated`: a name node no code evaluates: a string annotation
      (`from __future__ import annotations`), a type comment, or the target
-     of an annotation without a value. Every evaluated name has a storage,
-     so the column has no unresolved state.
+     of an annotation without a value. A missing lexical owner is
+     `UnresolvedOwner` and cannot authorize a global load.
    - `Local { owner, name }` and `Cell { owner, name }`: the owner is the
-     code object that holds the slot (`ScopeTree::cell_owner` follows
-     `nonlocal`). The slot number is the name's index in that owner's
+     code object that holds the slot. Symbol analysis follows `nonlocal`
+     once per lexical binding. The slot number is the name's index in that owner's
      `code_name_layout`, which lowering already builds per lowered owner and
      which covers the module code object too (`f0578f5d3d`). The column
      does not store slots: on SQLGlot (185 modules, 8,638 scopes) the
@@ -2439,17 +3275,15 @@ second resolver.
    writes into it. That is a solve output, so a certificate in the column
    before the solve would be circular. A parameter named `set` resolves
    to `Local`.
-4. **No `&str` names in analyses.** These functions take `Symbol` or
-   `Resolved` instead of a name string: in `namespace_summary`,
-   `builtin_at` (deleted), `scope_binds`, `mapping_read`, `exposes_writer`,
+4. **No `&str` names in analyses.** The remaining migration moves spelling
+   inputs to `Symbol` or `Resolved`. It covers `namespace_summary` functions
+   `builtin_at`, `mapping_read`, `exposes_writer`,
    `namespace_accessor`, `mapping_write_scope`, `star_hook_use`,
-   `binds_only_definitions`, `initializer_write`, `alias_keys` and the callee
-   of `visit_call`; in `string_set`, `module_binds` (deleted) and `builtin`;
-   in `closed_world/scope.rs`, `binds`, `enclosing_owner`, `cell_owner`,
-   `free_owner` and `storage`; in `closed_world/cfg.rs`, `var`, `read`,
-   `write` and `delete`; in `symtable.rs`, `flags`, `set_flags`, `contains`,
-   `remove`, `scope`, `lookup`, the `add_def` family, `members` and
-   `module_flags`; the `method` parameter in `call_shapes.rs` and
+   `binds_only_definitions`, `initializer_write` and the callee of `visit_call`.
+   It also covers `string_set` functions `module_binds` and `builtin`,
+   in `closed_world/cfg.rs`, `occurrence`, `read`,
+   `write` and `delete`. Other remaining boundaries include
+   `ModuleImports::members` in `symtable.rs`, the `method` parameter in `call_shapes.rs` and
    `builtin_shapes.rs`; and the generated `builtin_method_effect` and
    `builtin_identity`, which become arrays indexed by `Symbol`. The interner
    is the only string-to-id function, called once per identifier
@@ -2460,6 +3294,68 @@ second resolver.
    catalog code and no name table. One generated `FutureFeature` enum
    replaces the two `FUTURE_FEATURES` tables (`admission.rs:21`,
    `symtable.rs:533`).
+
+#### Lexical scope cost (HF-981, 2026-12-27)
+
+One insertion-ordered map per block holds the flags, count, scope and
+resolved access for each `LocalSymbol`. A hidden class-comprehension name
+retains access for its original occurrences. Detached annotations can
+have a declaration without a resolved scope. Spelling projections borrow
+the owning table. CPython's `Python/symtable.c` (PSF license) supplies the
+scope rules and the locked `indexmap` crate (MIT or Apache-2.0) preserves
+declaration order.
+
+The enclosing environment has a slot per symbol and an undo log. Each
+child sees exactly its ancestors' changes. A class can shadow a type
+parameter while leaving an enclosing variable visible to a method, so
+the two facts change independently. Returning restores only changed
+slots. This removes the product of parent width and sibling count from
+environment construction. Propagating actual free names, sorting new
+closure slots and producing spelling projections still cost work.
+
+On macOS arm64 against `bd5395f276`, five interleaved `release-fast`
+processes per arm after one warmup gave the following wall medians.
+`module_names_dump` includes parsing, scope analysis and output. The
+688 non-test files in the pinned 3.15.2 library went from 338 to 256 ms.
+The 3,598 differential sources went from 387 to 287 ms. Both output
+streams matched byte for byte. On a fresh-store `molt-backend --image`
+request for a local helper, binding went from 3.21 to 2.99 ms while
+total wall stayed at 201 ms. Object emission dominates this small case.
+These measurements leave installed CLI, edit and SQLGlot goals open.
+
+The [syntax comparisons](../../tests/test_molt_discovery_syntax.py) build
+only the features their examples need. `scopes_dump` reads the backend's
+production `NameOperation` decision without emitting code. The default
+build pulled in Cranelift and the native backend. Its Cargo invocation
+timed out at 300 s on Linux. On macOS arm64, omitting default features
+reduced the backend dependency graph from 212 distinct package names to
+120. Both builds produced the same 36,133,968 bytes over 4,857 sources.
+Keep the release-fast profile, source corpus and time limit fixed.
+
+#### Syntax storage and traversal (HF-981, 2026-12-27)
+
+Keep the tree's dense node arena and 32-bit child IDs. Store completed
+child lists as boxed slices. A growable list in a wide enum variant
+charges its capacity field to every node. Fixed lengths preserve direct
+indexing and avoid adding an indirection to the node itself. Building
+an initially unsized list can still require a final resize. The child
+arrays and nonempty strings still own separate allocations.
+
+On macOS arm64 with Rust 1.100, the node stride fell from 144 to 104
+bytes. The pinned 688 library files contain 842,458 nodes, saving
+32.1 MiB of aggregate node payload. Peak resident memory depends on
+which trees are live together. On the 419-module `functools` request,
+the median peak reported by the backend fell from 733 to 695 MiB
+after the lexical changes. Both versions refused the same 649 imports.
+
+Readers borrow the lists, including control-flow construction. The
+private-name visitor borrows a node exclusively while visiting its
+children and restores it in place. Annotation rewriting reuses its work
+stack. Across the 4,286 library and differential sources, all 1,860,999
+canonical nodes, positions, parents, definition names and import bindings
+matched the earlier projection. Median cumulative canonicalization fell
+from 113 to 36 ms across five runs per version after warmup, excluding
+parsing, symbol collection and output.
 
 #### Three kinds of spelled site
 
@@ -2540,12 +3436,15 @@ with no catalog row: callee 515 (exception classes 197, `int` 69, `bool` 45,
 
 #### Compile cost (owner: "1000x")
 
-- Per identifier occurrence: one local interner hash when the module
-  table is built. It replaces the repeated hashes and comparisons in the symtable, the scope
-  resolvers, `builtin_identity` and each `matches!`.
-- Per distinct spelling per module: one program interner hash when the
-  module joins a build. Per occurrence after that: one array load
-  through the relocation.
+- A dynamic lookup miss also probes the shared catalog. During graph
+  construction a matching lexical identifier requires interning only on
+  first graph use. Absent sites, changed canonical spellings and explicit
+  dictionary keys enter by spelling. Storage still follows the lexical
+  site. On the 4,286-source run this reduced graph interner calls from
+  923,006 to 155,332, preserving all 155,318 admitted names in order and
+  the complete sequence of blocks and events.
+- The build interns each distinct dynamic spelling once per module.
+  Subsequent uses resolve by the catalog identity or one array load.
 - Per name or attribute node: one 8-byte `Resolved`, written once.
 - Per call site: one load from `resolution`, one index into `ClassRow` or
   `MemberRow`, and one `physical_arguments` check. No string hash and no
@@ -2802,8 +3701,9 @@ closure.
 5. The Rust front end lowers `for` with a region marker and no release.
 
 Design B's slices touch `molt-discovery` (the interner, `scope.rs`, the
-class table). Design C's touch `molt-passes`, `molt-ir` and the Python
-front end. No file is in both, so the two interleave.
+class table). Design C's touch `molt-passes`, `molt-ir` and the Rust front
+end. The Python front end is frozen: no slice adds a line there. No file is
+in both, so the two interleave.
 
 #### Alternatives rejected
 
@@ -2815,6 +3715,532 @@ front end. No file is in both, so the two interleave.
   different op.
 - A verifier rule that rejects two releases of one root. It polices the
   defect after the fact; the type prevents it.
+
+## Text that a call evaluates (HF-1408, slice 1 built)
+
+Owner: w6. A fresh critic read this section on 2026-12-24: sound with ten named edits. They are in the text below.
+
+**Answer.** The build computes the text with a small pure evaluator in Rust, compiles it, and lists it at its call site. At run time the
+site compares the whole text. A hit runs the compiled body. A miss raises `NotImplementedError`. The evaluator is not trusted: if it is wrong,
+the program refuses. It cannot run a wrong body.
+
+**Why not the earlier shape.** Five pages kept the run-time compare, and the critics accepted it. They refused the producer each time.
+
+| Page | What it got wrong |
+| --- | --- |
+| v1 to v3: record library imports with CPython | The texts of a user's call are not in the record |
+| A compiled child runs the library (an earlier form, not landed) | It accepts a text on one call path only. The owner's rule is by site. It needs a build and a link for each text |
+| The prebuilt WASM evaluator | It needs a WASM engine in a native build. Its traps are a list of imports |
+| v4: an observed text at its site | No traps, no limits, no user calls |
+| v5: v4 with traps and a target child | A Linux host cannot run a Darwin child. The first child needs the text that it must produce. No system mechanism traps the clock |
+
+The common fault is an executor. An executor has a host, effects and a target. This page has none.
+
+### The object
+
+A text has two sources, and `s` is the call of `eval` or `exec`.
+
+1. **A literal at `s`.** `exec("def f(): ...", ns)` holds its text. The build compiles it and evaluates nothing. `s` can be in any module, also a user's.
+2. **A computed text.** `s` is in the pinned library.
+
+For the second, let `f` be the function that holds it. The text at `s` is `T(a, m)`: `a` is the
+arguments of `f`, and `m` is the state of the modules. `T` is a constant of the program at one call of `f` if each path that reaches `s` builds it from
+constant arguments and the literals of `f`. The build holds a finite set `E(s)` of texts.
+
+- **Safety holds for every `E(s)`.** A text in `E(s)` runs its own body. Any other text raises. So `E(s)` needs no proof, only its bodies do.
+- **Coverage depends on `E(s)`.** A missing text is a refusal that the build can name.
+
+So a *possible* callee is enough. `f = namedtuple; f("P", "x y")` works if discovery lists `namedtuple` as one callee among several.
+
+### The evaluator
+
+- **Input.** One function body from the pinned library capture, and arguments that are constants or displays of constants (`"x y"`, `["x", "y"]`, `("x",)`).
+  A body from a user module or a package is never input. A user module gives literals only. The capture decides this, not a name: a source has the origin `PinnedLibrary`
+  when its root is the pinned library, whose files are admitted by digest (`SourceOrigin` on `UnitEntry`). Every other source has the origin `Program`.
+- **One algebra.** `Results::expression` (`molt-discovery/src/facts/truth.rs`) already folds expressions over this tree, and `value.rs` owns the scalars. The new part is a
+  walker over statements that answers its `FactLookup` for names and calls. There is no second fold.
+- **One owner of string operations.** The kernels of `replace`, whitespace `split` and `isidentifier` are pure functions in `molt-obj-model`, beside the Unicode tables of the target. Both the
+  evaluator and the runtime call them, so build and run cannot disagree. This crate survives the switch. `join` and `startswith` are plain byte copies and compares. `%` is not moved
+  yet: the runtime's formatter works on objects. Until then a text made with `%` is unknown.
+- **Assumption.** An import alias and a builtin hold their initial value: `_sys.intern` is `sys.intern`, and `len` is `len`. A module can break this. Then the text differs, and the site refuses.
+- **Effects.** None can be written. A read of a mutable global, a class, a file, the clock, the environment, an address or the order of a set is *unknown*. So
+  no trap is needed, and the answer is the same on each host.
+- **An unknown test** follows both arms. An arm that always raises is dropped, because no text comes after it. This answers `_iskeyword(name)`, whose value
+  belongs to the initializer of `keyword`. A `try` follows its body and each handler.
+- **A call it does not know** gives *unknown* and empties each list or dict that it receives. A native whose effect row says "reads only" does not empty them.
+  These calls have a rule, and no other call does: `str`, `len`, `list`, `tuple`, `map` over `str` or `sys.intern`, `sys.intern`, `isinstance`, `type`, `enumerate`, and the string operations above. `reversed`,
+  `zip`, `dict`, `set` and `sorted` read their arguments and give *unknown*. "Reads only" is a column of this one table in the evaluator. HF-1445 owns the effects of all natives, and the
+  column goes when that table exists. The rules are typed ids. None names a library function.
+- **Limits.** 50,000 steps, 256 paths and 8 texts for each call. All paths of a call share the steps: each statement, each expression and each element that a construct visits is one, and so are 64 bytes of a text, paid before the text is made. Over a limit the call gives no text, and the build says so. `rename=True` doubts every field: three fields give 8 texts, four
+  give 16 and refuse.
+- **Admission is a fixed analysis.** It runs in discovery. No backend, profile or optimization level changes it.
+
+**Measured.** I wrote this evaluator as a scratch program and compared it with the texts that CPython 3.15.2 evaluated. That is the census below.
+
+### The census
+
+CPython 3.15.2, macOS arm64, `-I -S -B`: 702 library modules, top level and inside packages, each imported in a process of its own. 687 import. 313 evaluate a
+text: 3,189 calls, **336 texts**, six sites. `antigravity`, `this`, `idlelib`, `turtledemo`, tests and `__main__` files are left out. HF-1408 states 329 texts for 296 modules. I cannot
+repeat that count, because its module list was not kept. The same census on Linux gave 337 texts for 704 modules.
+
+| Site | Texts | Constant arguments | Class facts, not covered | Refused | Mapping |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `collections/__init__.py:447` | 40 | **35** | 5 | 0 | fresh |
+| `multiprocessing/managers.py:978` | 70 | **70** | 0 | 0 | fresh |
+| `multiprocessing/sharedctypes.py:158` | 2 | **2** | 0 | 0 | fresh |
+| `dataclasses.py:499` | 50 | 0 | 50 | 0 | a module's globals, own locals |
+| `turtle.py:268` | 60 | 0 | 0 | 60 | fresh |
+| `turtle.py:4080` | 114 | 0 | 0 | 114 | a module's globals |
+| **Sum** | **336** | **107** | **55** | **174** | |
+
+- **Constant arguments: the evaluator gave all 107, and each equals CPython's.** It gave one more, from a call that does not run at import.
+- They complete 188 of the 313 modules, and 74 of the 88 at the top level. `functools` (1 text), `typing` (1), `pickle` (1) and `traceback` (3) are complete.
+- **Class facts** are the field names of a class body: `NamedTuple` (4), `inspect.py:1649` (1) and dataclasses (50). **This design does not cover them.** Dataclasses have their own row (HF-1479) and get
+  their own design. The walker does not grow objects or methods for them.
+- **`turtle`:** `:268` reads the signatures of live methods. `:4080` stores into its module. One rule refuses the second: the mapping is a module's namespace.
+- `eval` inside a function that no constant call reaches (`inspect.py:2204`, `annotationlib.py:222`) has an empty `E(s)`. It refuses.
+
+### Identity
+
+- **Exactly that text:** the object's type is `str`, not a subclass, and its code points are equal in order and number. Surrogates count. No normalisation, no line-end change,
+  no strip. A digest may choose a candidate and never decides.
+- **The site:** the owning module's source digest, the code object that holds the call, and the start and end of the call. The runtime takes both from the caller's frame. A copy of
+  the call for `finally`, or in a spliced body, has the same position and reads the same table. A frame without a position has no site and refuses, and so does a call from native code, such as `map(eval, xs)`. The first
+  code step proves the position on each backend.
+- **The table.** One dict for each interpreter. The key is the caller's `co_filename`, the four numbers of the call's position, `eval` or `exec`, and the text. The dict compares the whole text.
+  The value is a code object, not a function, so each run makes a function over the globals of its call. The bootstrap installs the table before the application runs. A program with no text has no table.
+- **The body:** site, `eval` or `exec`, inherited `__future__` flags, optimization, Python release, target and text. It names no program, so `"x y"` compiles once and programs share it.
+  The table from a site to its texts belongs to the program.
+
+### The body and the mapping
+
+The compiled body is open. It assumes nothing about the mapping, and it takes the mapping as a parameter.
+
+- A global is read by name from the live mapping, then from the builtins that the function captured when it was made. No static cell, no slot, no bound builtin. The runtime
+  has this read: `molt_module_get_global` uses the globals of the active frame.
+- So `ns = {"len": lambda x: 7}; exec("def f(): return len(())", ns); ns["f"]()` gives 7. With an empty `__builtins__`, `len` raises `NameError`. A later `ns["t"] = g` is seen.
+- `eval` parses an expression after leading blanks. `exec` parses a suite. `co_filename` is `<string>`, the first line is 1, the name is `<lambda>`, and `__module__` is the
+  mapping's `__name__`, or `None` without one. A missing `__builtins__` is inserted. Each run makes new functions.
+- **Slice 1 admits** explicit globals in an exact dict, no locals and no closure. The dict must not be a module's namespace. The runtime marks these when it makes them
+  (`alloc_namespace_dict`), so the test is one load. A subclass of `dict` refuses, because its own methods can answer a read. HF-1296 is an open edge: a loader can run a module on a dict without the mark.
+- **The body owns no source constant.** A tuple of constants in a text is built at each use. CPython builds it once, so the identity of such a tuple differs. It is an open difference.
+- **Three things in a text are still a miss:** a `__future__` flag that the calling module gives, an `eval` or `exec` inside the text, and `from m import *`.
+- **A miss has a closed Rust type at each of its three deciders.** `MissCause`: discovery has no text for the call. `TextRefusal`: the compiler has no body for a text. `TextMiss`: the
+  running program refuses, and this gives the message of `NotImplementedError`. The three know different facts, so one enum for all would hold cases that its reader can never see. A build miss holds the span of the call.
+- **The site report** has one row for each site in the reached modules: the texts themselves, then each miss with its cause. A site is a call of `eval` or `exec`, or another read of one that the source
+  spells: an alias, an argument, `builtins.exec`, or `from builtins import exec`. A place that may give the builtin, and that nothing proves otherwise, has a row with the cause `Unproven`: a name that the module also binds, `exec` read from another owner, and the literal name in a call or a subscript, as in `getattr(builtins, "exec")`. A variable of a function has no row. A name that a program computes, as in `getattr(builtins, "ex" + "ec")`, is not in the report, and it refuses at run time. The same is true of three spellings: the literal kept in a variable, a loop or a container (`n = "exec"; getattr(builtins, n)`), the literal as a keyword argument, and `from other import exec` inside a function. The compiler writes the
+  rows to its log as `MOLT_BACKEND: text ...` when it seals a program. The daemon keeps that log. A compiler that runs without the daemon loses it. The Python driver also puts the rows in
+  `closed_world_binding_fallbacks`, only when build diagnostics are on.
+- **Open gap (HF-1408 item 5):** a text that is not valid Python must raise `SyntaxError`, as in CPython. Today it gets no body, so it is a miss and raises `NotImplementedError`. The fix waits for the target's own parser (HF-1416).
+
+### What the solver must know
+
+- **A source kind:** `Source = Module(ModuleId) | Text(TextId)`. A text has no module name, no module slot, no import entry and no initializer row. An invented name cannot be written.
+- **Reach:** the call of `f` with constant arguments adds texts to `E(s)`. If the body of `f` is live, so is each text in `E(s)`. The solve only adds. A text can import, call or
+  evaluate, so the loop runs until nothing is new.
+- **Entry state:** every global and every builtin of a text is unknown. Unwritten does not mean absent. This is the wrong answer that the third critic found.
+- **Result:** unknown, as today. The functions that the text makes are held from the start.
+- **Writes:** a text gives the same write rows as a module source. A store to its own globals reaches no module. The solver never learns a fact from the evaluator.
+- **Premises.** `_tuple_new(_cls, (x, y))` calls an unknown value. The result of `eval` is unknown today too, so I expect no new loss. This is not proved, and it is the number below.
+
+### Options
+
+| | A. Run the library: record, child, WASM | **B. Pure evaluator in discovery** | C. Build-time image heap |
+| --- | --- | --- | --- |
+| User `namedtuple("P", "x y")` | A child for each build | Yes | Runs user code |
+| Traps, target, host | Open in each page | None needed | Eight open conditions |
+| Texts of 336 | 336 recorded, with no user call | 107 | Not known |
+| A producer fault gives | A refusal | A refusal | A wrong program |
+| Kept after the switch | No | Yes | Yes |
+
+**I choose B.** C can later give the evaluator module state. The critic named three more. The judge over TIR before bind is one semantics and the possible successor; today it refuses an unknown, has no
+mutable list and runs after the seal. Constant propagation in the solver needs list state and must not depend on work order. Texts stored by argument miss user calls. A fourth option, one text with holes for the names, is outside the owner's limits.
+
+### First slice
+
+The code object that holds the site is a fact of the capture, so slice 1 has no name of a function in it. `namedtuple` is its acceptance. `managers` and `sharedctypes` make their texts with `%` and follow when that kernel is shared.
+
+| Step | Stage of [the switch](#the-switch-adopted-2026-12-23) | After the switch |
+| --- | --- | --- |
+| 1. The evaluator over the canonical tree. **Built** (`closed_world/evaluated_text.rs`, `facts/text.rs`), without `%` | 1, bodies | Stays |
+| 2. The open body and the two parse modes. **Built** (`source_bodies/module_initializer/text.rs`) | 1, bodies | Stays |
+| 3. `eval`, `exec`, the table and the typed refusal in the runtime. **Built: the refusal** (`builtins/functions/text_calls.rs`). **Built: the table** | Runtime | Stays |
+| 4a. `Source`, its identity, its reach and its entry state, defined once as the solver's input type. **Built** (`SourceIdentity`, `UnitEntry::PassedGlobals`) | 3, bind | Stays |
+| 4b. A thin adapter from that type to today's discovery and its wire row. **Built** (`closed_world/program_texts.rs`, `admit_texts` in `owner_scans/program/filesystem.rs`) | 3, bind | **Deleted at the switch** |
+
+**Must run,** native and WASM, equal to CPython 3.15.2: `namedtuple("P", "x y")` inside a function, with `["x", "y"]`, with one field, with none; an `lru_cache` program that prints `cache_info()`;
+`import traceback`; the `len` program, whose text is a literal at the call.
+**Must refuse:** `namedtuple("P", input())`; a compiled text at another site; a `str` subclass; a module's `globals()`.
+
+**One predicted number: 0** modules lose a namespace premise in `import functools` against the same build with the site refused. The run also states how many premises the refused build holds, because
+0 of 0 proves nothing. A control text, `__import__("sys").modules["math"].__dict__.update(pwn=1)`, must take the premise of `math`. One other lost premise refutes step 4, and I stop. The number of text
+bodies comes from Molt's own module set, which is larger than CPython's: I count it in the refused build first and predict it before the run.
+
+**Measured, 2026-12-24,** native ARM, release guest build, 3.15.2, this lane at `c1eac914df` (run `eaa11744`) against the base `8b1025f910` (run `90a3e100`). One digest covers the premise rows of all modules.
+
+| Program | Modules | Closed, base | Closed, lane | Digest |
+| --- | ---: | ---: | ---: | --- |
+| hello | 5 | 5 | 5 | equal |
+| `math` | 7 | 7 | 7 | equal |
+| `math` and `exec("x = 1", {})` | 7 | 7 | 7 | equal |
+| `math` and the control text | 7, then 388 | 7 | **0** | differs, as it must |
+| `functools` | 388 | 0 | 0 | equal |
+
+- The prediction holds: 0 lost. But `functools` holds 0 closed modules in the base too (first writer `_py_warnings:433`), so for `functools` it is 0 of 0. The third row is the proof: a text costs no premise.
+- The control text calls `__import__`, which no text knows. So it also reaches each module that the program could import: 7 modules become 388.
+- **Text count:** the 388 modules hold 32 texts for `collections:447`. 34 other sites have none. Each says why in the report.
+- **Size:** hello is 11,950,272 bytes, and 11,952,832 in the base. One literal text adds 5,888 bytes to the `math` program.
+- **Speed** (run `779e9f8d`, best of nine loops, two processes each):
+
+| One iteration | Molt | CPython 3.15.2 |
+| --- | ---: | ---: |
+| `eval` of a literal text, a hit | 1,449 and 1,451 ns | 4,423 and 4,495 ns |
+| `P(1, 2)`, `P` from `namedtuple` | 692 and 658 ns | 75 and 74 ns |
+| `H(1, 2)`, the same `__new__` written by hand | 673 and 675 ns | 74 and 76 ns |
+
+- **One kill line is crossed:** `P(1, 2)` is about 9 times slower than CPython. The text is not the cause, because `H` holds no text and costs the same. The cost belongs to
+  each call of a tuple subclass (HF-1489), and stays open.
+- **A hit still allocates** a string for the mode, a tuple of seven for the key, and a function. The target is one hash and one compare, with no allocation before the body runs. HF-1408 holds this.
+- **Build time of a `functools` program: not decided.** The `module_graph` phase, which holds the solve, took 15.2 to 26.8 s in the lane (two runs) and 17.8 to 28.8 s in main
+  `9ab9947d76` (four runs), five warm builds in each run. The lane shows no loss, but the shared guest moves more than the limit of 5 %. A count of solver work must decide it, not a clock.
+
+**Kill lines:** more than 0 bytes in hello, 1 s of cold build or 5 % of solve time for `functools`, 5 µs for a hit in release, or `P(1, 2)` slower than CPython 3.15.2.
+
+### Open
+
+1. **Decided by the integrator, 2026-12-24:** step 4b may touch today's discovery, and only 4b. HF-1408 stays open after slice 1 until the owner decides otherwise.
+2. **For the owner:** the words of contract 0216, section 4, and the pages that state the old rule. The answers of 2026-12-23 give the rule, and not the text.
+3. **For the owner:** a literal that a program passes to its own function, as in `def run(source): exec(source, {})`. The build would have to evaluate the program's function. Today the site refuses, and the report says `ProgramFunction`.
+4. **Still refused after slice 1:** fields that a program computes, `rename=True` with more than three fields, `NamedTuple` classes, and dataclasses of the library (HF-1479).
+5. **Not checked:** LLVM, the JIT, x86, the census on Linux and WASM, and a real application. `typing` and `traceback` have
+   other stops (`_typing`, `_sre`, HF-1350) that this page does not remove.
+
+**End state, after the compare.** A call whose text arguments are build-time constants is specialized at build. The program then builds no text at run time, and the code that
+builds the text is shaken out. The compare stays as the fallback for every other call. Slice 1 has no code for this.
+
+**A text that is not valid Python.** It raises `NotImplementedError` today, where CPython raises `SyntaxError`. The runtime's parser cannot decide this: its grammar is older than the
+targets, so it also rejects valid text (HF-1416). When that parser is the target's own, a miss is parsed after the compare, and an invalid text raises `SyntaxError`.
+
+## A class that the library completes (HF-1479, design)
+
+Owner: w2, 2026-12-26. Three critics read this page. Their changes are in the text.
+**The contract is final:** contract 0216, "Source texts that the build compiled", at c73d88753a.
+
+**Answer.** The build runs what the pinned library does to a class statement, in the judge, on the TIR of the library itself. At each call of `exec` it
+keeps the text, compiles it, and runs on to the end of the statement. Each text becomes an ordinary compiled body. The program compares the whole text before it uses the body. The solver owns each fact about the class. Nothing here names `dataclass`.
+
+The boxed judge (`runtime/molt-runtime/src/tir_reference.rs`) holds real objects and calls the runtime's own entry for each native operation.
+
+### Why a data class is slow, or fails
+
+| # | Cause | Evidence | Who removes it |
+| ---: | --- | --- | --- |
+| 1 | `import dataclasses` does not finish. `_ast` imports its names from `ast`, and `ast` imports `_ast` | ARM, native, 3.15.2, run d93c64c4 on 3c9cfaed72, 2026-12-23: `ImportError` for `AST` | HF-1336, on `lane/native-typing-ast-3` |
+| 2 | The library calls `exec` on a text made from the fields. The globals belong to a module, and the locals are separate. The runtime refuses both, and the build has no text | Read, not run | Slices 2, 4 and 5 |
+| 3 | The constructor site refuses a data class by name (`visitors/classes.py:196`), and each decorated class | `call_anatomy.md` 4.5 | The solver |
+| 4 | The Rust bodies lack the class facts that the fast path needs | HF-1188. Whole programs, 2026-12-17, macOS arm64, Cranelift, lowered by Python and then by Rust: `bench_attr_access` 124.2 M to 617.5 M instructions, `bench_class_hierarchy` 5.49 G to 13.93 G | The solver |
+
+The numbers of 2026-12-17 compare two trees of that day. Main today is not measured, and no run of a data class of the library exists, because of cause 1.
+
+### The clients
+
+A class statement ends with calls: `metaclass(name, bases, namespace)`, then each decorator. A client is a call that can reach a call of `exec` or `eval` whose text is not a literal. The build looks for that, and for no name.
+
+| Client | Pinned Lib | `src/molt` | Texts of a class |
+| --- | ---: | ---: | --- |
+| `dataclass` | 36 | 788 | 3.12: one for each method (`dataclasses.py:473`). A plain class has 3, and a frozen ordered class has 10. From 3.13: one |
+| `typing.NamedTuple`, as a base | 4 | 59 | One, through `namedtuple` |
+| `Enum`, `_simple_enum`, `total_ordering`, `ABCMeta` | 56 | 126 | None. They belong to the solver alone |
+
+I counted the sources with a parser, by name. 30 of 613 Lib files do not parse under 3.12. `src/molt` is Molt's own compiler, so 788 says nothing about applications. Before slice 5, count the shapes of "What a stand-in gets wrong" over the pinned program corpus.
+
+### The request
+
+The front end lowers the class statement to one TIR body, with the lowering that the program's own class body uses. The judge runs that body. No other evaluator exists: not for `field(...)`, not for an annotation, not for an option. Two substitutions come first:
+
+- **A stand-in replaces each expression that is not library-only, and nothing around it.** `field(default=load(PATH))` keeps the call of `field` and gets one stand-in. `list[G[int]]` with a user class `G` keeps `list[...]`.
+- **Each function of the class body is empty.** A library decorator on it still runs: `property`, `cached_property`, `abstractmethod`.
+
+**When a name is known.** All five must hold. Else the name is a stand-in.
+
+1. It has one binding in its module, and that binding comes before the class statement runs. An alias of `ClassVar` that is bound after the class is not known.
+2. The binding is a constant, a library-only expression, or an import that ends in the library. The build follows an import through modules of the program while each link has one binding: `from compat import CV` works.
+3. A mutable object is known only if each use of it is a read. After `KW["kw_only"] = True`, `KW` is unknown.
+4. A module-level `if` on `TYPE_CHECKING` or `sys.version_info` is decided. For a `try` around an import, the judge runs the import. If it ends for the target, the first arm is decided. Else the name is unknown: `curses` is in the pinned library, and `_curses` is not on Windows.
+5. A base is known only if it is a class statement with one binding, and the build sees no store into it from outside, such as `B.x = 5`.
+
+An unknown option of the decorator, or an unknown base, ends the request with `UnknownValue`.
+
+**What a stand-in answers.** In a type position it is a new empty class. In a value position it answers identity, `isinstance`, its class and its hash. Each other question stops the operation that asks:
+
+- Inside an expression, that operation gives a stand-in. A failed call of the library on a stand-in does the same.
+- Inside the decorator, the request ends with `UnknownValue`. The library asks for the truth of `init=`, `repr=`, `hash=`, `compare=` and `kw_only=`, so an unknown one is never guessed.
+- `repr` and format give a real string with a mark in it: the digest of the request and a number. If the text at `exec` holds a mark, the request ends with `UnknownValue`.
+- `MappingProxyType(metadata)` only asks for a mapping. An unknown one has no entries.
+
+**What a stand-in gets wrong.** Each case gives a text that can differ. The program then compares, and refuses. The report names each class and the line of the code that can change it, as a row `MayDiffer`:
+
+| The program's code | The real library | The build takes |
+| --- | --- | --- |
+| A default whose class has `__set_name__`, which can delete the attribute | No default | A default |
+| A metaclass, a base with `__init_subclass__`, or a decorator below the library's | The changed class | The class as the statement states it |
+| A default that a function of the program returns: it can be a `Field` | The options of that `Field` | A plain default |
+
+A default whose class has `__get__` ends the request with `UnknownValue`, because the library reads it through the class. If the build cannot see the class of a default, the row is `MayDiffer`. The row goes when the solver shows that the code stores nothing in the class.
+
+A library error before `exec`, as for `x: list = []`, needs no report. The program runs the same library code and raises the same `ValueError`.
+
+**Annotations.** The input holds the annotation *expressions*, not their names. With `from __future__ import annotations` each one is a string. The library runs its regular expression on it and looks the name up in the module of the class, so the build makes that module object by the same rules. This path needs `re`, `_sre` (HF-1350) and `functools`. 784 of the 788 classes of `src/molt` take it.
+
+**The module of a text is the one that the library selected in the judge.** `__module__ = "pkg"` in a class body moves the globals to `pkg`. If the judge does not hold that module, the request ends with `UnknownModule`.
+
+**A base ends first.** A request runs the request of each user base to its end, `_add_slots` included, with its text compiled. `_add_slots` removes class attributes, so a base that stops at `exec` gives a wrong subclass.
+
+### The judge
+
+| # | Subject | Today | Needed |
+| ---: | --- | --- | --- |
+| 1 | Unknown values | Each word is a real object | A class of object whose operations stop the request or the expression |
+| 2 | Before the seal | It runs a closed document | A second document that holds only the library. It seals first. No program body is in it |
+| 3 | Entry | It starts at the main module and ends at exit | Run the initializers, then take requests. Each request starts from the state after the initializers |
+| 4 | The call of `exec` or `eval` | The runtime refuses a text that has no body | The front end compiles the text, and the body joins the end of the function table. `Program` borrows a fixed table today |
+| 5 | Where it lives | `#[cfg(test)]` in `molt-runtime`, with test hooks in `object/mod.rs`, `module_table.rs`, `frames/activation.rs` and `lifecycle.rs` | A build of the runtime with these hooks that the compiler can start. The product runtime keeps none |
+| 6 | The machine, identity, the target, the budget | 1,000,000 steps and 16 nested callbacks | See below |
+
+**The machine is one more effect in the vocabulary of HF-1445 (`runtime_abi.toml`).** An operation that touches a file, a process, the network, the environment, the clock or the random source does not run in the judge. So does an operation that can block, such as a wait on a lock, and one that starts a thread. A native with no statement counts as one that touches.
+
+| Who reaches the operation | Result |
+| --- | --- |
+| An expression of the class statement, also deep inside a library function that it calls | The innermost expression of the program that holds the operation becomes a stand-in. `field(default=time.time(), init=False)` keeps `field` and `init=False` |
+| The initializer of a library module, at the start or in a request | A read gives a marked value, and the initializer goes on. `logging` reads the clock at import (`time.time` on 3.12, `time.time_ns` from 3.13). If it cannot go on, the name of the module becomes a stand-in, and `ClassVar[...]` around it stays |
+| The library, for its own work on the class: from the call of the decorator, the metaclass or `__set_name__` to its end | The request ends with `Machine` |
+
+**Identity, hash and order.** The judge gives one answer to `id`, to a hash and to the order of a set, and each run of the program can give another. `id` and the default hash are a serial number, and strings hash with a fixed seed. The result carries a mark:
+
+- a hash, an `id`, and each value computed from one;
+- a sequence or a dict that a walk over a set made, or a sort by a marked key, for its order.
+
+`len`, `in` and the set operations remove the mark of an order on the set itself and on a full copy of it. `sorted` without a key removes it for strings and numbers only, because frozensets have no total order. Every other operation makes a marked value of a marked order: `list(s)[:1]`, `enumerate(s)`, `"".join(s)`, `min(s, key=len)`, `next(iter(s))`, `s.pop()`. The library may branch on a marked value for its own work: `inspect.unwrap` keeps `id` values in a dict for each class with `slots=True`. **If a mark reaches the text, or a branch or an order inside an expression of the program, the request ends with `RunDependent`,** with one row in the report.
+
+So `sorted(names, key=hash)` and `field(kw_only=hash("a") % 2 == 0)` refuse. `field(default=repr(object()))` stays, because the text does not hold the digits.
+
+**What the library does with a set of the program.** `namedtuple("P", {"a", "b"})` and `make_dataclass("M", {("a", int), ("b", int)})` walk it, and the order reaches the text: `RunDependent`. `__slots__ = {"a", "b"}` in a base only answers `in`, so the texts stay equal.
+
+**The target.** The judge answers for the target, not for its host. `field(repr=sys.maxsize > 2**32)`, built for wasm32, is False.
+
+| Host fact | Who answers |
+| --- | --- |
+| Platform and version: `sys.platform`, `sys.version_info`, `sys.implementation`, `sys.byteorder`, `sys.builtin_module_names`, `os.name` | The target record of the program's own build |
+| Widths: `sys.maxsize`, `sys.hash_info`, `sys.float_info`, `sys.int_info`, native sizes in `struct`, `array` and `ctypes`, the hash of a number | The same record |
+| Facts of the running program: `sys.argv`, `sys.path`, `sys.executable`, `sys.flags`, the encoding, the locale, the number of processors | Nobody. They are reads of the machine |
+
+A native that needs a host fact with no answer in the record counts as one that touches the machine. A missing row costs a text and never gives the host's answer.
+
+**Budget.** One request has 1,000,000 steps. A native is charged by the size of its result before it runs, so `list(range(10**9))` ends as `Steps`. The memory of a child has a cap with the same cause. The result of `sum(range(10**12))` is small and the call runs for hours, so a child also has a limit on processor time, with the cause `Time`: 100 times what a full step budget takes in slice 3. **`Time` stops the build with an error that names the class.** The speed of a machine must not decide what a program does. `Steps` in an expression replaces the innermost expression, as for the machine. The initializers have a budget of their own: they need about 200,000 to 240,000 bytecodes, and one bytecode can be five steps.
+
+**The start state** holds `re`, `dataclasses`, `typing` and `inspect`. The initializers run with no variables, no arguments, an empty `sys.path` and isolated `sys.flags`.
+
+**One parent process runs the initializers, and each request runs in a child made by `fork`.** The build starts the parent at the first request that has no kept answer. Its input is a pipe from the build. When the build ends, the pipe closes and the parent ends. The parent has one thread. Windows has no `fork`: there each request runs the initializers.
+
+### The cost
+
+CPython bytecodes, `-I -S -B`, macOS arm64, 2026-12-26. TIR steps and time are not measured.
+
+| | 3.12.16 | 3.13.18 | 3.14.10 | 3.15.2 |
+| --- | ---: | ---: | ---: | ---: |
+| Start state | 225,636 | 228,946 | 238,739 | 202,320 |
+| One request, five string annotations | 6,975 | 7,116 | 8,139 | 11,571 |
+| The same class as the second in one process | 6,919 | 7,060 | 8,078 | 4,276 |
+| 100 requests | 0.70 M | 0.71 M | 0.81 M | 1.16 M |
+
+**The library document is the largest cost, and it is not measured.**
+
+- **Its roots** are the modules of the start state and the library modules that the class statements name. Their import closure joins them.
+- **It is a set of sealed modules, not one image.** The key of each is its source digest, the target record, the Python minor and the compiler build. A new import adds a module and drops no answer.
+- **No fact of another module enters a sealed module.** It reads each import, each global of another module and each builtin live. With such facts in the key, one new import would change many keys and drop the answers. The judge runs a module for a moment, so slower code costs little there.
+- **The compiler builds it** at the first request with no kept answer, and keeps it in the store of its compiled modules. The owner, the bound and the end are those of that store.
+- One set exists for each Python minor and each target record.
+
+**The key of a request:** the class statement; the options; the key of each base; the import bindings and constants that it used; the `__future__` flags; the enclosing scopes; the value of `cls.__module__`; the target record; the build of the judge; the sealed library modules that it read; and each lookup that found nothing. The answer is the list of texts, or the cause. An unchanged build starts no judge. An edit of one class runs that class and its subclasses.
+
+**A failure of C.** The judge and the program share one runtime. A defect in `dict.items` gives the same wrong text in both. The program would make that text by itself too, so C adds no wrong result. CPython is the oracle for that defect.
+
+### The experiments
+
+**First, the stand-in rule on CPython.** `dataclass_standin_run.py` builds each class again with stand-ins and compares the texts. It is in `logs/agents/flagship-20261206/handoff-20261208/`, SHA-256 `88267b60c063…`. Result, CPython 3.15.2, 2026-12-25: 839 classes, **838 equal, 1 different**, 0 refused. The one is `ProcessSample` in `src/molt/process_model.py`, whose defaults have a `__get__` that raises. It ends with `UnknownValue` by the rule above.
+Not in that run: the machine, the marks, and the rules for a known name. 25 more classes on the four versions, with the substitutions made by hand, gave the real text on 2026-12-26.
+
+**Second, the judge.** In the test host, take a program that imports `dataclasses` and states the 50 Lib classes, on each of the four versions. Compare the texts with CPython.
+
+| Result | What follows |
+| --- | --- |
+| 50 of 50 texts equal | C is right |
+| 47 to 49 | Name each cause. The integrator rules |
+| Fewer than 47, or a new rule for one library function | C is refuted |
+| Two orders of the requests give two texts | The restore does not work. C stops until it does |
+| The cold library document and all requests cost more than the program's own cold compile, or one request more than the compile of the module that states the class | C needs another way to keep the library. The integrator rules |
+
+The run prints the time and the size of the library document, the steps and the time of the initializers and of each request, the depth of callbacks, and each native that a request reaches.
+
+**Prediction:** 50 of 50. None for the time.
+
+### Slices
+
+| Slice | Needs | Ends when |
+| --- | --- | --- |
+| **1. Delete the ten dead intrinsics. Built,** 2026-12-26. See "What goes" | Nothing | The Rust tests and the data class programs give what they give on main |
+| **2. A literal text over the globals of a module, with locals of its own** | Nothing | The programs of that section equal CPython on the four versions, native and WASM |
+| **3. The judge experiment** on the 50 Lib classes | `lane/native-typing-ast-3`, a provider of `_sre` (HF-1350), items 2 to 4 of the judge in the test host, the farm | The table above has a row |
+| **4. Class statements that are library-only,** and `make_dataclass` and `namedtuple` of known arguments | 2 and 3; item 5; the native statements | A data class of the Lib equals CPython on each version |
+| **5. Stand-ins, the machine, the target and the reports.** The evaluator of HF-1408 (`evaluated_text.rs`, 1,190 lines) leaves in the same landing | 4 | A data class of a program equals CPython on each version. HF-1479 closes |
+| **6. The speed of a data class.** Owner: the holder of HF-1188 | 5, and the solver | The acceptance under "What the solver owns" |
+
+Code objects from `compile` are HF-1546, after slice 5.
+
+**The start cost stays.** The program still runs all of `_process_class` for each class: 100.5, 97.9, 99.5 and 75.8 µs on 3.12 to 3.15 of CPython. Molt's cost is not measured. No design removes it today: the sheet for a heap that the build makes was refused and shelved on 2026-12-23 (`discovery_value_flow.md`, "Sound build-time initialization").
+
+### Slice 2: a literal text over a module's globals
+
+**The build already compiles each literal text,** whatever its namespaces are (`ProgramTexts::extend`, `closed_world/program_texts.rs`). Then `find_text` (`text_calls.rs`) refuses it with `ModuleNamespace` or `SeparateLocals`. Those two go. Three build misses stay: `InheritedFuture` (the module of the call has the future import), `InText` (the call is inside a text), and a star import in the text. **Clients:** no file of the pinned Lib (634 parsed), `bench/`, `examples/`, `tools/` or `src/` has such a call with a literal. Seven differential programs have nine: four with locals of their own and five with no arguments. So few programs gain from this slice alone. It makes the mapping that slice 4 needs.
+
+**The mapping,** as CPython has it on all four versions:
+
+- A name at the top of the text is read in the locals, then the globals, then the builtins. Each binding and `del` goes to the locals. Any mapping can be the locals, so a read or a store can run code of the program. Only `KeyError` means "absent".
+- **A name is global in the whole top when the symbol table marks it so in the top block** (`symtable.rs:1489`). That is a `global` at the top, a `global` in any nested scope, also one that never runs, and a walrus inside a comprehension or a generator of the top. Then its reads skip the locals, and each binding and `del` goes to the globals: `exec("K = 4\n[K := i for i in (9,)]", g, l)` never touches `l`. A plain walrus goes to the locals.
+- A function, a class body and a generator read the globals and the builtins only, and a `global` name in them is a write to the globals. An inlined comprehension reads as the top does.
+- With no arguments the globals are those of the calling frame, and the locals are what `locals()` gives there. In a comprehension at module or class level that is a copy.
+- `locals()` in the text is the mapping itself. The functions of the text have the module as `__globals__`.
+- **One body serves every call.** The top uses the lowering of a class body, `NamespaceGet` and then the globals, with the locals in the place of the class namespace. The runtime passes them as it passes the globals.
+
+**The write fact. It must land with the runtime change: without it the program is wrong.** The site publishes its globals and its locals apart, each as `Fresh` (a dict display), `Module(M)` (`globals()`, `m.__dict__` and `vars(m)` of a known module), `Class(C)` or `Unknown`. Globals not given are `Module(M)`, in every frame: `def f(): exec("global K\nK = 3")` changes the module. Globals given without locals: the locals are the globals, also in a function and in a class body. Neither given, or `locals()`: the locals are `Module(M)` at the top of a module and `Class(C)` in a class body. In a function they are `Fresh` from 3.13. On 3.12 they are the one dict that `locals()` gives in that frame, so they are `Unknown` unless the build follows that dict. The site reads keywords too: from 3.13 `exec(text, locals=x)` is legal. A `*args` or `**kwargs` is `Unknown`. The text publishes three sets of names:
+
+| Set | Names | Written in |
+| --- | --- | --- |
+| Top | Each name that the top binds or deletes and that is not global. That includes an import, `except ... as` (a store and a delete), a `match` capture, `type`, `def`, `class`, `for`, `with`, `__doc__`, and for an annotation `__annotations__` to 3.13, `__annotate__` and `__conditional_annotations__` from 3.14 | The locals |
+| Global | The global names of the top and of each nested scope, and `__builtins__`, which `exec` itself inserts when it is absent | The globals |
+| Own namespace | What the rule for module code gives for `globals()`, `locals()` and `vars()` in the text | Both, because that rule does not tell them apart |
+
+- **Each write is a store or a delete, as the text states it.** A read of a field needs "the slot has a value", so a delete is a fact of its own.
+- `Module(M)`: a foreign write of each name in `M`. If `M` is `builtins`, it sets `foreign_writes_builtins`.
+- `Class(C)`: a write of each name in the namespace of `C`, and none in the module. `class C:` with `x = 1` and `exec("x = 2")` gives `C.x == 2`.
+- `Unknown`: a foreign write of each name in every module and class, `foreign_writes_builtins`, a write of that member on every object, and a write of that key in each dict that can be the mapping. `exec("x = 'text'", {}, p.__dict__)` changes the field `x` of `p`, and `exec("K = 2", {}, d)` changes `d["K"]`.
+- The text also reads both mappings by name, so no store of `M` is dead.
+
+**Module code has the rule for a read of its own namespace, and a text uses it.** `namespace_builtin_use` and `own_namespace_use` (`namespace_summary.rs:2249` and `:3069`): a mapping that is only read writes nothing, a literal key writes that key, and a mapping that escapes writes every name. `__globals__` and `f_globals` have their rule in the same file (`:2231`). **Two rules there must change in this slice.** `module_value_use` (`:2340`) takes `sys.modules[__name__]` for the module of the code. In a text `__name__` comes from the mappings of the call: with `{}` it is `"builtins"`, so that module is `Unknown` in a text. The runtime admits such a text today; whether main gives a wrong result there is not measured. The other rule is right only because of today's refusal: `call_write_dependencies` (`:930`) says that `eval` and `exec` only read a mapping that they receive. So `exec("K = 2", globals())` gives no write row today. The call must give the rows above, and every name when the build has no text for it.
+
+**Files.** `text_calls.rs`; `source_bodies/module_initializer/text.rs` and `class.rs`; `namespace_summary.rs`; `closed_world/program_texts.rs` and `transfer/`; `owner_scans/program/filesystem/text_bodies.rs`; the text of HF-1408 above. Nothing under `src/molt/frontend`. **Kill lines:** one lost namespace premise in a program with no such call; more than 0 bytes in hello; more than 5 % on the 1,450 ns that `eval` of a literal costs today.
+
+**Test programs.** `eval_locals_scope`, `exec_locals_mapping`, `exec_locals_shadowing`, `exec_class_body_locals`, `exec_class_scope` and `exec_in_function_locals` in `tests/differential/basic` lose the mark of an expected failure. `exec_eval_compile_capability_errors` keeps it, because it also prints a code object of `compile`. One new program has a compiled function that reads `K` after each of these, and prints it:
+
+- `exec("K = 2", {}, m.__dict__)`; the same through a dict that the build does not know; `exec("global K\ndel K", globals(), {})`.
+- `exec("[K := i for i in range(3)]", globals(), {})`, the same with `eval`, and with a generator; `K` at the top beside such a walrus; `exec("def f():\n global K\nK = 7", globals(), {})`.
+- In a function: `exec("global K\nK = 3")`, `exec("K = 2", globals())`, and `d = locals(); exec("Z = 2"); d.get("Z")`, which is 2 on 3.12 and `None` from 3.13. In a class body: `exec("J = 2", globals())`, which changes the module and not the class.
+- A class with `x = 1`, then `exec("x = 2")`, `exec("del x")` and `exec("x = 2", globals(), locals())`; `exec("del x", {}, p.__dict__)`; `exec("K = 2", locals=m.__dict__)` from 3.13; `exec("import sys\nsys.modules[__name__].len = lambda x: 7", {})`, then `len(())`.
+- `exec("globals()['K'] = 2", globals(), {})` and `exec("locals().update(K=2)", globals())`.
+- `exec("len = lambda x: 7", vars(builtins))`, then `len(())`; `exec("x = 'text'", {}, p.__dict__)`, then `p.x`.
+- `except ... as K`, `import os as K`, `type K = int`, a class body with `global K`, and `K: int = 2`, each over `globals()`; `exec("def f(): return K", globals(), ns)`; a mapping with `__missing__`; one that raises `ValueError`; `len` in the locals.
+
+### The text of a class at its site
+
+- **Two entry states.** The entry state of the locals is unknown. The entry state of the globals is the solved state of that module when the caller proves it, and unknown when it does not.
+- **Writes.** The write set of the site is the union over its texts, because another text raises before it runs.
+- **A body that uses solved globals has the module in its key.** Modules `ma` and `mb` each state a frozen `P` with `x: int`, and `mb` binds `hash`. The texts are equal. On CPython 3.15.2 the hashes are -6644214454873602895 and 7.
+- **Inside one module** two classes with equal texts have one body. The body states no fact about its locals that only one class proves. Each run makes new functions with their own cells.
+
+### A code object from `compile` (HF-1546)
+
+`typing.get_type_hints` and `singledispatch.register` with a string annotation call `compile(text, "<string>", "eval")` and later `eval` on the code object. The runtime refuses each code object today (`NotText`). This is open work, not an exclusion.
+
+- `compile` is a site like `exec` and `eval`: its place, its mode and the whole text are the key, and the table gives the code object. A text that the table does not have refuses there.
+- `eval` or `exec` on that object runs the body over the globals and locals of *its* call. The body assumes nothing about them.
+- The library changes the text first (`_rewrite_star_unpack`), so the build runs that code as a request with constant arguments.
+- `exec(f.__code__)` is another question and stays open.
+
+### Which package may run at build
+
+Each source has an origin that the provider gives: `SourceOrigin::PinnedLibrary` or `Program` (`transfer/mod.rs`). The build may run a body only if its origin is the pinned library. One function beside the provider answers this, and the front end, the stand-in rule and the judge ask it.
+A package from outside is `Program`, by contract. A decorator of `attrs` refuses with `ProgramFunction`. A standard `@dataclass` inside such a package is a class statement like one of the program.
+
+### What refuses
+
+Each is a case of `MissCause`, with its source range. The site raises at run time as today.
+
+| Cause | Program |
+| --- | --- |
+| `ClassBody`, new | The names depend on a branch that the build cannot decide, or on `exec` in the body |
+| `UnknownValue` | An option, a base or a mark that the build does not know |
+| `UnknownModule`, new | `__module__` names a module that the judge does not hold |
+| `NotAClassStatement`, new | `make_dataclass(...)` with arguments that a program computes, and a user function that calls `dataclass` |
+| `Machine`, new | The library itself touched the machine to make the text, or reached a native with no statement |
+| `RunDependent`, new | A value that can differ between two runs reached the text or decided an expression |
+| `Time`, new | The limit on processor time ended. The build stops |
+| `Steps` | The budget or the memory ended |
+
+### What the solver owns
+
+When the solver proves that no writer exists, the site has no test. This page adds no record of the finished class, no version and no guard.
+
+| Fact at `Point(i, 2)` | From |
+| --- | --- |
+| The global `Point` has one writer, and the decorator returned this class | The value of `Point`: `wrap` returns `cls` |
+| `__init__` is this body, with these cells and defaults | The writers of the class cell, of `__defaults__` and of each closure cell |
+| The metaclass is `type`; `__new__` is `object.__new__`; no `__setattr__`; no data descriptor on a field name | Lookup in the cells of the class and its bases, and of the class of each default |
+| The place of each field | The stores of `self.x` in the bodies of the texts |
+
+**The stores of the library serve all classes, so the solver must keep the classes apart** (`computed_member_store` in `call_anatomy.md`).
+
+| | 3.12 | 3.13 to 3.15 |
+| --- | --- | --- |
+| Texts of a class | One for each method. `_create_fn` returns one function | One. It returns a tuple of functions |
+| Store of a method | `_set_new_attribute(cls, "__init__", fn)`, once for each method. The name is a literal at most calls, and the `setattr` is in the callee | `for name, fn in zip(self.names, fns)`, then the same callee (3.15: `:517`, `:920`). The `setattr` in the loop itself serves only `__hash__` |
+| Store of a default | `setattr(cls, f.name, f.default)` in a loop over the fields | The same |
+| `slots=True` | One `type(cls)(...)` call in `_add_slots` makes each second class, after the texts | The same (3.15: `:1378`) |
+
+- **The fact: `AnsweredRequest`.** The build publishes each request that it answered: the statement or call that began it, each text site that it reached, and the text and body there. The set is closed, because the build made it. It names no library function.
+- **How the solver uses it.** One answered request is one context for **every library call from its start to its end**. In that context `cls` is one class, the second class of `_add_slots` is one class, `self.names` is one list, and `fns` is the tuple of one text. So each store has a known name and a known body.
+- **A statement that runs more than once,** as in a function that makes classes, gives a summary of many classes. It proves nothing about one of them.
+- **It is a context and not a proof.** Where the solver cannot prove the list, the tuple or `zip` with its ordinary rules, the class stays open: slow and right.
+- **Consumer: the solver. Holder: HF-1188.**
+- **Experiment,** before slice 6, on 3.12 and 3.15: one data class, then 100 in one module, with and without `slots=True`. Pass: each class has its own `__init__` body at each construct site, and the solver's work for 100 is at most 100 times the work for one.
+
+**No other speed mechanism is new.** Three designs serve a data class as they serve a class that a person wrote.
+
+| Site | Design | Facts it needs |
+| --- | --- | --- |
+| Construct | `call_anatomy.md`, "Proven instance layouts through a loop" (HF-1476) | The class value, `type.__call__`, the selected `__new__` and `__init__`, the result class, the defaults, the fixed layout |
+| Read | The same section | The exact class of the receiver; the offset and the representation of the field; the slot has a value; no data descriptor and no `__getattribute__` before it |
+| Virtual object | `79_virtual_objects.md` (HF-682) | Construct has made the allocation and its stores visible, and the release runs no code |
+
+Donors, not on main: `40ed6e43ed` (exact class across call edges), `2d5665aea0` (instance eligibility and C3), `8d2eea9dd2` (escape and finalizer obligations), `6de248f638` (demand along call edges). `object_layout_contract.md` (HF-1082) binds the layout.
+
+**A frozen class needs one general rule.** Its text calls `object.__setattr__(self, "x", x)`, where `object` comes from a closure cell. Such a call with a constant name, on a receiver that is proven fresh and of a known class, is the store of that field, when the lookup finds no data descriptor or finds the slot's own. A class that a person writes in this way gets the same store.
+
+**Acceptance of slice 6, on each Python minor.** A data class and the same class written by hand retire equal instructions for each iteration at a proven site, on LLVM and on Cranelift. Four shapes: plain, `frozen=True`, `slots=True`, and with a default. The bar for both stays the same loop in C with `clang -O2`. The loop builds and reads `Point(i, 2)`.
+
+**The classification of the fields is the library's own (HF-962).** `_is_classvar`, `_is_initvar` and `_is_kw_only` decide it, in the judge and in the program. HF-962 closes when a program with all three forms equals CPython.
+
+### What goes
+
+The library file that used the 14 intrinsics of `types/dataclasses/` left with 6997c9ea0d. I searched each name in every tracked file.
+
+**Gone with slice 1,** because no code called them: `make_dataclass`, `is_dataclass`, `fields`, `asdict`, `astuple`, `replace`, `set_field_metadata`, `eq`, `hash_fn`, `repr`, the outcomes `DataclassReplaceInitFalse` and `DataclassReplaceMissingInitVar`, and six runtime names.
+
+| Still there | Who uses it | When it goes |
+| --- | --- | --- |
+| `set_init_template`, `init` | The Python front end emits both (`visitors/classes.py:1714` and `:1745`), and no library file reads the result | With those lines |
+| `init_trampoline` | `init` makes a function on it (`initializer.rs:408`) | With `init` |
+| `init_globals` | No program. The identity catalog has a row for it, and two binding tests read it | With that row |
+
+These four take with them `frontend/dataclass_init.py`, `InitPlan` in `code_auxiliary.rs`, the class slot `DataclassInitTemplate` and the layout guess for data classes. The compiled text of `__init__` is the initializer, so `InitPlan` has no client. Passing tests name these four, and each such test needs its row on main first. They leave with the Python front end at the latest.
+
+### Options
+
+The judge over the library's TIR, by ruling. Refused: the tree evaluator of HF-1408 with objects, and recognition of the decorator, because each is a second meaning of Python; a child process that runs the compiled library, because it needs the target's machine.
+
+### The programs
+
+**Must run,** native and WASM, equal to CPython on 3.12 to 3.15: `dataclasses_parity.py`, `dataclass_full.py`, `dataclass_slots.py`, `dataclass_kwstar_opts.py`, a module that binds `hash` before a frozen class, `x: ClassVar[int]` and `x: InitVar[int]` with and without the future import, `field(default=time.time(), init=False)`, `log: ClassVar[logging.Logger]`, `ClassVar` through a program module, a base with `__init_subclass__`, and an identity
+decorator under `@dataclass`. **Must refuse, with a named row at build:** a class body with an undecided branch, an option that a user function returns, a base with a store from outside, and `make_dataclass` over a set.
 
 ## Porting method
 
@@ -2829,8 +4255,8 @@ Use the source pin for each target minor. [Source pins](../../config/cpython_reg
 | Part | Model | Oracle |
 |---|---|---|
 | Binding | Resolve each name to a typed local, cell, free, explicit or implicit global, or class namespace access. Keep comprehension and annotation scopes explicit. Start from the existing Rust symbol table. | Compare each lexical scope and symbol with the selected CPython's `symtable` on its pinned `Lib` and the program corpus. Check cell ordering, implicit class cells and code-object free variables against the corresponding CPython compiled code objects. |
-| Scope storage | `closed_world::scope::ScopeTree` gives each name the storage lowering reads: fast, class namespace, global or a cell with its owner. Inlined comprehensions read their host. | `test_rust_scope_storage_matches_cpython_symtable` compares it with CPython 3.15's `symtable` on the pinned `Lib`, the Ruff corpus and the differential programs: 264,644 names, every remaining difference a stated class with its reason. |
-| Lowering | For each node kind and context, record evaluation order, the TIR operations and effects, and any refusal. Put specialization facts on typed values and identities. | Run observable differential cases against CPython and use regrtest. Compare the old frontend IR to locate a discrepancy. |
+| Scope storage | `symtable::SymbolTable::resolve` associates each name occurrence with its lexical entry, storage, cell owner and lookup order. Inlining puts a comprehension in the host code object while keeping the comprehension’s own entry. | `test_rust_scope_storage_matches_cpython_symtable` compares the query with CPython 3.15.2 instruction positions over pinned Lib, Ruff and the differential corpus. The sibling comprehension assertion checks the CPython global-load row. The storage comparison uses the operations chosen for each occurrence. |
+| Lowering | For each node kind and context, record evaluation order, the TIR operations and effects, and any refusal. Put specialization facts on typed values and identities. | Run observable differential cases against CPython and use regrtest. Never compare with the old frontend's IR: that comparison rewards a port. |
 | Regions | Use typed transitions for `try`/`finally`, `with`, loops with `else`, generators and async. Model pending exits and cleanup, including a cleanup that replaces an exit or suspends. | Compare CPython's observable order, payloads and exceptions through normal and abrupt exits, nested cleanup, and suspension or resumption. |
 
 The Rust differential compares the module namespace summary separately from
@@ -2863,10 +4289,11 @@ track quoting and escapes in that projection.
 [CPython 3.12 tokenizer](https://github.com/python/cpython/blob/v3.12.16/Parser/tokenizer.c#L360-L417)
 · [CPython 3.15 tokenizer](https://github.com/python/cpython/blob/v3.15.2/Parser/lexer/lexer.c#L105-L220)
 
-Complete the node-and-context census before writing the emitter. Read the current
-frontend for observable behavior the model may have missed. Preserve required
+Complete the node-and-context census before writing the emitter. The agent that writes the
+sheet reads the frozen donor for observable behavior the model may have
+missed. The implementer works from the sheet ([clean room](#the-switch-adopted-2026-12-23)). Preserve required
 effects, record each Molt fact or refusal with its authority, and pair every
-discarded artifact of the old implementation with a behavior witness. Use the
+discarded artifact of the old implementation with a CPython witness. Use the
 existing `op_kinds.toml` authority for TIR operation kinds and effects. Keep one
 typed lowering dispatch over the reviewed rules.
 
@@ -2878,7 +4305,7 @@ evaluation and effect witness and the source context in which it applies.
 
 | Existing mechanism | Successor rule |
 |---|---|
-| `ScopeTree` collects declarations and marks captures separately from the Rust symbol table that has already admitted the source. | Carry the symbol table's declaration identity and storage decision through canonicalization and support selection. Retain a lexical region index for evaluation ownership. Lowering consumes the resolved binding and its owner directly. Exercise inlined comprehension storage, type parameters and deferred annotation separately from ordinary functions. |
+| A host name can denote an isolated comprehension target and a global in a sibling comprehension. | The symbol pass records the entry and module-local symbol ID for each load, store and deletion before PEP 709 merges symbols. The analysis carries sets of IDs through child scopes. `ScopeTree` shares declarations, indexes evaluation regions and projects cell owners into those regions. Generated operations such as class metadata stores name their destination explicitly. |
 | Nearly 100 checks compare a generated function name with `molt_main`. Method recognition can depend on the receiver spelling. | Read the typed lexical owner kind and the first positional parameter's binding. Apply a callable specialization only where a proven callee identity and its effects support it. |
 | `Call` dispatch interleaves spelling matches, argument assembly, receiver checks and several emitters. | Use one argument schedule for analysis and lowering. It separates evaluating and materializing operands from binding their values to parameter slots. A proven builtin or callable identity can select specialized TIR. Use the compiled generic binder when the specialization cannot be proved. |
 | Separate try, handler, exception and loop stacks require consumers to recover the same nesting again. | Give each active region one typed entry. Return, break, continue and raise carry their pending exit through the same unwind rules. Suspension preserves the live regions and the completion or exception to restore on resume. |
@@ -2894,6 +4321,44 @@ executes and the original spelling used for diagnostics. Class mapping reads
 can probe a namespace before a cell or global. A class-local name can also
 forward an outer cell to a child. An inline comprehension's temporary binding
 can share a spelling with the binding it restores on exit.
+A fast comprehension target can borrow a slot that a suspended frame
+already publishes as a cell. `InlineCell::Borrowed` preserves that
+representation for both operations without giving the target a lexical
+capture. An exception handler retains a `BindingId` through every exit.
+Cleanup reads the activation's current cell because an inline capture
+can replace it after the exception was stored.
+A private inline target starts missing once per comprehension evaluation.
+The target store dominates its filters, inner loops and result. An earlier
+read, including a read in its own iterable, checks for a missing local.
+After a refusal, diagnosis resumes with both the outer homes and their
+original slot representations. The symbol pass marks frame homes that an
+inline target can take. In an ordinary frame, a declared cell in such a
+home retains its own reference before any take, including on a path to
+exception cleanup. Other declared cells keep the frame view. A suspended
+frame rereads the cell from its task slot on each use.
+
+A captured inline target sharing a free name saves the fast slot, but
+cell creation replaces the free cell for this activation. An inner target
+can replace it again. Reads, writes and captures therefore use the current
+cell at that address. An earlier closure retains the cell it captured.
+Normal exit and refusal unwind the saved slot kinds in reverse order
+without copying the slot values on entry to each control region (HF-1452).
+
+The symbol pass keeps CPython's declaration order and free-name propagation.
+A child can add a global declaration, shadow a type parameter or discard
+a bound name, so the current implementation copies the inherited symbol
+sets for each child. `analyze_block` classifies a reference as free before
+all enclosing cells and inline regions are settled. `index_bindings` then
+projects the physical owner from the settled ancestors once per block
+and symbol. This walk and the copies still cost work. A future pass can
+carry the owner with the inherited ID and save only each child's changes.
+The declaration collector still uses spellings for mangling and for the
+observable sort of cell and free names. Counts, augmented reads and writes
+consume module-local IDs. Capture layout carries IDs after the symbol pass
+matches declaration spellings to the child's free names. Frame binding
+enumeration and lookup of synthesized accesses still use spellings.
+The typed IDs in this table belong to this source and cannot index a separately interned CFG table.
+
 The rows below establish the order and effects the typed emitter must preserve.
 They name existing TIR primitives where the correspondence is known. Consult
 the opcode table for the effect and ownership of a primitive. Check the exact
@@ -2999,26 +4464,27 @@ The public cutover makes the new translator the only source frontend. Delete
 the Python frontend, SimpleIR and its lift in the same change after migrating the
 consumers and qualifying the ordinary native and linked Wasm routes. A verified
 build-record hit still returns before compilation. A miss must use the Rust
-owner. A pre-cutover comparison can execute both implementations as a test.
+owner. Add no test that compares the two implementations.
+`test_rust_static_truth_matches_python` still does; it leaves with the donor.
+CPython is the only oracle.
 
 - **Specification by recorded behavior.** Syzygy (arXiv 2412.14234) translates C to safe Rust by
   translating code and tests together, guided by I/O, types and aliasing mined from running the
-  original. Existing frontend inputs and outputs provide diagnostic vectors over the stdlib closure
-  and benchmark corpus.
+  original. Under the switch the recorded
+  behavior is CPython's, over the stdlib closure and the benchmark corpus, never the donor's.
 - **Equivalence by cross-language differential testing.** FLOURINE (arXiv 2405.11514) checks I/O
   equivalence of a translation by differential fuzzing, with no existing tests needed; VERT
   (arXiv 2404.18852, ASE 2025) verifies an idiomatic candidate against a mechanically produced
-  oracle. Before removing a Python phase, account for every recorded and generated vector. Where
-  the old producer is wrong, keep the old observation alongside a CPython witness, the corrected
-  expectation, and the affected product test.
+  oracle. Under the switch that oracle is CPython 3.15.2 and the judge. Where the
+  donor is wrong, keep a CPython witness, the corrected expectation and the affected product test.
 - **Dependency order, full context, compile feedback.** RustRepoTrans (arXiv 2411.13990) measures
   94.8% compile errors when repository context is missing. Implement dependencies in order,
-  with callers and callees in view. Deliver a complete exercised source owner and remove its
-  legacy compiler path when the owner passes the product checks.
+  with callers and callees in view. Deliver a complete exercised source owner; the switch
+  removes the legacy path.
 - **Design, not transliteration.** ty (Salsa queries over a per-module semantic index) and pytype
   (one file at a time against its dependencies' `.pyi` summaries) show the target structure:
   per-module results computed from source and dependency summaries. The Rust code is written to
-  that structure; the vectors, not the Python shape, decide equivalence.
+  that structure; CPython's behavior decides equivalence.
 
 ### The lowering model in Rust
 
@@ -3381,6 +4847,8 @@ LLVM exceptions). Molt uses its own function keys, row rebinding and provider ev
 
 ## Each migration closes debt
 
+Under [the switch](#the-switch-adopted-2026-12-23) the discovery, binding and lowering phases land as one change.
+The driver (HF-982) follows later. The accounting rule holds for both.
 A phase's move is the moment its debt is cheapest to pay. Before a phase's Rust implementation lands,
 its design accounts for every open ledger row touching that phase: closed by the new design (how,
 with its test), or out of scope with a reason and an owner. Nothing is carried silently. Approved
@@ -3447,11 +4915,12 @@ just to read the default Python version.
   rows at `72a4093a11` address source builds. They cannot establish installed
   runtime identity. The embedding SDK calls the CLI. The harness measures
   commands. None of those should become another graph owner.
-* Delete Python request parsing and dispatch with the ordinary command
-  cutover, backend transport with its last producer, then runtime planning,
-  link orchestration and the Python entry point with their remaining
-  package, SDK and command consumers. A development executable proves
-  integration only. Keep landing blocked while coverage needs two drivers.
+* [The switch](#the-switch-adopted-2026-12-23) deletes the Python request for
+  compilation and the backend transport in one change. Runtime planning, link
+  orchestration and the Python entry point are residents. They leave with the
+  Rust orchestrator, together with their remaining package, SDK and command
+  consumers. A development executable proves
+  integration only.
 
 The design borrows [Cargo fingerprints](https://doc.rust-lang.org/cargo/reference/build-cache.html)
 (MIT or Apache-2.0) for unit boundaries and [Go actions](https://go.dev/src/cmd/go/internal/cache/cache.go)
@@ -3522,6 +4991,11 @@ alone. Both SQLGlot and orders ETL still require admitted import providers.
 The named cold and ready cells remain unmeasured on this path.
 
 ### Command and source admission
+
+Read the Python-side steps here as history. Under
+[the switch](#the-switch-adopted-2026-12-23) no Python consumer is rewired
+and no mixed program is extended. The source, provider and publication
+contracts still hold.
 
 The native command owns argument parsing, request submission and result
 rendering. The build driver owns tool selection, linking and transactional
@@ -3601,10 +5075,13 @@ identities still match. A publication fence that detects a missed change
 discards the database and retains the last accepted graph for the recovery
 build. Record success against the committed output identities.
 
-The pinned ty resolver exposes `resolve_real_module_confident` for stub-free
-lookup under explicit search roots. Its sibling `resolve_real_module` can
-search ancestor directories after a miss. Use the confident query for the
-filesystem question where independent runtime controls agree. Molt's target
+The pinned ty resolver validates search roots and module names. Its
+`resolve_real_module_confident` still lets a partial `py.typed` marker
+extend a regular package in runtime mode. CPython's `PathFinder` stops there.
+Use one component walk over Ruff's retained directory entries for import
+syntax and string requests. A regular package narrows the next component to
+its own directory. Only namespace portions accumulate across roots. Record
+the paths consulted by this walk for early cutoff (HF-1534). Molt's target
 policy supplies the compiled native providers and dynamic import obligations.
 The same resolver admits file, module and configured entries against the
 request's working directory, safe-path policy and ordered roots. A declared
@@ -3747,8 +5224,8 @@ response includes the lowering plan. Compare its ordered provider and graph
 decisions with the target oracle on cold and edited builds. Keep the eligible
 product-hit control and force an edit through
 the resident compiler to distinguish graph reuse from skipping the compiler
-entirely. Remaining body lowerers consume the settled result. Verify their
-cutover with tripwires at the replaced
+entirely. Until the switch the remaining Python body lowerers consume the
+settled result. The switch removes them together. Verify that with tripwires at the replaced
 IR assembly and body transport entrypoints. Treat refused imports as provider
 identities carrying the original diagnostics. They have no source-lowering
 job and raise in the guest when imported. Resolve the entry before admitting
@@ -3761,7 +5238,702 @@ linked Wasm guest equivalence with CPython, a retained and fresh comparison,
 and a held-out application. The command can render additional output from the
 same compiler result.
 
+### One syntax authority for build and run (HF-1416)
+
+**Decision.** The pinned `Grammar/python.gram` of each target minor is the
+authority for Python syntax. A generator reads it and emits one parser per
+minor, in Rust. That parser, a CPython-equal tokenizer, Molt's `Tree`, the
+symbol table and the code-generation refusals live in one small crate
+(working name `molt-python-syntax`). The runtime links only that crate for
+syntax. `rustpython-parser` leaves with its last reader.
+
+| Part | Role |
+| --- | --- |
+| Pinned grammar, per minor | The authority: verdict, tree, error words, error positions |
+| Generated parser and tokenizer | The only parser a program links. The build calls it when Ruff refuses |
+| Ruff parser | The build's fast acceptor and tree source. Checked, never trusted for words |
+
+A first design (2d70c8d864, dropped) kept Ruff as the authority and added a
+"small recogniser" for CPython's words. A fresh critic ruled it unsound
+(`one_syntax_authority_critic_20261224`): the `invalid_` rules reach 238 of
+the 244 grammar rules, the generic error needs the first pass, the target
+helpers need a tree, and the paren rules need tokenizer state. So the
+recogniser was a second full parser. This section replaces that design.
+
+**Readers of the old parser (census, 9ab9947d76).** Three Rust files read
+`rustpython_parser`:
+
+| Reader | Caller | Change |
+| --- | --- | --- |
+| `builtins/ast.rs` (1,478 lines, five intrinsics, feature `stdlib_ast`) and two `codeop` intrinsics | None. No `src/molt/stdlib/ast.py` or `codeop.py` exists; the pinned `Lib` files call `compile` | Slice 0: deleted |
+| `compile_codeop.rs`, `molt_compile_builtin`: parse, then hand-written scope checks. Raises the crate's own words with no position | `compile`; the callable table names it for every program | Slice 3 |
+| `ops_sys_traceback.rs:414` and `:2007`, caret anchors | Every uncaught exception | Slice 1 for code the build made; slice 3 for a table the program made |
+
+`vendor/rustpython-parser` (3.3 MB) has no build reader. Twelve crates reach
+the runtime only through the old parser. A second token authority also
+exists: `molt-stdlib-text/src/tokenize.rs` (`scan_tokens`, 236 lines, ASCII
+names only) serves the `tokenize` module. It leaves in slice 2.
+
+**What CPython does (read from 3.12.11 `Parser/`).** The design must copy
+this order, because the fields depend on it.
+
+1. Decode: BOM, PEP 263 cookie, null bytes. Errors here have their own
+   position forms (below).
+2. Pass one: the grammar without `invalid_` alternatives. The tokenizer runs
+   on demand and can raise.
+3. On failure, pass two: the same grammar with `invalid_` alternatives. A
+   rule raises with a typed position and stops the parse.
+4. If no rule raised: `invalid syntax` at the last token that *pass one*
+   read (`pegen.c:939-945`).
+5. After a parser error, the tokenizer scans the rest of the text. A
+   tokenizer error there can replace the parser error
+   (`pegen_errors.c:154-197`).
+6. Then the compiler: `__future__`, symbol table, code generation.
+
+**The experiment (critic's edit 11, 2026-12-24).** I built the generator
+and a table-driven parser as a scratch probe. The numbers below are for
+the 3.12.11 grammar; the table after them covers the four pinned grammars.
+
+- *Generator.* 408 lines of Python. It reads the grammar with pegen's own
+  reader and emits flat tables: 244 rules become 593 after flattening,
+  1,031 alternatives, 2,049 items, 97 token types.
+- *Parser.* 632 lines of Rust, one interpreter for every rule: memo, left
+  recursion as pegen grows it, cut, lookahead, forced tokens, two passes.
+- *Raise sites.* The grammar has 119. The generator typed 110 from the
+  grammar text alone, with 9 position forms (last token, one node, a range
+  of two nodes, from a node to the end, next token, three invalid-target
+  walks, the arguments error), 4 operand kinds and 3 conditions. The other
+  9 sites need 5 more forms: a message chosen by node kind (2 sites), the
+  first or last item of a sequence (4), the walk for a generator
+  expression without parentheses (1), a version check (1), explicit
+  numbers (1). The generator names them and refuses. It never guesses.
+  "Typed" here means that the generator read the action into a typed
+  form. It does not mean the form is proven: the differential below fired
+  7 of the 50 `invalid_` rules.
+- *Tree actions.* 265 actions build values: 162 call 73 `_PyAST_*`
+  constructors and 103 call 34 `_PyPegen_*` helpers. The probe built an
+  untyped node for each. It did not emit `Tree`.
+- *Differential.* 83 programs (43 `eval`, 40 `exec`) against CPython
+  3.12.16 with `PyCF_ONLY_AST`, compared on class, `msg`, `lineno`,
+  `offset`, `end_lineno`, `end_offset` and `text`. 74 are equal: 21
+  accepted, 17 generic `invalid syntax`, 36 specific errors from 7
+  `invalid_` rules. 9 differ, in two named classes: 4 need the tokenizer's
+  bracket stack (`'(' was never closed`, `unmatched ')'`), 5 stop at sites
+  the generator had already refused. No site the generator typed gave a
+  wrong field.
+- *Size.* Linked for macOS arm64 at `-O`, against a baseline with the same
+  standard-library use: 18,132 bytes of code and 77,424 bytes of constant
+  data. About 96 KB for the 3.12 tables and the interpreter. That number
+  leaves out the real tokenizer, the `Tree` actions, the symbol table and
+  the code-generation walk, so it says nothing yet about what hello will
+  link. The old parser costs 607 KB (384,104 bytes of `.text` and a
+  223 KB table, `discovery_value_flow.md`).
+- *Speed and memory.* A 1.04 MB text of 20,000 statements: 1.36 s and
+  228 MB peak. CPython 3.12.16 on the same text: 0.42 to 0.48 s and 428 MB
+  peak with `PyCF_ONLY_AST`, 463 MB to a code object. The two are not
+  matched. The probe skips real tokenizing and builds no `Tree`; CPython's
+  number includes its `ast` objects. The probe is untuned (a hash-map
+  memo, one vector per alternative).
+
+The same generator then read the four pinned grammars, and the same 83
+programs ran against each minor's own CPython:
+
+| Pinned grammar | Rules | `invalid_` rules | Raise sites | Typed from text | Refused | Tree helpers | Table bytes | Equal of 83 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| v3.12.16 | 244 | 50 | 119 | 110 | 9 | 34 | 45,130 | 74 |
+| v3.13.18 | 250 | 54 | 126 | 116 | 10 | 34 | 46,117 | 74 |
+| v3.14.10 | 269 | 63 | 151 | 138 | 13 | 38 | 50,230 | 74 |
+| v3.15.2 | 278 | 69 | 170 | 156 | 14 | 38 | 52,317 | 60 |
+
+Raise sites grow by 43% from 3.12 to 3.15. The refused sites grow from 9
+to 14. They need one new condition (two adjacent tokens, 3.13) and one new
+raising helper (3.15); the position forms stay at 14. Every difference on
+every minor is in the two named classes. The
+3.15 count is lower because 3.15 moved the missing-comma error into a C
+helper, `_PyPegen_raise_error_for_missing_comma`, whose text is not
+pinned; 19 programs stop at that refused site.
+
+The first 3.15 run gave 10 wrong answers. The probe had read that helper
+as a tree helper, because its name is not a raise macro. The probe still
+decides by the name (`_PyPegen_raise_`); that is its defect, and the
+generator must not copy it.
+
+**Helper records.** A helper's behaviour never comes from its name, and
+one kind per helper is not enough. In 3.12, helpers that build a value
+also raise: `ensure_real` and `ensure_imaginary`
+(`action_helpers.c:785-798`), `formatted_value` (1357),
+`concatenate_strings` (1448) and `check_fstring_conversion` (905).
+`check_barry_as_flufl` is a condition that raises (867). A helper can also
+change its body between minors under the same name. So the generator
+keeps one record per (helper, minor, hash of the C body):
+
+- a *set* of effects: builds, raises, warns, tests;
+- "raises" and "warns" are derived, not written. The generator walks the
+  calls of the pinned C text from the helper to the sinks. The raise
+  sinks are the raise macros of `pegen.h`, `_PyPegen_raise_error` and its
+  siblings, and the direct `PyErr_*` setters (`pegen.c:575`,
+  `string_parser.c:283`). The warn sinks are the warning entries;
+- the Rust body is a hand port. The record binds it to one hash over the
+  C body *and the bodies of everything it calls inside the pinned parser
+  C*, because helpers call static functions
+  (`_PyPegen_decode_fstring_part`, `action_helpers.c:1162`) and a changed
+  callee must move the hash.
+
+*The C reader* is one function of the generator. It splits each pinned
+file into function and macro definitions and lists the names each body
+calls. It does not preprocess and does not type-check. It refuses a file
+it cannot split and a call through a pointer inside the parser C, so a
+missed edge cannot pass in silence.
+
+*What refuses the build of a minor's table:* a recorded body whose hash
+moved; a derived effect that the port does not declare; and a helper
+with no record that builds a value, tests a condition or warns. A helper
+with no record is allowed in one place only: as the whole action of an
+`invalid_` alternative, where its only use is to raise. That site is
+then an untyped raise site, counted as below. The 3.15 missing-comma
+helper is such a site until its C text is pinned. This is a set of typed
+bodies with a proof obligation each. It is not a list of cases keyed on
+names.
+
+**An untyped site at run time.** A table may ship while some raise sites
+have no typed form yet. Such a site is never silent. When the second pass
+reaches it, the parse stops, and the parser then takes CPython's whole
+path for "no rule named the error" (`pegen_errors.c:417-447`): the
+unclosed-bracket and end-of-text errors, `IndentationError` for an
+unexpected indent or unindent, the generic `invalid syntax` at the last
+token of pass one, and the tokenizer re-scan that can replace the error.
+The design claims one thing there: the verdict. The text is refused, as
+CPython refuses it, because pass one already failed. The class, the
+words and the position can all differ. A conditional site may not raise
+at all in CPython, and then a later rule names the error. The refusal
+carries `SyntaxRule::Untyped(site)`. The generator prints the count of
+untyped sites per minor, the differential counts each one red by site,
+and HF-1416 stays open while the count is above zero.
+
+*The alternative, by reading:* compile CPython's own parser. Hand-written
+C: 7,216 lines (`tokenizer.c` 2,961, `action_helpers.c` 1,618, `pegen.c`
+1,045, `pegen_errors.c` 452, the rest small). Generated C: `parser.c`
+41,930 lines and `Python-ast.c` 13,225 lines, per minor. `Parser/` uses
+202 C-API names outside its own. Molt's C ABI names 128 of them. 74 are
+absent, and 45 of the 202 are private (`_PyUnicodeWriter_*`,
+`_PyUnicode_ScanIdentifier`, `_PyBytes_DecodeEscape2`, interning, config).
+It also needs `pyarena.c`, and it yields CPython's `mod_ty`, not `Tree`.
+Every program that reaches `compile` would link the C ABI bridge.
+
+| Option | Measured or read | Dies if |
+| --- | --- | --- |
+| Generated Rust, table form (chosen) | 96 KB without tokenizer and `Tree`, 14 position forms, 4 conditions, 34 to 38 tree helpers, 0 private names | After the tokenizer port, the mutation differential keeps a red raise site with no general fix. Or the bar below fails after a dense memo and an arena |
+| CPython `Parser/*.c` (fallback, and the oracle either way) | 74 absent C-API names, arena, `Python-ast.c`, a tree conversion | A program with `compile` and no C extension links more bytes than the Rust option. Or `wasm32-unknown-unknown` cannot host the tokenizer's C library use |
+
+*The bar.* CPython is the floor. With the real tokenizer and `Tree`, the
+parser takes no more time than CPython's parser on every pinned `Lib`
+source, and no more peak memory than CPython's `compile` on the same text.
+The probe's 228 MB for 1 MB of text is about 440 bytes per token; a dense
+memo and an arena for nodes are the first two fixes. The table form
+stays. Direct code per rule, generated from the same tables, comes only
+if those two fixes miss the bar. Size and speed are measured again after
+the tokenizer and after `Tree`; the numbers above are not carried forward.
+
+One interpreter serves the four tables. The minors still differ in more
+than data: helper bodies and tokenizer rules differ too, so each minor has
+its own helper records and its own tokenizer differences.
+
+**The entry.**
+
+```
+admit_text(input: Str | Bytes, mode: Exec | Eval | Single | FuncType,
+           flags: CompileFlags, grammar: &'static Grammar)
+    -> Result<Admitted { tree, symbols, warnings }, SyntaxRefusal>
+
+SyntaxRefusal { class:    Syntax | Indentation | Tab | IncompleteInput,
+                rule:     SyntaxRule,     // closed enum, one variant per raise site
+                operands: typed,          // a name, a token text, a line number
+                position: PositionForm,   // closed enum, below
+                metadata: Option<..> }    // SyntaxError._metadata, 3.15
+```
+
+`render` is the only place that makes words and numbers. No caller formats
+a message. The entry returns every layer's error, the symbol table's
+included. Today `ProgramSyntax::admit` returns `Ok` when the symbol table
+failed (`program.rs:192-220`); that is fixed here, not kept.
+
+*Position forms.* One `TextRange` cannot give CPython's numbers. The critic
+ran 3.15.2: an unclosed `(` ends at 1:0; a `TabError` has offset 1 and end
+0; a bad unindent has end -1; `eval('1 +')` has offset 0; an unknown
+encoding has line 0, offset -1 and no text; a null byte has no location.
+So `PositionForm` is a closed enum. The generator reads the grammar's
+forms from the raise macro (9 seen, 5 more named above). The tokenizer and
+decode errors each carry one of a few more forms, written from the pinned
+C text.
+
+*Input.* `Str` with a lone surrogate raises `UnicodeEncodeError`, as
+CPython. `Bytes` takes the BOM and the coding cookie through
+`molt_python_codec::source_encoding::detect_source_encoding`, which exists.
+
+*Flags.* `CompileFlags` is a typed set: `only_ast`, `allow_incomplete_input`,
+`dont_imply_dedent`, `type_comments`, `ignore_cookie`, the `__future__`
+set, `optimize`, `feature_version`, and the live integer digit limit
+(`sys.get_int_max_str_digits()`). Without `dont_inherit`, `compile` adds
+the calling code object's future flags, a build constant per code object.
+`feature_version` feeds the grammar's `CHECK_VERSION` sites.
+`allow_incomplete_input` with the tokenizer at end of text gives
+`IncompleteInput` (`_IncompleteInputError` from 3.13); `codeop` depends on
+it.
+
+*Warnings.* `SyntaxWarning` and `DeprecationWarning` sites are typed rules
+with positions, returned in `warnings`. The runtime sends them through
+`warnings`. If the filter raises, the caller raises `SyntaxError` with that
+rule's words and position, as CPython does.
+
+*Limits.* The tokenizer refuses 200 nested parentheses and 100 indent
+levels. The number action refuses a decimal integer over the digit limit.
+The parser has a depth limit and raises CPython's `MemoryError` at it. In
+3.12 pegen counts one level per rule function (6,000; 4,000 on WASI). The
+probe's flattening gives 593 rules, which is not pegen's count, and the
+critic recalls that 3.14 also checks the C stack. The limit and the
+place of the count live in pegen's C generator
+(`Tools/peg_generator/pegen/c_generator.py:41-43,376` in 3.12), so the
+depth rule of each minor is read from that pinned file, and it is
+unverified until then. The acceptance holds one program at the
+limit and one past it, per minor. The interpreter holds its own stack, so
+the limit does not depend on the machine stack (WASM).
+
+The build needs three of these limits before Ruff, because Ruff has none
+and recurses without a bound (`stacker` is off). `admission.rs` owns all
+three as new parse-time rules beside its six: a counter of open brackets
+and a counter of indent levels over Ruff's tokens, and the digit count of
+each decimal integer token against CPython's default of 4,300. Each
+refuses with the generated parser's typed rule, so the words have one
+source.
+
+**Build and run.** The build parses with Ruff. When Ruff refuses, the
+build calls the generated parser for the target minor. If that parser
+refuses too, its typed refusal is the diagnostic. If it accepts, the build
+reports `SyntaxDisagreement`, a typed internal error that names both
+answers. It never reports a false `invalid syntax`. The other direction,
+Ruff accepts and CPython refuses, is closed by proof and not by a second
+parse: the acceptance differential runs both parsers on the pinned
+corpora and the mutation set, per minor. The run side calls `admit_text`
+from `compile` and from the evaluated-text miss path (HF-1408). w6 owns
+that path's logic; this design gives it the entry and the typed error.
+
+**Crate graph.** Before: `molt-runtime -> rustpython-parser 0.4`, and
+`molt-backend -> molt-discovery -> ruff_python_parser`. After:
+`molt-runtime -> molt-python-syntax <- molt-discovery -> ruff_python_parser`.
+The runtime does not depend on `molt-discovery`: that would make the
+closed-world solver (15,003 lines) a build input of the runtime. The new
+crate takes `tree.rs` (925 lines), `symtable.rs` (2,979), the
+code-generation walk, the tokenizer, the interpreter and the tables. Its
+dependencies are `molt-python-text`, `molt-python-codec`, `molt-obj-model`
+and `num-bigint`, all in the lock file. `tree.rs` reads five enums from
+`ruff_python_ast` today; they become the crate's own closed enums, so no
+Ruff crate reaches a program. `lower.rs` (Ruff tree to `Tree`) and
+`admission.rs` stay in `molt-discovery`.
+
+**Target version.** The minor is a constant of the program build. Each
+minor's table is one static. The backend emits a reference to the one
+table of the program's minor, and `admit_text` takes it as an argument.
+The linker drops the other three. Proof: the symbol list of a linked
+program holds one grammar table. The build tool links all four.
+
+**What a program links, stated plainly.** Today every program links the
+old parser: 607 KB. Four edges hold a parser in a program:
+
+| Edge | Holds a parser in | Removed by |
+| --- | --- | --- |
+| The callable table names `molt_compile_builtin` for every program (`runtime_callables_generated.rs:5199,5781` at 9ab9947d76) | Every program | Slice 5: the row is emitted only when the image reaches `compile` |
+| Pinned `zipimport.py` calls `compile` (3.12:629, 3.15:765). `test_compile_is_a_core_builtin` records that a gate here moved every such program to the full tier | Every program that keeps `zipimport` | HF-1492: the image proves no zip archive is on its sealed path |
+| The runtime caret reader parses a line at traceback time | Every program | Slice 1: the compiler writes the anchor beside each position row |
+| Pinned `traceback.py` calls `ast.parse` (3.12:593; 3.15:762, 889) and `codeop.compile_command` (3.15:1458, 1507). `logging`, `threading` and `asyncio` import it | A logging program | HF-1493: build facts for what `traceback.py` computes, or a proof that the image ships no source lines |
+
+So after slice 3 hello links one parser in place of 607 KB. Its size is
+not known: the probe measured no tokenizer, no `Tree` and no symbol table,
+so I give no estimate. Hello links no parser only after slice 5 and
+HF-1492 both land. A logging program keeps the parser until HF-1493 lands.
+The acceptance of each slice is measured bytes of hello and of a `compile`
+program, before and after.
+
+**The `ast` module.** `compile` with `PyCF_ONLY_AST` must return `_ast`
+node objects. Molt's `_ast` provider (`src/molt/stdlib/_ast.py`) names 17
+of CPython 3.15's 130 public names (HF-1289) and imports them back from
+`ast`, a cycle with the pinned `Lib/ast.py` (HF-1336). Those two rows own
+the node objects. This design gives them their source: the grammar
+actions already name each `_PyAST_*` constructor, so the node objects can
+come from the same generated actions and the pinned `Parser/Python.asdl`.
+
+**Pins.** The grammar is already pinned on main, with no fetch.
+`config/cpython_stdlib_snapshot.json` holds the full text of
+`Grammar/python.gram`, `Grammar/Tokens` and `Parser/Python.asdl` for the
+four pinned releases, each with its Git blob id and SHA-256 (roles
+`grammar`, `token_grammar`, `ast_schema`;
+`tools/gen_stdlib_module_union.py:100-108`). I recomputed the four grammar
+blob ids; they match. `gen_token_metadata.py` already reads the
+`token_grammar` role. The parser generator reads the `grammar` role the
+same way. It is the first reader of that role.
+
+Two more things are pinned by lane `lane/pinned-parser-sources`. The
+owner approved the fetch of both on 2026-12-24, through the opt-in `molt
+setup --install-stdlib-sources`, at the pinned revision of each minor,
+with a hash check. Nobody runs a fetch before the command and its hash
+rows are on main. `parser.c` and `Python-ast.c` are not approved and not
+asked for, and the path rule refuses them.
+
+First, the hand-written parser C of each minor, as reference text that
+is never compiled: `action_helpers.c`, `pegen.c`, `pegen_errors.c`,
+`string_parser.c`, `pegen.h`, the tokenizer sources, and
+`Tools/peg_generator/pegen/c_generator.py` for the depth rule. `pegen.h`
+defines the raise macros, and so the position forms (3.12: lines
+177-228). The tokenizer port, the helper records and the depth rule are
+derived from this text, and the 3.15 missing-comma helper shows why.
+Second, five `Lib/test` files per minor: `test_syntax`,
+`test_exceptions`, `test_fstring`, `test_tokenize` and `test_codeop`.
+
+- *Where the pins are.* Not in the snapshot, which holds full text: that
+  would put 60,000 to 70,000 lines of CPython in the repository. The
+  rows are hashes in `config/cpython_stdlib_members.json`, in the one
+  list that already holds `Include` and `Modules` (`pinned_sources`),
+  and `molt setup` fetches the files into the store. The first version
+  of this paragraph said new roles in the snapshot; the integrator ruled
+  the members pins.
+- *Each row carries a typed use*: `build`, `reference` or `test_input`.
+  One path rule for each use admits a row. A build reads only `build`
+  rows, and only they enter its keys: the other rows are projected into
+  a module that no frontend producer imports. Each use has its own
+  directory, so a build root never holds a reference or a test file.
+  There is no second store and no second list. The owning text is
+  "Where the sources are" in
+  `docs/spec/areas/compat/plans/stdlib_source/design.md`.
+- *The tokenizer files are rows, one for each file.* 3.12.16 has
+  `Parser/tokenizer.c` and `tokenizer.h`. 3.15.2 has six files in
+  `Parser/lexer/` and seven in `Parser/tokenizer/`. I read both in the
+  pinned clones. 3.13 and 3.14 are not on this machine, so I did not
+  verify in which minor the split happened.
+- *Rows on the lane*: 13 for 3.12.16 (601,724 bytes) and 24 for 3.15.2
+  (724,490 bytes), from the local pinned clones. The rows of 3.13.18 and
+  3.14.10 are the integrator's: they need the pinned tags.
+- *The helper records are a committed generated projection*: (helper,
+  minor, hash over the body and its callees, effect set). Their
+  generator's check reads the pinned C text, so it runs where the store
+  holds the `reference` files. No host holds them yet: nothing has been
+  fetched. The landing host must hold them before that check joins a
+  gate. Elsewhere it
+  reports a typed `input absent` with the setup command, and never
+  passes without reading. The table generator's check needs only
+  `python.gram` and the committed records, so it runs offline on every
+  machine.
+
+The generator carries its own reader for the grammar's meta-syntax. The
+probe used pegen's reader from an untracked 3.12.11 tree. That reader read
+all four pinned grammars, so the meta-syntax did not change from 3.12 to
+3.15.
+
+**Alternatives.**
+
+- *Ruff plus a recogniser for the words.* A second full parser, and Ruff
+  in every program. Rejected by the critic's count.
+- *A table from Ruff's error kinds to CPython's messages.* I measured the
+  bound on Ruff's own invalid corpus (384 files; CPython 3.15.2 refuses
+  352): the best table gives 283 of 352 (80%). Rejected.
+- *Emit one Rust function per rule,* as pegen emits C. Faster, but four
+  parsers of code in place of four tables of data. It comes only if a
+  dense memo and an arena miss the bar, and then from the same tables.
+- *Compile CPython's `Parser/*.c`.* The fallback, costed above.
+- *Upgrade `rustpython-parser`.* Unmaintained; stops at 3.11. Rejected.
+- *Call the build compiler at run time.* Excluded by contract 0216.
+
+**Slices and acceptance.** The oracle for every row is the CPython of the
+target minor. Red rows are counted per raise site, not per program.
+
+| Slice | Work removed or made true | Acceptance |
+| --- | --- | --- |
+| 0 | The dead readers: `builtins/ast.rs`, seven intrinsics, `stdlib_ast`. Lane `lane/dead-ast-intrinsics`, 21aff651ce | `cargo check` per tier and generators pass (done); the landing gates run the gate tests |
+| 1 | Build-time caret anchors (below). Seven dead traceback intrinsics and their entry shapes leave. The two parse sites in `ops_sys_traceback.rs` stop parsing the line of a frame whose code the build made. No fetch, no new parser | Traceback differentials unchanged on 3.12 to 3.15, plus a position that spans lines; no frame of build-made code reaches a parser at traceback time (a counter proves it); hello bytes and startup instructions before and after (no shrink expected: `compile` holds the parser) |
+| 2 | Pin rows with a typed use for the parser C text and the five `Lib/test` files (owner's yes; lane `lane/pinned-parser-sources`). The tokenizer in the new crate. `tokenize` reads it; `scan_tokens` (236 lines) leaves | Token stream (type, start, end, line) equal to CPython on every pinned `Lib` source, per minor; pinned `test_tokenize`; tokenizer errors equal on the mutation set; time and peak memory against CPython's tokenizer |
+| 3 | Generator, interpreter, `Tree` actions, helper records, typed refusal, limits, flags, warnings. `Tree`, symbol table and code-generation walk move in. `compile`, the HF-1408 miss path and the program-built traceback summaries call it. `rustpython-parser`, 12 crates and `vendor/rustpython-parser` leave | `Tree` equal to Ruff's lowered `Tree` on every pinned `Lib` source. Mutation differential: delete, insert and swap one token over pinned `Lib`, all fields. Pinned `test_syntax`, `test_exceptions`, `test_fstring`, `test_codeop`; Ruff's invalid corpus. Every raise site fires at least once; untyped sites counted. The bar: time and peak memory at or under CPython's. Size measured again. Hello bytes do not grow. One grammar symbol in a linked program |
+| 4 | The build takes refusal words from the generated parser; `SyntaxDisagreement`; three limits in `admission.rs` | The driver sends no `SyntaxDiagnostic` from host CPython. 201 parentheses, 101 indents and a 5,000-digit integer refuse at build as CPython refuses |
+| 5 | The `compile` row of the callable table only when the image reaches `compile` | With HF-1492: hello links no grammar table |
+
+*Slice 1, build-time caret anchors.* `traceback.py` finds, inside the
+position of a frame, the operator of a binary operation or the brackets of
+a subscript, and from 3.13 the parentheses of a call. It also drops the
+carets for a call that is the whole right side of an assignment or a
+`return`. The runtime does the same today by parsing the source line at
+traceback time, in `traceback_caret_anchor` and
+`traceback_summary_caret_plan`.
+
+*The trace (read on main 3157ef7c16, nothing run).*
+
+- **One reader.** Both parse sites are in
+  `traceback_payload_frame_source_lines_for_target` (lines 2093 and
+  2137), under `traceback_payload_format_frame`. Five entries reach it:
+  the printer of an uncaught exception (`exception_payload.rs:592`), the
+  default `sys.excepthook` and the default `sys.unraisablehook` (both
+  through `sys.py:464`, intrinsic `molt_traceback_format_exception`), the
+  two WASM hosts (`molt_traceback_format_exc`) and, of the C API,
+  `PyTraceBack_Print` alone (`print_c_traceback`).
+- **Two places drop the facts the printer needs.** The first entry takes
+  the top frame from `frame_stack_top_info`, which returns two strings
+  and three numbers (`frames.rs:876-899`): no code object and no row.
+  `TracebackPayloadFrame` holds text and numbers too. Both must carry
+  the code object and the row (`LocationId`) as typed values, or the
+  printer cannot find a record.
+- **Seven dead intrinsics.** `molt_traceback_payload`,
+  `_exception_chain_payload`, `_format_exception_only`, `_format_tb`,
+  `_format_stack`, `_extract_tb` and `_exception_suppress_context` have no
+  caller. They served Molt's own `traceback.py`, which the pinned
+  `Lib/traceback.py` replaced (HF-902). With them goes the frame source
+  that takes text from the program: tuples, lists and mappings read by
+  `traceback_payload_from_entries`. A program could still reach it in
+  one way, by passing such a list as the traceback to `sys.excepthook`.
+  CPython reads no frame from such an argument: it prints the
+  exception's own traceback (step A, 6787141ae9).
+- **One frame source carries columns.** The lazy payload chain holds a
+  code object and a location index, and reads line and columns from the
+  code's own table (`frames/locations.rs`). A real traceback object and a
+  frame chain give columns of -1, so they print no carets and never reach
+  a parser (the second defect of HF-902).
+- **The table is CPython's `co_linetable` format** and a program can read
+  it. So the anchor cannot go into those bytes. It needs its own table
+  with the same row index.
+- **Three constructors, two writers.** A code object gets its table from
+  `FunctionInitCompiled`, `NamespaceCodeCompiled` or `CodeNew`. The Rust
+  lowering writes it in `FrameLocations::code_table`
+  (`source_bodies/publication.rs`, five call sites). The frozen Python
+  lowering writes it in `frame_locations.py`. Both are live until the
+  hard switch.
+- **The Rust lowering holds no text when it writes the table.** It holds
+  the canonical tree. The text is last seen in `ProgramSyntax::parse`.
+- **A defect on the way (HF-1496).** The lazy chain drops the end line: it reads
+  one line and sets the end line to the first (`ops_sys_traceback.rs`
+  1550-1561; `traceback_payload_position` returns three of the four
+  numbers). On 3.13 and later CPython prints every line of the span; on
+  3.12 it underlines the first line to its end. Molt puts the last
+  line's end column on the first line. I found it by reading Molt and by
+  running CPython 3.12, 3.13 and 3.15 on a five-line program; I ran no
+  Molt program.
+
+*The design.* The anchor is a function of three inputs: the text of the
+lines of the row, the row, and the minor. That is CPython's own
+definition, because `traceback.py` parses the text between the columns.
+On 3.13 and later the text is first stripped on the right, line by line,
+and dedented. So the build runs that function once for each row and
+writes the result. A rule keyed on the kind of the tree node is not
+equal: the position of a match pattern such as `Point(x=1)` or `1 | 2`
+parses as a call or a binary operation.
+
+- *One function*, in Rust, with Ruff's parser: text, row and minor in;
+  a record or nothing out. It is the present runtime function moved to
+  the build. The build never runs `traceback.py`: that would be a
+  crossing into Python. `traceback.py` on each pinned minor is the
+  oracle of the differential.
+- *Most rows need no parse.* An anchor needs a binary operator, a `[` or
+  a `(` in the text of the row, and so does the rule that hides the
+  carets (it matches a call). A row whose text has none of them gets no
+  record, by a test on the text and not on the kind of a node. The
+  critic ran CPython 3.15.2 over 152 top-level `Lib` files (4.9 MB):
+  271,366 distinct positions; 198,443 (73%) have no such character;
+  40,107 (15%) have an anchor. CPython's own anchor function took 1.6 s
+  for all of them. Molt's row counts and Ruff's parse time are not
+  measured.
+- *One writer*: `FrameLocations` in `source_bodies/publication.rs`, the
+  type that already writes the table from the same typed rows. Its
+  inputs are the text, the rows and the minor, and nothing else. The
+  text comes from the admitted source revision: `ProgramSource` is built
+  from the text (`source_text`, checked against the syntax key) and
+  drops it today; the slice makes it keep it.
+- *What the writer does not cover, and why.* I looked for one later
+  point that serves both lowerings and found none with a typed link to
+  the text. A compile job receives function bodies addressed by content
+  digest (`AddressedProgram`), with no source revision. The only path
+  from such a body to its text is the file name inside the declaration
+  bytes, which is a spelled identity and an undeclared read. The frozen
+  Python serializer also writes the table for bodies that Rust lowered,
+  when it publishes the module (`frame_locations.py`, `source_frames`).
+  So three cases exist today: Rust lowers and publishes the module (the
+  writer covers it); Rust lowers a body and Python publishes it; Python
+  does both. By the integrator's rule the last two are not built: their
+  frames have no record and keep the run-time parse until the hard
+  switch deletes that lowering. No line changes in the frozen Python. I
+  did not measure how many code objects of a real program fall in each
+  case.
+- *One printer*. It reads the record and parses nothing. The end line
+  travels with the frame, which also closes HF-1496.
+
+*The carrier.* Two forms can hold the records.
+
+| | A field of the code object | Image data keyed by the code slot |
+| --- | --- | --- |
+| What it is | An owned `bytes` beside `co_linetable`, set at construction | Read-only data of the program: one index entry for each code slot, one records object for each code symbol |
+| Bytes for each code object | 8 in the object, plus one `bytes` object (header and records) on the heap | 0 on the heap; one pointer in the index and the records in read-only data |
+| At code construction | One more constant made and one more argument for each of the three constructors | Nothing |
+| At startup | The cost above for every code object the program makes, used or not | No instruction of the program |
+| Runtime ABI | A new payload field (`runtime_abi.toml`, generated layouts), three constructor signatures, `replace`, every backend | One read-only symbol; the code object does not change |
+| At print time | One load | One load through the slot index |
+
+The image data is the design. The critic's pass agrees (record
+`caret_anchor_carrier_critic_20261224.md`). The records are immutable
+whole-program facts and only the printer reads them, on a cold path. A
+code object that the build made already carries its typed identity: the
+program's dense code slot (`code_frame_slot_id`, set by `CodeSlotSet`;
+the application entry sizes the table with `CodeSlotsInit`).
+
+- *One records object for each code symbol.* The module's object defines
+  it, named from the code symbol, with no slot number in it. So a cached
+  object stays valid across programs, the reuse key stays with the owner
+  of the code, and a function that leaves the program takes its records
+  with it. One blob for each module would keep the records of removed
+  functions.
+- *Sparse records.* The object lists only the rows that have a record,
+  in row order. On the critic's count that is about 100 KB for the 152
+  files, against about 350 KB for one record for every row; the position
+  tables of the same files are 958 KB. A record is: the distance from
+  the previous recorded row, one kind byte, one offset. The kind says
+  binary operator of one character, binary operator of two characters,
+  subscript or call, and carries the bit that hides the carets. The one
+  offset is the left end. The right end follows from the kind: the end
+  of the operator, or the end of the segment for a bracket. In all
+  33,694 bracket anchors of the count the right end is the end of the
+  segment. The build checks that for every record. Where it does not
+  hold, the build writes the full form, marked in the kind byte, with
+  both offsets. The short form is never written for a row it does not
+  describe. The codec is one module of `molt-codegen-abi`, used by the
+  writer and the printer.
+- *The origin of an offset, for each minor.* 3.13 and later: the offset
+  counts characters from the row's start column over the lines of the
+  row, each stripped on the right, with one for each newline, and with
+  the indentation of the later lines counted. That is the segment before
+  CPython dedents it, so the printer needs no dedent and a row of
+  several lines needs no line number in the record. 3.12: a record
+  exists only for a row on one line, and the offset counts characters
+  from the row's start column on that line (`traceback.py` 3.12.16,
+  lines 483-490).
+- *The index.* The final program assigns the slots, as it does today,
+  and writes one index in the application entry's object: one word for
+  each slot. The word is the address of the records object, or one of
+  two typed marks: `no build records`, or `not code`. Class statements
+  share the slot space (`code_slots.rs:1-6`), and their slots get `not
+  code`. The final program must know which code symbols have a records
+  object. That is a typed mark on the operation that binds the symbol to
+  its slot (`CodeSlotSet`). The program's bindings are checked against
+  those operations today (`CodeSlotBindings::validate_functions`,
+  `code_slots.rs:125`). Not traced: where the final program first sees
+  the operations of a cached object job, which is where the mark must be
+  read. The frozen lowering sets no mark, so its slots get `no build
+  records`. A code symbol of the Rust
+  lowering with no recorded row still has an object, of one byte.
+- *The printer asks one question and gets one of three typed answers.*
+  `Built(records)`: the code object holds a published slot, the index
+  word is an address, and the file name and first line are the ones the
+  slot's own code object has. `ProgramText`: the slot says `no build
+  records`, or the code object is a clone that moved to another file or
+  line. `replace()` can change only the file name, the name, the
+  qualified name and the first line (`CodeReplacementMetadata`), and it
+  keeps the slot and the table (`builders.rs:2430-2511`). CPython parses
+  that text at run time, and so does Molt: with the old parser until
+  slice 3, then with `admit_text`. `NoRecords`: the code object has no
+  slot. I wrote that such a code object never appears in a frame. That
+  was false: an extension can call `PyCode_NewEmpty`, `PyFrame_New` and
+  `PyTraceBack_Here` (`cpython_abi_hooks.rs:8041-8065`). For `NoRecords`
+  the printer prints no anchor and parses nothing.
+- *Free threading.* The build writes the index and the records, and the
+  program never does. A reader takes no lock and no reference. The
+  answer is decided from fields of the code object that are immutable
+  after publication.
+- *The relocation, on all three backends.* The index holds addresses of
+  data that other objects define. Every generated object already holds
+  one such word, the generated-object ABI anchor: on Cranelift by
+  `declare_data_in_data` and `write_data_addr`
+  (`native_backend/mod.rs:209-232`), on LLVM by a global whose
+  initializer is another global's address (`llvm_backend/mod.rs:328-347`),
+  and WASM objects come from the same LLVM path, position independent,
+  with wasm-ld resolving the address (`llvm_backend/mod.rs:197-203`). The
+  application's resolver table is a second precedent with many such
+  words (`app_resolver.rs:103-112`). So no backend needs a new
+  relocation form. I read this; I linked nothing.
+- *WASM.* The index and the records are data in linear memory and the
+  same printer reads them. The two hosts call
+  `molt_traceback_format_exc` and see only text, so no host code
+  changes. An address in the index needs the data at a fixed place, so
+  the records sit in an active segment, as the bytes of the position
+  tables do today. They cost download bytes and memory at start in every
+  program. Step B measures both on hello before and after. A passive
+  segment, copied at the first print, is a choice for all the cold
+  read-only data of the image together: the position tables are 9 times
+  larger on the critic's count. It is not part of this slice. In a side
+  module (`-shared`) the loader applies one relocation for each index
+  word at instantiation; in a static link there is none.
+
+*The two ways to deliver the records, and the one that stays.* I wrote a
+second form in 95d5071328: the address and length ride on `CodeSlotSet`
+as an operand and the runtime stores them in the slot. I withdraw it.
+
+| For each code slot | Index placed by the linker (the design) | Operand on `CodeSlotSet` (withdrawn) |
+| --- | --- | --- |
+| Read-only image | One word: 8 bytes native, 4 on wasm32 | 0 |
+| Code in the image | 0 | The address and the length made at each of the constructor sites: about 2 instructions |
+| Heap | 0 | 16 bytes in the slot table (`CompiledCodeSlot`) |
+| Instructions at startup | 0 in the program. In a position-independent native executable the loader relocates one word for each slot. In a static WASM link, none | About 4 for each code object the program publishes: 2 for the operands and 2 stores, in a call that already runs |
+| Dead code | The records object and the index word leave with the slot | The same |
+| Runtime ABI | No entry changes | `molt_code_slot_set` and the operation's lowering in each backend |
+
+The index wins for three reasons. Startup instructions on hello are a
+counted number, and the operand form adds some for every code object in
+every run. The records are constants of the whole program, and the
+contract says such facts are fixed-offset loads with no run-time
+binding. The operand form widens a runtime entry and one operation in
+each backend, and the index widens none. Neither form is measured. One
+cost of the index is not in the table's favour: the loader's
+relocations cover every slot of the program, and the operand form pays
+only for modules that run. Step B counts startup instructions on hello
+before and after, with the loader's work included. If the relocations
+show there, the finding goes to the integrator with the number; the
+slice adds no second form on its own.
+
+*What slice 1 does not do.* It does not shrink hello. `compile` holds
+the old parser in every program until slice 3. Slice 1 removes the parse
+at traceback time for code the build made, and it removes one of the two
+readers that keep the parser. The cost at build is one small parse for
+each distinct row that passes the text test, about 27% of the rows on
+the critic's count.
+
+Modules that the frozen Python publishes keep the run-time parse until
+the hard switch. Their share of the code objects of a real program is
+not measured.
+
+One named difference from CPython: CPython reads the file again at
+traceback time and parses what it finds. Molt's record belongs to the
+text that was compiled, as its positions already do.
+
+The slice lands in two steps: first the deletion of the seven dead
+intrinsics and the entry shapes, then the function, writer, carrier and
+printer together. The second step cannot be split, because a table
+without its printer or a printer without its table changes carets.
+
+Slice 1 can start now. The generator and the tables of slice 3 can start
+now for all four minors. The tokenizer port and the helper records wait
+for the parser C text. HF-1416 stays open until slice 5 lands and no site
+is untyped.
+
+**Not checked.** The probe used a toy tokenizer: no indentation, no
+f-strings, no continuation lines. So no indentation rule and no f-string
+rule fired on any minor. It emitted no `Tree`. Its interpreter ran 8 of
+the 9 position forms; no case reached the ninth (from a node to the end).
+The 83 programs are mine, not CPython's tests. `_metadata` was not read:
+the 3.15 parser C is not here. No linked program was measured; the 96 KB is a
+single-file probe. A program sets its version at start in the
+application entry (`molt_sys_set_version_info`,
+`owner_scans/application_entries.rs`). `molt-cpython-abi` is an unconditional dependency of `molt-runtime`
+(`Cargo.toml`); what a program without extensions links from it is not
+measured. The critic's three verdict gaps (parentheses, indents, digits)
+were read in Ruff's source, not run. CPython's parse time alone is not
+measured: both CPython numbers include work after the parse.
+
 ### Whole-module lowering and code generation
+
+Read the Python-side steps here as history. Under
+[the switch](#the-switch-adopted-2026-12-23) no Python consumer is rewired
+and no mixed program is extended. The source, provider and publication
+contracts still hold.
 
 Use the settled `ProgramSource` as the owner of source coordinates, lexical storage,
 scope graphs and declaration identities. Lower a module as a unit with its published
@@ -4104,9 +6276,9 @@ Discovery uses its existing reflection rows. A runtime-selected body
 requires an unbounded target set until the program proves a smaller one.
 The registry still admits exactly the same modules.
 
-This contract governs the Rust port of entry resolution and module discovery
-(slice 1a, then 1b). The pinned CPython of the target minor is the oracle.
-The Python discovery that the port replaces is a subject, never an oracle.
+This contract governs entry resolution and module discovery in Rust. Slices 1a
+and 1b built them. The pinned CPython of the target minor is the oracle. The
+Python discovery is donor text, never an oracle.
 
 **Inputs.** The entry selector (a script path or a `-m` module name), the
 invocation directory and `safe_path`. The target: platform, architecture and
@@ -4238,7 +6410,7 @@ patched stdlib, not exceptions.
   `tests/test_molt_discovery_parse_acceptance.py` compares admission with each minor's own `ast`
   over its standard library and Ruff's parser corpus: 1,251 / 1,198 / 1,220 / 1,259 sources for
   3.12 / 3.13 / 3.14 / 3.15, zero mismatches. R1 replaces no Python yet: discovery still parses with
-  CPython's `ast` until the R4 switch deletes it.
+  CPython's `ast` until [the switch](#the-switch-adopted-2026-12-23) deletes it.
 - Rust text literals use Ruff's admitted token ranges and Molt's shared Unicode escape decoder.
   The syntax tree and scalar facts carry `PythonString`, preserving each Python code point across
   ordinary strings, implicit concatenation, f-strings and t-strings. Ordinary values use Ruff's
@@ -4266,8 +6438,8 @@ patched stdlib, not exceptions.
   from the store, against 1.8 s and 0.61 s in Python. CPython's `Lib/symtable.py` treats any table
   named `top` as module scope; the Rust port reads real scopes, so a `def top`'s locals no longer
   enter the universe.
-- The per-wave `syntax_facts` requests (0.18 ms each warm, 26 waves on five-import) become part of
-  the one request per build when the binding solve moves into the Rust process; batching waves
+- The per-wave `syntax_facts` requests (0.18 ms each warm, 26 waves on five-import) end at the switch,
+  which deletes that exchange; batching waves
   earlier was measured and refused (it described 308 sources instead of 42 and raised warm CPU).
 - Q1, the raw namespace summary (HF-938 R3, 2026-11-29): `molt-discovery` computes each source's
   namespace-write summary (`src/namespace_summary.rs`) over the canonical tree
@@ -4285,15 +6457,15 @@ patched stdlib, not exceptions.
   1,064 native support slices). Those recorded vectors were deleted on 2026-12-13 with the other
   Python-mirror tests. Measurements: see
   the HF-938 row.
-- Next (HF-938, integrator decision of 2026-11-30): the binding solve becomes Molt's single
+- Plan of 2026-11-30 (HF-938), replaced by step 3 of [the order](#execution-and-acceptance): the binding solve becomes Molt's single
   closed-world analysis, not a port of the Python fixpoint. Part 1 is per-module tables built from
   one source (scopes, graphs in evaluation order, SSA); part 2 is one least-fixpoint solve over the
   program's tables (Andersen-style points-to, an on-the-fly call graph, and the premise, demands and
   module graph as derived relations), whose typed facts TIR reads directly. Its crate-only parts
   land first: C1 tables, C2 unit transfer (with the recorded-premise adapter), C3 rules and final
   state, C4 the second stratum and the facts schema; then the switch deletes the Python producers;
-  then TIR consumers T1-T4. The recorded scan vectors (five-import 783, SQLGlot 10,673) stay the
-  exact oracle.
+  then TIR consumers T1-T4. CPython 3.15.2 is the only oracle. The recorded scan vectors
+  (five-import 783, SQLGlot 10,673) are history.
 - C1, tables (HF-938 core, 2026-11-30): `src/closed_world/` builds the scope tree and each name's
   storage, each scope's control-flow graph (effect points, exceptional edges preserving effects
   that may occur before a raise, `finally` bodies built once, inline PEP 709 comprehensions) and its SSA form (Braun et al.,
@@ -4311,8 +6483,8 @@ patched stdlib, not exceptions.
   the builtin call and method shapes (`facts/builtin_shapes.rs`, ported from
   `python_builtin_shapes.py`), keyed `globals()` methods, and class bodies started from the bindings
   captured at their definition. The recorded-premise adapter (`premise.rs`) gives Python's
-  callback-writable set on all 375 recorded analyses (five-import and SQLGlot). Oracle: the five-import
-  program's 163 module-body binding analyses recorded from the Python producer;
+  callback-writable set on all 375 recorded analyses (five-import and SQLGlot). Compared at that time,
+  as history, with the five-import program's 163 module-body binding analyses recorded from the Python producer;
   35,245 of 35,377 module- and class-body expression identities agreed. On 2026-12-13 the
   recorded-vector agreement tests and their fixtures were deleted: they only mirrored the
   Python pipeline, and their recorder was gone. The Rust transfer also projects function,
@@ -4382,7 +6554,7 @@ patched stdlib, not exceptions.
   discrepancies matched between builds. The SQLGlot process peaked at 3.04 and
   2.91 GiB respectively, including the recording reader. These measurements cover
   the Rust discovery workload before the public owner transfer.
-- Spec vectors: 783 five-import and 10,673 SQLGlot scan vectors recorded from the Python
+- Historical vectors, not a specification: 783 five-import and 10,673 SQLGlot scan vectors recorded from the Python
   implementation, identical across hash seeds.
 
 ### Resident binding for demanded function bodies
@@ -4402,6 +6574,12 @@ the demand queue cannot prove that an earlier module is finished.
 
 A changed file triggers digest validation against the caller's
 snapshot. A weak reference allows a withdrawn or superseded source to be released.
+
+#### Archived owner transfer experiment
+
+The following transfer measurements describe the earlier scanner. Protocol
+63 retired that queue and its persistent records. These counts are historical
+and cannot be used as current CLI counters.
 
 A transfer contains the owner’s declaration, result provenance, calls, argument
 facts, contents, conditional runtime-import plans, and demands. The scanner admits
@@ -4499,7 +6677,7 @@ executable digest. On its cold pair the transfer eliminated 141 Python
 binding analyses and 141 full scan payload constructions. Opposite-order cold
 pairs gave different wall-time winners.
 
-### Runtime-selected intrinsic results in discovery
+### Runtime-selected intrinsic results in discovery (archived transfer measurements)
 
 A selected runtime feature can guarantee that an exact intrinsic returns
 `None` on normal completion. Call evaluation still tracks exceptions,
@@ -4602,8 +6780,8 @@ general solver for unresolved calls, class effects and runtime reflection.
   and typed bodies remain inside it through code generation and publication.
 - Every open row touching a migrated phase is closed or explicitly owned when the phase lands.
 - A migrated query preserves its observable contract across the stdlib closure and
-  benchmark corpus. Use CPython as the language oracle and compare internal
-  artifacts when locating a changed result. The acceptance gate checks the
+  benchmark corpus. Use CPython as the language oracle. Compare internal
+  artifacts only to locate a changed result, never with the donor's. The acceptance gate checks the
   compiled behavior and the active boundary contracts.
 - One typed boundary schema, generated from one source for both sides.
 - A semantic correction has a CPython witness and an executable differential on each affected

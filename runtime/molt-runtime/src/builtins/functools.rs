@@ -394,7 +394,7 @@ fn lru_wrapper_class(_py: &PyToken<'_>) -> u64 {
     )
 }
 
-fn extend_positional_from_call_arg(arg_bits: u64, out: &mut Vec<u64>) {
+pub(crate) fn extend_positional_from_call_arg(arg_bits: u64, out: &mut Vec<u64>) {
     let Some(arg_ptr) = obj_from_bits(arg_bits).as_ptr() else {
         return;
     };

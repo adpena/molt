@@ -2,32 +2,23 @@ from __future__ import annotations
 
 
 from molt.compiler_analysis.native_support_slice import ModuleBodySelection
-from molt.compiler_analysis.python_imports import (
-    ImportScanMode,
-    _ImportScanRequests,
-)
 
 import json
 import os
 from pathlib import Path
 
-from typing import Mapping, NoReturn, TypedDict
+from typing import Mapping, NoReturn
 
 import pytest
 
-from tests.namespace_summary_test_support import collect_imports_for_graph_from_source
 
 from molt.cli import cache_fingerprints as fingerprints
 from molt.cli import module_graph_cache as scans
 from molt.cli import module_cache
 from molt.cli import module_resolution
 from molt.cli import module_source
-from molt.cli.module_source import PythonSourceSnapshot
 from tests.source_record_test_support import source_records
 from tests.cli.test_installed_compiler import installation as installation
-from molt.compiler_analysis.python_namespace_graph import (
-    PythonNamespacePremise,
-)
 
 
 pytestmark = pytest.mark.usefixtures("isolated_molt_cache", "host_syntax_facts")
@@ -267,55 +258,36 @@ def test_next_operation_keys_a_symlinked_producer_by_its_target_bytes(
         )
 
 
-class _ImportScanOptions(TypedDict):
-    module_name: str
-    is_package: bool
-    import_scan_mode: ImportScanMode
-    namespace_premise: PythonNamespacePremise | None
-
-
-def _scan_options(
-    module_name: str, mode: ImportScanMode = "full"
-) -> _ImportScanOptions:
-    return {
-        "module_name": module_name,
-        "is_package": False,
-        "import_scan_mode": mode,
-        "namespace_premise": None,
-    }
-
-
+@pytest.mark.usefixtures("host_syntax_facts", "isolated_molt_cache")
 def test_direct_scan_operations_share_identity_but_not_application_bytes(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, compiler_sources: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
+
     source = tmp_path / "entry.py"
-    source.write_text("VALUE = 1\n", encoding="utf-8")
-    counts = _count_semantic_work(monkeypatch)
-    options = _scan_options("entry")
-    scans._write_persisted_import_scan(
-        source,
-        scan=_ImportScanRequests(
-            **collect_imports_for_graph_from_source(
-                source.read_text(encoding="utf-8"),
-                "entry",
-                import_scan_mode="full",
-            )._asdict(),
-            source_executions=(),
-        ),
-        snapshot=PythonSourceSnapshot.capture(source),
-        **options,
-    )
-    assert counts == {"paths": 0, "bytes": 1}
-    counts.update(paths=0, bytes=0)
-    assert scans._read_persisted_import_scan_record(source, **options) is not None
-    assert counts == {"paths": 0, "bytes": 1}
+    source.write_text("import alpha\n", encoding="utf-8")
+    counts: dict[str, int] = {}
+
+    def modules() -> frozenset[str]:
+        facts = scans._stdlib_intrinsic_source_facts(
+            "entry",
+            source,
+            target_python=_DEFAULT_TARGET_PYTHON_VERSION,
+            operation_counts=counts,
+        )
+        return facts.import_evidence.proven_modules
+
     with fingerprints._source_tree_fingerprint_transaction():
-        assert scans._read_persisted_import_scan_record(source, **options) is not None
+        assert modules() == modules() == {"alpha"}
         stat = source.stat()
-        source.write_text("VALUE = 2\n", encoding="utf-8")
+        source.write_text("import bravo\n", encoding="utf-8")
         os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-        # Only compiler tooling is frozen, never the scanned application.
-        assert scans._read_persisted_import_scan_record(source, **options) is None
+        assert modules() == {"bravo"}
+    assert counts == {
+        "intrinsic_source_requests": 3,
+        "intrinsic_source_hits": 1,
+        "intrinsic_source_misses": 2,
+    }
 
 
 @pytest.mark.parametrize("newline", [b"\n", b"\r\n"])

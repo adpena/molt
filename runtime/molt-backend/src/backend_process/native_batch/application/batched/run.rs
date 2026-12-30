@@ -1,3 +1,4 @@
+use crate::backend_process::shared_stdlib_cache::Constituent;
 use molt_ir::backend_environment::BackendEnvironment;
 use std::io;
 use std::path::Path;
@@ -51,42 +52,40 @@ pub(super) fn run_native_application_batches(
                 ApplicationBatchJob::Build(spec) => *spec,
                 #[cfg(molt_backend_daemon)]
                 ApplicationBatchJob::Retained { object, origin, .. } => {
-                    return Ok((object, origin, true));
+                    return Ok(Constituent::Reused(object, origin));
                 }
             };
-            if let (Some(cache), Some(key)) = (cache, spec.input_key.as_ref())
-                && let Some((object, origin)) = cache.admit(key)?
-            {
-                return Ok((object, origin, true));
-            }
-            eprintln!(
-                "{log_prefix}: compiling materialized batch {}/{total}",
-                batch_idx + 1
-            );
-            let origin = run_native_batch_worker_with_failure_artifacts(
-                environment,
-                resources,
-                "native application batch worker",
-                spec.job,
-                &spec.job_name,
+            Constituent::materialize(
+                cache.zip(spec.input_key.as_ref()),
                 &spec.object_path,
-                cache.and_then(|cache| cache.worker_observation()),
-            )?;
-            let origin = if let (Some(cache), Some(key)) = (cache, spec.input_key.as_ref()) {
-                cache.publish(key, &spec.object_path, &origin)?
-            } else {
-                origin
-            };
-            Ok::<_, io::Error>((MappedObject::file(&spec.object_path)?, origin, false))
+                || {
+                    eprintln!(
+                        "{log_prefix}: compiling materialized batch {}/{total}",
+                        batch_idx + 1
+                    );
+                    run_native_batch_worker_with_failure_artifacts(
+                        environment,
+                        resources,
+                        "native application batch worker",
+                        spec.job,
+                        &spec.job_name,
+                        &spec.object_path,
+                        cache.and_then(|cache| cache.worker_observation()),
+                    )
+                },
+            )
         })
         .into_iter()
         .collect::<io::Result<Vec<_>>>()?;
     release_native_backend_batch_memory_to_os();
 
-    let hits = constituents.iter().filter(|(_, _, hit)| *hit).count();
+    let hits = constituents
+        .iter()
+        .filter(|spec| matches!(spec, Constituent::Reused(..)))
+        .count();
     let (objects, origins): (Vec<_>, Vec<_>) = constituents
         .into_iter()
-        .map(|(object, origin, _)| (object, origin))
+        .map(Constituent::into_parts)
         .unzip();
     let output = write_native_archive_objects(output_path, &objects)?;
     eprintln!(

@@ -139,9 +139,9 @@ class GateRule:
 # gates in the lane before it queues the lane (molt_dev_precheck), with the
 # lane's try run: the dependency graph's test cohorts (changed tests and their
 # direct readers) and the gates of rules that declare `precheck = true`
-# (changed-crate Clippy). Other Cargo builds, compiled programs and the rules'
-# curated pytest cohorts wait for the queue's batch, which runs every selected
-# gate once.
+# (for example the runtime gate). Other Cargo builds, compiled programs and
+# the rules' curated pytest cohorts wait for the queue's batch, which runs
+# every selected gate once.
 PRECHECK_TOOLCHAINS = frozenset({"generators", "git", "python", "rustfmt", "uv"})
 
 
@@ -173,6 +173,27 @@ PRECHECK_BUDGET = PrecheckBudget(seconds=10 * 60)
 FAST_LANDING_BUDGET = PrecheckBudget(seconds=90 * 60)
 
 
+@dataclass(frozen=True, slots=True)
+class PytestGrant:
+    workers: int
+    memory_bytes: int
+
+    def __post_init__(self) -> None:
+        if type(self.workers) is not int or self.workers < 0:
+            raise ValueError("invalid pytest worker count")
+        if type(self.memory_bytes) is not int or self.memory_bytes < 1:
+            raise ValueError("invalid pytest memory grant")
+
+    @classmethod
+    def read(cls, record: Mapping[str, object]) -> PytestGrant | None:
+        grant = record.get("pytest_grant")
+        if grant is None:
+            return None
+        if not isinstance(grant, dict) or set(grant) != {"workers", "memory_bytes"}:
+            raise ValueError("invalid pytest grant")
+        return cls(**grant)
+
+
 @dataclass(frozen=True)
 class SelectedGate:
     command: str | tuple[str, ...]
@@ -198,6 +219,16 @@ class SelectedGate:
     # A `backend = true` rule declares it: it runs after the backend prebuild.
     backend: bool = False
     backend_profile: LandingBackendCargoProfile | None = None
+    # Only paired replays carry a grant. It is part of their cache key.
+    pytest_grant: PytestGrant | None = None
+    # Only a base replay carries these: the nodes its candidate gate passed,
+    # sorted. They decide whether the replay has to run, never what it runs,
+    # so they are no part of the gate's identity (landing_verdicts.settled_nodes).
+    settled: tuple[str, ...] = field(default=(), compare=False)
+    # With them: every node that candidate gate reported, in files the base
+    # holds, sorted. A base that collects another set runs
+    # (landing_verdicts.reported_nodes).
+    known: tuple[str, ...] = field(default=(), compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -212,11 +243,23 @@ class SelectedGate:
         return self.cargo_target_access.shares_target
 
     def record(self) -> dict[str, object]:
-        return asdict(self)
+        record = asdict(self)
+        if self.pytest_grant is None:
+            del record["pytest_grant"]
+        if not self.settled:
+            del record["settled"]
+            del record["known"]
+        return record
 
     @classmethod
     def from_record(cls, record: Mapping[str, object]) -> SelectedGate:
-        if record.keys() != {item.name for item in fields(cls)}:
+        grant = PytestGrant.read(record)
+        expected = {item.name for item in fields(cls)}
+        if grant is None:
+            expected.remove("pytest_grant")
+        if "settled" not in record:
+            expected -= {"settled", "known"}
+        if record.keys() != expected:
             raise ValueError("incomplete or unknown gate execution fields")
 
         def arguments(key: str) -> tuple[str, ...]:
@@ -238,6 +281,9 @@ class SelectedGate:
         return cls(
             command=command if isinstance(command, str) else arguments("command"),
             toolchains=arguments("toolchains"),
+            pytest_grant=grant,
+            settled=arguments("settled") if "settled" in record else (),
+            known=arguments("known") if "settled" in record else (),
             concurrent=flag("concurrent"),
             pytest=flag("pytest"),
             collection_command=(
@@ -414,6 +460,7 @@ class PrerequisiteKind(StrEnum):
     TOOLCHAIN = "toolchain"
     PINNED_ASSET = "pinned asset"
     EXECUTION_CELL = "execution cell"
+    EXECUTION_HOST = "answer from host"
 
 
 @dataclass(frozen=True)
@@ -434,6 +481,14 @@ class Deferred:
     command: SelectedGate
     missing: tuple[Prerequisite, ...]
     owner: CellId | None
+
+    @property
+    def unanswered(self) -> bool:
+        """Every host of this gate's cell is silent. Only such a gate may stay
+        unproven in a landing (owner, 2026-12-25)."""
+        return bool(self.missing) and all(
+            item.kind is PrerequisiteKind.EXECUTION_HOST for item in self.missing
+        )
 
     def record(self) -> dict:
         return {
@@ -493,6 +548,15 @@ class PreparedGates:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class PytestOwner:
+    targets: Sequence[str]
+    toolchains: Sequence[str]
+    pinned_assets: Sequence[str] = ()
+    command_id: str | None = None
+    cell: str | None = None
+
+
 @dataclass
 class GateConfig:
     pytest_memory_units: "PytestMemoryUnits"
@@ -526,7 +590,6 @@ class GateConfig:
     # The revision the change applies to; with it, presubmit refines a touched
     # module to the definitions the change touches (``direct_readers``).
     change_base: str | None = None
-    comparison: bool = False
     # Mechanical repairs, in order; `land` applies them before its precheck.
     repair: list[str] = field(default_factory=list)
     # One graph selection per request: the gates it selects and the receipt
@@ -713,7 +776,6 @@ class GateConfig:
             mode,
             tuple(recent_failures),
             self.change_base,
-            self.comparison,
             self.selection,
         )
         if key not in self._graph_selections:
@@ -750,7 +812,6 @@ class GateConfig:
             foreign_cells=self.foreign_cells(*(self.selection or ())),
             controller_foreign=self.foreign_cells(),
             base=self.change_base,
-            comparison=self.comparison,
             observations=(
                 ObservedTestInputs(
                     observation_directory(
@@ -764,6 +825,37 @@ class GateConfig:
                 else None
             ),
         )
+
+    def pytest_owners(self) -> Iterable[PytestOwner]:
+        """The full plan, including cohorts this change did not trigger."""
+        for row in self.commands:
+            if targets := row.get("pytest"):
+                yield PytestOwner(
+                    targets,
+                    row["toolchains"],
+                    command_id=row["id"],
+                    cell=row.get("cell"),
+                )
+        for rule in self.rules:
+            prefix = f"local.{rule.name}.pytest"
+            if rule.pytest:
+                gate = self.prerequisites[prefix]
+                yield PytestOwner(rule.pytest, gate.toolchains, gate.pinned_assets)
+            for index, cohort in enumerate(rule.pytest_select):
+                gate = self.prerequisites[f"{prefix}-select-{index}"]
+                yield PytestOwner(cohort.targets, gate.toolchains, gate.pinned_assets)
+
+    def pytest_requirements(self, tests: Iterable[str]) -> dict[str, list[PytestOwner]]:
+        from tools.proof_plan import PytestScope
+
+        owners: dict[str, list[PytestOwner]] = {test: [] for test in tests}
+        scope = PytestScope(owners)
+        for owner in self.pytest_owners():
+            for test in dict.fromkeys(
+                match for target in owner.targets for match in scope.overlapping(target)
+            ):
+                owners[test].append(owner)
+        return owners
 
     def identity(self) -> ExecutionIdentity:
         """This host's executor identity for the checkout's interpreter pin."""
@@ -1748,31 +1840,48 @@ def changed_differential_gate(
     )
 
 
-def red_test_gate(tests: Sequence[str], config: GateConfig) -> SelectedGate:
-    """Run affected base tests that have no declared producer gate."""
+def red_test_gates(tests: Sequence[str], config: GateConfig) -> list[SelectedGate]:
+    """Replay each literal selection with its own tools and admitted execution cells."""
     from tools.molt_dev_gates import LOCAL_CARGO_GATE_BYTES
-    from tools.proof_plan import PYTEST_WORKER_MEMORY_OPTION
+    from tools.proof_plan import local_pytest_argv
 
-    # Without a producer, each worker can start its own compiler tree.
-    # A single session floor admitted four such workers in 8 GiB.
-    unit = config.pytest_memory_units.memory_gb(
-        tests, build_floor_gb=LOCAL_CARGO_GATE_BYTES / 2**30
-    )
-    return SelectedGate(
-        command=(
-            "python",
-            "-m",
-            "pytest",
-            "-q",
-            "-n",
-            "auto",
-            f"{PYTEST_WORKER_MEMORY_OPTION}={unit}",
-            *tests,
-        ),
-        toolchains=DIFFERENTIAL_TOOLCHAINS,
-        pytest=True,
-        try_run=True,
-    )
+    portability = {
+        cell["id"]
+        for cell in config.matrix_cells
+        if cell.get("profile") == "portability"
+    }
+    groups: dict[
+        tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]], list[str]
+    ] = {}
+    for target, owners in config.pytest_requirements(tests).items():
+        tools = dict.fromkeys(DIFFERENTIAL_TOOLCHAINS)
+        assets: dict[str, None] = {}
+        cells: dict[str, None] = {}
+        for owner in owners:
+            tools.update(dict.fromkeys(owner.toolchains))
+            assets.update(dict.fromkeys(owner.pinned_assets))
+            if owner.cell:
+                cells[owner.cell] = None
+        # A portable file owner cannot admit a node tied to a specific executor.
+        restricted = tuple(cell for cell in cells if cell in portability)
+        groups.setdefault(
+            (tuple(tools), tuple(assets), restricted or tuple(cells)), []
+        ).append(target)
+    return [
+        SelectedGate(
+            command=local_pytest_argv(
+                targets,
+                memory_units=config.pytest_memory_units,
+                build_floor_gb=LOCAL_CARGO_GATE_BYTES / 2**30,
+            ),
+            toolchains=tools_key,
+            pinned_assets=pinned,
+            cells=admitted,
+            pytest=True,
+            try_run=True,
+        )
+        for (tools_key, pinned, admitted), targets in groups.items()
+    ]
 
 
 class FailureKind(StrEnum):
@@ -2055,6 +2164,27 @@ def changed_test_files(git: Git, base: str, head: str, status: str) -> set[str]:
     ) - {""}
 
 
+def modified_test_targets(
+    git: Git, base: str, head: str, selected: Iterable[str]
+) -> tuple[str, ...]:
+    """What a comparison runs of each test file ``head`` modified over ``base``.
+
+    ``selected`` is the dependency graph's selection for the change, and the
+    graph decides. It names single tests of a file only when the change is
+    the bodies of that file's own tests and nothing else the file reads
+    changed. Both revisions then collect the same IDs, so no case can leave
+    the file unseen. A file the graph names whole, or does not name, stands
+    whole."""
+    chosen: dict[str, list[str]] = {}
+    for target in selected:
+        chosen.setdefault(target.partition("::")[0], []).append(target)
+    targets: list[str] = []
+    for path in sorted(changed_test_files(git, base, head, "M")):
+        own = chosen.get(path, [path])
+        targets.extend([path] if path in own else own)
+    return tuple(targets)
+
+
 def red_failure_gates(
     failures: Sequence[MainFailure], config: GateConfig, *, upstream_commit: str
 ) -> list[SelectedGate]:
@@ -2062,7 +2192,7 @@ def red_failure_gates(
 
     A test that a rule's declared gate runs reruns with all of that rule's
     gates in plan order, so the products it reads are built first. The other
-    tests run as one try-run pytest gate."""
+    tests share a try-run pytest gate only for identical prerequisites."""
     from tools.proof_command_argv import pytest_arguments
     from tools.proof_plan import bind_local_gate_command
 
@@ -2104,7 +2234,7 @@ def red_failure_gates(
             )
     rest = [test for test in tests if test not in owned]
     return [
-        *([red_test_gate(rest, config)] if rest else []),
+        *red_test_gates(rest, config),
         *dict.fromkeys(declared),
         *(failure.gate for failure in failures if failure.gate is not None),
     ]
@@ -2198,7 +2328,6 @@ def select_landing_gates(
     # The selected commit's tree, read through Git objects: what executes.
     config.dependency_graph = lambda: cached_graph(repo, commit=commit)
     config.fail_fast = fail_fast
-    config.comparison = comparison
     # Postsubmit (no upstream) selects every tracked input; nothing to refine.
     config.change_base = upstream
 
@@ -2251,13 +2380,19 @@ def select_landing_gates(
         )
         if programs:
             gates.append(changed_differential_gate(programs, mode))
-    # A comparison replays each modified test file whole on the base. Run it
-    # on the candidate too, or every base pass in it lacks a partner.
+    # A comparison replays the candidate's commands on the base. Give each
+    # modified test file a command here, or a case that left it has no
+    # base run. The graph's own selection says how much of the file.
     if comparison and upstream is not None and trigger_paths is None:
+        selection = config.graph_selection(
+            touched, mode=mode, recent_failures=recent_failures
+        )
         modified = uncovered_red_failures(
             [
-                MainFailure(FailureKind.TEST, path)
-                for path in sorted(changed_test_files(git, upstream, commit, "M"))
+                MainFailure(FailureKind.TEST, target)
+                for target in modified_test_targets(
+                    git, upstream, commit, selection.selected if selection else ()
+                )
             ],
             gates,
         )

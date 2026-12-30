@@ -41,9 +41,12 @@ unsafe extern "C" fn fx_dict_next(
     position: *mut usize,
     out_key: *mut u64,
     out_val: *mut u64,
+    out_hash: *mut i64,
 ) -> std::os::raw::c_int {
     if !is_fixture_dict(d) {
-        return unsafe { support::fake_runtime::dict_next(d, position, out_key, out_val) };
+        return unsafe {
+            support::fake_runtime::dict_next(d, position, out_key, out_val, out_hash)
+        };
     }
     if position.is_null() {
         return 0;

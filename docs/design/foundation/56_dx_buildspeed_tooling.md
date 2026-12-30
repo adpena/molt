@@ -674,6 +674,7 @@ launcher returns after startup custody is acknowledged. The worker loads the
 collector and publishes its terminal result outside the originating lane.
 
 The automatic owners are the CLI build scope after its artifact claims release
+and after the build's record is written or given up
 (including a cached build), outer CLI source work after dispatch publication
 (`run`, `compare`, `test`, `diff`, `bench`, `profile`, `lint`, `harness`, `deploy`),
 DX run after its returned result, standalone

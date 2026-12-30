@@ -71,21 +71,36 @@ pub(super) fn project(
     table: &ModuleTable,
     evaluation: &mut ModuleEvaluation<'_>,
 ) -> SourceAllExports {
+    if evaluation.foreign_namespace_write(table.names.find("__all__")) {
+        return SourceAllExports::Unknown(ExportUncertainty::ForeignWrite);
+    }
+    initializer(tree, table, evaluation)
+}
+
+/// What the initializer itself leaves at normal exit. Package custody
+/// needs these possible files even if another module can replace the list.
+/// Only `project` can establish graph-wide exports.
+pub(super) fn initializer(
+    tree: &Tree,
+    table: &ModuleTable,
+    evaluation: &mut ModuleEvaluation<'_>,
+) -> SourceAllExports {
     use ExportUncertainty::*;
     let Node::Module { body } = tree.node(Tree::ROOT) else {
         return SourceAllExports::Incomplete;
     };
     let export = table.names.find("__all__");
-    if evaluation.foreign_namespace_write(export) {
-        return SourceAllExports::Unknown(ForeignWrite);
-    }
     let (executed, scopes, normal_exit) = executed_nodes(table, evaluation, ScopeId::MODULE);
     let cfg = table.graphs[ScopeId::MODULE.index()].cfg();
     let reached = reachable_blocks(cfg, evaluation);
     let effects = evaluation.namespace_effects(&scopes, &executed);
     let annotation = table.scopes.annotation_execution;
-    let export_name =
-        |target| matches!(tree.node(target), Node::Name { id, .. } if id.as_ref() == "__all__");
+    let symbols = table.scopes.symbols();
+    let writes = &symbols.writes.module;
+    let export_name = |target| {
+        symbols.resolve(target).storage == crate::symtable::Storage::Global
+            && matches!(tree.node(target), Node::Name { id, .. } if id.as_ref() == "__all__")
+    };
     let mut proof = SourceAllExports::Absent;
     let mut syntax = Results::new();
     for (&statement, entry) in body.iter().zip(&cfg.module_statements) {
@@ -114,9 +129,7 @@ pub(super) fn project(
             }
             NonliteralOrObservableAssignment
         } else if export.is_some()
-            && crate::lexical::scope_declarations(tree, &[statement], [], annotation)
-                .bound
-                .contains("__all__")
+            && writes.get(&statement).is_some_and(|names| symbols.writes.names.find("__all__").is_some_and(|id| names.contains(&id)))
         {
             NonliteralOrConditionalBinding
         } else if observed {

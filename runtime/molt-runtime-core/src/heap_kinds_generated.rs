@@ -209,10 +209,20 @@ pub enum ObjectShapeId {
     ItertoolsTeeBlock = 117,
     IoRwPair = 118,
     IoNewlineDecoder = 119,
+    CollectionsTupleGetter = 120,
+    CollectionsDeque = 121,
+    CollectionsDequeIterator = 122,
+    CollectionsDequeReverseIterator = 123,
+    CollectionsDefaultDict = 124,
+    CollectionsOrderedDict = 125,
+    CollectionsOrderedDictIterator = 126,
+    TypesTypingParameter = 127,
+    TypesTypingAlias = 128,
+    TypesTypingSingle = 129,
 }
 
 impl ObjectShapeId {
-    pub const MAX_ID: u16 = 119;
+    pub const MAX_ID: u16 = 129;
 
     #[inline(always)]
     pub const fn from_u16(value: u16) -> Option<Self> {
@@ -286,6 +296,16 @@ impl ObjectShapeId {
             117 => Self::ItertoolsTeeBlock,
             118 => Self::IoRwPair,
             119 => Self::IoNewlineDecoder,
+            120 => Self::CollectionsTupleGetter,
+            121 => Self::CollectionsDeque,
+            122 => Self::CollectionsDequeIterator,
+            123 => Self::CollectionsDequeReverseIterator,
+            124 => Self::CollectionsDefaultDict,
+            125 => Self::CollectionsOrderedDict,
+            126 => Self::CollectionsOrderedDictIterator,
+            127 => Self::TypesTypingParameter,
+            128 => Self::TypesTypingAlias,
+            129 => Self::TypesTypingSingle,
             _ => return None,
         })
     }
@@ -363,6 +383,16 @@ impl ObjectShapeId {
             Self::ItertoolsTeeBlock => false,
             Self::IoRwPair => true,
             Self::IoNewlineDecoder => true,
+            Self::CollectionsTupleGetter => false,
+            Self::CollectionsDeque => true,
+            Self::CollectionsDequeIterator => false,
+            Self::CollectionsDequeReverseIterator => false,
+            Self::CollectionsDefaultDict => true,
+            Self::CollectionsOrderedDict => true,
+            Self::CollectionsOrderedDictIterator => false,
+            Self::TypesTypingParameter => true,
+            Self::TypesTypingAlias => true,
+            Self::TypesTypingSingle => true,
         }
     }
 
@@ -372,11 +402,22 @@ impl ObjectShapeId {
     pub const fn allows_object_new(self) -> bool {
         matches!(self, Self::Plain | Self::IoRwPair | Self::IoNewlineDecoder)
     }
+
+    /// The base shape whose storage this payload keeps behind its own words.
+    #[inline(always)]
+    pub const fn extends(self) -> Option<Self> {
+        match self {
+            Self::CollectionsDefaultDict => Some(Self::DictSubclass),
+            Self::CollectionsOrderedDict => Some(Self::DictSubclass),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ObjectShapeLifecycleFamily {
     BoxedFields,
+    Collections,
     Contextvars,
     DictSubclass,
     Functools,
@@ -469,6 +510,16 @@ pub const fn object_shape_lifecycle_family(shape: ObjectShapeId) -> ObjectShapeL
         ObjectShapeId::ItertoolsTeeBlock => ObjectShapeLifecycleFamily::Itertools,
         ObjectShapeId::IoRwPair => ObjectShapeLifecycleFamily::Io,
         ObjectShapeId::IoNewlineDecoder => ObjectShapeLifecycleFamily::Io,
+        ObjectShapeId::CollectionsTupleGetter => ObjectShapeLifecycleFamily::Collections,
+        ObjectShapeId::CollectionsDeque => ObjectShapeLifecycleFamily::Collections,
+        ObjectShapeId::CollectionsDequeIterator => ObjectShapeLifecycleFamily::Collections,
+        ObjectShapeId::CollectionsDequeReverseIterator => ObjectShapeLifecycleFamily::Collections,
+        ObjectShapeId::CollectionsDefaultDict => ObjectShapeLifecycleFamily::DictSubclass,
+        ObjectShapeId::CollectionsOrderedDict => ObjectShapeLifecycleFamily::DictSubclass,
+        ObjectShapeId::CollectionsOrderedDictIterator => ObjectShapeLifecycleFamily::Collections,
+        ObjectShapeId::TypesTypingParameter => ObjectShapeLifecycleFamily::Types,
+        ObjectShapeId::TypesTypingAlias => ObjectShapeLifecycleFamily::Types,
+        ObjectShapeId::TypesTypingSingle => ObjectShapeLifecycleFamily::Types,
     }
 }
 
@@ -544,6 +595,16 @@ pub const fn object_shape_resource_slot(shape: ObjectShapeId) -> ObjectShapeReso
         ObjectShapeId::ItertoolsTeeBlock => ObjectShapeResourceSlot::None,
         ObjectShapeId::IoRwPair => ObjectShapeResourceSlot::None,
         ObjectShapeId::IoNewlineDecoder => ObjectShapeResourceSlot::None,
+        ObjectShapeId::CollectionsTupleGetter => ObjectShapeResourceSlot::None,
+        ObjectShapeId::CollectionsDeque => ObjectShapeResourceSlot::None,
+        ObjectShapeId::CollectionsDequeIterator => ObjectShapeResourceSlot::None,
+        ObjectShapeId::CollectionsDequeReverseIterator => ObjectShapeResourceSlot::None,
+        ObjectShapeId::CollectionsDefaultDict => ObjectShapeResourceSlot::None,
+        ObjectShapeId::CollectionsOrderedDict => ObjectShapeResourceSlot::None,
+        ObjectShapeId::CollectionsOrderedDictIterator => ObjectShapeResourceSlot::None,
+        ObjectShapeId::TypesTypingParameter => ObjectShapeResourceSlot::None,
+        ObjectShapeId::TypesTypingAlias => ObjectShapeResourceSlot::None,
+        ObjectShapeId::TypesTypingSingle => ObjectShapeResourceSlot::None,
     }
 }
 

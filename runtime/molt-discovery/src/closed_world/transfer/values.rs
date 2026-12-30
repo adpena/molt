@@ -32,7 +32,9 @@ impl<'a> Evaluator<'a> {
         let previous = self.resolve(results, value);
         let callback_writes = match var.storage {
             Storage::Global => self.callback.admits(var.name),
-            Storage::ClassNamespace => true,
+            Storage::ClassNamespace | Storage::TypeParameterCell(_) | Storage::UnresolvedOwner => {
+                true
+            }
             Storage::Cell(_) => self.cell_exposed(var, at),
             Storage::Fast => false,
         };
@@ -285,6 +287,20 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// What a name holds where no write of the unit reaches it.
+    fn unwritten(&self, results: &Results, storage: Storage) -> Resolution {
+        let identities = match (storage, self.policy.entry) {
+            (Storage::Global, UnitEntry::PassedGlobals) => OTHER_IDENTITY | UNBOUND_IDENTITY,
+            _ => UNBOUND_IDENTITY,
+        };
+        Resolution {
+            identities,
+            result: results.unknown,
+            clean: true,
+            star_clean: true,
+        }
+    }
+
     fn evaluate_value(
         &mut self,
         results: &mut Results,
@@ -297,7 +313,10 @@ impl<'a> Evaluator<'a> {
                 match (self.scope == ScopeId::MODULE, var.storage) {
                     (true, Storage::Global)
                         if var.name.catalog() == Some(crate::symbol::sym::DUNDER_NAME)
-                            && let Some(name) = self.policy.imported_as =>
+                            && let UnitEntry::Module {
+                                imported_as: Some(name),
+                                ..
+                            } = self.policy.entry =>
                     {
                         Resolution {
                             identities: PythonIdentity::INERT_VALUE.mask(),
@@ -306,20 +325,12 @@ impl<'a> Evaluator<'a> {
                             star_clean: true,
                         }
                     }
-                    (false, Storage::Global | Storage::Cell(_)) => {
-                        self.entries.get(&var.name).copied().unwrap_or(Resolution {
-                            identities: UNBOUND_IDENTITY,
-                            result: results.unknown,
-                            clean: true,
-                            star_clean: true,
-                        })
-                    }
-                    _ => Resolution {
-                        identities: UNBOUND_IDENTITY,
-                        result: results.unknown,
-                        clean: true,
-                        star_clean: true,
-                    },
+                    (false, Storage::Global | Storage::Cell(_)) => self
+                        .entries
+                        .get(var)
+                        .copied()
+                        .unwrap_or_else(|| self.unwritten(results, var.storage)),
+                    _ => self.unwritten(results, var.storage),
                 }
             }
             ValueDef::Delete(_) => Resolution {
@@ -652,23 +663,22 @@ impl<'a> Evaluator<'a> {
                                 result: with_origin(results, unknown, self.tree.source_key(alias)),
                             };
                         }
+                        if let Some(direct) = CompilerImport::of(self.tree.node(statement)) {
+                            return match direct.callable(name) {
+                                Some(binding) => identities(binding.identity.mask()),
+                                None => Fact {
+                                    effects: NO_EFFECTS,
+                                    identities: PythonIdentity::INERT_VALUE.mask(),
+                                    result: results.scalar(crate::value::Scalar::None, false),
+                                },
+                            };
+                        }
                         let member = match provider {
-                            Some(module) if is_compiler_intrinsics_module(module) => {
-                                match compiler_intrinsic_callable(name) {
-                                    Some(binding) if !*is_lazy => {
-                                        return identities(binding.identity.mask());
-                                    }
-                                    Some(binding) => binding.identity.mask(),
-                                    None if *is_lazy => OTHER_IDENTITY,
-                                    None => {
-                                        return Fact {
-                                            effects: NO_EFFECTS,
-                                            identities: PythonIdentity::INERT_VALUE.mask(),
-                                            result: results
-                                                .scalar(crate::value::Scalar::None, false),
-                                        };
-                                    }
-                                }
+                            // A deferred binding keeps the possible target
+                            // alongside the open result of resolving it.
+                            Some(module) if *is_lazy && is_compiler_intrinsics_module(module) => {
+                                compiler_intrinsic_callable(name)
+                                    .map_or(OTHER_IDENTITY, |binding| binding.identity.mask())
                             }
                             Some(module)
                                 if self.provider_is_canonical(&format!("{module}.{name}")) =>
@@ -827,15 +837,15 @@ impl<'a> Evaluator<'a> {
                 let member = *node;
                 self.element(results, container, member, at)
             }
-            WriteSource::Augmented(target) => {
-                let Some(Node::AugAssign { op, value, .. }) = self
+            WriteSource::Augmented(value) => {
+                let Some(Node::AugAssign { op, target, .. }) = self
                     .tree
-                    .parent(target)
+                    .parent(value)
                     .map(|statement| self.tree.node(statement))
                 else {
                     return identities(OTHER_IDENTITY);
                 };
-                let (op, value) = (*op, *value);
+                let (op, target) = (*op, *target);
                 let left = self.expression(results, target);
                 let right = self.expression(results, value);
                 if left.identities.is_empty() || right.identities.is_empty() {
@@ -844,6 +854,9 @@ impl<'a> Evaluator<'a> {
                         identities: IdentityMask::EMPTY,
                         result: unknown,
                     };
+                }
+                for operand in [left.result, right.result] {
+                    self.copies_contents(results, target, operand);
                 }
                 let result = results.binary(left.result, op, right.result);
                 Fact {
@@ -943,8 +956,14 @@ impl<'a> Evaluator<'a> {
             return unchanged;
         }
         let shaped = Self::shape_arguments(tree, &args, &keywords, &arguments);
-        match builtin_method_call_shape(results, previous.result, &attr, &shaped)
-            .and_then(|shape| shape.receiver_after)
+        match builtin_method_call_shape(
+            results,
+            tree.target.unicode(),
+            previous.result,
+            &attr,
+            &shaped,
+        )
+        .and_then(|shape| shape.receiver_after)
         {
             Some(after) => Resolution {
                 identities: previous.identities,
@@ -1175,20 +1194,10 @@ impl<'a> Evaluator<'a> {
         let node = *node;
         let mut resolution = self.resolve(results, value);
         let class_local = var.storage == Storage::ClassNamespace;
-        let scope_info = self.table.scopes.scope(self.scope);
-        let name = self.table.names.get(var.name);
-        let class_lookup = scope_info.kind == ScopeKind::Class
-            && !scope_info.declarations.globals.contains(name)
-            && self.class_namespace_open(at);
-        let live_annotation_lookup =
-            self.table
-                .scopes
-                .annotation_class(self.scope)
-                .is_some_and(|class| {
-                    !scope_info.declarations.bound.contains(name)
-                        && !scope_info.declarations.globals.contains(name)
-                        && !class.declarations.globals.contains(name)
-                });
+        let lookup = self.table.scopes.symbols().resolve(node).lookup;
+        let class_lookup =
+            lookup == crate::symtable::Lookup::Class && self.class_namespace_open(at);
+        let live_annotation_lookup = lookup == crate::symtable::Lookup::ClassMapping;
         if class_lookup || live_annotation_lookup {
             // A dynamic class lookup, or a later read of the live annotation
             // namespace, may observe a value supplied after the class body ran.
@@ -1234,7 +1243,9 @@ impl<'a> Evaluator<'a> {
         let cell = self.cell_exposed(var, at);
         let admits = match var.storage {
             Storage::Global => self.callback.admits(var.name),
-            Storage::ClassNamespace => true,
+            Storage::ClassNamespace | Storage::TypeParameterCell(_) | Storage::UnresolvedOwner => {
+                true
+            }
             Storage::Cell(_) => cell,
             Storage::Fast => false,
         };
@@ -1253,7 +1264,15 @@ impl<'a> Evaluator<'a> {
         if class_local && identities.intersects(UNBOUND_IDENTITY) {
             // LOAD_NAME: an unbound class-local name falls back to the
             // module's binding, not an enclosing class or cell.
-            let fallback = match self.entries.get(&var.name).copied() {
+            let fallback = match self
+                .entries
+                .get(&Var {
+                    storage: Storage::Global,
+                    isolate: None,
+                    ..var
+                })
+                .copied()
+            {
                 Some(global) => {
                     let global_var = Var {
                         storage: Storage::Global,
@@ -1269,7 +1288,10 @@ impl<'a> Evaluator<'a> {
                         global_dirty,
                     )
                 }
-                None => (UNBOUND_IDENTITY, results.unknown),
+                None => {
+                    let unwritten = self.unwritten(results, Storage::Global);
+                    (unwritten.identities, unwritten.result)
+                }
             };
             if identities == UNBOUND_IDENTITY {
                 (identities, result) = fallback;
@@ -1301,13 +1323,19 @@ impl<'a> Evaluator<'a> {
             };
             identities = (identities & !UNBOUND_IDENTITY) | fallback;
         }
-        let mut invalidated = callback_dirty || (admits && !resolution.star_clean);
+        let mut invalidated = callback_dirty || !resolution.star_clean;
         if self.activation_lookup(var) {
             // Another globals mapping may hold any value under the name.
             identities |= OTHER_IDENTITY;
             invalidated = true;
         }
-        if invalidated {
+        let silently_bound = self.silently_bound(var, at);
+        if silently_bound {
+            // The value may be another one. The callables that the name's own
+            // bindings publish stay possible origins.
+            identities |= OTHER_IDENTITY;
+        }
+        if invalidated || silently_bound {
             result = results.without_value_facts(result);
         }
         (

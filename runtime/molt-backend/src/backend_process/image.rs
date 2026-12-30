@@ -36,7 +36,7 @@ impl Observations {
         let pending = owners.image_request.take();
         if request.jobs.is_some()
             || request.syntax_facts.is_some()
-            || request.owner_scans.is_some()
+            || request.import_inventory.is_some()
             || request.program_revision.is_some()
             || request.link_prepare.is_some()
             || request.link_release.is_some()

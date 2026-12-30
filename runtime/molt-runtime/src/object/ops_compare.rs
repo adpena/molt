@@ -631,7 +631,7 @@ pub(crate) fn compare_value_for_op(
     }
 }
 
-fn compare_object_eq_value(
+pub(crate) fn compare_object_eq_value(
     _py: &PyToken<'_>,
     lhs: MoltObject,
     rhs: MoltObject,
@@ -837,7 +837,7 @@ pub(crate) fn rich_compare_method_value(
             class,
             Some(receiver.bits()),
             other.bits(),
-            crate::builtins::attr::DescriptorCallPolicy::RichComparison,
+            crate::builtins::attr::DescriptorCallPolicy::OptionalCleared,
         ) {
             Ok(Some(result)) => result,
             Ok(None) => return CompareValueOutcome::NotComparable,

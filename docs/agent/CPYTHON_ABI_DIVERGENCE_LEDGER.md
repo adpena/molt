@@ -166,7 +166,7 @@ primary sources (`Objects/object.c`, `unicodeobject.c`, `typeobject.c`, `listobj
 | Datetime (`datetime.rs`) | [M] `molt_cpython_abi_delta_from_delta` :208 (real `normalize_d_s_us` carry + `MAX_DELTA_DAYS` OverflowError); [L] `date_from_date`/`valid_date` :12 (leap-aware `days_in_month`) / `datetime_from_date_and_time_and_fold` :78 (tzinfo subtype-check + fold∈{0,1}) / `molt_datetime_dealloc` :264 (subtype walk via `PyObject_TypeCheck`, not exact-type — subclass tzinfo no longer leaks); [STUB] `timezone_from_timezone` :230 (real ±24h-validated construction + UTC-singleton reuse) / `datetime_from_timestamp` :239 / `date_from_timestamp` :249 (real POSIX-timestamp decomposition, Howard Hinnant civil-from-days + round-half-even microseconds) |
 | Imports (`imports.rs`) | [M] `import_module_bytes` :49 (mirrors the runtime's pending import failure into the ABI exception state); [STUB] `PyImport_AddModule` :74 (real create-or-get in `sys.modules`) / `import_module_level_bytes` :92 (real relative-import resolution — CPython's `resolve_name` ported against the `globals` `__package__`/`__name__`/`__path__` triad every call site already receives); [THEATER] `PyImport_GetModuleDict` :80 (backed by the real `sys.modules`, not a detached empty dict) |
 | Memory/GC (`memory.rs`) | [M] `PyObject_Init` :113 / `PyObject_InitVar` :129 (heap-type `Py_INCREF` — the missing incref that underflows a type's refcount into use-after-free); [L] `PyMem_Realloc` :21 (0-size never frees/returns NULL) / `PyMemoryView_FromObject` :309 (real distinct memoryview via `CHECK_RELEASED`, not identity-alias) / `PyObject_CallFinalizerFromDealloc` :178 (resurrection detection aborts the free) / `PyObject_Init` :110 + `_PyObject_New` :138 (every NULL carries `MemoryError`); [STUB] `Py_EnterRecursiveCall` :204 (real C-recursion-depth guard + `RecursionError`, `C_RECURSION_LIMIT`=800 per `pycore_ceval.h`) |
-| Weakrefs (`weakref.rs`) | [THEATER] `PyWeakref_GetObject` :13 — fails loud (`PyErr_BadInternalCall`) for every argument instead of fabricating a `Py_None` referent; honest until a real weakref object model exists |
+| Weakrefs (`weakref.rs`) | Closed: `PyWeakref_*` and `PyObject_ClearWeakRefs` use the runtime registry; only a non-reference argument is refused |
 
 **Bugs found (not ledger rows) while independently re-verifying the above** — the
 predecessor's WIP had already implemented nearly all of the table above faithfully;
@@ -469,7 +469,7 @@ local revert (5 tests flip red).
 | PyObject_GenericSetAttr | object.rs:757 | M | foreign: data-descriptor tp_descr_set → instance __dict__ assign/delete → CPython-shaped AttributeError |
 | PyObject_SetAttr | object.rs:231 | L | legacy tp_setattr; bridge objects → GenericSetAttr; slot-less → no-attributes/read-only TypeError |
 | PyObject_SetAttrString | object.rs:258 | M | routes through the PyObject_SetAttr authority (bridge objects reach object_set_attr) |
-| PyObject_ClearWeakRefs | object.rs:592 | M | reads actual tp_weaklistoffset slot; non-empty list = tracked gap (recorded), never an ignoring no-op |
+| PyObject_ClearWeakRefs | weakref.rs | M | clears every registration of the C object and runs its callbacks |
 | PyObject_Print | object.rs:806 | M | honors Py_PRINT_RAW (repr default); "<nil>" for NULL |
 | PyObject_Format | object.rs:886 | M | dispatches foreign object's own __format__ before empty-spec fallback |
 | PyObject_Size | object.rs:957 | M | native tier + set via set_size; foreign sq_length→mp_length; else "has no len()" TypeError |
@@ -480,10 +480,7 @@ local revert (5 tests flip red).
 | molt_cfunction_call | object.rs:2130 | L | CPython-shaped TypeError per arg/kw mismatch; SystemError for METH_METHOD/unknown flags |
 | PyObject_ASCII | object.rs:2621 | L | real ascii() backslash-escaping (\xNN/\uNNNN/\UNNNNNNNN) of repr |
 
-Deferred (tracked, not masked): a live weakref list in `PyObject_ClearWeakRefs`
-cannot be cleared/callbacked until a `PyWeakReference` layout + creation path
-exists (no such path in this tier today — the slot head is always NULL; a
-non-empty list is recorded on the silent-failure surface). Managed-dict /
+Deferred (tracked, not masked): managed-dict /
 negative `tp_dictoffset` var-objects take the honest AttributeError in
 `GenericGetDict`/`SetDict` until modeled.
 

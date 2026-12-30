@@ -21,6 +21,8 @@ pub struct LoadedBackendProduct {
     identity: [u8; 32],
     #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
     observation: platform::Images,
+    #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
+    revoked: OnceLock<&'static str>,
 }
 
 impl LoadedBackendProduct {
@@ -28,11 +30,32 @@ impl LoadedBackendProduct {
         &self.identity
     }
 
-    pub fn still_current(&self) -> bool {
+    /// A failed observation retires this producer for all of its cache readers,
+    /// even if the executable later reappears at the same location.
+    #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
+    fn current(&self) -> Result<(), &'static str> {
+        if let Some(reason) = self.revoked.get() {
+            return Err(reason);
+        }
+        if let Err(reason) = self.observation.current() {
+            return Err(self.revoked.get_or_init(|| reason));
+        }
+        self.revoked.get().copied().map_or(Ok(()), Err)
+    }
+
+    pub fn verify_current(&self) -> Result<(), RevokedBackendProduct> {
         #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
-        return self.observation.still_current();
+        return self
+            .current()
+            .map_err(|reason| RevokedBackendProduct { reason });
         #[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
-        false
+        Err(RevokedBackendProduct {
+            reason: "this host cannot observe the loaded images",
+        })
+    }
+
+    pub fn still_current(&self) -> bool {
+        self.verify_current().is_ok()
     }
 
     pub fn worker_observation(&self) -> Option<[u8; 32]> {
@@ -81,6 +104,8 @@ pub struct RevokedBackendProduct {
     pub reason: &'static str,
 }
 
+impl std::error::Error for RevokedBackendProduct {}
+
 impl std::fmt::Display for RevokedBackendProduct {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -115,11 +140,7 @@ impl BackendProductContext {
         let Ok(product) = self.product() else {
             return Ok(None);
         };
-        #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
-        product
-            .observation
-            .current()
-            .map_err(|reason| RevokedBackendProduct { reason })?;
+        product.verify_current()?;
         Ok(Some(Arc::clone(product)))
     }
 

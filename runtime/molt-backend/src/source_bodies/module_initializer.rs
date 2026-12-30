@@ -2,12 +2,14 @@
 //! namespace publication. Program-level registry bindings are resolved later.
 
 use super::code_symbols::CodeSite;
-use super::publication::FrameLocations;
+use super::publication::{FrameLocations, location_marker};
 use super::{
     BodyRefusal, Emitter, Lowered, NO_FRAME_FAILURE, Operand, SOURCE_FAILURE, SourceOp,
     StatementExit,
 };
 use molt_discovery::closed_world::program::ProgramSource;
+use molt_discovery::closed_world::scope::CodeNameLayout;
+use molt_discovery::pinned_class::PinnedClass;
 use molt_discovery::{Constant, Node, NodeId, Position, SourceKey, Tree};
 use molt_ir::addressed_program::AddressedProgram;
 use molt_ir::call_binding::{KeywordNames, PythonSignature};
@@ -27,28 +29,26 @@ mod constants;
 mod declaration;
 pub(super) use class::NamespaceDeclarations;
 pub use constants::emit_tuple_constants;
+pub(super) use declaration::TypeBinding;
 mod imports;
 mod suspension;
 pub(super) use suspension::StatefulFrame;
 mod task;
+mod text;
 pub(super) use imports::ImportDependency;
 pub use imports::{FixedImportRow, ImportHook, ModuleImportPolicy};
+pub use text::{TextBody, TextInput, TextRow, emit_text_table, lower_text};
 
-#[derive(Clone, Copy)]
-pub enum ModuleInvocation<'a> {
-    Script,
-    Named {
-        spec_name: &'a str,
-        package_directory: Option<&'a str>,
-        entry: NamedEntry,
-    },
-}
-
+/// How the program reaches this body. The module registry row holds what the
+/// module is: its name, its origin and the module that `-m` names.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum NamedEntry {
+pub enum ModuleEntry {
     Imported,
     Main,
     MainUnlessSpawning,
+    /// `eval` or `exec` runs the source over globals that the caller passes.
+    /// No registry row describes it.
+    Text,
 }
 
 /// Declaration state belongs to the activation. Entering a suite, including
@@ -135,7 +135,7 @@ pub struct ModuleInitializerInput<'a> {
     pub module: &'a str,
     pub symbol: &'a str,
     pub filename: &'a str,
-    pub invocation: ModuleInvocation<'a>,
+    pub entry: ModuleEntry,
     /// Exact function and class body symbols reserved for this source revision.
     pub code_symbols: &'a BTreeMap<CodeSite, &'a str>,
     pub imports: ModuleImportPolicy<'a>,
@@ -147,6 +147,20 @@ pub struct ModuleInitializerInput<'a> {
     /// Module-scope statements of the own-namespace effect table the program
     /// proves (`molt_discovery::namespace_summary::own_namespace_delete`).
     pub own_namespace_deletes: &'a [SourceKey],
+    /// Class statements that bind a class the runtime already owns.
+    pub pinned_classes: &'a [(NodeId, PinnedClass)],
+}
+
+impl<'a> ModuleInitializerInput<'a> {
+    /// The module that owns the globals of this source.
+    pub(super) fn owner(&self) -> Option<&'a str> {
+        match self.entry {
+            ModuleEntry::Text => None,
+            ModuleEntry::Imported | ModuleEntry::Main | ModuleEntry::MainUnlessSpawning => {
+                Some(self.module)
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -163,6 +177,7 @@ pub struct ModuleInitializer {
     pub failure_label: i64,
     /// Callable shapes issued by class and callable frames of this source.
     pub callable_declarations: ModuleCallableDeclarations,
+    pub entry_origins: Option<EntryOrigins>,
 }
 
 /// Identity within a source revision. The annotation body and the callable
@@ -173,6 +188,21 @@ enum ModuleCallableEntry {
     Annotation(NodeId),
     TypeValue(NodeId),
 }
+
+/// The constructor of a value stored by the entry frame. The body ordinal
+/// is in the emitted document (initializer first), never a parsed symbol.
+#[derive(Clone, Copy)]
+pub enum EntryOrigin {
+    Definition {
+        body: molt_ir::function_table::FunctionId,
+        decorated: bool,
+        execution: CodeExecutionKind,
+        captures: bool,
+    },
+    Import,
+}
+
+pub type EntryOrigins = BTreeMap<String, EntryOrigin>;
 
 #[derive(Clone, Default)]
 pub struct ModuleCallableDeclarations(BTreeMap<ModuleCallableEntry, ModuleCallableDeclaration>);
@@ -245,6 +275,14 @@ pub enum ModulePublicationRefusal {
 }
 
 impl ModuleInitializer {
+    pub fn body(&self) -> &FunctionIR {
+        &self.function
+    }
+
+    pub fn declared_body(&self, id: molt_ir::function_table::FunctionId) -> Option<&FunctionIR> {
+        self.declared_functions.get(id.index().checked_sub(1)?)
+    }
+
     pub fn has_callable_declarations(&self) -> bool {
         !self.callable_declarations.0.is_empty()
     }
@@ -335,26 +373,71 @@ impl ImportDependencies {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModuleInitializerRefusal {
     pub source: SourceKey,
     /// The refused node's `lineno`, or 0 for a refusal of the module itself.
     pub line: u32,
     pub reason: BodyRefusal,
+    pub remaining: Vec<super::RefusalSite>,
+}
+
+impl ModuleInitializerRefusal {
+    /// Admission failed before any statement could be examined.
+    pub fn unopened(source: &ProgramSource, reason: BodyRefusal) -> Self {
+        let tree = source.tree();
+        let mut sites = super::recovery::resolve(
+            source,
+            &Default::default(),
+            vec![super::RefusalSite {
+                node: Tree::ROOT,
+                cause: reason,
+                origin: super::RefusalOrigin::Root,
+            }],
+        )
+        .into_iter();
+        let first = sites.next().expect("module admission failure");
+        Self {
+            source: tree.source_key(first.node),
+            line: tree.line(first.node),
+            reason,
+            remaining: sites.collect(),
+        }
+    }
 }
 
 pub fn lower_module_initializer(
     source: &ProgramSource,
     input: ModuleInitializerInput<'_>,
 ) -> Result<ModuleInitializer, ModuleInitializerRefusal> {
+    lower_initializer(source, input, false)
+}
+
+/// Capture store origins only for the Rust consumer which binds an entry.
+pub fn lower_entry_initializer(
+    source: &ProgramSource,
+    input: ModuleInitializerInput<'_>,
+) -> Result<ModuleInitializer, ModuleInitializerRefusal> {
+    lower_initializer(source, input, true)
+}
+
+fn lower_initializer(
+    source: &ProgramSource,
+    input: ModuleInitializerInput<'_>,
+    capture_entry: bool,
+) -> Result<ModuleInitializer, ModuleInitializerRefusal> {
     let tree = source.tree();
     let refused = |id, reason| ModuleInitializerRefusal {
         source: tree.source_key(id),
         line: tree.line(id),
         reason,
+        remaining: Vec::new(),
     };
     if input.module.is_empty() || input.symbol.is_empty() || input.filename.is_empty() {
-        return Err(refused(Tree::ROOT, BodyRefusal::DeclarationLayout));
+        return Err(ModuleInitializerRefusal::unopened(
+            source,
+            BodyRefusal::ModuleIdentity,
+        ));
     }
     let mut reserved_symbols = BTreeSet::from([input.symbol]);
     if input
@@ -362,31 +445,43 @@ pub fn lower_module_initializer(
         .values()
         .any(|&symbol| symbol.is_empty() || !reserved_symbols.insert(symbol))
     {
-        return Err(refused(Tree::ROOT, BodyRefusal::DeclarationLayout));
+        return Err(ModuleInitializerRefusal::unopened(
+            source,
+            BodyRefusal::SymbolReservation,
+        ));
     }
     if !valid_global_layout(input.global_layout) {
-        return Err(refused(Tree::ROOT, BodyRefusal::DeclarationLayout));
+        return Err(ModuleInitializerRefusal::unopened(
+            source,
+            BodyRefusal::GlobalLayout,
+        ));
     }
     let Node::Module { body } = tree.node(Tree::ROOT) else {
-        return Err(refused(Tree::ROOT, BodyRefusal::Statement));
+        return Err(ModuleInitializerRefusal::unopened(
+            source,
+            BodyRefusal::syntax(tree, Tree::ROOT),
+        ));
     };
-    let layout = source
-        .code_name_layout(Tree::ROOT)
-        .ok_or_else(|| refused(Tree::ROOT, BodyRefusal::DeclarationLayout))?;
+    let layout = source.code_name_layout(Tree::ROOT).ok_or_else(|| {
+        ModuleInitializerRefusal::unopened(source, BodyRefusal::MissingCodeLayout)
+    })?;
     // A module code object starts at line one. Individual source operations
     // keep their own locations, including after leading comments or blanks.
     let first_line = 1;
-    let entry = match input.invocation {
-        ModuleInvocation::Script => NamedEntry::Main,
-        ModuleInvocation::Named { entry, .. } => entry,
-    };
-    let is_main = entry != NamedEntry::Imported;
+    let entry = input.entry;
+    if entry == ModuleEntry::Text {
+        return Err(ModuleInitializerRefusal::unopened(
+            source,
+            BodyRefusal::ModuleIdentity,
+        ));
+    }
+    let is_main = entry != ModuleEntry::Imported;
     let frame_locals_writer =
         (source.target().minor() >= 13).then_some(input.frame_locals_may_be_written);
 
     let mut emit = Emitter::new(
         source,
-        input.module,
+        input.owner(),
         input.global_layout,
         Default::default(),
         input.imports,
@@ -401,7 +496,7 @@ pub fn lower_module_initializer(
     let module = emit.emit_value(OpKind::ModuleNew, [module_name.clone()], None);
     emit.emit_effect(OpKind::ModuleCacheSet, [module_name, module.clone()], None);
     if is_main && input.module != molt_codegen_abi::NameId::DunderMain.as_str() {
-        if entry == NamedEntry::MainUnlessSpawning {
+        if entry == ModuleEntry::MainUnlessSpawning {
             let spawning = emit.runtime_call(RuntimeFn::StartupMpSpawnEnabled, [], None);
             let ordinary_entry = emit.emit_value(OpKind::Not, [spawning], None);
             let mut gate = OpIR::new(OpKind::If);
@@ -418,7 +513,7 @@ pub fn lower_module_initializer(
             main,
             None,
         );
-        if entry == NamedEntry::MainUnlessSpawning {
+        if entry == ModuleEntry::MainUnlessSpawning {
             emit.push(OpIR::new(OpKind::EndIf), None);
         }
     }
@@ -446,7 +541,7 @@ pub fn lower_module_initializer(
         cellvars: &layout.cellvars,
     }
     .encode()
-    .map_err(|_| refused(Tree::ROOT, BodyRefusal::DeclarationLayout))?;
+    .map_err(|_| ModuleInitializerRefusal::unopened(source, BodyRefusal::CodeEncoding))?;
     let (code, location_index) = emit.namespace_code(input.symbol, declaration, None);
     let mut bind = OpIR::new(OpKind::CodeSlotSet);
     bind.args = Some(vec![code, globals.clone()]);
@@ -459,12 +554,15 @@ pub fn lower_module_initializer(
     emit.exception_label = SOURCE_FAILURE;
     emit.push(enter, None);
     emit.check(SOURCE_FAILURE);
-    emit.module_metadata(&input, &module);
 
+    // The runtime publishes the metadata of the registry row here.
     let publication_index = emit.ops.len();
     emit.emit_effect(OpKind::FrameLocalsSet, [globals.clone()], None);
     emit.module = Some(module.clone());
-    let mut declarations = class::NamespaceDeclarations::default();
+    let mut declarations = class::NamespaceDeclarations {
+        entry: (capture_entry && is_main).then(BTreeMap::new),
+        ..Default::default()
+    };
     emit.namespace = Some(NamespaceEmission {
         source,
         input: &input,
@@ -472,33 +570,11 @@ pub fn lower_module_initializer(
         declarations: &mut declarations,
     });
     emit.module_code = Some(&layout);
-    if !layout.deferred_annotations.is_empty() {
-        let evaluator = emit
-            .namespace_annotation_function(Tree::ROOT, None, &layout)
-            .map_err(|reason| refused(emit.refusal_node.unwrap_or(Tree::ROOT), reason))?;
-        emit.store_module_attribute(
-            &module,
-            molt_codegen_abi::NameId::DunderAnnotate.as_str(),
-            evaluator,
-            None,
-        );
-    }
-    if layout.shared_annotation_state {
-        let state = emit.emit_value(OpKind::SetNew, [], None);
-        emit.store_module_attribute(
-            &module,
-            molt_discovery::symtable::CONDITIONAL_ANNOTATIONS,
-            state,
-            None,
-        );
-    }
-    if layout.setup_annotations {
-        emit.setup_annotation_mapping(globals, None);
-    }
+    emit.open_annotations(&module, globals, &layout);
     let (doc, statements) = body
         .split_first()
         .and_then(|(&first, rest)| tree.statement_docstring(first).map(|doc| (doc, rest)))
-        .unwrap_or((&Constant::None, body.as_slice()));
+        .unwrap_or((&Constant::None, body.as_ref()));
     let doc = emit.literal(doc, None);
     emit.store_module_attribute(
         &module,
@@ -508,18 +584,21 @@ pub fn lower_module_initializer(
     );
     for &statement in statements {
         emit.statement(statement)
-            .map_err(|reason| refused(emit.refusal_node.unwrap_or(statement), reason))?;
+            .map_err(|reason| refused(statement, reason))?;
     }
 
+    // A single failed site invalidates this frame and every nested publication.
+    // No diagnostic operand may reach the wire or the TIR verifier.
+    if let Some(failures) = emit.take_refusals() {
+        let mut failures = failures.into_iter();
+        let first = failures.next().expect("nonempty refusal set");
+        return Err(ModuleInitializerRefusal {
+            remaining: failures.collect(),
+            ..refused(first.node, first.cause)
+        });
+    }
     emit.check(SOURCE_FAILURE);
     emit.current_line = None;
-    let complete = emit.literal(&Constant::True, None);
-    emit.store_module_attribute(
-        &module,
-        molt_codegen_abi::NameId::DunderMoltModuleComplete.as_str(),
-        complete.name,
-        None,
-    );
     emit.push(OpIR::new(OpKind::TraceExit), None);
     emit.push(OpIR::new(OpKind::RetVoid), None);
     emit.module_failure(&input, SOURCE_FAILURE, true, is_main);
@@ -535,6 +614,7 @@ pub fn lower_module_initializer(
         functions: declared_functions,
         regions: class_regions,
         published: callable_declarations,
+        entry: entry_origins,
         ..
     } = declarations;
     if callable_declarations
@@ -542,7 +622,7 @@ pub fn lower_module_initializer(
         .windows(2)
         .any(|pair| pair[0].0 == pair[1].0)
     {
-        return Err(refused(Tree::ROOT, BodyRefusal::DeclarationLayout));
+        return Err(refused(Tree::ROOT, BodyRefusal::DuplicateDeclaration));
     }
     let (ops, _) = class::publish_locations(ops, class_regions, |rows, locations| {
         rows[location_index].op.bytes = Some(locations.code_table(first_line));
@@ -566,6 +646,7 @@ pub fn lower_module_initializer(
         namespace: module,
         publication_index,
         failure_label: SOURCE_FAILURE,
+        entry_origins,
         callable_declarations,
     })
 }
@@ -589,23 +670,39 @@ fn global_slot_index(layout: &[String], name: &str) -> Option<u32> {
         .and_then(|index| u32::try_from(index).ok())
 }
 
-fn located_operations(source: Vec<SourceOp>, locations: &mut FrameLocations) -> Vec<OpIR> {
-    let mut ops = Vec::with_capacity(source.len());
-    for row in source {
-        if let Some(marker) = locations.marker(&row) {
-            ops.push(marker);
-        }
-        ops.push(row.op);
-    }
-    ops
-}
-
 impl<'t> Emitter<'t> {
+    /// Publish what the annotations of a module body need before it runs.
+    fn open_annotations(&mut self, module: &str, globals: String, layout: &CodeNameLayout<'_>) {
+        if !layout.deferred_annotations.is_empty() {
+            match self.namespace_annotation_function(Tree::ROOT, None, layout) {
+                Ok(evaluator) => self.store_module_attribute(
+                    module,
+                    molt_codegen_abi::NameId::DunderAnnotate.as_str(),
+                    evaluator,
+                    None,
+                ),
+                Err(cause) => self.record_failure(Tree::ROOT, cause),
+            }
+        }
+        if layout.shared_annotation_state {
+            let state = self.emit_value(OpKind::SetNew, [], None);
+            self.store_module_attribute(
+                module,
+                molt_discovery::symtable::CONDITIONAL_ANNOTATIONS,
+                state,
+                None,
+            );
+        }
+        if layout.setup_annotations {
+            self.setup_annotation_mapping(globals, None);
+        }
+    }
+
     pub(super) fn emit_declaration(&mut self, id: NodeId) -> Lowered<StatementExit> {
         let context = self
             .namespace
             .as_ref()
-            .ok_or(BodyRefusal::DeclarationLayout)?;
+            .ok_or(BodyRefusal::MissingActivation)?;
         if let Node::TypeAlias {
             name,
             type_params,
@@ -618,7 +715,7 @@ impl<'t> Emitter<'t> {
         } else {
             self.statement_line(id)?;
             if self.emit_callable(id)?.is_some() {
-                return Err(BodyRefusal::DeclarationLayout);
+                return Err(BodyRefusal::CallableResult);
             }
         }
         Ok(StatementExit::Normal)
@@ -646,6 +743,9 @@ impl<'t> Emitter<'t> {
         value: String,
         pos: Option<Position>,
     ) {
+        if self.module_name.is_none() {
+            return self.store_global(name, value, pos);
+        }
         let key = self.string(name);
         let mut op = OpIR::new(OpKind::ModuleSetAttr);
         op.args = Some(vec![module.to_owned(), key, value]);
@@ -684,15 +784,18 @@ impl<'t> Emitter<'t> {
         if is_dunder_name(name) {
             return None;
         }
-        let index = if let Some(&index) = self.used_global_slots.get(name) {
-            index
+        // This is the module ABI layout after lexical resolution. Retain
+        // observations for publication only, never as a second resolver.
+        let index = if let Some(index) = self.used_global_slots.get(name) {
+            *index
         } else {
             let index = global_slot_index(self.global_layout, name);
             self.used_global_slots.insert(name.to_owned(), index);
             index
-        }?;
+        };
+        let index = index?;
         Some(GlobalSlotRef {
-            module: self.module_name.to_owned(),
+            module: self.module_name?.to_owned(),
             index,
             cell: false,
             init_once: false,
@@ -717,9 +820,9 @@ impl<'t> Emitter<'t> {
             && self.diagnose_class_facts
             && self.class_namespace.is_none()
             && let Node::Name { id, .. } = self.tree.node(func)
-            && !self.guardable_builtin(id)
-            && self.callable_storage(id)
-                == Some(molt_discovery::closed_world::scope::Storage::Global)
+            && !self.guardable_builtin(func, id)
+            && self.source.lexical_scopes().resolve(func)
+                == molt_discovery::closed_world::scope::Storage::Global
         {
             self.decline(super::MissingClassFact::CallTarget, id);
         }
@@ -744,81 +847,6 @@ impl<'t> Emitter<'t> {
         cold.argument_custody = Some(vec![molt_ir::ParameterCustody::Transferred; values.len()]);
         call.args = Some(values);
         self.value(call, pos)
-    }
-
-    fn module_metadata(&mut self, input: &ModuleInitializerInput<'_>, module: &str) {
-        let file = self.string(input.filename);
-        self.store_module_attribute(
-            module,
-            molt_codegen_abi::NameId::DunderFile.as_str(),
-            file.clone(),
-            None,
-        );
-        match input.invocation {
-            ModuleInvocation::Script => {
-                let none = self.value(OpIR::new(OpKind::ConstNone), None).name;
-                self.store_module_attribute(
-                    module,
-                    molt_codegen_abi::NameId::DunderPackage.as_str(),
-                    none.clone(),
-                    None,
-                );
-                self.store_module_attribute(
-                    module,
-                    molt_codegen_abi::NameId::DunderSpec.as_str(),
-                    none,
-                    None,
-                );
-            }
-            ModuleInvocation::Named {
-                spec_name,
-                package_directory,
-                ..
-            } => {
-                let is_package = package_directory.is_some();
-                let package = if is_package {
-                    spec_name
-                } else {
-                    spec_name.rsplit_once('.').map_or("", |(parent, _)| parent)
-                };
-                let package = self.string(package);
-                self.store_module_attribute(
-                    module,
-                    molt_codegen_abi::NameId::DunderPackage.as_str(),
-                    package,
-                    None,
-                );
-                let path = package_directory.map(|directory| {
-                    let directory = self.string(directory);
-                    let path = self.emit_value(OpKind::ListNew, [directory], None);
-                    self.store_module_attribute(
-                        module,
-                        molt_codegen_abi::NameId::DunderPath.as_str(),
-                        path.clone(),
-                        None,
-                    );
-                    path
-                });
-                let name = self.string(spec_name);
-                let loader = self.runtime_call(RuntimeFn::ImportlibCompiledLoader, [], None);
-                let class = self.runtime_call(RuntimeFn::ImportlibModuleSpecType, [], None);
-                let mut flag = OpIR::new(OpKind::ConstBool);
-                flag.value = Some(i64::from(is_package));
-                let flag = self.value(flag, None).name;
-                let spec =
-                    self.emit_value(OpKind::CallFunc, [class, name, loader, file, flag], None);
-                let yes = self.literal(&Constant::True, None);
-                self.set_attribute(&spec, "has_location", yes.name);
-                if let Some(path) = path {
-                    self.set_attribute(&spec, "submodule_search_locations", path);
-                }
-                self.runtime_call(
-                    RuntimeFn::ModuleInitializationSpec,
-                    [module.to_owned(), spec],
-                    None,
-                );
-            }
-        }
     }
 
     fn set_attribute(&mut self, operand: &str, name: &str, value: String) {
@@ -902,7 +930,7 @@ mod tests {
                 module: "__main__",
                 symbol: "module_init",
                 filename: "application.py",
-                invocation: ModuleInvocation::Script,
+                entry: ModuleEntry::Main,
                 code_symbols,
                 imports: ModuleImportPolicy {
                     hook: ImportHook::ObserveFrame,
@@ -912,6 +940,7 @@ mod tests {
                 frame_locals_may_be_written: true,
                 target_sys_platform: None,
                 own_namespace_deletes: &[],
+                pinned_classes: &[],
             },
         )
     }
@@ -950,13 +979,14 @@ mod tests {
             module: "provider",
             symbol: "pyinit.provider",
             filename: "provider.py",
-            invocation: ModuleInvocation::Script,
+            entry: ModuleEntry::Main,
             code_symbols: &symbols,
             imports,
             global_layout: &[],
             frame_locals_may_be_written: true,
             target_sys_platform: None,
             own_namespace_deletes: &[],
+            pinned_classes: &[],
         };
         let initializer = lower_module_initializer(&source, input).unwrap();
         assert!(
@@ -1082,13 +1112,14 @@ mod tests {
             module: "provider",
             symbol: "pyinit.provider",
             filename: "provider.py",
-            invocation: ModuleInvocation::Script,
+            entry: ModuleEntry::Main,
             code_symbols: &symbols,
             imports,
             global_layout: &[],
             frame_locals_may_be_written: true,
             target_sys_platform: None,
             own_namespace_deletes: &[],
+            pinned_classes: &[],
         };
         let declarations = [body[0], owner.statements[0], owner.statements[1]];
         let direct = lower_module_initializer(&source, ModuleInitializerInput { ..input })
@@ -1316,13 +1347,14 @@ mod tests {
                     module: "__main__",
                     symbol: "module_init",
                     filename: "application.py",
-                    invocation: ModuleInvocation::Script,
+                    entry: ModuleEntry::Main,
                     code_symbols: &BTreeMap::new(),
                     imports: OPEN_IMPORTS,
                     global_layout: &[],
                     frame_locals_may_be_written: false,
                     target_sys_platform: None,
                     own_namespace_deletes: &[],
+                    pinned_classes: &[],
                 },
             )
             .err()
@@ -1372,17 +1404,14 @@ mod tests {
                 module: "url_helpers",
                 symbol: "module_init_url_helpers",
                 filename: "url_helpers.py",
-                invocation: ModuleInvocation::Named {
-                    spec_name: "url_helpers",
-                    package_directory: None,
-                    entry: NamedEntry::Imported,
-                },
+                entry: ModuleEntry::Imported,
                 code_symbols: &BTreeMap::new(),
                 imports: OPEN_IMPORTS,
                 global_layout: &[],
                 frame_locals_may_be_written: true,
                 target_sys_platform: None,
                 own_namespace_deletes: &[],
+                pinned_classes: &[],
             },
         )
         .unwrap();
@@ -1420,13 +1449,14 @@ mod tests {
                 module: "__main__",
                 symbol: "module_init",
                 filename: "application.py",
-                invocation: ModuleInvocation::Script,
+                entry: ModuleEntry::Main,
                 code_symbols: &declarations,
                 imports: OPEN_IMPORTS,
                 global_layout: &[],
                 frame_locals_may_be_written: true,
                 target_sys_platform: None,
                 own_namespace_deletes: &[],
+                pinned_classes: &[],
             },
         )
         .unwrap();
@@ -1545,6 +1575,128 @@ mod tests {
         }
         assert!(clears > 0);
         assert!(!ops.iter().any(|op| op.kind == OpKind::FrameHomeStore));
+    }
+
+    #[test]
+    fn prepared_mapping_precedes_both_generic_base_fallbacks() {
+        // CPython 3.15.2 probes the prepared mapping before resolving
+        // each base or keyword. Follow both inputs of the resulting phi.
+        for (text, name, line, deref, count) in [
+            (
+                "class Base: pass\nclass Outer:\n    class Base: pass\n    class C[T](Base): pass\n",
+                "Base",
+                4,
+                false,
+                1,
+            ),
+            (
+                "def f():\n    class Base: pass\n    class Outer:\n        class C[T](Base): pass\n",
+                "Base",
+                4,
+                true,
+                1,
+            ),
+            (
+                "class Base[T]: pass\nclass Outer:\n    class Node[T](Base[T]):\n        def get(self) -> T: ...\nprint(Outer.Node.__name__)\n",
+                "T",
+                3,
+                true,
+                1,
+            ),
+            (
+                "class Base[T]: pass\nclass Outer:\n    class Node[T](Base[T], tag=T):\n        def get(self) -> T: ...\n",
+                "T",
+                3,
+                true,
+                2,
+            ),
+        ] {
+            let init = script(text).unwrap();
+            let mut seen = 0;
+            for body in std::iter::once(&init.function).chain(&init.declared_functions) {
+                let ops = &body.ops;
+                for (i, probe) in ops.iter().enumerate() {
+                    if probe.source_line != Some(line)
+                        || probe.kind != OpKind::Call
+                        || probe.s_value.as_deref() != Some(RuntimeFn::NamespaceGet.symbol())
+                    {
+                        continue;
+                    }
+                    let args = probe.args.as_ref().unwrap();
+                    if !ops[..i].iter().any(|key| {
+                        key.kind == OpKind::ConstStr
+                            && key.s_value.as_deref() == Some(name)
+                            && key.out.as_ref() == args.get(1)
+                    }) {
+                        continue;
+                    }
+                    let value = probe.out.as_ref().unwrap();
+                    let mut tail = ops[i + 1..].iter();
+                    let absent = tail.find(|op| op.kind == OpKind::Is).unwrap();
+                    assert_eq!(
+                        absent.args.as_deref().unwrap(),
+                        [value.clone(), args[2].clone()]
+                    );
+                    let branch = tail.find(|op| op.kind == OpKind::If).unwrap();
+                    assert_eq!(branch.args.as_ref().unwrap().first(), absent.out.as_ref());
+                    let phi = tail.clone().find(|op| op.kind == OpKind::Phi).unwrap();
+                    let inputs = phi.args.as_ref().unwrap();
+                    assert_eq!(&inputs[1], value);
+                    assert!(
+                        tail.take_while(|op| op.kind != OpKind::Else).any(|op| {
+                            op.out.as_ref() == inputs.first()
+                                && if deref {
+                                    op.kind == OpKind::Call
+                                        && op.s_value.as_deref()
+                                            == Some(RuntimeFn::CellGet.symbol())
+                                } else {
+                                    op.kind == OpKind::ModuleGetGlobal
+                                }
+                        }),
+                        "{text}"
+                    );
+                    seen += 1;
+                }
+            }
+            assert_eq!(seen, count, "{text}");
+        }
+    }
+
+    #[test]
+    fn inline_restore_preserves_the_local_cell_separately_from_the_free_cell() {
+        let init = script(include_str!(
+            "../../../../tests/differential/basic/inline_cell_restore.py"
+        ))
+        .unwrap();
+        let ops = &init
+            .declared_functions
+            .iter()
+            .find(|body| body.ops.iter().any(|op| op.kind == OpKind::FrameHomeTake))
+            .unwrap()
+            .ops;
+        let take = ops
+            .iter()
+            .position(|op| op.kind == OpKind::FrameHomeTake)
+            .unwrap();
+        let slot = ops[take].value.unwrap();
+        let publishes = |op: &OpIR| op.kind == OpKind::FrameHomeCell && op.value == Some(slot);
+        // CPython makes both cells. The free suffix isn't the value saved
+        // by LOAD_FAST_AND_CLEAR. Both continuations restore the saved word.
+        assert!(ops[..take].iter().any(publishes));
+        assert!(
+            ops[..take]
+                .iter()
+                .any(|op| op.kind == OpKind::FrameHomeCell && op.value != Some(slot))
+        );
+        let saved = ops[take].out.as_ref().unwrap();
+        assert_eq!(
+            ops[take + 1..]
+                .iter()
+                .filter(|op| publishes(op)
+                    && op.args.as_ref().and_then(|args| args.first()) == Some(saved))
+                .count(),
+            2
+        );
     }
 
     #[test]
@@ -1703,13 +1855,14 @@ mod tests {
                 module: "main",
                 symbol: "pyinit.main",
                 filename: "main.py",
-                invocation: ModuleInvocation::Script,
+                entry: ModuleEntry::Main,
                 code_symbols: &symbols,
                 imports: OPEN_IMPORTS,
                 global_layout: &[],
                 frame_locals_may_be_written: true,
                 target_sys_platform: None,
                 own_namespace_deletes: &[],
+                pinned_classes: &[],
             },
         )
         .unwrap();
@@ -1788,13 +1941,14 @@ mod tests {
                     module: "main",
                     symbol: "pyinit.main",
                     filename: "application.py",
-                    invocation: ModuleInvocation::Script,
+                    entry: ModuleEntry::Main,
                     code_symbols: &symbols,
                     imports: OPEN_IMPORTS,
                     global_layout: &[],
                     frame_locals_may_be_written,
                     target_sys_platform: None,
                     own_namespace_deletes: &[],
+                    pinned_classes: &[],
                 },
             )
             .unwrap()
@@ -1825,16 +1979,104 @@ mod tests {
 
     #[test]
     fn unsupported_initializer_does_not_export_a_partial_body() {
-        // A declaration without a reserved symbol refuses the whole initializer.
-        let source = ProgramSource::parse(
-            "a = 1\nclass Unsupported:\n    pass\n",
-            TargetMinor::from_minor(15).unwrap(),
-        )
-        .unwrap();
-        let error = script_with(&source, &BTreeMap::new()).err().unwrap();
-        assert_eq!(error.reason, BodyRefusal::DeclarationLayout);
+        use super::super::RefusalOrigin;
+        let text = "class C:\n    if a:\n        x: int\n    def m(self):\n        class D:\n            if b:\n                y: int\n";
+        let source = ProgramSource::parse(text, TargetMinor::from_minor(15).unwrap()).unwrap();
+        let error = script(text).err().unwrap();
+        assert_eq!(error.reason, BodyRefusal::ConditionalAnnotations);
         assert_eq!(error.source.kind, molt_discovery::SourceKind::ClassDef);
-        assert_eq!(error.source.line, 2);
+        assert_eq!(error.source.line, 1);
+        assert!(error.remaining.iter().any(|site| {
+            matches!(site.origin, RefusalOrigin::NotExamined(root, n) if n > 1 && root == site.node && source.tree().line(root)==1)
+        }), "{error:?}");
+    }
+
+    // Withhold only lambda reservations so each lambda is an independent
+    // lowering failure even when every expression form is supported.
+    fn missing_lambda_symbols(source: &ProgramSource) -> ModuleInitializerRefusal {
+        let reserved = super::super::reserve_code_symbols(source, "py.__main__.").unwrap();
+        let symbols = reserved
+            .iter()
+            .filter(|(site, _)| {
+                !matches!(site, CodeSite::Definition(key) if key.kind == molt_discovery::SourceKind::Lambda)
+            })
+            .map(|(site, symbol)| (*site, symbol.as_str()))
+            .collect();
+        script_with(source, &symbols).err().unwrap()
+    }
+
+    #[test]
+    fn declaration_and_default_keep_independent_causes() {
+        use super::super::RefusalOrigin;
+        let text =
+            "def f(a=(x := lambda: 1)):\n    class C:\n        if flag:\n            z: int\n";
+        let source = ProgramSource::parse(text, TargetMinor::from_minor(15).unwrap()).unwrap();
+        let error = missing_lambda_symbols(&source);
+        let roots = std::iter::once(error.reason)
+            .chain(
+                error
+                    .remaining
+                    .iter()
+                    .filter(|s| s.origin == RefusalOrigin::Root)
+                    .map(|s| s.cause),
+            )
+            .collect::<Vec<_>>();
+        assert!(
+            roots.contains(&BodyRefusal::ConditionalAnnotations),
+            "{error:?}"
+        );
+        assert!(
+            roots
+                .iter()
+                .any(|cause| matches!(cause, BodyRefusal::MissingSymbol)),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn independent_sibling_expressions_keep_both_roots() {
+        let text = "f((a := lambda: 1), (b := lambda: 2))\n";
+        let source = ProgramSource::parse(text, TargetMinor::from_minor(15).unwrap()).unwrap();
+        let error = missing_lambda_symbols(&source);
+        assert!(matches!(error.reason, BodyRefusal::MissingSymbol));
+        let roots = error
+            .remaining
+            .iter()
+            .filter(|s| s.origin == super::super::RefusalOrigin::Root)
+            .collect::<Vec<_>>();
+        assert_eq!(roots.len(), 1, "{error:?}");
+        assert!(matches!(roots[0].cause, BodyRefusal::MissingSymbol));
+    }
+
+    #[test]
+    fn refused_reads_follow_reaching_writes_and_captures() {
+        use super::super::RefusalOrigin;
+        for (text, lines) in [
+            ("with f((p := lambda: 1)) as x:\n    y = x\n", &[2][..]),
+            ("match (p := lambda: 1):\n    case x: y = x\n", &[2]),
+            ("(x := lambda: 1)\nx += 1\ny = x\n", &[3]),
+            ("x += (p := lambda: 1)\ny = x\n", &[2]),
+            ("(x := lambda: 1)\nimport x\ny=x\n", &[][..]),
+            ("(x := lambda: 1)\nif flag:\n    x=2\ny=x\nx=3\nz=x\n", &[4]),
+            ("(x := lambda: 1)\nfor x in seq:\n    y=x\nz=x\n", &[4]),
+            ("(x := lambda: 1)\nwith cm as x:\n    y=x\n", &[]),
+            (
+                "(x := lambda: 1)\ntry:\n    f()\nexcept Exception as x:\n    y=x\n",
+                &[],
+            ),
+            ("(x := lambda: 1)\ndef read():\n    return x\n", &[3]),
+        ] {
+            let source = ProgramSource::parse(text, TargetMinor::from_minor(15).unwrap()).unwrap();
+            let error = missing_lambda_symbols(&source);
+            assert!(
+                matches!(error.reason, BodyRefusal::MissingSymbol),
+                "{text} {error:?}"
+            );
+            let reads = error.remaining.iter().filter(|s| matches!(s.origin, RefusalOrigin::Derived(_)) &&
+                matches!(source.tree().node(s.node), Node::Name{id,ctx:molt_discovery::Ctx::Load} if id.as_ref()=="x"))
+                .map(|s|source.tree().line(s.node)).collect::<Vec<_>>();
+            assert_eq!(reads, lines, "{text} {error:?}");
+        }
     }
 
     #[test]
@@ -1884,7 +2126,7 @@ mod tests {
                 module: "provider",
                 symbol: "pyinit.provider",
                 filename: "provider.py",
-                invocation: ModuleInvocation::Script,
+                entry: ModuleEntry::Main,
                 code_symbols: &symbols,
                 imports: ModuleImportPolicy {
                     hook: ImportHook::ObserveFrame,
@@ -1894,6 +2136,7 @@ mod tests {
                 frame_locals_may_be_written: true,
                 target_sys_platform: None,
                 own_namespace_deletes: &[],
+                pinned_classes: &[],
             },
         )
         .unwrap();
@@ -1995,7 +2238,7 @@ mod tests {
                 module: "provider",
                 symbol: "pyinit.provider",
                 filename: "provider.py",
-                invocation: ModuleInvocation::Script,
+                entry: ModuleEntry::Main,
                 code_symbols: &symbols,
                 imports: ModuleImportPolicy {
                     hook: ImportHook::ObserveFrame,
@@ -2005,6 +2248,7 @@ mod tests {
                 frame_locals_may_be_written: true,
                 target_sys_platform: None,
                 own_namespace_deletes: &[],
+                pinned_classes: &[],
             },
         )
         .unwrap();
@@ -2076,17 +2320,14 @@ mod tests {
                 module: "provider",
                 symbol: "pyinit.provider",
                 filename: "provider.py",
-                invocation: ModuleInvocation::Named {
-                    spec_name: "provider",
-                    package_directory: None,
-                    entry: NamedEntry::Imported,
-                },
+                entry: ModuleEntry::Imported,
                 code_symbols: &symbols,
                 imports: OPEN_IMPORTS,
                 global_layout: &[],
                 frame_locals_may_be_written: true,
                 target_sys_platform: None,
                 own_namespace_deletes: &[],
+                pinned_classes: &[],
             },
         )
         .unwrap();
@@ -2218,7 +2459,7 @@ mod tests {
                 module: "__main__",
                 symbol: "module_init",
                 filename: "application.py",
-                invocation: ModuleInvocation::Script,
+                entry: ModuleEntry::Main,
                 code_symbols: &BTreeMap::new(),
                 imports: ModuleImportPolicy {
                     fixed_rows: &fixed_rows,
@@ -2228,6 +2469,7 @@ mod tests {
                 frame_locals_may_be_written: true,
                 target_sys_platform: None,
                 own_namespace_deletes: &[],
+                pinned_classes: &[],
             },
         )
         .unwrap();
@@ -2316,7 +2558,7 @@ mod tests {
                 module: "__main__",
                 symbol: "module_init",
                 filename: "application.py",
-                invocation: ModuleInvocation::Script,
+                entry: ModuleEntry::Main,
                 code_symbols: &BTreeMap::new(),
                 imports: ModuleImportPolicy {
                     fixed_rows: &fixed,
@@ -2326,6 +2568,7 @@ mod tests {
                 frame_locals_may_be_written: true,
                 target_sys_platform: None,
                 own_namespace_deletes: &[],
+                pinned_classes: &[],
             },
         )
         .unwrap();
@@ -2383,13 +2626,14 @@ mod tests {
                     module: "__main__",
                     symbol: "module_init",
                     filename: "application.py",
-                    invocation: ModuleInvocation::Script,
+                    entry: ModuleEntry::Main,
                     code_symbols: &symbols,
                     imports: OPEN_IMPORTS,
                     global_layout: &layout,
                     frame_locals_may_be_written: true,
                     target_sys_platform: None,
                     own_namespace_deletes: &[],
+                    pinned_classes: &[],
                 },
             )
             .unwrap()
@@ -2436,7 +2680,7 @@ mod tests {
     }
 
     #[test]
-    fn named_entry_publishes_the_main_alias_only_outside_spawn() {
+    fn entry_publishes_the_main_alias_only_outside_spawn() {
         let source = ProgramSource::parse("pass\n", TargetMinor::from_minor(15).unwrap()).unwrap();
         let compile = |entry| {
             lower_module_initializer(
@@ -2445,26 +2689,22 @@ mod tests {
                     module: "application.cli",
                     symbol: "pyinit.application.cli",
                     filename: "application/cli.py",
-                    invocation: ModuleInvocation::Named {
-                        spec_name: "application.cli",
-                        package_directory: None,
-                        entry,
-                    },
+                    entry,
                     code_symbols: &BTreeMap::new(),
                     imports: OPEN_IMPORTS,
                     global_layout: &[],
                     frame_locals_may_be_written: true,
                     target_sys_platform: None,
                     own_namespace_deletes: &[],
+                    pinned_classes: &[],
                 },
             )
             .unwrap()
             .function
             .ops
         };
-        let main = compile(NamedEntry::Main);
-        let imported = compile(NamedEntry::Imported);
-        let guarded = compile(NamedEntry::MainUnlessSpawning);
+        let main = compile(ModuleEntry::Main);
+        let imported = compile(ModuleEntry::Imported);
         let registrations = |ops: &[OpIR]| {
             ops.iter()
                 .filter(|op| op.kind == OpKind::ModuleCacheSet)
@@ -2472,6 +2712,7 @@ mod tests {
         };
         assert_eq!(registrations(&main), 2);
         assert_eq!(registrations(&imported), 1);
+        let guarded = compile(ModuleEntry::MainUnlessSpawning);
         let flag = guarded
             .iter()
             .position(|op| op.s_value.as_deref() == Some(RuntimeFn::StartupMpSpawnEnabled.symbol()))

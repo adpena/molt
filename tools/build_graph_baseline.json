@@ -29,7 +29,6 @@
     "molt-runtime-asyncio": 2,
     "molt-runtime-audit": 2,
     "molt-runtime-capi": 7,
-    "molt-runtime-collections": 2,
     "molt-runtime-compression": 2,
     "molt-runtime-constants": 2,
     "molt-runtime-core": 23,

@@ -31,19 +31,19 @@
 //!     `__del__`-bearing cycle is collectable). `DEBUG_SAVEALL` is the explicit
 //!     retention mode. These two steps collapse but their POSITION (before
 //!     weakrefs) is documented here so the surviving order matches CPython.
-//!   - `handle_weakrefs`: a two-pass batched protocol over the WHOLE unreachable
-//!     set — PASS 1 clears every weakref pointing into the set (so callbacks read
-//!     None) and enqueues a callback only if the weakref object itself is NOT in the
-//!     unreachable set (`gc_is_collecting`); PASS 2 invokes the enqueued callbacks.
-//!     This is NOT the acyclic per-object `weakref_clear_for_ptr` (which clears and
-//!     calls per target — wrong ordering for a cycle). Weakref clearing STRICTLY
-//!     precedes finalizers.
+//!   - `handle_weakref_callbacks`: over the WHOLE unreachable set, end every weak
+//!     reference that has a callback, then run the callbacks of the references
+//!     outside the set. Other references stay usable for the finalizers. Before
+//!     3.15 they end here too.
 //!   - `finalize_garbage`: run each object's `__del__` ONCE (set FINALIZER_RAN),
 //!     in unreachable-list order.
 //!   - `handle_resurrected_objects`: re-run `deduce_unreachable` over the
 //!     post-finalization set; anything a `__del__` resurrected (re-rooted) leaves
 //!     the collectable set. MANDATORY — omitting it is use-after-free on resurrected
 //!     objects.
+//!   - `clear_weakrefs`: end every remaining link to and from the final set, with no
+//!     callback. A finalizer may have made new references, and a clear can run
+//!     Python code that must not reach a half-cleared object.
 //!   - `delete_garbage`: `clear` (tp_clear) each still-unreachable object — drop its
 //!     children's refs IN PLACE without freeing the container. The RC cascade then
 //!     collapses the cycle through the normal `dec_ref` path.
@@ -80,6 +80,9 @@ use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::Instant;
 
+use crate::object::weakref::{
+    WeakClear, weakref_clear_garbage, weakref_end_links, weakref_end_references_in,
+};
 use crate::object::{
     HEADER_FLAG_FINALIZER_RAN, HEADER_FLAG_GC_ACCOUNTED, HEADER_FLAG_GC_COLLECTING,
     HEADER_FLAG_GC_PINNED, HEADER_FLAG_HAS_ABI_VIEW, PtrSlot, dec_ref_ptr, header_from_obj_ptr,
@@ -401,6 +404,8 @@ molt_codegen_abi::define_gc_runtime_state!(GcWord, Membership;
     pending_work: std::sync::Arc<crate::state::pending_work::PendingWork>,
     enabled: GcWord,
     pending: GcWord,
+    /// Nonzero while a collection runs (CPython `gcstate->collecting`).
+    collecting: GcWord,
     debug_flags: GcWord,
     /// Nonzero once `gc.set_threshold` (or the C API) chose the thresholds;
     /// committing the compiled target then keeps them.
@@ -434,6 +439,7 @@ impl GcRuntimeState {
             pending_work,
             enabled: GcWord::new(1),
             pending: GcWord::new(0),
+            collecting: GcWord::new(0),
             debug_flags: GcWord::new(0),
             thresholds: policy
                 .thresholds
@@ -674,7 +680,11 @@ impl GcRuntimeState {
         }
         let threshold0 = self.thresholds[0].load(AtomicOrdering::Relaxed) as i64;
         let count0 = self.counts[0].load(AtomicOrdering::Relaxed) as i64;
-        if threshold0 != 0 && count0 > threshold0 {
+        // The running collection has yet to reset the count it answers.
+        if threshold0 != 0
+            && count0 > threshold0
+            && self.collecting.load(AtomicOrdering::Relaxed) == 0
+        {
             self.pending.store(1, AtomicOrdering::Release);
             // CPython `_Py_ScheduleGC(tstate)`: the allocating thread collects.
             crate::state::thread_state::request_on_current(
@@ -750,7 +760,6 @@ impl GcRuntimeState {
             self.long_lived_total
                 .store(survivors as u64, AtomicOrdering::Relaxed);
         }
-        self.schedule_if_due();
     }
 
     /// Embedded teardown: the next runtime starts from the policy of the
@@ -836,7 +845,7 @@ impl GcRuntimeState {
         self.api_root_bits(py, false)
     }
 
-    fn existing_api_root_bits(&self, py: &PyToken<'_>, callbacks: bool) -> u64 {
+    pub(crate) fn existing_api_root_bits(&self, py: &PyToken<'_>, callbacks: bool) -> u64 {
         Self::assert_custody();
         let roots = self
             .api_roots
@@ -1169,8 +1178,9 @@ pub(crate) unsafe fn gc_track_owned_references(py: &PyToken<'_>, ptr: *mut u8, b
     }
 }
 
+/// One heap object by its physical identity, managed or C-owned.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-enum GcNode {
+pub(crate) enum GcNode {
     Runtime(PtrSlot),
     Native(usize),
 }
@@ -2479,7 +2489,7 @@ struct GcScratch {
     natives: HashMap<usize, usize, ScratchAddressHash>,
     queue: Vec<usize>,
     first_unreachable: Vec<usize>,
-    first_unreachable_runtime_ptrs: Vec<PtrSlot>,
+    first_unreachable_nodes: Vec<GcNode>,
     final_unreachable: Vec<usize>,
     api_values: Vec<u64>,
     api_targets: Vec<u64>,
@@ -2543,7 +2553,7 @@ impl GcScratch {
         let len = self.candidates.len();
         self.queue.clear();
         self.first_unreachable.clear();
-        self.first_unreachable_runtime_ptrs.clear();
+        self.first_unreachable_nodes.clear();
         self.final_unreachable.clear();
         self.api_values.clear();
         self.api_targets.clear();
@@ -2551,7 +2561,7 @@ impl GcScratch {
         self.api_target_membership.clear();
         try_reserve_total(&mut self.queue, len)
             && try_reserve_total(&mut self.first_unreachable, len)
-            && try_reserve_total(&mut self.first_unreachable_runtime_ptrs, len)
+            && try_reserve_total(&mut self.first_unreachable_nodes, len)
             && try_reserve_total(&mut self.final_unreachable, len)
     }
 
@@ -2571,7 +2581,7 @@ impl GcScratch {
         self.natives.clear();
         self.queue.clear();
         self.first_unreachable.clear();
-        self.first_unreachable_runtime_ptrs.clear();
+        self.first_unreachable_nodes.clear();
         self.final_unreachable.clear();
         self.api_values.clear();
         self.api_targets.clear();
@@ -3430,7 +3440,7 @@ unsafe fn deduce_all<const STABLE_COHORT: bool>(py: &PyToken<'_>, scratch: &mut 
         natives,
         queue,
         first_unreachable,
-        first_unreachable_runtime_ptrs,
+        first_unreachable_nodes,
         ..
     } = scratch;
     let lookup = CandidateLookup {
@@ -3454,13 +3464,14 @@ unsafe fn deduce_all<const STABLE_COHORT: bool>(py: &PyToken<'_>, scratch: &mut 
     // allocation order.
     first_unreachable
         .sort_unstable_by_key(|&candidate_index| candidates[candidate_index].allocation_id);
-    first_unreachable_runtime_ptrs.clear();
+    first_unreachable_nodes.clear();
     for &candidate_index in first_unreachable.iter() {
-        if let Some(ptr) = candidates[candidate_index].node.runtime_ptr() {
-            if first_unreachable_runtime_ptrs.len() >= first_unreachable_runtime_ptrs.capacity() {
-                std::process::abort();
-            }
-            first_unreachable_runtime_ptrs.push(PtrSlot(ptr));
+        let node = candidates[candidate_index].node;
+        if first_unreachable_nodes.len() >= first_unreachable_nodes.capacity() {
+            std::process::abort();
+        }
+        first_unreachable_nodes.push(node);
+        if let Some(ptr) = node.runtime_ptr() {
             unsafe { header_set_collecting(ptr, true) };
         }
     }
@@ -3764,7 +3775,8 @@ fn retired_native_count(scratch: &GcScratch) -> usize {
 /// Stop-the-world under the deterministic GIL.
 ///
 /// # Safety
-/// The GIL must be held (asserted). Reentrancy is prevented by `GC_RUNNING`.
+/// The GIL must be held (asserted). The runtime's `collecting` word refuses
+/// a second collection while one runs.
 pub(crate) unsafe fn collect_generation(py: &PyToken<'_>, generation: u8) -> CollectStats {
     unsafe {
         crate::gil_assert();
@@ -3779,12 +3791,12 @@ pub(crate) unsafe fn collect_generation(py: &PyToken<'_>, generation: u8) -> Col
 
         // Reentrancy guard: a `__del__` run during finalization must not recursively
         // launch another collection (CPython sets `gcstate->collecting`).
-        let gc_running = &crate::runtime_state(py).gc_running;
-        if gc_running.swap(true, AtomicOrdering::AcqRel) {
+        let collecting = &crate::runtime_state(py).gc.collecting;
+        if collecting.swap(1, AtomicOrdering::AcqRel) != 0 {
             return CollectStats::failure(py, GcCollectStatus::ReentrantNoop);
         }
-        let _guard = std::mem::DropGuard::new(gc_running, |running| {
-            running.store(false, AtomicOrdering::Release);
+        let _guard = std::mem::DropGuard::new(collecting, |collecting| {
+            collecting.store(0, AtomicOrdering::Release);
         });
         crate::runtime_state(py)
             .gc_last_failure
@@ -3915,11 +3927,23 @@ pub(crate) unsafe fn collect_generation(py: &PyToken<'_>, generation: u8) -> Col
             // a stable destruction workspace and promotion cannot be rolled back.
             promote_collected_generations(py, generation, target_generation);
 
-            crate::object::weakref::weakref_handle_cycle_unreachable(
+            // CPython before 3.15 ends every weak reference to the garbage here,
+            // and every reference inside it.
+            let weak_clear = if crate::object::ops_sys::runtime_target_at_least(py, 3, 15) {
+                WeakClear::Watched
+            } else {
+                WeakClear::All
+            };
+            let due = weakref_end_links(
                 py,
-                &scratch.first_unreachable_runtime_ptrs,
+                scratch.first_unreachable_nodes.iter().copied(),
+                weak_clear,
                 |wr_ptr| header_is_collecting(wr_ptr),
             );
+            if weak_clear == WeakClear::All {
+                weakref_end_references_in(py, scratch.first_unreachable_nodes.iter().copied());
+            }
+            due.run(py);
 
             for &candidate_index in &scratch.first_unreachable {
                 run_node_finalizer_once(py, scratch.candidates[candidate_index].node);
@@ -3939,6 +3963,19 @@ pub(crate) unsafe fn collect_generation(py: &PyToken<'_>, generation: u8) -> Col
             survivors += resurrected;
             if scratch.final_unreachable.is_empty() {
                 return completed_collection(py, generation, started, 0, scanned, survivors);
+            }
+
+            // CPython 3.12 has no second pass: the callback of a reference that a
+            // finalizer made runs when its object dies.
+            let second_pass = crate::object::ops_sys::runtime_target_at_least(py, 3, 13);
+            if second_pass {
+                weakref_clear_garbage(
+                    py,
+                    scratch
+                        .final_unreachable
+                        .iter()
+                        .map(|&index| scratch.candidates[index].node),
+                );
             }
 
             let collected = scratch.final_unreachable.len();
@@ -4053,6 +4090,20 @@ pub(crate) unsafe fn collect_generation(py: &PyToken<'_>, generation: u8) -> Col
                 );
             }
 
+            // Those links also end before the first clear, so that no Python code
+            // reaches a half-cleared object. Nothing below returns before `run`.
+            let due = (!second_pass).then(|| {
+                let garbage = scratch
+                    .final_unreachable
+                    .iter()
+                    .map(|&index| scratch.candidates[index].node);
+                let due = weakref_end_links(py, garbage.clone(), WeakClear::All, |wr_ptr| {
+                    header_is_collecting(wr_ptr)
+                });
+                weakref_end_references_in(py, garbage);
+                due
+            });
+
             for &candidate_index in &scratch.final_unreachable {
                 node_set_collecting(scratch.candidates[candidate_index].node, false);
             }
@@ -4062,6 +4113,9 @@ pub(crate) unsafe fn collect_generation(py: &PyToken<'_>, generation: u8) -> Col
                     clear_node(py, scratch.candidates[candidate_index].node, &mut detached);
             }
             molt_cpython_abi::api::errors::with_preserved_error(|| detached.release_all(py));
+            if let Some(due) = due {
+                due.run(py);
+            }
 
             if !cleared_all {
                 return CollectStats::failure(
@@ -4191,6 +4245,70 @@ mod tests {
     use crate::{DEALLOC_COUNT, dict_set_in_place, exception_pending, obj_from_bits};
     use molt_cpython_abi::abi_types::{PyLong_Type, PyObject};
     use std::sync::atomic::Ordering;
+
+    #[test]
+    #[cfg(not(feature = "free-threaded"))]
+    fn empty_cell_hides_only_the_missing_marker_from_public_traversal() {
+        use crate::object::builders::{
+            CanonicalSpecialSingleton, canonical_special_singleton_bits,
+        };
+        use crate::object::cells::{alloc_cell, cell_replace_value};
+        use molt_cpython_abi::bridge::GLOBAL_BRIDGE;
+
+        let _transaction = crate::test_support::RuntimeTestTransaction::with_gc_isolation();
+        crate::with_gil_entry_nopanic!(py, {
+            let singleton = |kind| canonical_special_singleton_bits(py, kind);
+            let missing = singleton(CanonicalSpecialSingleton::Missing);
+            let cell = alloc_cell(py, missing);
+            let ordinary = super::super::alloc_object(
+                py,
+                std::mem::size_of::<super::super::MoltHeader>(),
+                TYPE_ID_OBJECT,
+            );
+            assert!(!cell.is_null() && !ordinary.is_null());
+            let cell_bits = MoltObject::from_ptr(cell).bits();
+            let ordinary_bits = MoltObject::from_ptr(ordinary).bits();
+            let args = alloc_tuple(py, &[cell_bits]);
+            assert!(!args.is_null());
+            unsafe {
+                for (bits, visible) in [(missing, false), (ordinary_bits, true)] {
+                    let alias = GLOBAL_BRIDGE.handle_to_borrowed_pyobj(bits);
+                    let edge = NativeGcEdge::NativePointer(std::ptr::NonNull::new(alias).unwrap());
+                    assert_eq!(public_gc_edge_is_visible(edge), visible);
+                }
+                for value in [
+                    missing,
+                    ordinary_bits,
+                    MoltObject::none().bits(),
+                    singleton(CanonicalSpecialSingleton::Ellipsis),
+                    singleton(CanonicalSpecialSingleton::NotImplemented),
+                    missing,
+                ] {
+                    cell_replace_value(py, cell, value);
+                    let mut physical = Vec::new();
+                    super::super::heap_lifecycle::visit_payload_owned_values(
+                        py,
+                        cell,
+                        &mut |bits| physical.push(bits),
+                    );
+                    assert_eq!(physical, [value]);
+                    let referents = get_referents(py, args).unwrap();
+                    super::super::seq_access::with_borrowed(referents, |values| {
+                        if value == missing {
+                            assert!(values.is_empty());
+                        } else {
+                            assert_eq!(values, &[value]);
+                        }
+                    });
+                    dec_ref_bits(py, MoltObject::from_ptr(referents).bits());
+                }
+            }
+            dec_ref_bits(py, MoltObject::from_ptr(args).bits());
+            dec_ref_bits(py, cell_bits);
+            dec_ref_bits(py, ordinary_bits);
+            assert!(!exception_pending(py));
+        });
+    }
 
     #[test]
     #[cfg(not(feature = "free-threaded"))]
@@ -6167,6 +6285,7 @@ mod tests {
                 pin_node(node);
                 molt_cpython_abi::api::refcount::Py_DECREF(view);
                 let owned = crate::object::weakref::weakref_peek_owned(_py, weak)
+                    .unwrap()
                     .expect("registry upgrades the still-live physical collector owner");
                 assert_eq!(owned, bits);
                 assert_eq!(
@@ -6185,7 +6304,10 @@ mod tests {
                 dec_ref_bits(_py, owned);
                 assert!(!gc_is_tracked(ptr));
             }
-            assert_eq!(crate::object::weakref::weakref_peek_owned(_py, weak), None);
+            assert_eq!(
+                crate::object::weakref::weakref_peek_owned(_py, weak),
+                Ok(None)
+            );
             dec_ref_bits(_py, weak);
         });
     }

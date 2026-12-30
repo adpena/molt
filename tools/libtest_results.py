@@ -151,7 +151,37 @@ def isolated_test_rows(
 
 def parse_libtest(stream: TextIO, argv: tuple[str, ...]) -> LibtestReport:
     """Consume bounded prefixes; drain arbitrary output without retaining it."""
-    serial = serial_invocation(argv)
+    return _report(stream, serial_invocation(argv), cargo=False)
+
+
+def cargo_cases(stream: TextIO, argv: tuple[str, ...]) -> dict[str, str]:
+    """Read every libtest binary under a direct Cargo command.
+
+    The gate identifies the invocation. Cargo prints target labels on stderr,
+    so stdout cannot distinguish the same test path in two binaries.
+    """
+    flags = argv[argv.index("--") + 1 :] if "--" in argv else ()
+    serial = serial_invocation(("libtest", *flags))
+    cases: dict[str, str] = {}
+    chars = 0
+    saw_summary = False
+    while True:
+        report = _report(stream, serial, cargo=True)
+        if report.declared is None and not report.issues:
+            if not saw_summary:
+                raise ValueError("no Cargo test summaries")
+            return cases
+        if not report.complete:
+            raise ValueError("incomplete Cargo test output")
+        saw_summary = True
+        for name, status in report.observations:
+            chars += len(name)
+            if name in cases or len(cases) >= MAX_TESTS or chars > MAX_IDENTITY_CHARS:
+                raise ValueError("ambiguous or oversized Cargo test selection")
+            cases[name] = status
+
+
+def _report(stream: TextIO, serial: bool, *, cargo: bool) -> LibtestReport:
     declared: int | None = None
     summary: dict[str, object] | None = None
     rows: list[tuple[str, str]] = []
@@ -201,6 +231,10 @@ def parse_libtest(stream: TextIO, argv: tuple[str, ...]) -> LibtestReport:
                     issue("test-limit-exceeded")
             continue
         if declared is None:
+            if cargo and (
+                header or terminal or result or line.startswith("test result:")
+            ):
+                issue("orphan-cargo-result")
             # Pre-run test-like output is not libtest evidence.
             continue
         if summary is not None:
@@ -217,6 +251,8 @@ def parse_libtest(stream: TextIO, argv: tuple[str, ...]) -> LibtestReport:
                 measured=int(terminal[5]),
                 filtered_out=int(terminal[6]),
             )
+            if cargo:
+                break
             continue
         if line.startswith("test result:"):
             issue("unsupported-summary")

@@ -14,6 +14,7 @@ from molt.cli.syntax_facts import (
     SyntaxFactsTable,
     build_syntax_facts_table,
     close_producer_host,
+    decode_names,
     operation_syntax_facts_table,
 )
 from molt.default_paths import _default_molt_cache
@@ -23,10 +24,9 @@ import os
 import time
 from _thread import LockType
 from concurrent.futures import Future
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Lock
-from types import MappingProxyType
 from typing import (
     Any,
     Callable,
@@ -64,10 +64,8 @@ from molt.cli.models import ModuleSyntaxErrorInfo
 from molt.cli.module_cache import _build_scoped_lowering_inputs
 from molt.cli.module_graph import (
     EntryCodegenError,
-    _build_frontend_module_costs,
     _prepare_import_plan,
 )
-from molt.cli.module_dependencies import _reverse_module_dependencies
 from molt.cli.python_import_topology import PythonImportTopology
 from molt.cli.runtime_features import runtime_normal_none_intrinsics
 from molt.cli.module_source import (
@@ -108,7 +106,6 @@ from molt.cli.models import (
 from molt.cli.build_output_layout import _BuildOutputLayout
 from molt.cli.output import CliFailure as _CliFailure
 from molt.cli.output import fail as _fail
-from molt.target_python import TargetPythonVersion
 
 if TYPE_CHECKING:
     from molt.cli.backend_ir import _PreparedBackendIR
@@ -125,12 +122,10 @@ class _PreparedBuildModuleOutputs:
 @dataclass(frozen=True)
 class _PreparedFrontendAnalysis:
     module_graph_metadata: _ModuleGraphMetadata
-    module_deps: dict[str, set[str]]
     module_source_catalog: _ModuleSourceCatalog
     module_functions: ModuleFunctionIndex
     syntax_error_modules: dict[str, "ModuleSyntaxErrorInfo"]
     module_order: list[str]
-    reverse_module_deps: dict[str, set[str]]
     has_back_edges: bool
     module_layers: list[list[str]]
     module_dep_closures: dict[str, frozenset[str]]
@@ -145,7 +140,6 @@ class _PreparedFrontendLoweringConfig:
     known_classes: dict[ClassId, ClassModel]
     scoped_lowering_inputs: _ScopedLoweringInputs
     module_graph_metadata: _ModuleGraphMetadata
-    frontend_module_costs: Mapping[str, float]
     enable_phi: bool
     module_chunk_max_ops: int
     module_chunking: bool
@@ -279,13 +273,11 @@ def _prepare_frontend_analysis(
     import_topology: PythonImportTopology,
     entry_module: str,
     json_output: bool,
-    target_python: TargetPythonVersion,
 ) -> tuple[_PreparedFrontendAnalysis | None, _CliFailure | None]:
     """Each held source's declarations, in the held plan's schedule. Refused
     providers come diagnosed from the compiler's stage."""
     module_graph_metadata = import_plan.module_graph_metadata
     plan = import_plan.lowering_plan
-    rows = {row.name: row for row in plan.modules}
     syntax_error_modules = dict(import_plan.syntax_error_modules)
     module_source_leases: dict[str, _ModuleSourceLease] = {}
     namespace_declarations: dict[str, SourceModuleNames] = {}
@@ -294,8 +286,7 @@ def _prepare_frontend_analysis(
     body_sources: dict[str, SyntaxFactsSource] = {}
     # Both refused and admitted inputs participate in the byte-generation fence.
     # Only a remaining Python reader needs to decode or parse its source.
-    for module_name in (*rows, *syntax_error_modules):
-        module_path = import_plan.module_graph[module_name]
+    for module_name, module_path in import_plan.module_graph.items():
         try:
             lease = _ModuleSourceLease.path_backed(module_path)
             if lease.source_sha256 != import_plan.source_sha256[module_name]:
@@ -309,13 +300,11 @@ def _prepare_frontend_analysis(
                 json_output,
                 command="build",
             )
-    for module_name, row in rows.items():
-        names = syntax_facts.admitted_names(
-            target_python, row.source.key, row.declarations
-        )
-        namespace_declarations[module_name] = names
+    for row in plan.modules:
+        module_name = row.name
+        namespace_declarations[module_name] = decode_names(row.declarations)
         namespace_own_writes[module_name] = PythonOwnNamespaceWrites(
-            None if row.own_names is None else frozenset(row.own_names),
+            None if row.binding_writers is None else frozenset(row.binding_writers),
             frozenset(
                 (site.line, site.col, site.end_line, site.end_col)
                 for site in row.own_namespace_deletes
@@ -331,13 +320,8 @@ def _prepare_frontend_analysis(
         frozenset(plan.closure_names[slot] for slot in row.modules)
         for row in plan.closures
     )
-    module_deps = {row.name: set(row.dependencies) for row in plan.modules}
-    module_dep_closures: dict[str, frozenset[str]] = {}
-    for row in plan.modules:
-        assert row.closure is not None
-        module_dep_closures[row.name] = closures[row.closure]
+    module_dep_closures = {row.name: closures[row.closure] for row in plan.modules}
     for module in syntax_error_modules:
-        module_deps[module] = set()
         module_dep_closures[module] = frozenset({module})
     module_layers = [list(stage.modules) for stage in plan.stages]
     if syntax_error_modules:
@@ -355,14 +339,10 @@ def _prepare_frontend_analysis(
     )
     return _PreparedFrontendAnalysis(
         module_graph_metadata=module_graph_metadata,
-        module_deps=module_deps,
         module_source_catalog=module_source_catalog,
         module_functions=module_functions,
         syntax_error_modules=syntax_error_modules,
         module_order=module_order,
-        reverse_module_deps=_reverse_module_dependencies(
-            module_deps, import_plan.module_graph
-        ),
         has_back_edges=bool(scc_serial_modules),
         module_layers=module_layers,
         module_dep_closures=module_dep_closures,
@@ -448,21 +428,6 @@ def _prepare_frontend_lowering_config(
         ),
         type_facts=type_facts,
     )
-    # Refused imports still need runtime provider metadata, but no source job.
-    source_jobs = module_graph.keys() - analysis.syntax_error_modules.keys()
-    frontend_module_costs = MappingProxyType(
-        _build_frontend_module_costs(
-            source_jobs,
-            module_graph=module_graph,
-            module_source_catalog=module_source_catalog,
-            module_deps=analysis.module_deps,
-        )
-    )
-    module_graph_metadata = replace(
-        analysis.module_graph_metadata,
-        frontend_module_costs=frontend_module_costs,
-    )
-
     enable_phi = True
     # Module chunking splits a large module init into smaller callable pieces
     # that run eagerly and in order during module initialization, so every
@@ -483,7 +448,7 @@ def _prepare_frontend_lowering_config(
             )
     module_chunking = module_chunk_max_ops > 0
     frontend_parallel_config = _frontend_parallel._resolve_frontend_parallel_config(
-        module_count=len(source_jobs),
+        module_count=len(analysis.module_graph_metadata.frontend_module_costs),
     )
     frontend_parallel_layers, frontend_parallel_worker_timings = (
         _frontend_parallel._initialize_frontend_parallel_details(
@@ -495,8 +460,7 @@ def _prepare_frontend_lowering_config(
         type_facts=type_facts,
         known_classes=known_classes,
         scoped_lowering_inputs=scoped_lowering_inputs,
-        module_graph_metadata=module_graph_metadata,
-        frontend_module_costs=frontend_module_costs,
+        module_graph_metadata=analysis.module_graph_metadata,
         enable_phi=enable_phi,
         module_chunk_max_ops=module_chunk_max_ops,
         module_chunking=module_chunking,
@@ -751,7 +715,7 @@ def _prepare_frontend_stage_state(
                 target, stdlib_profile
             ),
             syntax_facts=syntax_facts,
-            module_reasons=module_reasons,
+            module_reasons=module_reasons if diagnostics_enabled else None,
         )
     except EntryCodegenError as exc:
         close_producer_host()
@@ -864,7 +828,6 @@ def _prepare_frontend_stage_state(
             import_topology=resolved_build_entry.import_topology,
             entry_module=entry_module,
             json_output=json_output,
-            target_python=prepared_build_config.target_python,
         )
     )
     frontend_parallel_details["syntax_facts"] = syntax_facts.stats.payload()
@@ -1082,9 +1045,6 @@ def _prepare_frontend_pipeline(
             _frontend_binary_image_analysis_payload(
                 import_plan=import_plan,
                 frontend_analysis=prepared_frontend_analysis,
-                frontend_module_costs=(
-                    prepared_frontend_lowering_config.frontend_module_costs
-                ),
                 known_classes=prepared_frontend_lowering_config.known_classes,
                 enable_phi=prepared_frontend_lowering_config.enable_phi,
                 module_chunking=prepared_frontend_lowering_config.module_chunking,
@@ -1132,7 +1092,6 @@ def _prepare_frontend_pipeline(
         native_python_exports=(
             import_plan.native_artifact_plan.native_python_export_names()
         ),
-        module_deps=prepared_frontend_analysis.module_deps,
         module_chunk_max_ops=prepared_frontend_lowering_config.module_chunk_max_ops,
         known_modules_sorted=import_plan.known_modules_sorted,
         stdlib_allowlist_sorted=import_plan.stdlib_allowlist_sorted,
@@ -1140,7 +1099,6 @@ def _prepare_frontend_pipeline(
         module_graph_metadata=prepared_frontend_lowering_config.module_graph_metadata,
         module_chunking=prepared_frontend_lowering_config.module_chunking,
         scoped_lowering_inputs=prepared_frontend_lowering_config.scoped_lowering_inputs,
-        frontend_module_costs=prepared_frontend_lowering_config.frontend_module_costs,
         known_classes=prepared_frontend_lowering_config.known_classes,
         frontend_phase_timeout=prepared_build_config.frontend_phase_timeout,
         record_frontend_timing=record_frontend_timing,
@@ -1176,14 +1134,12 @@ def _prepare_frontend_pipeline(
         frontend_layer_execution_context=frontend_layer_execution_context,
         frontend_layer_runtime_hooks=frontend_layer_runtime_hooks,
     )
-    namespace_declarations = (
-        prepared_frontend_analysis.module_source_catalog.namespace_declarations
-    )
+    catalog = prepared_frontend_analysis.module_source_catalog
     premises = import_plan.module_graph_metadata.namespace_premise_by_module
     for row in import_plan.lowering_plan.modules:
-        names = namespace_declarations.get(row.name)
+        names = catalog.namespace_declarations.get(row.name)
         integration_state.module_namespace_facts[row.name] = ModuleNamespaceFacts(
-            None if row.own_names is None else frozenset(row.own_names),
+            catalog.namespace_own_writes[row.name].names,
             premises[row.name],
             row.own_namespace_line,
             names.initializer_bindings if names is not None else frozenset(),

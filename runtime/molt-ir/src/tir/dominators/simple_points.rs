@@ -28,6 +28,7 @@ impl SimpleProgramPoint {
 pub struct SimpleExecutionDominance {
     dominance: IndexedDominance,
     operation_count: usize,
+    repeated: Option<Vec<bool>>,
 }
 
 impl SimpleExecutionDominance {
@@ -75,10 +76,35 @@ impl SimpleExecutionDominance {
             successors[SimpleProgramPoint::Before(source).node()]
                 .push(SimpleProgramPoint::Before(cfg.blocks[to].start_op).node());
         }
+        let mut repeated = None;
+        let dominance = if ops.iter().any(|op| op.kind == crate::OpKind::ModuleSetAttr) {
+            let mut flags = vec![false; ops.len()];
+            let result = IndexedDominance::compute_observing_cycles(
+                &successors,
+                0,
+                Some(&mut |point| {
+                    if point % 2 == 1 {
+                        flags[point / 2] = true;
+                    }
+                }),
+            );
+            repeated = Some(flags);
+            result
+        } else {
+            IndexedDominance::compute(&successors, 0)
+        };
         Self {
-            dominance: IndexedDominance::compute(&successors, 0),
+            dominance,
+            repeated,
             operation_count: ops.len(),
         }
+    }
+
+    /// Only requested for bodies publishing module stores. A reachable
+    /// operation outside every executable cycle runs at most once per entry.
+    pub fn operation_runs_at_most_once(&self, index: usize) -> bool {
+        self.operation_is_reachable(index)
+            && self.repeated.as_ref().is_some_and(|flags| !flags[index])
     }
 
     pub fn definition_available(

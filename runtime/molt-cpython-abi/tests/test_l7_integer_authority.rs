@@ -480,6 +480,7 @@ fn byte_arrays_are_arbitrary_width_endian_signed_and_partial_fill_correct() {
                 short.len(),
                 1,
                 0,
+                1,
             )
         },
         -1
@@ -496,6 +497,7 @@ fn byte_arrays_are_arbitrary_width_endian_signed_and_partial_fill_correct() {
                 full.len(),
                 0,
                 0,
+                1,
             )
         },
         0
@@ -525,6 +527,7 @@ fn byte_arrays_are_arbitrary_width_endian_signed_and_partial_fill_correct() {
                 1,
                 1,
                 1,
+                1,
             )
         },
         -1
@@ -551,6 +554,7 @@ fn byte_arrays_are_arbitrary_width_endian_signed_and_partial_fill_correct() {
                 foreign_ptr,
                 foreign_bytes.as_mut_ptr(),
                 foreign_bytes.len(),
+                1,
                 1,
                 1,
             )
@@ -1073,6 +1077,7 @@ fn integer_projection_writes_final_digits_in_place_and_preserves_failure_owners(
                     16,
                     1,
                     1,
+                    1,
                 )
             },
             0
@@ -1124,6 +1129,7 @@ fn integer_zero_width_c_exports_follow_signed_complement_boundary() {
                             0,
                             little,
                             signed,
+                            1,
                         )
                     },
                     expected

@@ -53,6 +53,8 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_io_member_get" => Some(crate::molt_io_member_get as *const ()),
         "molt_get_awaitable" => Some(crate::molt_get_awaitable as *const ()),
         "molt_task_register_execution" => Some(crate::molt_task_register_execution as *const ()),
+        "molt_eval_builtin" => Some(crate::molt_eval_builtin as *const ()),
+        "molt_exec_builtin" => Some(crate::molt_exec_builtin as *const ()),
         "molt_input_builtin" => Some(crate::molt_input_builtin as *const ()),
         "molt_globals_builtin" => Some(crate::molt_globals_builtin as *const ()),
         "molt_locals_builtin" => Some(crate::molt_locals_builtin as *const ()),
@@ -73,10 +75,15 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_imp_acquire_lock" => Some(crate::molt_imp_acquire_lock as *const ()),
         "molt_imp_release_lock" => Some(crate::molt_imp_release_lock as *const ()),
         "molt_imp_lock_held" => Some(crate::molt_imp_lock_held as *const ()),
-        "molt_module_cache_set" => Some(crate::molt_module_cache_set as *const ()),
-        "molt_module_initialization_spec" => {
-            Some(crate::molt_module_initialization_spec as *const ())
+        "molt_imp_pyc_magic_number_token" => {
+            Some(crate::molt_imp_pyc_magic_number_token as *const ())
         }
+        "molt_imp_find_frozen" => Some(crate::molt_imp_find_frozen as *const ()),
+        "molt_imp_override_multi_interp_extensions_check" => {
+            Some(crate::molt_imp_override_multi_interp_extensions_check as *const ())
+        }
+        "molt_imp_set_lazy_attributes" => Some(crate::molt_imp_set_lazy_attributes as *const ()),
+        "molt_module_cache_set" => Some(crate::molt_module_cache_set as *const ()),
         "molt_exception_match_handler" => Some(crate::molt_exception_match_handler as *const ()),
         "molt_exception_new_builtin_kw" => Some(crate::molt_exception_new_builtin_kw as *const ()),
         "molt_exception_active" => Some(crate::molt_exception_active as *const ()),
@@ -91,6 +98,7 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
             Some(crate::molt_async_work_poll_and_exception_last_pending as *const ())
         }
         "molt_exception_clear" => Some(crate::molt_exception_clear as *const ()),
+        "molt_exception_display" => Some(crate::molt_exception_display as *const ()),
         "molt_unraisable_hook_args_is_exact" => {
             Some(crate::molt_unraisable_hook_args_is_exact as *const ())
         }
@@ -174,6 +182,22 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_generic_alias_new" => Some(crate::molt_generic_alias_new as *const ()),
         "molt_sys_set_version_info" => Some(crate::molt_sys_set_version_info as *const ()),
         "molt_trace_set_line" => Some(crate::molt_trace_set_line as *const ()),
+        "molt_collections_defaultdict_type" => {
+            Some(crate::molt_collections_defaultdict_type as *const ())
+        }
+        "molt_collections_deque_type" => Some(crate::molt_collections_deque_type as *const ()),
+        "molt_collections_deque_iterator_type" => {
+            Some(crate::molt_collections_deque_iterator_type as *const ())
+        }
+        "molt_collections_deque_reverse_iterator_type" => {
+            Some(crate::molt_collections_deque_reverse_iterator_type as *const ())
+        }
+        "molt_collections_ordered_dict_type" => {
+            Some(crate::molt_collections_ordered_dict_type as *const ())
+        }
+        "molt_collections_tuplegetter_type" => {
+            Some(crate::molt_collections_tuplegetter_type as *const ())
+        }
         "molt_types_bootstrap" => Some(crate::molt_types_bootstrap as *const ()),
         "molt_require_intrinsic_runtime" => {
             Some(crate::molt_require_intrinsic_runtime as *const ())

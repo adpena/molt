@@ -44,10 +44,6 @@ pub(crate) struct PlatformRuntimeState {
     /// Set once by shutdown before any finalizer runs; the import lock refuses
     /// afterwards.
     import_retired: std::sync::atomic::AtomicBool,
-    /// CPython's private `_NamespacePath._epoch`; the GIL orders its users.
-    namespace_path_epoch: AtomicU64,
-    /// Owned tuple of the classes the `importlib.machinery` body declares, or 0.
-    file_loader_types: AtomicU64,
 }
 
 /// Scoped participation in the same physical reentrant lock exposed by _imp.
@@ -94,8 +90,6 @@ impl PlatformRuntimeState {
             sys_platform_cache: AtomicU64::new(0),
             import_lock: crate::concurrency::MoltRLock::new(),
             import_retired: std::sync::atomic::AtomicBool::new(false),
-            namespace_path_epoch: AtomicU64::new(0),
-            file_loader_types: AtomicU64::new(0),
         }
     }
 
@@ -291,14 +285,10 @@ pub(crate) fn platform_clear_runtime_state(
         .platform
         .import_retired
         .store(true, std::sync::atomic::Ordering::Release);
-    let loaders = state.platform.file_loader_types.swap(0, Ordering::AcqRel);
-    if loaders != 0 {
-        dec_ref_bits(_py, loaders);
-    }
     if rooted {
         dec_ref_bits(_py, previous);
     }
-    crate::state::cache::clear_atomic_slots(_py, &slots) || rooted || loaders != 0
+    crate::state::cache::clear_atomic_slots(_py, &slots) || rooted
 }
 
 static EXTENSION_METADATA_OK_CACHE: OnceLock<Mutex<BTreeMap<String, String>>> = OnceLock::new();
@@ -1322,116 +1312,6 @@ fn importlib_set_attr(
     Ok(())
 }
 
-/// One physical-hit spec. Loader classes come from the declared
-/// `importlib.machinery` tuple, acquired only when the hit needs a loader; the
-/// spec class is the runtime's canonical `ModuleSpec`.
-fn importlib_find_spec_object_bits(
-    py: &PyToken<'_>,
-    fullname: &str,
-    payload: &ImportlibPathResolution,
-) -> Result<u64, u64> {
-    use crate::builtins::exceptions::ExceptionValue;
-    let none = MoltObject::none().bits();
-    let name = ExceptionValue::adopt(py, alloc_str_bits(py, fullname)?);
-    let origin = ExceptionValue::adopt(
-        py,
-        match payload.origin.as_deref() {
-            Some(origin) => alloc_str_bits(py, origin)?,
-            None => none,
-        },
-    );
-    let kind = match payload.loader_kind.as_str() {
-        "source" => Some(FileLoaderKind::Source),
-        "extension" => Some(FileLoaderKind::Extension),
-        "bytecode" => Some(FileLoaderKind::Sourceless),
-        "zip_source" => Some(FileLoaderKind::ZipSource),
-        "namespace" => None,
-        kind => {
-            return Err(raise_exception::<_>(
-                py,
-                BuiltinExc::RuntimeError,
-                &format!("unsupported importlib loader kind: {kind}"),
-            ));
-        }
-    };
-    let loader = match kind {
-        None => ExceptionValue::adopt(py, none),
-        Some(kind) => {
-            let mut arguments = vec![ExceptionValue::pin(py, name.bits())];
-            if kind == FileLoaderKind::ZipSource {
-                let (Some(archive), Some(inner)) = (
-                    payload.zip_archive.as_deref(),
-                    payload.zip_inner_path.as_deref(),
-                ) else {
-                    return Err(raise_exception::<_>(
-                        py,
-                        BuiltinExc::RuntimeError,
-                        "invalid importlib find-spec payload: zip source location missing",
-                    ));
-                };
-                arguments.push(ExceptionValue::adopt(py, alloc_str_bits(py, archive)?));
-                arguments.push(ExceptionValue::adopt(py, alloc_str_bits(py, inner)?));
-            } else {
-                arguments.push(ExceptionValue::pin(py, origin.bits()));
-            }
-            let loaders = importlib_file_loader_types(py)?;
-            let argument_bits: Vec<u64> = arguments.iter().map(ExceptionValue::bits).collect();
-            let loader = ExceptionValue::adopt(
-                py,
-                call_callable_positional(
-                    py,
-                    file_loader_class(loaders.bits(), kind),
-                    &argument_bits,
-                )?,
-            );
-            if exception_pending(py) {
-                return Err(none);
-            }
-            loader
-        }
-    };
-    let spec = ExceptionValue::adopt(
-        py,
-        crate::builtins::types::module_spec::alloc_module_spec(
-            py,
-            name.bits(),
-            loader.bits(),
-            origin.bits(),
-            MoltObject::from_bool(payload.is_package).bits(),
-        )
-        .ok_or(none)?,
-    );
-    if let Some(locations) = payload.submodule_search_locations.as_ref() {
-        let locations = ExceptionValue::adopt(
-            py,
-            alloc_string_list_bits(py, locations).ok_or_else(
-                <u64 as crate::builtins::exceptions::ExceptionSentinel>::exception_sentinel,
-            )?,
-        );
-        importlib_set_attr(
-            py,
-            spec.bits(),
-            crate::NameId::SubmoduleSearchLocations,
-            locations.bits(),
-        )?;
-    }
-    let cached = ExceptionValue::adopt(
-        py,
-        match payload.cached.as_deref() {
-            Some(cached) => alloc_str_bits(py, cached)?,
-            None => none,
-        },
-    );
-    importlib_set_attr(py, spec.bits(), crate::NameId::Cached, cached.bits())?;
-    importlib_set_attr(
-        py,
-        spec.bits(),
-        crate::NameId::HasLocation,
-        MoltObject::from_bool(payload.has_location).bits(),
-    )?;
-    Ok(spec.into_bits())
-}
-
 /// The compiled finder supplies the same loader-less namespace spec as
 /// PathFinder, using the ordered directories carried by the typed catalog row.
 /// Module-from-spec alone binds NamespaceLoader and shares the path object.
@@ -1442,8 +1322,7 @@ pub(crate) fn compiled_namespace_spec(
 ) -> Result<u64, u64> {
     use crate::builtins::exceptions::ExceptionValue;
     let none = MoltObject::none().bits();
-    let loaders = importlib_file_loader_types(py)?;
-    let path_class = file_loader_class(loaders.bits(), FileLoaderKind::NamespacePath);
+    let path_class = external_global(py, crate::NameId::PrivateNamespacePath)?;
     let finder = crate::builtins::types::path_finder_class(py);
     if finder == 0 {
         return Err(none);
@@ -1471,7 +1350,7 @@ pub(crate) fn compiled_namespace_spec(
     let list = ExceptionValue::adopt(py, MoltObject::from_ptr(list).bits());
     let path = ExceptionValue::adopt(
         py,
-        call_callable_positional(py, path_class, &[name, list.bits(), get_spec.bits()])?,
+        call_callable_positional(py, path_class.bits(), &[name, list.bits(), get_spec.bits()])?,
     );
     if exception_pending(py) {
         return Err(none);
@@ -1688,11 +1567,13 @@ fn importlib_import_cold_parent(
     }
     let return_plan = match import_mode {
         ImportlibImportMode::Python => ImportlibTransactionReturn::Leaf,
-        ImportlibImportMode::Builtin => ImportlibTransactionReturn::Dunder {
-            requested_name: parent_name,
-            level: 0,
-            fromlist_bits: MoltObject::none().bits(),
-        },
+        ImportlibImportMode::Builtin | ImportlibImportMode::ChildProbe => {
+            ImportlibTransactionReturn::Dunder {
+                requested_name: parent_name,
+                level: 0,
+                fromlist_bits: MoltObject::none().bits(),
+            }
+        }
     };
     let (_store, parent_modules) = match registry {
         ImportlibColdRegistry::Retained(ptr) => (None, ptr),
@@ -1767,6 +1648,10 @@ fn importlib_import_via_spec(
     {
         importlib_resolve_public_parents_before_admission(_py, resolved, import_mode)?;
     }
+    // Starting sys can publish the requested name anywhere in its import
+    // closure. Finish that work before the locked registry check. A finder
+    // can still load other dependencies during the search (HF-1472).
+    let sys = importlib_system_module(_py)?;
     let resolved_key = crate::builtins::module_table::ModuleKey::of(resolved);
     let execution =
         match crate::builtins::module_table::ModuleExecutionGuard::acquire(_py, resolved_key) {
@@ -1793,6 +1678,7 @@ fn importlib_import_via_spec(
 
     importlib_import_via_spec_locked(
         _py,
+        sys,
         resolved,
         resolved_bits,
         registry,
@@ -1803,6 +1689,7 @@ fn importlib_import_via_spec(
 
 fn importlib_import_via_spec_locked(
     _py: &PyToken<'_>,
+    sys: ImportlibSystemModule<'_, '_>,
     resolved: &str,
     resolved_bits: u64,
     registry: ImportlibColdRegistry,
@@ -1865,6 +1752,10 @@ fn importlib_import_via_spec_locked(
                     crate::BuiltinExc::AttributeError,
                 ) {
                     return Err(MoltObject::none().bits());
+                }
+                if matches!(import_mode, ImportlibImportMode::ChildProbe) {
+                    crate::clear_exception(_py);
+                    return Ok(None);
                 }
                 let saved = Some(take_raised(_py));
                 let child_repr =
@@ -1946,6 +1837,7 @@ fn importlib_import_via_spec_locked(
     };
     let spec_bits = importlib_find_spec_impl(
         _py,
+        sys,
         resolved_bits,
         parent_path
             .as_ref()
@@ -2402,6 +2294,9 @@ fn importlib_spec_execution_transaction(
             if exception_pending(py) {
                 return Err(MoltObject::none().bits());
             }
+            if let Some(owner) = ordinary_owner.as_ref() {
+                owner.complete(module.bits())?;
+            }
         }
         Ok(())
     })();
@@ -2556,6 +2451,7 @@ pub use importlib_resources::*;
 #[path = "platform_importlib_ffi.rs"]
 mod importlib_ffi;
 pub use importlib_ffi::*;
+pub(crate) use importlib_ffi::{external_global, importlib_init_module_attrs_impl};
 
 #[path = "platform_env_ffi.rs"]
 mod env_ffi;

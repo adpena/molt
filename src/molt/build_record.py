@@ -20,7 +20,7 @@ import stat
 import sys
 import threading
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -87,6 +87,7 @@ class InputLedger:
     # path -> token; adding, removing or renaming an entry changes it
     directories: dict[str, StatToken] = field(default_factory=dict)
     probes: dict[str, ProbeOutcome] = field(default_factory=dict)
+    entry_probes: dict[str, ProbeOutcome] = field(default_factory=dict)
     refusals: list[str] = field(default_factory=list)
     # ("file" | "directory", absolute path) seen by the audit
     # hook; resolved against the excluded roots when the record is written.
@@ -240,12 +241,15 @@ class InputLedger:
                 self.refusals.append(f"directory changed during the build: {name}")
             self.directories[name] = token
 
-    def probe(self, path: Path | str, outcome: ProbeOutcome) -> None:
+    def probe(
+        self, path: Path | str, outcome: ProbeOutcome, *, exact: bool = False
+    ) -> None:
         name = os.fspath(path)
         with self._lock:
-            if name in self.probes and self.probes[name] != outcome:
+            probes = self.entry_probes if exact else self.probes
+            if name in probes and probes[name] != outcome:
                 self.refusals.append(f"lookup changed during the build: {name}")
-            self.probes[name] = outcome
+            probes[name] = outcome
 
     def refuse(self, reason: str) -> None:
         with self._lock:
@@ -341,6 +345,56 @@ def enter_build() -> bool:
     with _BUILDS_LOCK:
         _BUILDS_ENTERED += 1
         return _BUILDS_ENTERED == 1
+
+
+_HELD_LOCK = threading.Lock()
+_HELD: list[Callable[[], None]] | None = None
+
+
+def after_record(work: Callable[[], None]) -> None:
+    """Run work that changes files a build may have read.
+
+    Nothing that changes observed files runs inside a recording: the ledger
+    would see its own input change and refuse the record. While a recording
+    holds changes, ``work`` waits until the record's writer releases it. With
+    no recording, as in a library build or the batch server, it runs now.
+    """
+    with _HELD_LOCK:
+        if _HELD is not None:
+            _HELD.append(work)
+            return
+    work()
+
+
+@contextmanager
+def holding_changes() -> Generator[None]:
+    """Hold `after_record` work for one recording, and run it on exit.
+
+    The held work belongs to this scope. The record's writer leaves the scope
+    once the record is written or given up. Each item then runs once, in the
+    order it arrived. An error in one item does not stop the others: the first
+    error is raised after the last item. An interrupt stops at once.
+    """
+    global _HELD
+    held: list[Callable[[], None]] = []
+    with _HELD_LOCK:
+        if _HELD is not None:
+            raise RuntimeError("a recording already holds file changes")
+        _HELD = held
+    try:
+        yield
+    finally:
+        with _HELD_LOCK:
+            _HELD = None
+        first: Exception | None = None
+        for work in held:
+            try:
+                work()
+            except Exception as error:
+                if first is None:
+                    first = error
+        if first is not None:
+            raise first
 
 
 def report_python_startup() -> None:
@@ -721,31 +775,20 @@ class _PathTable:
         return node
 
 
-def _probe_row(table: _PathTable, name: str, outcome: ProbeOutcome) -> _schema.ProbeRow:
+def _probe_row(
+    table: _PathTable, name: str, outcome: ProbeOutcome, *, exact: bool
+) -> _schema.ProbeRow:
     path = table.intern(name)
+    target, error, file_type = _schema.NO_PATH, 0, 0
     if outcome is None:
-        return _schema.ProbeRow(
-            path=path,
-            kind=_schema.ProbeKind.ABSENT,
-            errno=0,
-            target=_schema.NO_PATH,
-            file_type=0,
-        )
-    resolved, detail = outcome
-    if not resolved:
-        return _schema.ProbeRow(
-            path=path,
-            kind=_schema.ProbeKind.FAILED,
-            errno=detail,
-            target=_schema.NO_PATH,
-            file_type=0,
-        )
+        kind = _schema.ProbeKind.ENTRY_ABSENT if exact else _schema.ProbeKind.ABSENT
+    elif outcome[0]:
+        kind = _schema.ProbeKind.ENTRY_RESOLVED if exact else _schema.ProbeKind.RESOLVED
+        target, file_type = table.intern(outcome[0]), outcome[1]
+    else:
+        kind, error = _schema.ProbeKind.FAILED, outcome[1]
     return _schema.ProbeRow(
-        path=path,
-        kind=_schema.ProbeKind.RESOLVED,
-        errno=0,
-        target=table.intern(resolved),
-        file_type=detail,
+        path=path, kind=kind, errno=error, target=target, file_type=file_type
     )
 
 
@@ -765,7 +808,6 @@ def write_record(
     the record's first check a miss.
     """
     from molt.checkout_state import use_stamp_path
-    from molt.cli import progress
 
     # No record holds an unbound cache: this binds what the executed-code
     # report added after the recording closed.
@@ -840,7 +882,6 @@ def write_record(
         output=table.intern(output.path),
         output_token=_wire_token(output_token),
         consumer=table.intern(consumer),
-        quiet=not progress.success_is_visible(),
         result_json=ledger.result_json,
         late_tir=ledger.late_tir_facts,
         products=tuple(products),
@@ -864,10 +905,12 @@ def write_record(
             )
         ),
         probes=tuple(
-            _probe_row(table, name, outcome)
-            for name, outcome in sorted(
-                probes.items(), key=lambda item: os.fsencode(item[0])
+            _probe_row(table, name, rows[name], exact=exact)
+            for name in sorted(
+                probes.keys() | ledger.entry_probes.keys(), key=os.fsencode
             )
+            for exact, rows in ((False, probes), (True, ledger.entry_probes))
+            if name in rows
         ),
         listings=tuple(
             _schema.ListingRow(path=table.intern(directory), entries=entries)

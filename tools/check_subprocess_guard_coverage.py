@@ -499,6 +499,13 @@ ALLOWLIST: tuple[AllowedRawSubprocessUse, ...] = (
     ),
     AllowedRawSubprocessUse(
         "tools/agent_coordination.py",
+        "_recall_git",
+        "run",
+        "bounded read-only git grep/log/for-each-ref/status metadata for the "
+        "recall command; --no-optional-locks, 120 s limit, no build or test child",
+    ),
+    AllowedRawSubprocessUse(
+        "tools/agent_coordination.py",
         "run_codex_stall_diagnostic",
         "Popen",
         "interactive Codex stall diagnostic launches tools/memory_guard.py by "

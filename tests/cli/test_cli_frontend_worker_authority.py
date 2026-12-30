@@ -254,6 +254,7 @@ def test_serial_producer_selection_survives_actual_cold_and_warm_lowering(
         module_graph_metadata=_build_module_graph_metadata(
             {"app": path},
             stdlib_root=tmp_path / "stdlib",
+            frontend_module_costs={"app": 1.0},
             entry_module="app",
             entry_execution_kind="script",
             namespace_portions_by_module={},
@@ -266,7 +267,7 @@ def test_serial_producer_selection_survives_actual_cold_and_warm_lowering(
     from molt.cli.source_body_publication import publish_callable_source
 
     publication = publish_callable_source(
-        lease, "app", str(path), context.target_python, "script", None
+        lease, "app", str(path), context.target_python, "main", None
     )
     assert publication is not None
     context.module_source_catalog.source_body_publications["app"] = publication

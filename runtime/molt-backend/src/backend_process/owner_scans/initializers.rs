@@ -3,16 +3,17 @@
 use super::{OwnerSession, source_bodies::refusal_kind, wire};
 use crate::backend_process::syntax_facts::{is_sha256, text_key, write_record_bytes};
 use molt_backend::source_bodies::{
-    FixedImportRow, ImportDependencies, ImportHook, ModuleCallableDeclarations, ModuleImportPolicy,
-    ModuleInitializerInput, ModuleInvocation, NamedEntry, SourceOperationFacts,
-    lower_module_initializer, reserve_code_symbols,
+    FixedImportRow, ImportDependencies, ImportHook, ModuleCallableDeclarations, ModuleEntry,
+    ModuleImportPolicy, ModuleInitializerInput, SourceOperationFacts, lower_module_initializer,
+    reserve_code_symbols,
 };
 use molt_discovery::TargetMinor;
+use molt_discovery::tree::Tree;
 use molt_ir::addressed_program::{AddressedProgram, FunctionDigest};
 use molt_ir::content_digest::bytes_to_lower_hex;
-use molt_ir::deterministic_hash::HashMap;
 use molt_ir::ir::validate_function_transport_execution;
-use molt_ir::tir::dominators::SimpleExecutionDominance;
+use molt_ir::tir::dominators::{SimpleExecutionDominance, SimpleProgramPoint};
+use molt_ir::tir::simple_def_use::{SimpleDefinitionFacts, SimpleDefinitionSite};
 use molt_ir::{FunctionIR, OpIR, OpKind};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,19 +48,15 @@ pub(super) fn lowering_input<'a>(
     imports: ModuleImportPolicy<'a>,
     target_sys_platform: Option<&'a str>,
     own_namespace_deletes: &'a [molt_discovery::SourceKey],
+    pinned_classes: &'a [(
+        molt_discovery::NodeId,
+        molt_discovery::pinned_class::PinnedClass,
+    )],
 ) -> ModuleInitializerInput<'a> {
-    let invocation = match module.mode {
-        wire::ProgramInitializerMode::Script => ModuleInvocation::Script,
-        mode => ModuleInvocation::Named {
-            spec_name: &module.module,
-            package_directory: module.package_directory.as_deref(),
-            entry: match mode {
-                wire::ProgramInitializerMode::Imported => NamedEntry::Imported,
-                wire::ProgramInitializerMode::Main => NamedEntry::Main,
-                wire::ProgramInitializerMode::MainUnlessSpawning => NamedEntry::MainUnlessSpawning,
-                wire::ProgramInitializerMode::Script => unreachable!(),
-            },
-        },
+    let entry = match module.mode {
+        wire::ProgramInitializerMode::Imported => ModuleEntry::Imported,
+        wire::ProgramInitializerMode::Main => ModuleEntry::Main,
+        wire::ProgramInitializerMode::MainUnlessSpawning => ModuleEntry::MainUnlessSpawning,
     };
 
     ModuleInitializerInput {
@@ -67,12 +64,13 @@ pub(super) fn lowering_input<'a>(
         module: &module.module,
         symbol: &module.symbol,
         filename: &module.filename,
-        invocation,
+        entry,
         code_symbols,
         imports,
         global_layout: &module.global_layout,
         frame_locals_may_be_written: module.frame_locals == wire::ProgramFrameLocals::MayWrite,
         own_namespace_deletes,
+        pinned_classes,
     }
 }
 
@@ -90,22 +88,122 @@ struct InitializerStore<'a> {
 struct InitializerAssembly<'a> {
     module_object_index: usize,
     stores: Vec<InitializerStore<'a>>,
+    deletes: BTreeSet<&'a str>,
+    open_write: Option<wire::OpenNamespaceWrite>,
     declarations: &'a ModuleCallableDeclarations,
+}
+
+#[derive(Clone, Copy)]
+enum NamespaceWrite {
+    Store,
+    Delete,
+    ImportAll,
+}
+
+/// Classify the operation by its generated effect, then prove the receiver.
+/// An arbitrary item write need not affect the current module at all.
+fn namespace_write(
+    op: &OpIR,
+    namespace: &str,
+    producer: impl Fn(&str) -> bool,
+) -> Option<NamespaceWrite> {
+    use molt_ir::runtime_calls::RuntimeCall;
+    use molt_ir::tir::op_kinds_generated::{
+        ModuleSlotAccessRole, OperandOwnership, RuntimeArgumentRule, kind_to_opcode_table,
+        opcode_module_slot_access_role_table, opcode_operand_ownership_table,
+        opcode_runtime_argument_rule_table,
+    };
+    if op.kind == OpKind::ModuleImportStar {
+        return Some(NamespaceWrite::ImportAll);
+    }
+    let opcode = RuntimeCall::from_op(op.kind)
+        .map(RuntimeCall::effect_opcode)
+        .or_else(|| kind_to_opcode_table(op.kind))?;
+    let receiver = op.args.as_deref().and_then(|args| args.first());
+    match opcode_module_slot_access_role_table(opcode) {
+        ModuleSlotAccessRole::WildcardModuleDict => Some(NamespaceWrite::Delete),
+        ModuleSlotAccessRole::KeyedAttr => (receiver.is_some_and(|name| name == namespace)
+            && opcode_operand_ownership_table(opcode, 2) == OperandOwnership::ContainerAbsorb)
+            .then_some(NamespaceWrite::Store),
+        ModuleSlotAccessRole::None => {
+            let effect = match opcode_runtime_argument_rule_table(opcode) {
+                RuntimeArgumentRule::WriteItem => NamespaceWrite::Store,
+                RuntimeArgumentRule::DeleteItem => NamespaceWrite::Delete,
+                RuntimeArgumentRule::None
+                | RuntimeArgumentRule::DelAttr
+                | RuntimeArgumentRule::GetAttr
+                | RuntimeArgumentRule::ReadItem
+                | RuntimeArgumentRule::SetAttr
+                | RuntimeArgumentRule::Unary => return None,
+            };
+            receiver
+                .is_some_and(|name| producer(name))
+                .then_some(effect)
+        }
+    }
+}
+
+pub(super) struct InitializerContext<'a> {
+    namespace: &'a str,
+    dominance: &'a SimpleExecutionDominance,
+    declarations: &'a ModuleCallableDeclarations,
+    tree: &'a molt_discovery::Tree,
 }
 
 /// This destination consumes the initializer's original body, so these
 /// coordinates never name a different CFG or post-assembly body.
 fn initializer_assembly<'a>(
     function: &'a FunctionIR,
-    namespace: &str,
-    dominance: &SimpleExecutionDominance,
-    declarations: &'a ModuleCallableDeclarations,
+    context: InitializerContext<'a>,
 ) -> Result<(SourceOperationFacts, InitializerAssembly<'a>), String> {
+    let InitializerContext { namespace, .. } = context;
     let ops = &function.ops;
     let module_object_index = ops
         .iter()
         .position(|op| op.kind == OpKind::ModuleNew && op.out.as_deref() == Some(namespace))
         .ok_or("initializer lost its owning module object")?;
+    let mut assembly = InitializerAssembly {
+        module_object_index,
+        stores: Vec::new(),
+        deletes: BTreeSet::new(),
+        open_write: None,
+        declarations: context.declarations,
+    };
+    let mut facts = SourceOperationFacts::default();
+    visit_writes(
+        function,
+        context,
+        |index, op| facts.observe(index, op),
+        |effect| match effect {
+            Effect::Store(store) => assembly.stores.push(store),
+            Effect::Delete(name, ..) => {
+                assembly.deletes.insert(name);
+            }
+            Effect::Open(reason) => assembly.open_write = Some(reason),
+        },
+    )?;
+    Ok((facts, assembly))
+}
+
+enum Effect<'a> {
+    Store(InitializerStore<'a>),
+    Delete(&'a str, usize, bool),
+    Open(wire::OpenNamespaceWrite),
+}
+
+fn visit_writes<'a>(
+    function: &'a FunctionIR,
+    context: InitializerContext<'a>,
+    mut observe: impl FnMut(usize, &'a OpIR),
+    mut write: impl FnMut(Effect<'a>),
+) -> Result<(), String> {
+    let InitializerContext {
+        namespace,
+        dominance,
+        tree,
+        ..
+    } = context;
+    let ops = &function.ops;
     let normal_returns: Vec<_> = ops
         .iter()
         .enumerate()
@@ -114,43 +212,99 @@ fn initializer_assembly<'a>(
         })
         .map(|(index, _)| index)
         .collect();
-    let mut assembly = InitializerAssembly {
-        module_object_index,
-        stores: Vec::new(),
-        declarations,
-    };
-    let mut facts = SourceOperationFacts::default();
-    let mut definitions: HashMap<&str, &OpIR> = HashMap::default();
+    let definitions = SimpleDefinitionFacts::compute(&function.params, ops);
     for (index, op) in ops.iter().enumerate() {
-        facts.observe(index, op);
-        if let Some(out) = op.out.as_deref() {
-            definitions.insert(out, op);
-        }
-        if op.kind == OpKind::ModuleSetAttr
-            && let Some([receiver, name, value]) = op.args.as_deref()
-            && receiver == namespace
-        {
-            let name = definitions
-                .get(name.as_str())
-                .filter(|name| name.kind == OpKind::ConstStr)
-                .and_then(|name| name.s_value.as_deref())
-                .ok_or("initializer store lost its canonical name")?;
-            let unconditional = !normal_returns.is_empty()
-                && normal_returns
-                    .iter()
-                    .all(|ret| dominance.operation_dominates(index, *ret));
-            assembly.stores.push(InitializerStore {
-                index,
-                name,
-                value,
-                source_line: op.source_line,
-                unconditional,
-                producer: definitions.get(value.as_str()).copied(),
-            });
+        observe(index, op);
+        let producer = |name: &str| {
+            let site = definitions.unique_definition(name)?;
+            let SimpleDefinitionSite::Operation(at) = site else {
+                return None;
+            };
+            dominance
+                .definition_available(site, SimpleProgramPoint::Before(index))
+                .then(|| &ops[at])
+        };
+        let literal = |key: &str| {
+            producer(key)
+                .filter(|op| op.kind == OpKind::ConstStr)?
+                .s_value
+                .as_deref()
+        };
+        let Some(kind) = namespace_write(op, namespace, |receiver| {
+            use molt_ir::runtime_fn_generated::RuntimeFn;
+            producer(receiver).is_some_and(|source| {
+                source.kind == OpKind::Call
+                    && source.s_value.as_deref().and_then(RuntimeFn::from_symbol)
+                        == Some(RuntimeFn::GlobalsBuiltin)
+            })
+        }) else {
+            continue;
+        };
+        let unconditional = |name: &str| {
+            // A handler may swallow a failed write. Require the
+            // successful continuation on every normal exit.
+            let completed = if ops
+                .get(index + 1)
+                .is_some_and(|next| next.kind == OpKind::CheckException)
+            {
+                index + 1
+            } else {
+                index
+            };
+            // A nested writer can run after this initializer returns.
+            !tree.may_write_global_from_child(name)
+                && !normal_returns.is_empty()
+                && dominance.operation_runs_at_most_once(index)
+                && normal_returns.iter().all(|&ret| {
+                    dominance.definition_available(
+                        SimpleDefinitionSite::Operation(completed),
+                        SimpleProgramPoint::Before(ret),
+                    )
+                })
+        };
+        match (kind, op.args.as_deref()) {
+            (NamespaceWrite::ImportAll, Some([_, target])) if target == namespace => {
+                write(Effect::Open(wire::OpenNamespaceWrite::ImportAll));
+            }
+            (NamespaceWrite::Delete, Some([_, key])) => {
+                // The tolerant delete of globals().pop uses the current
+                // frame's globals, represented by a None receiver.
+                if let Some(name) = literal(key) {
+                    write(Effect::Delete(name, index, unconditional(name)));
+                } else {
+                    write(Effect::Open(wire::OpenNamespaceWrite::ComputedDelete));
+                }
+            }
+            (NamespaceWrite::Store, Some([_, key, value])) => {
+                let Some(name) = literal(key) else {
+                    write(Effect::Open(wire::OpenNamespaceWrite::ComputedStore));
+                    continue;
+                };
+                write(Effect::Store(InitializerStore {
+                    index,
+                    name,
+                    value,
+                    source_line: op.source_line,
+                    unconditional: unconditional(name),
+                    producer: producer(value),
+                }));
+            }
+            (NamespaceWrite::ImportAll, _) => {
+                return Err("initializer lost its star-import destination".into());
+            }
+            (NamespaceWrite::Delete, _) => {
+                return Err("initializer lost its deletion operands".into());
+            }
+            (NamespaceWrite::Store, _) => return Err("initializer lost its store operands".into()),
         }
     }
-    Ok((facts, assembly))
+    Ok(())
 }
+
+mod entry;
+#[cfg(test)]
+pub(super) use entry::Decision;
+pub(super) use entry::{EntryBindings, entry_bindings};
 
 #[derive(Clone)]
 pub(super) struct ImportInputs {
@@ -224,12 +378,12 @@ pub(super) fn publish_body(
 pub(super) fn project_body(
     function: &FunctionIR,
     digest: FunctionDigest,
-    initializer: Option<(&str, &SimpleExecutionDominance, &ModuleCallableDeclarations)>,
+    initializer: Option<InitializerContext<'_>>,
     header: Option<&FunctionIR>,
 ) -> Result<wire::ProgramInitializerBody, String> {
     let count = function.ops.len();
-    let encoded = if let Some((namespace, dominance, declarations)) = initializer {
-        let (facts, assembly) = initializer_assembly(function, namespace, dominance, declarations)?;
+    let encoded = if let Some(context) = initializer {
+        let (facts, assembly) = initializer_assembly(function, context)?;
         rmp_serde::to_vec_named(&(
             (0_i64, count, facts.kinds, facts.string_operands, assembly),
             header,
@@ -397,25 +551,32 @@ impl OwnerSession {
             let frame_locals_may_be_written =
                 module.frame_locals == wire::ProgramFrameLocals::MayWrite;
             // The lowering's typed result is the only eligibility test: a
-            // refused module reports its first refusal once and keeps its
+            // refused module reports all sites and keeps its
             // transitional lowering.
             let lowered = match reserve_code_symbols(&source, &module.function_prefix) {
-                None => Err(wire::ProgramModuleRefusal {
-                    reason: wire::BodyRefusalKind::DeclarationLayout,
-                    line: 0,
-                }),
+                None => Err(super::source_bodies::module_refusal(
+                    &source,
+                    wire::BodyRefusalKind::SymbolReservation,
+                )),
                 Some(symbols) => {
                     let code_symbols = symbols
                         .iter()
                         .map(|(site, symbol)| (*site, symbol.as_str()))
                         .collect();
                     let deletes = own_namespace_deletes(module)?;
-                    let lowering =
-                        lowering_input(module, &code_symbols, imports, platform, &deletes);
+                    let lowering = lowering_input(
+                        module,
+                        &code_symbols,
+                        imports,
+                        platform,
+                        &deletes,
+                        &selected.pinned_classes,
+                    );
                     lower_module_initializer(&source, lowering).map_err(|refusal| {
                         wire::ProgramModuleRefusal {
                             reason: refusal_kind(refusal.reason),
                             line: refusal.line,
+                            sites: super::source_bodies::lowering_sites(&source, &refusal),
                         }
                     })
                 }
@@ -424,10 +585,10 @@ impl OwnerSession {
             // after decorators, deletion or rebinding. Keep the binding owner.
             let lowered = lowered.and_then(|initializer| {
                 if module.requires_app_bindings && initializer.has_callable_declarations() {
-                    Err(wire::ProgramModuleRefusal {
-                        reason: wire::BodyRefusalKind::AppCallableBindings,
-                        line: 0,
-                    })
+                    Err(super::source_bodies::module_refusal(
+                        &source,
+                        wire::BodyRefusalKind::AppCallableBindings,
+                    ))
                 } else {
                     Ok(initializer)
                 }
@@ -435,6 +596,25 @@ impl OwnerSession {
             let mut initializer = match lowered {
                 Ok(initializer) => initializer,
                 Err(refusal) => {
+                    // The transitional lowering creates its own class. The
+                    // program would then hold two classes with one name.
+                    if let Some((_, class)) = selected.pinned_classes.first() {
+                        let tree = source.tree();
+                        let construct = tree
+                            .walk(Tree::ROOT)
+                            .into_iter()
+                            .filter(|&id| tree.node(id).is_stmt())
+                            .map(|id| tree.source_key(id))
+                            .rfind(|key| key.line == refusal.line)
+                            .map_or("the module body".to_owned(), |key| {
+                                format!("{:?}", key.kind)
+                            });
+                        return Err(format!(
+                            "module {}, line {}: {construct} is refused ({:?}). The runtime \
+                             supplies {:?} to this module, so it has no other lowering",
+                            module.module, refusal.line, refusal.reason, class.class
+                        ));
+                    }
                     if request.hold_for_link {
                         *selected
                             .products
@@ -471,11 +651,12 @@ impl OwnerSession {
                            dominance: Option<&SimpleExecutionDominance>,
                            header: Option<&FunctionIR>| {
                 let initializer = if function.name == module.symbol {
-                    Some((
-                        namespace.as_str(),
-                        dominance.ok_or("initializer lost its local execution frame")?,
-                        &declarations,
-                    ))
+                    Some(InitializerContext {
+                        namespace: &namespace,
+                        dominance: dominance.ok_or("initializer lost its local execution frame")?,
+                        declarations: &declarations,
+                        tree: source.tree(),
+                    })
                 } else {
                     None
                 };
@@ -567,7 +748,6 @@ mod tests {
                 filename: format!("{module}.py"),
                 mode: wire::ProgramInitializerMode::Imported,
                 requires_app_bindings: false,
-                package_directory: None,
                 global_layout: vec!["value".to_owned()],
                 import_hook: wire::ProgramImportHook::ObserveFrame,
                 frame_locals: wire::ProgramFrameLocals::MayWrite,
@@ -585,6 +765,7 @@ mod tests {
             "if target == 'win32':\n    import native_windows\nelse:\n    import portable\n",
             "target = input()\n",
             "if target == 'win32':\n    import dynamic\n",
+            "flag = False\nglobals()['flag'] = True\nif flag:\n    import mapped\n",
         );
         let source = ProgramSource::parse(text, TargetMinor::Py315).unwrap();
         let row = initializer("consumer", text);
@@ -594,7 +775,7 @@ mod tests {
         };
         let symbols = BTreeMap::new();
         for platform in [Some("darwin"), Some("win32"), None] {
-            let input = lowering_input(&row.context, &symbols, imports, platform, &[]);
+            let input = lowering_input(&row.context, &symbols, imports, platform, &[], &[]);
             let lowered = lower_module_initializer(&source, input).unwrap();
             let (document, _) = lowered
                 .into_document(imports, &row.context.global_layout, true)
@@ -612,7 +793,80 @@ mod tests {
             );
             assert_eq!(has("portable"), platform != Some("win32"), "{platform:?}");
             assert!(has("dynamic"));
+            assert!(has("mapped"));
         }
+    }
+
+    #[test]
+    fn published_effects_distinguish_deleted_repeated_and_stable_names() {
+        use molt_discovery::closed_world::program::ProgramSource;
+        let text = concat!(
+            "from provider import *\n",
+            "stable = 1\n",
+            "other = {}\n",
+            "other['stable'] = 2\n",
+            "shared = 1\n",
+            "class C:\n",
+            "    global shared\n",
+            "    shared = 2\n",
+            "gone = 2\n",
+            "del gone\n",
+            "while True:\n",
+            "    value = next_value()\n",
+            "    if value:\n",
+            "        break\n",
+        );
+        let source = ProgramSource::parse(text, TargetMinor::Py315).unwrap();
+        let row = initializer("consumer", text);
+        let imports = ModuleImportPolicy {
+            fixed_rows: &BTreeMap::new(),
+            hook: ImportHook::ObserveFrame,
+        };
+        let reserved = reserve_code_symbols(&source, &row.context.function_prefix).unwrap();
+        let symbols = reserved
+            .iter()
+            .map(|(site, symbol)| (*site, symbol.as_str()))
+            .collect();
+        let lowered = lower_module_initializer(
+            &source,
+            lowering_input(&row.context, &symbols, imports, None, &[], &[]),
+        )
+        .unwrap();
+        let namespace = lowered.namespace.clone();
+        let declarations = lowered.callable_declarations.clone();
+        let (document, _) = lowered
+            .into_document(imports, &row.context.global_layout, true)
+            .unwrap();
+        let function = &document.ir.functions[0];
+        let execution = validate_function_transport_execution(function)
+            .unwrap()
+            .unwrap();
+        let (_, effects) = initializer_assembly(
+            function,
+            InitializerContext {
+                namespace: &namespace,
+                dominance: &execution,
+                declarations: &declarations,
+                tree: source.tree(),
+            },
+        )
+        .unwrap();
+        assert!(effects.open_write.is_some());
+        assert_eq!(effects.deletes, BTreeSet::from(["gone"]));
+        let store = |name: &str| effects.stores.iter().find(|row| row.name == name).unwrap();
+        assert!(store("stable").unconditional);
+        assert_eq!(
+            effects.stores.iter().filter(|s| s.name == "stable").count(),
+            1
+        );
+        let shared: Vec<_> = effects
+            .stores
+            .iter()
+            .filter(|s| s.name == "shared")
+            .collect();
+        assert_eq!(shared.len(), 2);
+        assert!(shared.iter().all(|s| !s.unconditional));
+        assert!(!store("value").unconditional);
     }
 
     #[test]
@@ -713,7 +967,7 @@ mod tests {
             "provider",
             "def advance(value): return value + 1\nadvance = 0\n",
         );
-        request.modules[0].context.mode = wire::ProgramInitializerMode::Script;
+        request.modules[0].context.mode = wire::ProgramInitializerMode::Main;
         let _ = callable(&mut owners, &request);
         request.modules[0].context.requires_app_bindings = true;
         let result = owners
@@ -778,14 +1032,31 @@ mod tests {
         let provider = &mut request.initializers.as_mut().unwrap().modules[0];
         provider.context.global_layout.push("value".into());
         let withdrawal = owners.settle_program(&request).unwrap();
-        assert!(matches!(
-            withdrawal.initializers.as_slice(),
-            [row] if row.bodies.is_empty()
-                && row.refusal == Some(wire::ProgramModuleRefusal {
-                    reason: wire::BodyRefusalKind::DeclarationLayout,
-                    line: 0,
-                })
-        ));
+        let [row] = withdrawal.initializers.as_slice() else {
+            panic!("one provider")
+        };
+        assert!(row.bodies.is_empty());
+        let refusal = row.refusal.as_ref().unwrap();
+        assert_eq!(refusal.reason, wire::BodyRefusalKind::GlobalLayout);
+        assert_eq!(refusal.line, 0);
+        let (root, blocked) = refusal.sites.split_first().unwrap();
+        assert_eq!(root.provenance, wire::RefusalOrigin::Root);
+        assert_eq!(root.reason, refusal.reason);
+        assert_eq!(
+            root.site.kind,
+            molt_discovery::SourceKind::Module.to_string()
+        );
+        assert!(root.origin.is_none());
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(blocked[0].unopened_nodes, Some(3)); // assignment, target and constant
+        assert!(
+            blocked
+                .iter()
+                .all(|site| site.provenance == wire::RefusalOrigin::NotExamined
+                    && site.origin.as_ref() == Some(&root.site)
+                    && site.reason == root.reason
+                    && site.site.line == 1)
+        );
         assert!(!owners.holds_initializer(&replaced_digest));
     }
 }

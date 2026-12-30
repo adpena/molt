@@ -895,8 +895,17 @@ unsafe extern "C" fn stub_dict_next(
     _position: *mut usize,
     _out_key: *mut u64,
     _out_val: *mut u64,
+    _out_hash: *mut i64,
 ) -> std::os::raw::c_int {
     0
+}
+unsafe extern "C" fn stub_dict_set_with_hash(
+    _dict_bits: u64,
+    _key_bits: u64,
+    _val_bits: u64,
+    _hash: i64,
+) -> std::os::raw::c_int {
+    -1
 }
 unsafe extern "C" fn stub_unicode_new(_len: usize, _maxchar: u32) -> OwnedHandleResult {
     OwnedHandleResult::error()
@@ -1273,6 +1282,12 @@ unsafe extern "C" fn stub_memoryview_snapshot(
 ) -> MemoryViewSnapshotStatus {
     MemoryViewSnapshotStatus::Error
 }
+unsafe extern "C" fn stub_bytes_join(_separator: u64, _items: u64) -> OwnedHandleResult {
+    OwnedHandleResult::error()
+}
+unsafe extern "C" fn stub_call_iter_new(_callable: u64, _sentinel: u64) -> OwnedHandleResult {
+    OwnedHandleResult::error()
+}
 unsafe extern "C" fn stub_object_bytes(_obj: u64, _special: bool) -> OwnedHandleResult {
     OwnedHandleResult::error()
 }
@@ -1378,9 +1393,6 @@ unsafe extern "C" fn stub_object_classinfo_match(
     _classinfo_bits: u64,
 ) -> std::os::raw::c_int {
     -1
-}
-unsafe extern "C" fn stub_private_c_heap_contains(_pointer: usize) -> std::os::raw::c_int {
-    0
 }
 unsafe extern "C" fn stub_foreign_new(_c_ptr: usize) -> u64 {
     0
@@ -1555,6 +1567,20 @@ unsafe extern "C" fn stub_native_gc_resume(_addr: usize) -> usize {
 }
 
 unsafe extern "C" fn stub_native_gc_deallocate(_addr: usize) {}
+unsafe extern "C" fn stub_native_weakrefs_clear(_addr: usize) {}
+unsafe extern "C" fn stub_weakref_new(
+    _object: u64,
+    _callback: u64,
+    _proxy: bool,
+) -> OwnedHandleResult {
+    OwnedHandleResult::error()
+}
+unsafe extern "C" fn stub_weakref_check(_bits: u64) -> std::os::raw::c_int {
+    0
+}
+unsafe extern "C" fn stub_weakref_referent(_bits: u64) -> OwnedHandleResult {
+    OwnedHandleResult::error()
+}
 unsafe extern "C" fn stub_native_gc_is_tracked(_addr: usize) -> std::os::raw::c_int {
     0
 }
@@ -1701,6 +1727,7 @@ pub const STUB_HOOKS: RuntimeHooks = RuntimeHooks {
     mappingproxy_new: stub_mappingproxy_new,
     dict_resolve: stub_dict_resolve,
     dict_mutate: stub_dict_mutate,
+    dict_set_with_hash: stub_dict_set_with_hash,
     dict_get: stub_dict_get,
     dict_pop: stub_dict_pop,
     dict_len: stub_dict_len,
@@ -1828,6 +1855,10 @@ pub const STUB_HOOKS: RuntimeHooks = RuntimeHooks {
     native_gc_is_tracked: stub_native_gc_is_tracked,
     native_gc_is_finalized: stub_native_gc_is_finalized,
     native_gc_claim_finalizer: stub_native_gc_claim_finalizer,
+    native_weakrefs_clear: stub_native_weakrefs_clear,
+    weakref_new: stub_weakref_new,
+    weakref_check: stub_weakref_check,
+    weakref_referent: stub_weakref_referent,
     gc_collect: stub_gc_collect,
     gc_enable: stub_gc_enable,
     gc_disable: stub_gc_disable,
@@ -1842,7 +1873,8 @@ pub const STUB_HOOKS: RuntimeHooks = RuntimeHooks {
     object_length_hint: stub_object_length_hint,
     tuple_uses_length_hint: stub_tuple_uses_length_hint,
     exception_group_admit: stub_exception_group_admit,
-    private_c_heap_contains: stub_private_c_heap_contains,
+    bytes_join: stub_bytes_join,
+    call_iter_new: stub_call_iter_new,
     object_bytes: stub_object_bytes,
     memoryview_new: stub_memoryview_new,
     memoryview_release: stub_memoryview_new,

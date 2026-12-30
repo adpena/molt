@@ -432,7 +432,7 @@ unsafe fn foreign_power(o1: *mut PyObject, o2: *mut PyObject, o3: *mut PyObject)
                 return binop_type_error(o1, o2, "** or pow()");
             }
             let message = std::ffi::CString::new(format!(
-                "unsupported operand type(s) for pow(): '{}', '{}', '{}'",
+                "unsupported operand type(s) for ** or pow(): '{}', '{}', '{}'",
                 type_name_of(o1),
                 type_name_of(o2),
                 type_name_of(o3),
@@ -1311,6 +1311,11 @@ pub unsafe extern "C" fn PyNumber_Index(o: *mut PyObject) -> *mut PyObject {
     unsafe { exact_integer_result(number_index(o)) }
 }
 
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _PyNumber_Index(o: *mut PyObject) -> *mut PyObject {
+    unsafe { number_index(o) }
+}
+
 /// CPython's private _PyNumber_Index contract: return an owned integer,
 /// preserving valid subtypes until the consumer finishes extracting its value.
 /// Existing physical integers ignore overrides and never require a copy.
@@ -1393,7 +1398,7 @@ pub unsafe extern "C" fn PyIndex_Check(o: *mut PyObject) -> c_int {
     // (numpy integer scalars define it). A native non-integer (float) has no
     // `nb_index` slot and correctly yields 0 — the prior code answered 0 for
     // every foreign object, stranding numpy's index-checks on its own scalars.
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::object_type(o) };
     if tp.is_null() {
         return 0;
     }

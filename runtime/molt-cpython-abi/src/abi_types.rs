@@ -1367,8 +1367,6 @@ pub(crate) unsafe fn initialize_static_type_storage() {
         PyMethod_Type.tp_flags |= Py_TPFLAGS_HAVE_VECTORCALL;
         PyMethod_Type.tp_vectorcall_offset =
             std::mem::offset_of!(PyMethodObject, vectorcall) as Py_ssize_t;
-        // Native weakref creation/lifetime remains unsupported. Do not advertise
-        // tp_weaklistoffset or delegate to the known silent-clear placeholder.
         PyMethod_Type.tp_dealloc = Some(crate::api::object::molt_method_dealloc);
         // CPython's `PyType_Type.tp_call = type_call` — calling a type object
         // (class instantiation from C) drives `tp_new`/`tp_init`. A C-extension
@@ -1402,6 +1400,8 @@ pub(crate) unsafe fn initialize_static_type_storage() {
         PyType_Type.tp_traverse = Some(crate::api::typeobj::molt_type_traverse);
         PyType_Type.tp_clear = Some(crate::api::typeobj::molt_type_clear);
         PyType_Type.tp_dealloc = Some(crate::api::typeobj::type_dealloc);
+        PyType_Type.tp_weaklistoffset =
+            std::mem::offset_of!(PyTypeObject, tp_weaklist) as Py_ssize_t;
         PyType_Type.tp_free = Some(crate::api::memory::PyObject_GC_Del);
 
         set_name!(PyNone_Type, b"NoneType\0");

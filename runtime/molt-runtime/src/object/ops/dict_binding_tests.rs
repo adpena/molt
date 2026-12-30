@@ -701,11 +701,12 @@ fn exact_string_reads_keep_same_hash_equality_order_and_errors() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
         unsafe {
+            let (bound, _) = names_with_separate_slots(py);
             let (probe, class, function) = same_hash_probe_key(py);
-            let query = string_key(py, b"selected");
-            let stored = string_key(py, b"selected");
+            let query = string_key(py, &bound);
+            let stored = string_key(py, &bound);
             let value = MoltObject::from_int(42).bits();
-            let dict = dict_with_same_hash_key(py, &[], probe, b"selected");
+            let dict = dict_with_same_hash_key(py, &[], probe, &bound);
             assert!(dict_set_in_place(py, dict, stored, value));
             assert!(!exception_pending(py));
             for projection in 0..3 {
@@ -816,10 +817,11 @@ fn exact_string_reads_reacquire_entries_after_equality_mutates_the_table() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
         unsafe {
+            let (bound, other) = names_with_separate_slots(py);
             let (probe, class, function) = same_hash_probe_key(py);
-            let removed = string_key(py, b"removed");
-            let query = string_key(py, b"inserted");
-            let inserted = string_key(py, b"inserted");
+            let removed = string_key(py, &other);
+            let query = string_key(py, &bound);
+            let inserted = string_key(py, &bound);
             for (compact, probe_first) in [(false, false), (true, false), (true, true)] {
                 for projection in 0..3 {
                     let initial_entries = [removed, MoltObject::none().bits()];
@@ -827,7 +829,7 @@ fn exact_string_reads_reacquire_entries_after_equality_mutates_the_table() {
                         py,
                         if probe_first { &[] } else { &initial_entries },
                         probe,
-                        b"inserted",
+                        &bound,
                     );
                     if probe_first {
                         assert!(dict_set_in_place(
@@ -990,9 +992,10 @@ fn exact_string_reads_setdefault_reuses_probe_and_observes_reentrant_insertion()
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
         unsafe {
+            let (bound, other) = names_with_separate_slots(py);
             let (probe, class, function) = same_hash_probe_key(py);
-            let removed = string_key(py, b"removed");
-            let query = string_key(py, b"selected");
+            let removed = string_key(py, &other);
+            let query = string_key(py, &bound);
             for empty_list in [false, true] {
                 for (mode, compact) in [
                     (PROBE_UNEQUAL, false),
@@ -1005,7 +1008,7 @@ fn exact_string_reads_setdefault_reuses_probe_and_observes_reentrant_insertion()
                         py,
                         &[removed, MoltObject::none().bits()],
                         probe,
-                        b"selected",
+                        &bound,
                     );
                     if compact {
                         exhaust_dict_usable_with_deleted_rows(py, dict);
@@ -1750,17 +1753,14 @@ fn prehashed_setdefault_observes_reentrant_publication_and_lookup_errors() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
         unsafe {
+            let (bound, other) = names_with_separate_slots(py);
             let (probe, class, function) = same_hash_probe_key(py);
-            let removed = string_key(py, b"removed");
-            let query = string_key(py, b"inserted");
-            let inner_key = string_key(py, b"inserted");
+            let removed = string_key(py, &other);
+            let query = string_key(py, &bound);
+            let inner_key = string_key(py, &bound);
             let proposed = mortal_value(py);
-            let dict = dict_with_same_hash_key(
-                py,
-                &[removed, MoltObject::none().bits()],
-                probe,
-                b"inserted",
-            );
+            let dict =
+                dict_with_same_hash_key(py, &[removed, MoltObject::none().bits()], probe, &bound);
             let hash = dict_key_hash(py, query).unwrap();
             PROBE_DICT.store(MoltObject::from_ptr(dict).bits(), Ordering::SeqCst);
             PROBE_DELETE.store(removed, Ordering::SeqCst);

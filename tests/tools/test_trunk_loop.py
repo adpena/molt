@@ -23,6 +23,48 @@ from tools import cross_run, trunk_loop
 CELLS = ("portability.queue.linux",)
 
 
+def test_direct_farm_auto_workers_fit_live_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from molt import host_capacity
+    from tools.molt_dev_gates import cell_work_demand
+    from tools.proof_plan import ProofCommand, ProofPlan
+
+    cell = "portability.queue.windows"
+    plan = ProofPlan.load()
+    command = next(row for row in plan.commands if row.id == cell)
+    root = plan.path.parent.parent
+    budget = host_capacity.HostBudget(24, 32 << 30, 14 << 30)
+    demand = cell_work_demand(command, root, 24)
+    assert isinstance(host_capacity.admit(budget, demand, []), host_capacity.Lease)
+    # A smaller share still has to hold the prerequisite backend build.
+    below = host_capacity.HostBudget(24, 32 << 30, 7 << 30)
+    assert isinstance(host_capacity.admit(below, demand, []), host_capacity.Refusal)
+    fixed = ProofCommand(
+        cell, {**command.data, "argv": [*command.data["argv"], "-n", "16"]}
+    )
+    assert isinstance(
+        host_capacity.admit(budget, cell_work_demand(fixed, root, 24), []),
+        host_capacity.Refusal,
+    )
+
+    monkeypatch.setattr(host_capacity, "host_work_dir", lambda *_: tmp_path)
+    monkeypatch.setattr(host_capacity, "execution_cpu_count", lambda: 24)
+    monkeypatch.setattr(host_capacity.HostBudget, "observe", lambda: budget)
+    record = {
+        "checkout": str(root),
+        "run_id": "auto",
+        "selection": {"commands": {cell: command.data}},
+    }
+    argv: list[str] = []
+    child: dict[str, str] = {}
+    with trunk_loop.cell_resources(
+        record, cell, cross_run.FarmPurpose.EXEC, argv, child
+    ):
+        assert argv == ["--cpu-grant", "14"]
+        assert child[host_capacity.MEMORY_SLICE_ENV] == str(14 << 30)
+
+
 def _member(name: str, size: int = 1) -> zipfile.ZipInfo:
     item = zipfile.ZipInfo(name)
     item.file_size = size
@@ -703,6 +745,52 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     assert third.index == first.index
     _release_file_lock(second.lock)
     _release_file_lock(third.lock)
+
+    # A live product grant cannot leave a queued precheck holding a slot.
+    admission = trunk_loop.WorkerAdmission(tmp_path / "work", 1, 1)
+    with host_capacity.host_work_slot(
+        admission.work_dir,
+        label="product",
+        work=host_capacity.HostWorkClass.DEVELOPMENT,
+        demand=host_capacity.Demand(1, 1),
+        say=lambda _: None,
+    ):
+        with pytest.raises(FileLockTimeout):
+            trunk_loop._acquire_worker_slot(
+                tmp_path,
+                locks,
+                numbered=True,
+                purpose=cross_run.FarmPurpose.PRECHECK,
+                arrival_ns=50,
+                admission=admission,
+            )
+        for path in locks:
+            free = _try_acquire_file_lock(path)
+            assert free is not None
+            _release_file_lock(free)
+    trial = trunk_loop._acquire_worker_slot(
+        tmp_path,
+        locks,
+        numbered=True,
+        purpose=cross_run.FarmPurpose.PRECHECK,
+        arrival_ns=50,
+        admission=admission,
+    )
+    try:
+        assert locks[0].read_text(encoding="utf-8").startswith("precheck ")
+        # The opposite arrival order must also refuse, even before the
+        # precheck's first lease. The second numbered slot remains free.
+        with pytest.raises(FileLockTimeout):
+            trunk_loop._acquire_worker_slot(
+                tmp_path,
+                locks,
+                numbered=True,
+                purpose=cross_run.FarmPurpose.EXEC,
+                arrival_ns=60,
+                admission=admission,
+            )
+    finally:
+        _release_file_lock(trial.lock)
 
 
 @pytest.mark.parametrize("proactive", [True, False])
@@ -1471,6 +1559,7 @@ def test_prepare_checkouts_batches_git_and_stops_on_failure(
 def test_cancel_requires_the_owned_service_before_sending_a_stop(
     tmp_path: Path,
     admit_already_closed: bool,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     import shlex
 
@@ -1496,8 +1585,8 @@ def test_cancel_requires_the_owned_service_before_sending_a_stop(
     )
     executable.chmod(0o755)
 
-    class Transport:
-        def shell_command(self, script: str, *, timeout: int) -> str:
+    class Transport(cross_run.SSHTransport):
+        def shell_command(self, script: str, *, timeout: int = 60) -> str:
             return run_custody_subject_process(
                 ["/bin/sh", "-c", script],
                 capture_output=True,
@@ -1517,8 +1606,33 @@ def test_cancel_requires_the_owned_service_before_sending_a_stop(
         transport="ssh",
         os=cross_run.HostOS.LINUX,
     )
-    transport = Transport()
+    transport = Transport(host)
+    transport.execution_dir = str(stage)
     record = {"stage": str(stage), "nonce": nonce}
+    description.write_text("active", encoding="ascii")
+    notice = "farm wait: trunk-worker.queue for trunk-worker.lock (exec pid 42)"
+    log = stage / "worker.log"
+    log.write_text(notice + "\n", encoding="ascii")
+    assert trunk_loop.observe_farm_service(transport, str(stage), wait_s=0) == (
+        True,
+        None,
+    )
+    assert notice in capsys.readouterr().out
+    (stage / "landing").mkdir()
+    run_log = stage / "landing/run.log"
+    line = "host-work: precheck waits for product (pid 42) on development.queue"
+    run_log.write_text(line + "\n", encoding="ascii")
+    assert trunk_loop.observe_farm_service(transport, str(stage), wait_s=0) == (
+        True,
+        None,
+    )
+    assert line in capsys.readouterr().out
+    run_log.write_text(line + "\nstarted gate\n", encoding="ascii")
+    assert trunk_loop.observe_farm_service(transport, str(stage), wait_s=0) == (
+        True,
+        None,
+    )
+    assert not capsys.readouterr().out
     description.write_text("ambiguous service", encoding="ascii")
     with pytest.raises(subprocess.CalledProcessError):
         trunk_loop.stop_farm_service(
@@ -1590,6 +1704,43 @@ def test_a_collector_lease_dies_with_its_holder(tmp_path: Path) -> None:
         assert trunk_loop.lease_state(record) is trunk_loop.LeaseState.RELEASED
         with trunk_loop.collector_lease(record):
             pass
+    finally:
+        close_owned_test_process(holder)
+
+
+def test_a_stalled_collector_round_ends_the_process_and_frees_its_lease(
+    tmp_path: Path,
+) -> None:
+    """A round stuck below Python cannot be interrupted, and its lease made
+    `cancel` a request nobody read (HF-1456). The process ends with every
+    stack on stderr although a second collector thread keeps starting rounds."""
+    record = tmp_path / "run.json"
+    record.write_text("{}", encoding="utf-8")
+    root = Path(trunk_loop.__file__).resolve().parents[1]
+    child = (
+        "import sys, threading, time; sys.path.insert(0, sys.argv[1]); "
+        "from pathlib import Path; from tools import trunk_loop\n"
+        "def live():\n"
+        "    with trunk_loop.round_deadline(120.0) as start_round:\n"
+        "        while True:\n"
+        "            start_round(); time.sleep(0.05)\n"
+        "threading.Thread(target=live, daemon=True).start()\n"
+        "with trunk_loop.collector_lease(Path(sys.argv[2])):\n"
+        "    with trunk_loop.round_deadline(1.0):\n"
+        "        time.sleep(300)\n"
+    )
+    holder = start_owned_test_process(
+        [sys.executable, "-c", child, str(root), str(record)],
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
+    try:
+        _, stderr = holder.communicate(timeout=60)
+        assert holder.returncode == 1
+        assert "a collector round outlasted its limit" in stderr
+        assert stderr.count("Thread ") >= 3
+        assert trunk_loop.lease_state(record) is trunk_loop.LeaseState.RELEASED
     finally:
         close_owned_test_process(holder)
 

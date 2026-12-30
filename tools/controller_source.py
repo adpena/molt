@@ -19,6 +19,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from molt import custody_layout
 from molt.process_environment import ProcessEnvironment
 from molt.file_locks import (
     _FileLockHandle,
@@ -53,7 +54,7 @@ CONTROLLER_PATHS = (
     ".python-version",
 )
 DRIVER = ("tools", "molt_dev.py")
-RECORD_NAME = ".molt-controller.json"
+RECORD_NAME = custody_layout.CONTROLLER_RECORD_NAME
 STAGING_PREFIX = ".staging-"
 
 

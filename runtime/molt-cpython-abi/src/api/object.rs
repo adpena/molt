@@ -160,7 +160,10 @@ pub(crate) unsafe fn native_lookup_attr(
 ) -> AttributeLookup<OwnedPyObject> {
     let _object = unsafe { crate::api::refcount::OwnedPyObject::from_borrowed(o) };
     let _name = unsafe { crate::api::refcount::OwnedPyObject::from_borrowed(attr_name) };
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::native_type(o) };
+    if tp.is_null() && exception_already_pending() {
+        return AttributeLookup::Error;
+    }
     let _type = unsafe { crate::api::refcount::OwnedPyObject::from_borrowed(tp.cast()) };
     if !tp.is_null() {
         if let Some(getattro) = unsafe { (*tp).tp_getattro } {
@@ -229,7 +232,10 @@ pub unsafe extern "C" fn PyObject_GetAttrString(
         return ptr::null_mut();
     }
     let _object = unsafe { crate::api::refcount::OwnedPyObject::from_borrowed(o) };
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::native_type(o) };
+    if tp.is_null() && exception_already_pending() {
+        return ptr::null_mut();
+    }
     let _type = unsafe { crate::api::refcount::OwnedPyObject::from_borrowed(tp.cast()) };
     // CPython's C-string API gives the legacy slot first refusal. Every other
     // case uses the object-name protocol and its single managed/native boundary.
@@ -518,16 +524,85 @@ unsafe fn lookup_optional_special(
     unsafe { lookup_type_special(o, name.as_ptr()) }
 }
 
-/// Type-only lookup shared with runtime foreign values. `o` and `name` must be
-/// live C objects; the returned descriptor binding owns its reference.
-pub unsafe fn lookup_type_special(
+/// Type-only lookup that binds. `o` and `name` must be live C objects; the
+/// returned descriptor binding owns its reference.
+pub(crate) unsafe fn lookup_type_special(
     o: *mut PyObject,
     name: *mut PyObject,
 ) -> Result<Option<crate::api::refcount::OwnedPyObject>, crate::ErrorIndicatorSet> {
-    use crate::api::refcount::OwnedPyObject;
     let Some(lookup) = (unsafe { lookup_type_special_descriptor(o, name) })? else {
         return Ok(None);
     };
+    unsafe { bind_type_special(lookup) }
+}
+
+/// A special method that is ready for one call.
+pub(crate) struct TypeMethod {
+    pub(crate) callable: crate::api::refcount::OwnedPyObject,
+    /// The callable takes the receiver as its first argument.
+    pub(crate) unbound: bool,
+}
+
+impl TypeMethod {
+    /// One callable that needs no receiver argument.
+    unsafe fn with_receiver(
+        self,
+        receiver: *mut PyObject,
+    ) -> Result<crate::api::refcount::OwnedPyObject, crate::ErrorIndicatorSet> {
+        if !self.unbound {
+            return Ok(self.callable);
+        }
+        let method = unsafe { PyMethod_New(self.callable.as_ptr(), receiver) };
+        if method.is_null() {
+            return Err(crate::ErrorIndicatorSet);
+        }
+        Ok(unsafe { crate::api::refcount::OwnedPyObject::from_owned(method) })
+    }
+}
+
+/// The special method of `o` as one callable, shared with runtime foreign
+/// values. `unbound` is the answer of `slot_lookup::calls_unbound`.
+pub unsafe fn lookup_type_callable(
+    o: *mut PyObject,
+    name: *mut PyObject,
+    unbound: bool,
+) -> Result<Option<crate::api::refcount::OwnedPyObject>, crate::ErrorIndicatorSet> {
+    unsafe {
+        if !unbound {
+            return lookup_type_special(o, name);
+        }
+        lookup_type_method(o, name)?
+            .map(|method| method.with_receiver(o))
+            .transpose()
+    }
+}
+
+/// CPython's `lookup_maybe_method`: a method descriptor is not bound, so its
+/// call checks the receiver.
+pub(crate) unsafe fn lookup_type_method(
+    o: *mut PyObject,
+    name: *mut PyObject,
+) -> Result<Option<TypeMethod>, crate::ErrorIndicatorSet> {
+    unsafe {
+        let Some(lookup) = lookup_type_special_descriptor(o, name)? else {
+            return Ok(None);
+        };
+        let kind = crate::bridge::semantic_type(lookup.descriptor.as_ptr());
+        let unbound = !kind.is_null()
+            && (*kind).tp_flags & crate::abi_types::Py_TPFLAGS_METHOD_DESCRIPTOR != 0;
+        let callable = if unbound {
+            Some(lookup.descriptor)
+        } else {
+            bind_type_special(lookup)?
+        };
+        Ok(callable.map(|callable| TypeMethod { callable, unbound }))
+    }
+}
+
+unsafe fn bind_type_special(
+    lookup: TypeSpecialDescriptor,
+) -> Result<Option<crate::api::refcount::OwnedPyObject>, crate::ErrorIndicatorSet> {
+    use crate::api::refcount::OwnedPyObject;
     match unsafe {
         crate::api::descriptor::get(
             lookup.descriptor.as_ptr(),
@@ -742,7 +817,7 @@ pub(crate) unsafe fn generic_lookup_with_optional_dict(
         };
         return unsafe { attribute_result_from_handle(result) };
     }
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::native_type(o) };
     if tp.is_null() {
         return AttributeLookup::Error;
     }
@@ -818,7 +893,7 @@ pub unsafe extern "C" fn PyObject_GenericGetDict(
     if o.is_null() {
         return ptr::null_mut();
     }
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::native_type(o) };
     if tp.is_null() {
         return ptr::null_mut();
     }
@@ -861,7 +936,7 @@ pub unsafe extern "C" fn PyObject_GenericSetDict(
     if o.is_null() {
         return -1;
     }
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::native_type(o) };
     if tp.is_null() {
         return -1;
     }
@@ -905,7 +980,7 @@ pub unsafe extern "C" fn _PyObject_GetDictPtr(o: *mut PyObject) -> *mut *mut PyO
     if o.is_null() {
         return ptr::null_mut();
     }
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::native_type(o) };
     if tp.is_null() {
         return ptr::null_mut();
     }
@@ -944,7 +1019,7 @@ pub unsafe extern "C" fn _PyObject_ClearManagedDict(o: *mut PyObject) {
     if o.is_null() {
         return;
     }
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::native_type(o) };
     if tp.is_null() {
         return;
     }
@@ -971,7 +1046,7 @@ pub unsafe extern "C" fn _PyObject_VisitManagedDict(
     let Some(visit) = visit else {
         return 0;
     };
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::native_type(o) };
     if tp.is_null() {
         return 0;
     }
@@ -984,44 +1059,6 @@ pub unsafe extern "C" fn _PyObject_VisitManagedDict(
         0
     } else {
         unsafe { visit(dict, arg) }
-    }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn PyObject_ClearWeakRefs(o: *mut PyObject) {
-    // CPython `Objects/object.c` walks the weakref list at `tp_weaklistoffset`,
-    // clears each referent to NULL and fires its callback. This ABI tier has no
-    // weakref *creation* path (`PyWeakref_Check` is always 0 and no
-    // `PyWeakReference` is ever installed), so the per-object list head is always
-    // NULL — the walk legitimately clears nothing, exactly as CPython does for an
-    // object with no live weakrefs. We read the object's ACTUAL list slot rather
-    // than ignoring the argument, and if a non-empty list is ever encountered
-    // (which the current infrastructure cannot produce) we record it on the
-    // permanent silent-failure surface instead of silently mishandling it.
-    if o.is_null() {
-        return;
-    }
-    let tp = unsafe { (*o).ob_type };
-    if tp.is_null() {
-        return;
-    }
-    let offset = unsafe { (*tp).tp_weaklistoffset };
-    if offset <= 0 {
-        // Type declares no weakref support: nothing to clear.
-        return;
-    }
-    let slot = unsafe { (o.cast::<u8>()).offset(offset) }.cast::<*mut PyObject>();
-    let head = unsafe { *slot };
-    if !head.is_null() {
-        // A live weakref list would require the (unmodeled) PyWeakReference
-        // layout to clear/fire callbacks; record the site so this is a TRACKED
-        // gap rather than a silent no-op, and best-effort empty the slot to match
-        // CPython's post-condition (unreachable today).
-        crate::capi_trace::record_silent_failure(
-            "PyObject_ClearWeakRefs",
-            Some(&unsafe { type_name_lossy(o) }),
-        );
-        unsafe { *slot = ptr::null_mut() };
     }
 }
 
@@ -1604,7 +1641,7 @@ unsafe fn foreign_generic_setattr(
     name: *mut PyObject,
     value: *mut PyObject,
 ) -> c_int {
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::native_type(o) };
     if tp.is_null() {
         return -1;
     }
@@ -2460,7 +2497,7 @@ pub unsafe extern "C" fn PyObject_GetIter(o: *mut PyObject) -> *mut PyObject {
         let result = unsafe { (hooks_or_stubs().object_get_iter)(value.bits()) };
         return unsafe { GLOBAL_BRIDGE.owned_result_to_pyobj(result) };
     }
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::native_type(o) };
     if tp.is_null() {
         return ptr::null_mut();
     }
@@ -2509,7 +2546,7 @@ pub unsafe extern "C" fn PyIter_Check(o: *mut PyObject) -> c_int {
         };
         return unsafe { (hooks_or_stubs().iter_check)(value.bits()) };
     }
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::object_type(o) };
     if tp.is_null() {
         return 0;
     }
@@ -2531,7 +2568,7 @@ pub unsafe extern "C" fn PyIter_Next(iter: *mut PyObject) -> *mut PyObject {
         unsafe { crate::api::refcount::Py_XDECREF(result) };
         return ptr::null_mut();
     }
-    let tp = unsafe { (*iter).ob_type };
+    let tp = unsafe { crate::bridge::native_type(iter) };
     if !tp.is_null()
         && let Some(iternext) = unsafe { (*tp).tp_iternext }
     {
@@ -2667,9 +2704,11 @@ unsafe fn iter_send(
     {
         return unsafe { managed_iter_advance(iter, result) };
     }
-    let tp = unsafe { (*iter).ob_type };
+    let tp = unsafe { crate::bridge::native_type(iter) };
     if tp.is_null() {
-        unsafe { crate::api::errors::PyErr_BadInternalCall() };
+        if !exception_already_pending() {
+            unsafe { crate::api::errors::PyErr_BadInternalCall() };
+        }
         return CIterSendStatus::Error;
     }
     let async_methods = unsafe { (*tp).tp_as_async };
@@ -2850,6 +2889,22 @@ pub unsafe extern "C" fn PySeqIter_New(seq: *mut PyObject) -> *mut PyObject {
     }
 }
 
+/// `iter(callable, sentinel)` without the callable check, as in CPython.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyCallIter_New(
+    callable: *mut PyObject,
+    sentinel: *mut PyObject,
+) -> *mut PyObject {
+    let Some(callable) = (unsafe { crate::bridge::RuntimeValue::acquire(callable) }) else {
+        return ptr::null_mut();
+    };
+    let Some(sentinel) = (unsafe { crate::bridge::RuntimeValue::acquire(sentinel) }) else {
+        return ptr::null_mut();
+    };
+    let result = unsafe { (hooks_or_stubs().call_iter_new)(callable.bits(), sentinel.bits()) };
+    unsafe { GLOBAL_BRIDGE.owned_result_to_pyobj(result) }
+}
+
 unsafe fn new_admitted_sequence_iterator(seq: *mut PyObject) -> *mut PyObject {
     let ty = unsafe { molt_seqiter_type() };
     let object = unsafe { crate::api::memory::_PyObject_GC_New(ty) };
@@ -2923,12 +2978,12 @@ pub unsafe extern "C" fn PyObject_Call(
     // `tp_call`. This is what makes the documented `tp_call = PyVectorcall_Call`
     // pattern TERMINATE: the object's own slot is read directly here, so we never
     // fall into `tp_call → PyVectorcall_Call → PyObject_Call → tp_call → …`.
-    if let Some(func) = unsafe { vectorcall_function(callable) } {
-        return unsafe { vectorcall_call_with_tuple(func, callable, args, kwargs) };
-    }
-    let tp = unsafe { (*callable).ob_type };
+    let tp = unsafe { crate::bridge::native_type(callable) };
     if tp.is_null() {
         return ptr::null_mut();
+    }
+    if let Some(func) = unsafe { vectorcall_slot(callable, tp, true) } {
+        return unsafe { vectorcall_call_with_tuple(func, callable, args, kwargs) };
     }
     if let Some(call) = unsafe { (*tp).tp_call } {
         type Call =
@@ -3393,7 +3448,10 @@ unsafe fn tuple_from_vectorcall_args(args: *const *mut PyObject, nargs: isize) -
 /// under-aligned relative to `align_of::<*const ()>()` (the `bridge.rs`
 /// wasm32-alignment class). `read_unaligned` is correct on every target.
 unsafe fn vectorcall_function(callable: *mut PyObject) -> Option<AdmittedVectorcall> {
-    unsafe { vectorcall_slot(callable, true) }
+    if callable.is_null() {
+        return None;
+    }
+    unsafe { vectorcall_slot(callable, crate::bridge::native_type(callable), true) }
 }
 
 #[derive(Clone, Copy)]
@@ -3439,26 +3497,22 @@ fn declaring_vectorcall_thunk(tp: *mut PyTypeObject) -> Option<PyVectorcallFunc>
 
 /// Resolve storage once for both the flag-gated accessor and PyVectorcall_Call,
 /// whose documented tp_call entry deliberately does not require the flag.
+/// `tp` is the admitted type of `callable`, NULL after a refusal.
 unsafe fn vectorcall_slot(
     callable: *mut PyObject,
+    tp: *mut PyTypeObject,
     require_flag: bool,
 ) -> Option<AdmittedVectorcall> {
-    if callable.is_null() {
+    if tp.is_null() {
         return None;
     }
-    if std::ptr::eq(
-        unsafe { (*callable).ob_type },
-        &raw mut crate::abi_types::MoltManaged_Type,
-    ) && let Some(function) = GLOBAL_BRIDGE.runtime_vectorcall(callable)
+    if std::ptr::eq(tp, &raw const crate::abi_types::MoltManaged_Type)
+        && let Some(function) = GLOBAL_BRIDGE.runtime_vectorcall(callable)
     {
         return Some(AdmittedVectorcall::from_slot(
             function,
             Some(molt_runtime_vectorcall),
         ));
-    }
-    let tp = unsafe { (*callable).ob_type };
-    if tp.is_null() {
-        return None;
     }
     if require_flag && unsafe { (*tp).tp_flags } & Py_TPFLAGS_HAVE_VECTORCALL == 0 {
         return None;
@@ -3761,7 +3815,9 @@ pub unsafe extern "C" fn PyVectorcall_Call(
     // support. A missing offset or NULL slot raises `TypeError`; it NEVER
     // re-enters `PyObject_Call`, so `tp_call = PyVectorcall_Call` TERMINATES
     // instead of `tp_call → PyVectorcall_Call → PyObject_Call → tp_call → …`.
-    let Some(func) = (unsafe { vectorcall_slot(callable, false) }) else {
+    let Some(func) =
+        (unsafe { vectorcall_slot(callable, crate::bridge::native_type(callable), false) })
+    else {
         if !exception_already_pending() {
             let type_name = unsafe { type_name_lossy(callable) };
             crate::capi_trace::record_silent_failure("PyVectorcall_Call", Some(&type_name));

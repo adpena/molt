@@ -2,37 +2,37 @@
 
 mod application_entries;
 mod corpus;
+mod image_program;
 pub(super) use corpus::capture_request;
 pub(crate) use corpus::run_corpus;
+pub(crate) use image_program::run_image;
 mod builtin_bindings;
 mod initializers;
 mod program;
 #[cfg(all(feature = "filesystem-discovery", molt_backend_daemon))]
 pub(super) use program::FilesystemState;
+mod inventory;
 mod source_bodies;
-mod transfer;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use molt_discovery::closed_world::premise::CallbackWritable;
 use molt_discovery::closed_world::program::{
-    OwnerEvaluationCache, OwnerQuery, OwnerTransferKind, ProgramModule, ProgramSource,
-    ProgramSourceRefusal, ProgramSyntax,
+    OwnerEvaluationCache, ProgramSource, ProgramSourceRefusal, ProgramSyntax, SourceIdentity,
 };
 use molt_discovery::closed_world::scan::ModuleContext;
-use molt_discovery::closed_world::transfer::{CodeRebinding, UnitPolicy};
+use molt_discovery::closed_world::transfer::{CodeRebinding, UnitEntry, UnitPolicy};
 use molt_discovery::namespace_summary::{
     InitializerBuiltinWrites, NamespaceSummary, namespace_summary,
 };
 use molt_discovery::{SourceKey, TargetMinor};
 use molt_ir::addressed_program::FunctionDigest;
-use molt_ir::deterministic_hash::{HashMap, HashSet};
+use molt_ir::deterministic_hash::HashMap;
 use molt_python_identity::Bits;
 
 use super::protocol::schema_generated as wire;
 use super::syntax_facts::{bind_declared_source, is_sha256, source_text, text_key};
-use transfer::SourceKeys;
 
 fn normal_none_intrinsics(words: &[u64]) -> Result<Bits<4>, String> {
     let mask = Bits(
@@ -46,35 +46,10 @@ fn normal_none_intrinsics(words: &[u64]) -> Result<Bits<4>, String> {
     Ok(mask)
 }
 
-/// Activations include class and type-alias bodies as well as functions.
-/// An absent coordinate is still a negative premise answer for this source.
-fn activation_key(key: &wire::SourceKey) -> Option<SourceKey> {
-    use molt_discovery::SourceKind;
-    let kind = SourceKind::from_name(&key.kind)?;
-    if !matches!(
-        kind,
-        SourceKind::FunctionDef
-            | SourceKind::AsyncFunctionDef
-            | SourceKind::ClassDef
-            | SourceKind::TypeAlias
-            | SourceKind::Lambda
-            | SourceKind::GeneratorExp
-    ) {
-        return None;
-    }
-    Some(SourceKey {
-        line: key.line,
-        col: key.col,
-        end_line: key.end_line,
-        end_col: key.end_col,
-        kind,
-    })
-}
-
 struct OwnerNamespace {
     own_writes: Option<Vec<Box<str>>>,
-    refinements: HashSet<SourceKey>,
     initializer_builtin_writes: InitializerBuiltinWrites,
+    initializer_writes: Vec<molt_discovery::namespace_summary::InitializerWrite>,
     builtin_writes: Box<[builtin_bindings::NamedWrite]>,
     #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
     foreign_writes: Vec<molt_discovery::namespace_summary::WriteRow>,
@@ -91,13 +66,8 @@ impl OwnerNamespace {
                 .own_names
                 .as_ref()
                 .map(|names| names.iter().cloned().collect()),
-            refinements: summary
-                .foreign_writes
-                .iter()
-                .filter(|row| row.key_source.is_some() || !row.borrowed_if.is_empty())
-                .filter_map(|row| row.source_owner)
-                .collect(),
-            initializer_builtin_writes: summary.initializer_builtin_writes,
+            initializer_builtin_writes: summary.initializer_builtin_writes(),
+            initializer_writes: summary.initializer_writes.clone(),
             builtin_writes: builtin_bindings::builtin_writes(&summary),
             #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
             own_namespace_line: summary.own_namespace_line,
@@ -191,7 +161,6 @@ struct SourceRevision {
     digest: String,
     source: Arc<ProgramSource>,
     namespaces: HashMap<Option<String>, Arc<OwnerNamespace>>,
-    file_execution: Option<(Vec<String>, bool)>,
 }
 
 impl SourceRevision {
@@ -241,7 +210,6 @@ impl SourceRevisions {
                 products: SourceProducts::new(fresh.declarations),
                 digest: source.key.clone(),
                 source: Arc::new(fresh.program),
-                file_execution: None,
                 namespaces: [(source.package.clone(), fresh.namespace)]
                     .into_iter()
                     .collect(),
@@ -265,23 +233,47 @@ impl SourceRevisions {
         digest: &str,
         read: impl FnOnce() -> Option<std::borrow::Cow<'text, str>>,
     ) -> Result<Option<(&mut SourceRevision, bool)>, ProgramSourceRefusal> {
-        let installed =
-            |view: &SourceView| self.slots.get(view).is_some_and(|row| row.digest == digest);
-        if installed(&view) {
+        if self.installed_view(&mut view, digest) {
             return Ok(self.slots.get_mut(&view).map(|revision| (revision, false)));
-        }
-        if matches!(view.slot, SourceSlot::Path(_)) {
-            let path = std::mem::replace(&mut view.slot, SourceSlot::Inline(digest.into()));
-            if installed(&view) {
-                return Ok(self.slots.get_mut(&view).map(|revision| (revision, false)));
-            }
-            view.slot = path;
         }
         let Some(text) = read() else {
             return Ok(None);
         };
+        let (source, declarations) = self.parse_with(&view, digest, &text, bind_declared_source)?;
+        let revision = self.slots.entry(view).insert_entry(SourceRevision {
+            products: SourceProducts::new(declarations),
+            digest: digest.into(),
+            source: Arc::new(source),
+            namespaces: HashMap::default(),
+        });
+        Ok(Some((revision.into_mut(), true)))
+    }
+
+    fn installed_view(&self, view: &mut SourceView, digest: &str) -> bool {
+        let installed =
+            |view: &SourceView| self.slots.get(view).is_some_and(|row| row.digest == digest);
+        if installed(view) {
+            return true;
+        }
+        if matches!(view.slot, SourceSlot::Path(_)) {
+            let path = std::mem::replace(&mut view.slot, SourceSlot::Inline(digest.into()));
+            if installed(view) {
+                return true;
+            }
+            view.slot = path;
+        }
+        false
+    }
+
+    fn parse_with<T>(
+        &mut self,
+        view: &SourceView,
+        digest: &str,
+        text: &str,
+        bind: impl FnOnce(ProgramSyntax, &[String]) -> Result<T, ProgramSourceRefusal>,
+    ) -> Result<T, ProgramSourceRefusal> {
         let start = std::time::Instant::now();
-        let syntax = ProgramSyntax::admit(&text, view.target);
+        let syntax = ProgramSyntax::admit(text, view.target);
         self.parses += 1;
         let elapsed = start.elapsed();
         self.parse_us += elapsed.as_micros() as u64;
@@ -307,19 +299,11 @@ impl SourceRevisions {
         record(CompilerStage::Parse, elapsed, syntax.is_ok());
         let syntax = syntax?;
         let start = std::time::Instant::now();
-        let bound = bind_declared_source(syntax, &view.support_roots);
+        let bound = bind(syntax, &view.support_roots);
         let elapsed = start.elapsed();
         self.bind_us += elapsed.as_micros() as u64;
         record(CompilerStage::Bind, elapsed, bound.is_ok());
-        let (source, declarations) = bound?;
-        let revision = self.slots.entry(view).insert_entry(SourceRevision {
-            products: SourceProducts::new(declarations),
-            digest: digest.into(),
-            source: Arc::new(source),
-            file_execution: None,
-            namespaces: HashMap::default(),
-        });
-        Ok(Some((revision.into_mut(), true)))
+        bound
     }
 }
 
@@ -348,7 +332,16 @@ struct LoweringSource {
     source: Arc<ProgramSource>,
     namespace: Arc<OwnerNamespace>,
     parsed: bool,
+    pinned_classes: PinnedClasses,
 }
+
+/// Resolved once, at source admission. Later stages carry the typed class.
+type PinnedClasses = Arc<
+    [(
+        molt_discovery::NodeId,
+        molt_discovery::pinned_class::PinnedClass,
+    )],
+>;
 
 impl OwnerSession {
     fn lowering_source(
@@ -372,6 +365,7 @@ impl OwnerSession {
             namespace: revision.namespace(input.package.as_deref(), target),
             source: revision.source.clone(),
             parsed,
+            pinned_classes: PinnedClasses::default(),
         })
     }
 
@@ -524,183 +518,5 @@ impl OwnerSession {
         fresh: PreparedSource,
     ) {
         self.revisions.install(target, source, fresh);
-    }
-
-    pub(super) fn answer(
-        &mut self,
-        request: &wire::OwnerScansRequest,
-    ) -> Result<wire::OwnerScansResponse, String> {
-        let target =
-            TargetMinor::from_minor(request.target_minor).ok_or("unsupported owner scan target")?;
-        let input = &request.source;
-        if !is_sha256(&input.key)
-            || (input.path.is_none() && input.text.is_none())
-            || !input.support_roots.is_empty()
-        {
-            return Err(
-                "owner scans require a complete source with a content key and path or text".into(),
-            );
-        }
-        if let Some(text) = &input.text
-            && text_key(text) != input.key
-        {
-            return Err("owner scan source text does not match its content key".into());
-        }
-        self.begin(request.operation);
-        let mut answer = wire::OwnerScansResponse {
-            producer: super::SOURCE_PUBLICATION_PRODUCER.into(),
-            source_key: input.key.clone(),
-            source_missing: false,
-            source_parsed: false,
-            initializer_solves: 0,
-            foreign_slots: Vec::new(),
-            normal_result_reads: vec![0; 4],
-            answers: Vec::new(),
-        };
-        let Some((revision, parsed)) = self
-            .revisions
-            .acquire(target, input)
-            .map_err(|err| format!("owner scan source refused: {err:?}"))?
-        else {
-            answer.source_missing = true;
-            return Ok(answer);
-        };
-        answer.source_parsed = parsed;
-        answer
-            .answers
-            .resize_with(request.queries.len(), || wire::OwnerScanAnswer {
-                keys: Vec::new(),
-                read_opaque: false,
-                transfer: None,
-            });
-        let premise = &request.premise;
-        if premise.foreign_writes.is_none() || premise.code_rebinding {
-            return Ok(answer);
-        }
-        let namespace = revision.namespace(input.package.as_deref(), target);
-        let source = &revision.source;
-        let owner =
-            |key: &wire::SourceKey| activation_key(key).filter(|key| source.has_owner(*key));
-        let words = |items: &[String]| {
-            items
-                .iter()
-                .map(|s| Box::<str>::from(s.as_str()))
-                .collect::<Vec<_>>()
-        };
-        let callback = CallbackWritable::from_spelled_premise(
-            &source.table().names,
-            premise.foreign_writes.as_deref().map(words).as_deref(),
-            premise.foreign_universe.as_deref().map(words).as_deref(),
-            namespace.own_writes.as_deref(),
-        );
-        let opaque = premise
-            .opaque_activation_sources
-            .as_ref()
-            .map(|rows| {
-                rows.iter()
-                    .map(|key| activation_key(key).ok_or("unknown activation kind"))
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .transpose()?;
-        let members = |words: &[u64]| {
-            words
-                .try_into()
-                .map(Bits::<3>)
-                .map_err(|_| String::from("owner scan needs three member mask words"))
-        };
-        let policy = UnitPolicy {
-            callback: &callback,
-            canonical_imports: true,
-            noncanonical_imports: &premise.noncanonical_imports,
-            callback_member_writes: members(&premise.member_writes)?,
-            entry_invalid_members: members(&premise.entry_member_writes)?,
-            normal_none_intrinsics: normal_none_intrinsics(&premise.normal_none_intrinsics)?,
-            foreign_writes_builtins: premise.foreign_writes.as_deref().is_some_and(|words| {
-                words
-                    .iter()
-                    .any(|word| word == molt_discovery::module_names::MODULE_BUILTINS)
-            }),
-            target_minor: target.minor(),
-            target_sys_platform: request.target_sys_platform.as_deref(),
-            imported_as: None,
-            native_class_preparation: true,
-            activation_arguments: &[],
-            code_rebinding: CodeRebinding::Closed,
-        };
-        let module = ProgramModule {
-            name: request.module_name.as_deref().unwrap_or("__main__"),
-            source,
-            context: ModuleContext {
-                module_name: request.module_name.as_deref(),
-                is_package: request.is_package,
-            },
-            policy: &policy,
-            opaque_activation_sources: opaque.as_deref(),
-        };
-        let mut eligible = Vec::new();
-        for (index, query) in request.queries.iter().enumerate() {
-            let Some(key) = owner(&query.owner).filter(|key| !namespace.refinements.contains(key))
-            else {
-                continue;
-            };
-            let Some(kind) = source.transfer_kind(key) else {
-                continue;
-            };
-            if kind == OwnerTransferKind::StraightLineCalls {
-                let spellings = &request.source_execution_names;
-                if revision
-                    .file_execution
-                    .as_ref()
-                    .is_none_or(|(prior, _)| prior != spellings)
-                {
-                    revision.file_execution =
-                        Some((spellings.clone(), source.references_any(spellings)));
-                }
-                if revision
-                    .file_execution
-                    .as_ref()
-                    .is_some_and(|(_, found)| *found)
-                {
-                    continue;
-                }
-            }
-            let arguments = query
-                .arguments
-                .iter()
-                .map(|arg| (arg.slot as usize, Box::<str>::from(arg.value.as_str())))
-                .collect::<Vec<_>>();
-            eligible.push((index, key, kind, arguments));
-        }
-        let batch = eligible
-            .iter()
-            .map(|(_, key, _, arguments)| OwnerQuery {
-                owner: *key,
-                arguments,
-                opaque_activation_sources: opaque.as_deref(),
-            })
-            .collect::<Vec<_>>();
-        let before = self.evaluation.initializer_solves();
-        for ((index, _, kind, _), scan) in eligible.iter().zip(
-            module
-                .scan_owners_resident(&batch, &mut self.evaluation)
-                .map_err(|err| format!("owner scan refused: {err:?}"))?,
-        ) {
-            let mut keys = SourceKeys::default();
-            let transfer = keys.transfer(&scan, *kind);
-            answer.answers[*index] = wire::OwnerScanAnswer {
-                keys: keys.keys,
-                read_opaque: scan.read_opaque,
-                transfer,
-            };
-        }
-        answer.initializer_solves = self.evaluation.initializer_solves() - before;
-        answer.normal_result_reads = self.evaluation.normal_result_reads().0.to_vec();
-        answer.foreign_slots = self
-            .evaluation
-            .foreign_slots()
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        Ok(answer)
     }
 }

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tempfile
 from pathlib import Path
 from shlex import split
@@ -603,7 +604,9 @@ def test_a_failing_static_gate_blocks_the_receipt_before_any_test(repo, monkeypa
     plan = "tools/proof_plan.toml"
     (repo / plan).write_text("invalid", encoding="utf-8")
     _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
-    monkeypatch.setattr(consumer_gate, "_selected", lambda *_: ((), None))
+    monkeypatch.setattr(
+        consumer_gate, "format_failures", lambda *_: pytest.fail("admitted bad plan")
+    )
     monkeypatch.setattr(
         molt_dev_controller, "main_controller_plan_error", lambda *_: "invalid plan"
     )
@@ -616,6 +619,32 @@ def test_a_failing_static_gate_blocks_the_receipt_before_any_test(repo, monkeypa
     )
     assert receipt["failed_static_gates"] == ["invalid plan"]
     assert consumer_gate.check(repo, [plan]) == 1
+
+
+def test_format_repair_precedes_selection_and_changes_the_receipt_tree(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = _graph(monkeypatch, ("tests/test_lib.py",))
+    paths = ["lib.py"]
+    (repo / "lib.py").write_text("VALUE=2\n", encoding="utf-8")
+    rejected = consumer_gate.commit_tree(repo, paths)
+    with monkeypatch.context() as guard:
+        guard.setattr(
+            consumer_gate, "_selected", lambda *_: pytest.fail("selected before repair")
+        )
+        assert consumer_gate.run(repo, paths, pytest_args=[]) == 1
+    assert not seen
+    receipt = json.loads(consumer_gate.receipt_path(repo, rejected).read_bytes())
+    assert receipt["status"] == "failure" and receipt["junit"] is None
+    (command,) = receipt["failed_static_gates"]
+    assert "ruff format --check" in command and command.endswith("lib.py")
+    assert consumer_gate.check(repo, paths) == 1
+
+    (repo / "lib.py").write_text("VALUE = 2\n", encoding="utf-8")
+    assert consumer_gate.run(repo, paths, pytest_args=[]) == 0
+    assert seen == [paths]
+    assert consumer_gate.check(repo, paths) == 0
+    assert consumer_gate.passing_receipt(repo, rejected) is None
 
 
 def test_a_passing_run_records_its_static_gates(repo, monkeypatch):
@@ -690,26 +719,42 @@ def test_importers_carry_what_their_owners_need_from_the_whole_plan() -> None:
     from tools.consumer_gate import ROOT
     from tools.molt_dev_policy import GateConfig
 
+    signature = "tests/test_wasm_runtime_call_signature_authority.py"
+    split = "tests/test_wasm_split_runtime.py"
+    fold = "tests/metamorphic/test_constant_fold_equiv.py"
+    model = "tests/model_based/test_model_smoke.py"
+    plain_path = "tests/tools/test_consumer_gate.py"
+    browser = "tests/test_browser_asset_closure.py::test_asset_capture_enforces_size_before_reading"
+    light = split + "::test_split_failure_retains_distinct_bytes_and_publication"
+    targets = (
+        signature,
+        split,
+        light,
+        fold,
+        model,
+        plain_path,
+        browser,
+        "tests/test_gen_wasm_abi.py",
+    )
     needs = consumer_gate.importer_needs(
-        ROOT, GateConfig.load(ROOT / "tools" / "proof_plan.toml")
+        targets, GateConfig.load(ROOT / "tools" / "proof_plan.toml")
     )
-    # 2026-12-11: a change to tools/generators.py selected this importer, and
-    # the session ran it without node; 16 tests failed for want of a tool
-    # its rule (browser-loader-deployment) declares. No change selects it.
-    # Grouped by toolchain set, its refusal defers only its own group.
-    groups = needs.groups(
-        [
-            "tests/test_browser_asset_closure.py::test_asset_capture_enforces_size_before_reading",
-            "tests/tools/test_consumer_gate.py",
-        ]
-    )
-    browser, plain = groups
-    assert {"python", "node", "browser-acorn"} <= set(browser)
+    # Neither a node nor its siblings can lend one another an execution environment.
+    browser_tools, plain = needs.groups([browser, plain_path])
+    assert {"python", "node", "browser-acorn"} <= set(browser_tools)
     assert "browser-acorn" not in plain
     deps = needs.builds
-    assert deps["tests/test_wasm_runtime_call_signature_authority.py"] == (
+    assert light not in deps and "node" in needs.toolchains[light]
+    assert "wasm-ld" not in needs.toolchains[light]
+    assert "native.integration.capability-manifest" in deps[fold]
+    assert "nightly.verification-t3.compiler-prewarm" in deps[model]
+    assert deps[signature] == ("wasm.build.shared-runtime",)
+    assert set(deps[split]) == {
+        "wasm.build.backend",
+        "wasm.build.host",
         "wasm.build.shared-runtime",
-    )
+        "wasm.build.split-runtime-release",
+    }
     assert "tests/tools/test_consumer_gate.py" not in deps
     # repository.docs-tests orders after repository checks, which build nothing.
     assert "tests/test_gen_wasm_abi.py" not in deps
@@ -831,7 +876,7 @@ def test_wasm_signature_reader_keeps_its_producer_when_the_reader_is_cheaper(
     config = GateConfig.parse(plan.read_text(encoding="utf-8"), str(plan), root=root)
     gates, _ = config.select(changed)
     readers, _ = consumer_gate.selected_reader_gates(
-        root, gates, tuple(consumer_gate.importer_needs(root, config).builds)
+        root, gates, tuple(consumer_gate.importer_needs([test], config).builds)
     )
     (reader,) = [gate for gate, targets in readers.items() if test in targets]
     relevant = gate_dependency_closure(gates, (reader,), repo=root)
@@ -1052,7 +1097,7 @@ def test_consumer_selects_checks_that_a_landing_exposed(
         path = test.partition("::")[0]
         if (
             path in readers.importers
-            and path not in consumer_gate.importer_needs(root, config).builds
+            and path not in consumer_gate.importer_needs([path], config).builds
         ):
             return
     for gate in gates:
@@ -1481,6 +1526,81 @@ def test_a_test_failing_on_the_base_too_is_main_red_not_the_changes(
     assert len(_git(repo, "worktree", "list").splitlines()) == 1
 
 
+def test_parent_checkout_recovers_only_after_the_last_guard_closes(
+    repo: Path, tmp_path: Path
+) -> None:
+    import time
+
+    from tools.driver_errors import DriverError
+    from tools.landing_verdicts import parent_checkout
+    from tools.molt_dev import Git
+
+    git = Git(repo)
+    base = git.head_sha()
+    # Lose the controller without unwinding the Python context manager.
+    lost = run_guarded_test_process(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            "import os, sys\n"
+            "from pathlib import Path\n"
+            "from tools.molt_dev import Git\n"
+            "from tools.landing_verdicts import parent_checkout\n"
+            "with parent_checkout(Git(Path(sys.argv[1])), sys.argv[2]) as root:\n"
+            "    print(root, flush=True)\n"
+            "    os._exit(42)\n",
+            str(repo),
+            base,
+        ],
+        cwd=consumer_gate.ROOT,
+        timeout=30,
+    )
+    assert lost.returncode == 42, lost.stderr
+    root = Path(lost.stdout.strip().splitlines()[-1])
+    assert set(git.worktree_paths()) == {repo.resolve(), root}
+    # The guard belongs to the controller checkout, the reader to its base.
+    ready = tmp_path / "reader"
+    reader = consumer_gate._COMMANDS.start_guarded(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            "import pathlib, sys, time\n"
+            "pathlib.Path(sys.argv[1]).touch()\n"
+            "time.sleep(90)\n",
+            str(ready),
+        ],
+        cwd=root,
+        timeout=60,
+    )
+    try:
+        deadline = time.monotonic() + 20
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert ready.exists(), reader.evidence_path
+        with pytest.raises(DriverError, match="base checkout still in use"):
+            with parent_checkout(git, base):
+                pytest.fail("reused a live reader's checkout")
+        assert Git(root).head_sha() == base
+    finally:
+        reader.cancel_and_wait()
+    dirty = root / "lib.py"
+    original = dirty.read_bytes()
+    dirty.write_bytes(b"VALUE = 'retained'\n")
+    with pytest.raises(DriverError, match="clean selected source"):
+        with parent_checkout(git, base):
+            pytest.fail("removed dirty work while recovering the old checkout")
+    assert dirty.read_bytes() == b"VALUE = 'retained'\n"
+    dirty.write_bytes(original)
+    with parent_checkout(git, base) as recovered:
+        assert recovered == root
+        with parent_checkout(git, base) as concurrent:
+            assert concurrent != recovered
+            assert Git(recovered).head_sha() == Git(concurrent).head_sha() == base
+    assert git.worktree_paths() == (repo.resolve(),)
+
+
 def test_a_hung_base_rerun_is_stopped_and_proves_no_main_defect(
     repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1781,6 +1901,70 @@ def test_local_partial_run_cannot_cache_a_full_importer_pass(
     assert not proven(_pytest_gate("--skip-slow", first, other))
     # Once both files are admitted the newly runnable failure must surface.
     assert consumer_gate.run(repo, paths, pytest_args=None) == 1
+
+
+@pytest.mark.parametrize(
+    ("flaky", "drift"), [(True, False), (False, False), (True, True)]
+)
+def test_only_the_independently_green_shard_is_reused(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    flaky: bool,
+    drift: bool,
+) -> None:
+    from tools import molt_dev_policy
+    from tools.proof_plan import PytestMemoryUnits
+
+    first, second = "tests/test_lib.py", "tests/test_other.py"
+    counts = tmp_path / "calls"
+    for path, label in ((first, "a"), (second, "b")):
+        (repo / path).write_text(
+            "from pathlib import Path\n"
+            "def test_value():\n"
+            f"    calls = Path({str(counts)!r})\n"
+            f"    with calls.open('a', encoding='utf-8') as out: out.write({label!r})\n"
+            + (
+                "    if calls.read_text(encoding='utf-8').count('a') == 2:\n"
+                "        Path('lib.py').write_text('VALUE = 3', encoding='utf-8')\n"
+                if path == first and drift
+                else ""
+            )
+            + (
+                f"    assert {flaky} and calls.read_text(encoding='utf-8').count('a') % 2 == 0\n"
+                if path == first
+                else ""
+            ),
+            encoding="utf-8",
+        )
+    (repo / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")
+    _commit_all(repo, "two importer shards")
+    (repo / "lib.py").write_text("VALUE = 2\n", encoding="utf-8")
+    _graph(monkeypatch, (first, second))
+    _private_presubmit_run(monkeypatch)
+    config = molt_dev_policy.GateConfig(PytestMemoryUnits((), root=repo), root=repo)
+    monkeypatch.setattr(consumer_gate, "_selected", lambda *_: ((), config))
+    monkeypatch.setattr(molt_dev_policy, "PYTEST_SHARD_FILES", 1)
+    monkeypatch.setattr(
+        consumer_gate,
+        "admit_importer_groups",
+        lambda *_: (
+            consumer_gate.proof_child_environment(os.environ),
+            (first, second),
+            (),
+            {},
+        ),
+    )
+    assert consumer_gate.run(repo, ["lib.py"], pytest_args=None) == int(drift)
+    if drift:
+        assert (repo / "lib.py").read_text(encoding="utf-8") == "VALUE = 3"
+        (repo / "lib.py").write_text("VALUE = 2\n", encoding="utf-8")
+    assert consumer_gate.run(repo, ["lib.py"], pytest_args=None) == 0
+    # A clean shard is reusable only if both runs saw the same tree.
+    reruns = "aa" if flaky else "aaa"
+    assert counts.read_text(encoding="utf-8") == reruns + "b" + reruns + (
+        "b" if drift else ""
+    )
 
 
 def test_ambient_pytest_options_cannot_replace_the_importer_session(

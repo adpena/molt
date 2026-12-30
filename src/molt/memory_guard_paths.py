@@ -15,6 +15,7 @@ STATE_DIRNAME = "memory_guard"
 # Markers of unresolved custody. Every reader of this directory costs
 # O(live custody), so a marker leaves it once its custody is resolved.
 ACTIVE_DIRNAME = "active"
+KEYED_ACTIVE_DIRNAME = "active-v2"
 # Durable history of resolved markers, beside the active directory.
 RETIRED_DIRNAME = "retired"
 # One bounded current-test record per serial session or xdist worker.

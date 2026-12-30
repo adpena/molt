@@ -129,6 +129,7 @@ pub(crate) use exception_state_abi::{
     molt_exception_last_pending_attached_body, molt_exception_pending, molt_raise_attached_body,
     pending_exception_class, pending_exception_diagnostic, pending_exception_matches_type,
 };
+pub(crate) use main_exit::molt_exception_display;
 #[cfg(test)]
 pub(crate) use main_exit::molt_main_exit_status;
 
@@ -729,7 +730,9 @@ pub(crate) fn raise_not_iterable<T: ExceptionSentinel>(_py: &PyToken<'_>, bits: 
     } else {
         format!(
             "'{}' object is not iterable",
-            type_name(_py, obj_from_bits(bits))
+            crate::builtins::classes::c_message_name(
+                type_name(_py, obj_from_bits(bits)).as_bytes()
+            )
         )
     };
     raise_exception::<T>(_py, BuiltinExc::TypeError, &msg)

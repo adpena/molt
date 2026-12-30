@@ -6,7 +6,6 @@ import ctypes
 import errno
 import os
 import stat
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -34,7 +33,7 @@ def test_delete_path_removes_nested_readonly_artifacts(tmp_path: Path) -> None:
     assert not tree.exists()
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX directory permission seal")
+@pytest.mark.host("posix", "POSIX directory permission seal")
 @pytest.mark.parametrize("skip_unseal", [False, True])
 def test_owned_deletion_unseals_directories_and_negative_control(
     tmp_path, monkeypatch, skip_unseal
@@ -63,7 +62,7 @@ def test_owned_deletion_unseals_directories_and_negative_control(
         assert file_deletion.delete_path(tree, owning_root=tmp_path) == (True, "")
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX directory permission seal")
+@pytest.mark.host("posix", "POSIX directory permission seal")
 @pytest.mark.parametrize(
     "coordinate", ["outside", "owner-itself", "ancestor-link", "parent-leaf"]
 )
@@ -96,7 +95,7 @@ def test_deletion_owner_refuses_unsealing_outside_its_physical_tree(
         outside.chmod(0o755)
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX directory permission seal")
+@pytest.mark.host("posix", "POSIX directory permission seal")
 def test_deletion_without_owner_never_acquires_unseal_rights(tmp_path):
     tree = tmp_path / "sealed"
     tree.mkdir()
@@ -138,7 +137,7 @@ def test_rmtree_callback_preserves_non_permission_failures(tmp_path: Path) -> No
     assert raised.value is error
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX permission failure contract")
+@pytest.mark.host("non_windows", "POSIX permission failure contract")
 def test_posix_permission_failure_does_not_change_attributes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -466,7 +465,7 @@ def test_linux_mountinfo_size_is_bounded(monkeypatch):
         filesystem_mounts._parse_linux_mountinfo(b"12345")
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="native Darwin mount ABI")
+@pytest.mark.host("darwin", "native Darwin mount ABI")
 def test_darwin_native_mount_inventory_and_firmlink_spellings(tmp_path):
     points = filesystem_mounts._darwin_mount_points()
     assert "/" in points
@@ -532,7 +531,7 @@ def test_windows_verbatim_mount_key_preserves_folder_boundary():
     )
 
 
-@pytest.mark.skipif(os.name != "nt", reason="native Windows volume APIs")
+@pytest.mark.host("windows", "native Windows volume APIs")
 def test_windows_native_mount_inventory():
     import ntpath
 
@@ -687,7 +686,7 @@ def test_windows_rmtree_callback_retries_only_the_failed_leaf(
     assert calls == [(leaf, directory)]
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows sharing denial and recovery")
+@pytest.mark.host("windows", "Windows sharing denial and recovery")
 def test_windows_sharing_failure_preserves_readonly_source_then_recovers(
     tmp_path, readonly_file_source
 ):
@@ -712,9 +711,7 @@ def test_windows_sharing_failure_preserves_readonly_source_then_recovers(
     assert attributes() == before
 
 
-@pytest.mark.skipif(
-    os.name != "nt", reason="actual Windows verbatim filesystem entries"
-)
+@pytest.mark.host("windows", "actual Windows verbatim filesystem entries")
 @pytest.mark.parametrize("suffix", [".", " "])
 @pytest.mark.parametrize("ancestor", [False, True])
 @pytest.mark.parametrize("owner_kind", ["tree", "allocation"])
@@ -755,9 +752,7 @@ def test_recursive_deletion_keeps_verbatim_child_names(
     assert attributes() == original_attributes
 
 
-@pytest.mark.skipif(
-    os.name != "nt", reason="actual Windows verbatim filesystem entries"
-)
+@pytest.mark.host("windows", "actual Windows verbatim filesystem entries")
 @pytest.mark.parametrize("suffix", [".", " "])
 def test_verbatim_subtree_deletion_preserves_ordinary_sibling(tmp_path, suffix):
     ordinary = tmp_path / "owned"

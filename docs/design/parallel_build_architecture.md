@@ -128,7 +128,7 @@ sub-crates. Suggested cut (along the existing module seams):
   runtime *depend* on it instead of inlining.)
 - `molt-runtime-builtins-text` (str/bytes/codecs — `ops_string.rs`, `ops_bytes.rs`,
   `builtins/codecs.rs`), `-num` (int/float/bigint), `-collections` (list/dict/set/
-  tuple — note `molt-runtime-collections` already exists as a separate crate),
+  tuple),
   `-exceptions`, `-iter`, `-io`, `-os`, etc. Each maps to a builtins/object cluster.
 - `molt-runtime` becomes a façade crate: `pub use molt_stdlib_text::*; …` + the
   intrinsic resolver glue.

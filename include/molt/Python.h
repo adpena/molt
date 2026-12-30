@@ -186,7 +186,6 @@ extern int _PyLong_UnsignedInt_Converter(PyObject *obj, void *out);
 extern int _PyLong_UnsignedLong_Converter(PyObject *obj, void *out);
 extern int _PyLong_UnsignedLongLong_Converter(PyObject *obj, void *out);
 extern PyObject *_PyLong_FromByteArray(const unsigned char *bytes, size_t n, int little_endian, int is_signed);
-extern int _PyLong_AsByteArray(PyLongObject *obj, unsigned char *bytes, size_t n, int little_endian, int is_signed);
 extern PyObject *PyLong_GetInfo(void);
 static inline PyObject *PyNumber_Long(PyObject *obj);
 #include "shared/_sequence_exports.h"
@@ -209,6 +208,13 @@ extern PyObject *PySys_GetObject(const char *name);
 #define Py_FAILURE -1
 
 #include <_molt_python_version.generated.h>
+#include "shared/_molt_pyc_magic.generated.h"
+/* CPython 3.13 added `with_exceptions`. An earlier target always raises. */
+extern int _PyLong_AsByteArray(PyLongObject *v, unsigned char *bytes, size_t n, int little_endian, int is_signed, int with_exceptions);
+#if PY_VERSION_HEX < 0x030d0000
+#define _PyLong_AsByteArray(v, bytes, n, little_endian, is_signed) \
+    _PyLong_AsByteArray((v), (bytes), (n), (little_endian), (is_signed), 1)
+#endif
 #define Py_USING_UNICODE 1
 
 #define PyOS_snprintf snprintf
@@ -963,139 +969,7 @@ static inline PyVarObject *_molt_object_new_var(PyTypeObject *type, Py_ssize_t s
 
 /* ---- Weakref protocol --------------------------------------------------- */
 
-static inline int PyWeakref_Check(PyObject *ob) {
-    PyObject *weakref_mod;
-    PyObject *ref_type;
-    int result;
-    if (ob == NULL) {
-        return 0;
-    }
-    weakref_mod = PyImport_ImportModule("weakref");
-    if (weakref_mod == NULL) {
-        PyErr_Clear();
-        return 0;
-    }
-    ref_type = PyObject_GetAttrString(weakref_mod, "ref");
-    Py_DECREF(weakref_mod);
-    if (ref_type == NULL) {
-        PyErr_Clear();
-        return 0;
-    }
-    result = PyObject_TypeCheck(ob, (PyTypeObject *)ref_type);
-    Py_DECREF(ref_type);
-    return result;
-}
-
-static inline PyObject *PyWeakref_NewRef(PyObject *ob, PyObject *callback) {
-    PyObject *weakref_mod;
-    PyObject *ref_callable;
-    MoltHandle args_arr[2];
-    uint64_t nargs;
-    MoltHandle args_bits;
-    PyObject *result;
-    if (ob == NULL) {
-        PyErr_SetString(PyExc_TypeError, "cannot create weak reference to NULL");
-        return NULL;
-    }
-    weakref_mod = PyImport_ImportModule("weakref");
-    if (weakref_mod == NULL) {
-        return NULL;
-    }
-    ref_callable = PyObject_GetAttrString(weakref_mod, "ref");
-    Py_DECREF(weakref_mod);
-    if (ref_callable == NULL) {
-        return NULL;
-    }
-    args_arr[0] = _molt_py_handle(ob);
-    nargs = 1;
-    if (callback != NULL && callback != Py_None) {
-        args_arr[1] = _molt_py_handle(callback);
-        nargs = 2;
-    }
-    args_bits = molt_tuple_from_array(args_arr, nargs);
-    if (args_bits == 0 || molt_err_pending() != 0) {
-        Py_DECREF(ref_callable);
-        return NULL;
-    }
-    result = PyObject_CallObject(ref_callable, _molt_pyobject_from_borrowed_handle(args_bits));
-    molt_handle_decref(args_bits);
-    Py_DECREF(ref_callable);
-    return result;
-}
-
-static inline PyObject *PyWeakref_NewProxy(PyObject *ob, PyObject *callback) {
-    PyObject *weakref_mod;
-    PyObject *proxy_callable;
-    MoltHandle args_arr[2];
-    uint64_t nargs;
-    MoltHandle args_bits;
-    PyObject *result;
-    if (ob == NULL) {
-        PyErr_SetString(PyExc_TypeError, "cannot create weak reference proxy to NULL");
-        return NULL;
-    }
-    weakref_mod = PyImport_ImportModule("weakref");
-    if (weakref_mod == NULL) {
-        return NULL;
-    }
-    proxy_callable = PyObject_GetAttrString(weakref_mod, "proxy");
-    Py_DECREF(weakref_mod);
-    if (proxy_callable == NULL) {
-        return NULL;
-    }
-    args_arr[0] = _molt_py_handle(ob);
-    nargs = 1;
-    if (callback != NULL && callback != Py_None) {
-        args_arr[1] = _molt_py_handle(callback);
-        nargs = 2;
-    }
-    args_bits = molt_tuple_from_array(args_arr, nargs);
-    if (args_bits == 0 || molt_err_pending() != 0) {
-        Py_DECREF(proxy_callable);
-        return NULL;
-    }
-    result = PyObject_CallObject(proxy_callable, _molt_pyobject_from_borrowed_handle(args_bits));
-    molt_handle_decref(args_bits);
-    Py_DECREF(proxy_callable);
-    return result;
-}
-
-static inline PyObject *PyWeakref_GetObject(PyObject *ref) {
-    PyObject *result;
-    if (ref == NULL) {
-        return Py_None;
-    }
-    result = PyObject_CallObject(ref, NULL);
-    if (result == NULL) {
-        PyErr_Clear();
-        return Py_None;
-    }
-    return result;
-}
-
-static inline int PyWeakref_GetRef(PyObject *ref, PyObject **pobj) {
-    PyObject *result;
-    if (ref == NULL) {
-        if (pobj) *pobj = NULL;
-        return -1;
-    }
-    result = PyObject_CallObject(ref, NULL);
-    if (result == NULL) {
-        if (molt_err_pending() != 0) {
-            if (pobj) *pobj = NULL;
-            return -1;
-        }
-        if (pobj) *pobj = NULL;
-        return 0;
-    }
-    if (result == Py_None) {
-        Py_DECREF(result);
-        if (pobj) *pobj = NULL;
-        return 0;
-    }
-    if (pobj) *pobj = result;
-    return 1;
-}
+/* Declared by _object_observation_exports.h. */
 
 /* ---- PyLong completions ------------------------------------------------- */
 
@@ -2384,8 +2258,9 @@ static inline void _molt_py_set_size(PyObject *obj, Py_ssize_t size) {
  * ======================================================================== */
 
 #ifndef Py_STRINGIFY
-#define Py_STRINGIFY(x) #x
-#define Py_XSTRINGIFY(x) Py_STRINGIFY(x)
+/* CPython pymacro.h: the argument is expanded first. */
+#define _Py_XSTRINGIFY(x) #x
+#define Py_STRINGIFY(x) _Py_XSTRINGIFY(x)
 #endif
 
 #ifndef Py_UNREACHABLE
@@ -2523,12 +2398,14 @@ static inline PyObject *PyImport_ExecCodeModuleWithPathnames(const char *name, P
     return PyImport_ExecCodeModule(name, co);
 }
 
+#ifdef MOLT_PYC_MAGIC_NUMBER_TOKEN
 static inline long PyImport_GetMagicNumber(void) {
-    return 3531;
+    return MOLT_PYC_MAGIC_NUMBER_TOKEN;
 }
+#endif
 
 static inline const char *PyImport_GetMagicTag(void) {
-    return "cpython-312";
+    return "cpython-" Py_STRINGIFY(PY_MAJOR_VERSION) Py_STRINGIFY(PY_MINOR_VERSION);
 }
 
 static inline int PyImport_ImportFrozenModuleObject(PyObject *name) {
@@ -3305,15 +3182,6 @@ static inline int PyOS_vsnprintf(char *str, size_t size, const char *format, va_
 
 /* ---- PyDictProxy_New ---- */
 
-/* ---- PyObject_ClearWeakRefs ---- */
-
-static inline void PyObject_ClearWeakRefs(PyObject *obj) {
-    /* In CPython this clears all weak references pointing to *obj* and is
-       called from tp_dealloc.  Molt's GC handles weak-reference invalidation
-       internally, so this is a no-op at the C-API boundary. */
-    (void)obj;
-}
-
 /* ---- PyFloat_GetInfo ---- */
 
 /* ---- PyLong_AsUnsignedLongLongMask already exists but ensure PyLong_AsUnsignedLongMask ---- */
@@ -3455,13 +3323,6 @@ static inline void Py_SetPath(const wchar_t *path) {
 #endif
 #ifndef Py_MATH_NAN
 #define Py_MATH_NAN ((double)NAN)
-#endif
-
-/* ---- Py_STRINGIFY ---- */
-
-#ifndef Py_STRINGIFY
-#define _Py_STRINGIFY(x) #x
-#define Py_STRINGIFY(x) _Py_STRINGIFY(x)
 #endif
 
 /* Py_ABS, Py_MIN, Py_MAX, Py_MEMBER_SIZE, Py_ARRAY_LENGTH

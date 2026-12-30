@@ -35,6 +35,7 @@ pub mod callback;
 pub mod capsule;
 pub mod cfunction;
 pub mod contextvars;
+pub mod ctype;
 pub mod datetime;
 pub(crate) mod descriptor;
 pub mod errors;
