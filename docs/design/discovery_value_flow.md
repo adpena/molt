@@ -2297,8 +2297,10 @@ pending results. Keep the delivery tag and both rows per reader.
 Count every offer, including a hit, and preserve the first opening
 signal that exposes earlier members to the held sink.
 
-Retain one successful transition per solver. Compare the offer, both
-old runs and the delivery tag before reusing the result. Wide runs
+The initial implementation retained one successful transition
+per solver. Both old runs, the offer and the delivery tag had to
+match. [Independent delivery histories](#independent-delivery-histories-hf-1445)
+now separate the two transitions. In both designs wide runs
 share their two column ranges. A separate column counts extra owners.
 Two live allocations of at least 16 slots cannot start in the same
 16-slot block. Shorter runs never consult that counter. The first
@@ -2667,6 +2669,139 @@ build. All 26 optimized responses, including a separate traced pair,
 agreed with their development counterparts on sources, refusals and
 import diagnostics. The timing ends at refusal. There is no linked
 runtime result or evidence here for switching frontends.
+
+### Independent delivery histories (HF-1445)
+
+Two readers can have identical membership even after one drains
+its pending updates. Different sets can also need exactly the
+same update. Requiring both rows to match loses both kinds of
+sharing.
+
+Write F for membership, P for the pending subset and A for an
+ordered offer. The update is
+
+    (F, A) → (F ∪ A, D)     where D = A ∖ F
+    (P, D) → P ∪ D
+
+Keep one reusable input and result per transition. A first
+delivery borrows the full row. Later deliveries own a pending row.
+Do not share storage between the two roles. Retain D with the
+first transition even if the original reader needs only the full
+result. A later reader can reuse the new full row and still need D.
+A private merge uses separate scratch to preserve the difference.
+
+Since P is a subset of F, D is disjoint from P. It introduces
+the open marker into P exactly when it introduces it into F.
+A duplicate changes neither. Each reader still gets its own
+notification and can drain independently. Exact comparisons
+establish reuse. There is no hash table or search over readers.
+
+#### Work and space bounds
+
+Apply the [sharing bound](#sharing-repeated-set-deliveries-hf-1445)
+to each stream separately. Only the number of changed words in D
+pays for comparing pending rows. That count cannot exceed the
+number of words in A. The two witnesses together retain at most
+four row handles. Saved offers, differences and scratch grow with
+the largest batch, independently of the number of readers.
+
+For a nonempty offer of m words against n stored words, let gᵢ be
+the number of old positions skipped by search i. The cursor only
+advances, so Σgᵢ ≤ n. Doubling and then binary search cost
+O(1 + log(1 + gᵢ)) per probe. Concavity of log bounds the sum
+by O(m + m log(1 + n/m)). That is a search bound. Moving a span
+of k positions still costs O(k). A hit avoids the merge and its
+shifts entirely, while an insertion in the middle of a private
+contiguous run can still move Θ(n) positions.
+
+#### Matched work
+
+Count old positions copied on detachment, growth or insertion.
+Each position carries a four-byte index and eight bytes of bits
+in separate columns. This count excludes allocator moves, new
+words and scratch writes. Capacity includes the row tables, pool,
+owner counts, free lists and scratch. It differs from process RSS.
+
+| Driver and order | Moves before | Moves after | Set bytes before | Set bytes after |
+| --- | ---: | ---: | ---: | ---: |
+| functools Oldest | 5,856,708 | 5,613,482 | 77,422,516 | 77,421,332 |
+| functools Newest | 16,015,811 | 15,562,024 | 110,692,440 | 109,303,160 |
+| SQLGlot Oldest | 15,579,346 | 15,353,693 | 118,404,296 | 118,401,416 |
+| SQLGlot Newest | 53,313,080 | 51,153,892 | 168,621,036 | 166,240,220 |
+| Flask prefix | 230,873,701 | 207,469,337 | 1,698,088,676 | 1,153,179,660 |
+
+Both diagnostic Flask runs stopped at the first work boundary
+past 210 million offered words. They refused the image after
+2,019,778 steps and 210,188,503 offered words. Physical slots
+fell from 99,002,952 to 84,218,416.
+Column capacity grows in steps. Staying below a growth boundary
+can save more bytes than the reduction in used slots suggests.
+The 23,404,364 moves avoided account for 280,852,368
+bytes of logical copies. This does not measure cache misses or
+memory bus traffic.
+
+The two histories also write more temporary data. Count 12 bytes
+for each new or relocated position, eight for each updated mask or
+insertion rank with its source index, and 16 for each scratch or
+saved offer tuple including padding. On the Flask prefix the scratch
+and saved offer buffers together wrote an extra 240,854,080 bytes.
+The total across these six categories fell from 5,024,163,664
+to 4,755,533,548 bytes, a 5.35% decrease. The four complete solves
+also wrote less by this measure, with reductions from 2.69% to
+4.92%. This model excludes reads, owner counts, row headers,
+allocator copies and initial clearing of newly reserved capacity.
+
+#### Costs outside the pool
+
+The first implementation passed both scratch buffers to the same
+operation and returned a borrowed slice. The optimized SQLGlot
+comparison showed 2.77% higher median wall time and 2.20% higher
+median CPU time. The retained implementation lets the history handle
+only hits and admissions. A private merge uses its own scratch.
+The merge clears its output even on a duplicate.
+
+The same SQLGlot backend request ran in 12 fresh pairs with the
+launch order reversed on alternate pairs. These are separate runs
+against the original compiler. The paired column is the median of
+the changes within pairs. The block column gives the median change across
+six groups of four launches using the geometric ratio above.
+
+| Measure | Control median | New median | Paired | Block | Lower in |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Wall time | 4.552 s | 4.660 s | −3.06% | −1.69% | 7 of 12 |
+| CPU time | 4.431 s | 4.544 s | −0.65% | −0.22% | 7 of 12 |
+| Binding | 2.336 s | 2.362 s | −0.62% | −1.77% | 6 of 12 |
+| Peak resident memory | 936,984 KiB | 932,520 KiB | −0.57% | −0.33% | 8 of 12 |
+| Peak during binding | 810,360 KiB | 808,456 KiB | −0.62% | −0.38% | 10 of 12 |
+
+Timing was mixed on this shared machine. The ratio of the two
+wall medians increased 2.37%, while the median paired ratio fell.
+The six block changes ranged from −7.76% to +11.76%. Neither
+summary establishes a speedup. All 26 responses including the
+separate traced pair agreed on 503 sources and 675 import refusals.
+No object was produced.
+
+The development driver repeated each schedule twice per input
+in opposite launch orders. Median wall time fell from 3.767 to
+3.684 seconds for functools and from 5.690 to 5.576 seconds for
+SQLGlot. Five of the eight pairs ran faster. Peak live allocation
+during binding moved by the following amounts. The held-out json
+case and functools Newest spent more bytes at peak.
+
+| Change in peak bytes | Oldest | Newest |
+| --- | ---: | ---: |
+| functools | −1,184 | +244,054 |
+| SQLGlot | −2,880 | −1,134,551 |
+| json | +9,472 | +1,124,300 |
+
+Both schedules preserved the named modules, causes and counters.
+The completed functools and SQLGlot solves matched the previous
+whole-image and per-module fingerprints. The same 272 of 412
+strict provider checks still failed, including 40 with missing
+providers.
+The optimized Flask driver also ran without the diagnostic
+work cutoff. Both schedules refused the unfinished image under
+the 65-second solve limit.
 
 ## Call operands and provider demand (HF-981, 2026-12-27)
 

@@ -318,6 +318,9 @@ impl Pool {
         offered: &[Chunk],
         mut fresh: Option<&mut Vec<Chunk>>,
     ) -> Growth {
+        if let Some(out) = &mut fresh {
+            out.clear();
+        }
         if self.extra(*row) != 0 {
             // Duplicate offers never detach a shared run.
             let run = self.run(*row);
@@ -505,53 +508,77 @@ enum Pending {
     Since(Row),
 }
 
-/// An owned snapshot includes the reader's delivery history. First
-/// borrows the full run. Only Since owns a second pool allocation.
-struct Snapshot {
-    full: Row,
-    pending: Pending,
-}
-
-impl Snapshot {
-    fn acquire(pool: &mut Pool, full: Row, pending: Pending) -> Self {
-        Self {
-            full: pool.retain(full),
-            pending: match pending {
-                Pending::First => Pending::First,
-                Pending::Since(r) => Pending::Since(pool.retain(r)),
-            },
-        }
-    }
-
-    fn matches(&self, pool: &Pool, full: Row, pending: Pending, words: usize) -> bool {
-        pool.matches(self.full, full, words)
-            && match (self.pending, pending) {
-                (Pending::First, Pending::First) => true,
-                (Pending::Since(a), Pending::Since(b)) => pool.matches(a, b, words),
-                _ => false,
-            }
-    }
-
-    fn release(self, pool: &mut Pool) {
-        pool.release(self.full);
-        if let Pending::Since(r) = self.pending {
-            pool.release(r);
-        }
-    }
-}
-
+/// One witness per independent stream. Full and pending rows never
+/// own the same allocation. A first delivery borrows the full row.
 struct Transition {
-    before: Snapshot,
-    after: Snapshot,
+    before: Row,
+    after: Row,
     growth: Growth,
 }
 
 #[derive(Default)]
-pub struct Sets {
-    // One owned transition for the whole solver. A second witness
-    // could pin an input and be mistaken for another logical reader.
+struct History {
     recent: Option<Transition>,
     offered: Vec<Chunk>,
+}
+
+impl History {
+    fn evict(&mut self, pool: &mut Pool) {
+        if let Some(last) = self.recent.take() {
+            pool.release(last.before);
+            pool.release(last.after);
+        }
+    }
+
+    /// None leaves the row for a private merge. On a hit the saved
+    /// difference already belongs to this transition. Only an admitted
+    /// miss may replace it, even if a private merge intervenes.
+    fn try_share(
+        &mut self,
+        pool: &mut Pool,
+        row: &mut Row,
+        offered: &[Chunk],
+        saved: Option<&mut Vec<Chunk>>,
+    ) -> Option<Growth> {
+        let words = offered.len();
+        if (words <= BLOCK / 2 && !row.wide()) || !pool.admits(*row, words) {
+            return None;
+        }
+        if let Some(last) = &self.recent
+            && self.offered == offered
+            && pool.matches(last.before, *row, words)
+        {
+            pool.release(*row);
+            *row = pool.retain(last.after);
+            return Some(last.growth);
+        }
+        // An old witness alone cannot pay for the next copy.
+        self.evict(pool);
+        if !pool.admits(*row, words) {
+            return None;
+        }
+        let before = pool.retain(*row);
+        let growth = pool.absorb(row, offered, saved);
+        if growth == Growth::Unchanged {
+            pool.release(before);
+        } else {
+            self.offered.clear();
+            self.offered.extend_from_slice(offered);
+            self.recent = Some(Transition {
+                before,
+                after: pool.retain(*row),
+                growth,
+            });
+        }
+        Some(growth)
+    }
+}
+
+#[derive(Default)]
+pub struct Sets {
+    membership: History,
+    delivery: History,
+    saved: Vec<Chunk>,
     pool: Pool,
     full: Vec<Row>,
     /// The members of `full` that no edge and no constraint has seen.
@@ -614,75 +641,34 @@ impl Sets {
     pub fn join(&mut self, value: u32, added: &[Chunk]) -> Growth {
         self.words_joined += added.len() as u64;
         let id = value as usize;
-        let full = self.full[id];
-        let pending = self.delta[id];
-        let words = added.len();
-        if words == 0 || (words <= BLOCK / 2 && !full.wide()) {
-            return self.apply(id, added);
+        let full = &mut self.full[id];
+        let pending = &mut self.delta[id];
+        if added.is_empty() {
+            return Growth::Unchanged;
         }
-        if full.len() > words
-            && self.pool.extra(full) == 0
-            && !matches!(pending, Pending::Since(p) if self.pool.extra(p) != 0)
+        let (growth, fresh) =
+            match self
+                .membership
+                .try_share(&mut self.pool, full, added, Some(&mut self.saved))
+            {
+                Some(growth) => (growth, &self.saved),
+                None => {
+                    let out = matches!(pending, Pending::Since(_)).then_some(&mut self.fresh);
+                    (self.pool.absorb(full, added, out), &self.fresh)
+                }
+            };
+        // Pending is a subset of full. Only the difference belongs
+        // to the next delivery, regardless of the offer's full size.
+        if growth != Growth::Unchanged
+            && let Pending::Since(row) = pending
         {
-            return self.apply(id, added);
-        }
-        if let Some(last) = &self.recent
-            && self.offered == added
-            && last.before.matches(&self.pool, full, pending, words)
-        {
-            let result = Snapshot::acquire(&mut self.pool, last.after.full, last.after.pending);
-            self.pool.release(full);
-            self.full[id] = result.full;
-            let growth = last.growth;
-            self.reset_pending(value, result.pending);
-            return growth;
-        }
-        // Evict before checking for other live readers. A saved
-        // result alone cannot justify copying a private run.
-        self.evict_transition();
-        if !self.pool.admits(full, words)
-            || matches!(pending, Pending::Since(p) if !self.pool.admits(p, words))
-        {
-            return self.apply(id, added);
-        }
-        let before = Snapshot::acquire(&mut self.pool, full, pending);
-        let growth = self.apply(id, added);
-        if growth == Growth::Unchanged {
-            before.release(&mut self.pool);
-        } else {
-            self.offered.clear();
-            self.offered.extend_from_slice(added);
-            let after = Snapshot::acquire(&mut self.pool, self.full[id], self.delta[id]);
-            self.recent = Some(Transition {
-                before,
-                after,
-                growth,
-            });
+            let queued = self
+                .delivery
+                .try_share(&mut self.pool, row, fresh, None)
+                .unwrap_or_else(|| self.pool.absorb(row, fresh, None));
+            debug_assert_eq!(queued, growth);
         }
         growth
-    }
-
-    fn evict_transition(&mut self) {
-        if let Some(last) = self.recent.take() {
-            last.before.release(&mut self.pool);
-            last.after.release(&mut self.pool);
-        }
-    }
-
-    fn apply(&mut self, id: usize, added: &[Chunk]) -> Growth {
-        let row = &mut self.full[id];
-        match &mut self.delta[id] {
-            // The full row itself is the first delivery.
-            Pending::First => self.pool.absorb(row, added, None),
-            Pending::Since(pending) => {
-                self.fresh.clear();
-                let growth = self.pool.absorb(row, added, Some(&mut self.fresh));
-                if growth != Growth::Unchanged {
-                    self.pool.absorb(pending, &self.fresh, None);
-                }
-                growth
-            }
-        }
     }
 
     /// Move the unseen part of the set of `value` to `out`.
@@ -746,7 +732,11 @@ impl Sets {
     /// The bytes of the pool and of the rows.
     pub fn bytes(&self) -> usize {
         self.pool.bytes()
-            + (self.fresh.capacity() + self.offered.capacity()) * size_of::<Chunk>()
+            + (self.fresh.capacity()
+                + self.saved.capacity()
+                + self.membership.offered.capacity()
+                + self.delivery.offered.capacity())
+                * size_of::<Chunk>()
             + self.full.capacity() * size_of::<Row>()
             + self.delta.capacity() * size_of::<Pending>()
     }
@@ -999,7 +989,8 @@ mod tests {
     }
 
     fn assert_reclaimed(mut sets: Sets) {
-        sets.evict_transition();
+        sets.membership.evict(&mut sets.pool);
+        sets.delivery.evict(&mut sets.pool);
         for value in 0..sets.full.len() {
             sets.clear(value as u32);
         }
@@ -1048,7 +1039,6 @@ mod tests {
                         delta.push((k, bits & !prior));
                     }
                 }
-                fresh.clear();
                 pool.absorb(&mut row, &offered, Some(&mut fresh));
                 assert_eq!(pool.run(row).to_vec(), union);
                 assert_eq!(fresh, delta);
@@ -1084,7 +1074,8 @@ mod tests {
         assert_eq!(sent, batch);
         let change = [(0, 0), (1, 2), (3, 4), (20, 1)];
         assert_eq!(sets.join(4, &change), Growth::Members);
-        sets.evict_transition();
+        sets.membership.evict(&mut sets.pool);
+        sets.delivery.evict(&mut sets.pool);
         assert_eq!(sets.drain_partition(3), (batch.clone(), vec![]));
         let mut changed = batch.clone();
         changed[2].1 |= 4;
@@ -1186,6 +1177,41 @@ mod tests {
     }
 
     #[test]
+    fn full_and_pending_can_share_independently_across_a_drain() {
+        let mut sets = Sets::default();
+        sets.grow(5);
+        let old = run(1, BLOCK, 2);
+        for id in 0..3 {
+            sets.join(id, &old);
+        }
+        let mut sent = Vec::new();
+        sets.take_delta(1, &mut sent);
+        sets.take_delta(2, &mut sent);
+        sets.take_delta(3, &mut sent);
+        sets.take_delta(4, &mut sent);
+        let offer = run(0, BLOCK + 1, 3);
+        let mut fresh = run(0, BLOCK + 1, 1);
+        fresh[0].1 = 3;
+        // First needs no private pending row. A later reader does.
+        assert_eq!(sets.join(0, &offer), Growth::Opened);
+        sets.join(4, &[(90, 1)]);
+        assert_eq!(sets.join(1, &offer), Growth::Opened);
+        assert_eq!(sets.full[0].start, sets.full[1].start);
+        assert_eq!(sets.delta(1).to_vec(), fresh);
+        // Distinct membership, exactly the same fresh input.
+        sets.join(3, &fresh);
+        assert_ne!(sets.full[1].start, sets.full[3].start);
+        assert!(std::ptr::eq(sets.delta(1).indices, sets.delta(3).indices));
+        // Same offer as above, different prior membership.
+        sets.join(2, &fresh);
+        sets.join(4, &offer);
+        assert_eq!(sets.delta(4).len(), offer.len() + 1);
+        assert_eq!(sets.drain_partition(1), (old, fresh.clone()));
+        assert_eq!(sets.drain_partition(3), (Vec::new(), fresh));
+        assert_reclaimed(sets);
+    }
+
+    #[test]
     fn narrow_offers_must_leave_a_predecessor_for_each_wide_run() {
         let mut sets = Sets::default();
         sets.grow(3);
@@ -1197,13 +1223,14 @@ mod tests {
         }
         sets.take_delta(2, &mut sent);
         assert_eq!(sent, base);
-        // A third full owner remains, but the second pending owner
-        // is the last one. A hit would allow perpetual re-sharing.
+        // Only the full transition can reuse this change. The
+        // second pending owner must retain its own predecessor.
         let more = [(BLOCK as u32, 2)];
         sets.join(0, &more);
         sets.join(1, &more);
-        assert_ne!(sets.full[0].start, sets.full[1].start);
+        assert_eq!(sets.full[0].start, sets.full[1].start);
         assert_eq!(sets.delta(0), sets.delta(1));
+        assert!(!std::ptr::eq(sets.delta(0).indices, sets.delta(1).indices));
         assert!(sets.delta(2).is_empty());
         assert_eq!(sets.full(2).to_vec(), base);
         for index in BLOCK + 1..BLOCK * 8 {
@@ -1212,7 +1239,8 @@ mod tests {
             }
             assert_ne!(sets.full[0].start, sets.full[1].start);
             assert_eq!(sets.full(0), sets.full(1));
-            assert!(sets.recent.is_none());
+            assert!(sets.membership.recent.is_none());
+            assert!(sets.delivery.recent.is_none());
         }
         assert_reclaimed(sets);
     }

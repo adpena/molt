@@ -90,8 +90,11 @@ owns the current work and evidence.
   wall time fell 7.75%, CPU time 7.64% and peak memory 5.23%.
   The development build was slower. Both builds refused the image.
   Writes through arbitrary frames' locals accounted for
-  62% of word movement on the unfinished Flask prefix. Reduce copying
-  while preserving later writes and the order readers see them.
+  62% of word movement on that unfinished Flask prefix.
+  [Independent delivery histories](docs/design/discovery_value_flow.md#independent-delivery-histories-hf-1445)
+  then cut set capacity from 1.70 GB to 1.15 GB and word movement
+  by 10.1% at the same checkpoint. SQLGlot timing was mixed.
+  Preserve later writes and the order in which readers see them.
   Finish Flask within budget and check product time and peak memory
   on both schedules before switching frontends.
   Check [direct and retained binding](docs/design/discovery_value_flow.md#binding-a-complete-image-in-place)
