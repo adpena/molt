@@ -3899,8 +3899,8 @@ impl PublicObjectId {
             _ => None,
         }
     }
-    /// None: no captured C source for the release, or a C function
-    /// that writes its own error text.
+    /// None: a C function that writes its own error text, or a release
+    /// without a captured C source.
     pub(crate) const fn call_convention(self, python_minor: i64) -> Option<CallConvention> {
         match (self, python_minor) {
             (Self::EnvPutenv, 12 | 15) => Some(CallConvention::Positional),
@@ -3973,8 +3973,8 @@ pub(crate) enum MethodArguments {
     OneObject,
     Range(usize, usize),
 }
-/// None: the release has no captured C source, or the C method writes
-/// its own error text.
+/// None: the C method takes keywords or any count or writes its own error
+/// text, or the release has no captured C source.
 pub(crate) fn method_arguments(
     classes: &crate::builtins::classes::BuiltinClasses,
     owner: u64,
@@ -4138,8 +4138,8 @@ pub(crate) fn method_arguments(
     }
     if owner == classes.code {
         return Some(match (name, python_minor) {
-            (N::CoPositions, 12) => NoArguments,
-            (N::DunderSizeof, 12) => NoArguments,
+            (N::CoPositions, 12 | 15) => NoArguments,
+            (N::DunderSizeof, 12 | 15) => NoArguments,
             _ => return None,
         });
     }

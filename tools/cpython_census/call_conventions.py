@@ -147,9 +147,42 @@ def _without_comments(text: str) -> str:
     )
 
 
-def _module_methods(text: str) -> dict[str, str]:
-    """Module name to the name of its method table."""
-    found = {}
+_DIRECTIVE = re.compile(
+    r"^[ \t]*#[ \t]*(ifdef|ifndef|if|else|elif|endif)\b[ \t]*([^\n]*)$", re.M
+)
+
+
+def _preprocessed(text: str) -> list[str]:
+    """`text` once for each way its conditional directives can go.
+
+    A positional initializer has a field number only inside one variant.
+    """
+    directives = list(_DIRECTIVE.finditer(text))
+    conditions = sorted({match[2].strip() for match in directives} - {""})
+    if any(match[1] == "elif" for match in directives):
+        raise ValueError("an #elif inside a C initializer has no reader")
+    variants = []
+    for truths in itertools.product((True, False), repeat=len(conditions)):
+        truth = dict(zip(conditions, truths))
+        kept, start, arms = [], 0, []
+        for match in directives:
+            if all(arms):
+                kept.append(text[start : match.start()])
+            start = match.end()
+            match match[1]:
+                case "else":
+                    arms[-1] = not arms[-1]
+                case "endif":
+                    arms.pop()
+                case directive:
+                    arms.append(truth[match[2].strip()] is (directive != "ifndef"))
+        variants.append("".join([*kept, text[start:]]))
+    return variants
+
+
+def _module_methods(text: str) -> dict[str, str | None]:
+    """Module name to the name of its method table; None for no table."""
+    found: dict[str, str | None] = {}
     for match in re.finditer(r"\bPyModuleDef\s+\w+\s*=\s*\{", text):
         body = _braced(text, match.start())
         name = re.search(r"\.m_name\s*=\s*(\"[\w.]+\"|\w+)", body)
@@ -160,9 +193,7 @@ def _module_methods(text: str) -> dict[str, str]:
                 continue
             names, methods = [fields[1].strip('"')], fields[4]
         else:
-            if table is None:
-                continue
-            token, methods = name[1], table[1]
+            token, methods = name[1], table and table[1]
             names = (
                 [token.strip('"')]
                 if token.startswith('"')
@@ -171,7 +202,7 @@ def _module_methods(text: str) -> dict[str, str]:
                 )
             )
         for value in names:
-            found[value] = methods
+            found[value] = None if methods in ("0", "NULL") else methods
     return found
 
 
@@ -194,27 +225,39 @@ def _initializers(body: str) -> list[str]:
     return [*found, body[start:].strip()]
 
 
-def _type_methods(text: str) -> dict[str, str]:
-    """C type name to the name of its method table."""
-    found = {}
+def _type_table(body: str) -> tuple[str, str | None]:
+    """The C type name and the method table of one preprocessed initializer."""
+    # Named slots follow the positional ones. The header macro has no comma
+    # after it, so the first field also holds the slot that follows it.
+    fields = _initializers(body)
+    slots = {
+        named[1]: named[2]
+        for field in fields
+        if (named := re.search(r"\.(tp_\w+)\s*=\s*(.*)$", field, re.S))
+    }
+    positional = list(itertools.takewhile(lambda field: "=" not in field, fields))
+    name = slots.get("tp_name") or positional[_TYPE_NAME]
+    table = slots.get("tp_methods") or (
+        positional[_TYPE_METHODS] if len(positional) > _TYPE_METHODS else "0"
+    )
+    spelled = re.search(r'"([^"]+)"$', name)
+    if spelled is None:
+        raise ValueError(f"no literal type name in {name!r}")
+    table = table.rpartition(")")[2].strip()
+    return spelled[1], None if table in ("0", "NULL") else table
+
+
+def _type_methods(text: str) -> dict[str, str | None]:
+    """C type name to the name of its method table; None for no table."""
+    found: dict[str, str | None] = {}
     for match in re.finditer(r"\bPyTypeObject\s+\w+\s*=\s*\{", text):
-        # Named slots follow the positional ones. The header macro has no comma
-        # after it, so the first field also holds the slot that follows it.
-        fields = _initializers(_braced(text, match.start()))
-        slots = {
-            named[1]: named[2]
-            for field in fields
-            if (named := re.search(r"\.(tp_\w+)\s*=\s*(.*)$", field, re.S))
+        variants = {
+            _type_table(body) for body in _preprocessed(_braced(text, match.start()))
         }
-        positional = list(itertools.takewhile(lambda field: "=" not in field, fields))
-        name = slots.get("tp_name") or positional[_TYPE_NAME]
-        table = slots.get("tp_methods") or (
-            positional[_TYPE_METHODS] if len(positional) > _TYPE_METHODS else "0"
-        )
-        spelled = re.search(r'"([\w.]+)"$', name)
-        table = table.rpartition(")")[2].strip()
-        if spelled is not None and table not in ("0", "NULL"):
-            found[spelled[1]] = table
+        if len(variants) != 1:
+            raise ValueError(f"one C type with two method tables: {sorted(variants)}")
+        ((name, table),) = variants
+        found[name] = table
     return found
 
 
@@ -392,8 +435,10 @@ def type_receipt(c_type: str) -> str:
     return f"builtins.{c_type}"
 
 
-def _functions(source: str, table: str) -> dict[str, list[dict]]:
-    functions = {}
+def _functions(source: str, table: str | None) -> dict[str, list[dict]]:
+    functions: dict[str, list[dict]] = {}
+    if table is None:
+        return functions
     for name, variants in sorted(_table_entries(source, table).items()):
         shapes = set()
         for function, flags in variants:
@@ -416,8 +461,12 @@ def _functions(source: str, table: str) -> dict[str, list[dict]]:
     return functions
 
 
-def render(module: str, releases: Mapping[str, dict]) -> str:
-    """One function on one line, so a text merge joins by function."""
+def render(module: str, releases: Mapping[str, dict | None]) -> str:
+    """One function on one line, so a text merge joins by function.
+
+    A null release does not define the module or type. An empty `functions`
+    is a definition without a method table.
+    """
     lines = [
         "{",
         f' "schema": {json.dumps(SCHEMA)},',
@@ -425,6 +474,10 @@ def render(module: str, releases: Mapping[str, dict]) -> str:
         ' "releases": {',
     ]
     for index, (release, captured) in enumerate(sorted(releases.items())):
+        last = "" if index + 1 == len(releases) else ","
+        if captured is None:
+            lines.append(f"  {json.dumps(release)}: null{last}")
+            continue
         functions = sorted(captured["functions"].items())
         lines += [
             f"  {json.dumps(release)}: {{",
@@ -436,7 +489,7 @@ def render(module: str, releases: Mapping[str, dict]) -> str:
                 for name, shapes in functions
             ),
             "   }",
-            "  }" + ("," if index + 1 < len(releases) else ""),
+            "  }" + last,
         ]
     return "\n".join([*lines, " }", "}", ""])
 
@@ -448,15 +501,18 @@ def capture(roots: list[Path], modules: list[str]) -> dict[Path, str]:
     for release in pins:
         wanted |= {row[0] for row in public_rows(_minor(release)).values()}
     wanted |= {type_receipt(c_type) for c_type in load_builtin_type_names().values()}
-    releases: dict[str, dict[str, dict]] = {}
+    releases: dict[str, dict[str, dict | None]] = {}
     for root in roots:
         source = tags.get(root.name)
         if source is None:
             raise ValueError(f"{root}: name the checkout after its pinned tag")
-        for module, captured in _capture_release(root, source.revision, wanted).items():
-            releases.setdefault(module, {})[source.python] = captured
-    if absent := wanted - releases.keys():
-        raise ValueError(f"no C definition of {sorted(absent)}")
+        defined = _capture_release(root, source.revision, wanted)
+        for module in wanted:
+            releases.setdefault(module, {})[source.python] = defined.get(module)
+    if absent := sorted(
+        module for module, captured in releases.items() if not any(captured.values())
+    ):
+        raise ValueError(f"no C definition of {absent}")
     return {
         RECEIPTS / f"{module}.json": render(module, captured)
         for module, captured in releases.items()
@@ -467,10 +523,14 @@ def _minor(release: str) -> int:
     return int(release.partition(".")[2])
 
 
-def load_receipts() -> dict[str, dict[str, dict]]:
-    """Release to module to capture; refuse a file that the tool did not write."""
+def load_receipts() -> dict[str, dict[str, dict | None]]:
+    """Release to module to capture; refuse a file that the tool did not write.
+
+    Every file answers for every captured release. None: that release does not
+    define the module or type.
+    """
     pins = load_cpython_sources()
-    result: dict[str, dict[str, dict]] = {}
+    result: dict[str, dict[str, dict | None]] = {}
     for path in sorted(RECEIPTS.glob("*.json")):
         text = path.read_text(encoding="utf-8")
         document = json.loads(text)
@@ -478,34 +538,44 @@ def load_receipts() -> dict[str, dict[str, dict]]:
         if path.stem != module or text != render(module, releases):
             raise ValueError(f"{path}: capture it again")
         for release, captured in releases.items():
-            if release not in pins or captured["revision"] != pins[release].revision:
+            if release not in pins or (
+                captured is not None and captured["revision"] != pins[release].revision
+            ):
                 raise ValueError(
                     f"{path}: {release} is not at its pin; capture it again"
                 )
             result.setdefault(release, {})[module] = captured
+    every = set().union(*result.values())
+    for release, captured in result.items():
+        if missing := sorted(every - captured.keys()):
+            raise ValueError(
+                f"{missing} do not answer for {release}; capture them again"
+            )
     return result
 
 
-def load_conventions() -> Mapping[str, Mapping[str, CallConvention | None]]:
-    """Release to runtime name to convention; None for a release without a capture."""
-    result: dict[str, dict[str, CallConvention | None]] = {}
+def load_conventions() -> dict[str, dict[str, CallConvention]]:
+    """Runtime name to release to convention.
+
+    A release without a captured C source has no entry.
+    """
+    result: dict[str, dict[str, CallConvention]] = {}
+    signatures: dict[str, dict[str, PublicSignature]] = {}
+    shapes_of: dict[str, dict[str, tuple[CallShape, ...]]] = {}
     receipts = load_receipts()
     problems = []
     for release in load_cpython_sources():
-        rows = public_rows(_minor(release))
-        captured = receipts.get(release)
-        if captured is None:
-            result[release] = dict.fromkeys(rows)
-            continue
-        result[release] = {}
-        for runtime, (module, name, signature) in rows.items():
-            if module not in captured:
+        for runtime, (module, name, signature) in public_rows(_minor(release)).items():
+            signatures.setdefault(runtime, {})[release] = signature
+            if release not in receipts:
+                continue
+            receipt = receipts[release].get(module)
+            if receipt is None:
                 problems.append(f"{module} on {release} has no capture")
                 continue
-            shapes = [
-                _loaded_shape(row)
-                for row in captured[module]["functions"].get(name, ())
-            ]
+            shapes = tuple(
+                _loaded_shape(row) for row in receipt["functions"].get(name, ())
+            )
             if len({shape.convention for shape in shapes}) != 1 or not any(
                 shape.admits(signature) for shape in shapes
             ):
@@ -514,31 +584,49 @@ def load_conventions() -> Mapping[str, Mapping[str, CallConvention | None]]:
                     f"not {signature}"
                 )
                 continue
-            result[release][runtime] = shapes[0].convention
+            shapes_of.setdefault(runtime, {})[release] = shapes
     if problems:
         raise ValueError(
             "declared signatures that CPython does not have:\n" + "\n".join(problems)
         )
+    for runtime, captured in shapes_of.items():
+        for release, shapes in captured.items():
+            signature = signatures[runtime].get(release)
+            if signature and any(shape.admits(signature) for shape in shapes or ()):
+                result.setdefault(runtime, {})[release] = shapes[0].convention
     return result
 
 
-def load_method_shapes() -> dict[str, dict[str, dict[str, CallShape | None]]]:
+def load_method_shapes() -> dict[str, dict[str, dict[str, CallShape]]]:
     """Runtime class field to method to release to shape.
 
-    None: a C function that writes its own text, or two preprocessor variants
-    that differ. A release without a capture has no entry.
+    `OWN_TEXT` says that the C function writes its own text. No entry: the
+    release does not define the method, or it has no captured C source. A type without a capture, a type whose table
+    is empty in every release, and two preprocessor variants that differ are
+    refused.
     """
-    result: dict[str, dict[str, dict[str, CallShape | None]]] = {}
-    for release, captured in load_receipts().items():
-        for field, c_type in load_builtin_type_names().items():
-            receipt = captured.get(type_receipt(c_type))
+    result: dict[str, dict[str, dict[str, CallShape]]] = {}
+    receipts = load_receipts()
+    for field, c_type in load_builtin_type_names().items():
+        found: dict[str, dict[str, CallShape | None]] = {}
+        for release, captured in receipts.items():
+            receipt = captured[type_receipt(c_type)]
             for name, rows in (receipt or {"functions": {}})["functions"].items():
-                shape = _loaded_shape(rows[0]) if len(rows) == 1 else None
-                if shape and shape.convention is CallConvention.OWN_TEXT:
-                    shape = None
-                result.setdefault(field, {}).setdefault(name, {})[release] = shape
-    if absent := load_builtin_type_names().keys() - result.keys():
-        raise ValueError(f"no captured methods of {sorted(absent)}")
+                if len(rows) != 1:
+                    raise ValueError(f"{c_type}.{name} on {release} has two parsers")
+                found.setdefault(name, dict.fromkeys(receipts))[release] = (
+                    _loaded_shape(rows[0])
+                )
+        if not found:
+            raise ValueError(f"no captured methods of {c_type}")
+        result[field] = {
+            name: {
+                release: shape
+                for release, shape in releases.items()
+                if shape is not None
+            }
+            for name, releases in found.items()
+        }
     return result
 
 

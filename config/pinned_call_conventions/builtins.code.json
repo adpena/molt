@@ -12,6 +12,19 @@
     "co_positions": [{"convention": "no_arguments"}],
     "replace": [{"convention": "keywords", "minimum": 0, "maximum": 0, "keywords": ["co_argcount", "co_posonlyargcount", "co_kwonlyargcount", "co_nlocals", "co_stacksize", "co_flags", "co_firstlineno", "co_code", "co_consts", "co_names", "co_varnames", "co_freevars", "co_cellvars", "co_filename", "co_name", "co_qualname", "co_linetable", "co_exceptiontable"]}]
    }
+  },
+  "3.15": {
+   "revision": "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
+   "blobs": {"Objects/clinic/codeobject.c.h": "88333e9d3363eb463957bf53e455c32544928a2e", "Objects/codeobject.c": "878a8a35a04db01695efb2f7672f624c7a05510a"},
+   "functions": {
+    "__replace__": [{"convention": "keywords", "minimum": 0, "maximum": 0, "keywords": ["co_argcount", "co_posonlyargcount", "co_kwonlyargcount", "co_nlocals", "co_stacksize", "co_flags", "co_firstlineno", "co_code", "co_consts", "co_names", "co_varnames", "co_freevars", "co_cellvars", "co_filename", "co_name", "co_qualname", "co_linetable", "co_exceptiontable"]}],
+    "__sizeof__": [{"convention": "no_arguments"}],
+    "_varname_from_oparg": [{"convention": "keywords", "minimum": 1, "maximum": 1, "keywords": ["oparg"]}],
+    "co_branches": [{"convention": "no_arguments"}],
+    "co_lines": [{"convention": "no_arguments"}],
+    "co_positions": [{"convention": "no_arguments"}],
+    "replace": [{"convention": "keywords", "minimum": 0, "maximum": 0, "keywords": ["co_argcount", "co_posonlyargcount", "co_kwonlyargcount", "co_nlocals", "co_stacksize", "co_flags", "co_firstlineno", "co_code", "co_consts", "co_names", "co_varnames", "co_freevars", "co_cellvars", "co_filename", "co_name", "co_qualname", "co_linetable", "co_exceptiontable"]}]
+   }
   }
  }
 }

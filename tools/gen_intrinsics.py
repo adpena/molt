@@ -2189,15 +2189,15 @@ def _render_call_conventions() -> list[str]:
     from tools.cpython_census.call_conventions import CallConvention, load_conventions
 
     minors: dict[tuple[str, CallConvention], list[str]] = {}
-    for release, rows in load_conventions().items():
-        for runtime, convention in rows.items():
-            if convention not in (None, CallConvention.OWN_TEXT):
+    for runtime, releases in load_conventions().items():
+        for release, convention in sorted(releases.items()):
+            if convention is not CallConvention.OWN_TEXT:
                 minors.setdefault((runtime, convention), []).append(
                     release.partition(".")[2]
                 )
     return [
-        "    /// None: no captured C source for the release, or a C function\n",
-        "    /// that writes its own error text.\n",
+        "    /// None: a C function that writes its own error text, or a release\n",
+        "    /// without a captured C source.\n",
         "    pub(crate) const fn call_convention(self, python_minor: i64) -> Option<CallConvention> {\n",
         "        match (self, python_minor) {\n",
         *(
@@ -2218,8 +2218,9 @@ def _render_method_arguments() -> str:
     )
     from tools.gen_runtime_names import load_names
 
-    def count(shape: CallShape | None) -> str | None:
-        match shape and shape.convention:
+    def count(shape: CallShape) -> str | None:
+        """None: keywords, no limit, or a text that the C function writes."""
+        match shape.convention:
             case CallConvention.NO_ARGUMENTS:
                 return "NoArguments"
             case CallConvention.ONE_OBJECT:
@@ -2235,8 +2236,8 @@ def _render_method_arguments() -> str:
         "#[derive(Clone, Copy, Debug, Eq, PartialEq)]\n",
         "pub(crate) enum MethodArguments {\n",
         "    NoArguments,\n    OneObject,\n    Range(usize, usize),\n}\n",
-        "/// None: the release has no captured C source, or the C method writes\n",
-        "/// its own error text.\n",
+        "/// None: the C method takes keywords or any count or writes its own error\n",
+        "/// text, or the release has no captured C source.\n",
         "pub(crate) fn method_arguments(\n",
         "    classes: &crate::builtins::classes::BuiltinClasses,\n",
         "    owner: u64,\n    name: crate::NameId,\n    python_minor: i64,\n",
@@ -2246,7 +2247,7 @@ def _render_method_arguments() -> str:
     for field, methods in sorted(load_method_shapes().items()):
         arms: dict[tuple[str, str], list[str]] = {}
         for name, releases in methods.items():
-            for release, shape in releases.items():
+            for release, shape in sorted(releases.items()):
                 if name in name_ids and (value := count(shape)) is not None:
                     arms.setdefault((name_ids[name], value), []).append(
                         release.partition(".")[2]
