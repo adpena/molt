@@ -324,22 +324,33 @@ What happens next depends on the run:
 | Try, or any other run that takes a share | stops the run before its first heavy gate. The landing is refused. |
 | Landing on the integration slot | takes no share, so no class bounds it |
 
-Other gates read the backend prebuild. If the prebuild itself cannot fit, a
-post-submit run stops too, with the same message.
+A later gate can read the build of an earlier one: the backend prebuild, or an
+earlier gate of the same rule. If such a producer cannot fit, a post-submit run
+stops too, with the same message, because its readers cannot run. A pytest
+session on the shared target waits for every earlier build. That is an order
+between writers, so it makes no producer.
 
-The gate is recorded as not run (`Deferred`, `PrerequisiteKind.HOST_CLASS`)
-with its floor and the class, both in bytes. Not run is never a pass:
+The gate is recorded as not run (`NotRun`: the gate, its floor and its class in
+bytes, and the farm host). Not run is never a pass:
 
 | Record | Every gate that ran passed | A gate failed |
 | --- | --- | --- |
 | Farm receipt and terminal (`TerminalStatus`) | `unproven`, with `not_run` | `failure`, with `not_run` |
-| Post-submit verdict (`PostsubmitStatus`) | `inconclusive`, with the gate in `deferred` and in `error` | `red`, with `failures_complete` false and the gate in `deferred` |
+| Post-submit verdict (`PostsubmitStatus`) | `inconclusive`, with the gate in `not_run`, `deferred` and `error` | `red`, with `failures_complete` false and the gate in `deferred` |
 
 Neither verdict moves `refs/molt/last-green`. An inconclusive verdict also
 leaves an earlier red one in force. A gate with a refused toolchain is a
 different case: the Mac share runs it. A gate that is not run has no second
 host, so no share takes it over. The collector accepts `not_run` from a
-post-submit run only.
+post-submit run only. A landing prints the gate, its floor and its class.
+
+The same tip gets the same answer, so it does not run again. The verdict in the
+evidence store is the key: its commit, its `last_green` (which selects the
+gates) and, for each gate of `not_run`, the floor and the class. Before a run,
+the queue reads each floor from the demand history and each class from one host
+probe (`trunk_landing.postsubmit_fit`). If one of them changed, or cannot be
+read, main runs again. A lost farm or any other stop leaves `not_run` empty and
+keeps its retry. On 2026-12-30 the tip 2a48f9991e ran twice.
 
 **Native corpus (2026-12-16).** The full corpus is a separate keyed action.
 The trunk verdict keeps changed-program comparisons and the selected smoke

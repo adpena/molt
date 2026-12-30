@@ -148,6 +148,7 @@ from tools.molt_dev_policy import (  # noqa: E402
     GateEnvironment,
     LandingMode,
     MainFailure,
+    NotRun,
     PreparedGates,
     SelectedGate,
     failed_gate,
@@ -1334,7 +1335,9 @@ def test_postsubmit_overlaps_host_shares_and_replays_only_farm_deferrals(
             logs,
             farm_failure,
             (1,),
-            not_run={0: "its class holds 1 byte"} if local_stop == "not-run" else {},
+            not_run={0: NotRun(neutral, 2, 1, "far")}
+            if local_stop == "not-run"
+            else {},
         )
 
     monkeypatch.setattr(trunk_landing, "run_remote_keep_going", remote)
@@ -1372,7 +1375,7 @@ def test_postsubmit_overlaps_host_shares_and_replays_only_farm_deferrals(
         assert not caught.value.clean_closure
     elif local_stop == "not-run":
         # The farm sent gate 0 and could never run it. No share replays it.
-        with pytest.raises(molt_dev_gates.GatesNotRun, match="holds 1 byte"):
+        with pytest.raises(molt_dev_gates.GatesNotRun, match="on far holds 1 bytes"):
             queue._run_postsubmit_gates(git, "c" * 40, None, output)
     elif farm_failure:
         with pytest.raises(
@@ -4925,8 +4928,8 @@ def test_a_gate_that_its_class_can_never_hold_does_not_end_postsubmit(
         )
         (item,) = record["deferred"]
         assert item["command"] == list(wide.argv)
-        (need,) = item["missing"]
-        assert (need["floor_bytes"], need["class_bytes"]) == (floor, 14 * gib)
+        assert [need["kind"] for need in item["missing"]] == ["host class"]
+        assert runtime.not_run == [NotRun(wide, floor, 14 * gib)]
 
 
 def test_a_gate_that_did_not_run_is_never_a_farm_pass() -> None:
@@ -4950,7 +4953,7 @@ def test_a_gate_that_did_not_run_is_never_a_farm_pass() -> None:
             "source_tree_state": "clean",
             "status": "unproven",
             "passed": [0],
-            "not_run": [{"gate": 1, "reason": "too large"}],
+            "not_run": [{"gate": 1, "floor_bytes": 2, "class_bytes": 1}],
             "seconds": [1.0],
             "toolchains": {name: {} for name in config.admitted_toolchain_names(gates)},
             **fields,
@@ -14935,6 +14938,44 @@ def test_red_landing_records_later_heavy_failures_in_the_same_receipt(
     assert len(receipt["seconds"]) == 3
 
 
+def test_a_farm_worker_reports_an_unfit_gate_as_unproven(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    borrowed_gate_python: object,
+) -> None:
+    from tools import trunk_landing
+
+    _, work = origin_and_clone
+    gates = []
+    for name in ("narrow", "wide"):
+        path = f"tests/test_{name}.py"
+        _commit_file(work, path, "def test_check():\n    pass\n", name)
+        gates.append(
+            SelectedGate(("python", "-m", "pytest", "-q", path), (), pytest=True)
+        )
+    commit = _commit_integration_policy(work, [])
+    config = _gate_config()
+    request = trunk_landing.landing_request(
+        commit,
+        _git(work, "rev-parse", "HEAD^{tree}").stdout.strip(),
+        gates,
+        config=config,
+        keep_going=True,
+        purpose=trunk_landing.FarmPurpose.POSTSUBMIT,
+        gate_resources=(None, molt_dev_gates.GateObservation(1 << 40, None)),
+    )
+    output = tmp_path / "unproven"
+    output.mkdir()
+    record = {"landing": request, "checkout": str(work)}
+    assert trunk_landing.execute(record, output) == 1
+    receipt = json.loads((output / "receipt.json").read_bytes())
+    assert receipt["status"] == "unproven", receipt
+    assert receipt["passed"] == [0]
+    assert [item["gate"] for item in receipt["not_run"]] == [1]
+    trunk_landing.admit_result(receipt, request, config=config)
+
+
 @pytest.mark.parametrize("route", ["queue", "fast"])
 def test_red_landing_runs_later_serial_gates_after_a_closed_deadline(
     drv: ModuleType,
@@ -21224,7 +21265,7 @@ def test_postsubmit_preserves_last_green_when_verdict_publication_fails(
 def test_postsubmit_retries_only_the_tip_after_an_inconclusive_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from tools import molt_dev_queue as queue
+    from tools import molt_dev_queue as queue, trunk_landing
 
     repo = tmp_path / "repo"
     _init_repo(repo)
@@ -21241,7 +21282,9 @@ def test_postsubmit_retries_only_the_tip_after_an_inconclusive_run(
     visited = []
     # A run whose every gate that ran passed proves no more about the other
     # gate than a lost farm does (HF-1602).
-    stops = (OSError("farm disconnected"), molt_dev_gates.GatesNotRun("1 not run"))
+    wide = NotRun(SelectedGate("echo wide", ()), 20, 15, "far")
+    stops = (OSError("farm disconnected"), molt_dev_gates.GatesNotRun((wide,)))
+    fit = (wide.floor_bytes, wide.class_bytes)
 
     def execute(
         selected: molt_dev.Git,
@@ -21263,6 +21306,13 @@ def test_postsubmit_retries_only_the_tip_after_an_inconclusive_run(
         assert health is queue.PostsubmitStatus.INCONCLUSIVE
         assert queue.postsubmit_results(paths)[0]["error"] == str(stop)
         assert queue.last_green(git) == green
+    # Only the lost farm was worth a second run. The size of a gate and of its
+    # class is an answer until one of them changes.
+    monkeypatch.setattr(trunk_landing, "postsubmit_fit", lambda *_args: fit)
+    assert queue._postsubmit(args, git, paths) is queue.PostsubmitStatus.INCONCLUSIVE
+    assert len(visited) == len(stops)
+    assert str(wide.floor_bytes) in (queue.main_unproven_report(paths) or "")
+    fit = (wide.class_bytes, wide.class_bytes)
     assert queue._postsubmit(args, git, paths) is queue.PostsubmitStatus.GREEN
     assert queue.last_green(git) == newest
     assert visited == [(green, newest)] * 3

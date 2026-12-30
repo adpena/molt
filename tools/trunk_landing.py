@@ -52,6 +52,7 @@ from tools.molt_dev_policy import (  # noqa: E402
     FAST_LANDING_BUDGET,
     GateConfig,
     LandingMode,
+    NotRun,
     SelectedGate,
     backend_prebuild_command,
 )
@@ -550,6 +551,26 @@ def _observations(
         )
         for gate in gates
     )
+
+
+def postsubmit_fit(
+    repo: Path, commit: str, gate: SelectedGate, host: str | None
+) -> tuple[int, int | None]:
+    """The two facts behind a ``NotRun``, read again: the least memory of
+    ``gate`` now, and what the post-submit class of ``host`` holds now."""
+    from molt.host_capacity import HostBudget
+    from tools.molt_dev_gates import _gate_work_demand, postsubmit_class
+
+    if host is None:
+        budget, seen = HostBudget.observe(), None
+    else:
+        (farm,) = (h for h in _pinned_hosts(_inventory_path(repo)) if h.name == host)
+        budget = farm_state(farm).budget()
+        (seen,) = _observations(
+            repo, [gate], FarmPurpose.POSTSUBMIT, _farm_history(repo, host, commit)
+        )
+    needed = _gate_work_demand(gate, repo, 1, seen).memory_for(1)
+    return needed, postsubmit_class(budget).memory_bytes
 
 
 def place_run(
@@ -1112,8 +1133,8 @@ class RemoteRun(NamedTuple):
     order: tuple[int, ...] = ()
     host: str | None = None
     # Postsubmit only: each gate that the host's class can never hold, by
-    # request index, with the reason. No verdict exists for it.
-    not_run: Mapping[int, str] = MappingProxyType({})
+    # request index.
+    not_run: Mapping[int, NotRun] = MappingProxyType({})
 
     def log(self, ordinal: int) -> Path:
         """Locate a request's stream after scheduling and toolchain deferral."""
@@ -1470,7 +1491,12 @@ def _run_remote(
         tuple(order[int(ordinal)] for ordinal in receipt.get("passed", [])),
         tuple(order),
         host,
-        {order[item["gate"]]: item["reason"] for item in receipt.get("not_run", [])},
+        {
+            order[item["gate"]]: NotRun(
+                **{**item, "gate": gates[item["gate"]]}, host=host
+            )
+            for item in receipt.get("not_run", [])
+        },
     )
 
 
@@ -1731,30 +1757,38 @@ def execute(
             if reused:
                 result["reused"] = [i for i, gate in enumerate(gates) if gate in reused]
             remaining = [i for i in admitted if gates[i] not in reused]
+            status = TerminalStatus.SUCCESS
             if remaining:
-                with place or contextlib.nullcontext():
-                    run_selected_gates(
-                        [gates[i] for i in remaining],
-                        runtime,
-                        seconds,
-                        keep_going=request["keep_going"],
-                        ordinals=tuple(i + 1 for i in remaining),
-                    )
-        if len(runtime.passed) != len(remaining):
+                try:
+                    with place or contextlib.nullcontext():
+                        run_selected_gates(
+                            [gates[i] for i in remaining],
+                            runtime,
+                            seconds,
+                            keep_going=request["keep_going"],
+                            ordinals=tuple(i + 1 for i in remaining),
+                        )
+                except GatesNotRun as exc:
+                    status, result["error"] = TerminalStatus.UNPROVEN, str(exc)
+        if len(runtime.passed) + len(runtime.not_run) != len(remaining):
             raise DriverError("remote executor omitted selected gates")
         drv._assert_integration_source(git, request["commit"])
+        unfit = {item.gate for item in runtime.not_run}
         result.update(
-            status=TerminalStatus.SUCCESS,
+            status=status,
             source_tree_state=SourceTreeState.CLEAN,
-            passed=[o for o in range(len(gates)) if o not in deferred],
+            passed=[
+                ordinal
+                for ordinal, gate in enumerate(gates)
+                if ordinal not in deferred and gate not in unfit
+            ],
         )
-    except (CandidateFailure, GatesNotRun) as exc:
-        failed = isinstance(exc, CandidateFailure)
+    except CandidateFailure as exc:
         result.update(
-            status=TerminalStatus.FAILURE if failed else TerminalStatus.UNPROVEN,
+            status=TerminalStatus.FAILURE,
             source_tree_state=SourceTreeState.CLEAN,
             error=str(exc),
-            failed=exc.shown if failed else (),
+            failed=exc.shown,
             passed=[
                 ordinal
                 for ordinal, gate in enumerate(gates)
@@ -1779,7 +1813,11 @@ def execute(
             raise
     if runtime is not None and runtime.not_run:
         result["not_run"] = [
-            {"gate": gates.index(item.command), "reason": item.diagnostic()}
+            {
+                "gate": gates.index(item.gate),
+                "floor_bytes": item.floor_bytes,
+                "class_bytes": item.class_bytes,
+            }
             for item in runtime.not_run
         ]
     trunk_loop.write_json(output / "receipt.json", result)

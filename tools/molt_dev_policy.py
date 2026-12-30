@@ -21,7 +21,7 @@ from dataclasses import asdict, dataclass, field, fields, replace
 from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Final, assert_never
+from typing import TYPE_CHECKING, Any, Final, assert_never
 
 from tools.proof_plan import CellId, LandingModeName, prerequisite_cell
 
@@ -490,17 +490,6 @@ class Prerequisite:
     name: str
     setup_value: str = ""
     setup_evidence: tuple[str, ...] = ()
-    # HOST_CLASS only: the gate's least memory, and all that the class holds.
-    floor_bytes: int | None = None
-    class_bytes: int | None = None
-
-    def record(self) -> dict[str, str | int]:
-        sizes = {"floor_bytes": self.floor_bytes, "class_bytes": self.class_bytes}
-        return {
-            "kind": self.kind.value,
-            "name": self.name,
-            **{key: size for key, size in sizes.items() if size is not None},
-        }
 
 
 @dataclass(frozen=True)
@@ -525,7 +514,9 @@ class Deferred:
     def record(self) -> dict:
         return {
             "command": self.command.command,
-            "missing": [item.record() for item in self.missing],
+            "missing": [
+                {"kind": item.kind.value, "name": item.name} for item in self.missing
+            ],
             "owner": self.owner,
         }
 
@@ -542,6 +533,46 @@ class Deferred:
             f"deferred (unproven here): {display}; missing: {missing}"
             + (f"; runs in: proof cell {self.owner}" if self.owner else "")
             + (f"; {hints}" if hints else "")
+        )
+
+
+@dataclass(frozen=True)
+class NotRun:
+    """A gate that its post-submit class can never hold, so no verdict exists.
+
+    The three facts decide it: the gate's least memory, all that the class
+    holds, and the farm host (None: the controller's own). While they stay the
+    same, so does the answer."""
+
+    gate: SelectedGate
+    floor_bytes: int
+    class_bytes: int | None
+    host: str | None = None
+
+    def diagnostic(self) -> str:
+        command = self.gate.command
+        display = shlex.join(command) if isinstance(command, tuple) else command
+        where = f" on {self.host}" if self.host else ""
+        return (
+            f"not run (unproven): {display}; it needs at least {self.floor_bytes} "
+            f"bytes; its class{where} holds {self.class_bytes} bytes"
+        )
+
+    def record(self) -> dict[str, object]:
+        return {
+            "gate": self.gate.record(),
+            "floor_bytes": self.floor_bytes,
+            "class_bytes": self.class_bytes,
+            "host": self.host,
+        }
+
+    @classmethod
+    def from_record(cls, record: Mapping[str, Any]) -> NotRun:
+        return cls(
+            SelectedGate.from_record(record["gate"]),
+            record["floor_bytes"],
+            record["class_bytes"],
+            record["host"],
         )
 
 

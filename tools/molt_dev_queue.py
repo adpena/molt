@@ -59,6 +59,7 @@ from tools.molt_dev_policy import (
     LandingClass,
     LandingMode,
     MainFailure,
+    NotRun,
     SelectedGate,
     landing_class,
     main_failures,
@@ -415,10 +416,7 @@ def main_red_failures(paths: QueuePaths) -> tuple[MainFailure, ...]:
     if record is None:
         return ()
     if record.get("failures_complete") is False:
-        _warn(
-            f"main's red verdict at {str(record['commit'])[:10]} is incomplete: "
-            "a gate did not finish or did not run; other failures are unknown"
-        )
+        _warn(f"main's red verdict at {str(record['commit'])[:10]} is {_INCOMPLETE}")
     return record_failures(record)
 
 
@@ -453,6 +451,26 @@ def main_red_tests(paths: QueuePaths, *, repo: Path) -> frozenset[str] | None:
     )
 
 
+_INCOMPLETE = (
+    "incomplete: a gate did not finish or did not run, so other failures are unknown"
+)
+
+
+def main_unproven_report(paths: QueuePaths) -> str | None:
+    """The gates that main's newest verdict could not run, or None. This is
+    not a red main: no failure is known, and no pass either."""
+    decided = DECISIVE_POSTSUBMIT | {PostsubmitStatus.INCONCLUSIVE}
+    newest = postsubmit_results(paths, limit=1, statuses=decided)
+    unfit = newest[0].get("not_run") if newest else None
+    if not unfit:
+        return None
+    return (
+        f"main's post-submit at {str(newest[0]['commit'])[:10]} left "
+        f"{len(unfit)} gate(s) without a verdict: "
+        + "; ".join(NotRun.from_record(item).diagnostic() for item in unfit)
+    )
+
+
 def main_health_report(paths: QueuePaths) -> str | None:
     """A warning when the latest decisive main verdict is red.
 
@@ -473,7 +491,7 @@ def main_health_report(paths: QueuePaths) -> str | None:
         f" and {len(failing) - 3} more" if len(failing) > 3 else ""
     )
     if record.get("failures_complete") is False:
-        shown += " (incomplete: the pass stopped once main moved past it)"
+        shown += f" ({_INCOMPLETE})"
     return (
         f"main's post-submit is RED at {str(record['commit'])[:10]} "
         f"(finished {record['finished_at']}): {len(failing)} failure(s): "
@@ -1056,7 +1074,7 @@ def _run_postsubmit_shares(
     # still close the admitted worker before the controller exits. A farm
     # share that raises stops the local one, so the executor does not wait.
     stop_local = Event()
-    not_run: list[str] = []
+    not_run: list[NotRun] = []
     with ThreadPoolExecutor(max_workers=1) as executor:
         local_result = (
             executor.submit(
@@ -1090,7 +1108,7 @@ def _run_postsubmit_shares(
                 local_failure = exc
                 deferred = ()
             except GatesNotRun as exc:
-                not_run.append(str(exc))
+                not_run.extend(exc.not_run)
                 deferred = ()
         except RemoteGateSuperseded:
             stop_local.set()
@@ -1125,7 +1143,7 @@ def _run_postsubmit_shares(
                     output / POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY,
                 )
             except GatesNotRun as exc:
-                not_run.append(str(exc))
+                not_run.extend(exc.not_run)
         if local_failure is not None:
             raise local_failure
         if farm.failure is not None:
@@ -1136,7 +1154,7 @@ def _run_postsubmit_shares(
         exc.incomplete |= bool(not_run)
         raise
     if not_run:
-        raise GatesNotRun("\n".join(not_run))
+        raise GatesNotRun(not_run)
     return deferred
 
 
@@ -1211,8 +1229,7 @@ class _FarmShare(NamedTuple):
     failure: str | None
     # The display forms of the routed gates the farm did not pass.
     failed: tuple[str, ...] = ()
-    # Why each routed gate that the farm did not run has no verdict.
-    not_run: tuple[str, ...] = ()
+    not_run: tuple[NotRun, ...] = ()
 
 
 def _run_postsubmit_farm_share(
@@ -1363,6 +1380,35 @@ def _guard_hold(guard: ArtifactGuard) -> PostsubmitHold:
     )
 
 
+def _unproven_stands(
+    repo: Path, head: str, green: str | None, retained: Sequence[Mapping[str, Any]]
+) -> bool:
+    """Whether ``head`` already has the only answer that a new run could give.
+
+    Its newest verdict names nothing but gates that their class can never hold.
+    That answer is a function of the tip, last green (which selects the gates),
+    each gate's floor and each class. All four are in the verdict. A lost farm
+    or any other stop names no such gate, so its retry stays.
+    """
+    from tools.trunk_landing import postsubmit_fit
+
+    newest = next((record for record in retained if record["commit"] == head), None)
+    if newest is None or not newest.get("not_run") or newest["last_green"] != green:
+        return False
+    try:
+        for item in map(NotRun.from_record, newest["not_run"]):
+            now = postsubmit_fit(repo, head, item.gate, item.host)
+            if now != (item.floor_bytes, item.class_bytes):
+                return False
+    except (DriverError, OSError, RuntimeError, ValueError) as exc:
+        _warn(f"cannot read the class of an unproven gate, so main runs again: {exc}")
+        return False
+    _warn(
+        f"{newest['error']}\nnothing changed since {newest['receipt']}; not run again"
+    )
+    return True
+
+
 def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitStatus:
     from tools.molt_dev_gates import (
         GateCancellation,
@@ -1386,9 +1432,11 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
     retained = postsubmit_results(paths)
     green = _apply_retained_green(git, retained, upstream_ref, last_green(git))
     sequence = retained[0].get("publication_sequence", 0) + 1 if retained else 1
-    del retained
     if green == head:
         return PostsubmitStatus.GREEN
+    if _unproven_stands(git.repo, head, green, retained):
+        return PostsubmitStatus.INCONCLUSIVE
+    del retained
     if args.pinned_controller is not None:
         from tools.controller_source import controller_key
 
@@ -1405,6 +1453,7 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
     failed_gates: tuple[SelectedGate, ...] = ()
     incomplete = False
     deferred: list[dict] = []
+    not_run: tuple[NotRun, ...] = ()
     hold: PostsubmitHold | None = None
 
     def run_failures() -> tuple[MainFailure, ...]:
@@ -1468,7 +1517,7 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
         if sandbox.head_sha() != head:
             sandbox._run(["switch", "--detach", head])
         _step(f"postsubmit main {head} since {green}")
-        not_run: GatesNotRun | None = None
+        unproven: GatesNotRun | None = None
         try:
             deferred = list(
                 _run_postsubmit_gates(
@@ -1479,7 +1528,7 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
                 )
             )
         except GatesNotRun as exc:
-            not_run, incomplete = exc, True
+            unproven, incomplete = exc, True
         failed = run_failures()
         if failed:
             # This run's own JUnit lists failing tests: a failing test is a
@@ -1487,8 +1536,8 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
             failure = CandidateFailure("passing gates contain failing pytest reports")
             failure.incomplete = incomplete
             raise failure
-        if not_run is not None:
-            raise not_run
+        if unproven is not None:
+            raise unproven
         state = PostsubmitStatus.GREEN
     except RemoteGateSuperseded as exc:
         state, error = PostsubmitStatus.CANCELLED, str(exc)
@@ -1557,6 +1606,8 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
         failed_gates = tuple(
             SelectedGate.from_record(gate) for gate in exc.failed_gates
         )
+    except GatesNotRun as exc:
+        state, error, not_run = PostsubmitStatus.INCONCLUSIVE, str(exc), exc.not_run
     except (DriverError, OSError, ValueError) as exc:
         # A runner, guard or storage stop cannot implicate main's commits.
         state, error = PostsubmitStatus.INCONCLUSIVE, str(exc)
@@ -1608,6 +1659,8 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
         "receipt": str(receipt),
         "gate_output": str(output),
         "deferred": deferred,
+        # Set only when these gates alone kept the verdict from green.
+        "not_run": [item.record() for item in not_run],
     }
     if hold is not None:
         verdict["custody"] = hold.record()

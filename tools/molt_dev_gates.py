@@ -22,6 +22,7 @@ from __future__ import annotations
 from tools.landing_receipt import LandingBackendCargoProfile
 from tools.molt_dev_policy import (
     Deferred,
+    NotRun,
     GateEnvironment,
     LandingMode,
     Prerequisite,
@@ -147,8 +148,19 @@ class GateAdmissionDeadline(DriverError):
 
 
 class GatesNotRun(DriverError):
-    """Every gate that ran passed, and the class can never hold the others
-    (``GateRuntime.not_run``). It is neither a pass nor a candidate failure."""
+    """Every gate that ran passed, and the class can never hold the others.
+    It is neither a pass nor a candidate failure."""
+
+    def __init__(self, not_run: Sequence[NotRun]) -> None:
+        self.not_run = tuple(not_run)
+        super().__init__(
+            "\n".join(
+                [
+                    f"{len(self.not_run)} gate(s) not run:",
+                    *(item.diagnostic() for item in self.not_run),
+                ]
+            )
+        )
 
 
 class GateHandoverFailed(GateStopped):
@@ -650,7 +662,7 @@ class GateRuntime:
     # Clean candidate failures collected so far in keep_going mode.
     failed: list[CandidateFailure] = field(default_factory=list)
     # Postsubmit only: the gates that the run's class can never hold.
-    not_run: list[Deferred] = field(default_factory=list)
+    not_run: list[NotRun] = field(default_factory=list)
     # Where passes are recorded and reused by key (tools/gate_result_cache.py);
     # None runs every gate and records nothing.
     result_cache: Path | None = None
@@ -1398,6 +1410,26 @@ def gate_dependency_closure(
     return tuple(command.gate for command in commands if command.id in needed)
 
 
+def _consumed_builds(
+    gates: Sequence[tuple[int, SelectedGate]], *, repo: Path
+) -> frozenset[SelectedGate]:
+    """The gates whose build a later gate of ``gates`` reads.
+
+    A pytest session on the shared target waits for every build before it. That
+    is an order between writers: it reads only the backend prebuild.
+    """
+    commands = [_local_command(ordinal, gate, "", repo=repo) for ordinal, gate in gates]
+    products = {c.id for c in commands if c.gate.command == backend_prebuild_command()}
+    read = {
+        build
+        for command in _shared_target_order(commands)
+        for build in command.dependencies
+        if build in products
+        or not (command.gate.pytest and command.gate.shares_cargo_target)
+    }
+    return frozenset(command.gate for command in commands if command.id in read)
+
+
 def _heavy_gate_batches(
     heavy: list[tuple[int, SelectedGate]],
     runtime: GateRuntime,
@@ -1796,9 +1828,12 @@ def run_selected_gates(
                 stop.reason.value if isinstance(stop, GateCancellation) else str(stop)
             )
             need = Prerequisite(PrerequisiteKind.EXECUTION_CELL, reason)
-            not_run = {item.command: item for item in runtime.not_run}
+            unfit = {
+                item.gate: Prerequisite(PrerequisiteKind.HOST_CLASS, item.diagnostic())
+                for item in runtime.not_run
+            }
             pending = [
-                not_run.get(gate) or Deferred(gate, (need,), None)
+                Deferred(gate, (unfit.get(gate, need),), None)
                 for gate in gates
                 if gate not in runtime.passed and display(gate.command) not in failed
             ]
@@ -2051,8 +2086,7 @@ def _run_selected_phases(
                 )
         raise
     _check_cancellation(runtime)
-    not_run = [item.diagnostic() for item in runtime.not_run]
-    unproven = [*deadlines, *not_run]
+    unproven = [*deadlines, *(item.diagnostic() for item in runtime.not_run)]
     if failures:
         failure = _collected_failure(failures)
         if unproven:
@@ -2061,8 +2095,8 @@ def _run_selected_phases(
         raise failure
     if deadlines:
         raise GateDeadline("\n".join(unproven))
-    if not_run:
-        raise GatesNotRun("\n".join([f"{len(not_run)} gate(s) not run:", *not_run]))
+    if runtime.not_run:
+        raise GatesNotRun(runtime.not_run)
 
 
 def _batch_work_class(runtime: GateRuntime) -> HostWorkClass:
@@ -2096,6 +2130,7 @@ def _run_heavy_batches(
     postsubmit = runtime.mode is LandingMode.POSTSUBMIT and try_run is None
     from collections import deque
 
+    consumed = _consumed_builds(heavy, repo=runtime.repo)
     batches = list(_heavy_gate_batches(heavy, runtime, host_limit))
     observe_budget = (
         _postsubmit_budget if postsubmit else host_capacity.HostBudget.observe
@@ -2118,18 +2153,13 @@ def _run_heavy_batches(
         refusal = budget.never_fits(demand)
         if refusal is None:
             return True
-        # Later gates read the prebuild's backend, so they cannot run without it.
-        if not postsubmit or any(gate.command == prebuild for _, gate in batch):
+        if not postsubmit or any(gate in consumed for _, gate in batch):
             shown = "; ".join(display(gate.command) for _, gate in batch)
             raise GateStopped(f"{refusal}: {shown}") from refusal
-        need = Prerequisite(
-            PrerequisiteKind.HOST_CLASS,
-            str(refusal),
-            floor_bytes=refusal.floor_bytes,
-            class_bytes=refusal.class_bytes,
-        )
         for _, gate in batch:
-            runtime.not_run.append(Deferred(gate, (need,), None))
+            runtime.not_run.append(
+                NotRun(gate, refusal.floor_bytes, refusal.class_bytes)
+            )
             runtime.say(runtime.not_run[-1].diagnostic())
         return False
 
@@ -2312,10 +2342,13 @@ def _run_heavy_batches(
 
 
 def _postsubmit_budget() -> HostBudget:
-    """Keep half the CPUs and one Cargo tree free for a concurrent landing."""
     from molt.host_capacity import HostBudget
 
-    host = HostBudget.observe()
+    return postsubmit_class(HostBudget.observe())
+
+
+def postsubmit_class(host: HostBudget) -> HostBudget:
+    """Keep half the CPUs and one Cargo tree free for a concurrent landing."""
     return replace(
         host,
         cpus=max(1, host.cpus // 2),
