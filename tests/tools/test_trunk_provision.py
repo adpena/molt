@@ -686,7 +686,9 @@ def test_inventory_scopes_package_approval_to_a_wsl_guest(tmp_path):
         cross_run.parse_inventory(inventory)
 
 
-def test_inventory_refuses_kernel_held_grants_where_a_run_has_no_lease(tmp_path):
+def test_inventory_refuses_kernel_held_grants_where_a_run_has_no_lease(
+    tmp_path: Path,
+) -> None:
     """A landing on such a host ran beside the grants, and none counted it."""
     from molt.lease_cgroup import CustodyRefusal, CustodyRefused
 
