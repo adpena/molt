@@ -707,16 +707,28 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
             arrival_ns=30,
         )
     host_capacity._drop_ticket(older, older_handle)
-    # A younger landing outranks an older exec.
+    # Even a private target cannot jump a comparison waiting on a live
+    # product. The command-free collector can still free disk for either.
+    from tools.proof_plan import CargoTargetAccess
+
+    product = cross_run.FarmPurpose.EXEC
+    isolated_build = trunk_loop.FarmDemand(CargoTargetAccess.ISOLATED)
+    assert isolated_build.needs_admission(product)
+    assert not trunk_loop.FarmDemand(
+        CargoTargetAccess.NONE, reclaim_bytes=0
+    ).needs_admission(product)
+    admission = trunk_loop.WorkerAdmission(tmp_path / "work", 1, 1)
     landing, landing_handle = host_capacity._take_ticket(queue, 0, arrival_ns=40)
-    with pytest.raises(FileLockTimeout):
-        trunk_loop._acquire_worker_slot(
-            tmp_path,
-            locks,
-            numbered=True,
-            purpose=cross_run.FarmPurpose.EXEC,
-            arrival_ns=30,
-        )
+    for numbered in (True, False):
+        with pytest.raises(FileLockTimeout, match="earlier ticket"):
+            trunk_loop._acquire_worker_slot(
+                tmp_path,
+                locks,
+                numbered=numbered,
+                purpose=product,
+                arrival_ns=30,
+                admission=admission,
+            )
     host_capacity._drop_ticket(landing, landing_handle)
     # A short job arriving 15 minutes into the queue can pass an hour of work.
     long, long_handle = host_capacity._take_ticket(
@@ -758,7 +770,6 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     _release_file_lock(third.lock)
 
     # A live product grant cannot leave a queued precheck holding a slot.
-    admission = trunk_loop.WorkerAdmission(tmp_path / "work", 1, 1)
     with host_capacity.host_work_slot(
         admission.work_dir,
         label="product",
@@ -779,29 +790,44 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
             free = _try_acquire_file_lock(path)
             assert free is not None
             _release_file_lock(free)
-    trial = trunk_loop._acquire_worker_slot(
-        tmp_path,
-        locks,
-        numbered=True,
-        purpose=cross_run.FarmPurpose.PRECHECK,
-        arrival_ns=50,
-        admission=admission,
-    )
+    comparison = cross_run.FarmPurpose.PRECHECK
+    assert isolated_build.needs_admission(comparison)
+
+    def acquire(
+        purpose: cross_run.FarmPurpose, numbered: bool
+    ) -> trunk_loop.WorkerSlot:
+        return trunk_loop._acquire_worker_slot(
+            tmp_path,
+            locks,
+            numbered=numbered,
+            purpose=purpose,
+            arrival_ns=60,
+            admission=admission,
+        )
+
+    # Keep the comparison visible before its first grant and between batches.
+    for shared in (True, False):
+        trial = acquire(comparison, shared)
+        try:
+            if shared:
+                assert locks[0].read_text(encoding="utf-8").startswith("precheck ")
+            else:
+                assert trial.index is None
+            for numbered in (True, False):
+                with pytest.raises(FileLockTimeout):
+                    acquire(product, numbered)
+        finally:
+            _release_file_lock(trial.lock)
+    # Products resume after service closure. Private builds use no target.
+    isolated = acquire(product, False)
     try:
-        assert locks[0].read_text(encoding="utf-8").startswith("precheck ")
-        # The opposite arrival order must also refuse, even before the
-        # precheck's first lease. The second numbered slot remains free.
-        with pytest.raises(FileLockTimeout):
-            trunk_loop._acquire_worker_slot(
-                tmp_path,
-                locks,
-                numbered=True,
-                purpose=cross_run.FarmPurpose.EXEC,
-                arrival_ns=60,
-                admission=admission,
-            )
+        assert isolated.index is None
+        assert _try_acquire_file_lock(tmp_path / trunk_loop.RUN_LOCK) is None
+        with pytest.raises(FileLockTimeout, match="live service"):
+            acquire(comparison, True)
     finally:
-        _release_file_lock(trial.lock)
+        _release_file_lock(isolated.lock)
+    _release_file_lock(acquire(comparison, True).lock)
 
 
 @pytest.mark.parametrize("proactive", [True, False])

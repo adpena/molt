@@ -649,9 +649,9 @@ No filesystem quota or CPU isolation follows from a lease.
 
 | State | Transition and independent evidence |
 |---|---|
-| Queued | Projected finish orders the held slot ticket. An unlocked ticket has no claimant. |
+| Queued | Projected finish orders one queue for numbered writers, Linux comparisons and competing products, including private and target-free work. An unlocked ticket has no claimant. Command-free collection can still reclaim space while the queue waits. |
 | Worker admission | Linux checks the projected minimum against live grants and the requested class against occupied slots before taking a numbered lock. It publishes the descriptor-bound class under the development lock. A refusal leaves no numbered slot held. Integration takes its own lock first. |
-| Writer admitted | A numbered lock grants a build workspace through service stop. A target-free service holds the run lock only. |
+| Writer admitted | A numbered lock grants a build workspace through service stop. A private or target-free comparison holds the shared precheck lock. Products without a numbered target hold the run lock. Workers check conflicting service locks and numbered slots under the development lock, closing the gap between grants. They can run with every numbered target occupied by compatible work. |
 | Resource wait | A direct cell requests development capacity. A landing delegates the request to its batch executor. Neither charges the other path. |
 | Running | The OS holds the grant lock. Its adjacent record names the holder and share. The child receives the grant. |
 | Child ended | The parent releases its grant when the executor returns. The next reader removes an unlocked grant after a crash. |

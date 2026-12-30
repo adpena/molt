@@ -1705,7 +1705,8 @@ def host_status(
     transport = transport or cross.SSHTransport(host)
     locks = [path.as_posix() for path in worker_slot_locks(host)]
     locks.extend(
-        str(Path(host.remote_dir) / name) for name in (RUN_LOCK, POSTSUBMIT_RUN_LOCK)
+        str(Path(host.remote_dir) / name)
+        for name in (RUN_LOCK, PRECHECK_RUN_LOCK, POSTSUBMIT_RUN_LOCK)
     )
     output = transport.shell_command(
         "set -- "
@@ -1876,6 +1877,19 @@ class FarmDemand:
     @property
     def shared(self) -> bool:
         return self.access.shares_target
+
+    def needs_admission(self, purpose: cross_run.FarmPurpose) -> bool:
+        """Private targets still compete with comparisons for the host."""
+        from molt.host_capacity import HostWorkClass
+
+        work = purpose.work_class
+        return self.shared or (
+            self.reclaim_bytes is None
+            and (
+                work is HostWorkClass.TRY_RUN
+                or work.conflicts_with(HostWorkClass.TRY_RUN)
+            )
+        )
 
     @property
     def storage_kind(self) -> Literal["cargo-target", "integration-receipts"]:
@@ -4466,6 +4480,7 @@ def bind_standard_streams(
 
 
 RUN_LOCK = "trunk-worker.run.lock"
+PRECHECK_RUN_LOCK = "trunk-worker.precheck.lock"
 POSTSUBMIT_RUN_LOCK = "trunk-worker.postsubmit.lock"
 
 
@@ -4529,23 +4544,28 @@ def _acquire_worker_slot(
     )
 
     deadline = time.monotonic() + WORKER_SLOT_WAIT_S
-    if not numbered:
-        # Disk maintenance probes this flock exclusively. The collector
-        # serializes separately and can retire only unlocked numbered targets.
-        # A target-free postsubmit has no numbered slot to advertise its
-        # purpose. Its service owns the shared lifetime lock for that purpose.
-        name = (
-            POSTSUBMIT_RUN_LOCK
-            if purpose is authorities().FarmPurpose.POSTSUBMIT
-            else RUN_LOCK
+
+    def service_lock() -> WorkerSlot | str:
+        # Maintenance probes these locks exclusively. A target-free
+        # postsubmit must remain visible to the placement probe.
+        name = {
+            authorities().FarmPurpose.POSTSUBMIT: POSTSUBMIT_RUN_LOCK,
+            authorities().FarmPurpose.PRECHECK: PRECHECK_RUN_LOCK,
+        }.get(purpose, RUN_LOCK)
+        handle = _try_acquire_file_lock(stage_root / name, shared=True)
+        return (
+            WorkerSlot(handle, None)
+            if handle is not None
+            else "farm host in maintenance"
         )
-        while (
-            handle := _try_acquire_file_lock(stage_root / name, shared=True)
-        ) is None:
+
+    if not numbered and admission is None:
+        # In particular, reclamation must be able to unblock queued writers.
+        while isinstance(result := service_lock(), str):
             if time.monotonic() >= deadline:
-                raise FileLockTimeout("farm host stayed in maintenance")
+                raise FileLockTimeout(result)
             time.sleep(1)
-        return WorkerSlot(handle, None)
+        return result
     queue = stage_root / "trunk-worker.queue"
     if type(cost_seconds) is not int or cost_seconds < 0:
         raise ValueError("invalid farm work estimate")
@@ -4574,6 +4594,18 @@ def _acquire_worker_slot(
         with window as refusal:
             if refusal is not None:
                 return refusal
+            # The development lock covers the probe through publication.
+            # A shared service lock protects gaps between resource grants.
+            if admission is not None:
+                for peer, name in (
+                    (authorities().FarmPurpose.PRECHECK, PRECHECK_RUN_LOCK),
+                    (authorities().FarmPurpose.EXEC, RUN_LOCK),
+                ):
+                    if purpose.work_class.conflicts_with(peer.work_class):
+                        probe = _try_acquire_file_lock(stage_root / name)
+                        if probe is None:
+                            return f"live service under {name}"
+                        _release_file_lock(probe)
             free = None
             blockers = []
             for index, path in enumerate(locks):
@@ -4595,6 +4627,8 @@ def _acquire_worker_slot(
                         peer.work_class
                     ):
                         return blockers[-1]
+            if not numbered:
+                return service_lock()
             if free is None:
                 return ", ".join(blockers)
             handle = _try_acquire_file_lock(locks[free])
@@ -4618,8 +4652,8 @@ def _acquire_worker_slot(
             result = claim() if earlier is None else f"earlier ticket {earlier.name}"
             if isinstance(result, WorkerSlot):
                 try:
-                    assert result.index is not None
-                    retire_idle(result.index)
+                    if result.index is not None:
+                        retire_idle(result.index)
                 except BaseException:
                     _release_file_lock(result.lock)
                     raise
@@ -4630,7 +4664,7 @@ def _acquire_worker_slot(
                 previous = result
             if time.monotonic() >= deadline:
                 raise FileLockTimeout(
-                    f"no free trunk worker slot among {len(locks)} "
+                    f"no trunk worker admission among {len(locks)} slots: {result} "
                     f"for {WORKER_SLOT_WAIT_S} s"
                 )
             time.sleep(5)
@@ -4863,7 +4897,7 @@ def worker(record_path: Path) -> int:
         # priority of a request with no measured or declared duration.
         cost_seconds = record.get("cost_seconds", 0)
         worker_admission = None
-        if inherited_slot and demand.shared:
+        if inherited_slot and demand.needs_admission(purpose):
             from molt.disk_capacity import scratch_budget_bytes
 
             placement = record.get("placement") or {}
@@ -4871,7 +4905,9 @@ def worker(record_path: Path) -> int:
             worker_admission = WorkerAdmission(
                 host_capacity.host_work_dir(Path(record["checkout"]), env),
                 projected.get("minimum_memory", 0),
-                demand.backing_bytes(host) + scratch_budget_bytes(env),
+                demand.backing_bytes(host) + scratch_budget_bytes(env)
+                if demand.shared
+                else 0,
             )
         slot = _acquire_worker_slot(
             stage.parent,

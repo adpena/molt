@@ -193,6 +193,7 @@ def farm_state(host: Host) -> FarmState:
                 str(grants),
                 trunk_loop.POSTSUBMIT_RUN_LOCK,
                 str(work / LANDING_LOCK),
+                trunk_loop.PRECHECK_RUN_LOCK,
                 *map(str, locks),
             ]
         )
@@ -202,7 +203,8 @@ stage=$1
 grants=$2
 postsubmit=$stage/$3
 integration=$4
-shift 4
+precheck=$stage/$5
+shift 5
 df -B1 --output=avail,used "$stage" | tail -1
 nproc
 awk '{print int($1 * 1000)}' /proc/loadavg
@@ -222,6 +224,7 @@ for f do
   i=$((i+1))
 done
 if test -f "$postsubmit" && ! flock -n "$postsubmit" true; then echo postsubmit; fi
+if test -f "$precheck" && ! flock -n "$precheck" true; then echo precheck; fi
 if test -f "$integration"; then
   (
     flock -n 9 && exit 0
@@ -266,11 +269,16 @@ done
         ),
         None,
     )
+    services = tuple(
+        purpose
+        for purpose in (FarmPurpose.POSTSUBMIT, FarmPurpose.PRECHECK)
+        if purpose.value in activity
+    )
     expected = (
         int(integration is not None)
         + len(busy)
         + activity.count("queued")
-        + int("postsubmit" in activity)
+        + len(services)
         + len(leases)
     )
     if any(i not in range(len(locks)) for i in busy) or len(activity) != expected:
@@ -284,7 +292,7 @@ done
         busy,
         activity.count("queued"),
         tuple(FarmPurpose(row[2]) if len(row) == 3 else None for row in held)
-        + ((FarmPurpose.POSTSUBMIT,) if "postsubmit" in activity else ()),
+        + services,
         leases,
         used,
         integration,
