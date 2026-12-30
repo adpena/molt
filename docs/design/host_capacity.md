@@ -274,12 +274,24 @@ thousands of tests): two gates of up to 9 files run together on this 18-CPU
 host, a 13-file gate holds 13 CPUs, and a 942-file gate asks for all 18 and
 waits for the class. Work that declares no
 demand (a consumer gate given explicit pytest arguments) waits until no grant is live
-and holds the class lock for its body, as the one slot did. A dead holder's
+and then holds the class lock for its body, as the one slot did. While it waits it
+holds its ticket only: a try's next batch may be ahead of it. A dead holder's
 grant is unlocked, and the first reader removes it. On 2026-11-15 the one
 slot let a 13-file gate hold the class for 69 minutes while 110- and 191-file
 gates waited 30-36 minutes per handoff; the same 13-file gate now holds 13 of
 18 CPUs. Strict arrival order keeps a large job from starving behind a stream
 of small ones (no backfill).
+
+A job with several batches can keep one place (`QueuePlace`). A try does; see
+[Farm priority](landing_queue.md#farm-priority). It reserves its next ticket before
+it drops its grant. An admission reads the grants first and the queue second,
+under the class lock, so it always sees one of the two.
+
+A try and development work never share a host, even with CPUs and memory free
+(`HostWorkClass.conflicts_with`). A job's kill limit is all memory free at its
+admission, so a second job can grow into what the first one was promised.
+Admission by capacity alone is the end state. It needs the kernel to hold each
+job to its own lease (slice 5 below). The class rule goes when that lands.
 
 Work the holder starts belongs to the holder's job. The holder exports
 `MOLT_HOST_WORK_SLOT_HELD` (the resolved slot directory) for its body, and a

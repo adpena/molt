@@ -33,7 +33,7 @@ from tools.proof_plan import CargoTargetAccess
 
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 import datetime as dt
@@ -71,7 +71,13 @@ if TYPE_CHECKING:
         CapacityShortfall,
         DiskCapacityProbe,
     )
-    from molt.host_capacity import Demand, HostBudget, HostWorkClass, Lease
+    from molt.host_capacity import (
+        Demand,
+        HostBudget,
+        HostWorkClass,
+        Lease,
+        QueuePlace,
+    )
     from tools.disk_guard import ReclaimResult
     from tools.proof_plan import ProofCommand, ToolchainPolicy
 
@@ -1873,15 +1879,22 @@ def _run_selected_phases(
                 raise
             failures.append(failure)
     _check_cancellation(runtime)
+    from molt.host_capacity import HostWorkClass, QueuePlace
+
+    # A try keeps its place from its first batch to its last. Postsubmit and
+    # worker proofs yield the host between their batches.
+    holds_place = _batch_work_class(runtime) is HostWorkClass.TRY_RUN
     try:
-        _run_heavy_batches(
-            heavy,
-            runtime,
-            gate_seconds,
-            host_limit,
-            keep_going,
-            [(o, g, pressure[o]) for o, g in light if o in pressure],
-        )
+        with QueuePlace() if holds_place else nullcontext() as place:
+            _run_heavy_batches(
+                heavy,
+                runtime,
+                gate_seconds,
+                host_limit,
+                keep_going,
+                [(o, g, pressure[o]) for o, g in light if o in pressure],
+                place,
+            )
     except GateAdmissionDeadline as exc:
         if not failures:
             raise
@@ -1911,6 +1924,19 @@ def _run_selected_phases(
         raise GateDeadline("\n".join(deadlines))
 
 
+def _batch_work_class(runtime: GateRuntime) -> HostWorkClass:
+    """The class of a batch that takes a share of the host."""
+    from molt.host_capacity import HostWorkClass
+
+    if runtime.try_run is not None:
+        return HostWorkClass.TRY_RUN
+    if runtime.work_class is not None:
+        return runtime.work_class
+    if runtime.mode is LandingMode.POSTSUBMIT:
+        return HostWorkClass.POSTSUBMIT
+    return HostWorkClass.DEVELOPMENT
+
+
 def _run_heavy_batches(
     heavy: list[tuple[int, SelectedGate]],
     runtime: GateRuntime,
@@ -1918,6 +1944,7 @@ def _run_heavy_batches(
     host_limit: Callable[[], int],
     keep_going: bool,
     initial_replays: list[tuple[int, SelectedGate, int]],
+    place: QueuePlace | None,
 ) -> None:
     from molt import host_capacity
 
@@ -1978,14 +2005,7 @@ def _run_heavy_batches(
             work=(
                 host_capacity.HostWorkClass.INTEGRATION
                 if demand is None
-                else host_capacity.HostWorkClass.TRY_RUN
-                if try_run
-                else runtime.work_class
-                or (
-                    host_capacity.HostWorkClass.POSTSUBMIT
-                    if postsubmit
-                    else host_capacity.HostWorkClass.DEVELOPMENT
-                )
+                else _batch_work_class(runtime)
             ),
             say=runtime.say,
             clock=try_run.clock if try_run else time.monotonic,
@@ -1997,6 +2017,7 @@ def _run_heavy_batches(
                 else None
             ),
             on_wait=lambda holder: runtime.report_phase(TryPhase.WAITING, holder),
+            place=place,
         ) as admission:
             runtime.report_phase(TryPhase.RUNNING, "")
             if try_run is not None and admission.waited_seconds >= 1:

@@ -14,10 +14,10 @@ import threading
 import time
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, BinaryIO, cast
+from typing import Any, BinaryIO, Self, cast
 
 from molt.host_process_policy import host_process_policy
 
@@ -912,6 +912,11 @@ def _holder(lock: Path) -> str:
         return "an unrecorded holder"
 
 
+def _holders(lock: Path) -> str:
+    """Every live share of ``lock``, else the holder of the whole class."""
+    return ", ".join(lease.holder for lease in _live_grants(lock)) or _holder(lock)
+
+
 def _take_ticket(
     queue: Path, rank: int, *, arrival_ns: int | None = None, cost_seconds: int = 0
 ) -> tuple[Path, BinaryIO]:
@@ -944,6 +949,48 @@ def _take_ticket(
 def _drop_ticket(ticket: Path, handle: BinaryIO) -> None:
     handle.close()
     ticket.unlink(missing_ok=True)
+
+
+@dataclass
+class QueuePlace:
+    """One job's place in the development queue, from its first grant to its last.
+
+    A job that releases its grant between its parts keeps its first arrival
+    time. It also queues for its next part before it releases the grant. So a
+    ticket that the first part was ahead of stays behind every later part.
+    With a new arrival for each part, a development run aged past a live try
+    and held the host for 12 minutes between two of its gates (2026-12-30).
+
+    The job's process owns the place. Closing it, or the process's death,
+    drops the ticket. A later arrival then takes its turn.
+    """
+
+    _arrival_ns: int | None = field(init=False, default=None)
+    _reserved: tuple[Path, BinaryIO] | None = field(init=False, default=None)
+
+    def take(self, queue: Path, rank: int) -> tuple[Path, BinaryIO]:
+        """The reserved ticket, or the job's first one."""
+        reserved, self._reserved = self._reserved, None
+        if reserved is not None:
+            return reserved
+        if self._arrival_ns is None:
+            self._arrival_ns = time.time_ns()
+        return _take_ticket(queue, rank, arrival_ns=self._arrival_ns)
+
+    def reserve(self, queue: Path, rank: int) -> None:
+        """Queue for the next part while the current grant is still live."""
+        self._reserved = self.take(queue, rank)
+
+    def close(self) -> None:
+        reserved, self._reserved = self._reserved, None
+        if reserved is not None:
+            _drop_ticket(*reserved)
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
 
 
 def _first_in_line(queue: Path, ticket: Path) -> bool:
@@ -1091,6 +1138,7 @@ def _acquire_share(
     work: HostWorkClass,
     check_wait: Callable[[], None] | None,
     on_wait: Callable[[str], None] | None,
+    place: QueuePlace | None,
 ) -> tuple[Lease, tuple[Path, BinaryIO]]:
     """Acquire a fitting lease under the development-class lock.
 
@@ -1101,7 +1149,11 @@ def _acquire_share(
     every other admission out, as the one slot did.
     """
     queue = lock.with_suffix(".queue")
-    ticket, ticket_handle = _take_ticket(queue, work.queue_rank)
+    ticket, ticket_handle = (
+        _take_ticket(queue, work.queue_rank)
+        if place is None
+        else place.take(queue, work.queue_rank)
+    )
     holder = f"{label} (pid {os.getpid()}, since {time.strftime('%H:%M:%S')})"
     try:
         started = reported = clock()
@@ -1117,25 +1169,24 @@ def _acquire_share(
                 handle = open(lock, "a+b")  # noqa: SIM115 - closed below
                 try:
                     if _try_exclusive(handle):
-                        verdict = admit(
-                            observed,
-                            demand,
-                            _live_grants(lock),
-                            holder=holder,
-                            work=work,
-                        )
-                        if isinstance(verdict, Lease):
-                            return verdict, _publish_grant(lock, verdict)
-                        refusal = verdict
+                        # Read the grants before the queue. A holder with more
+                        # parts reserves its ticket before it drops its grant
+                        # (``QueuePlace``), so this order sees one or the other.
+                        grants = _live_grants(lock)
+                        if _first_in_line(queue, ticket):
+                            verdict = admit(
+                                observed, demand, grants, holder=holder, work=work
+                            )
+                            if isinstance(verdict, Lease):
+                                return verdict, _publish_grant(lock, verdict)
+                            refusal = verdict
                 finally:
                     handle.close()
             now = clock()
             if first or now - reported >= _REPORT_SECONDS:
-                holders = [lease.holder for lease in _live_grants(lock)] or [
-                    _holder(lock)
-                ]
+                holders = _holders(lock)
                 if on_wait is not None:
-                    on_wait(", ".join(holders))
+                    on_wait(holders)
                 free = (
                     ""
                     if refusal is None
@@ -1145,7 +1196,7 @@ def _acquire_share(
                 say(
                     f"host-work: {label} ({demand.minimum_cpus or demand.cpus}-"
                     f"{demand.cpus} workers of {demand.bytes_per_cpu} bytes) waits "
-                    f"for {', '.join(holders)} on {queue} ({now - started:.0f} s{free})"
+                    f"for {holders} on {queue} ({now - started:.0f} s{free})"
                 )
                 reported, first = now, False
             time.sleep(_POLL_SECONDS)
@@ -1162,9 +1213,10 @@ def _acquire(
     check_wait: Callable[[], None] | None = None,
     on_wait: Callable[[str], None] | None = None,
 ) -> BinaryIO:
-    """Block until this process holds ``lock``; report the holder while waiting.
+    """Block until this process holds ``lock`` and no share of it is live.
 
-    Waiters are admitted in arrival order (a ticket queue beside the lock):
+    The head keeps its ticket, never the lock, while shares are live: a holder
+    of the lock would keep out a waiter whose place is ahead of it. Waiters are admitted in arrival order (a ticket queue beside the lock):
     a polling flock alone admits whoever polls first, so a waiter could
     starve; on 2026-11-14 a try run that had waited 21 minutes longer lost
     the slot to a newer one.
@@ -1175,12 +1227,17 @@ def _acquire(
     try:
         started = reported = clock()
         first = True
-        while not (_first_in_line(queue, ticket) and _try_exclusive(handle)):
+        while True:
+            if _first_in_line(queue, ticket) and _try_exclusive(handle):
+                # Grants before the queue, as in ``_acquire_share``.
+                if not _live_grants(lock) and _first_in_line(queue, ticket):
+                    break
+                _unlock(handle)
             if check_wait is not None:
                 check_wait()
             now = clock()
             if first or now - reported >= _REPORT_SECONDS:
-                holder = _holder(lock)
+                holder = _holders(lock)
                 if on_wait is not None:
                     on_wait(holder)
                 say(
@@ -1221,6 +1278,7 @@ def host_work_slot(
     observe_budget: Callable[[], HostBudget] | None = None,
     check_wait: Callable[[], None] | None = None,
     on_wait: Callable[[str], None] | None = None,
+    place: QueuePlace | None = None,
 ) -> Generator[HostWorkAdmission]:
     """Hold this host's heavy-work slot of the job's class for the body.
 
@@ -1242,7 +1300,10 @@ def host_work_slot(
     without one waits until no share is live and holds the class alone.
     A caller with a deadline may raise from ``check_wait`` to leave the queue.
     ``on_wait`` receives the holder's identity each time ``say`` reports it.
+    A job that takes several shares in turn passes the same ``place`` to each.
     """
+    if place is not None and demand is None:
+        raise ValueError("a queue place needs a declared demand")
     state_dir.mkdir(parents=True, exist_ok=True)
     slot = str(state_dir.resolve())
     if slot in _HELD_SLOTS or os.environ.get(HOST_WORK_HELD_ENV) == slot:
@@ -1273,11 +1334,6 @@ def host_work_slot(
                     _acquire(heavy, label, say, clock, rank, check_wait, on_wait),
                 )
             )
-            # The whole class: no share may stay live beside it.
-            while not integration and _live_grants(heavy):
-                if check_wait is not None:
-                    check_wait()
-                time.sleep(_POLL_SECONDS)
         else:
             lease, share = _acquire_share(
                 heavy,
@@ -1289,6 +1345,7 @@ def host_work_slot(
                 work,
                 check_wait,
                 on_wait,
+                place,
             )
         _HELD_SLOTS.add(slot)
         yield HostWorkAdmission(clock() - started, lease)
@@ -1296,9 +1353,13 @@ def host_work_slot(
         _HELD_SLOTS.discard(slot)
         if share is not None:
             path, handle = share
-            handle.close()
-            path.unlink(missing_ok=True)
-            path.with_suffix(".json").unlink(missing_ok=True)
+            try:
+                if place is not None:
+                    place.reserve(heavy.with_suffix(".queue"), work.queue_rank)
+            finally:
+                handle.close()
+                path.unlink(missing_ok=True)
+                path.with_suffix(".json").unlink(missing_ok=True)
         for lock, handle in reversed(held):
             _release(lock, handle)
 

@@ -14793,6 +14793,88 @@ def test_red_landing_runs_later_serial_gates_after_a_closed_deadline(
     assert _remote_main(work) == base
 
 
+@pytest.mark.skipif(os.name == "nt", reason="flock semantics per open description")
+@pytest.mark.parametrize("demand", ["host_capacity.Demand(1, 1)", "None"])
+@pytest.mark.usefixtures("ample_host_memory")
+def test_aged_development_work_never_runs_between_two_gates_of_a_try(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, demand: str
+) -> None:
+    """2026-12-30: a proof that waited behind one gate of a live try held the
+    host for 12 minutes before the try's next gate."""
+    from dataclasses import replace
+
+    from molt import host_capacity
+    from tests.process_guard_common import (
+        close_owned_test_process,
+        start_owned_test_process,
+    )
+
+    state = tmp_path / "host-work"
+    admitted = tmp_path / "development.txt"
+    development = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from molt import host_capacity\n"
+        "host_capacity._POLL_SECONDS = 0.02\n"
+        "with host_capacity.host_work_slot(Path(sys.argv[1]), label='proof',"
+        " work=host_capacity.HostWorkClass.DEVELOPMENT, say=lambda _: None,"
+        f" demand={demand}):\n"
+        "    Path(sys.argv[2]).write_text('ran', encoding='utf-8')\n"
+    )
+    first = SelectedGate(("cargo", "check"), ("cargo",))
+    second = SelectedGate(("cargo", "test"), ("cargo",))
+    children: list[subprocess.Popen[str]] = []
+    ran: list[str] = []
+    wall, aged = time.time_ns, 0
+    monkeypatch.delenv(host_capacity.HOST_WORK_HELD_ENV, raising=False)
+    monkeypatch.setattr(host_capacity, "host_work_dir", lambda _repo: state)
+    monkeypatch.setattr(host_capacity, "_POLL_SECONDS", 0.02)
+    monkeypatch.setattr(time, "time_ns", lambda: wall() + aged)
+
+    def run(
+        command: str | Sequence[str], *_args: object, **_kwargs: object
+    ) -> molt_dev_gates.GateOutcome:
+        nonlocal aged
+        assert not admitted.exists(), "development work ran before the try's last gate"
+        ran.append(command if isinstance(command, str) else shlex.join(command))
+        if not children:
+            children.append(
+                start_owned_test_process(
+                    [sys.executable, "-c", development, str(state), str(admitted)]
+                )
+            )
+            deadline = time.monotonic() + _HANG_BOUND_S
+            # It queues. Before the fix, work with no demand took the class lock.
+            while not (
+                list((state / "development.queue").glob("*.ticket"))
+                or (state / "development.holder").exists()
+            ):
+                assert children[0].poll() is None and time.monotonic() < deadline
+                time.sleep(0.02)
+            # This gate takes longer than the head start of a new try ticket.
+            aged = 400 * 1_000_000_000
+        return _gate_outcome(0, "", "")
+
+    gates = [first, second]
+    # The farm executor's runtime: its class names the try, not a clock.
+    runtime = replace(
+        _heavy_runtime(molt_dev_gates, tmp_path, gates, run),
+        work_class=host_capacity.HostWorkClass.TRY_RUN,
+        integration=False,
+        # Unequal memory puts each gate in a batch of its own.
+        observations={second: molt_dev_gates.GateObservation(20 << 30, None)},
+    )
+    try:
+        molt_dev_gates.run_selected_gates(gates, runtime, [], host_limit=lambda: 1)
+        assert len(ran) == 2
+        assert children[0].wait(timeout=_HANG_BOUND_S) == 0
+        assert admitted.exists()
+        assert not list(state.rglob("*.ticket"))
+    finally:
+        for child in children:
+            close_owned_test_process(child)
+
+
 def test_red_fast_try_run_releases_unadmitted_cargo_at_deadline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

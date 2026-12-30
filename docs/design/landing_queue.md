@@ -174,6 +174,19 @@ the largest one-worker phase, including live grants and reserved memory.
 Changed native comparisons use the same compiler demand as a corpus shard.
 If both arms cannot fit, the verdict owner replays the uncovered base gates
 on the same host after the candidate closes. Each batch still needs its own grant.
+
+A try has one place in the host's queue, from its first heavy gate to its last
+(`host_capacity.QueuePlace`). Every batch queues with the arrival time of the
+first one, and it queues before the preceding batch releases its grant. So
+work that arrived after the try never runs between two of its gates. The arm's
+executor owns the place. Its last gate, its failure or its death ends it.
+Development work then takes its turn. Work that arrived a head start earlier
+than the try still goes first, and the try records that time as wait.
+On 2026-12-30 each batch still took a new ticket. A proof waited six minutes
+behind one gate, so it was older than the new ticket's two-minute head start.
+It held the host for 12 minutes, and the landing charged them to the try's run
+budget. Postsubmit and worker proofs keep no place: they yield between batches.
+
 No new arrival can pass an older job after its priority window. A running
 job keeps its grant. The numbered lock budgets concurrent
 builds. The [host capacity transition table](host_capacity.md#farm-placement-and-admission)
