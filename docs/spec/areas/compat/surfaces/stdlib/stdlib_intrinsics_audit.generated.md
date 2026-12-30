@@ -19,9 +19,9 @@
 ## Progress Summary (Generated)
 - Total audited modules: `779`
 - `intrinsic-backed`: `16`
-- `intrinsic-partial`: `33`
+- `intrinsic-partial`: `35`
 - `intrinsic-support`: `0`
-- `python-compiled`: `730`
+- `python-compiled`: `728`
 - `stub`: `0`
 - `policy-gate`: `0`
 
@@ -93,6 +93,8 @@
 - `_compatibility_errors`
 - `_contextvars`
 - `_functools`
+- `_hashlib`
+- `_heapq`
 - `_imp`
 - `_intrinsics`
 - `_io`
@@ -143,8 +145,6 @@
 - `_elementtree`
 - `_frozen_importlib`
 - `_frozen_importlib_external`
-- `_hashlib`
-- `_heapq`
 - `_hmac`
 - `_ios_support`
 - `_lsprof`
