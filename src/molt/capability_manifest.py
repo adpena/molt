@@ -556,9 +556,7 @@ def validate_manifest(manifest: CapabilityManifest) -> list[str]:
             if cap == SOURCE_LINE_CAPABILITY
             else "has no effect"
         )
-        warnings.append(
-            f"capability {cap!r} is in deny but not in allow -- {effect}"
-        )
+        warnings.append(f"capability {cap!r} is in deny but not in allow -- {effect}")
 
     # Resource limits sanity
     rl = manifest.resources

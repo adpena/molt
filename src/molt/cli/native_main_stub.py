@@ -60,7 +60,9 @@ def _source_digests_snippet(source_digests: bytes) -> str:
         f"\n    {', '.join(map(str, source_digests[start : start + 16]))},"
         for start in range(0, len(source_digests), 16)
     )
-    return f"static const unsigned char {MODULE_SOURCE_DIGESTS_SYMBOL}[] = {{{rows}\n}};\n"
+    return (
+        f"static const unsigned char {MODULE_SOURCE_DIGESTS_SYMBOL}[] = {{{rows}\n}};\n"
+    )
 
 
 def _render_native_main_stub(
