@@ -683,7 +683,12 @@ class HostWorkClass(StrEnum):
 
     @property
     def queue_rank(self) -> int:
-        """Finite head start for both numbered slots and resource leases."""
+        """Head start in minutes for numbered slots and resource leases.
+
+        On a ``GUARD`` host the start is finite: older work ages past it. On a
+        ``CGROUP`` host a try also passes older waiting work (``try_passes``),
+        so only its service's own limit ends the wait of that work.
+        """
         return {
             HostWorkClass.INTEGRATION: 0,
             HostWorkClass.TRY_RUN: 0,
@@ -1295,7 +1300,12 @@ def tries_live(state_dir: Path) -> bool:
     return any(_live_claims(try_places(state_dir), "*.place"))
 
 
-def _waiting_tries(lock: Path, grants: Sequence[Lease]) -> list[Demand]:
+class WaitingTry(NamedTuple):
+    arrival_ns: int
+    demand: Demand
+
+
+def _waiting_tries(lock: Path, grants: Sequence[Lease]) -> list[WaitingTry]:
     """The full demand of each try that lives here and holds no lease.
 
     A ticket states what its next part needs. A place covers the rest of the
@@ -1303,20 +1313,20 @@ def _waiting_tries(lock: Path, grants: Sequence[Lease]) -> list[Demand]:
     The caller holds ``lock`` and read ``grants`` under it.
     """
     tickets = [
-        (arrival, demand)
+        WaitingTry(arrival, demand)
         for arrival, work, demand in _live_claims(
             lock.with_suffix(".queue"), "*.ticket"
         )
         if work is HostWorkClass.TRY_RUN
     ]
-    present = {arrival for arrival, _ in tickets}
+    present = {waiting.arrival_ns for waiting in tickets}
     present.update(lease.arrival_ns for lease in grants if lease.arrival_ns is not None)
     places = {
-        arrival: demand
+        arrival: WaitingTry(arrival, demand)
         for arrival, _, demand in _live_claims(try_places(lock.parent), "*.place")
         if arrival not in present
     }
-    return [*(demand for _, demand in tickets), *places.values()]
+    return [*tickets, *places.values()]
 
 
 def _reserved(
@@ -1324,11 +1334,23 @@ def _reserved(
     enforcement: MemoryEnforcement,
     work: HostWorkClass,
     grants: Sequence[Lease],
-) -> list[Demand]:
+) -> list[WaitingTry]:
     """The room that ``work`` must leave: a try leaves none for another."""
     if enforcement is MemoryEnforcement.GUARD or work is HostWorkClass.TRY_RUN:
         return []
     return _waiting_tries(lock, grants)
+
+
+def _kept_for(tries: Sequence[WaitingTry]) -> str:
+    """What a wait line says of the room that ``work`` leaves."""
+    if not tries:
+        return ""
+    since = ", ".join(
+        f"{time.strftime('%H:%M:%S', time.localtime(waiting.arrival_ns / 1e9))} "
+        f"({waiting.demand.cpus} CPUs)"
+        for waiting in sorted(tries)
+    )
+    return f" and {len(tries)} waiting tries, here since {since}"
 
 
 @contextmanager
@@ -1360,12 +1382,11 @@ def development_window(
             Demand(1, max(1, minimum_memory)),
             held,
             work=work,
-            reserved=reserved,
+            reserved=[waiting.demand for waiting in reserved],
         )
         if isinstance(verdict, Refusal):
             peers = ", ".join(peer.holder for peer in held) or "host pressure"
-            if reserved:
-                peers += f" and {len(reserved)} waiting tries"
+            peers += _kept_for(reserved)
             yield f"{lock.with_suffix('.queue')} blocked by {peers} ({verdict.free_cpus} CPUs, {verdict.free_memory_bytes} bytes free)"
             return
         yield None
@@ -1531,7 +1552,12 @@ def _acquire_share(
                                 grants,
                                 holder=f"{label} (pid {os.getpid()}, since {since})",
                                 work=work,
-                                reserved=_reserved(lock, enforcement, work, grants),
+                                reserved=[
+                                    waiting.demand
+                                    for waiting in _reserved(
+                                        lock, enforcement, work, grants
+                                    )
+                                ],
                             )
                             if isinstance(verdict, Lease):
                                 return _hold(lock, verdict, place, custody)
@@ -1540,7 +1566,10 @@ def _acquire_share(
                     handle.close()
             now = clock()
             if first or now - reported >= _REPORT_SECONDS:
-                holders = _holders(lock)
+                grants = _live_grants(lock)
+                holders = _holders(lock) + _kept_for(
+                    _reserved(lock, enforcement, work, grants)
+                )
                 if on_wait is not None:
                     on_wait(holders)
                 free = (

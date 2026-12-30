@@ -248,8 +248,9 @@ first: on 2026-11-14 a try run that had waited 21 minutes longer lost the
 slot to a newer one. A try run gets a finite head start over other work
 (`HostWorkClass.TRY_RUN`): the same adjusted arrival orders each
 [resource and build queue](landing_queue.md). Postsubmit and consumer
-gates can yield between batches, never mid-gate. A later try run cannot
-pass postsubmit after one minute. On
+gates can yield between batches, never mid-gate. On a `guard` host a later try
+run cannot pass postsubmit after one minute. On a `cgroup` host a try passes
+all waiting development work ([Order](#kernel-held-grants-slice-5)). On
 2026-12-07 a landing's try run waited 568 s for postsubmit and two consumer
 gates, and one 27-file gate took 562.7 s beside them against 72.5 s in
 postsubmit. The operating system releases every lock when its holder dies.
@@ -280,7 +281,9 @@ grant is unlocked, and the first reader removes it. On 2026-11-15 the one
 slot let a 13-file gate hold the class for 69 minutes while 110- and 191-file
 gates waited 30-36 minutes per handoff; the same 13-file gate now holds 13 of
 18 CPUs. Strict arrival order keeps a large job from starving behind a stream
-of small ones (no backfill).
+of small ones (no backfill). On a `cgroup` host that does not hold against
+tries: a stream of them can starve a large development job
+([Not held by the kernel yet](#kernel-held-grants-slice-5)).
 
 A job with several batches can keep one place (`QueuePlace`). A try keeps it
 through its base replay; see
@@ -678,6 +681,13 @@ takes from them, on each run.
   read-only checks of a post-submit run, which take no lease. The inventory
   refuses `cgroup` for a host that takes either.
 - CPU, beyond the kernel's equal shares, and disk.
+- The wait of development work behind tries. Tries go first, whatever their
+  arrival, and each living try keeps room for its full demand. One try ends
+  within its two bounds, 5,400 s of run and 10,800 s of wait. A stream of tries
+  has no bound. A direct cell that needs all 12 CPUs can then wait until the
+  service limit of 12 hours (`ORPHANED_RUN_AGE`, the unit's `RuntimeMaxSec`)
+  ends its run. No shorter bound exists. The wait line, every 60 s, and the
+  run's phase record name each waiting try, its arrival and its CPUs.
 
 ### Open, not measured, and decided against
 
