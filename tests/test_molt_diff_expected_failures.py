@@ -9,7 +9,8 @@ import queue
 import subprocess
 import sys
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from typing import NoReturn
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -978,10 +979,10 @@ def test_batch_compile_server_ping_failure_closes_the_unpublished_client(
             self,
             op: str,
             *,
-            params=None,
-            env_overrides=None,
+            params: Mapping[str, object] | None = None,
+            env_overrides: Mapping[str, str] | None = None,
             timeout: float,
-            deadline_clock,
+            deadline_clock: Callable[[], float] | None,
         ) -> dict[str, object]:
             events.append(("request", timeout))
             assert op == "ping"
@@ -1027,7 +1028,13 @@ def test_batch_singleton_keeps_selected_interpreter_and_budget(monkeypatch, mode
             starts.append(molt_cli_python)
             self.child_process = SimpleNamespace(command=(molt_cli_python,))
 
-        def request(self, op, *, timeout, deadline_clock):
+        def request(
+            self,
+            op: str,
+            *,
+            timeout: float,
+            deadline_clock: Callable[[], float] | None,
+        ) -> dict[str, object]:
             requests.append(op)
             assert op == "ping"
             return {"ok": True, "pong": True}
@@ -1095,10 +1102,10 @@ def test_run_batch_compile_build_preserves_selected_request_context(
             self,
             op: str,
             *,
-            params=None,
-            env_overrides=None,
+            params: Mapping[str, object] | None = None,
+            env_overrides: Mapping[str, str] | None = None,
             timeout: float,
-            deadline_clock,
+            deadline_clock: Callable[[], float] | None,
         ) -> dict[str, object]:
             assert op == "build"
             assert isinstance(params, dict)
@@ -1174,10 +1181,10 @@ def test_run_batch_compile_build_preserves_first_startup_error(
             self,
             op: str,
             *,
-            params=None,
-            env_overrides=None,
+            params: Mapping[str, object] | None = None,
+            env_overrides: Mapping[str, str] | None = None,
             timeout: float,
-            deadline_clock,
+            deadline_clock: Callable[[], float] | None,
         ) -> dict[str, object]:
             requests.append(op)
             assert op == "build"
@@ -1236,10 +1243,10 @@ def test_run_batch_compile_build_timeout_is_terminal_and_force_closes_server(
             self,
             op: str,
             *,
-            params=None,
-            env_overrides=None,
+            params: Mapping[str, object] | None = None,
+            env_overrides: Mapping[str, str] | None = None,
             timeout: float,
-            deadline_clock,
+            deadline_clock: Callable[[], float] | None,
         ) -> dict[str, object]:
             nonlocal requests
             requests += 1
@@ -1308,8 +1315,14 @@ def test_run_molt_preserves_selected_batch_failure_without_subprocess_fallback(
                 raise original_error
 
         def request(
-            self, op, *, params=None, env_overrides=None, timeout, deadline_clock
-        ):
+            self,
+            op: str,
+            *,
+            params: Mapping[str, object] | None = None,
+            env_overrides: Mapping[str, str] | None = None,
+            timeout: float,
+            deadline_clock: Callable[[], float] | None,
+        ) -> dict[str, object]:
             requests.append(op)
             assert timeout == 9.0
             if op == "ping":
@@ -2547,7 +2560,15 @@ def test_batch_startup_and_request_share_one_item_budget(
     calls = []
 
     class Client:
-        def request(self, op, *, params, env_overrides, timeout, deadline_clock):
+        def request(
+            self,
+            op: str,
+            *,
+            params: Mapping[str, object] | None = None,
+            env_overrides: Mapping[str, str] | None = None,
+            timeout: float,
+            deadline_clock: Callable[[], float] | None,
+        ) -> NoReturn:
             calls.append((op, timeout))
             clock.now = 6.0
             raise TimeoutError("batch request exhausted its admitted deadline")

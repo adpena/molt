@@ -15,7 +15,9 @@ import threading
 import weakref
 import time
 from pathlib import Path
+from collections.abc import Callable, Mapping
 from types import SimpleNamespace
+from typing import NoReturn
 
 import pytest
 
@@ -1440,7 +1442,14 @@ def test_a_test_import_path_reaches_the_native_build_under_an_execution_context(
 
     seen = {}
 
-    def build(command, *, env, timeout, time_path, deadline_clock):
+    def build(
+        command: list[str],
+        *,
+        env: Mapping[str, str],
+        timeout: float | None,
+        time_path: Path | None,
+        deadline_clock: Callable[[], float] | None,
+    ) -> NoReturn:
         seen.update(env)
         raise BuildStarted
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from molt.target_python import _parse_target_python_version
 
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 import importlib.util
 import os
@@ -20,7 +21,7 @@ from tests.process_guard_common import (
     install_module_view,
     install_thread_module_view,
 )
-from tools import resource_pressure
+from tools import harness_memory_guard, resource_pressure
 from tools.compat.backends import BackendExecutionContext, ItemBudget
 
 # These tests fake process data the session sentinel also reads, and resolve
@@ -1116,8 +1117,14 @@ def test_batch_suite_trip_uses_submitted_request_custody_before_shutdown(
     class Client:
         # Same keyword boundary as BatchCompileServerClient.request.
         def request(
-            self, op, *, params=None, env_overrides=None, timeout, deadline_clock
-        ):
+            self,
+            op: str,
+            *,
+            params: Mapping[str, object] | None = None,
+            env_overrides: Mapping[str, str] | None = None,
+            timeout: float,
+            deadline_clock: Callable[[], float] | None,
+        ) -> BatchCompileResponse:
             requests.append(op)
             submitted_environments.append(env_overrides)
             if case == "malformed":
@@ -1598,7 +1605,14 @@ def test_native_resource_evidence_survives_build_and_run(
         lambda **k: module.compat_backends.BackendResult.from_process(result("build")),
     )
 
-    def run(command, *, env, timeout, time_path, deadline_clock):
+    def run(
+        command: list[str],
+        *,
+        env: Mapping[str, str],
+        timeout: float | None,
+        time_path: Path | None,
+        deadline_clock: Callable[[], float] | None,
+    ) -> harness_memory_guard.GuardedCompletedProcess:
         active_phase = "build" if "molt.cli" in command else "run"
         if active_phase == "build":
             assert command[0] == selected
@@ -1787,7 +1801,14 @@ def test_native_build_runs_inside_the_frontend_image_and_the_guest_does_not(
     }
     seen = {}
 
-    def run(command, *, env, timeout, time_path, deadline_clock):
+    def run(
+        command: list[str],
+        *,
+        env: Mapping[str, str],
+        timeout: float | None,
+        time_path: Path | None,
+        deadline_clock: Callable[[], float] | None,
+    ) -> harness_memory_guard.GuardedCompletedProcess:
         phase = "build" if "molt.cli" in command else "run"
         seen[phase] = dict(env)
         if phase == "build":
