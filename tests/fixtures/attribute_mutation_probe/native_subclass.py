@@ -6,11 +6,13 @@ import functools
 import gc
 import pickle
 import weakref
+from collections.abc import Callable
+from typing import Any
 
 import attribute_mutation_probe as probe
 
 
-def outcome(action):
+def outcome(action: Callable[[], object]) -> object:
     try:
         return action()
     except Exception as error:
@@ -27,7 +29,7 @@ class Slotted(probe.Plain):
 
 
 class Arguments(probe.Probe):
-    def __new__(cls, *args):
+    def __new__(cls, *args: object):
         self = super().__new__(cls)
         self.args = args
         return self
@@ -48,7 +50,7 @@ class Reduced(probe.Probe):
         return Reduced, (), {"reduced": True}
 
 
-def state(value):
+def state(value: Any) -> tuple[object, ...]:
     return type(value).__name__, value.__dict__, getattr(value, "s", None)
 
 
@@ -73,39 +75,39 @@ print("many", {type(value) for value in many} == {Arguments}, many[7].args)
 
 # Binary operators, reflected and in place, and comparisons.
 class Operators(probe.Plain):
-    def __add__(self, other):
+    def __add__(self, other: object):
         return "add", other
 
-    def __radd__(self, other):
+    def __radd__(self, other: object):
         return "radd", other
 
-    def __iadd__(self, other):
+    def __iadd__(self, other: object):
         self.total = other
         return self
 
-    def __mul__(self, other):
+    def __mul__(self, other: object):
         return NotImplemented
 
-    def __pow__(self, other, modulus=None):
+    def __pow__(self, other: object, modulus: object = None):
         return "pow", other, modulus
 
-    def __rpow__(self, other):
+    def __rpow__(self, other: object):
         return "rpow", other
 
-    def __matmul__(self, other):
+    def __matmul__(self, other: object):
         return "matmul", other
 
-    def __eq__(self, other):
+    def __eq__(self, other: object):
         return other == "same"
 
-    def __lt__(self, other):
+    def __lt__(self, other: object):
         return "lt"
 
     __hash__ = None
 
 
 class Derived(Operators):
-    def __radd__(self, other):
+    def __radd__(self, other: object):
         return "derived radd"
 
 
@@ -124,15 +126,15 @@ class NumberChild(probe.Number):
 
 
 class JoinedChild(probe.Joined):
-    def __radd__(self, other):
+    def __radd__(self, other: object):
         return "joined radd"
 
 
 class Right:
-    def __radd__(self, other):
+    def __radd__(self, other: object):
         return "right radd"
 
-    def __rmul__(self, other):
+    def __rmul__(self, other: object):
         return "right rmul"
 
 
@@ -165,7 +167,7 @@ print("getstate", default.__getstate__())
 
 # A single dispatch reads the class of its first argument.
 @functools.singledispatch
-def dispatched(value):
+def dispatched(value: object) -> str:
     return "default"
 
 
