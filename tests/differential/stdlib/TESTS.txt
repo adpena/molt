@@ -14,6 +14,7 @@ tests/differential/stdlib/_io_base_defaults.py
 tests/differential/stdlib/_io_provider_names.py
 tests/differential/stdlib/_opcode_basic.py
 tests/differential/stdlib/_tokenize_iterator.py
+tests/differential/stdlib/_tokenize_random_sources.py
 tests/differential/stdlib/_tokenize_tokens.py
 tests/differential/stdlib/_tokenize_warnings.py
 tests/differential/stdlib/_typing_types.py
