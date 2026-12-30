@@ -4040,6 +4040,17 @@ fn image_hook_asks_the_exact_spelling() {
     assert!(names("/other").is_empty() && names("/__molt__").is_empty() && names("/").is_empty());
     assert!(registry.package_at("C:\\site\\pkg").is_some());
     crate::with_gil_entry_nopanic!(py, {
+        // The file that a finder names keeps the spelling of its entry. No
+        // disk has this one, so the spelling alone must find the body.
+        for path in [
+            "/__molt__/stdlib/json/decoder.py",
+            "/__molt__/./stdlib/json/./decoder.py",
+        ] {
+            assert_eq!(
+                registry.source_at(py, path, "json.decoder"),
+                Ok(Some("json.decoder"))
+            );
+        }
         let windows = "C:/site\\\\pkg\\";
         assert_eq!(
             image_directory(py, &registry, windows, ImportRootFlavor::Windows),
@@ -4113,7 +4124,10 @@ fn image_finder_hides_a_package_of_another_version() {
                     py,
                     &registry,
                     none_bits(),
-                    "/__molt__/stdlib",
+                    &crate::builtins::platform::Directory {
+                        path: "/__molt__/stdlib".to_owned(),
+                        rows: "/__molt__/stdlib".to_owned(),
+                    },
                     name,
                     none_bits(),
                 )

@@ -1078,6 +1078,8 @@ one each time. It keeps an entry whose finder is the image finder. The test is
 - The two agree by construction: one native function gives the names of a directory, and `find_spec`
   asks it for one name. On a machine without the directory, both give the rows alone. A refused read
   gives the rows alone too, as `FileFinder` treats an unreadable directory.
+- The rows have the spelling of the build. An origin or a portion starts with the `path` of the finder,
+  as in CPython, so `d/.` gives `d/./plain.py`. The loader finds the body by the plain spelling.
 - A directory below `/__molt__` is on no disk. There the finder never looks at the disk.
 - The finder keeps `path` and the two caches of `FileFinder`: the change time of the directory and the
   names in it. So a miss costs one `stat`, and a listing only after a change. `invalidate_caches()`

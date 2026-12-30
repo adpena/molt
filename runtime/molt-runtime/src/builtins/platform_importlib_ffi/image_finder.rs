@@ -13,7 +13,7 @@ use super::*;
 use crate::BuiltinExc;
 use crate::builtins::exceptions::ExceptionValue;
 use crate::builtins::module_table::{ModuleRegistry, PlacementKind, module_registry};
-use crate::builtins::types::{compiled_module_spec, program_sees};
+use crate::builtins::types::{compiled_module_spec_at, program_sees};
 
 fn child_path(directory: &str, name: &str) -> String {
     let separator = if directory.starts_with('/') {
@@ -28,17 +28,25 @@ fn child_path(directory: &str, name: &str) -> String {
     }
 }
 
+fn is_separator(unit: char, flavor: ImportRootFlavor) -> bool {
+    unit == '/' || flavor == ImportRootFlavor::Windows && unit == '\\'
+}
+
+/// `path` without the separators at its end, as the pinned `_path_join` takes
+/// a directory.
+fn without_end(path: &str, flavor: ImportRootFlavor) -> &str {
+    path.trim_end_matches(|unit| is_separator(unit, flavor))
+}
+
 /// `path` without trailing separators, doubled ones and `.` parts. They name
 /// the same directory. A `..` part stays: a link can change its meaning.
 fn plain_spelling(path: &str, flavor: ImportRootFlavor) -> String {
-    let is_separator =
-        |unit: char| unit == '/' || flavor == ImportRootFlavor::Windows && unit == '\\';
     let separator = if flavor == ImportRootFlavor::Windows && !path.starts_with('/') {
         '\\'
     } else {
         '/'
     };
-    let rest = path.trim_start_matches(is_separator);
+    let rest = path.trim_start_matches(|unit| is_separator(unit, flavor));
     // Two leading separators can name another root, on each system.
     let leading = match path.len() - rest.len() {
         0 => 0,
@@ -47,7 +55,7 @@ fn plain_spelling(path: &str, flavor: ImportRootFlavor) -> String {
     };
     let mut plain = String::from(separator).repeat(leading);
     for part in rest
-        .split(is_separator)
+        .split(|unit| is_separator(unit, flavor))
         .filter(|part| !part.is_empty() && *part != ".")
     {
         if plain.len() > leading {
@@ -56,6 +64,11 @@ fn plain_spelling(path: &str, flavor: ImportRootFlavor) -> String {
         plain.push_str(part);
     }
     plain
+}
+
+/// The spelling that the build can have for the file `path`.
+pub(crate) fn plain_path(path: &str) -> String {
+    plain_spelling(path, ImportRootFlavor::for_target())
 }
 
 /// The spelling of the build for `directory`. The exact question comes first:
@@ -101,11 +114,15 @@ pub(crate) fn image_directory(
     let Some(current) = string_obj_to_owned(obj_from_bits(current.bits())) else {
         return Ok(None);
     };
-    let absolute = if matches!(path, "" | ".") {
+    // The pinned `_path_abspath` drops one `./` at the start.
+    let below = path
+        .strip_prefix('.')
+        .and_then(|rest| rest.strip_prefix(|unit| is_separator(unit, flavor)))
+        .unwrap_or(path);
+    let absolute = if path == "." || without_end(below, flavor).is_empty() {
         current
     } else {
-        // The pinned `_path_join` drops the separators at the end.
-        child_path(&current, path.trim_end_matches(bootstrap_path_sep()))
+        child_path(&current, without_end(below, flavor))
     };
     Ok(spelling_of_rows(registry, &absolute, flavor).map(|_| absolute))
 }
@@ -190,13 +207,36 @@ pub(crate) fn on_disk(
     truth(py, held.bits())
 }
 
-/// The directory of `finder`, as the rows spell it.
-fn directory_of(py: &PyToken<'_>, finder: u64) -> Result<String, u64> {
-    let path = attribute(py, finder, crate::NameId::Path)?;
-    let path = string_arg_from_bits(py, path.bits(), "path")?;
-    let rows = module_registry()
-        .and_then(|registry| spelling_of_rows(registry, &path, ImportRootFlavor::for_target()));
-    Ok(rows.unwrap_or(path))
+/// The directory of a finder in its two spellings.
+pub(crate) struct Directory {
+    /// The `path` of the finder. A spec that it gives starts with this.
+    pub(crate) path: String,
+    /// The spelling of the build, which the rows have.
+    pub(crate) rows: String,
+}
+
+impl Directory {
+    fn of(py: &PyToken<'_>, finder: u64) -> Result<Self, u64> {
+        let path = attribute(py, finder, crate::NameId::Path)?;
+        let path = string_arg_from_bits(py, path.bits(), "path")?;
+        let rows = module_registry()
+            .and_then(|registry| spelling_of_rows(registry, &path, ImportRootFlavor::for_target()))
+            .unwrap_or_else(|| path.clone());
+        Ok(Self { path, rows })
+    }
+
+    /// `below`, a path that starts with the spelling of the build, as the
+    /// pinned `FileFinder` makes it from its own `path`.
+    pub(crate) fn respell(&self, below: &str) -> String {
+        let flavor = ImportRootFlavor::for_target();
+        match below.strip_prefix(self.rows.as_str()) {
+            Some(rest) if self.path != self.rows => child_path(
+                without_end(&self.path, flavor),
+                rest.trim_start_matches(|unit| is_separator(unit, flavor)),
+            ),
+            _ => below.to_owned(),
+        }
+    }
 }
 
 /// Whether the program has the class that reads files. Without it the disk
@@ -232,10 +272,11 @@ pub(crate) fn find_in_image(
     py: &PyToken<'_>,
     registry: &ModuleRegistry,
     finder: u64,
-    directory: &str,
+    place: &Directory,
     fullname: u64,
     target: u64,
 ) -> Result<u64, u64> {
+    let directory = place.rows.as_str();
     let name = string_arg_from_bits(py, fullname, "module name")?;
     let tail = name.rsplit('.').next().unwrap_or(&name);
     let file = if tail == crate::NameId::DunderInit.as_str() {
@@ -253,13 +294,17 @@ pub(crate) fn find_in_image(
             .map(|(_, row)| row)
     };
     if let Some(row) = file.filter(|row| program_sees(py, row)) {
-        let spec = checked(py, compiled_module_spec(py, fullname, &name, row))?;
+        let origin = place.respell(row.origin);
+        let spec = checked(
+            py,
+            compiled_module_spec_at(py, fullname, &name, row, &origin),
+        )?;
         return Ok(spec.into_bits());
     }
     if has_disk_finder(registry) && !registry.is_logical(directory) {
         // FileFinder decides what the file is.
         if on_disk(py, finder, directory, tail)? {
-            let path = ExceptionValue::adopt(py, alloc_str_bits(py, directory)?);
+            let path = ExceptionValue::adopt(py, alloc_str_bits(py, &place.path)?);
             let finder = disk_finder(py, path.bits())?;
             let find_spec = attribute(py, finder.bits(), crate::NameId::FindSpec)?;
             let spec = checked(py, unsafe {
@@ -280,7 +325,7 @@ pub(crate) fn find_in_image(
     if !holds_rows {
         return Ok(none_bits());
     }
-    let base = ExceptionValue::adopt(py, alloc_str_bits(py, &base)?);
+    let base = ExceptionValue::adopt(py, alloc_str_bits(py, &place.respell(&base))?);
     namespace_spec(py, fullname, &[base.bits()])
 }
 
@@ -415,7 +460,7 @@ fn owned_list(py: &PyToken<'_>, values: &[ExceptionValue<'_, '_>]) -> Result<u64
 /// `pkgutil` lists a directory through this method. A plain directory is not a
 /// module, and neither is the file of the package itself.
 fn iter_modules(py: &PyToken<'_>, finder: u64, prefix: u64) -> Result<u64, u64> {
-    let directory = directory_of(py, finder)?;
+    let directory = Directory::of(py, finder)?.rows;
     let prefix = if is_none(prefix) {
         String::new()
     } else {
@@ -455,7 +500,7 @@ fn discover(py: &PyToken<'_>, finder: u64, parent: u64) -> Result<u64, u64> {
 
 /// Each name that the directory of `finder` holds, once.
 fn find_children(py: &PyToken<'_>, finder: u64) -> Result<u64, u64> {
-    let directory = directory_of(py, finder)?;
+    let directory = Directory::of(py, finder)?.rows;
     let mut seen = HashSet::new();
     let mut names = Vec::new();
     for child in children(py, &directory)? {
@@ -472,7 +517,7 @@ pub(super) fn find_spec(
     fullname: u64,
     target: u64,
 ) -> Result<u64, u64> {
-    let directory = directory_of(py, finder)?;
+    let directory = Directory::of(py, finder)?;
     match module_registry() {
         Some(registry) => find_in_image(py, registry, finder, &directory, fullname, target),
         None => Ok(none_bits()),

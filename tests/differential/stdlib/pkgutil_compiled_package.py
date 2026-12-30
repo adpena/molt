@@ -68,6 +68,25 @@ for spelling in ("", "." + os.sep, os.sep + "." + os.sep):
     attempt("other spelling")
     listed = [info.name for info in pkgutil.iter_modules(package.__path__)]
     print(listed, pkgutil.get_importer(package.__path__[0]).path == package.__path__[0])
+
+# A spec starts with the path of its finder, less the separators at its end.
+here = os.path.dirname(path[0])
+for end in ("", os.sep, os.sep * 2, os.sep + ".", os.sep + "." + os.sep):
+    for child in (package.__name__, "importlib_path_identity_ns"):
+        spec = machinery.PathFinder.find_spec(child, [here + end])
+        places = [place.removeprefix(here) for place in spec.submodule_search_locations]
+        print(repr(end), spec.origin and spec.origin.removeprefix(here), places)
+    if spec.origin is None:
+        inner = machinery.PathFinder.find_spec(child + ".child", spec.submodule_search_locations)
+        print("  child", inner.origin.removeprefix(here), inner.loader.path == inner.origin)
+relative = os.path.relpath(path[0])
+for entry in (relative, os.curdir + os.sep + relative + os.sep, relative + os.sep + "."):
+    spec = machinery.PathFinder.find_spec(name, [entry])
+    print("relative", spec.origin == os.path.join(os.getcwd(), relative, "plain.py"))
+package.__path__ = [path[0] + os.sep + "."]
+module = sys.modules.pop(name)
+print("file", importlib.import_module(name).__file__.removeprefix(path[0]))
+sys.modules[name] = package.plain = module
 package.__path__ = path
 sys.path_hooks.clear()
 sys.path_importer_cache.clear()

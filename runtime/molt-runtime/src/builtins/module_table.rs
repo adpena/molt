@@ -353,8 +353,9 @@ impl ModuleRegistry {
 
     /// The module whose body the build compiled from the file `path`. `name`
     /// comes first: two rows can share a file (`__main__` and its module).
-    /// Another spelling of the path names the same file when the file identity
-    /// is the same. A program without `fs.read` compares the spelling only.
+    /// A finder keeps the spelling of its entry, so the plain spelling decides
+    /// and no file is needed. Any other path names the same file when the file
+    /// identity is the same, which a program without `fs.read` cannot ask.
     pub(crate) fn source_at(
         &self,
         py: &PyToken<'_>,
@@ -374,7 +375,10 @@ impl ModuleRegistry {
                     .contains(RegistryFlag::HasLocation)
                     && !self.is_builtin(id)
             });
-        if let Some(id) = compiled.clone().find(|&id| self.origin_of(id) == path) {
+        let spelled = |path: &str| compiled.clone().find(|&id| self.origin_of(id) == path);
+        if let Some(id) =
+            spelled(path).or_else(|| spelled(&crate::builtins::platform::plain_path(path)))
+        {
             return Ok(Some(self.name_of(id)));
         }
         let file = std::path::Path::new(path);

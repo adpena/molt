@@ -462,12 +462,23 @@ pub(crate) fn compiled_module_spec(
     name: &str,
     metadata: crate::builtins::module_table::CompiledModuleSpec,
 ) -> u64 {
+    let origin = metadata.origin;
+    compiled_module_spec_at(py, fullname_bits, name, metadata, origin)
+}
+
+/// The same spec from a finder that spells the file of the row `origin`.
+pub(crate) fn compiled_module_spec_at(
+    py: &PyToken<'_>,
+    fullname_bits: u64,
+    name: &str,
+    metadata: crate::builtins::module_table::CompiledModuleSpec,
+    origin: &str,
+) -> u64 {
     crate::with_attached_entry_nopanic!(py, py, {
         if metadata.is_builtin {
             return super::builtin_module_spec(py, fullname_bits)
                 .unwrap_or_else(|| MoltObject::none().bits());
         }
-        let origin = metadata.origin;
         let is_package = metadata.is_package;
         let origin_ptr = alloc_string(py, origin.as_bytes());
         if origin_ptr.is_null() {

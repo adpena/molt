@@ -59,8 +59,11 @@ pub use bootstrap_loader::{
     molt_sys_bootstrap_stdlib_root, molt_traceback_exception_suppress_context,
 };
 pub use find_spec::molt_importlib_find_spec;
+pub(crate) use image_finder::plain_path;
 #[cfg(test)]
-pub(crate) use image_finder::{find_in_image, image_directory, image_finder_of, on_disk};
+pub(crate) use image_finder::{
+    Directory, find_in_image, image_directory, image_finder_of, on_disk,
+};
 pub use image_finder::{
     molt_importlib_image_finder_discover, molt_importlib_image_finder_find_children,
     molt_importlib_image_finder_find_spec, molt_importlib_image_finder_invalidate_caches,
