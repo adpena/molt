@@ -524,7 +524,8 @@ const BLAKE2S: Blake2Variant = Blake2Variant {
     key: 32,
     salt: 8,
     person: 8,
-    node_offset: 0xffff_ffff_ffff,
+    // The parameter block of BLAKE2s has six bytes for it.
+    node_offset: (1 << (6 * u8::BITS)) - 1,
 };
 
 /// An error text that 3.15 changed.
