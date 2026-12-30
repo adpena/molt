@@ -127,7 +127,9 @@ fn platform_test_path(parts: &[&str]) -> String {
     } else {
         "/tmp".to_string()
     };
-    molt_runtime_platform::path_text::path_join_many_text(path, parts, sep)
+    parts
+        .iter()
+        .fold(path, |path, part| path_join_text(path, part, sep))
 }
 
 #[test]

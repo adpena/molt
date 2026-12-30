@@ -57,14 +57,6 @@ pub fn split_zip_archive_path(path: &str) -> Option<(String, String)> {
     Some((archive, remainder))
 }
 
-pub fn zip_entry_join(prefix: &str, rel: &str) -> String {
-    if prefix.is_empty() {
-        rel.to_string()
-    } else {
-        format!("{prefix}/{rel}")
-    }
-}
-
 pub fn importlib_metadata_normalize_name(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     let mut prev_sep = false;
