@@ -1074,6 +1074,64 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn contraction_preserves_both_histories_and_resolves_moved_targets() {
+        use crate::flow::solve::COPY;
+        let mut program = Program("");
+        let mut solver = Solver::new(&mut program, &[], SolveOptions::default());
+        let [left, right, last, alias, sink, other] = std::array::from_fn(|_| solver.value());
+        let earlier: [u32; 3] = std::array::from_fn(|_| solver.value());
+        let later: [u32; 6] = std::array::from_fn(|_| solver.value());
+        let [a, b] =
+            std::array::from_fn(|_| solver.object(Kind::Container, solver.words.object, NONE));
+        for (value, object) in [(left, a), (right, b)] {
+            solver.add(value, object);
+            solver.sets.take_delta(value, &mut Vec::new());
+        }
+        for dst in earlier {
+            solver.edge(left, dst, COPY);
+        }
+        for dst in [alias, other, left] {
+            solver.edge(right, dst, COPY);
+        }
+        for dst in later {
+            solver.edge(last, dst, COPY);
+        }
+        // The old right row contains the raw alias. The admission key
+        // for the moved edge is sink. Its self edge still needs catch-up.
+        solver.merge(sink, alias);
+        solver.merge(left, right);
+        assert_eq!(solver.root(right), left);
+        assert_eq!(
+            solver.edges.targets(left),
+            &[earlier[0], earlier[1], earlier[2], other, sink]
+        );
+        assert!(solver.edges.targets(right).is_empty());
+        let words = solver.sets.words_joined;
+        solver.edge(left, alias, COPY);
+        assert_eq!(solver.sets.words_joined, words);
+
+        solver.merge(last, left);
+        assert_eq!(solver.root(left), last);
+        assert!(solver.catch_up());
+        for dst in later {
+            assert!(solver.sets.contains(dst, a) && solver.sets.contains(dst, b));
+        }
+        assert!(!solver.sets.contains(sink, a));
+        assert!(solver.catch_up());
+        for dst in [sink, other] {
+            assert!(solver.sets.contains(dst, a) && solver.sets.contains(dst, b));
+        }
+        for dst in earlier {
+            assert!(!solver.sets.contains(dst, b));
+        }
+        assert!(solver.catch_up());
+        for dst in earlier {
+            assert!(solver.sets.contains(dst, a) && solver.sets.contains(dst, b));
+        }
+        assert!(!solver.catch_up());
+    }
+
+    #[test]
     fn a_second_merge_keeps_the_open_receiver_of_a_late_delivery() {
         use crate::flow::solve::{Constraint, WorkOrder};
         for order in [WorkOrder::Oldest, WorkOrder::Newest] {
@@ -1108,7 +1166,7 @@ pub(super) mod tests {
             while solver.catch_up() {}
             assert!(solver.sets.contains(last, STAR));
             let rest = solver.cell(object, solver.words.rest);
-            assert!(solver.edge_seen.contains(&(rest, dst)));
+            assert!(solver.edges.targets(rest).contains(&dst));
             // A projected container exposes its operands. A closed receiver
             // would enumerate all keys and send the contents to the heap.
             assert_eq!(solver.every[object as usize], NONE);

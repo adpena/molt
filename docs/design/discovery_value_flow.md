@@ -2492,6 +2492,182 @@ The 412 provider comparisons retained their earlier outcomes,
 including the missing providers. These discovery measurements leave
 product compilation time and the frontend switch open.
 
+### Ordered copy destinations (HF-1445)
+
+When a value grows, send the new bits to its subscribers. A copy
+that transfers nothing on registration may carry a later write.
+In SQLGlot Oldest, only 369 of 801,757 registrations for reads of
+the fallback cell changed the destination immediately. Skipping the
+other registrations would lose that dependency.
+
+Group destinations by source. The shape of the graph matters in
+both directions. In that same run, 1,028,716 of 1,042,484 live
+representatives had fewer than 16 destinations, including empty
+rows. Yet rows of degree 16 or greater held 1,526,780 of the
+2,552,293 live edges. A global hash set duplicated all keys.
+Linearly scanning every row would make building a large row quadratic.
+
+Each source now indexes two 32-bit fields, a slot and a length.
+A nonempty row uses the smallest power of two C covering its length.
+Rows of the same capacity share a flat pool. The first C words in
+each slot hold destination IDs in insertion order. A delivery or a
+depth-first search reads them backwards to visit the newest first.
+Retiring a row returns its slot to that pool. The first free word
+links to the next available slot. Watchers keep their own links.
+
+Up to 16 destinations fit in 64 bytes of payload and need no
+directory. Larger slots have 2C buckets after the payload. Each
+bucket encodes zero for empty or a one-based position in the row.
+Use 8, 16 or 32 bits, enough for every valid one-based position.
+Triangular probing visits every bucket modulo 2C. There are at
+least C empty buckets. A full row checks membership before growing. Growth
+rebuilds the directory in the next pool and preserves the old order.
+The directory is cleared on reuse. Even at low occupancy,
+adversarial collisions can make a probe expensive. Growing each
+backing vector by half limits retained slack across pools with
+different peak lifetimes.
+
+During contraction, keep the side with more subscribers, counting
+both copies and watchers. The first wins a tie. Snapshot the recipients
+of both differences before freeing the retired row. Push the survivor's
+subscribers with the retired side's difference first. The stack delivers
+the other difference first. A transfer uses the current representative
+for both membership and storage. Leave existing IDs alone until traversal
+resolves them. Two old destinations can now have the same root.
+Collapsing them on read could change the delivery sequence. Transfers
+do not replay initial registration.
+
+#### Evidence and limits
+
+An independent pair set checked 14,825,992 admission attempts across
+both orders of functools and SQLGlot and the same unfinished Flask
+prefix. Ordered reference rows agreed at retirement and at the end.
+Each slot belonged to exactly one live row or one free list. The
+four completed runs kept the earlier whole-image and per-module
+hashes, causes and work counts. Tests exercise collisions, directory
+width changes, slot reuse and two contractions before both differences
+are drained.
+
+Each dev-fast discovery median covers four pairs of uninstrumented
+processes on a shared host. Both executable orders ran in both work
+orders. The last two columns show the change in peak live bytes
+during binding.
+
+| Driver | Median before | Median after | Oldest delta | Newest delta |
+| --- | ---: | ---: | ---: | ---: |
+| functools | 3.950 s | 3.914 s | −24,479,916 B | −24,074,760 B |
+| SQLGlot | 5.879 s | 5.615 s | −19,632,148 B | −26,298,398 B |
+
+Six of eight pairs ran faster. The changes ranged from 10.04% faster
+to 39.17% slower. All eight peaks fell by the same amounts as in the
+previous build, which computed the same directory sizes by division.
+
+On the unfinished Flask prefix, 142,901,940 of 230,873,701 word
+moves came from later deliveries along edges for writes through
+arbitrary frames' locals. The graph preserves this work. Both builds
+refused the unfinished image after 2,019,778 steps. All 412 provider
+comparisons retained their prior outcomes, including 272 strict
+mismatches and 40 comparisons with missing providers.
+
+The dev-fast `molt-backend --image` comparison used the SQLGlot
+30.24.0 pipeline and a fresh store per launch on the same shared
+host. Four pairs alternated executable order.
+
+| Median | Before | After |
+| --- | ---: | ---: |
+| Peak resident memory | 980,264 KiB | 941,968 KiB |
+| Wall time | 9.986 s | 10.487 s |
+| CPU time | 9.828 s | 10.295 s |
+| Binding time | 5.014 s | 5.315 s |
+
+All four peaks fell. Wall time rose in two pairs and CPU time rose
+in three. The earlier build also lowered all four peaks and raised
+median wall time from 11.363 to 12.142 s. These development
+builds optimize the graph and backend at level 1.
+
+Each request attempted 503 sources and returned the same 675
+unlistable imports, comprising 553 anchor, 78 export and 44 target
+refusals. A separate pair with import tracing also agreed. No object
+was produced. Linked performance and the frontend switch remain open.
+
+#### What the layout changes
+
+Let d be the number of destinations for one source. Reading a row
+takes Θ(d) work in both layouts. The old list needed the previous
+link to locate the next one. The new row computes one base address
+and reads 4d contiguous bytes. For line size L and byte offset r
+within the first line, a nonempty row spans ⌈(r + 4d) / L⌉ lines.
+Cache misses depend on reuse and competing accesses. Target
+lookups and the set operations they trigger can still dominate.
+
+A short lookup examines at most 16 IDs. A long lookup takes expected
+constant time under well-distributed hashes but can take Θ(d) probes.
+At every growth from capacity C, at most C old IDs move. Summing the
+powers of two gives fewer than 2d moves to build a row. Directory
+rebuilds add a geometric series of insertions. With bounded expected
+probe cost, admission is amortized constant time. Collisions can still
+make a build quadratic. Sum this bound over the admissions themselves,
+including transfers. A final row size hides earlier admissions
+on representatives retired by merges. Subscriptions can
+also be walked repeatedly as new values arrive.
+
+Replay allocation, admission, retirement and delivery events from
+both discovery orders. For each threshold, compare every insertion,
+delivery and retired or surviving row against a pair set and ordered
+vectors. The separate timed Rust replay rotates all five thresholds
+through each launch position in both directions. These medians in
+milliseconds cover ten replays per threshold with the trace in memory.
+They exclude downstream joins, watcher work and cycle searches.
+
+| Driver and order | Scan up to 8 | 16 | 32 | 64 | 128 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| functools Oldest | 20.93 | 20.65 | 20.52 | 20.90 | 20.93 |
+| functools Newest | 23.49 | 23.20 | 23.40 | 23.45 | 24.00 |
+| SQLGlot Oldest | 34.02 | 36.78 | 35.92 | 36.40 | 36.77 |
+| SQLGlot Newest | 40.44 | 40.40 | 41.31 | 41.44 | 42.43 |
+
+On SQLGlot Oldest, indexing above 16 moved 2,881,311 IDs on growth
+for 2,580,333 admissions. The longest probe visited 18 buckets.
+The 747,390 nonempty delivery scans spanned 759,371 lines counting
+each scan separately. The largest row grew to 62,157 destinations.
+Raising the limit to 32 saved 425,152 bytes of retained graph capacity
+but more than doubled the short-row comparisons from 3,348,040 to
+6,964,844. Lowering it to 8 cost 477,916 bytes. The fastest threshold
+varied across inputs. Keep 16 until a different choice improves the
+backend on representative programs.
+
+#### Optimized backend comparison
+
+The same SQLGlot request ran under `release-fast`, which optimizes
+both the solver and backend at level 3. The shared arm64 host
+reported 128-byte cache lines, six cores in one performance class
+and twelve in the other. Use fresh stores and compare two successive
+pairs in opposite launch orders. This gives six blocks of four runs.
+Compare medians over all twelve untraced runs of each build.
+
+| Measure | Before | After | Lower in |
+| --- | ---: | ---: | ---: |
+| Wall time | 3.851 s | 3.552 s | 9 of 12 |
+| CPU time | 3.823 s | 3.531 s | 9 of 12 |
+| Binding | 2.013 s | 1.782 s | 9 of 12 |
+| Lowering | 1.734 s | 1.700 s | 7 of 12 |
+| Peak resident memory | 973,176 KiB | 922,248 KiB | 12 of 12 |
+
+The median wall time fell 7.75% and CPU time fell 7.64%. For a
+check on drift, let A be the old compiler and B the new one. In
+each A B B A block, compare √(B₂ B₃ / (A₁ A₄)) for each measure.
+This cancels a linear drift in log cost within that block. All six
+blocks improved on wall time, CPU, binding time and peak memory.
+The binding to lowering time ratio also fell in all six. The phases
+share memory and run at different times, so this last comparison
+cannot isolate a hardware cause.
+
+The development build's slowdown did not carry over to the optimized
+build. All 26 optimized responses, including a separate traced pair,
+agreed with their development counterparts on sources, refusals and
+import diagnostics. The timing ends at refusal. There is no linked
+runtime result or evidence here for switching frontends.
+
 ## Call operands and provider demand (HF-981, 2026-12-27)
 
 Construct one ordered argument run for all callees. Fixed-size sequence

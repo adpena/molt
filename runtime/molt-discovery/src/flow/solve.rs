@@ -895,10 +895,9 @@ pub struct Solver<'a> {
     parent: Vec<u32>,
     queued: Vec<Pending>,
     escapes: std::collections::VecDeque<u32>,
-    edges: Vec<u32>,
+    edges: values::CopyEdges,
     watchers: Vec<u32>,
     links: Vec<Link>,
-    edge_seen: IntSet<(u32, u32)>,
     cycle_tried: IntSet<(u32, u32)>,
     cycle_search: values::CycleSearch,
     /// The registration key owns the rule. Its insertion index is the watcher
@@ -1273,10 +1272,9 @@ impl<'a> Solver<'a> {
             parent: Vec::new(),
             queued: Vec::new(),
             escapes: std::collections::VecDeque::new(),
-            edges: Vec::new(),
+            edges: values::CopyEdges::default(),
             watchers: Vec::new(),
             links: Vec::new(),
-            edge_seen: IntSet::default(),
             cycle_tried: IntSet::default(),
             cycle_search: values::CycleSearch::default(),
             constraints: indexmap::IndexSet::default(),
@@ -1585,7 +1583,7 @@ impl<'a> Solver<'a> {
             // These have the delta from here on, so a merge counts it as seen
             // by them. The merge links the lists anew, so read them first.
             subscribers.clear();
-            subscribers.extend(self.list(self.edges[value as usize]));
+            subscribers.extend(self.edges.targets(value).iter().rev().copied());
             let split = subscribers.len();
             subscribers.extend(self.list(self.watchers[value as usize]));
             let (edges, watchers) = subscribers.split_at(split);

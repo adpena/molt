@@ -84,7 +84,14 @@ owns the current work and evidence.
   reduced set capacity from 2.49 GB to 1.70 GB at matched work on
   Flask. [Ranked insertion](docs/design/discovery_value_flow.md#ranked-insertion-in-sparse-sets-hf-1445)
   then cut word movement by 31% on the same unfinished prefix.
-  Trace which offers force repeated movement of the same words.
+  [Ordered copy destinations](docs/design/discovery_value_flow.md#ordered-copy-destinations-hf-1445)
+  cut peak allocations during binding by 19.6–26.3 MB on functools
+  and SQLGlot. In twelve optimized SQLGlot backend pairs, median
+  wall time fell 7.75%, CPU time 7.64% and peak memory 5.23%.
+  The development build was slower. Both builds refused the image.
+  Writes through arbitrary frames' locals accounted for
+  62% of word movement on the unfinished Flask prefix. Reduce copying
+  while preserving later writes and the order readers see them.
   Finish Flask within budget and check product time and peak memory
   on both schedules before switching frontends.
   Check [direct and retained binding](docs/design/discovery_value_flow.md#binding-a-complete-image-in-place)

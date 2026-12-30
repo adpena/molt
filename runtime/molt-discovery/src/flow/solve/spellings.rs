@@ -94,7 +94,7 @@ impl Solver<'_> {
         let affixes = row.affixes;
         debug_assert_eq!(self.root(members), members);
         debug_assert_eq!(self.watchers[members as usize], NONE);
-        debug_assert_eq!(self.edges[members as usize], NONE);
+        debug_assert!(self.edges.targets(members).is_empty());
         let (mut seen, queued) = self.sets.drain_partition(members);
         let mut inputs = Vec::new();
         let mut install = |solver: &mut Self, batch: &[Chunk]| {

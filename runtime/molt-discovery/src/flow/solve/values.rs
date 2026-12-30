@@ -3,20 +3,266 @@
 use super::*;
 use sets::Growth;
 
+/// The source ID indexes this row. A nonempty row's length determines
+/// its power-of-two capacity, so only the slot within its band is stored.
+#[derive(Clone, Copy, Default)]
+struct EdgeRow {
+    slot: u32,
+    len: u32,
+}
+
+impl EdgeRow {
+    fn band(self) -> usize {
+        (u32::BITS - self.len.saturating_sub(1).leading_zeros()) as usize
+    }
+}
+
+/// Each slot holds the destinations in insertion order, followed by an
+/// optional directory of one-based positions. All slots in a band have
+/// the same layout. A free slot stores the next free ID in its first word.
+struct EdgeBand {
+    data: Vec<u32>,
+    free: u32,
+    capacity: usize,
+    stride: usize,
+    bits: u32,
+}
+
+/// The lifetime peaks of different bands need not coincide. Limit the
+/// extra space retained by each one after a burst of registrations.
+fn grow_column<T: Default + Clone>(column: &mut Vec<T>, end: usize) {
+    if end > column.capacity() {
+        let limit = isize::MAX as usize / size_of::<T>();
+        let extra = column.capacity() / 2;
+        let target = column.capacity().saturating_add(extra).min(limit).max(end);
+        column.reserve_exact(target - column.len());
+    }
+    column.resize(end, T::default());
+}
+
+impl EdgeBand {
+    fn new(band: usize) -> Self {
+        let capacity = 1usize
+            .checked_shl(band as u32)
+            .expect("copy row exceeds address space");
+        // A short row fits in one cache line. Above that, reserve two
+        // buckets per key. The last possible position must fit too.
+        let bits = if capacity <= 64 / size_of::<u32>() {
+            0
+        } else if capacity <= u8::MAX as usize {
+            8
+        } else if capacity <= u16::MAX as usize {
+            16
+        } else {
+            32
+        };
+        let buckets = capacity.checked_mul(2).expect("copy index overflow");
+        // Indexed rows have whole groups of 32 buckets. Each group
+        // occupies exactly `bits` words. Short rows have zero bits.
+        let directory = buckets / u32::BITS as usize * bits as usize;
+        Self {
+            data: Vec::new(),
+            free: NONE,
+            capacity,
+            stride: capacity.checked_add(directory).expect("copy slot overflow"),
+            bits,
+        }
+    }
+
+    fn start(&self, slot: u32) -> usize {
+        // The slot was allocated at this stride and never moves bands.
+        slot as usize * self.stride
+    }
+
+    fn acquire(&mut self) -> u32 {
+        if self.free != NONE {
+            let slot = self.free;
+            self.free = self.data[self.start(slot)];
+            return slot;
+        }
+        let start = self.data.len();
+        let slot = u32::try_from(start / self.stride).expect("copy slot overflow");
+        assert_ne!(slot, NONE, "too many copy slots");
+        grow_column(
+            &mut self.data,
+            start.checked_add(self.stride).expect("copy pool overflow"),
+        );
+        slot
+    }
+
+    fn release(&mut self, slot: u32) {
+        let start = self.start(slot);
+        self.data[start] = self.free;
+        self.free = slot;
+    }
+
+    /// Probe a wide row, recording the next position if there is space.
+    /// A full row only tests membership before growing. Triangular probing
+    /// visits every bucket modulo a power of two. At least half are empty.
+    fn record(keys: &[u32], table: &mut [u32], bits: u32, target: u32, capacity: usize) -> bool {
+        use std::hash::{BuildHasher, BuildHasherDefault};
+        let hash = BuildHasherDefault::<crate::flow::IntHasher>::default().hash_one(target);
+        let mask = 2 * capacity - 1;
+        let mut bucket = hash as usize & mask;
+        let mut step = 1;
+        loop {
+            // A bit address can exceed usize on a 32-bit host even
+            // when the word containing it fits comfortably.
+            let bit = bucket as u64 * u64::from(bits);
+            let word = &mut table[(bit / 32) as usize];
+            let shift = bit % 32;
+            let position = (*word >> shift) & (u32::MAX >> (u32::BITS - bits));
+            if position == 0 {
+                if keys.len() < capacity {
+                    *word |= (keys.len() as u32 + 1) << shift;
+                }
+                return true;
+            }
+            if keys[position as usize - 1] == target {
+                return false;
+            }
+            bucket = (bucket + step) & mask;
+            step += 1;
+        }
+    }
+
+    fn append(&mut self, row: &mut EdgeRow, target: u32) -> Admission {
+        let start = self.start(row.slot);
+        let (keys, table) = self.data[start..start + self.stride].split_at_mut(self.capacity);
+        let n = row.len as usize;
+        let fresh = if table.is_empty() {
+            !keys[..n].contains(&target)
+        } else {
+            Self::record(&keys[..n], table, self.bits, target, self.capacity)
+        };
+        if !fresh {
+            Admission::Present
+        } else if n == self.capacity {
+            Admission::Grow
+        } else {
+            keys[n] = target;
+            row.len = row.len.checked_add(1).expect("too many copy destinations");
+            Admission::Inserted
+        }
+    }
+
+    fn install(&mut self, existing: &[u32], target: u32) -> EdgeRow {
+        let slot = self.acquire();
+        let start = self.start(slot);
+        let (keys, table) = self.data[start..start + self.stride].split_at_mut(self.capacity);
+        let n = existing.len();
+        keys[..n].copy_from_slice(existing);
+        keys[n] = target;
+        if !table.is_empty() {
+            table.fill(0);
+            for i in 0..=n {
+                let fresh = Self::record(&keys[..i], table, self.bits, keys[i], self.capacity);
+                debug_assert!(fresh);
+            }
+        }
+        EdgeRow {
+            slot,
+            len: u32::try_from(n + 1).expect("too many copy destinations"),
+        }
+    }
+}
+
+enum Admission {
+    Present,
+    Inserted,
+    Grow,
+}
+
+#[derive(Default)]
+pub(super) struct CopyEdges {
+    rows: Vec<EdgeRow>,
+    bands: Vec<EdgeBand>,
+}
+
+impl CopyEdges {
+    fn grow(&mut self, length: usize) {
+        grow_column(&mut self.rows, length);
+    }
+
+    pub(super) fn targets(&self, value: u32) -> &[u32] {
+        let row = self.rows[value as usize];
+        if row.len == 0 {
+            return &[];
+        }
+        let band = &self.bands[row.band()];
+        let start = band.start(row.slot);
+        &band.data[start..start + row.len as usize]
+    }
+
+    fn insert(&mut self, src: u32, dst: u32) -> bool {
+        let row = &mut self.rows[src as usize];
+        if row.len == 0 {
+            if self.bands.is_empty() {
+                self.bands.push(EdgeBand::new(0));
+            }
+            *row = self.bands[0].install(&[], dst);
+            return true;
+        }
+        let index = row.band();
+        match self.bands[index].append(row, dst) {
+            Admission::Present => false,
+            Admission::Inserted => true,
+            Admission::Grow => {
+                if self.bands.len() == index + 1 {
+                    self.bands.push(EdgeBand::new(index + 1));
+                }
+                let (before, after) = self.bands.split_at_mut(index + 1);
+                let old = &mut before[index];
+                let start = old.start(row.slot);
+                let moved = after[0].install(&old.data[start..start + old.capacity], dst);
+                old.release(row.slot);
+                *row = moved;
+                true
+            }
+        }
+    }
+
+    fn retire(&mut self, src: u32) {
+        let row = std::mem::take(&mut self.rows[src as usize]);
+        if row.len != 0 {
+            self.bands[row.band()].release(row.slot);
+        }
+    }
+
+    pub(super) fn bytes(&self) -> usize {
+        self.rows.capacity() * size_of::<EdgeRow>()
+            + self.bands.capacity() * size_of::<EdgeBand>()
+            + self
+                .bands
+                .iter()
+                .map(|band| band.data.capacity() * size_of::<u32>())
+                .sum::<usize>()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Walk {
+    value: u32,
+    remaining: u32,
+}
+
 /// Scratch for one depth-first search at a time. Values are already
 /// dense. Reusing the stack and stamping visits avoids allocating a
 /// hash table and path on each candidate edge.
 #[derive(Default)]
 pub(super) struct CycleSearch {
-    path: Vec<Link>,
+    path: Vec<Walk>,
     visited: Vec<u32>,
     generation: u32,
 }
 
 impl CycleSearch {
-    fn begin(&mut self, count: usize, first: u32, edge: u32) {
+    fn begin(&mut self, count: usize, first: u32, remaining: u32) {
         self.path.clear();
-        self.path.push((first, edge));
+        self.path.push(Walk {
+            value: first,
+            remaining,
+        });
         self.visited.resize(count, 0);
         self.generation = self.generation.wrapping_add(1);
         if self.generation == 0 {
@@ -31,7 +277,7 @@ impl CycleSearch {
     }
 
     pub(super) fn bytes(&self) -> usize {
-        self.path.capacity() * size_of::<Link>() + self.visited.capacity() * size_of::<u32>()
+        self.path.capacity() * size_of::<Walk>() + self.visited.capacity() * size_of::<u32>()
     }
 }
 
@@ -46,7 +292,7 @@ impl Solver<'_> {
         self.parent.extend(self.parent.len() as u32..length as u32);
         self.sets.grow(length);
         self.queued.resize(length, Pending::Idle);
-        self.edges.resize(length, NONE);
+        self.edges.grow(length);
         self.watchers.resize(length, NONE);
     }
 
@@ -173,13 +419,11 @@ impl Solver<'_> {
         let (src, dst) = (self.find(src), self.find(dst));
         if src == dst
             || (dst == self.held_values && self.complete_sink())
-            || !self.edge_seen.insert((src, dst))
+            || !self.edges.insert(src, dst)
         {
             return given;
         }
         self.edge_counts[family] += 1;
-        self.links.push((dst, self.edges[src as usize]));
-        self.edges[src as usize] = self.links.len() as u32 - 1;
         let mut copied = std::mem::take(&mut self.copied);
         copied.clear();
         copied.extend(self.sets.full(src).iter());
@@ -242,14 +486,14 @@ impl Solver<'_> {
         }
         self.cycle_tried.insert((src, dst));
         self.cycle_search
-            .begin(self.parent.len(), dst, self.edges[dst as usize]);
-        while let Some((_, edge)) = self.cycle_search.path.last_mut() {
-            if *edge == NONE {
+            .begin(self.parent.len(), dst, self.edges.rows[dst as usize].len);
+        while let Some(walk) = self.cycle_search.path.last_mut() {
+            if walk.remaining == 0 {
                 self.cycle_search.path.pop();
                 continue;
             }
-            let (target, next) = self.links[*edge as usize];
-            *edge = next;
+            walk.remaining -= 1;
+            let target = self.edges.targets(walk.value)[walk.remaining as usize];
             self.report.cycle_visits += 1;
             if self.report.cycle_visits.is_multiple_of(1 << 16) && self.late() {
                 return;
@@ -257,7 +501,7 @@ impl Solver<'_> {
             let target = self.find(target);
             if target == src {
                 for at in 0..self.cycle_search.path.len() {
-                    self.merge(src, self.cycle_search.path[at].0);
+                    self.merge(src, self.cycle_search.path[at].value);
                 }
                 self.report.cycles += 1;
                 return;
@@ -265,9 +509,10 @@ impl Solver<'_> {
             // No set changes until a cycle closes and this walk ends.
             // Even a failed comparison is final for this walk.
             if self.cycle_search.visit(target) && self.sets.full(target) == self.sets.full(src) {
-                self.cycle_search
-                    .path
-                    .push((target, self.edges[target as usize]));
+                self.cycle_search.path.push(Walk {
+                    value: target,
+                    remaining: self.edges.rows[target as usize].len,
+                });
             }
         }
     }
@@ -287,24 +532,15 @@ impl Solver<'_> {
     /// Does `first` have fewer edges and watchers than `second`? It walks no
     /// further than the shorter of the two.
     fn shorter(&self, first: u32, second: u32) -> bool {
-        let start = |value: u32| [self.edges[value as usize], self.watchers[value as usize]];
-        let step = |at: &mut [u32; 2]| {
-            let side = usize::from(at[0] == NONE);
-            if at[side] == NONE {
-                return false;
-            }
-            at[side] = self.links[at[side] as usize].1;
-            true
+        let subscribers = |value: u32| {
+            self.edges
+                .targets(value)
+                .iter()
+                .copied()
+                .chain(self.list(self.watchers[value as usize]))
         };
-        let (mut one, mut two) = (start(first), start(second));
-        loop {
-            if !step(&mut two) {
-                return false;
-            }
-            if !step(&mut one) {
-                return true;
-            }
-        }
+        let mut one = subscribers(first);
+        subscribers(second).any(|_| one.next().is_none())
     }
 
     /// Give the edges and the constraints of one side of a merge what only
@@ -383,35 +619,39 @@ impl Solver<'_> {
         // Each side still has to see what only the other side saw. What
         // neither saw is the news of the merged value.
         let (of_gone, of_keep) = self.sets.merge(keep, gone);
-        let mut lists = [Vec::new(), Vec::new()];
-        for (column, list) in [&self.edges, &self.watchers].into_iter().zip(&mut lists) {
-            let mut at = column[gone as usize];
-            while at != NONE {
-                list.push(at);
-                at = self.links[at as usize].1;
-            }
+        let edges: Vec<_> = self.edges.targets(gone).iter().rev().copied().collect();
+        let mut watchers = Vec::new();
+        let mut at = self.watchers[gone as usize];
+        while at != NONE {
+            watchers.push(at);
+            at = self.links[at as usize].1;
         }
         if !of_gone.is_empty() {
             let news = [
-                self.list(self.edges[keep as usize]).collect(),
+                self.edges.targets(keep).iter().rev().copied().collect(),
                 self.list(self.watchers[keep as usize]).collect(),
             ];
             self.missed.push((news, of_gone));
         }
         if !of_keep.is_empty() {
-            let news = [0, 1].map(|side: usize| {
-                (lists[side].iter())
+            let news = [
+                edges.clone(),
+                watchers
+                    .iter()
                     .map(|&at| self.links[at as usize].0)
-                    .collect()
-            });
+                    .collect(),
+            ];
             self.missed.push((news, of_keep));
         }
-        let [edges, watchers] = lists;
-        for at in edges {
-            let target = self.find(self.links[at as usize].0);
-            if target != keep && self.edge_seen.insert((keep, target)) {
-                self.links[at as usize].1 = self.edges[keep as usize];
-                self.edges[keep as usize] = at;
+        // The retired source can never be admitted again. Both histories
+        // have already captured their recipients, including any self edges.
+        self.edges.retire(gone);
+        for dst in edges {
+            let target = self.find(dst);
+            if target != keep {
+                // Keep the key at transfer time. A later contraction can
+                // change its representative, just as for a new copy edge.
+                self.edges.insert(keep, target);
             }
         }
         for at in watchers {
@@ -428,5 +668,66 @@ impl Solver<'_> {
         if !self.sets.delta(keep).is_empty() {
             self.enqueue(keep);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::hash::{BuildHasher, BuildHasherDefault};
+
+    #[test]
+    fn directory_positions_survive_collisions_growth_and_recycling() {
+        // All keys in this group share a starting bucket through capacity
+        // 128. A stale directory in a reused slot would point outside
+        // the new row or suppress an insertion.
+        let hasher = BuildHasherDefault::<crate::flow::IntHasher>::default();
+        let colliding: Vec<u32> = (0..NONE)
+            .filter(|&k| hasher.hash_one(k) & 255 == 0)
+            .take(128)
+            .collect();
+        let mut graph = CopyEdges::default();
+        graph.grow(4);
+        for src in 0..2 {
+            for &key in &colliding {
+                assert!(graph.insert(src, key));
+                assert!(!graph.insert(src, key));
+            }
+            assert_eq!(graph.targets(src), colliding);
+        }
+        graph.retire(0);
+        let reserved = graph.bytes();
+        for &key in colliding.iter().rev() {
+            assert!(graph.insert(2, key));
+        }
+        assert_eq!(graph.bytes(), reserved);
+        assert!(graph.targets(0).is_empty());
+        assert_eq!(graph.targets(1), colliding);
+        assert!(graph.targets(2).iter().rev().eq(&colliding));
+
+        // Exercise the last one-based position in both narrow formats
+        // and promotion to a full word, including duplicates at capacity.
+        let mut expected = Vec::new();
+        for i in 0..=65536u32 {
+            let target = NONE - 1 - i;
+            expected.push(target);
+            assert!(graph.insert(3, target));
+            assert!(!graph.insert(3, target));
+            if expected.len().is_power_of_two() {
+                assert_eq!(graph.targets(3), expected);
+            }
+        }
+        assert_eq!(graph.targets(3), expected);
+        for &target in &expected {
+            assert!(!graph.insert(3, target));
+        }
+        assert_eq!(
+            EdgeRow {
+                slot: 0,
+                len: u32::MAX
+            }
+            .band(),
+            32
+        );
     }
 }
