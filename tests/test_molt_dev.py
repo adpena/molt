@@ -15022,14 +15022,19 @@ def test_farm_client_waits_for_holders_and_refuses_anything_else(
     assert now[0] - waited == WORKER_SLOT_WAIT_S
 
 
-def test_a_held_build_volume_ends_a_try_at_its_one_wait_bound(tmp_path: Path) -> None:
+def test_a_held_build_volume_ends_a_try_at_its_one_wait_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The volume wait ended at 3,600 s as a refusal that no receipt held."""
     from molt.disk_capacity import BuildVolumeHeld
-    from tools import trunk_landing
+    from tools import linux_vm, trunk_landing
     from tools.molt_dev_try_run import WORKER_SLOT_WAIT_S, TryPhase, TryRunClock
 
     now = [0.0]
     trial = TryRunClock("trial", 5400, clock=lambda: now[0])
+
+    # One lsof for each reported minute took 37 s; the bound needs none.
+    monkeypatch.setattr(linux_vm, "lock_holders", str)
 
     def held() -> None:
         raise BuildVolumeHeld(7, tmp_path / "volume.lock")
