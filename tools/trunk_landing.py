@@ -150,6 +150,12 @@ class FarmState:
         grant = admit(self.budget(), demand, self.leases, work=HostWorkClass.TRY_RUN)
         return isinstance(grant, Lease) and grant.cpus == 2
 
+    def idle(self) -> FarmState:
+        """This host with every holder gone: what it can ever offer a run."""
+        return replace(
+            self, available_bytes=self.memory_bytes, busy_slots=(), leases=()
+        )
+
     def protects_postsubmit(self) -> bool:
         # A live run can outlast the inventory that placed it. Only a
         # descriptor-bound purpose excludes post-submit on an occupied slot.
@@ -289,8 +295,10 @@ def placement_score(
     scratch: int,
     memory: int,
     cpus: int,
+    comparison: bool,
 ) -> tuple[int, ...]:
-    """Prefer immediate admission, then less contention. Name breaks ties."""
+    """Prefer a host that can overlap both arms of a ``comparison``, then
+    immediate admission, then less contention. Name breaks ties."""
     from molt.host_capacity import Demand, Refusal, admit
 
     occupied = len(state.busy_slots) if numbered else 0
@@ -314,6 +322,11 @@ def placement_score(
             for peer in state.holders
         )
     )
+    # A holder ends. A host too small for both arms stays too small, and runs
+    # the base after the candidate inside one budget.
+    serial = comparison and not (
+        host.max_workers >= 2 and state.idle().fits_comparison(memory)
+    )
     # Compare occupied fractions in thousandths. A large build can fit
     # both hosts yet leave too little room for its parallel reader phases.
     # The lease already accounts for the lesser of free and uncommitted RAM.
@@ -330,6 +343,7 @@ def placement_score(
     return (
         short,
         int(state.free_bytes < floor + scratch),
+        int(serial),
         int(pressure),
         blocked,
         wait_integration,
@@ -399,6 +413,7 @@ def place_when_free(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
     replay_host: str | None = None,
+    comparison: bool = False,
 ) -> tuple[str, dict]:
     """Queue a try run at its executor, including a same-cell replay.
 
@@ -407,7 +422,14 @@ def place_when_free(
     """
 
     def place() -> tuple[str, dict]:
-        return place_run(repo, purpose, gates, config=config, replay_host=replay_host)
+        return place_run(
+            repo,
+            purpose,
+            gates,
+            config=config,
+            replay_host=replay_host,
+            comparison=comparison,
+        )
 
     if purpose is FarmPurpose.PRECHECK:
         if limit.stopped():
@@ -512,11 +534,13 @@ def place_run(
     *,
     config: GateConfig,
     replay_host: str | None = None,
+    comparison: bool = False,
 ) -> tuple[str, dict]:
     """Choose the host for ``gates``: among the hosts ``purpose`` allows that
     admit every gate of the share by full executor identity (a host that
     refuses one gate's cells never takes the share), the best by live
-    resources. The caller removes the gates no host admits with the rest
+    resources. ``comparison`` says a base replay of the share will run beside
+    it. The caller removes the gates no host admits with the rest
     (``GateConfig.whole_share``)."""
     from concurrent.futures import ThreadPoolExecutor
     from molt.disk_capacity import (
@@ -667,6 +691,7 @@ def place_run(
                     scratch=transient,
                     memory=memory,
                     cpus=cpus,
+                    comparison=comparison,
                 )
             except ValueError as exc:
                 facts[host.name] = dict(asdict(state), refused=str(exc))
@@ -686,9 +711,10 @@ def place_run(
                 growth_bytes=growth,
                 reclaim_first=bool(score[0]),
                 guest_margin_after_scratch=state.free_bytes - floor - transient,
-                wait_resources=bool(score[2]),
-                wait_target=bool(score[3]),
-                wait_integration=bool(score[4]),
+                serial_comparison=bool(score[2]),
+                wait_resources=bool(score[3]),
+                wait_target=bool(score[4]),
+                wait_integration=bool(score[5]),
                 score=score,
             )
             scores.append((score, host.name))

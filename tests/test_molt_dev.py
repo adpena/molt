@@ -14907,8 +14907,75 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
         scratch=scratch,
         memory=0,
         cpus=1,
+        comparison=False,
     )
-    assert score[3] == 0
+    assert score[4] == 0
+
+
+def test_a_comparison_waits_for_the_host_that_can_hold_both_arms(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Landing 201, 2026-12-30: two worker leases held the 101 GB guest, so the
+    idle 25 GB guest took a try whose two arms it can never overlap."""
+    from molt.host_capacity import Lease
+    from tools import trunk_landing
+    from tools.cross_run import FarmPurpose
+    from tools.molt_dev_policy import SelectedGate
+
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    host = (
+        '[[host]]\nname = "{}"\nhostname = "h"\nuser = "u"\ntarget = '
+        '"x86_64-unknown-linux-gnu"\nos = "linux"\nmax_workers = {}\n'
+        'gate_purposes = ["precheck"]\n'
+    )
+    (tools / "cross_hosts.toml").write_text(
+        host.format("small", 2) + host.format("large", 4), encoding="utf-8"
+    )
+    (tmp_path / ".python-version").write_text("3.12.16\n", encoding="utf-8")
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.delenv("MOLT_HOST_WORK_SLOT_HELD", raising=False)
+    config = GateConfig.parse('always = ["true"]', "placement", root=tmp_path)
+    held = (Lease(4, 8 << 30, None), Lease(6, 8 << 30, None))
+    states = {
+        "small": trunk_landing.FarmState(
+            80_374_284_288, 24, 460, 25_198_288_896, 24_280_387_584, (), 0
+        ),
+        "large": trunk_landing.FarmState(
+            73_520_185_344,
+            12,
+            4750,
+            101_035_671_552,
+            78_756_839_424,
+            (),
+            0,
+            leases=held,
+        ),
+    }
+    monkeypatch.setattr(trunk_landing, "farm_state", lambda h: states[h.name])
+
+    def pick(gigabytes: float, *, comparison: bool) -> tuple[str, dict]:
+        gate = SelectedGate(
+            f"python -m pytest -q -n auto --molt-worker-memory-gb={gigabytes} "
+            "tests/test_frontend_diagnostics.py",
+            ("python",),
+        )
+        return trunk_landing.place_when_free(
+            tmp_path,
+            FarmPurpose.PRECHECK,
+            [gate],
+            config=config,
+            comparison=comparison,
+            sleep=lambda _: pytest.fail("a try queues on its executor"),
+        )
+
+    selected, report = pick(18.0, comparison=True)
+    assert selected == "large"
+    assert report["candidates"]["small"]["serial_comparison"]
+    assert report["candidates"]["large"]["wait_resources"]
+    # Both arms of a tool-only try fit the small host, and one arm needs no pair.
+    assert pick(0.5, comparison=True)[0] == "small"
+    assert pick(18.0, comparison=False)[0] == "small"
 
 
 def test_a_lima_host_routes_through_lima_ssh_config(

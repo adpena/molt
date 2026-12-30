@@ -927,14 +927,15 @@ def precheck_landing(
                                 else None
                             )
                             if request is PrecheckMode.REPAIR and not approved_tests:
+                                parts = independent_replay(git, base, head, group)
                                 host, placement = place_when_free(
                                     controller_repo,
                                     FarmPurpose.PRECHECK,
                                     group,
                                     config=config,
                                     limit=RunLimit(stopped, clock),
+                                    comparison=bool(parts),
                                 )
-                                parts = independent_replay(git, base, head, group)
                                 if parts:
                                     if placement["candidates"][host][
                                         "parallel_comparison"

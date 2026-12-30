@@ -581,14 +581,24 @@ Choose the lexicographic minimum in this order.
    started at 27,826,110,464 bytes free and a nested Cargo check stopped
    at 26,790,682,624. The queued peer had 38,231,179,264 free. Record
    each margin so a wait for the peer can be distinguished from a refusal.
-2. A CPU and enough memory for the largest one-worker phase beside existing
+2. For a landing try with a base replay, room for both arms once every
+   holder is gone: two numbered slots and twice the largest one-worker
+   phase inside the host's memory budget. A holder's claim ends. This
+   shortfall does not, and it puts two arms one after the other in one
+   budget. On 2026-12-30 landing 201 asked 18 GiB per arm. The idle 25 GB
+   guest outranked the 101 GB guest that two worker runs held, and the
+   candidate alone used the 5,400 s there. A share whose two arms fit both
+   hosts still takes the free one. The try waits at its executor inside its
+   own budget. A worker run declares no end, so this rank does not bound
+   that wait.
+3. A CPU and enough memory for the largest one-worker phase beside existing
    grants and the host reserve.
-3. An available target without a writer queue, then a free integration lock
+4. An available target without a writer queue, then a free integration lock
    for publication, then fewer queued and held writers. Only the live
    flock establishes occupancy. A precheck shares development capacity
    at try-run priority. Precheck `8d6e2c1b` held the integration lock
    ahead of landing `3880a713` for over 600 seconds.
-4. Lower maximum of projected CPU and memory shares, then lower CPU share,
+5. Lower maximum of projected CPU and memory shares, then lower CPU share,
    then inventory name in lexical order. Use thousandths of usable capacity.
    CPU adds the requested workers to the greater of load and live grants.
    Memory adds the minimum request to the greater of occupied and committed
