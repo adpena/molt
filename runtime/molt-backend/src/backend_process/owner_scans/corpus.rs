@@ -1483,6 +1483,24 @@ mod tests {
             }]),
         );
         request.filesystem.spawn_root = Some("bad".into());
+        // The CLI projection and in-process compiler share admission.
+        let revision = wire::ProgramRevisionRequest {
+            operation: 1,
+            revision: 1,
+            previous: None,
+            target_minor: request.target_minor,
+            target_sys_platform: request.target_sys_platform.clone(),
+            filesystem: Some(request.filesystem.clone()),
+            initializers: None,
+            callables: None,
+            application_entries: None,
+        };
+        assert_eq!(
+            OwnerSession::default()
+                .settle_program(&revision)
+                .unwrap_err(),
+            "support root without an admitted source"
+        );
         visit(
             request, &BackendEnvironment::default(), |_| {},
             |_, _, program| {

@@ -17,7 +17,7 @@
 # operation, ...) are still hand-written on both sides; HF-994 migrates them
 # here. A compile job is already a schema type (`CompileJobRequest`).
 
-version = 65
+version = 66
 
 [[enum]]
 name = "OpenNamespaceWrite"
@@ -973,16 +973,17 @@ fields = [
 ]
 
 [[enum]]
-name = "ProgramSupportRole"
-doc = "Why the build admitted a root outside the entry's imports."
-variants = ["explicit", "core", "native_runtime", "spawn", "import_machinery"]
+name = "ProgramRootRole"
+doc = "Why the build admitted a root."
+variants = ["entry", "explicit", "core", "native_runtime", "spawn", "import_machinery"]
 
 [[struct]]
-name = "ProgramSupportRoots"
-doc = "The admitted source roots of one support role. Closures derive from the lowering plan's dependencies."
+name = "ProgramReachability"
+doc = "The roots of one role and the nonroots they reach, indexed by the lowering plan's closure_names."
 fields = [
-  { name = "role", type = "ProgramSupportRole" },
-  { name = "modules", type = "[str]" },
+  { name = "role", type = "ProgramRootRole" },
+  { name = "roots", type = "[u32]" },
+  { name = "reached", type = "[u32]" },
 ]
 
 [[struct]]
@@ -1192,7 +1193,6 @@ fields = [
   { name = "refusals", type = "[ProgramResolutionRefusal]" },
   { name = "rejected_entry", type = "ProgramRefusedSource?", doc = "Set when the entry itself is refused; no graph is held." },
   { name = "undiagnosed", type = "[ProgramUndiagnosedSource]", doc = "Nonempty when the request must be repeated with these assessments; no graph is held." },
-  { name = "support", type = "[ProgramSupportRoots]" },
 ]
 
 [[struct]]
@@ -1245,8 +1245,8 @@ fields = [
   { name = "declarations", type = "ModuleNamesFacts", doc = "Lexical declarations of the admitted revision with functions restricted to the selected support view." },
   { name = "source", type = "SyntaxFactsSource", doc = "The held revision and support view to use for body requests." },
   { name = "can_publish", type = "bool", doc = "The selected view can issue a callable or module body." },
-  { name = "dependencies", type = "[str]" },
-  { name = "closure", type = "u32?", doc = "The shared premise closure of the module's component." },
+  { name = "cost", type = "u64", doc = "The estimated work of this source job, in source-byte equivalents." },
+  { name = "closure", type = "u32", doc = "The shared premise closure of the module's component." },
   { name = "builtins", type = "[u64]", doc = "IdentityMask words: the builtins this module reads that no writer reaches." },
   { name = "builtin_refusals", type = "[ProgramBuiltinRefusal]", doc = "The builtin names this module reads that a writer reaches, each with its writer." },
   { name = "binding_writers", type = "[str]?", doc = "Sorted globals writable by deferred code or through the initializer's own mapping. Absent for an unbounded writer." },
@@ -1284,6 +1284,9 @@ fields = [
   { name = "stages", type = "[ProgramLoweringStage]" },
   { name = "closure_names", type = "[str]", doc = "The names at this plan's wire-local module slots." },
   { name = "closures", type = "[ProgramLoweringClosure]" },
+  { name = "reachability", type = "[ProgramReachability]" },
+  { name = "requests", type = "[u32]", doc = "Direct providers and support roots before native admission, indexed by closure_names." },
+  { name = "dependency_edges", type = "u64" },
 ]
 
 [[struct]]

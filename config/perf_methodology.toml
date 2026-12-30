@@ -145,7 +145,7 @@ schema = "molt-perf-methodology-v1"
 # v252 projects import inventories in parallel, omits unrequested locations
 # and retains relative file witnesses. Package inputs and build times can move.
 version = 252
-content_sha256 = "06925aab8177bf368c280a46ad143fa8bcab5ba355f45a9c1e634b2d278bb3d7"
+content_sha256 = "756a592bc600cee481fb1d0e2ac7f75a35aa8252dab75784abba5a83c7b8cc01"
 
 [[methodology]]
 path = "tools/safe_run.py"

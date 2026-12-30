@@ -98,33 +98,51 @@ impl DiscoveredSources {
         let mut closures = Vec::new();
         let mut closure_of = BTreeMap::new();
         let schedule = plan.schedule();
-        {
-            let mut slots = BTreeMap::new();
-            for stage in schedule.stages() {
-                let (members, width) = match stage {
-                    LoweringStage::Independent(members) => (members, 1),
-                    LoweringStage::Cycle(members) => (members, members.len()),
-                };
-                for component in members.chunks(width) {
-                    let slot = u32::try_from(closures.len()).expect("wire closure capacity");
-                    closure_of.extend(component.iter().map(|&id| (id, slot)));
-                    let modules = schedule
-                        .closure(component[0])
-                        .expect("scheduled component")
-                        .iter()
-                        .map(|&id| {
-                            *slots.entry(id).or_insert_with(|| {
-                                let slot = u32::try_from(closure_names.len())
-                                    .expect("wire module capacity");
-                                closure_names.push(name(id).to_owned());
-                                slot
-                            })
-                        })
-                        .collect();
-                    closures.push(wire::ProgramLoweringClosure { modules });
-                }
+        let mut slots = BTreeMap::new();
+        let mut intern = |id: ModuleId| {
+            *slots.entry(id).or_insert_with(|| {
+                let slot = u32::try_from(closure_names.len()).expect("wire module capacity");
+                closure_names.push(name(id).to_owned());
+                slot
+            })
+        };
+        for stage in schedule.stages() {
+            let (members, width) = match stage {
+                LoweringStage::Independent(members) => (members, 1),
+                LoweringStage::Cycle(members) => (members, members.len()),
+            };
+            for component in members.chunks(width) {
+                let slot = u32::try_from(closures.len()).expect("wire closure capacity");
+                closure_of.extend(component.iter().map(|&id| (id, slot)));
+                let modules = schedule
+                    .closure(component[0])
+                    .expect("scheduled component")
+                    .iter()
+                    .copied()
+                    .map(&mut intern)
+                    .collect();
+                closures.push(wire::ProgramLoweringClosure { modules });
             }
         }
+        // A support initializer may have no code job of its own.
+        for &id in self.support_roots.values().flatten() {
+            intern(id);
+        }
+        let mut requested = vec![false; slots.len()];
+        for &id in plan
+            .dependencies
+            .values()
+            .chain(self.support_roots.values())
+            .flatten()
+        {
+            requested[slots[&id] as usize] = true;
+        }
+        let requests = requested
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, used)| used.then_some(i as u32))
+            .collect();
+        let reachability = self.reachability(&slots, &closure_of, &closures);
         let mut modules: Vec<_> = plan
             .dependencies
             .iter()
@@ -136,11 +154,9 @@ impl DiscoveredSources {
                 if let Some(found) = demand.modules.get(&id) {
                     keys.extend(reached_bodies(found, source).map(|owner| owner.source));
                 }
-                let mut dependencies: Vec<_> = providers
-                    .iter()
-                    .map(|&provider| name(provider).to_owned())
-                    .collect();
-                dependencies.sort_unstable();
+                // Keep the scheduler's byte-equivalent estimate at the only
+                // point that owns both the raw capture and direct providers.
+                let cost = admitted_source.capture.size().max(1) + 512 * providers.len() as u64;
                 let (builtins, builtin_refusals) = builtin_bindings::lowering_fields(
                     id,
                     &source.builtin_inputs(),
@@ -166,8 +182,8 @@ impl DiscoveredSources {
                         || admitted_source.view.support_roots.is_empty(),
                     demanded_callables: keys.into_iter().map(source_key).collect(),
                     declarations: source.products.declarations.clone(),
-                    dependencies,
-                    closure: closure_of.get(&id).copied(),
+                    cost,
+                    closure: closure_of[&id],
                     builtins: builtins.0.to_vec(),
                     builtin_refusals,
                 }
@@ -196,7 +212,73 @@ impl DiscoveredSources {
             stages,
             closure_names,
             closures,
+            reachability,
+            requests,
+            dependency_edges: plan
+                .dependencies
+                .values()
+                .map(|edges| edges.len() as u64)
+                .sum(),
         })
+    }
+
+    /// The scheduler already computed every component's transitive premise
+    /// closure, including non-job leaves. Read only the seeded components,
+    /// once each even when several roles or roots share an import cycle.
+    fn reachability(
+        &self,
+        slots: &BTreeMap<ModuleId, u32>,
+        closure_of: &BTreeMap<ModuleId, u32>,
+        closures: &[wire::ProgramLoweringClosure],
+    ) -> Vec<wire::ProgramReachability> {
+        use wire::ProgramRootRole;
+        let mut roots = vec![0u8; slots.len()];
+        let mut seeds = vec![0u8; closures.len()];
+        let mut seed = |id, role: ProgramRootRole| {
+            let mask = 1u8 << role as u8;
+            roots[slots[&id] as usize] |= mask;
+            if let Some(&component) = closure_of.get(&id) {
+                seeds[component as usize] |= mask;
+            }
+        };
+        let mut roles = vec![ProgramRootRole::Entry];
+        for name in &self.entry_names {
+            seed(self.sources[name].input.id, ProgramRootRole::Entry);
+        }
+        for (&role, members) in &self.support_roots {
+            let role = ProgramRootRole::from(role);
+            roles.push(role);
+            for &id in members {
+                seed(id, role);
+            }
+        }
+        let mut reached = vec![0u8; slots.len()];
+        for (closure, mask) in closures.iter().zip(seeds) {
+            if mask != 0 {
+                for &slot in &closure.modules {
+                    reached[slot as usize] |= mask;
+                }
+            }
+        }
+        roles
+            .into_iter()
+            .map(|role| {
+                let mask = 1 << role as u8;
+                let mut row = wire::ProgramReachability {
+                    role,
+                    roots: Vec::new(),
+                    reached: Vec::new(),
+                };
+                for (slot, (&root, &seen)) in roots.iter().zip(&reached).enumerate() {
+                    if root & mask != 0 {
+                        row.roots.push(slot as u32);
+                    } else if seen & mask != 0 {
+                        row.reached.push(slot as u32);
+                    }
+                }
+                row
+            })
+            .collect()
     }
 }
 
@@ -259,36 +341,14 @@ impl OwnerSession {
         self.prepare_filesystem(request, input, target, |sources, roots, lookups| {
             // The compiler skips wire construction, never its admission checks.
             let plan = sources.lowering.as_ref().ok_or("missing lowering plan")?;
-            let [entry] = sources.entry_names.as_slice() else {
+            if sources.entry_names.len() != 1 {
                 return Err("a compiler program requires one entry".into());
-            };
-            let mut ids = BTreeSet::new();
-            for (name, source) in &sources.sources {
-                if name != source.input.name() || !ids.insert(source.input.id) {
-                    return Err(format!("inconsistent admitted source {name}"));
-                }
+            }
+            for source in sources.sources.values() {
                 if plan.dependencies.contains_key(&source.input.id) {
                     roots.relative(source.capture.path())?;
                     hex_digest(&source.input.key)?;
                 }
-            }
-            if !sources
-                .sources
-                .get(entry)
-                .is_some_and(|source| plan.dependencies.contains_key(&source.input.id))
-            {
-                return Err(format!("entry {entry} has no module row"));
-            }
-            if !plan.dependencies.keys().all(|id| ids.contains(id)) {
-                return Err("lowering plan names an unadmitted module".into());
-            }
-            if !sources
-                .support_roots
-                .values()
-                .flatten()
-                .all(|id| ids.contains(id))
-            {
-                return Err("support root without an admitted source".into());
             }
             for (_, portions) in sources.namespaces.values() {
                 for path in portions {

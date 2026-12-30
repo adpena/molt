@@ -1046,7 +1046,7 @@ def _missing_c_providers(gaps: frozenset[str]) -> dict[str, tuple[str, ...]]:
             target,
             names,
             [("stdlib", STDLIB_ROOT), ("upstream", _upstream_lib(target).lib)],
-        )
+        ).filesystem
         if result is None or len(result.entries) != len(names):
             raise RuntimeError(f"provider resolution incomplete for CPython {short}")
         for name, entry in zip(names, result.entries, strict=True):

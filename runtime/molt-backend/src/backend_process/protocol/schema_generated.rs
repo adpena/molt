@@ -380,10 +380,11 @@ pub(crate) enum ProgramSyntaxAttribute {
     PrintFileAndLine,
 }
 
-/// Why the build admitted a root outside the entry's imports.
+/// Why the build admitted a root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum ProgramSupportRole {
+pub(crate) enum ProgramRootRole {
+    Entry,
     Explicit,
     Core,
     NativeRuntime,
@@ -1185,12 +1186,13 @@ pub(crate) struct ProgramRefusedSource {
     pub(crate) codegen_refusal: Option<SyntaxRefusal>,
 }
 
-/// The admitted source roots of one support role. Closures derive from the lowering plan's dependencies.
+/// The roots of one role and the nonroots they reach, indexed by the lowering plan's closure_names.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ProgramSupportRoots {
-    pub(crate) role: ProgramSupportRole,
-    pub(crate) modules: Vec<String>,
+pub(crate) struct ProgramReachability {
+    pub(crate) role: ProgramRootRole,
+    pub(crate) roots: Vec<u32>,
+    pub(crate) reached: Vec<u32>,
 }
 
 /// One immutable filesystem and provider policy for discovery and lowering. Missing change-set evidence requires fresh provider lookup. Module spellings appear only here, as admitted user and configuration text.
@@ -1405,7 +1407,6 @@ pub(crate) struct ProgramFilesystemResult {
     pub(crate) rejected_entry: Option<ProgramRefusedSource>,
     /// Nonempty when the request must be repeated with these assessments; no graph is held.
     pub(crate) undiagnosed: Vec<ProgramUndiagnosedSource>,
-    pub(crate) support: Vec<ProgramSupportRoots>,
 }
 
 /// A source revision whose ordinary declarations need executable bodies.
@@ -1461,9 +1462,10 @@ pub(crate) struct ProgramLoweringModule {
     pub(crate) source: SyntaxFactsSource,
     /// The selected view can issue a callable or module body.
     pub(crate) can_publish: bool,
-    pub(crate) dependencies: Vec<String>,
+    /// The estimated work of this source job, in source-byte equivalents.
+    pub(crate) cost: u64,
     /// The shared premise closure of the module's component.
-    pub(crate) closure: Option<u32>,
+    pub(crate) closure: u32,
     /// IdentityMask words: the builtins this module reads that no writer reaches.
     pub(crate) builtins: Vec<u64>,
     /// The builtin names this module reads that a writer reaches, each with its writer.
@@ -1510,6 +1512,10 @@ pub(crate) struct ProgramLoweringPlan {
     /// The names at this plan's wire-local module slots.
     pub(crate) closure_names: Vec<String>,
     pub(crate) closures: Vec<ProgramLoweringClosure>,
+    pub(crate) reachability: Vec<ProgramReachability>,
+    /// Direct providers and support roots before native admission, indexed by closure_names.
+    pub(crate) requests: Vec<u32>,
+    pub(crate) dependency_edges: u64,
 }
 
 /// The texts that the build compiled for `eval` and `exec`.

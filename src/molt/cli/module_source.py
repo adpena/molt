@@ -342,12 +342,6 @@ class _ModuleSourceCatalog:
         lease.validate_path(module_path)
         return lease
 
-    def source_size(self, module_name: str, module_path: Path | None = None) -> int:
-        lease = self.leases[module_name]
-        if module_path is not None:
-            lease.validate_path(module_path)
-        return lease.source_size
-
     def read_source(self, module_name: str, module_path: Path) -> str:
         return self.lease_for(module_name, module_path).read()
 

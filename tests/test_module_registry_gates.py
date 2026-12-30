@@ -593,6 +593,7 @@ def test_registry_provider_role_comes_from_resolved_source_not_module_or_path_sp
         graph = {"msilib": directory / "msilib.py"}
         metadata = module_graph._build_module_graph_metadata(
             graph,
+            frontend_module_costs=dict.fromkeys(graph, 1.0),
             stdlib_root=root,
             entry_module="msilib",
             entry_execution_kind="script",

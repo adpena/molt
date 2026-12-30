@@ -298,9 +298,9 @@ type ProgramSyntaxAttribute = Literal[
     "print_file_and_line",
 ]
 
-# Why the build admitted a root outside the entry's imports.
-type ProgramSupportRole = Literal[
-    "explicit", "core", "native_runtime", "spawn", "import_machinery"
+# Why the build admitted a root.
+type ProgramRootRole = Literal[
+    "entry", "explicit", "core", "native_runtime", "spawn", "import_machinery"
 ]
 
 # How the import system provides a module.
@@ -1155,13 +1155,14 @@ class ProgramRefusedSource(
     codegen_refusal: SyntaxRefusal | None
 
 
-class ProgramSupportRoots(
+class ProgramReachability(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """The admitted source roots of one support role. Closures derive from the lowering plan's dependencies."""
+    """The roots of one role and the nonroots they reach, indexed by the lowering plan's closure_names."""
 
-    role: ProgramSupportRole
-    modules: tuple[str, ...]
+    role: ProgramRootRole
+    roots: tuple[int, ...]
+    reached: tuple[int, ...]
 
 
 class ProgramFilesystemInputs(
@@ -1393,7 +1394,6 @@ class ProgramFilesystemResult(
     rejected_entry: ProgramRefusedSource | None
     # Nonempty when the request must be repeated with these assessments; no graph is held.
     undiagnosed: tuple[ProgramUndiagnosedSource, ...]
-    support: tuple[ProgramSupportRoots, ...]
 
 
 class ProgramCallableSource(
@@ -1454,9 +1454,10 @@ class ProgramLoweringModule(
     source: SyntaxFactsSource
     # The selected view can issue a callable or module body.
     can_publish: bool
-    dependencies: tuple[str, ...]
+    # The estimated work of this source job, in source-byte equivalents.
+    cost: int
     # The shared premise closure of the module's component.
-    closure: int | None
+    closure: int
     # IdentityMask words: the builtins this module reads that no writer reaches.
     builtins: tuple[int, ...]
     # The builtin names this module reads that a writer reaches, each with its writer.
@@ -1507,6 +1508,10 @@ class ProgramLoweringPlan(
     # The names at this plan's wire-local module slots.
     closure_names: tuple[str, ...]
     closures: tuple[ProgramLoweringClosure, ...]
+    reachability: tuple[ProgramReachability, ...]
+    # Direct providers and support roots before native admission, indexed by closure_names.
+    requests: tuple[int, ...]
+    dependency_edges: int
 
 
 class ProgramTexts(

@@ -50,10 +50,6 @@ def _top_module_metric(
     return ranked[:limit]
 
 
-def _dependency_edge_count(module_deps: Mapping[str, set[str]]) -> int:
-    return sum(len(deps) for deps in module_deps.values())
-
-
 def _module_source_projection(
     *,
     import_plan: _ImportPlan,
@@ -297,7 +293,6 @@ def _frontend_binary_image_analysis_payload(
     *,
     import_plan: _ImportPlan,
     frontend_analysis: _PreparedFrontendAnalysis,
-    frontend_module_costs: Mapping[str, float],
     known_classes: Mapping[ClassId, ClassModel],
     enable_phi: bool,
     module_chunking: bool,
@@ -315,10 +310,11 @@ def _frontend_binary_image_analysis_payload(
     compile_order = list(compile_module_order)
     module_layers = [list(layer) for layer in frontend_analysis.module_layers]
     lowered_layers = [list(layer) for layer in compile_module_layers]
+    frontend_module_costs = import_plan.module_graph_metadata.frontend_module_costs
     frontend_cost_top = [
         {"module": name, "cost": round(float(cost), 6)}
         for name, cost in sorted(
-            ((name, frontend_module_costs.get(name, 0.0)) for name in compile_modules),
+            frontend_module_costs.items(),
             key=lambda item: (-float(item[1]), item[0]),
         )[:10]
     ]
@@ -412,9 +408,7 @@ def _frontend_binary_image_analysis_payload(
                 (len(layer) for layer in lowered_layers), default=0
             ),
             "has_back_edges": bool(frontend_analysis.has_back_edges),
-            "dependency_edge_count": _dependency_edge_count(
-                frontend_analysis.module_deps
-            ),
+            "dependency_edge_count": import_plan.lowering_plan.dependency_edges,
             "dependency_closure_edge_count": sum(
                 len(deps) for deps in frontend_analysis.module_dep_closures.values()
             ),
@@ -425,10 +419,7 @@ def _frontend_binary_image_analysis_payload(
             "module_chunking": module_chunking,
             "module_chunk_max_ops": module_chunk_max_ops,
             "frontend_cost_total": round(
-                sum(
-                    float(frontend_module_costs.get(name, 0.0))
-                    for name in compile_modules
-                ),
+                sum(frontend_module_costs.values()),
                 6,
             ),
             "frontend_cost_top": frontend_cost_top,

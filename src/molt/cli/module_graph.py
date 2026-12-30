@@ -24,14 +24,15 @@ from molt._python_release_generated import CPYTHON_C_MODULES, CPYTHON_RELEASES
 from molt.backend_protocol_generated import (
     ProgramEntrySelector,
     ProgramFilesystemInputs,
-    ProgramFilesystemResult,
     ProgramFixedProvider,
     ProgramImportRedirects,
     ProgramImportWriter,
     ProgramLoweringPlan,
+    ProgramRootRole,
     ProgramNamespacePremise,
     ProgramNativeSupport,
     ProgramRefusedSource,
+    ProgramRevisionResponse,
     ProgramRoot,
     ProgramRootKind,
     ProgramRootPath,
@@ -163,30 +164,6 @@ def _build_module_lowering_metadata(
     )
 
 
-def _build_frontend_module_costs(
-    module_names: Collection[str],
-    *,
-    module_sources: Mapping[str, str] | None = None,
-    module_source_catalog: _module_source._ModuleSourceCatalog | None = None,
-    module_graph: Mapping[str, Path] | None = None,
-    module_deps: Mapping[str, set[str]],
-) -> dict[str, float]:
-    module_costs: dict[str, float] = {}
-    for module_name in sorted(module_names):
-        source_size = 0
-        if module_source_catalog is not None:
-            source_size = module_source_catalog.source_size(
-                module_name,
-                module_graph.get(module_name) if module_graph is not None else None,
-            )
-        elif module_sources is not None:
-            source_size = len(module_sources.get(module_name, ""))
-        source_cost = max(1.0, float(source_size))
-        dep_cost = float(max(0, len(module_deps.get(module_name, set()))) * 512)
-        module_costs[module_name] = source_cost + dep_cost
-    return module_costs
-
-
 @_source_tree_fingerprint_transaction()
 def _build_module_graph_metadata(
     module_graph: Mapping[str, Path],
@@ -196,9 +173,7 @@ def _build_module_graph_metadata(
     entry_module: str,
     entry_execution_kind: ModuleExecutionKind,
     namespace_portions_by_module: Mapping[str, tuple[str, ...]],
-    module_sources: Mapping[str, str] | None = None,
-    module_source_catalog: _module_source._ModuleSourceCatalog | None = None,
-    module_deps: Mapping[str, set[str]] | None = None,
+    frontend_module_costs: Mapping[str, float],
     namespace_premise_by_module: Mapping[str, PythonNamespacePremise] | None = None,
     demanded_callables_by_module: (
         Mapping[str, frozenset[PythonSourceKey]] | None
@@ -213,17 +188,6 @@ def _build_module_graph_metadata(
         entry_module=entry_module,
         entry_execution_kind=entry_execution_kind,
     )
-    frontend_module_costs = None
-    if module_deps is not None and (
-        module_sources is not None or module_source_catalog is not None
-    ):
-        frontend_module_costs = _build_frontend_module_costs(
-            module_graph,
-            module_sources=module_sources,
-            module_source_catalog=module_source_catalog,
-            module_graph=module_graph,
-            module_deps=module_deps,
-        )
     # This is source-provider provenance, not a module-name classification or
     # a target-runtime filesystem root. Reuse the resolved compile source role
     # everywhere downstream, including cache identities and registry flags.
@@ -258,11 +222,7 @@ def _build_module_graph_metadata(
         module_execution_kind_by_module=MappingProxyType(
             module_execution_kind_by_module
         ),
-        frontend_module_costs=(
-            MappingProxyType(frontend_module_costs)
-            if frontend_module_costs is not None
-            else None
-        ),
+        frontend_module_costs=frontend_module_costs,
     )
 
 
@@ -627,7 +587,7 @@ def discover_filesystem(
     target: TargetPythonVersion,
     entry: Path | tuple[str, ...],
     roots: list[tuple[ProgramRootKind, Path]],
-) -> ProgramFilesystemResult | None:
+) -> ProgramRevisionResponse:
     """Resolve an ordered provider probe or entry with explicit search roots."""
     from molt.cli.module_registry import RUNTIME_BUILTIN_MODULES
     from molt.cli.syntax_facts import default_syntax_facts_table
@@ -674,10 +634,9 @@ def discover_filesystem(
         assessments=(),
     )
     table = default_syntax_facts_table()
-    result = table.discover_program(
+    return table.discover_program(
         target, None, request, lambda row: _assess_source(row, target)
     )
-    return result.filesystem
 
 
 def _diagnostic_authority(target_python: TargetPythonVersion) -> tuple[int, ...]:
@@ -798,7 +757,8 @@ def _parents(names: Collection[str], known: Collection[str]) -> frozenset[str]:
     )
 
 
-_ROLE_REASONS = {
+_ROLE_REASONS: dict[ProgramRootRole, ModuleReason] = {
+    "entry": ModuleReason.ENTRY_ROOT,
     "explicit": ModuleReason.EXPLICIT_ROOT,
     "core": ModuleReason.CORE_REQUIRED,
     "native_runtime": ModuleReason.NATIVE_RUNTIME_PYTHON_IMPORT,
@@ -821,7 +781,7 @@ def _prepare_import_plan(
     runtime_import_machinery: RuntimeImportMachinery,
     normal_none_intrinsics: int,
     syntax_facts: SyntaxFactsTable,
-    module_reasons: dict[str, set[ModuleReason]],
+    module_reasons: dict[str, set[ModuleReason]] | None,
 ) -> _ImportPlan:
     """Hold the program's filesystem revision and project its answer.
 
@@ -937,13 +897,10 @@ def _prepare_import_plan(
     reached_native = frozenset(native)
     source_modules = frozenset(module_graph)
     known_modules = source_modules | reached_native | frozenset(namespace_portions)
-    rows = {row.name: row for row in plan.modules}
-    roles = {row.role: frozenset(row.modules) for row in selection.support}
-    # Dispatch roots (C2): every provider an import names, each support role's
-    # roots and the native initializers, closed under known parents.
-    requests = frozenset(
-        name for row in plan.modules for name in row.dependencies
-    ).union(*roles.values())
+    # Only the compiler sees edges. Keep the union before native custody
+    # checks, including providers outside the source schedule.
+    names = plan.closure_names
+    requests = frozenset(names[slot] for slot in plan.requests)
     # Each reached artifact, closed over capsule providers, and the custody
     # facts that hold only for what the program reaches.
     native_artifact_plan, native_errors = native_artifact_catalog.plan(
@@ -963,37 +920,40 @@ def _prepare_import_plan(
         | (source_modules & native_initializers)
         | _parents(native_initializers, source_modules)
     )
-    # Diagnostics: each root's reason, and the closure reason on what it
-    # reaches through the plan's dependencies.
     reached: dict[ModuleReason, set[str]] = {}
-    for reason, roots in [
-        (ModuleReason.ENTRY_ROOT, frozenset({entry_module})),
-        *((_ROLE_REASONS[role], modules) for role, modules in roles.items()),
-    ]:
-        for name in roots:
-            module_reasons.setdefault(name, set()).add(reason)
-        seen = set(roots)
-        work = list(roots)
-        while work:
-            row = rows.get(work.pop())
-            for name in row.dependencies if row is not None else ():
-                if name not in seen:
+    for group in plan.reachability:
+        reason = _ROLE_REASONS[group.role]
+        seen = set()
+        for slots, label in ((group.roots, reason), (group.reached, reason.closure)):
+            for slot in slots:
+                name = names[slot]
+                if module_reasons is not None:
+                    module_reasons.setdefault(name, set()).add(label)
+                if name in source_modules:
                     seen.add(name)
-                    work.append(name)
-                    module_reasons.setdefault(name, set()).add(reason.closure)
-        reached[reason] = seen & source_modules
+        reached[reason] = seen
     parents = _parents(source_modules, source_modules) - frozenset().union(
         *reached.values()
     )
-    for name in parents:
-        module_reasons.setdefault(name, set()).add(ModuleReason.PACKAGE_PARENT)
+    if module_reasons is not None:
+        for name in parents:
+            module_reasons.setdefault(name, set()).add(ModuleReason.PACKAGE_PARENT)
     image_scope = resolved_build_entry.image_scope
     assert image_scope is not None
     image_scope = image_scope.with_root_modules(
         [entry_module, *(name for name in include_modules if name in module_graph)]
     )
+    costs = {row.name: float(row.cost) for row in plan.modules}
+    if (
+        len(costs) != len(plan.modules)
+        or costs.keys() != source_modules - syntax_error_modules.keys()
+    ):
+        raise ValueError(
+            "compiler source jobs do not match the admitted source providers"
+        )
     metadata = _build_module_graph_metadata(
         module_graph,
+        frontend_module_costs=MappingProxyType(costs),
         stdlib_root=stdlib_root,
         upstream_root=_upstream_lib(target_python).lib,
         entry_module=entry_module,
@@ -1001,8 +961,8 @@ def _prepare_import_plan(
         namespace_portions_by_module=namespace_portions,
         namespace_premise_by_module=premises,
         demanded_callables_by_module={
-            name: frozenset(map(source_key, row.demanded_callables))
-            for name, row in rows.items()
+            row.name: frozenset(map(source_key, row.demanded_callables))
+            for row in plan.modules
         },
     )
     package_flags = dict(metadata.module_is_package_by_module)
@@ -1018,7 +978,7 @@ def _prepare_import_plan(
         syntax_error_modules=MappingProxyType(syntax_error_modules),
         lowering_plan=plan,
         runtime_import_dispatch_roots=runtime_import_dispatch_roots,
-        spawn_enabled=bool(roles.get("spawn")),
+        spawn_enabled=bool(reached.get(ModuleReason.SPAWN_ROOT)),
         namespace_portions_by_module=MappingProxyType(namespace_portions),
         known_modules=known_modules,
         direct_call_modules=source_modules,
@@ -1039,8 +999,8 @@ def _prepare_import_plan(
         import_redirects=_import_redirects(selection.import_redirects),
         native_support_function_roots_by_module=MappingProxyType(
             {
-                name: tuple(row.source.support_roots)
-                for name, row in rows.items()
+                row.name: tuple(row.source.support_roots)
+                for row in plan.modules
                 if row.source.support_roots
             }
         ),

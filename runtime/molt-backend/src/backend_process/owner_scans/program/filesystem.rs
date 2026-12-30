@@ -219,29 +219,6 @@ impl DiscoveredSources {
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let names: BTreeMap<ModuleId, &str> = self
-            .sources
-            .iter()
-            .map(|(name, source)| (source.input.id, name.as_str()))
-            .collect();
-        let support = self
-            .support_roots
-            .iter()
-            .map(|(&role, slots)| {
-                Ok(wire::ProgramSupportRoots {
-                    role: role.into(),
-                    modules: slots
-                        .iter()
-                        .map(|slot| {
-                            names
-                                .get(slot)
-                                .map(|name| (*name).to_owned())
-                                .ok_or("support root without an admitted source")
-                        })
-                        .collect::<Result<_, _>>()?,
-                })
-            })
-            .collect::<Result<_, String>>()?;
         Ok(wire::ProgramFilesystemResult {
             lookups: lookups
                 .into_paths()
@@ -261,7 +238,6 @@ impl DiscoveredSources {
                     })
                 })
                 .collect::<Result<_, String>>()?,
-            support,
             rejected_entry: None,
             undiagnosed: Vec::new(),
             module_names: rows.keys().map(|name| (*name).to_owned()).collect(),
@@ -2162,7 +2138,7 @@ pub(super) enum SupportRole {
     ImportMachinery,
 }
 
-impl From<SupportRole> for wire::ProgramSupportRole {
+impl From<SupportRole> for wire::ProgramRootRole {
     fn from(role: SupportRole) -> Self {
         match role {
             SupportRole::Explicit => Self::Explicit,
