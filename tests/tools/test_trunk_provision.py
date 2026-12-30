@@ -686,6 +686,27 @@ def test_inventory_scopes_package_approval_to_a_wsl_guest(tmp_path):
         cross_run.parse_inventory(inventory)
 
 
+def test_inventory_refuses_kernel_held_grants_where_a_run_has_no_lease(tmp_path):
+    """A landing on such a host ran beside the grants, and none counted it."""
+    from molt.lease_cgroup import CustodyRefusal, CustodyRefused
+
+    text = cross_run.DEFAULT_INVENTORY.read_text(encoding="utf-8")
+    inventory = tmp_path / "hosts.toml"
+
+    def says_cgroup(name: str) -> str:
+        start = text.index(f'name = "{name}"')
+        stated = text.index("memory_enforcement =", start)
+        end = text.index("\n", stated)
+        return text[:stated] + 'memory_enforcement = "cgroup"' + text[end:]
+
+    inventory.write_text(says_cgroup("molt-gate"), encoding="utf-8")
+    with pytest.raises(CustodyRefused, match="landing, postsubmit") as refused:
+        cross_run.parse_inventory(inventory)
+    assert refused.value.reason is CustodyRefusal.UNLEASED_PURPOSE
+    inventory.write_text(says_cgroup("molt-linux"), encoding="utf-8")
+    cross_run.parse_inventory(inventory)
+
+
 def test_inventory_rejects_retired_python_contract(tmp_path):
     inventory = tmp_path / "hosts.toml"
     inventory.write_text(

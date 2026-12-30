@@ -629,9 +629,13 @@ it runs one small tree over a 16 MiB lease, which the kernel must stop.
 Nothing falls back while a job runs. A `guard` host keeps today's
 class rule and live read. macOS and Windows are `guard`. `molt-linux` has the
 memory controller delegated to the user manager (observed 2026-12-30).
-`molt-gate` starts the same user service under systemd in WSL2, but the
-repository does not record its delegated controllers. It stays `guard` until
-one read of `cgroup.controllers` there shows `memory`.
+
+The inventory refuses `cgroup` for a host that takes `landing` or `postsubmit`
+(`CustodyRefused`). Those runs hold no lease, so nothing would hold them to a
+grant and no admission would count them. `molt-gate` takes both and stays
+`guard`. Two things come first there. A landing batch and the read-only checks
+of a post-submit run must take a lease with a cgroup. Then one read of
+`cgroup.controllers` on that guest must show `memory`.
 
 Sources: the kernel's
 [cgroup v2 guide](https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html)
@@ -642,10 +646,9 @@ takes from them, on each run.
 
 **Not held by the kernel yet.**
 
-- A landing batch. It holds the integration slot and no lease. No `cgroup` host
-  takes landings today.
-- The read-only checks of a post-submit run, which take no lease. The guard
-  stops them, and the live sample counts them.
+- A landing batch, which holds the integration slot and no lease, and the
+  read-only checks of a post-submit run, which take no lease. The inventory
+  refuses `cgroup` for a host that takes either.
 - CPU, beyond the kernel's equal shares, and disk.
 
 ### Open, not measured, and decided against

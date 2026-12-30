@@ -170,7 +170,7 @@ max_workers = 2
 # 2026-12-24 one such run held this host's development window and a
 # landing waited 40 minutes behind it; a running job is never preempted.
 gate_purposes = ["landing", "precheck", "postsubmit"]
-# Nobody has read this guest's delegated controllers yet.
+# The parser refuses "cgroup" here: landings and post-submit runs hold no lease.
 memory_enforcement = "guard"
 wsl_swap_gb = 4
 wsl_engine_version = "3.0.3"

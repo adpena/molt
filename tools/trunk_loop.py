@@ -4884,7 +4884,7 @@ def admit_memory_enforcement(host: cross_run.Host, stage: Path) -> WorkerCgroup 
     service's own properties say it, and one small tree over its limit shows it.
     """
     from molt.host_capacity import MemoryEnforcement
-    from molt.lease_cgroup import WorkerCgroup
+    from molt.lease_cgroup import CustodyRefusal, CustodyRefused, WorkerCgroup
 
     if host.memory_enforcement is MemoryEnforcement.GUARD:
         return None
@@ -4907,9 +4907,7 @@ def admit_memory_enforcement(host: cross_run.Host, stage: Path) -> WorkerCgroup 
         or "memory" not in unit.get("DelegateControllers", "").split()
         or unit.get("OOMPolicy") != "continue"
     ):
-        raise ValueError(
-            f"{host.name}: the inventory says cgroup, but its worker service has {unit}"
-        )
+        raise CustodyRefused(CustodyRefusal.UNIT, f"{host.name}: {unit}")
     custody = WorkerCgroup.enter()
     lease = custody.lease("preflight", _ENFORCEMENT_PROOF_BYTES)
     try:
@@ -4922,9 +4920,8 @@ def admit_memory_enforcement(host: cross_run.Host, stage: Path) -> WorkerCgroup 
         )
         returncode = process.wait()
         if returncode == 0 or gate.memory_stop() is None:
-            raise ValueError(
-                f"{host.name}: the kernel did not hold a tree to its grant "
-                f"(exit {returncode})"
+            raise CustodyRefused(
+                CustodyRefusal.UNPROVEN, f"{host.name}: exit {returncode}"
             )
     finally:
         lease.close()

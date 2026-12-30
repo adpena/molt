@@ -116,6 +116,7 @@ TOOLS_ROOT = REPO / "tools"
 from tools import harness_memory_guard  # noqa: E402
 from molt.dx import ARTIFACT_ROOT_ENV, artifact_root  # noqa: E402
 from molt.host_capacity import MemoryEnforcement  # noqa: E402
+from molt.lease_cgroup import CustodyRefusal, CustodyRefused  # noqa: E402
 from molt.temporary_artifacts import OwnedTemporaryDirectory  # noqa: E402
 from molt.storage_settings import GIB, HOST_STORAGE  # noqa: E402
 
@@ -601,11 +602,17 @@ def parse_inventory(path: Path) -> list[Host]:
             or len(set(host.proof_cells)) != len(host.proof_cells)
         ):
             raise ValueError(f"host {name!r}: proof_cells must be unique command ids")
-        if (
-            host.memory_enforcement is MemoryEnforcement.CGROUP
-            and host.os is not HostOS.LINUX
-        ):
-            raise ValueError(f"host {name!r}: only a Linux host has cgroups")
+        if host.memory_enforcement is MemoryEnforcement.CGROUP:
+            if host.os is not HostOS.LINUX:
+                raise CustodyRefused(CustodyRefusal.NOT_LINUX, f"host {name!r}")
+            # A landing holds the integration slot and post-submit reads run
+            # with no lease. Neither has a cgroup, so no grant would count them.
+            unleased = {FarmPurpose.LANDING, FarmPurpose.POSTSUBMIT}
+            if refused := unleased.intersection(host.gate_purposes):
+                raise CustodyRefused(
+                    CustodyRefusal.UNLEASED_PURPOSE,
+                    f"host {name!r} takes {', '.join(sorted(refused))}",
+                )
         if "python" in entry:
             raise ValueError(
                 f"host {name!r}: Python is owned by uv; remove inventory python"

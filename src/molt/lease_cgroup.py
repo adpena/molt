@@ -18,6 +18,7 @@ import os
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
 
 _CGROUP_ROOT = Path("/sys/fs/cgroup")
@@ -27,6 +28,24 @@ _LEASE = "lease-"
 _GATE = "gate-"
 # The kernel ends killed processes at once. A longer wait is a broken host.
 _CLOSE_SECONDS = 30.0
+
+
+class CustodyRefusal(StrEnum):
+    """Why a host cannot say that its kernel holds each job to its grant."""
+
+    NOT_LINUX = "only a Linux host has cgroups"
+    UNLEASED_PURPOSE = "a run of this purpose takes no lease, so nothing holds it"
+    UNIT = "the worker's service does not delegate memory or stops with one gate"
+    UNDELEGATED = "the worker's cgroup does not hold the memory controller"
+    UNPROVEN = "the kernel did not stop a tree over its grant"
+
+
+class CustodyRefused(ValueError):
+    """The refusal of a ``cgroup`` host, before any work runs there."""
+
+    def __init__(self, reason: CustodyRefusal, detail: str) -> None:
+        super().__init__(f"{reason}: {detail}")
+        self.reason = reason
 
 
 def own_cgroup(
@@ -142,7 +161,7 @@ class WorkerCgroup:
         """
         service = own_cgroup()
         if service is None:
-            raise ValueError("the worker has no cgroup v2 directory")
+            raise CustodyRefused(CustodyRefusal.UNDELEGATED, "no cgroup v2 tree")
         try:
             leaf = service / _WORKER
             leaf.mkdir()
@@ -150,8 +169,8 @@ class WorkerCgroup:
                 (leaf / "cgroup.procs").write_text(pid, encoding="ascii")
             _delegate_memory(service)
         except OSError as exc:
-            raise ValueError(
-                f"{service} does not hold the memory controller: {exc}"
+            raise CustodyRefused(
+                CustodyRefusal.UNDELEGATED, f"{service}: {exc}"
             ) from exc
         return cls(service)
 
