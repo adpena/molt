@@ -287,8 +287,9 @@ tries: a stream of them can starve a large development job
 
 A job with several batches can keep one place (`QueuePlace`). A try keeps it
 through its base replay; see
-[Farm priority](landing_queue.md#farm-priority). It reserves its next ticket before
-it drops its grant. An admission reads the grants first and the queue second,
+[Farm priority](landing_queue.md#farm-priority). It reserves its next ticket, with
+the next batch's demand, before it drops its grant. If a ticket cannot be
+written, the job keeps none and stops. An admission reads the grants first and the queue second,
 under the class lock, so it always sees one of the two.
 
 Whether a try and development work share a host depends on who holds a job to

@@ -2194,7 +2194,7 @@ def _run_heavy_batches(
                     ]
             if place is not None and (pending or runtime.arm_follows):
                 try:
-                    place.reserve()
+                    place.reserve(pending[0][1] if pending else None)
                 except OSError as exc:
                     raise GateHandoverFailed(exc, runtime.passed, failures) from exc
 

@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Generator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
@@ -1113,9 +1113,15 @@ def _publish_locked(ticket: Path, claim: bytes) -> tuple[Path, BinaryIO]:
     handle = open(staging, "a+b")  # noqa: SIM115 - held while queued
     if not _try_exclusive(handle):
         raise OSError(f"host-work ticket {staging} is locked by another process")
-    handle.write(claim)
-    handle.flush()
-    os.replace(staging, ticket)
+    try:
+        handle.write(claim)
+        handle.flush()
+        os.replace(staging, ticket)
+    except BaseException:
+        with suppress(OSError):  # closing repeats the write that failed
+            handle.close()
+        staging.unlink(missing_ok=True)
+        raise
     return ticket, handle
 
 
@@ -1143,19 +1149,22 @@ class QueuePlace:
 
     arrival_ns: int | None = None
     ends_at: float | None = None
-    _joined: tuple[Path, int, bytes] | None = field(init=False, default=None)
+    _joined: tuple[Path, HostWorkClass, Demand] | None = field(init=False, default=None)
     _reserved: tuple[Path, BinaryIO] | None = field(init=False, default=None)
 
     def expired(self) -> bool:
         return self.ends_at is not None and time.monotonic() >= self.ends_at
 
-    def take(self, queue: Path, rank: int, claim: bytes) -> tuple[Path, BinaryIO]:
-        """The reserved ticket, or the job's first one.
+    def take(
+        self, queue: Path, work: HostWorkClass, demand: Demand
+    ) -> tuple[Path, BinaryIO]:
+        """The reserved ticket, or a new one if none states this demand.
 
-        A reserved ticket states the demand of the part before it. A part with
-        another demand takes a new ticket before it drops that one.
+        The new ticket exists before the reserved one goes. If it cannot be
+        written, the reserved one goes too: the job then has no ticket and no
+        grant, and the queue moves on.
         """
-        joined = queue, rank, claim
+        joined = queue, work, demand
         reserved = self._reserved
         if reserved is not None and self._joined == joined:
             self._reserved = None
@@ -1163,19 +1172,28 @@ class QueuePlace:
         self._joined = joined
         if self.arrival_ns is None:
             self.arrival_ns = time.time_ns()
-        ticket = _take_ticket(queue, rank, arrival_ns=self.arrival_ns, claim=claim)
-        self.close()
-        return ticket
+        try:
+            return _take_ticket(
+                queue,
+                work.queue_rank,
+                arrival_ns=self.arrival_ns,
+                claim=_claim(work, demand),
+            )
+        finally:
+            self.close()
 
-    def reserve(self) -> None:
+    def reserve(self, demand: Demand | None) -> None:
         """Queue for the next part while the current grant is still live.
 
-        The job calls this inside its slot, after the part's result is final
-        and only when a part follows. An ``OSError`` is the handover's own. A
-        job that runs inside another job's grant has no queue and no ticket.
+        ``demand`` is the next part's, or None if this job does not know it
+        yet. The job calls this inside its slot, after the part's result is
+        final and only when a part follows. An ``OSError`` is the handover's
+        own, and leaves no ticket. A job that runs inside another job's grant
+        has no queue and no ticket.
         """
         if self._reserved is None and self._joined is not None:
-            self._reserved = self.take(*self._joined)
+            queue, work, last = self._joined
+            self._reserved = self.take(queue, work, demand or last)
 
     def close(self) -> None:
         reserved, self._reserved = self._reserved, None
@@ -1531,11 +1549,10 @@ def _acquire_share(
         MemoryEnforcement.GUARD if custody is None else MemoryEnforcement.CGROUP
     )
     passes = try_passes(enforcement, work)
-    claim = _claim(work, demand)
     ticket, ticket_handle = (
-        _take_ticket(queue, work.queue_rank, claim=claim)
+        _take_ticket(queue, work.queue_rank, claim=_claim(work, demand))
         if place is None
-        else place.take(queue, work.queue_rank, claim)
+        else place.take(queue, work, demand)
     )
     try:
         started = reported = clock()

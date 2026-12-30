@@ -647,6 +647,35 @@ def test_an_abandoned_ticket_never_blocks_the_queue(tmp_path: Path) -> None:
     assert not abandoned.exists()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows publishes no ticket by rename")
+def test_a_part_that_cannot_queue_leaves_no_ticket_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next part's own ticket met a full disk. The reserved ticket stayed at
+    the head of the queue for a job that had stopped."""
+    work = host_capacity.HostWorkClass.TRY_RUN
+    place = host_capacity.QueuePlace()
+
+    def full_disk(*_paths: object) -> None:
+        raise OSError(errno.ENOSPC, "no space left on device")
+
+    host_capacity._drop_ticket(*place.take(tmp_path, work, _demand(1)))
+    place.reserve(_demand(2))
+    (reserved,) = tmp_path.iterdir()
+    with monkeypatch.context() as patch:
+        patch.setattr(host_capacity.os, "replace", full_disk)
+        # The reserved ticket states the next part's demand, so it serves it.
+        ticket = place.take(tmp_path, work, _demand(2))
+        assert ticket[0] == reserved
+        host_capacity._drop_ticket(*ticket)
+    place.reserve(None)
+    with monkeypatch.context() as patch:
+        patch.setattr(host_capacity.os, "replace", full_disk)
+        with pytest.raises(OSError):
+            place.take(tmp_path, work, _demand(3))
+    assert not list(tmp_path.iterdir())
+
+
 def test_a_try_run_queues_ahead_of_earlier_development_work(tmp_path: Path) -> None:
     """2026-12-07: a landing's try run waited 568 s behind postsubmit."""
     queue = tmp_path / "development.queue"
