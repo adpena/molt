@@ -1606,7 +1606,7 @@ def test_parent_checkout_recovers_only_after_the_last_guard_closes(
     "left", ["record", "unnamed", "registration", "no-git-file", "whole"]
 )
 def test_parent_checkout_finishes_what_a_killed_git_left(
-    repo: Path, state: str, left: str
+    repo: Path, tmp_path: Path, state: str, left: str
 ) -> None:
     """A kill while Git made or removed a base checkout refused each later
     comparison in that slot until a person repaired it (2026-12-30)."""
@@ -1627,7 +1627,7 @@ def test_parent_checkout_finishes_what_a_killed_git_left(
         root.parent.mkdir(parents=True, exist_ok=True)
         _git(repo, "worktree", "add", "-q", "--detach", str(root), base)
         if left == "registration":
-            root.rename(root.with_name("elsewhere"))
+            root.rename(tmp_path / "elsewhere")
         elif left == "no-git-file":
             (root / ".git").unlink()
     if left != "record" and state == "adding":
