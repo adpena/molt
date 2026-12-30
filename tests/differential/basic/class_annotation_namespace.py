@@ -1,6 +1,7 @@
 """Class annotation cells follow the actual owner across namespace copying."""
 # MOLT_META: min_py=3.12
 
+import dataclasses
 import sys
 
 events = []
@@ -143,6 +144,97 @@ def nested_annotations(flag):
 
 
 print("nested annotations", nested_annotations(True), nested_annotations(False))
+
+
+# A finally suite is emitted again for each exit through it. The copy that ran
+# gives an annotation its place, not the first copy.
+@dataclasses.dataclass
+class CopiedField:
+    for index in (0,):
+        try:
+            if index:
+                continue
+            first: int
+        finally:
+            last: str
+
+
+print("copied field", list(CopiedField.__annotations__), CopiedField(1, "b"))
+
+
+class CopiedSuites:
+    for index in (0,):
+        try:
+            try:
+                match index:
+                    case 0:
+                        matched: int
+                    case _:
+                        continue
+                if index:
+                    break
+                tried: str
+            finally:
+                match index:
+                    case 0:
+                        inner: bytes
+                    case _:
+                        missed: int
+        finally:
+            outer: list
+    else:
+        completed: set
+    try:
+        try:
+            raise ValueError
+        finally:
+            cleaned: dict
+    except ValueError:
+        caught: tuple
+    for index in range(2):
+        try:
+            if not index:
+                raise ExceptionGroup("group", [ValueError()])
+        except* ValueError:
+            starred: float
+        else:
+            unstarred: complex
+
+
+print("copied suites", list(CopiedSuites.__annotations__))
+
+if sys.version_info >= (3, 14):
+    evaluated = []
+
+    def observed(label):
+        evaluated.append(label)
+        return label
+
+    class EarlyExits:
+        for index in range(4):
+            try:
+                try:
+                    if index == 1:
+                        continue
+                    if index == 3:
+                        break
+                    tried: observed("tried")
+                finally:
+                    inner: observed("inner")
+            finally:
+                outer: observed("outer")
+        for index in range(2):
+            try:
+                if not index:
+                    raise ValueError
+            except ValueError:
+                handled: observed("handled")
+            else:
+                completed: observed("completed")
+        after: observed("after")
+
+    # Each copy that ran evaluates its own entry.
+    print("early exits", list(EarlyExits.__annotations__), evaluated)
 
 
 class OwnClass:
