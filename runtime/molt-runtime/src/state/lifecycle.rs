@@ -493,6 +493,9 @@ fn clear_teardown_owners<'py>(
     let mut changed = retirement.include(py, runtime_class_roots(py, state));
     changed |= clear_runtime_callback_roots(py, state, modules);
     if let Some(origin) = class_origin {
+        // Every module has ended, so no warning of the program is left. The
+        // filters can own its classes, which end next.
+        changed |= state.warnings.clear(py);
         changed |= retirement.clear_contents(py, origin);
     }
     changed |= clear_thread_local_state(py);

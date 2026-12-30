@@ -3,9 +3,9 @@
 
 CPython 3.12 `Lib/warnings.py` imports `filters`, `_defaultaction`,
 `_onceregistry`, `warn`, `warn_explicit` and `_filters_mutated` from
-`_warnings` (`Python/_warnings.c`), which never imports `warnings`. Until
-`warnings` is loaded the engine uses its own filters and writes to the
-`sys.stderr` object.
+`_warnings` (`Python/_warnings.c`). Until `warnings` is loaded the engine uses
+its own filters and writes to the `sys.stderr` object. From 3.13 the display of
+a warning imports `warnings`.
 """
 
 import sys
@@ -26,6 +26,7 @@ print(
             "_defaultaction",
             "_onceregistry",
             "_filters_mutated",
+            "_filters_mutated_lock_held",
             "warn",
             "warn_explicit",
         )
@@ -45,6 +46,21 @@ print(
         for action, _message, category, module, _lineno in _warnings.filters
     ],
 )
+
+
+# From 3.14 the caller of the notice holds the lock of the provider.
+LOCKED = sys.version_info >= (3, 14)
+MUTATED = "_filters_mutated_lock_held" if LOCKED else "_filters_mutated"
+
+
+def filters_mutated():
+    if LOCKED:
+        _warnings._acquire_lock()
+    try:
+        getattr(_warnings, MUTATED)()
+    finally:
+        if LOCKED:
+            _warnings._release_lock()
 
 
 class Stderr:
@@ -79,7 +95,7 @@ print("warnings loaded by warn", "warnings" in sys.modules)
 # An error filter on the provider's own list applies before `warnings` exists:
 # the import protocol's empty `sys.meta_path` warning raises.
 _warnings.filters.insert(0, ("error", None, ImportWarning, None, 0))
-_warnings._filters_mutated()
+filters_mutated()
 saved_meta_path = sys.meta_path[:]
 sys.meta_path[:] = []
 try:
@@ -91,7 +107,7 @@ except ImportError as error:
 finally:
     sys.meta_path[:] = saved_meta_path
     del _warnings.filters[0]
-    _warnings._filters_mutated()
+    filters_mutated()
 print("warnings loaded by import warning", "warnings" in sys.modules)
 
 print(
@@ -106,7 +122,7 @@ print(
     warnings.filters is _warnings.filters,
     warnings.defaultaction is _warnings._defaultaction,
     warnings.onceregistry is _warnings._onceregistry,
-    warnings._filters_mutated is _warnings._filters_mutated,
+    getattr(warnings, MUTATED) is getattr(_warnings, MUTATED),
     warnings.warn is _warnings.warn,
     warnings.warn_explicit is _warnings.warn_explicit,
 )

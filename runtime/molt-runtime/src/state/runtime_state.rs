@@ -560,6 +560,8 @@ pub(crate) struct RuntimeState {
     pub(crate) start_time: OnceLock<Instant>,
     /// Routing is frozen at startup; bundle payload loading remains lazy.
     pub(crate) vfs_state: OnceLock<Option<Arc<crate::vfs::VfsState>>>,
+    /// The filters of the warnings engine. They end after the modules.
+    pub(crate) warnings: crate::builtins::warnings_ext::WarningsState,
     /// Typed state owned by extracted runtime crates and scoped to this runtime.
     pub(crate) extension_states: Mutex<HashMap<Vec<u8>, RuntimeExtensionStateSlot>>,
 }
@@ -714,6 +716,7 @@ impl RuntimeState {
             code_slots: OnceLock::new(),
             start_time: OnceLock::new(),
             vfs_state: OnceLock::new(),
+            warnings: crate::builtins::warnings_ext::WarningsState::new(),
             extension_states: Mutex::new(HashMap::new()),
         }
     }

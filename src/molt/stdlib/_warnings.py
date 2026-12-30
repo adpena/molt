@@ -4,8 +4,9 @@ The runtime engine owns the filter list, the once registry, the default action
 and the filters version, and runs `warn` and `warn_explicit`. This module
 exposes them, and `warnings` imports them from here, as CPython's
 `Lib/warnings.py` does. It never imports `warnings`: while that module is
-loaded, the engine reads its `filters`, `defaultaction`, `onceregistry` and
-`_showwarnmsg` instead (CPython `get_warnings_attr`).
+loaded, the engine reads its `filters`, `defaultaction` and `onceregistry`
+instead, and it imports the module only to display a warning, where CPython
+does (`get_warnings_attr`).
 """
 
 from _intrinsics import require_intrinsic as _require_intrinsic

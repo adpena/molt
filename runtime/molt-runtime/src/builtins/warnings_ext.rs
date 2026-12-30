@@ -27,17 +27,15 @@ use molt_obj_model::text_storage;
 /// The runtime's warning policy. Each object slot holds an owned reference
 /// (0 until first use); `filters_version` ages every `__warningregistry__`.
 /// Every access runs under the GIL.
-struct WarningsState {
+pub(crate) struct WarningsState {
     filters: AtomicU64,
     once_registry: AtomicU64,
     default_action: AtomicU64,
     filters_version: AtomicI64,
 }
 
-const WARNINGS_STATE_KEY: &[u8] = b"molt-runtime/warnings/v1";
-
 impl WarningsState {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             filters: AtomicU64::new(0),
             once_registry: AtomicU64::new(0),
@@ -46,52 +44,25 @@ impl WarningsState {
         }
     }
 
-    /// Release every owned object. The runtime's extension-state teardown
-    /// calls this with the GIL held.
-    fn clear(&self) {
+    /// Release every owned object, and tell whether there was one. Teardown
+    /// calls this after the modules have ended (CPython `_PyWarnings_Fini`), so
+    /// the filters of the program still judge a warning of a global that dies.
+    pub(crate) fn clear(&self, py: &PyToken<'_>) -> bool {
+        let mut changed = false;
         for slot in [&self.filters, &self.once_registry, &self.default_action] {
             let bits = slot.swap(0, Ordering::AcqRel);
             if bits != 0 {
-                crate::with_gil_entry_nopanic!(py, {
-                    dec_ref_bits(py, bits);
-                });
+                changed = true;
+                dec_ref_bits(py, bits);
             }
         }
         self.filters_version.store(0, Ordering::Release);
+        changed
     }
 }
 
-unsafe extern "C" fn warnings_state_init() -> *mut u8 {
-    Box::into_raw(Box::new(WarningsState::new())).cast()
-}
-
-unsafe extern "C" fn warnings_state_clear(__context: u64, ptr: *mut u8) {
-    let _py = unsafe { crate::PyToken::from_attached_context(__context) };
-
-    if let Some(state) = unsafe { ptr.cast::<WarningsState>().as_ref() } {
-        state.clear();
-    }
-}
-
-unsafe extern "C" fn warnings_state_drop(ptr: *mut u8) {
-    if !ptr.is_null() {
-        drop(unsafe { Box::from_raw(ptr.cast::<WarningsState>()) });
-    }
-}
-
-fn warnings_state(py: &PyToken<'_>) -> &'static WarningsState {
-    let ptr = crate::state::runtime_extension_state_get_or_init(
-        crate::state::runtime_state::runtime_state(py),
-        WARNINGS_STATE_KEY,
-        warnings_state_init,
-        warnings_state_clear,
-        warnings_state_drop,
-    );
-    assert!(
-        !ptr.is_null(),
-        "molt warnings runtime state initialization failed"
-    );
-    unsafe { &*ptr.cast::<WarningsState>() }
+fn warnings_state<'a>(py: &'a PyToken<'_>) -> &'a WarningsState {
+    &runtime_state(py).warnings
 }
 
 /// CPython `_filters_mutated`: a new filters version, which clears every
@@ -211,8 +182,7 @@ fn call_method1<'a, 'py>(
 
 // ─── the loaded `warnings` module (CPython `get_warnings_attr`) ──────────────
 
-/// The loaded `warnings` module, which is never imported here. `Err`: an
-/// exception is pending.
+/// The loaded `warnings` module. `Err`: an exception is pending.
 fn warnings_module<'a, 'py>(py: &'a PyToken<'py>) -> Result<Option<ExceptionValue<'a, 'py>>, ()> {
     let name = owned_name(py, b"warnings").ok_or(())?;
     let module = ExceptionValue::adopt(py, molt_module_cache_get_attached_body(py, name.bits()));
@@ -229,9 +199,61 @@ fn warnings_module_attr<'a, 'py>(
     py: &'a PyToken<'py>,
     attr: crate::NameId,
 ) -> Result<Option<ExceptionValue<'a, 'py>>, ()> {
-    let Some(module) = warnings_module(py)? else {
-        return Ok(None);
-    };
+    match warnings_module(py)? {
+        Some(module) => module_attr(py, &module, attr),
+        None => Ok(None),
+    }
+}
+
+/// The `warnings` module that displays a warning. CPython imports it, before
+/// 3.13 only for a warning with a source, but not after finalization starts. A
+/// program without the module gets the ImportError that CPython then drops.
+/// `Err`: an exception is pending.
+fn display_module<'a, 'py>(
+    py: &'a PyToken<'py>,
+    source: u64,
+) -> Result<Option<ExceptionValue<'a, 'py>>, ()> {
+    use crate::builtins::modules::{ModuleImportOutcome, module_import_attempt};
+    let wanted = !obj_from_bits(source).is_none()
+        || crate::object::ops_sys::runtime_target_at_least(py, 3, 13);
+    if !wanted || interpreter_finalizing(py) {
+        return warnings_module(py);
+    }
+    let name = owned_name(py, b"warnings").ok_or(())?;
+    match module_import_attempt(name.bits()) {
+        Ok(ModuleImportOutcome::Imported(bits)) => Ok(Some(ExceptionValue::adopt(py, bits))),
+        Ok(ModuleImportOutcome::Missing { .. }) => Ok(None),
+        Err(_) => {
+            let absent =
+                crate::builtins::exceptions::exception_last_bits_noinc(py).is_some_and(|error| {
+                    crate::builtins::exceptions::exception_matches_kind(
+                        py,
+                        error,
+                        BuiltinExc::ImportError,
+                    )
+                });
+            if !absent {
+                return Err(());
+            }
+            clear_exception(py);
+            Ok(None)
+        }
+    }
+}
+
+fn interpreter_finalizing(py: &PyToken<'_>) -> bool {
+    runtime_state(py)
+        .interpreter_finalizing
+        .load(Ordering::Acquire)
+}
+
+/// An attribute of the `warnings` module, `Ok(None)` if it has none. `Err`: an
+/// exception is pending.
+fn module_attr<'a, 'py>(
+    py: &'a PyToken<'py>,
+    module: &ExceptionValue<'_, '_>,
+    attr: crate::NameId,
+) -> Result<Option<ExceptionValue<'a, 'py>>, ()> {
     let attr = attr
         .owned_bits(py)
         .map(|bits| ExceptionValue::adopt(py, bits))
@@ -942,17 +964,15 @@ fn warnings_attr_of<'a, 'py>(
     }
 }
 
-/// CPython `call_show_warning`: a loaded `warnings` module displays
+/// CPython `call_show_warning`: the module of [`display_module`] displays
 /// through `_showwarnmsg(WarningMessage(...))`, so `showwarning`,
 /// `formatwarning` and `catch_warnings(record=True)` apply; otherwise
 /// [`show_warning`] writes to `sys.stderr`. `false`: an exception is pending.
 ///
-/// CPython's `get_warnings_attr` imports a missing `warnings` module for a
-/// warning with a source, but not after finalization starts. A cold runtime
-/// imports nothing, so before that point the engine prints what the library
-/// would: one line more, because no allocation has a trace here. After it, or
-/// if a loaded module has no `_showwarnmsg`, CPython too uses the display of
-/// the engine, which knows no source.
+/// A program without that module still prints for a source what the library
+/// would: one line more, because no allocation has a trace here. After
+/// finalization starts, or if the module has no `_showwarnmsg`, CPython too
+/// uses the display of the engine, which knows no source.
 ///
 /// From 3.15 the message also gets `module`.
 #[allow(
@@ -969,18 +989,19 @@ fn call_show_warning(
     source: u64,
     module: u64,
 ) -> bool {
-    let Ok(show) = warnings_module_attr(py, crate::NameId::PrivateShowwarnmsg) else {
+    let Ok(library) = display_module(py, source) else {
+        return false;
+    };
+    let show = match &library {
+        Some(library) => module_attr(py, library, crate::NameId::PrivateShowwarnmsg),
+        None => Ok(None),
+    };
+    let Ok(show) = show else {
         return false;
     };
     let Some(show) = show else {
-        let Ok(library) = warnings_module(py) else {
-            return false;
-        };
-        let suggest_tracemalloc = !obj_from_bits(source).is_none()
-            && library.is_none()
-            && !runtime_state(py)
-                .interpreter_finalizing
-                .load(Ordering::Acquire);
+        let suggest_tracemalloc =
+            !obj_from_bits(source).is_none() && library.is_none() && !interpreter_finalizing(py);
         show_warning(py, filename, lineno, text, category, suggest_tracemalloc);
         return true;
     };
@@ -1646,11 +1667,7 @@ mod tests {
     /// Start from a state that has never been used: the next access creates
     /// CPython's default filters.
     fn fresh_state(py: &PyToken<'_>) {
-        crate::state::runtime_state::runtime_extension_state_clear_and_drop_key(
-            py,
-            crate::state::runtime_state::runtime_state(py),
-            WARNINGS_STATE_KEY,
-        );
+        warnings_state(py).clear(py);
     }
 
     fn class(py: &PyToken<'_>, name: crate::BuiltinExc) -> u64 {
