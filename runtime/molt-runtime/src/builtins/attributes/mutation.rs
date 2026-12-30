@@ -949,10 +949,6 @@ unsafe fn set_attr_ptr_with_name(
                 );
                 return Err(());
             }
-            if known == Some(NameId::DunderClosure) {
-                raise_exception::<()>(_py, BuiltinExc::AttributeError, "readonly attribute");
-                return Err(());
-            }
             if known == Some(NameId::DunderAnnotate) && pep649_enabled(_py) {
                 let val_obj = obj_from_bits(val_bits);
                 if !val_obj.is_none() {

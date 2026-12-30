@@ -10,6 +10,8 @@ def chain(depth):
     names = []
     while frame is not None:
         names.append((frame.f_code.co_name, frame.f_lineno))
+        if frame.f_code.co_name == "<module>":
+            break  # What runs this program is not its own.
         frame = frame.f_back
     return names
 
