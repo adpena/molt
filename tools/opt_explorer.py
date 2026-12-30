@@ -59,8 +59,6 @@ from pathlib import Path
 from types import CodeType
 from typing import Literal
 
-import msgspec
-
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
@@ -69,6 +67,7 @@ from tools.import_file import bind_repository_imports  # noqa: E402
 
 bind_repository_imports(__file__)
 
+import msgspec  # noqa: E402
 from molt.compiled_symbols import module_function_prefix  # noqa: E402
 from molt import toolchain_identity as files  # noqa: E402
 from tools import check_codegen_quality as codegen, sample_profile  # noqa: E402
