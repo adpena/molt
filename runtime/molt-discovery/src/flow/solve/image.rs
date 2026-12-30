@@ -2148,7 +2148,10 @@ pub(super) mod tests {
                         Some(root) => Load::Source(Loaded {
                             source: Arc::new(ProgramSource::parse("", TargetMinor::Py315).unwrap()),
                             id: SourceId(2 + u32::from(root.index())),
-                            is_package: false,
+                            is_package: RuntimeRoot::ALL.iter().any(|child| {
+                                (child.name().strip_prefix(name))
+                                    .is_some_and(|tail| tail.starts_with('.'))
+                            }),
                         }),
                         None => Load::Namespace,
                     };
