@@ -6,6 +6,7 @@ SOURCES = (
     # Lines, comments and line ends.
     "", "\n", "  ", "# c", "# c\n\n", "a", "a\r\nb\r\n", "a \\\n b\n", "a\\\n", "a \\ b\n", "\\\n",
     "(a,\n\n # c\n b)\n", "x=1;\\\n y\n", "\x0c a\n", "a\0\n", "if x:\n a\0\n", "\r\r\n",
+    "a\rb\n", "'a\rb' c\n", "# a\rb\n", "if a:\n  \x0c b\n", "if a:\n  b\n\x0c  c\n", "a\x0cb\n",
     # Blocks.
     "if a:\n  if b:\n    c\nd\n", "if a:\n\n  # c\n\n  b\n # d\nc\n", "if a:\n  b", "  a\nb\n",
     "if a:\n  b\n c\n", "if a:\n\tb\n        c\n", "if a:\n        b\n\tc\n",
@@ -20,6 +21,7 @@ SOURCES = (
     # Strings.
     "'a' \"b\" '' '''c''' ''''d''' rb'e' Br'' u'f' Rb\"g\"\n", "'''a\n\xe9''' + b\n", "'a\\\nb' c\n",
     "'a\\\r\nb'\r\n", "'a\n", "'a", "'a\\'\n", "'''a\nb\n", "'''a''", "bu'x'\n", "rr'x'\n", "ur'x'\n",
+    "bruf'x'\n", "Brut'x'\n", "buft''\n", "TfuRb'x'\n", "bubu'x'\n", "bruftx'x'\n",
     # Formatted strings.
     "f''\n", "f'a{x}b{y!r}c{z:>5}d'\n", "f'{x:{w}.{p}}' rf'\\{x}'\n", "f'{{a}} {{{b}}}'\n",
     "f'{f'{f'{x}'}'}'\n", "f'''a\n{x\n}\xe9\n{y:\nz}''' \xe9\n", "f'\\N{DASH}{x}'\n", "f'{x=!s:a}'\n",
@@ -27,6 +29,11 @@ SOURCES = (
     "f'a{'b' \"c\"}d'\n", "t'{x}' tr'\\d{y!r:z}'\n", "f'{x:a\n}'\n", "f'}'\n", "f'{x)}'\n", "f'{x]'\n",
     "f'{(x}'\n", "f'{x\n", "f'{x", "f'a", "f'''a{x}\nb\n", "f'{\n\"a\n}'\n", "f'{a:{b:{c:{d}}}}'\n",
     "f'{'a\n", "f'''{'''a\n", "t'a\n", "f'{\n'a\n", "f'{" * 150,
+    # Fields in a format spec, with doubled braces after them.
+    "f'{{{x:{y}}}}'\n", "f'{x:{y}}}}'\n", "t'{{{x:{y}}}}'\n", "t'{x:{y}}}}'\n", "f'{x:{y}{{}}}'\n",
+    "f'{x:{y}}} b'\n", "f'{a:b{c:d{e:f{g}}}}'\n", "t'{a:b{c:d{e:f{g}}}}'\n", "f'{a:b{c:{d}}}'\n",
+    # The line of the open field.
+    "f'''{\n(\na'''\n", "f'''{\nf\"{x:\\\n\"\n'''\n", "f'''{\n[f\"\\\n{x:\" \n'''\n",
     # Operators.
     "a**=b//=c>>=d<<=e|=f&=g^=h%=i@=j:=k->l!=n<=o>=p==q\n", "a<>b\n", "... .. . ~a!b $ ? `\n",
     "()[]{}\n", "(]\n", "(\n]\n", ")\n", "(\n", "(" * 201, "a\x1fb\n", "\x7f\n",
@@ -41,12 +48,17 @@ def fault(error):
     return type(error).__name__, error.args
 
 
+def lines(source):
+    # `splitlines` also ends a line at a carriage return and at a form feed.
+    found = [line + "\n" for line in source.split("\n")]
+    found[-1] = found[-1][:-1]
+    return [line for line in found if line]
+
+
 for source in SOURCES:
     for extra in (True, False):
         print(ascii(source[:40]), len(source), extra)
-        tokens = _tokenize.TokenizerIter(
-            iter(source.splitlines(True)).__next__, extra_tokens=extra
-        )
+        tokens = _tokenize.TokenizerIter(iter(lines(source)).__next__, extra_tokens=extra)
         line = None
         try:
             for kind, text, start, end, now in tokens:

@@ -61,7 +61,7 @@ fn expect(rows: &[Row], expected: &[(Kind, &str, (i64, i64), (i64, i64))]) {
 }
 
 #[test]
-fn scan_tokens_matches_runtime_tuple_contract() {
+fn comments_and_line_ends_match_cpython() {
     let source = "x = 1 # hi\n# full\n";
     for minor in 12..=15 {
         expect(
