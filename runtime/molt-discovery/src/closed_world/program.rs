@@ -2072,6 +2072,48 @@ mod tests {
         }
     }
 
+    /// A start runs the functions that it calls. The table names what a call can
+    /// reach, not every function with the same spelling.
+    #[test]
+    fn a_start_needs_the_files_of_the_globals_that_it_calls() {
+        let context = ModuleContext {
+            module_name: Some("entry"),
+            is_package: false,
+        };
+        let callback = closed_callback();
+        let policy = premise_policy(&callback);
+        for (text, files, stars) in [
+            (
+                "def load(name): __import__('pkg', fromlist=('*',))\nload('x')\n",
+                &["pkg"][..],
+                &["pkg"][..],
+            ),
+            (
+                "class C:\n    def load(self): import method\ndef load(): import leaf\nload()\n",
+                &["leaf"],
+                &[],
+            ),
+            (
+                "def load():\n    def inner(): import nested\n    inner()\ndef inner(): import leaf\nload()\n",
+                &[],
+                &[],
+            ),
+            (
+                "def inner(): import leaf\ndef load(): inner()\nload()\n",
+                &["leaf"],
+                &[],
+            ),
+        ] {
+            let source = ProgramSource::parse(text, TargetMinor::Py312).unwrap();
+            let init = source
+                .initialization_import_inventory(&context, &policy)
+                .into_initialization();
+            assert_eq!(init.immediate, files, "{text}");
+            let owners: Vec<_> = init.stars.iter().map(|star| star.owner.as_str()).collect();
+            assert_eq!(owners, stars, "{text}");
+        }
+    }
+
     #[test]
     fn explicit_lazy_files_stay_in_the_image_and_reads_force_the_initializer() {
         let source = ProgramSource::parse(

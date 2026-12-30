@@ -349,6 +349,12 @@ impl ScopeTree {
         self.project(self.symbols.resolve(node).storage)
     }
 
+    /// The name of the global that this read or write uses, if it uses one.
+    pub(super) fn global(&self, node: NodeId) -> Option<crate::symtable::LexicalName> {
+        let (name, access) = self.symbols.occurrence(node);
+        name.filter(|_| self.project(access.storage) == Storage::Global)
+    }
+
     pub(super) fn project(&self, binding: crate::symtable::Storage<usize>) -> Storage {
         use crate::symtable::Storage as Place;
         match binding {
