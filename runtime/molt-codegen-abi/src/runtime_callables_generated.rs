@@ -1645,6 +1645,8 @@ pub enum RuntimeCallable {
     molt_importlib_path_finder_find_spec = 0xFFFFFF3C86DD312F,
     molt_importlib_path_finder_get_spec = 0xFFFFFF40F6A2D152,
     molt_importlib_path_finder_invalidate_caches = 0xFFFFFF614864DCD7,
+    molt_importlib_path_finder_path_hooks = 0xFFFFFF5C3AAE16E5,
+    molt_importlib_path_finder_path_importer_cache = 0xFFFFFF044AAB1ADA,
     molt_importlib_path_finder_type = 0xFFFFFF896CC2FF09,
     molt_importlib_prepare_fromlist = 0xFFFFFF3822A668CC,
     molt_importlib_read_file = 0xFFFFFF3876EF2BE2,
@@ -5078,6 +5080,8 @@ const _: () = {
     assert!(RuntimeCallable::molt_importlib_path_finder_find_spec.key() == runtime_callable_key("molt_importlib_path_finder_find_spec"));
     assert!(RuntimeCallable::molt_importlib_path_finder_get_spec.key() == runtime_callable_key("molt_importlib_path_finder_get_spec"));
     assert!(RuntimeCallable::molt_importlib_path_finder_invalidate_caches.key() == runtime_callable_key("molt_importlib_path_finder_invalidate_caches"));
+    assert!(RuntimeCallable::molt_importlib_path_finder_path_hooks.key() == runtime_callable_key("molt_importlib_path_finder_path_hooks"));
+    assert!(RuntimeCallable::molt_importlib_path_finder_path_importer_cache.key() == runtime_callable_key("molt_importlib_path_finder_path_importer_cache"));
     assert!(RuntimeCallable::molt_importlib_path_finder_type.key() == runtime_callable_key("molt_importlib_path_finder_type"));
     assert!(RuntimeCallable::molt_importlib_prepare_fromlist.key() == runtime_callable_key("molt_importlib_prepare_fromlist"));
     assert!(RuntimeCallable::molt_importlib_read_file.key() == runtime_callable_key("molt_importlib_read_file"));

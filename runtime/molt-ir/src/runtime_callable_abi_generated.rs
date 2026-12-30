@@ -20072,6 +20072,14 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_importlib_path_finder_invalidate_caches__molt_context_b975588d9db84349",
         },
+        "molt_importlib_path_finder_path_hooks" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_importlib_path_finder_path_hooks__molt_context_b975588d9db84349",
+        },
+        "molt_importlib_path_finder_path_importer_cache" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_importlib_path_finder_path_importer_cache__molt_context_b975588d9db84349",
+        },
         "molt_importlib_path_finder_type" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_importlib_path_finder_type__molt_context_b975588d9db84349",

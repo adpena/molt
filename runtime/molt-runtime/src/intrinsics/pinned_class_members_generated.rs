@@ -401,7 +401,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 name: crate::NameId::PrivatePathHooks,
                 kind: StaticMethod,
                 doc: Some("Search sys.path_hooks for a finder for 'path'."),
-                native: false,
+                native: true,
             },
             PinnedFunction {
                 releases: 14,
@@ -410,7 +410,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 doc: Some(
                     "Get the finder for the path entry from sys.path_importer_cache.\n\nIf the path entry is not in the cache, find the appropriate finder\nand cache it. If no finder is available, store None.\n\n",
                 ),
-                native: false,
+                native: true,
             },
             PinnedFunction {
                 releases: 1,
@@ -419,7 +419,7 @@ pub(crate) const PINNED_CLASS_MEMBERS: &[PinnedClassMembers] = &[
                 doc: Some(
                     "Get the finder for the path entry from sys.path_importer_cache.\n\n        If the path entry is not in the cache, find the appropriate finder\n        and cache it. If no finder is available, store None.\n\n        ",
                 ),
-                native: false,
+                native: true,
             },
             PinnedFunction {
                 releases: 15,

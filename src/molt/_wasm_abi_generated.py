@@ -33842,6 +33842,8 @@ RUNTIME_EXECUTION_ABIS: dict[str, RuntimeExecutionAbi] = {
     'molt_importlib_path_finder_find_spec': RuntimeExecutionAbi('Attached', 'molt_importlib_path_finder_find_spec__molt_context_b975588d9db84349'),
     'molt_importlib_path_finder_get_spec': RuntimeExecutionAbi('Attached', 'molt_importlib_path_finder_get_spec__molt_context_b975588d9db84349'),
     'molt_importlib_path_finder_invalidate_caches': RuntimeExecutionAbi('Attached', 'molt_importlib_path_finder_invalidate_caches__molt_context_b975588d9db84349'),
+    'molt_importlib_path_finder_path_hooks': RuntimeExecutionAbi('Attached', 'molt_importlib_path_finder_path_hooks__molt_context_b975588d9db84349'),
+    'molt_importlib_path_finder_path_importer_cache': RuntimeExecutionAbi('Attached', 'molt_importlib_path_finder_path_importer_cache__molt_context_b975588d9db84349'),
     'molt_importlib_path_finder_type': RuntimeExecutionAbi('Attached', 'molt_importlib_path_finder_type__molt_context_b975588d9db84349'),
     'molt_importlib_prepare_fromlist': RuntimeExecutionAbi('Attached', 'molt_importlib_prepare_fromlist__molt_context_b975588d9db84349'),
     'molt_importlib_read_file': RuntimeExecutionAbi('Attached', 'molt_importlib_read_file__molt_context_b975588d9db84349'),

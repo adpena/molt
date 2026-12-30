@@ -94,6 +94,7 @@ pub(crate) use path_finder::{ImportRootFlavor, import_root_is_absolute};
 pub use path_finder::{
     molt_importlib_file_path_hook, molt_importlib_path_finder_find_spec,
     molt_importlib_path_finder_get_spec, molt_importlib_path_finder_invalidate_caches,
+    molt_importlib_path_finder_path_hooks, molt_importlib_path_finder_path_importer_cache,
     molt_importlib_zip_path_hook,
 };
 pub use payloads::molt_importlib_metadata_types_payload;

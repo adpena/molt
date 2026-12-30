@@ -149,69 +149,122 @@ pub(super) fn current_directory<'a, 'py>(
     import_probe(py, directory, unreadable)
 }
 
-/// `sys.path_importer_cache[entry]`, filled from `sys.path_hooks` on a miss.
-fn path_entry_finder<'a, 'py>(
+/// Whether `class` finds the finder of an entry as `PathFinder` does. A program
+/// may replace either member, in the class or in a subclass.
+fn walks_natively(py: &PyToken<'_>, class: u64) -> Result<bool, u64> {
+    use crate::builtins::types::class_runs;
+    Ok(class_runs(
+        py,
+        class,
+        crate::NameId::PrivatePathImporterCache,
+        fn_key!(molt_importlib_path_finder_path_importer_cache),
+    )? && class_runs(
+        py,
+        class,
+        crate::NameId::PrivatePathHooks,
+        fn_key!(molt_importlib_path_finder_path_hooks),
+    )?)
+}
+
+/// `cls.name(argument)`, without the attribute read when the member runs `body`.
+fn call_member<'a, 'py>(
     py: &'a PyToken<'py>,
-    entry: u64,
+    class: u64,
+    name: crate::NameId,
+    body: u64,
+    argument: u64,
+    direct: impl FnOnce() -> Result<u64, u64>,
 ) -> Result<ExceptionValue<'a, 'py>, u64> {
-    let cache = sys_member(py, crate::NameId::PathImporterCache)?;
-    if let Some(bits) = crate::builtins::modules::raw_namespace_item(py, cache.bits(), entry)
-        .map_err(|()| none_bits())?
-    {
-        return Ok(ExceptionValue::adopt(py, bits));
+    if crate::builtins::types::class_runs(py, class, name, body)? {
+        return checked(py, direct()?);
     }
-    drop(cache);
-    let mut finder = ExceptionValue::adopt(py, none_bits());
+    let member = attribute(py, class, name)?;
+    checked(py, unsafe { call_callable1(py, member.bits(), argument) })
+}
+
+/// `PathFinder._path_hooks(path)`: the finder of the first hook that takes it.
+fn path_hooks(py: &PyToken<'_>, path: u64) -> Result<u64, u64> {
+    let hooks = sys_member(py, crate::NameId::PathHooks)?;
+    if !is_none(hooks.bits()) && !truth(py, hooks.bits())? {
+        super::find_spec::warn_empty(py, "sys.path_hooks is empty")?;
+    }
     let hooks = sys_member(py, crate::NameId::PathHooks)?;
     let mut iterator =
         crate::object::iterable::OwnedIterator::new(py, hooks.bits()).ok_or_else(none_bits)?;
     while let Some(hook) = iterator.next().map_err(|_| none_bits())? {
         let hook = ExceptionValue::adopt(py, hook);
-        let result = ExceptionValue::adopt(py, unsafe { call_callable1(py, hook.bits(), entry) });
-        if exception_pending(py) {
-            if take_pending(py, BuiltinExc::ImportError) {
-                continue;
-            }
+        let finder = ExceptionValue::adopt(py, unsafe { call_callable1(py, hook.bits(), path) });
+        if !exception_pending(py) {
+            return Ok(finder.into_bits());
+        }
+        if !take_pending(py, BuiltinExc::ImportError) {
             return Err(none_bits());
         }
-        finder = result;
-        break;
     }
-    drop(iterator);
-    drop(hooks);
+    Ok(none_bits())
+}
+
+/// `cls._path_importer_cache(path)`: `sys.path_importer_cache[path]`, filled
+/// from `cls._path_hooks` on a miss.
+fn path_importer_cache(py: &PyToken<'_>, class: u64, path: u64) -> Result<u64, u64> {
+    let mut path = ExceptionValue::pin(py, path);
+    let empty = ExceptionValue::adopt(py, alloc_str_bits(py, "")?);
+    let equal = checked(
+        py,
+        crate::molt_eq_attached_body(py, path.bits(), empty.bits()),
+    )?;
+    if truth(py, equal.bits())? {
+        match current_directory(py)? {
+            Some(directory) => path = directory,
+            None => return Ok(none_bits()),
+        }
+    }
+    let cache = sys_member(py, crate::NameId::PathImporterCache)?;
+    if let Some(finder) =
+        crate::builtins::modules::raw_namespace_item(py, cache.bits(), path.bits())
+            .map_err(|()| none_bits())?
+    {
+        return Ok(finder);
+    }
+    drop(cache);
+    let finder = call_member(
+        py,
+        class,
+        crate::NameId::PrivatePathHooks,
+        fn_key!(molt_importlib_path_finder_path_hooks),
+        path.bits(),
+        || path_hooks(py, path.bits()),
+    )?;
     let cache = sys_member(py, crate::NameId::PathImporterCache)?;
     // The subscription protocol returns its borrowed receiver, not a new owner.
-    let _ = crate::molt_store_index_attached_body(py, cache.bits(), entry, finder.bits());
+    let _ = crate::molt_store_index_attached_body(py, cache.bits(), path.bits(), finder.bits());
     pending_error(py)?;
-    Ok(finder)
+    Ok(finder.into_bits())
 }
 
 fn path_finder_get_spec(
     py: &PyToken<'_>,
+    class: u64,
     fullname: u64,
     path: u64,
     target: u64,
 ) -> Result<u64, u64> {
     let mut portions: Vec<ExceptionValue<'_, '_>> = Vec::new();
-    let empty = ExceptionValue::adopt(py, alloc_str_bits(py, "")?);
     let mut entries =
         crate::object::iterable::OwnedIterator::new(py, path).ok_or_else(none_bits)?;
     while let Some(entry) = entries.next().map_err(|_| none_bits())? {
-        let mut entry = ExceptionValue::adopt(py, entry);
+        let entry = ExceptionValue::adopt(py, entry);
         if !is_str_instance(py, entry.bits())? {
             continue;
         }
-        let equal = checked(
+        let finder = call_member(
             py,
-            crate::molt_eq_attached_body(py, entry.bits(), empty.bits()),
+            class,
+            crate::NameId::PrivatePathImporterCache,
+            fn_key!(molt_importlib_path_finder_path_importer_cache),
+            entry.bits(),
+            || path_importer_cache(py, class, entry.bits()),
         )?;
-        if truth(py, equal.bits())? {
-            match current_directory(py)? {
-                Some(directory) => entry = directory,
-                None => continue,
-            }
-        }
-        let finder = path_entry_finder(py, entry.bits())?;
         if is_none(finder.bits()) {
             continue;
         }
@@ -302,9 +355,11 @@ fn path_finder_find_spec(
         // The build bound each import of this program by name, so no walk
         // answers when the caller gives no path. A given path decides. A row
         // that no directory holds has only its name.
-        let bound_by_name = is_none(path)
+        // A program that replaced a step of the walk sees the walk.
+        let bound_by_name = (is_none(path)
             || crate::builtins::module_table::module_registry()
-                .is_some_and(|registry| registry.has_no_place(&name));
+                .is_some_and(|registry| registry.has_no_place(&name)))
+            && walks_natively(py, class)?;
         if bound_by_name
             && let Some(spec) = crate::builtins::types::path_catalog_spec(py, fullname, &name)?
         {
@@ -320,7 +375,10 @@ fn path_finder_find_spec(
         Some(get_spec) => checked(py, unsafe {
             call_callable3(py, get_spec.bits(), fullname, path.bits(), target)
         })?,
-        None => ExceptionValue::adopt(py, path_finder_get_spec(py, fullname, path.bits(), target)?),
+        None => ExceptionValue::adopt(
+            py,
+            path_finder_get_spec(py, class, fullname, path.bits(), target)?,
+        ),
     };
     if is_none(spec.bits()) {
         return Ok(none_bits());
@@ -557,14 +615,33 @@ pub fn molt_importlib_path_finder_find_spec_attached_body(
 
 pub fn molt_importlib_path_finder_get_spec_attached_body(
     _py: &crate::PyToken<'_>,
-    _class_bits: u64,
+    class_bits: u64,
     fullname_bits: u64,
     path_bits: u64,
     target_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        path_finder_get_spec(py, fullname_bits, path_bits, target_bits)
+        path_finder_get_spec(py, class_bits, fullname_bits, path_bits, target_bits)
             .unwrap_or_else(|error| error)
+    })
+}
+
+pub fn molt_importlib_path_finder_path_hooks_attached_body(
+    _py: &crate::PyToken<'_>,
+    path: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, py, {
+        path_hooks(py, path).unwrap_or_else(|error| error)
+    })
+}
+
+pub fn molt_importlib_path_finder_path_importer_cache_attached_body(
+    _py: &crate::PyToken<'_>,
+    class: u64,
+    path: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, py, {
+        path_importer_cache(py, class, path).unwrap_or_else(|error| error)
     })
 }
 

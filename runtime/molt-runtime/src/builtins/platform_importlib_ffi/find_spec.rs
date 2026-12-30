@@ -1,6 +1,40 @@
 use super::*;
 use crate::BuiltinExc;
 
+/// `_warnings.warn(text, ImportWarning)`, with the public callable: a program
+/// can rebind it, and its error stays.
+pub(super) fn warn_empty(py: &PyToken<'_>, text: &str) -> Result<(), u64> {
+    use crate::builtins::exceptions::ExceptionValue;
+    let none = || MoltObject::none().bits();
+    let warnings = ExceptionValue::adopt(
+        py,
+        crate::builtins::module_table::ensure_root_owned(
+            py,
+            molt_runtime_core::RuntimeRoot::PrivateWarnings,
+        )?,
+    );
+    let key = ExceptionValue::adopt(py, crate::NameId::Warn.owned_bits(py).ok_or_else(none)?);
+    let warn = ExceptionValue::adopt(
+        py,
+        crate::builtins::attributes::get_attr_name(py, warnings.bits(), key.bits())
+            .map_err(|()| none())?,
+    );
+    drop(warnings);
+    let text = ExceptionValue::adopt(py, alloc_str_bits(py, text)?);
+    let category = crate::builtins::exceptions::exception_class_bits(py, BuiltinExc::ImportWarning);
+    if category == 0 {
+        return Err(none());
+    }
+    let category = ExceptionValue::pin(py, category);
+    drop(ExceptionValue::adopt(py, unsafe {
+        call_callable2(py, warn.bits(), text.bits(), category.bits())
+    }));
+    if exception_pending(py) {
+        return Err(none());
+    }
+    Ok(())
+}
+
 /// The answer of an unchanged default finder, with no attribute read and no
 /// bound method. None when the entry of `sys.meta_path` takes the normal call.
 fn default_finder_spec(
@@ -88,41 +122,7 @@ pub(in super::super) fn importlib_find_spec_impl(
         return Err(MoltObject::none().bits());
     }
     if !nonempty {
-        // Use the actual public warning callable, including rebinding and
-        // noncallable/error behavior; the fast warning engine is its callee.
-        let warnings = ExceptionValue::adopt(
-            py,
-            crate::builtins::module_table::ensure_root_owned(
-                py,
-                molt_runtime_core::RuntimeRoot::PrivateWarnings,
-            )?,
-        );
-        let key = ExceptionValue::adopt(
-            py,
-            crate::NameId::Warn
-                .owned_bits(py)
-                .ok_or_else(|| MoltObject::none().bits())?,
-        );
-        let warn = ExceptionValue::adopt(
-            py,
-            crate::builtins::attributes::get_attr_name(py, warnings.bits(), key.bits())
-                .map_err(|()| MoltObject::none().bits())?,
-        );
-        drop(warnings);
-        let text = ExceptionValue::adopt(py, alloc_str_bits(py, "sys.meta_path is empty")?);
-        let category =
-            crate::builtins::exceptions::exception_class_bits(py, BuiltinExc::ImportWarning);
-        if category == 0 {
-            return Err(MoltObject::none().bits());
-        }
-        let category = ExceptionValue::pin(py, category);
-        let result = ExceptionValue::adopt(py, unsafe {
-            call_callable2(py, warn.bits(), text.bits(), category.bits())
-        });
-        drop(result);
-        if exception_pending(py) {
-            return Err(MoltObject::none().bits());
-        }
+        warn_empty(py, "sys.meta_path is empty")?;
     }
     let contains = || -> Result<bool, u64> {
         let modules = read(sys.bits(), crate::NameId::Modules)?;

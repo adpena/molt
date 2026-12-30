@@ -879,6 +879,8 @@ pub(crate) mod targets {
     pub(crate) use crate::molt_importlib_path_finder_find_spec;
     pub(crate) use crate::molt_importlib_path_finder_get_spec;
     pub(crate) use crate::molt_importlib_path_finder_invalidate_caches;
+    pub(crate) use crate::molt_importlib_path_finder_path_hooks;
+    pub(crate) use crate::molt_importlib_path_finder_path_importer_cache;
     pub(crate) use crate::molt_importlib_zip_path_hook;
     pub(crate) use crate::molt_int_as_integer_ratio;
     pub(crate) use crate::molt_int_bit_count;

@@ -2398,6 +2398,8 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_importlib_path_finder_find_spec": ("_frozen_importlib_external",),
     "molt_importlib_path_finder_get_spec": ("_frozen_importlib_external",),
     "molt_importlib_path_finder_invalidate_caches": ("_frozen_importlib_external",),
+    "molt_importlib_path_finder_path_hooks": ("_frozen_importlib_external", "_warnings"),
+    "molt_importlib_path_finder_path_importer_cache": ("_frozen_importlib_external", "_warnings"),
     "molt_importlib_zip_path_hook": ("zipimport",),
     "molt_object_reduce": ("copyreg",),
     "molt_object_reduce_ex": ("copyreg",),
@@ -2408,7 +2410,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_typing_types": ("typing",),
     "molt_urllib_request_open": ("socketserver",),
 }
-RUNTIME_ROOTS_FINGERPRINT = 0xd175341491f64d17
+RUNTIME_ROOTS_FINGERPRINT = 0x3a2df233f9ec1b32
 INTRINSIC_MANIFEST_FINGERPRINT = 0x676596523b33af74
 
 

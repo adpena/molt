@@ -25,7 +25,7 @@ pub unsafe extern "C" fn molt_importlib_path_finder_find_spec(
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_importlib_path_finder_get_spec(
     __context: u64,
-    _class_bits: u64,
+    class_bits: u64,
     fullname_bits: u64,
     path_bits: u64,
     target_bits: u64,
@@ -37,11 +37,35 @@ pub unsafe extern "C" fn molt_importlib_path_finder_get_spec(
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_importlib_path_finder_get_spec_attached_body(
         _py,
-        _class_bits,
+        class_bits,
         fullname_bits,
         path_bits,
         target_bits,
     )
+}
+#[unsafe(export_name = "molt_importlib_path_finder_path_hooks__molt_context_b975588d9db84349")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_importlib_path_finder_path_hooks(__context: u64, path: u64) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_importlib_path_finder_path_hooks,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_importlib_path_finder_path_hooks_attached_body(_py, path)
+}
+#[unsafe(export_name = "molt_importlib_path_finder_path_importer_cache__molt_context_b975588d9db84349")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_importlib_path_finder_path_importer_cache(
+    __context: u64,
+    class: u64,
+    path: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_importlib_path_finder_path_importer_cache,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_importlib_path_finder_path_importer_cache_attached_body(_py, class, path)
 }
 #[unsafe(export_name = "molt_importlib_path_finder_invalidate_caches__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]

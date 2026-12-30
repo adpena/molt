@@ -443,6 +443,8 @@ module = "importlib._bootstrap_external"
 [object.molt_importlib_path_finder_type.pinned_class.native]
 find_spec = "stdlib/importlib_native_class_members.py"
 _get_spec = "stdlib/importlib_native_class_members.py"
+_path_hooks = "stdlib/importlib_native_class_members.py"
+_path_importer_cache = "stdlib/importlib_native_class_members.py"
 invalidate_caches = "stdlib/importlib_native_class_members.py"
 
 [object.molt_importlib_loader_basics_type]

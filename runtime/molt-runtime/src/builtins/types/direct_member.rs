@@ -87,16 +87,26 @@ pub(crate) fn instance_runs(
         && plain_method(py, object, class, name)?.is_some_and(|function| runs(function, body)))
 }
 
-/// Whether `class.name()` runs the native `body` as a class method. The type
-/// of a runtime class is `type`, which no program can change.
+/// Whether `class.name()` runs the native `body`, a class or static method. The
+/// attribute protocol of `type` decides, so another metaclass takes the normal
+/// call.
 pub(crate) fn class_runs(
     py: &PyToken<'_>,
     class: u64,
     name: crate::NameId,
     body: u64,
 ) -> Result<bool, u64> {
-    let method = defined(py, class, name)?
-        .and_then(|bits| obj_from_bits(bits).as_ptr())
-        .filter(|&ptr| unsafe { object_type_id(ptr) } == crate::TYPE_ID_CLASSMETHOD);
-    Ok(method.is_some_and(|ptr| runs(unsafe { crate::classmethod_func_bits(ptr) }, body)))
+    if type_of_bits(py, class) != builtin_classes(py).type_obj {
+        return Ok(false);
+    }
+    let Some(method) = defined(py, class, name)?.and_then(|bits| obj_from_bits(bits).as_ptr())
+    else {
+        return Ok(false);
+    };
+    let function = match unsafe { object_type_id(method) } {
+        crate::TYPE_ID_CLASSMETHOD => unsafe { crate::classmethod_func_bits(method) },
+        crate::TYPE_ID_STATICMETHOD => unsafe { crate::staticmethod_func_bits(method) },
+        _ => return Ok(false),
+    };
+    Ok(runs(function, body))
 }

@@ -169,6 +169,16 @@ pub(crate) fn path_finder_class(py: &PyToken<'_>) -> u64 {
                             },
                         ),
                         NativeBody::new(
+                            crate::NameId::PrivatePathHooks,
+                            fn_ref!(molt_importlib_path_finder_path_hooks),
+                            positional(&[b"path"]),
+                        ),
+                        NativeBody::new(
+                            crate::NameId::PrivatePathImporterCache,
+                            fn_ref!(molt_importlib_path_finder_path_importer_cache),
+                            positional(&[b"cls", b"path"]),
+                        ),
+                        NativeBody::new(
                             crate::NameId::InvalidateCaches,
                             fn_ref!(molt_importlib_path_finder_invalidate_caches),
                             positional(&[]),

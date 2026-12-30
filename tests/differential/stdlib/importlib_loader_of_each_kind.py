@@ -108,6 +108,7 @@ for owner, member in (
     (machinery.FrozenImporter, "find_spec"),
     (machinery.PathFinder, "find_spec"),
     (machinery.PathFinder, "_get_spec"),
+    (machinery.PathFinder, "_path_importer_cache"),
     (entry, "find_spec"),
     (machinery.SourceFileLoader, "create_module"),
     (machinery.SourceFileLoader, "exec_module"),
@@ -121,3 +122,27 @@ for owner, member in (
     else:
         delattr(owner, member)
 reimport()
+
+# The hooks run only for an entry that has no finder yet. A top-level name and a
+# subclass read the same members.
+del sys.path_importer_cache[package.__path__[0]]
+own = vars(machinery.PathFinder)["_path_hooks"]
+machinery.PathFinder._path_hooks = staticmethod(lambda path: log.append("hooks"))
+log.clear()
+print("no hooks", find(name, package.__path__), log)
+machinery.PathFinder._path_hooks = own
+del sys.path_importer_cache[package.__path__[0]]
+
+
+class Blind(machinery.PathFinder):
+    @classmethod
+    def _path_importer_cache(cls, path):
+        return None
+
+
+print("subclass", Blind.find_spec("json"), Blind.find_spec(name, package.__path__))
+own = vars(machinery.PathFinder)["_path_importer_cache"]
+machinery.PathFinder._path_importer_cache = classmethod(lambda cls, path: None)
+print("top level", find("json"))
+machinery.PathFinder._path_importer_cache = own
+describe("restored", find(name, package.__path__))

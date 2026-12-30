@@ -12677,6 +12677,16 @@ runtime_roots = ["_frozen_importlib_external"]
 importer = { member = "invalidate_caches", reached_by = ["sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
 
 [[runtime_callable]]
+name = "molt_importlib_path_finder_path_hooks"
+runtime_roots = ["_frozen_importlib_external", "_warnings"]
+importer = { member = "_path_hooks", reached_by = ["sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
+
+[[runtime_callable]]
+name = "molt_importlib_path_finder_path_importer_cache"
+runtime_roots = ["_frozen_importlib_external", "_warnings"]
+importer = { member = "_path_importer_cache", reached_by = ["sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
+
+[[runtime_callable]]
 name = "molt_importlib_zip_path_hook"
 runtime_roots = ["zipimport"]
 importer = { reached_by = ["sys.path_hooks", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }

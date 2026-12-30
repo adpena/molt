@@ -9660,6 +9660,14 @@
       "context": "Attached",
       "physical_symbol": "molt_importlib_path_finder_invalidate_caches__molt_context_b975588d9db84349"
     },
+    "molt_importlib_path_finder_path_hooks": {
+      "context": "Attached",
+      "physical_symbol": "molt_importlib_path_finder_path_hooks__molt_context_b975588d9db84349"
+    },
+    "molt_importlib_path_finder_path_importer_cache": {
+      "context": "Attached",
+      "physical_symbol": "molt_importlib_path_finder_path_importer_cache__molt_context_b975588d9db84349"
+    },
     "molt_importlib_path_finder_type": {
       "context": "Attached",
       "physical_symbol": "molt_importlib_path_finder_type__molt_context_b975588d9db84349"
@@ -22832,6 +22840,8 @@
     "molt_importlib_path_finder_find_spec__molt_context_b975588d9db84349": "molt_importlib_path_finder_find_spec__molt_context_b975588d9db84349",
     "molt_importlib_path_finder_get_spec__molt_context_b975588d9db84349": "molt_importlib_path_finder_get_spec__molt_context_b975588d9db84349",
     "molt_importlib_path_finder_invalidate_caches__molt_context_b975588d9db84349": "molt_importlib_path_finder_invalidate_caches__molt_context_b975588d9db84349",
+    "molt_importlib_path_finder_path_hooks__molt_context_b975588d9db84349": "molt_importlib_path_finder_path_hooks__molt_context_b975588d9db84349",
+    "molt_importlib_path_finder_path_importer_cache__molt_context_b975588d9db84349": "molt_importlib_path_finder_path_importer_cache__molt_context_b975588d9db84349",
     "molt_importlib_path_finder_type__molt_context_b975588d9db84349": "molt_importlib_path_finder_type__molt_context_b975588d9db84349",
     "molt_importlib_prepare_fromlist__molt_context_b975588d9db84349": "molt_importlib_prepare_fromlist__molt_context_b975588d9db84349",
     "molt_importlib_read_file__molt_context_b975588d9db84349": "molt_importlib_read_file__molt_context_b975588d9db84349",

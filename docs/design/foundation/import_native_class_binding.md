@@ -54,14 +54,13 @@ and the name, module and docstring of each function come from the receipt. The g
 them from the pinned source, and the runtime builds the class with them. A native body moves into
 the same Python function object, so `type(vars(cls)[name])` and `__doc__` match CPython.
 
-In 3.15.2 the eight classes hold 46 functions. The runtime supplies 22 of them, and `cached` has a
-setter too. 24 stay Python: `get_code`, `get_source` and `is_package` of both importers;
-`_fix_up_module` and `_resolve_filename` of `FrozenImporter`; `_path_hooks`, `_path_importer_cache`,
-`discover` and `find_distributions` of `PathFinder`; `is_package` of `_LoaderBasics`; all of
+In 3.15.2 the eight classes hold 46 functions. The runtime supplies 24 of them, and `cached` has a
+setter too. 22 stay Python: `get_code`, `get_source` and `is_package` of both importers;
+`_fix_up_module` and `_resolve_filename` of `FrozenImporter`; `discover` and `find_distributions` of `PathFinder`; `is_package` of `_LoaderBasics`; all of
 `SourceLoader` except `get_code`; `get_data` and `get_resource_reader` of `FileLoader`; and the three
 of `SourceFileLoader`. `ModuleSpec.__eq__` is native: six attribute comparisons.
 
-No import statement needs one of the 24, so IC8 holds.
+No import statement needs one of the 22, so IC8 holds.
 
 **Mismatch.** The receipt lists each statement of the class body in order: its name and the SHA-256
 of its source lines, decorators included. The class header has its own digest. The compiler has the
