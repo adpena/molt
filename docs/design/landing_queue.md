@@ -455,6 +455,7 @@ queue's own next slice. Both paths publish under the one integration lock.
 | --- | --- | --- |
 | trying, lease `publication` | The attempt. It holds no integration lock. | The try passes, stops the landing, or main moves. |
 | publishing | The attempt, under the integration lock. | The push is confirmed, refused, or main has moved. |
+| published (`Landed`) | The landing. It holds no integration lock. | The primary checkout follows main, postsubmit is started and the lane is retired. |
 | lost the race (`LostRace`) | The landing. The value names the tested base, the new main, the stage and the finished receipt, if any. | The next attempt starts, or the landing stops after its third. |
 | trying, lease `whole-try` | The attempt, under the integration lock from before it reads main until it ends. | As the first two states. Only a push from outside this repository can move main. |
 
@@ -468,16 +469,47 @@ Publication reads main before it waits for the lock and again under it. So no
 tree is pushed on a main it was not tried on, and a comparison on a red main
 is always against the base it lands on.
 
+**The lock covers the publication check and the push.** Three steps follow the
+push. They run after the lock's release, a third attempt's too. Each needs
+only the lease of the state it moves:
+
+| Step | What it needs | Ends when |
+| --- | --- | --- |
+| The primary checkout follows main (`follow_main`) | `primary-checkout.lock`. Its holder is the process that moves the checkout: a landing, the queue or postsubmit. The older of two landings finds the newer main there and moves nothing back. | The checkout is at main, or one line says why it stays. |
+| Postsubmit starts | Nothing. Two starters can each launch a runner. The runner's own lock admits one, and that one reads main again before it ends. | The runner exits. |
+| The lane retires | The lane's slug lock, its checkout lease and, for the fetch, `tracking-ref.lock`. The landing gives up its checkout lease first. | The branch, the checkout and the record are closed, or one line says what stays. |
+
+**The wait for the lock has an end.** The lock's waiters poll, and no order
+binds them. A third attempt cannot lose a race under the lock, but it could
+wait for the lock without end. So each wait of a fast landing ends at 10,800 s,
+the bound of a try's farm wait. The stop is recorded as `lock_held` and names
+the holder. A finished try keeps its receipt, so the next `land --fast` on the
+same main publishes it without a new run. The queue runner has no other work
+and waits on.
+
+**Network calls.** An attempt on an unmoved main makes 8: two to read main,
+one before it waits for the lock, one under it, the push, and three to confirm
+the push. A `whole-try` attempt makes 7. The base watch adds one each 30 s. A
+check asks the remote for main's commit and fetches only when that differs.
+
 **Two leases say what the global lock used to imply.** Both are OS file locks.
 The writer is the landing process, and the OS ends them when it exits. No
 record can go stale.
 
 - `<git-common-dir>/molt/landing-tries.lock`: every live try holds it shared,
   a queue batch included. `disk_guard.py` and the storage migration take it
-  exclusively before they move gate evidence, so a live try refuses them.
+  exclusively before they move gate evidence, so a live try refuses them. A
+  try that must wait for one of them prints one line with the holder.
 - `<worktree admin dir>/molt-landing.lock`: a landing holds it exclusively
   until it retires the lane. This is the workspace lease of section 4a. A
   second landing from the same checkout is refused before it changes anything.
+  Whatever removes a checkout takes the same lease from its first check until
+  the checkout has left its path: `cleanup`, `lane retire`, the sweep after a
+  landing and `drift_harvest.py --prune`, which also takes it to release a
+  slot. So a landing that carries another lane's tip keeps the checkout of
+  that lane's live try. Three removals need no lease, because no landing can
+  try there: a base worktree and the queue's sandbox are detached, and a
+  stopped `lane start` has no lane record yet.
 
 The receipt's `attempt` block records the number, the lease and each lost race
 with its base, new main and stage.
@@ -497,8 +529,8 @@ A lock-free try writes this state in the shared repository:
 | --- | --- | --- |
 | Git objects | Git. An object's name is its content. | Git's own collection finds them unreachable. |
 | The lane's branch, index and `HEAD` | The landing that holds the checkout lease. | The lane retires. |
-| Base worktree `...-base-N` and its record | The comparison that holds the slot's lock. | The comparison ends. The next holder of the slot retires an abandoned one. |
-| `landing-receipts/<tree>.<base>*.json` | Each write holds `landing-receipts.lock`. A publication holds it from its receipt's write until its push ends, so a landing of an equal tree cannot replace the receipt before the hook reads it. | 30 days, by the next receipt's writer. |
+| Base worktree `...-base-N` and its record | The comparison that holds the slot's lock. The Git command that makes or removes the worktree inherits the lock, so a killed comparison's Git still holds the slot. | The comparison ends. The next holder of the slot retires an abandoned one. A record in state `adding` or `removing` says that nothing reads the worktree, so the next holder removes whatever part is left. |
+| `landing-receipts/<tree>.<base>*.json` | Each write holds the lock of that tree and base (`landing-receipt-locks/`, a fixed set of stripes). A publication holds it from its receipt's write until its push ends, so a landing of an equal tree cannot replace the receipt before the hook reads it. A push that hangs stops no other tree. | 30 days, by the next receipt's writer. |
 | `gate-results/` | Atomic files under the gate's key. Two writers of one key each store a pass. The base slot checks its logs' digests, so a mixed write is a miss. | Not built for passes: HF-1310. A base slot is replaced in place. |
 | `landing-queue/results/` | One new file for each stop, never replaced. | 30 days, by the queue runner. |
 | `controllers/`, `checkout-provisioning/` | Published by rename, or under the input's own lock. | Their own retirement, which a user's shared lock refuses. |
@@ -515,7 +547,10 @@ gains nothing.
 
 **A second try can wait for the farm.** Two tries can need one worker. The
 second then waits in the farm queue under the rule above, for at most 10,800 s.
-That wait does not spend its run budget, and it holds no integration lock.
+That wait does not spend its run budget, and it holds no integration lock. The
+wait for the Lima build volume is part of it: one clock, one bound, one end in
+the receipt. A queue batch on a red main uses the same clock for its candidate
+and its base replay.
 
 **What stays open.** A landing carries its finished gates to a new main only
 when that main needs no comparison. `needs_comparison` is true for each main
