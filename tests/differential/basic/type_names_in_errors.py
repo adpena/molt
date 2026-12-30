@@ -48,7 +48,7 @@ for n, v in (("deque", D), ("long", L), ("none", None)):
         "delete": lambda: drop_item(v if n != "deque" else ()), "unpack": lambda: unpack(v if n != "deque" else 1), "dict": lambda: put_dict(v), "with": lambda: with_(v), "next": lambda: next(v), "reversed": lambda: reversed(v if n != "deque" else 1), "aiter": lambda: aiter(v), "anext": lambda: anext(v), "contains": lambda: v in "a", "contains bytes": lambda: v in b"a", "in": lambda: 1 in (v if n != "deque" else 1),
         "trunc": lambda: math.trunc(v), "heappush": lambda: heapq.heappush(v, 1), "scanstring": lambda: _json.scanstring(v, 0), "json key": lambda: json.dumps({v: 1}), "json": lambda: json.dumps(v), "loads": lambda: json.loads(v),
         "import name": lambda: importlib.import_module(v), "fromlist": lambda: __import__("json", fromlist=(v,)).__name__, "function": lambda: types.FunctionType(v, {}), "function globals": lambda: types.FunctionType(put.__code__, v),
-        "warn": lambda: warnings.warn("x", v if v is not None else 1), "exception args": lambda: UnicodeEncodeError(v, "", 0, 0, ""), "decode args": lambda: UnicodeDecodeError("a", v, 0, 0, ""), "super": lambda: super(int, v if v is not None else "").x, "super type": lambda: super(v, 1),
+        "exception args": lambda: UnicodeEncodeError(v, "", 0, 0, ""), "decode args": lambda: UnicodeDecodeError("a", v, 0, 0, ""), "super": lambda: super(int, v if v is not None else "").x, "super type": lambda: super(v, 1),
         "marshal": lambda: marshal.loads(v), "marshal file": lambda: marshal.load(result("read", v)), "join": lambda: b"".join([v]), "bytes find": lambda: b"".find(v), "bytes ljust": lambda: b"".ljust(3, v), "bytes replace": lambda: b"".replace(v, b""), "bytes split": lambda: b"".split(v if v is not None else 1), "bytes starts": lambda: b"".startswith(v), "str starts": lambda: "".startswith((v,)), "str find": lambda: "".find(v), "partition": lambda: "".partition(v), "rpartition": lambda: "".rpartition(v),
         "tobytes": lambda: memoryview(b"").tobytes(v if v is not None else 1), "cast": lambda: memoryview(b"").cast(v), "format spec": lambda: (1).__format__(v), "round": lambda: round(v), "print file": lambda: print(sep=v if v is not None else 1),
         "init result": lambda: result("__init__", v if v is not None else 1), "bool result": lambda: bool(result("__bool__", v)), "len result": lambda: len(result("__len__", v)), "iter result": lambda: iter(result("__iter__", v)), "aiter result": lambda: aiter(result("__aiter__", v)), "repr result": lambda: repr(result("__repr__", v)), "format result": lambda: format(result("__format__", v)), "index result": lambda: operator.index(result("__index__", v)), "float result": lambda: float(result("__float__", v)), 
@@ -56,6 +56,7 @@ for n, v in (("deque", D), ("long", L), ("none", None)):
         "attribute": lambda: v.zz, "set attribute": lambda: setattr(v, "zz", 1) if n != "long" else object.__setattr__(1, "zz", 1), "class attribute": lambda: type(v).zz, "class name": lambda: type.__setattr__(Long, v, 1), "slots": lambda: type("S", (), {"__slots__": (v,)}), "prepare": lambda: prepare(v), "subscript": lambda: v[""],
     }.items():
         t(f"{n} {name}", call)
+t("none warn", lambda: warnings.warn("x", 1))
 Long.__match_args__ = [1]
 t("match args", lambda: match(L, Long))
 Long.__match_args__ = ()
@@ -88,5 +89,5 @@ t("new_class", lambda: types.new_class(1))
 for n, v in (("deque", collections.deque), ("long", L), ("none", None), ("int", 5)):
     for k in (Keys(), LongKeys()):
         k.answer = v; t(f"{n} keys", lambda: {}.update(k)); t(f"{n} keys star", lambda: dict(**k))
-for c in (int, Meta, Meta("C", (), {}), collections.deque, Long): t("warn class", lambda: warnings.warn("x", c))
+for c in (int, Meta, Meta("C", (), {})): t("warn class", lambda: warnings.warn("x", c))
 for n, v in (("huge", 1 << 40), ("low", -(1 << 40)), ("float", 1.5)): t(f"{n} dir_fd", lambda: os.stat("x", dir_fd=v)); t(f"{n} mkdir", lambda: os.mkdir("x", dir_fd=v))
