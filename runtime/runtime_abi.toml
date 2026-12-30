@@ -8341,35 +8341,9 @@ prefix = "future_poll"
 prefix = "promise_"
 
 [[pure_skip_prefix]]
-# Native-thread operations, not the core execution record used by every poll.
-prefix = "thread_current_"
-
-[[pure_skip_prefix]]
-prefix = "thread_ident"
-
-[[pure_skip_prefix]]
-prefix = "thread_is_alive"
-
-[[pure_skip_prefix]]
-prefix = "thread_join"
-
-[[pure_skip_prefix]]
-prefix = "thread_poll"
-
-[[pure_skip_prefix]]
-prefix = "thread_spawn"
-
-[[pure_skip_prefix]]
-prefix = "thread_submit"
-
-[[pure_skip_prefix]]
-prefix = "thread_registry_"
-
-[[pure_skip_prefix]]
-prefix = "thread_stack_size_"
-
-[[pure_skip_prefix]]
-prefix = "thread_timeout_max"
+# Every native-thread operation. The core execution record that each poll uses
+# has no import of this name.
+prefix = "thread_"
 
 [[pure_skip_prefix]]
 prefix = "lock_"
