@@ -752,43 +752,79 @@ worker controller commits, toolchain fingerprints and the base collection.
 A failure remains a failure. Interrupted attempts, partial reports and
 mutable product producers cannot supply a cached observation.
 
-The base runs only when it can change the verdict (2026-12-23). After a
-green gate the verdict reads the base for one set: the passes the candidate
-lost. A lost pass is a test that can pass on the base and that the
-candidate did not pass. Land71 replayed 936 tests its candidate had passed:
-245 s of 569 s. Each base replay now carries the nodes its candidate gate
-passed (`SelectedGate.settled`; no part of the gate's identity). The base's
-collection writes the nodes that are neither settled nor stopped by a
-`skip` mark, and the whole collection beside them. The replay does not
-run when that list is empty and the collection is exactly the nodes the
-candidate reported in files the base holds (`SelectedGate.known`). It
-stores nothing, and its closed observation reports each collected node as
-not run. A pass of such a node is then no gain, so a closed gate cannot
-answer a pass that another gate lost in the same file. A collection that
-differs from the candidate's report proves nothing: a module can skip
-itself on a probe of the host, and a probe can pick a parametrization, in
-one process and not in the next. That base runs whole. When the list holds
-one node the replay also runs whole, as before, so every result still comes
-from a whole session. A `skipif` condition closes nothing: each process
-computes it again, and a host probe can answer one way in the collection
-and another in the run. A skip decided in a test body closes nothing
-either. Four cases settle nothing: a gate with a candidate failure, which
-needs the base's failures; an owner-approved comparison; an incomplete red
-verdict; and a red verdict that names a pytest gate without its tests. A
-node the main verdict names red is never settled, so the receipt still
-records its repair. A verdict that deferred a gate is incomplete. A test
-that is red on main and that no verdict names can settle: its repair is
-then missing from the receipt, and admission is the same. An item with a
-`skipif` condition is open whatever its other marks, because pytest reads
-each `skipif` before `skip` and a condition that raises fails the setup.
-The base's own plugin reads the two options, so a controller with this rule
-cannot judge a base that lacks them: that collection fails and the landing
-is undecided. Over 491 gates of 2026-12-23 the rule closes 17 % of
-test time: its source is a `skip` mark set at collection by a
-deterministic authority (the slow policy, the flaky policy and the
-property suite's compile policy). With every `skipif` skip
-also closed the share is 64 %. That is an upper bound. Only a fixed
-requirement of a proof cell can replace a platform condition.
+The base runs only the tests that can change the verdict (2026-12-30). The
+verdict reads the base for two sets: the failures that excuse a candidate
+failure, and the passes the candidate lost. So a test that the candidate
+passed is settled, in a green gate and in a red one. Every other test that
+the base collects is open. An open test runs on the base; a settled one does
+not. There is one answer to "open", and one process gives it: the base's own
+collection.
+
+1. Each base replay carries the nodes its candidate gate passed
+   (`SelectedGate.settled`) and all the nodes that gate reported in files the
+   base holds (`SelectedGate.known`). They are no part of the gate's identity.
+2. The base's collection writes the whole collection, and the open nodes: those
+   that are neither settled nor stopped by a `skip` mark.
+3. The replay runs the open nodes of its stride under the candidate's worker
+   and memory grant (`--molt-run-nodes`). Its digest names exactly these nodes,
+   so a session that selects another set fails its collection. A stride with
+   no open node does not start.
+4. The observation reports each settled node that the base collected as not
+   run. A candidate pass of such a node is then no gain, so a partial replay
+   cannot answer a pass that another gate lost in the same file.
+5. The stored observation binds the nodes that ran and the nodes it reports as
+   not run, beside the collection. A part never answers for a whole gate, or
+   for another part.
+
+These nodes stay open:
+
+- A test the candidate failed. The base must show the same failure.
+- A test the candidate skipped. The change can turn a pass into a skip, and
+  only a run shows it. A `skipif` condition closes nothing: each process
+  computes it again, and a host probe can answer one way in the collection
+  and another in the run. A skip decided in a test body closes nothing either.
+- A test that main's verdict names red. The receipt then records its repair.
+- A test the base collects and the candidate did not report.
+
+The gate runs whole when the candidate settled nothing: an owner-approved
+comparison, an incomplete red verdict, a red verdict that names a pytest gate
+without its tests, and a candidate failure that names no test. It also runs
+whole when the candidate reported a node that the base did not collect and
+that the candidate did not pass. A module can skip itself on a probe of the
+host, so such a node may exist on the base. A new node that the candidate
+passed is no lost pass, and it holds nothing open.
+
+A base that hides a node from its collection by a probe, and would pass it in
+its run, stays unseen if the candidate passed that node. That is no loss. If
+the candidate did not report the node either, neither side names it, and no
+comparison can.
+
+Until 2026-12-30 one open node ran its whole gate. The reason was that every
+result then came from a whole session. A whole session protects no order
+dependency: xdist hands the tests to its workers in no fixed order, and the
+eight strides below split a gate too. The risk that remains is plain. A test
+that passes only after another test can fail alone on the base. If the
+candidate fails it too, the base excuses that failure. If the candidate
+skipped it, the base reports a failure in place of a lost pass. In both cases
+the test already depends on which worker takes it.
+
+Landing 211 replayed 36 gates in 512.9 s. Seventeen closed without a run.
+Thirteen ran whole, 456.6 s, for 76 tests that the candidate skipped; the base
+skipped each of them too. Four ran whole, 53.4 s, because the candidate had new
+tests. Landing 212 had the same shape: 514.5 s for 77 open tests. In both, one
+of the open tests carried a `skip` mark (the slow policy) beside a condition.
+The others were skipped by a condition or in the body: a platform, a parser
+version, an absent tool. So the marks had settled all they could, and running
+the open tests alone is what removes the cost.
+
+A test that is red on main and that no verdict names can settle: its repair is
+then missing from the receipt, and admission is the same. A verdict that
+deferred a gate is incomplete. An item with a `skipif` condition is open
+whatever its other marks, because pytest reads each `skipif` before `skip` and
+a condition that raises fails the setup. The base's own plugin reads these
+options, so a controller with this rule cannot judge a base that lacks them:
+that collection fails and the landing is undecided. Only a fixed requirement
+of a proof cell can replace a platform condition.
 
 Use `@pytest.mark.host(name, reason)` or the same mark on a parameter.
 The [collection plugin](../../src/molt/pytest_capacity_plugin.py) resolves the
@@ -804,18 +840,16 @@ seconds rerunning all 722 cases of `test_molt_dev.py`. The only open case
 had both a POSIX condition and the fast plan's slow exclusion. Replaying
 the same settled IDs through collection on macOS left zero open instead
 of one, with identical node IDs. This is a decision check. The saving
-requires the base to contain the declarations. HF-1442 remains open for
-running only the unresolved cases of a partial replay, with custody of
-every result and the whole collection.
+requires the base to contain the declarations.
 
 ARM replay 72e6b0f5 used roughly 17 minutes per build and reached only the
 fifth build before the shared deadline. Base pytest cohorts with at least
 eight observed candidate cases and a worker larger than a Cargo gate use
 eight strides of the sorted base node IDs. Seven known build cases then
-fall into groups of at most two. Each stride closes under its own guard.
-Every attempt recollects the base, and every executed stride checks the
-same inventory digest. All strides must report before comparison. The
-5,400 second run budget applies to each attempt.
+fall into groups of at most two. The strides divide the open nodes. Each
+stride closes under its own guard. Every attempt recollects the base, and
+every executed stride checks the digest of what it runs. All strides must
+report before comparison. The 5,400 second run budget applies to each attempt.
 Build one selection for both sides. The base replays the candidate's
 commands. An edited test file stands whole unless the dependency graph
 names single tests of it. The graph does so only when the change is the
