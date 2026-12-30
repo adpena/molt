@@ -2075,7 +2075,7 @@ mod tests {
     /// A start runs the functions that it calls. The table names what a call can
     /// reach, not every function with the same spelling.
     #[test]
-    fn a_start_needs_the_files_of_the_globals_that_it_calls() {
+    fn a_start_needs_the_files_of_the_functions_that_it_calls() {
         let context = ModuleContext {
             module_name: Some("entry"),
             is_package: false,
@@ -2095,11 +2095,31 @@ mod tests {
             ),
             (
                 "def load():\n    def inner(): import nested\n    inner()\ndef inner(): import leaf\nload()\n",
-                &[],
+                &["nested"],
                 &[],
             ),
             (
                 "def inner(): import leaf\ndef load(): inner()\nload()\n",
+                &["leaf"],
+                &[],
+            ),
+            (
+                "class C:\n    def load(): import leaf\n    load()\n",
+                &["leaf"],
+                &[],
+            ),
+            (
+                "def load(): import leaf\nclass C:\n    load()\n    def load(self): pass\n",
+                &["leaf"],
+                &[],
+            ),
+            (
+                "def load():\n    global late\n    def late(): import leaf\nload()\nlate()\n",
+                &["leaf"],
+                &[],
+            ),
+            (
+                "class C:\n    def load():\n        import leaf\n        return int\n    class D[T](load()): pass\n",
                 &["leaf"],
                 &[],
             ),

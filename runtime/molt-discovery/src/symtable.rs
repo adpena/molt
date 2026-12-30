@@ -566,6 +566,31 @@ impl SymbolTable {
         (Some(LexicalName(symbol)), access)
     }
 
+    /// The binding that a store or a definition writes.
+    pub(crate) fn written(&self, node: NodeId) -> Option<BindingId> {
+        let (name, access) = self.occurrence(node);
+        Some(BindingId(access.owner?, name?.0))
+    }
+
+    /// Every binding that can supply the value of this read. A name of a class
+    /// body that is not bound yet comes from the globals. A header or an
+    /// annotation in a class body looks in the class first.
+    pub(crate) fn readable(&self, node: NodeId) -> impl Iterator<Item = BindingId> + use<> {
+        let (name, access) = self.occurrence(node);
+        let class = (access.lookup == Lookup::ClassMapping)
+            .then(|| self.site_entry(node))
+            .flatten()
+            .and_then(|block| {
+                std::iter::successors(Some(block), |&id| self.entry(id).parent)
+                    .find(|&id| self.entry(id).block == Block::Class)
+            });
+        let global = (access.storage == Storage::ClassNamespace).then_some(Self::TOP);
+        [class, access.owner, global]
+            .into_iter()
+            .flatten()
+            .filter_map(move |owner| Some(BindingId(owner, name?.0)))
+    }
+
     pub fn owner_block(&self, id: usize) -> Option<usize> {
         self.physical_block(id)
     }
