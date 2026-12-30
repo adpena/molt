@@ -165,10 +165,7 @@ def test_program_ir_reports_its_compiled_file(
     assert TOOLCHAIN_ROOT not in ir_text
 
 
-def test_module_registry_origins_are_the_reported_paths(
-    monkeypatch: pytest.MonkeyPatch, checkouts: tuple[Path, Path, Path]
-) -> None:
-    first, _second, program = checkouts
+def _registry(monkeypatch: pytest.MonkeyPatch, first: Path, program: Path):
     graph = _graph(first, program)
     logical = _logical_paths(monkeypatch, first, program)
     order = ["app", "json", "os"]
@@ -196,6 +193,14 @@ def test_module_registry_origins_are_the_reported_paths(
         module_namespace_facts={},
         import_redirects=NO_IMPORT_REDIRECTS,
     )
+    return graph, order, registry
+
+
+def test_module_registry_origins_are_the_reported_paths(
+    monkeypatch: pytest.MonkeyPatch, checkouts: tuple[Path, Path, Path]
+) -> None:
+    first, _second, program = checkouts
+    _graph_of, _order, registry = _registry(monkeypatch, first, program)
     origins = {row.name: row.origin for row in registry.rows}
     assert origins == {
         "__main__": str(program),
@@ -205,6 +210,12 @@ def test_module_registry_origins_are_the_reported_paths(
     }
     assert str(first) not in json.dumps(registry.registry_json_payload())
 
+
+def test_traceback_source_registry_lists_only_reported_files(
+    monkeypatch: pytest.MonkeyPatch, checkouts: tuple[Path, Path, Path]
+) -> None:
+    first, _second, program = checkouts
+    graph, order, registry = _registry(monkeypatch, first, program)
     # A stdlib frame never names its checkout file, so only the program's file
     # has a digest: one row for each module that reports it.
     catalog = _ModuleSourceCatalog(

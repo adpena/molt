@@ -724,7 +724,8 @@ fn physical_write_blocking_errno_preserves_target_public_domain() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn tell_adopts_real_file_seek_error_without_treating_bad_fd_as_pipe() {
+// The name is older than the text layer: the tell it checks is the stream's own.
+fn text_tell_adopts_real_file_seek_error_without_treating_bad_fd_as_pipe() {
     use std::os::fd::FromRawFd;
     use std::sync::{Arc, Mutex};
 

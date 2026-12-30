@@ -9353,7 +9353,8 @@ def test_render_native_main_stub_embeds_runtime_module_roots_before_init(
     ) < stub_content.index("molt_runtime_init();", native_main_start)
 
 
-def test_render_native_main_stub_installs_source_digests_with_the_registry() -> None:
+# The name is older than the digests: the stub once registered the sources themselves.
+def test_render_native_main_stub_registers_compiled_sources_before_init() -> None:
     # Tracebacks show a line of the program's own source without `fs.read` only
     # for the bytes that the build compiled; the stub carries their digests.
     digests = bytes(range(256))[:52]
