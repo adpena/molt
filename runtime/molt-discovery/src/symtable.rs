@@ -463,7 +463,7 @@ pub enum Evaluation {
 
 /// A symbol in the lexical table. Graphs admit a different subset of names
 /// in evaluation order, so their local ordinals cannot be used here.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy)]
 pub(crate) struct LexicalName(LocalSymbol);
 
 impl LexicalName {

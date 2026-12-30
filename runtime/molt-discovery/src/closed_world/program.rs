@@ -2166,6 +2166,23 @@ mod tests {
                 &["leaf"],
                 &[],
             ),
+            // A class body reads a name of the function that encloses it.
+            (
+                "def outer():\n    def load(): import leaf\n    class C:\n        load()\nouter()\n",
+                &["leaf"],
+                &[],
+            ),
+            (
+                "def outer():\n    def setup():\n        nonlocal late\n        def late(): import leaf\n    late = None\n    setup()\n    late()\nouter()\n",
+                &["leaf"],
+                &[],
+            ),
+            // A header reads the global before the class binds the name.
+            (
+                "def load():\n    import leaf\n    return int\nclass C:\n    class D[T](load()): pass\n    def load(self): pass\n",
+                &["leaf"],
+                &[],
+            ),
         ] {
             let source = ProgramSource::parse(text, TargetMinor::Py312).unwrap();
             let init = source
