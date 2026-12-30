@@ -176,10 +176,11 @@ impl Solver<'_> {
     }
 
     /// The runtime takes `steps` when the body of `module` completes. No
-    /// statement of the program asks for them.
+    /// statement of the program asks for them, and no native entry does: the
+    /// entry that loaded `module` declares its own roots.
     fn complete(&mut self, module: u32, steps: &[CompletionStep]) {
-        let outer = (self.origin.take(), self.now, self.site);
-        (self.now, self.site) = (NONE, NONE);
+        let outer = (self.origin.take(), self.now, self.site, self.rooted);
+        (self.now, self.site, self.rooted) = (NONE, NONE, NONE);
         let (object, from) = {
             let row = &self.modules[module as usize];
             (row.object, row.frame)
@@ -229,7 +230,7 @@ impl Solver<'_> {
                 }
             }
         }
-        (self.origin, self.now, self.site) = outer;
+        (self.origin, self.now, self.site, self.rooted) = outer;
     }
 
     /// A denied request never acquires a registry edge. Otherwise a later
