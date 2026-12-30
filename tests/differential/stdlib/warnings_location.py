@@ -25,6 +25,12 @@ def registry_keys(namespace):
     )
 
 
+def ignore_in(module):
+    # A plain name, as in the filters of the engine. `filterwarnings` would make
+    # a pattern and import `re`, which is not the subject here.
+    warnings._add_filter("ignore", None, DeprecationWarning, module, 0, append=False)
+
+
 def level_one():
     warnings.warn("level one", UserWarning)
 
@@ -55,9 +61,7 @@ show(records)
 print("module filter")
 with warnings.catch_warnings(record=True) as records:
     warnings.simplefilter("always")
-    warnings.filterwarnings(
-        "ignore", category=DeprecationWarning, module="warnings_location_support"
-    )
+    ignore_in("warnings_location_support")
     support.deprecated_here()
     support.deprecated_caller()
     warnings.warn("main deprecated", DeprecationWarning)
@@ -66,7 +70,7 @@ show(records)
 print("main filter")
 with warnings.catch_warnings(record=True) as records:
     warnings.simplefilter("always")
-    warnings.filterwarnings("ignore", category=DeprecationWarning, module="__main__")
+    ignore_in("__main__")
     support.deprecated_here()
     support.deprecated_caller()
 show(records)
