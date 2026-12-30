@@ -5,7 +5,7 @@ def show(label, call):
     try:
         print(label, call())
     except Exception as error:
-        print(label, type(error).__name__, error, getattr(error, "name", None))
+        print(label, type(error).__name__, error)
 
 
 def base():
