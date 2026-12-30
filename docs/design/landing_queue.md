@@ -308,6 +308,39 @@ The host reserve and live free-memory check still apply. Release the grant
 at each batch boundary so a waiting build can acquire capacity that later
 gates do not need.
 
+**A gate that its class can never hold (2026-12-30, HF-1602).** A class is a
+fixed part of the host. A gate's least demand (its CPUs, and the larger of its
+declared share and its measured peak with margin) can be more than the whole
+class. No wait helps such a gate. Until HF-1602 the first one ended the run: at
+b59fcaec93 the x86 run stopped after 8,853 s, and no gate got a verdict.
+
+The executor compares every heavy batch with the class once, before the first
+heavy gate. It compares the totals of the class, never the live free memory.
+What happens next depends on the run:
+
+| Run | A gate that cannot fit |
+| --- | --- |
+| Post-submit | does not run. Every other gate runs and gets its verdict. |
+| Try, or any other run that takes a share | stops the run before its first heavy gate. The landing is refused. |
+| Landing on the integration slot | takes no share, so no class bounds it |
+
+Other gates read the backend prebuild. If the prebuild itself cannot fit, a
+post-submit run stops too, with the same message.
+
+The gate is recorded as not run (`Deferred`, `PrerequisiteKind.HOST_CLASS`)
+with its floor and the class, both in bytes. Not run is never a pass:
+
+| Record | Every gate that ran passed | A gate failed |
+| --- | --- | --- |
+| Farm receipt and terminal (`TerminalStatus`) | `unproven`, with `not_run` | `failure`, with `not_run` |
+| Post-submit verdict (`PostsubmitStatus`) | `inconclusive`, with the gate in `deferred` and in `error` | `red`, with `failures_complete` false and the gate in `deferred` |
+
+Neither verdict moves `refs/molt/last-green`. An inconclusive verdict also
+leaves an earlier red one in force. A gate with a refused toolchain is a
+different case: the Mac share runs it. A gate that is not run has no second
+host, so no share takes it over. The collector accepts `not_run` from a
+post-submit run only.
+
 **Native corpus (2026-12-16).** The full corpus is a separate keyed action.
 The trunk verdict keeps changed-program comparisons and the selected smoke
 tests. Split out the full run before scheduling their backend producers.
