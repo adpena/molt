@@ -1084,6 +1084,45 @@ pub(crate) fn name_error_hint(
     }
 }
 
+/// What CPython 3.15 makes of the text of a ModuleNotFoundError. A library
+/// module that is absent has a text of its own. Any other name gains the note
+/// that `site` did not run, which comes before every suggestion.
+fn module_not_found_text(py: &PyToken<'_>, value_bits: u64, message: Vec<u8>) -> Vec<u8> {
+    if !crate::object::ops_sys::runtime_target_at_least(py, 3, 15)
+        || !crate::builtins::exceptions::exception_matches_kind(
+            py,
+            value_bits,
+            BuiltinExc::ModuleNotFoundError,
+        )
+    {
+        return message;
+    }
+    let field = |id: crate::NameId| {
+        traceback_attribute(py, value_bits, id.bits(py)).unwrap_or_else(|()| {
+            clear_exception(py);
+            None
+        })
+    };
+    if field(crate::NameId::NameFrom).is_some_and(|name| !obj_from_bits(name.bits()).is_none()) {
+        return message;
+    }
+    let name =
+        field(crate::NameId::Name).and_then(|name| string_obj_to_owned(obj_from_bits(name.bits())));
+    if let Some(name) = name
+        && crate::builtins::sys_ext::STDLIB_MODULE_NAMES.contains(&name.as_str())
+    {
+        return format!("Standard library module '{name}' was not found").into_bytes();
+    }
+    let mut message = message;
+    if crate::object::ops_sys::PROGRAM_NO_SITE {
+        message.extend_from_slice(
+            b". Site initialization is disabled, did you forget to add the site-packages \
+              directory to sys.path or to enable your virtual environment?",
+        );
+    }
+    message
+}
+
 /// The last line of a rendered exception. With a frame to read (`hint`), a
 /// NameError gains CPython's hint; `format_exception_only` passes None.
 pub(crate) fn traceback_format_exception_only_line(
@@ -1127,6 +1166,7 @@ pub(crate) fn traceback_format_exception_only_line(
             }
             true
         });
+        let message = module_not_found_text(py, value_bits, message);
         if !message.is_empty() {
             line.extend_from_slice(b": ");
             line.extend_from_slice(&message);

@@ -2097,6 +2097,9 @@ pub(crate) fn molt_sys_implementation_attached_body(
     })
 }
 
+/// A compiled program starts as CPython does with `-S`: nothing imports `site`.
+pub(crate) const PROGRAM_NO_SITE: bool = true;
+
 pub(crate) fn molt_sys_flags_payload_attached_body(_py: &crate::PyToken<'_>) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         if runtime_target_at_least(_py, 3, 13) {
@@ -2117,7 +2120,7 @@ pub(crate) fn molt_sys_flags_payload_attached_body(_py: &crate::PyToken<'_>) -> 
                 b"no_user_site",
                 env_flag_bool("PYTHONNOUSERSITE").unwrap_or(0),
             ),
-            (b"no_site", 0),
+            (b"no_site", i64::from(PROGRAM_NO_SITE)),
             (b"ignore_environment", 0),
             (b"verbose", env_flag_level("PYTHONVERBOSE").unwrap_or(0)),
             (b"bytes_warning", 0),
