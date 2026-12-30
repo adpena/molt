@@ -150,6 +150,7 @@ impl Keys<'_, '_> {
             Kind::Names if object == solver.registry => 1,
             Kind::Names if object == solver.every_globals => 2,
             Kind::Names if object == solver.every_locals => 3,
+            Kind::Names if b != NONE => mix(&(self.frame(a), self.object(b))),
             Kind::Names => self.frame(a),
             Kind::Super => {
                 let parts = (self.value(a), self.value(b));
@@ -227,6 +228,8 @@ impl Keys<'_, '_> {
     fn derived(&mut self, row: Derived) -> u64 {
         use Derived as D;
         let parts = match row {
+            D::CodeResult(object) => (39u8, self.object(object), 0, 0),
+            D::Default(value) => (40, self.value(value), 0, 0),
             D::Receivers(object) => (10u8, self.object(object), 0, 0),
             D::Store(name) => (24, mix(&self.text(name)), 0, 0),
             D::Classes(object) => (11, self.object(object), 0, 0),

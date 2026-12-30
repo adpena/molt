@@ -36,9 +36,13 @@ impl Binding {
     pub(super) fn defaults(self, solver: &mut Solver<'_>, function: &extent::Function) {
         if let Some(row) = self.returned
             && !row.supplied
-            && let Some(&(_, value)) = function.defaults.iter().find(|&&(p, _)| p == row.parameter)
         {
-            solver.edge(self.base + value, row.input, CALL);
+            if let Some(&(_, value)) = function.defaults.iter().find(|&&(p, _)| p == row.parameter)
+            {
+                solver.edge(self.base + value, row.input, CALL);
+            }
+            let default = solver.replacement_default(self.base + row.parameter);
+            solver.edge(default, row.input, CALL);
         }
     }
 }

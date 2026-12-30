@@ -3647,6 +3647,170 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn argument_errors_keep_operand_effects_outside_the_body() {
+        use crate::flow::solve::WorkOrder;
+        for (signature, operands) in [
+            ("x", "1, 2"),
+            ("x", "1, x=2"),
+            ("x", "1, other=2"),
+            ("x, y", "1"),
+            ("x, *, y", "1"),
+            ("x, /", "x=1"),
+            ("**kw", "x=1, **{'x': 2}"),
+            ("x, y", "*items, x=1"),
+        ] {
+            let text = format!(
+                "def operand():\n    import bisect\n    return 0\n\
+                 def load(first, {signature}):\n    import visitor\n\
+                 items=[]\nload(operand(), {operands})"
+            );
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Program(&text);
+                let mut solver =
+                    Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                assert_eq!(solver.report.raising, 1, "{order:?} {text}");
+                let image = solver.seal().unwrap();
+                assert!(image.modules().any(|m| image.name(m) == "bisect"), "{text}");
+                assert!(
+                    !image.modules().any(|m| image.name(m) == "visitor"),
+                    "{text}"
+                );
+                assert!(image.unlistable().is_empty(), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_rejected_call_cannot_supply_a_shared_body_or_write_through_an_alias() {
+        use crate::flow::solve::WorkOrder;
+        for text in [
+            "def load(x): __import__(x)\nload('bisect')\ntry: load('visitor', extra=1)\nexcept TypeError: pass",
+            "def put(xs,x): xs[0]=x\ndef choose():\n    xs=['bisect']\n    try: put(xs, 'visitor', False)\n    except TypeError: pass\n    name,=xs\n    return name\n__import__(choose())",
+            "def pick(x): return x\n__import__(pick('bisect'))\ntry: __import__(pick('visitor', x='helper'))\nexcept TypeError: pass",
+            "def stream(x):\n    import visitor\n    yield x\nimport bisect\ntry: stream()\nexcept TypeError: pass",
+        ] {
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Program(text);
+                let mut solver =
+                    Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                assert!(solver.report.raising > 0, "{text}");
+                let image = solver.seal_providers(ImportSites::All).unwrap();
+                assert!(image.modules().any(|m| image.name(m) == "bisect"), "{text}");
+                assert!(
+                    !image
+                        .modules()
+                        .any(|m| matches!(image.name(m), "visitor" | "helper")),
+                    "{text}"
+                );
+                assert!(image.unlistable().is_empty(), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn possible_bindings_and_operand_protocols_keep_their_imports() {
+        use crate::flow::solve::WorkOrder;
+        for text in [
+            "def f(x, /, **kw): __import__(x)\nf('bisect', x='visitor')",
+            "def f(x='visitor', *, y, z='bisect'): __import__(z)\nf(y=0)",
+            "def f(x,y): __import__(y)\nargs=[]\nkw={'y':'bisect'}\nf(*args,x=1,**kw)",
+            "class M(type):\n    def __prepare__(name, bases):\n        import bisect\n        return {}\nclass C(metaclass=M): pass",
+            "class M(type):\n    @classmethod\n    def __prepare__(cls, name, bases):\n        import bisect\n        return {}\nclass C(metaclass=M): pass",
+            "class C: pass\ndef choose(key): return 'bisect'\nC.__class_getitem__=choose\n__import__(C[0])",
+            "class C: pass\ndef choose(): import bisect\nC.__init_subclass__=choose\nclass D(C): pass",
+            "class A:\n    def __iter__(self): yield 1\n    def __len__(self):\n        import bisect\n        return 1\ndef f(): pass\nf(1, *A())",
+            "class A:\n    def keys(self):\n        import bisect\n        return ['x']\n    def __getitem__(self,k): return 1\ndef f(): pass\nf(1, **A())",
+        ] {
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Program(text);
+                let mut solver =
+                    Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                let image = solver.seal().unwrap();
+                assert!(
+                    image.modules().any(|m| image.name(m) == "bisect"),
+                    "{order:?} {text}"
+                );
+                assert!(
+                    !image.modules().any(|m| image.name(m) == "visitor"),
+                    "{text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn signature_writes_reach_both_actuals_and_caller_specific_results() {
+        use crate::flow::solve::WorkOrder;
+        for text in [
+            "def f(x): return 'bisect'\na=f\na.__defaults__=(1,)\n__import__(f())",
+            "def f(x,y): __import__(x)\nf.__defaults__=(1,)\nf('bisect')",
+            "def f(x): return x\nf.__defaults__=('bisect',)\n__import__(f())",
+            "def f(*,x): return x\nf.__kwdefaults__={'x':'bisect'}\n__import__(f())",
+            "def f(*,x,y=0): return 'bisect'\nkw=f.__kwdefaults__\nkw['x']=1\n__import__(f())",
+            "def f(*,x): return 'bisect'\ng=f\nsetattr(g,'__kwdefaults__',{'x':1})\n__import__(f())",
+        ] {
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Program(text);
+                let builtins = [IMPORTER[0], NativeMember::callable("setattr")];
+                let mut solver =
+                    Solver::new(&mut sources, &builtins, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                let image = solver.seal_providers(ImportSites::Required).unwrap();
+                assert!(
+                    image.modules().any(|m| image.name(m) == "bisect"),
+                    "{order:?} {text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn defaults_cannot_supply_another_slot_or_override_an_actual() {
+        use crate::flow::solve::WorkOrder;
+        for text in [
+            "def f(x, *, y): return 'visitor'\nf.__kwdefaults__={'y':1}\n__import__(f())",
+            "def f(x,y): return 'visitor'\nf.__defaults__=(1,)\n__import__(f())",
+            "def f(x): return x\nf.__defaults__=('visitor',)\n__import__(f('bisect','helper'))",
+            "def f(x): return x\nf.__defaults__=('visitor',)\n__import__(f('bisect'))",
+        ] {
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Program(text);
+                let mut solver =
+                    Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                let image = solver.seal_providers(ImportSites::Required).unwrap();
+                assert!(
+                    !image.modules().any(|m| image.name(m) == "visitor"),
+                    "{order:?} {text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn replacing_code_leaves_an_unknown_import_target() {
+        use crate::flow::solve::WorkOrder;
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Program(
+                "def f(x): return x\ndef g(): return 'bisect'\nf.__code__=g.__code__\n__import__(f())",
+            );
+            let mut solver =
+                Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+            solver.solve(&["__main__".into()]);
+            let image = solver.seal_providers(ImportSites::Required).unwrap();
+            assert!(
+                image
+                    .unlistable()
+                    .iter()
+                    .any(|issue| issue.cause == ImportCause::Target)
+            );
+        }
+    }
+
+    #[test]
     fn missing_arguments_are_proved_per_call_in_both_images() {
         use crate::flow::solve::WorkOrder;
         let program = "def pick(name): return name\npick('visitor')\ntry: pick()\nexcept TypeError: pass\nclass Pick:\n    def __call__(self,name): return name\np=Pick()\n__import__(p('helper'))\ntry: missing=p()\nexcept TypeError: pass";

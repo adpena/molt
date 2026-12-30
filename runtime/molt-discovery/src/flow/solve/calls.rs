@@ -2,6 +2,81 @@
 
 use super::*;
 
+/// Only explicit keyword names need an index. Their destinations are
+/// formal slots or NONE for the keyword pack. The first positional slot
+/// filled by name also limits how far a positional spread can reach.
+pub(super) struct Keywords {
+    slots: IntMap<u32, u32>,
+    limit: usize,
+}
+
+/// Resolve the whole call before installing any edges. A spread may
+/// supply a required slot until the final result check proves otherwise.
+/// The operands can be local or global, since only their roles matter.
+pub(super) fn bind(
+    function: &extent::Function,
+    bound: bool,
+    replaced: impl Fn(u32) -> bool,
+    arguments: &[Argument],
+    mut absent: impl FnMut(Option<usize>, Option<u32>) -> bool,
+) -> Result<Keywords, Raise> {
+    let receiver = usize::from(bound);
+    let positional = function.positional as usize;
+    let mut supplied = receiver;
+    let mut star = false;
+    let mut mapping = false;
+    let mut slots = IntMap::default();
+    for &(pass, _) in arguments {
+        match pass {
+            Pass::Positional => supplied += 1,
+            Pass::Keyword(name) => {
+                if slots.insert(name, NONE).is_some() {
+                    return Err(Raise::Arguments);
+                }
+            }
+            Pass::Star => star = true,
+            Pass::Mapping => mapping = true,
+            Pass::Each => (star, mapping) = (true, true),
+        }
+    }
+    if supplied > positional && function.star.1 == NONE {
+        return Err(Raise::Arguments);
+    }
+
+    let mut limit = positional;
+    let mut unmatched = slots.len();
+    let mut defaults = function.defaults.iter().peekable();
+    for (at, &(name, parameter)) in function.parameters.iter().enumerate() {
+        // Definition evaluates positional defaults then keyword-only
+        // defaults in declaration order. Consume that sparse run once.
+        let optional = defaults.next_if(|&&(slot, _)| slot == parameter).is_some();
+        let named = at >= function.positional_only as usize;
+        if named && let Some(slot) = slots.get_mut(&name) {
+            if at < positional && at < supplied {
+                return Err(Raise::Arguments);
+            }
+            limit = limit.min(at);
+            *slot = parameter;
+            unmatched -= 1;
+            continue;
+        }
+        if optional || (at < positional && at < supplied) {
+            continue;
+        }
+        let position = (star && at < limit).then(|| at - receiver);
+        let keyword = (mapping && named).then_some(name);
+        if ((position.is_none() && keyword.is_none()) || absent(position, keyword))
+            && !replaced(parameter)
+        {
+            return Err(Raise::Missing(parameter));
+        }
+    }
+    if unmatched != 0 && function.mapping.1 == NONE {
+        return Err(Raise::Arguments);
+    }
+    Ok(Keywords { slots, limit })
+}
+
 /// A receiver followed by an append-only argument run. Read one row
 /// at a time. Dispatch can grow the column between two reads.
 pub(super) struct Operands {
@@ -26,6 +101,99 @@ impl Operands {
 }
 
 impl Solver<'_> {
+    /// The destination of a replacement default feeds the shared body.
+    /// A projected return subscribes only when the actual was omitted.
+    pub(super) fn replacement_default(&mut self, slot: u32) -> u32 {
+        let (value, fresh) = self.derive(Derived::Default(slot));
+        if fresh {
+            self.edge(value, slot, CALL);
+        }
+        value
+    }
+
+    pub(super) fn has_default(&self, slot: u32) -> bool {
+        self.derived
+            .get(&Derived::Default(slot))
+            .is_some_and(|&value| !self.nothing(value))
+    }
+
+    /// Materialize the original keyword-default dictionary only on read.
+    /// Its fields alias the same slots that a replacement mapping feeds.
+    pub(super) fn keyword_defaults(&mut self, object: u32, dst: u32) {
+        let (module, extent, local) = self.function(self.a[object as usize]);
+        let f = &extent.functions[local];
+        let named = &f.parameters[f.positional as usize..];
+        let Some(&(last, _)) = f.defaults.last() else {
+            return;
+        };
+        if !named.iter().any(|&(_, slot)| slot == last) {
+            return;
+        }
+        let base = self.modules[module as usize].value;
+        let frame = self.modules[module as usize].frame + f.frame;
+        let names = self.unique(Kind::Names, frame, object);
+        let mapping = self.unique(Kind::Space, names, NONE);
+        let mut defaults = f.defaults.iter().rev().peekable();
+        for &(name, slot) in named.iter().rev() {
+            let field = self.replacement_default(base + slot);
+            self.location(names, name, Some(field));
+            if let Some(&(_, value)) = defaults.next_if(|&&(key, _)| key == slot) {
+                self.edge(base + value, field, COPY);
+            }
+        }
+        self.add(dst, mapping);
+    }
+
+    pub(super) fn signature_store(&mut self, object: u32, name: u32, src: u32) {
+        use molt_codegen_abi::NameId::{DunderCode, DunderDefaults, DunderKwdefaults};
+        let field = self.names.text(name);
+        let function = self.a[object as usize];
+        if field == DunderDefaults.as_str() {
+            self.watch(src, Constraint::Defaults { function });
+        } else if field == DunderKwdefaults.as_str() {
+            let (module, extent, local) = self.function(function);
+            let f = &extent.functions[local];
+            let base = self.modules[module as usize].value;
+            for &(name, slot) in &f.parameters[f.positional as usize..] {
+                let dst = self.replacement_default(base + slot);
+                self.watch(src, Constraint::Keyword { name, dst });
+            }
+        } else if field == DunderCode.as_str() {
+            let (module, extent, local) = self.function(function);
+            let f = &extent.functions[local];
+            let base = self.modules[module as usize].value;
+            let result = self.derive(Derived::CodeResult(object)).0;
+            self.open(result);
+            self.open(base + f.result);
+            for &(_, slot) in &f.parameters {
+                self.open(self.store_target(base + slot));
+            }
+        }
+    }
+
+    pub(super) fn positional_defaults(&mut self, function: u32, object: u32) {
+        let (module, extent, local) = self.function(function);
+        let f = &extent.functions[local];
+        let base = self.modules[module as usize].value;
+        let positions = &f.parameters[..f.positional as usize];
+        if let Some((owner, Site::Tuple(_, items))) = self.display(object) {
+            for (&(_, slot), at) in positions.iter().rev().zip(items.range().rev()) {
+                let row = &self.modules[owner];
+                let src = row.value + row.extent.elements[at];
+                let dst = self.replacement_default(base + slot);
+                self.edge(src, dst, CALL);
+            }
+        } else if self.kind[object as usize] == Kind::Star
+            || (self.kind[object as usize] == Kind::Container
+                && self.a[object as usize] == self.words.tuple)
+        {
+            for &(_, slot) in positions {
+                let dst = self.replacement_default(base + slot);
+                self.open(dst);
+            }
+        }
+    }
+
     /// The module of a function, its extent and its row there.
     pub(super) fn function(&self, function: u32) -> (u32, Rc<Extent>, usize) {
         let row = &self.functions[function as usize];
@@ -63,7 +231,7 @@ impl Solver<'_> {
         // unrelated iterator or slot lookup does not own those effects.
         match pass {
             Pass::Star => self.memo(Derived::Spread(value), |this, dst| {
-                this.watch(value, Constraint::Iterate { dst, from: NONE });
+                this.watch(value, Constraint::Spread { dst });
             }),
             Pass::Mapping => self.memo(Derived::Keywords(value), |this, dst| {
                 this.watch(value, Constraint::Contents { dst });
@@ -76,7 +244,7 @@ impl Solver<'_> {
     /// same parameter in a successful call, regardless of their order.
     pub(super) fn find_native(&mut self, finder: Acquisition, arguments: Run, dst: u32) -> Flow {
         if arguments.length == 0 {
-            return Flow::Raises(Raise::NoArgument);
+            return Flow::Raises(Raise::Arguments);
         }
         let named = self.arguments[arguments.range()]
             .iter()
@@ -85,14 +253,7 @@ impl Solver<'_> {
                 if self.names.text(key) == molt_codegen_abi::NameId::Name.as_str())
                 .then_some(value)
             });
-        // Evaluation of every expansion is unconditional. Selection of
-        // the first positional operand depends on earlier spreads.
-        for i in arguments.range() {
-            let (pass, value) = self.arguments[i];
-            if matches!(pass, Pass::Star | Pass::Mapping) {
-                self.expanded_argument(pass, value);
-            }
-        }
+        self.expand_arguments(arguments);
         let name = named.unwrap_or_else(|| {
             if let (Pass::Positional, first) = self.arguments[arguments.start as usize] {
                 return first;
@@ -103,6 +264,16 @@ impl Solver<'_> {
         });
         self.watch(name, Constraint::Find { finder, dst });
         Given::to(dst).into()
+    }
+
+    /// Evaluating operands can call user code even when binding fails.
+    fn expand_arguments(&mut self, arguments: Run) {
+        for i in arguments.range() {
+            let (pass, value) = self.arguments[i];
+            if matches!(pass, Pass::Star | Pass::Mapping) {
+                self.expanded_argument(pass, value);
+            }
+        }
     }
 
     /// Continue along a call only when the previous spread has an
@@ -223,17 +394,42 @@ impl Solver<'_> {
         self.edge(value, rest, CALL);
     }
 
-    pub(super) fn invoke(
-        &mut self,
-        function: u32,
-        receiver: u32,
-        arguments: Run,
-        dst: u32,
-        from: u32,
-    ) -> Given {
+    pub(super) fn invoke(&mut self, call: Invocation) -> Flow {
+        let Invocation {
+            callee,
+            arguments,
+            dst,
+            from,
+        } = call;
+        let (object, receiver) = match self.kind[callee as usize] {
+            Kind::Function => (callee, NONE),
+            Kind::Bound => (self.a[callee as usize], self.b[callee as usize]),
+            _ => unreachable!("only a source call can bind"),
+        };
+        let function = self.a[object as usize];
         let import = self.functions[function as usize].import;
         let (module, extent, local) = self.function(function);
         let function = &extent.functions[local];
+        let base = self.modules[module as usize].value;
+        let keywords = match bind(
+            function,
+            receiver != NONE,
+            |slot| self.has_default(base + slot),
+            &self.arguments[arguments.range()],
+            |_, _| false,
+        ) {
+            Ok(keywords) => keywords,
+            Err(reason) => {
+                self.expand_arguments(arguments);
+                let code = self.derive(Derived::CodeResult(object)).0;
+                self.edge(code, dst, CALL);
+                if let Raise::Missing(slot) = reason {
+                    let value = self.replacement_default(base + slot);
+                    self.watch(value, Constraint::Rebind(call));
+                }
+                return Flow::Raises(reason);
+            }
+        };
         let first = self.modules[module as usize].object + 1;
         let mut binding = self.return_binding(module, function, dst);
         let rest = self.words.rest;
@@ -250,7 +446,11 @@ impl Solver<'_> {
             self.import_call(identity, Operands::new(receiver, arguments), dst, from);
         }
         if let Some(pack) = pack {
-            self.bind_head(pack, function.positional, receiver, arguments);
+            if keywords.limit < positional {
+                self.empty_pack(pack);
+            } else {
+                self.bind_head(pack, function.positional, receiver, arguments);
+            }
         }
         let mut forwarded = false;
         let mut rows = Operands::new(receiver, arguments);
@@ -271,16 +471,20 @@ impl Solver<'_> {
                     } else {
                         value
                     };
-                    for &(_, parameter) in &function.parameters[at.min(positional)..positional] {
+                    for &(_, parameter) in
+                        &function.parameters[at.min(keywords.limit)..keywords.limit]
+                    {
                         self.edge(value, binding.possible(parameter), CALL);
                     }
-                    if let Some(star) = star {
+                    if keywords.limit == positional
+                        && let Some(star) = star
+                    {
                         self.edge(value, star, CALL);
                     }
                 }
                 Pass::Keyword(name) => {
-                    let known = function.named_parameters().iter().find(|row| row.0 == name);
-                    if let Some(&(_, parameter)) = known {
+                    let parameter = keywords.slots[&name];
+                    if parameter != NONE {
                         self.edge(value, binding.definite(parameter), CALL);
                     } else if let (Some(mapping), Some(rest)) = (mapping, mapping_rest) {
                         let cell = self.cell(mapping, name);
@@ -306,7 +510,7 @@ impl Solver<'_> {
                     let element = self.expanded_argument(Pass::Mapping, value);
                     let first_named = function.positional_only.max(at.min(positional) as u32);
                     for &(name, parameter) in &function.parameters[first_named as usize..] {
-                        if self.supplied(arguments, name) {
+                        if keywords.slots.contains_key(&name) {
                             continue;
                         }
                         self.watch(
@@ -332,6 +536,6 @@ impl Solver<'_> {
         let region = self.modules[module as usize].region + function.region;
         binding.defaults(self, function);
         self.enter(region);
-        Given::to(dst)
+        Given::to(dst).into()
     }
 }

@@ -378,10 +378,13 @@ impl Solver<'_> {
                 | Constraint::Resume { .. }
                 | Constraint::Unpack { .. }
                 | Constraint::Iterate { .. }
+                | Constraint::Spread { .. }
                 | Constraint::Next { .. }
                 | Constraint::Format { .. }
                 | Constraint::Slot { .. }
                 | Constraint::Initializer { .. }
+                | Constraint::Rebind(_)
+                | Constraint::Defaults { .. }
                 | Constraint::Call { .. }
                 | Constraint::Test { .. }
                 | Constraint::Left { .. }
