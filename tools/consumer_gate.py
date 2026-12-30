@@ -37,7 +37,7 @@ import sys
 import tempfile
 import time
 import tomllib
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -612,7 +612,7 @@ def _pytest_session(
     session: Mapping[str, str],
     *,
     explicit: bool = False,
-) -> Iterator[tuple[list[str], dict[str, str]]]:
+) -> Generator[tuple[list[str], dict[str, str]], None, None]:
     """Own tests and their importers share one admission rule."""
     from molt import host_capacity
 
@@ -680,9 +680,13 @@ def presubmit_pytest_argv(tests: Sequence[str], config: GateConfig | None) -> li
     (``local_pytest_argv``: ``-n auto``, the tests' declared worker memory)
     with ``--skip-slow``, so a `slow` test runs in postsubmit, as it does for
     the landing, and never holds a commit."""
-    from tools.proof_plan import local_pytest_argv
+    from tools.proof_plan import PytestMemoryUnits, local_pytest_argv
 
-    units = config.pytest_memory_units if config is not None else None
+    units = (
+        config.pytest_memory_units
+        if config is not None
+        else PytestMemoryUnits((), root=ROOT)
+    )
     command = local_pytest_argv(tests, ("--skip-slow",), memory_units=units)
     assert command[0] == "python", command
     return [sys.executable, *command[1:]]
@@ -765,11 +769,6 @@ def run(
         )
         print(f"consumer-gate: {reason}", file=sys.stderr)
         return 1
-    exact = checkout_matches(root, tree)
-    selected, config = _selected(root, tree, base)
-    statics = [display(gate.command) for gate in selected if gate.static]
-    commit_gates = [gate for gate in selected if gate.commit and not gate.static]
-
     report: Path | None = None
 
     # Selected checks read the checkout. A failure does not remove the
@@ -815,6 +814,23 @@ def run(
         )
         if error := main_controller_plan_error(root, main):
             return refuse(f"consumer-gate: {error}", failed_static_gates=[error])
+    # A mechanical repair changes this tree. Admit its bytes before selecting
+    # expensive proofs, then collect every independent verdict on that tree.
+    started = time.monotonic()
+    formatting = format_failures(root, changed)
+    print(f"consumer-gate: format checked in {time.monotonic() - started:.1f} s")
+    if formatting:
+        return refuse(
+            "consumer-gate: unformatted changed files "
+            "(repair with `python tools/molt_dev.py fix`):\n"
+            + "\n".join(f"  {command}" for command in formatting),
+            failed_static_gates=formatting,
+        )
+
+    exact = checkout_matches(root, tree)
+    selected, config = _selected(root, tree, base)
+    statics = [display(gate.command) for gate in selected if gate.static]
+    commit_gates = [gate for gate in selected if gate.commit and not gate.static]
     # A changed module selects the tests that reach the definitions it
     # changes, not every test below a conftest that uses one of its functions.
     # Selection already loaded this exact Git tree. A partial checkout still
@@ -824,15 +840,8 @@ def run(
         if exact and config is not None and config.dependency_graph is not None
         else load_graph(root)
     )
-    started = time.monotonic()
-    formatting = format_failures(root, changed)
-    if formatting:
-        messages.append(
-            "consumer-gate: unformatted changed files (repair with `python tools/molt_dev.py fix`)"
-        )
-    print(f"consumer-gate: format checked in {time.monotonic() - started:.1f} s")
     print(f"consumer-gate: {len(statics)} static gate(s) the landing selects")
-    failed_static = formatting + run_static_gates(root, statics)
+    failed_static = run_static_gates(root, statics)
     if failed_static:
         failures["failed_static_gates"] = failed_static
         messages.append(
@@ -1027,6 +1036,7 @@ def run(
             shards = [run_now]
     prebuild_status: int | None = None
     reports_local: list[Path] = []
+    passes: list[tuple[str, str, float, Path]] = []
     for index, shard in enumerate(shards):
         started = time.monotonic()
         argv = (
@@ -1108,6 +1118,9 @@ def run(
                 )
             still_failing: list[str] = []
             if failed:
+                # Retry results explain this shard only. Never cache a
+                # recovered pass or suppress a later shard's first-run pass.
+                key = None
                 reruns, still_failing = _rerun_failures_alone(root, report, env)
                 failed = reruns is None
                 if reruns is None:
@@ -1115,7 +1128,11 @@ def run(
                 elif flaky_reruns is not None:
                     flaky_reruns.extend(reruns)
                 if failed and still_failing:
-                    known = _failures_on_base(root, base, still_failing, env)
+                    try:
+                        known = _failures_on_base(root, base, still_failing, env)
+                    except (DriverError, OSError, ValueError) as exc:
+                        messages.append(f"consumer-gate: base comparison failed: {exc}")
+                        known = []
                     preexisting.extend(known)
                     failed = known != still_failing
         if failed:
@@ -1148,14 +1165,18 @@ def run(
                 f"{SLOW_TEST_S:.0f} s or more again alone"
             )
             continue
-        if key is not None and not flaky_reruns and not preexisting:
+        if key is not None:
+            passes.append((key, shlex.join(argv), time.monotonic() - started, report))
+    # Publish a clean shard independently only after revalidating the tree
+    # all shards read. A failed sibling may have modified a source file.
+    if commit_tree(root, paths) != tree:
+        print("consumer-gate: the change moved while its tests ran", file=sys.stderr)
+        return 1
+    exact = exact and checkout_matches(root, tree)
+    if exact:
+        for key, command, elapsed, log in passes:
             gate_result_cache.record_pass(
-                key,
-                shlex.join(argv),
-                time.monotonic() - started,
-                {"tree": tree},
-                {"junit.xml": report},
-                results,
+                key, command, elapsed, {"tree": tree}, {"junit.xml": log}, results
             )
     if failures:
         return refuse("\n".join(slow_refusals))
@@ -1180,10 +1201,6 @@ def run(
         # Farm requests include the deferred groups. Only executed files
         # may satisfy a later cohort in proven_gates().
         run_now = [test for test in run_now if test not in owed]
-    if commit_tree(root, paths) != tree:
-        print("consumer-gate: the change moved while its tests ran", file=sys.stderr)
-        return 1
-    exact = exact and checkout_matches(root, tree)
     payload = {
         "schema": SCHEMA,
         "tree": tree,
@@ -1444,12 +1461,13 @@ def _slow_alone(root: Path, cases: list[str], env: Mapping[str, str]) -> list[st
             f"{len(cases)} slow cases exceed the rerun limit of {SLOW_RERUN_LIMIT}, "
             "no isolated times measured"
         )
-    ids = [
-        _node_id(root, classname, name)
-        for classname, _, name in (case.partition("::") for case in cases)
-    ]
-    if None in ids:
-        raise DriverError("slow rerun has an unresolved test ID")
+    ids = []
+    for case in cases:
+        classname, _, name = case.partition("::")
+        node = _node_id(root, classname, name)
+        if node is None:
+            raise DriverError("slow rerun has an unresolved test ID")
+        ids.append(node)
     print(f"consumer-gate: rerunning {len(ids)} slow test(s) alone once", flush=True)
     with tempfile.TemporaryDirectory(prefix="consumer-gate-slow-") as scratch:
         report = Path(scratch) / "alone.junit.xml"
@@ -1512,25 +1530,38 @@ def _failures_on_base(
     of ``base`` with its sources first on the import path, so the base's code,
     not this checkout's editable install, is under test. A test absent at the
     base is not a base failure."""
-    scratch = Path(tempfile.mkdtemp(prefix="consumer-gate-base-"))
-    tree = scratch / "base"
-    try:
-        _git(root, "worktree", "add", "--detach", "--quiet", str(tree), base)
+    from molt.dx import (
+        artifact_root,
+        bind_repo_src_pythonpath,
+        cargo_target_dir_for_environment,
+    )
+    from tools.landing_verdicts import parent_checkout
+    from tools.molt_dev import Git
+
+    with (
+        tempfile.TemporaryDirectory(prefix="consumer-gate-base-") as scratch,
+        parent_checkout(Git(root), base, env=env) as tree,
+    ):
         present = [test for test in tests if (tree / test.split("::")[0]).is_file()]
         if not present:
             return []
-        report = scratch / "base.junit.xml"
+        report = Path(scratch) / "base.junit.xml"
         print(
             f"consumer-gate: rerunning {len(present)} failing test(s) on base "
             f"{base[:12]}",
             flush=True,
         )
+        target = cargo_target_dir_for_environment(
+            artifact_root(tree, env), env, source_root=tree
+        )
         base_env = {
             **env,
-            "PYTHONPATH": os.pathsep.join(
-                [str(tree / "src"), str(tree), env.get("PYTHONPATH", "")]
-            ).rstrip(os.pathsep),
+            "MOLT_PROJECT_ROOT": str(tree),
+            "CARGO_TARGET_DIR": str(target),
+            "MOLT_DIFF_CARGO_TARGET_DIR": str(target),
+            "PYTHONPYCACHEPREFIX": str(Path(scratch) / "pycache"),
         }
+        bind_repo_src_pythonpath(tree, base_env)
         try:
             result = _COMMANDS.run(
                 [
@@ -1562,10 +1593,6 @@ def _failures_on_base(
                 f"consumer-gate: fails on base too (main's defect): {test}", flush=True
             )
         return on_base
-    finally:
-        if tree.exists():
-            _git(root, "worktree", "remove", "--force", str(tree))
-        shutil.rmtree(scratch, ignore_errors=True)
 
 
 def check(root: Path, paths: list[str]) -> int:
