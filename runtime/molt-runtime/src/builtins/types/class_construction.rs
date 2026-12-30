@@ -1314,6 +1314,214 @@ mod native_base_tests {
             }
         });
     }
+
+    /// A C struct with one field after its head.
+    #[repr(C)]
+    struct Counter {
+        head: PyObject,
+        count: isize,
+    }
+
+    static ENDED: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+    unsafe extern "C" fn counter_new(
+        class: *mut PyTypeObject,
+        _args: *mut PyObject,
+        _kwargs: *mut PyObject,
+    ) -> *mut PyObject {
+        unsafe {
+            let object = (*class).tp_alloc.unwrap()(class, 0);
+            if !object.is_null() {
+                (*object.cast::<Counter>()).count = 7;
+            }
+            object
+        }
+    }
+
+    unsafe extern "C" fn counter_dealloc(object: *mut PyObject) {
+        unsafe {
+            let class = (*object).ob_type;
+            ENDED.fetch_add(
+                (*object.cast::<Counter>()).count,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            (*class).tp_free.unwrap()(object.cast());
+            molt_cpython_abi::api::refcount::Py_DECREF(class.cast());
+        }
+    }
+
+    unsafe fn native_type(name: &'static std::ffi::CStr, base: *mut PyObject) -> OwnedPyObject {
+        use molt_cpython_abi::type_slots as ts;
+        let slot = |slot, pfunc| PyType_Slot { slot, pfunc };
+        let mut slots = [
+            slot(ts::Py_tp_new, counter_new as *mut std::ffi::c_void),
+            slot(ts::Py_tp_dealloc, counter_dealloc as *mut std::ffi::c_void),
+            slot(ts::TypeSlotCode::END, std::ptr::null_mut()),
+        ];
+        let mut spec = PyType_Spec {
+            name: name.as_ptr(),
+            basicsize: std::mem::size_of::<Counter>() as i32,
+            itemsize: 0,
+            flags: (Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE) as u32,
+            slots: slots.as_mut_ptr(),
+        };
+        unsafe { OwnedPyObject::from_owned(typeobj::PyType_FromSpecWithBases(&mut spec, base)) }
+    }
+
+    unsafe fn define(py: &PyToken<'_>, bases: &[u64], slots: Option<&[&[u8]]>) -> u64 {
+        unsafe {
+            let namespace = crate::alloc_dict_with_pairs(py, &[]);
+            let namespace_bits = MoltObject::from_ptr(namespace).bits();
+            if let Some(slots) = slots {
+                let slots: Vec<_> = (slots.iter())
+                    .map(|name| dynamic_attr_name_bits(py, name).unwrap())
+                    .collect();
+                let tuple = MoltObject::from_ptr(alloc_tuple(py, &slots)).bits();
+                let key = crate::NameId::DunderSlots.bits(py);
+                assert!(crate::object::ops::dict_set_in_place(
+                    py, namespace, key, tuple
+                ));
+                for bits in slots.into_iter().chain([tuple]) {
+                    dec_ref_bits(py, bits);
+                }
+            }
+            let name = dynamic_attr_name_bits(py, b"Child").unwrap();
+            let bases = MoltObject::from_ptr(alloc_tuple(py, bases)).bits();
+            let class = molt_type_new_attached_body(
+                py,
+                builtin_classes(py).type_obj,
+                name,
+                bases,
+                namespace_bits,
+                MoltObject::none().bits(),
+            );
+            for bits in [name, bases, namespace_bits] {
+                dec_ref_bits(py, bits);
+            }
+            class
+        }
+    }
+
+    unsafe fn refusal(py: &PyToken<'_>, bases: &[u64]) -> String {
+        unsafe {
+            let class = define(py, bases, None);
+            assert!(obj_from_bits(class).is_none());
+            assert!(
+                crate::cpython_abi_hooks::transfer_pending_cpython_exception()
+                    || exception_pending(py)
+            );
+            let error = crate::molt_exception_last_pending_attached_body(py);
+            crate::clear_exception(py);
+            let text = crate::molt_str_from_obj_attached_body(py, error);
+            let message = crate::string_obj_to_owned(obj_from_bits(text)).unwrap();
+            dec_ref_bits(py, text);
+            dec_ref_bits(py, error);
+            message
+        }
+    }
+
+    /// CPython 3.12.16 and 3.15.2 give each answer below for the same types, but
+    /// for the sizes of a class with `__dict__`: they keep it before the head.
+    #[test]
+    fn a_class_over_a_c_type_adds_slots_a_dictionary_and_weak_references() {
+        let _transaction = crate::test_support::RuntimeTestTransaction::new();
+        crate::with_gil_entry_nopanic!(py, {
+            unsafe {
+                let counter = native_type(c"native.Counter", std::ptr::null_mut());
+                assert!(!counter.as_ptr().is_null());
+                let base = GLOBAL_BRIDGE
+                    .molt_value_for_pyobj(counter.as_ptr())
+                    .unwrap();
+                let slotted = define(py, &[base], Some(&[b"right", b"left"]));
+                assert!(!exception_pending(py));
+                let open = define(py, &[slotted], None);
+                assert!(!exception_pending(py));
+                let struct_size = std::mem::size_of::<Counter>() as isize;
+                let view = |class| {
+                    &*GLOBAL_BRIDGE
+                        .handle_to_borrowed_pyobj(class)
+                        .cast::<PyTypeObject>()
+                };
+                assert_eq!(view(slotted).tp_basicsize, struct_size + 16);
+                assert_eq!(view(slotted).tp_dictoffset, 0);
+                assert_eq!(view(open).tp_dictoffset, struct_size + 16);
+                assert_eq!(view(open).tp_basicsize, struct_size + 24);
+
+                let ended = || ENDED.load(std::sync::atomic::Ordering::Relaxed);
+                let before = ended();
+                let value = crate::call_callable0(py, open);
+                assert!(!exception_pending(py));
+                let object = GLOBAL_BRIDGE.handle_to_borrowed_pyobj(value);
+                assert_eq!(
+                    (*object).ob_type.cast_const(),
+                    std::ptr::from_ref(view(open))
+                );
+                assert_eq!((*object.cast::<Counter>()).count, 7);
+                let list = MoltObject::from_ptr(crate::alloc_list(py, &[])).bits();
+                let references = || {
+                    (*crate::object::header_from_obj_ptr(obj_from_bits(list).as_ptr().unwrap()))
+                        .ref_count_snapshot()
+                };
+                let held = references();
+                let missing = MoltObject::none().bits();
+                for name in [&b"left"[..], b"right", b"free"] {
+                    let name = dynamic_attr_name_bits(py, name).unwrap();
+                    let empty = crate::molt_getattr_builtin_attached_body(py, value, name, missing);
+                    assert!(obj_from_bits(empty).is_none());
+                    let done = crate::molt_set_attr_name_attached_body(py, value, name, list);
+                    dec_ref_bits(py, done);
+                    assert!(!exception_pending(py));
+                    let read = crate::molt_getattr_builtin_attached_body(py, value, name, missing);
+                    assert_eq!(read, list);
+                    dec_ref_bits(py, read);
+                    dec_ref_bits(py, name);
+                }
+                assert_eq!(
+                    (*object.cast::<Counter>()).count,
+                    7,
+                    "the tail follows the struct"
+                );
+                // A change of the C type reaches the classes below it.
+                let late = dynamic_attr_name_bits(py, b"late").unwrap();
+                let read =
+                    |name| crate::molt_getattr_builtin_attached_body(py, value, name, missing);
+                assert!(obj_from_bits(read(late)).is_none());
+                let list_view = GLOBAL_BRIDGE.handle_to_borrowed_pyobj(list);
+                let set = molt_cpython_abi::api::object::PyObject_SetAttrString;
+                assert_eq!(set(counter.as_ptr(), c"late".as_ptr(), list_view), 0);
+                let found = read(late);
+                assert_eq!(found, list);
+                dec_ref_bits(py, found);
+                assert_eq!(
+                    set(counter.as_ptr(), c"late".as_ptr(), std::ptr::null_mut()),
+                    0
+                );
+                assert!(obj_from_bits(read(late)).is_none());
+                dec_ref_bits(py, late);
+                use molt_cpython_abi::api::weakref::{PyWeakref_GetObject, PyWeakref_NewRef};
+                let weak =
+                    OwnedPyObject::from_owned(PyWeakref_NewRef(object, std::ptr::null_mut()));
+                assert_eq!(PyWeakref_GetObject(weak.as_ptr()), object);
+                dec_ref_bits(py, value);
+                assert_eq!(ended() - before, 7, "the C destructor runs once");
+                assert_eq!(references(), held, "the slots and the dictionary retire");
+                assert_eq!(PyWeakref_GetObject(weak.as_ptr()), &raw mut Py_None);
+                dec_ref_bits(py, list);
+
+                let other = native_type(c"native.Other", std::ptr::null_mut());
+                let other_bits = GLOBAL_BRIDGE.molt_value_for_pyobj(other.as_ptr()).unwrap();
+                assert_eq!(
+                    refusal(py, &[base, other_bits]),
+                    "multiple bases have instance lay-out conflict"
+                );
+                for bits in [other_bits, open, slotted, base] {
+                    dec_ref_bits(py, bits);
+                }
+                assert!(errors::PyErr_Occurred().is_null());
+                assert!(!exception_pending(py));
+            }
+        });
+    }
 }
 
 include!("../../attached_exports_generated/builtins/types/class_construction.rs");

@@ -4,6 +4,7 @@ use crate::RuntimeName;
 use crate::TypeNameForm;
 use crate::builtins::type_names::{class_type_name, object_type_name};
 use crate::object::class_layout::{BestBase, NativeLayout};
+use crate::object::native_base::{BaseRefusal, BaseStorage};
 use crate::object::seq_access::snapshot;
 use crate::runtime_flags::{self, RuntimeFlag};
 
@@ -102,17 +103,6 @@ fn raise_mro_error(py: &PyToken<'_>, classes: &[u64]) {
 pub(crate) const BASES_REASSIGNMENT_ERROR: &str = "cannot assign __bases__ once a class's layout is fixed; \
      Molt compiles layouts and method resolution against the bases given at class creation";
 
-/// CPython's `best_base` text. From 3.15 it names the type of the base.
-fn refuse_base_that_is_no_type(py: &PyToken<'_>, base: u64) {
-    if crate::object::ops_sys::runtime_target_at_least(py, 3, 15) {
-        let name = object_type_name(py, TypeNameForm::FullName, base);
-        let message = format!("bases must be types; got '{name}'");
-        raise_exception::<()>(py, BuiltinExc::TypeError, &message);
-    } else {
-        raise_exception::<()>(py, BuiltinExc::TypeError, "bases must be types");
-    }
-}
-
 /// Validate class-independent base layout facts before dynamic type allocation.
 /// The static base setter consumes this same authority; duplicate-base/MRO
 /// rejection remains a postallocation type-construction phase.
@@ -122,77 +112,29 @@ pub(crate) fn prepare_class_base_layout(
     class_ptr: Option<*mut u8>,
 ) -> Result<Option<BestBase>, ()> {
     for &base in bases {
-        let Some(base_ptr) = obj_from_bits(base).as_ptr() else {
-            refuse_base_that_is_no_type(_py, base);
+        // A C type becomes ready here, after metaclass preparation and the class
+        // body, never in resolve_bases or namespace preparation.
+        let admitted = unsafe { BaseStorage::admit(_py, base) }.map_err(|why| why.raise(_py))?;
+        // Py_TPFLAGS_BASETYPE limits Python class creation. A class with
+        // declared native slots is one the runtime itself builds.
+        if !unsafe { admitted.accepts_subclasses(_py) }
+            && !class_ptr.is_some_and(|class| unsafe {
+                crate::object::class_storage::class_declares(
+                    class,
+                    crate::object::class_storage::ClassDeclaration::NativeSlotLayout,
+                )
+            })
+        {
+            BaseRefusal::NotAcceptable(base).raise(_py);
             return Err(());
-        };
-        unsafe {
-            if object_type_id(base_ptr) != TYPE_ID_TYPE {
-                // Native classes carry their own readiness and BASETYPE fact.
-                // Admission belongs here, after metaclass preparation and the
-                // class body, never in resolve_bases or namespace preparation.
-                let native = match crate::object::class_layout::real_class_view(base) {
-                    Ok(Some(native)) => native,
-                    Ok(None) => {
-                        refuse_base_that_is_no_type(_py, base);
-                        return Err(());
-                    }
-                    Err(()) => {
-                        crate::cpython_abi_hooks::propagate_native_failure(_py, "base type");
-                        return Err(());
-                    }
-                };
-                if molt_cpython_abi::api::typeobj::PyType_Ready(native) < 0 {
-                    crate::cpython_abi_hooks::propagate_native_failure(_py, "base readiness");
-                    return Err(());
-                }
-                if (*native).tp_flags & molt_cpython_abi::abi_types::Py_TPFLAGS_BASETYPE == 0 {
-                    let name = molt_cpython_abi::api::typeobj::type_name(
-                        native,
-                        crate::TypeNameForm::TpName100,
-                    );
-                    raise_exception::<()>(
-                        _py,
-                        BuiltinExc::TypeError,
-                        &format!("type '{name}' is not an acceptable base type"),
-                    );
-                } else {
-                    // A semantic class view does not make foreign C storage a
-                    // managed field layout. Keep the existing capability boundary.
-                    raise_exception::<()>(
-                        _py,
-                        BuiltinExc::TypeError,
-                        "native C class storage cannot be inherited by a managed class",
-                    );
-                }
-                return Err(());
-            }
-            // Py_TPFLAGS_BASETYPE limits Python class creation. A class with
-            // declared native slots is one the runtime itself builds.
-            if crate::object::class_is_not_base(_py, base_ptr)
-                && !class_ptr.is_some_and(|class| {
-                    crate::object::class_storage::class_declares(
-                        class,
-                        crate::object::class_storage::ClassDeclaration::NativeSlotLayout,
-                    )
-                })
-            {
-                let name = class_type_name(_py, TypeNameForm::TpName, base);
-                raise_exception::<()>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    &format!("type '{name}' is not an acceptable base type"),
-                );
-                return Err(());
-            }
-            if Some(base_ptr) == class_ptr {
-                raise_exception::<()>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "class cannot inherit from itself",
-                );
-                return Err(());
-            }
+        }
+        if class_ptr.is_some() && obj_from_bits(base).as_ptr() == class_ptr {
+            raise_exception::<()>(
+                _py,
+                BuiltinExc::TypeError,
+                "class cannot inherit from itself",
+            );
+            return Err(());
         }
     }
     unsafe { crate::object::class_layout::select_best_base(_py, bases) }
@@ -253,7 +195,8 @@ pub(crate) fn class_set_base(_py: &PyToken<'_>, class_bits: u64, base_bits: u64)
         };
         unsafe {
             match object_type_id(base_ptr) {
-                TYPE_ID_TYPE => {
+                // `prepare_class_base_layout` refuses a C object that is no type.
+                TYPE_ID_TYPE | crate::TYPE_ID_FOREIGN => {
                     bases_vec.push(base_bits);
                     let tuple_ptr = alloc_tuple(_py, &[base_bits]);
                     if tuple_ptr.is_null() {

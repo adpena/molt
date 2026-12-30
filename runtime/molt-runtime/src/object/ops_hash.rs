@@ -947,7 +947,7 @@ unsafe fn hash_declaration(py: &PyToken<'_>, bits: u64) -> Result<HashDeclaratio
             let Some(base) = obj_from_bits(base).as_ptr() else {
                 continue;
             };
-            let Some(dict) = obj_from_bits(class_dict_bits(base)).as_ptr() else {
+            let Some(dict) = crate::object::native_base::namespace(base) else {
                 continue;
             };
             if let Some(value) = dict_get_in_place(py, dict, hash_name)? {

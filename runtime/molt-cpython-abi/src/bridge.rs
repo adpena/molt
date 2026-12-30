@@ -863,7 +863,7 @@ enum ManagedView {
     Type {
         object: ManagedTypeAllocation,
         _name: std::ffi::CString,
-        structseq: Option<crate::api::typeobj::StructSequenceTypeProjection>,
+        storage: Option<crate::api::typeobj::TypeStorageProjection>,
     },
     Tuple {
         allocation: TupleAllocation,
@@ -1003,14 +1003,14 @@ impl ManagedView {
                 visit(class, true);
             },
             Self::Type {
-                object, structseq, ..
+                object, storage, ..
             } => unsafe {
                 if detach && !type_cycle {
                     crate::api::typeobj::unregister_type_address(object.get().addr());
                 }
                 let heap = object.heap();
                 let object = object.get();
-                if !type_cycle && let Some(metadata) = structseq {
+                if !type_cycle && let Some(metadata) = storage {
                     if detach {
                         (*object).tp_members = std::ptr::null_mut();
                     }

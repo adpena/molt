@@ -192,14 +192,29 @@ unsafe fn solid_owner(
         };
         owners.insert(owner, owner);
         for candidate in entries {
-            if (*candidate).tp_basicsize != (*owner).tp_basicsize
-                || (*candidate).tp_itemsize != (*owner).tp_itemsize
+            // The step to the direct base is what this type adds. The owner can
+            // lie below a class whose dictionary word is not a solid layout.
+            let base = (*candidate).tp_base;
+            if (*candidate).tp_basicsize != (*base).tp_basicsize
+                || (*candidate).tp_itemsize != (*base).tp_itemsize
             {
                 owner = candidate;
             }
             owners.insert(candidate, owner);
         }
         Some(owner)
+    }
+}
+
+/// The solid owner of a ready C type, for the runtime's own base selection.
+/// None leaves the error pending.
+///
+/// # Safety
+/// `tp` is a live type that passed `PyType_Ready`.
+pub unsafe fn native_solid_owner(tp: *mut PyTypeObject) -> Option<OwnedPyObject> {
+    unsafe {
+        let owner = solid_owner(tp, &mut HashMap::new(), &mut Vec::new())?;
+        Some(OwnedPyObject::from_borrowed(owner.cast()))
     }
 }
 
@@ -233,7 +248,10 @@ pub(super) unsafe fn best_base(bases: *mut PyObject) -> *mut PyTypeObject {
                 return ptr::null_mut();
             }
             if (*direct).tp_flags & crate::abi_types::Py_TPFLAGS_BASETYPE == 0 {
-                reject_type_layout(c"type is not an acceptable base type");
+                descriptors::type_error(&format!(
+                    "type '{}' is not an acceptable base type",
+                    super::type_name(direct, TypeNameForm::TpName100)
+                ));
                 return ptr::null_mut();
             }
             let Some(owner) = solid_owner(direct, &mut owners, &mut owner_pins) else {
@@ -272,8 +290,9 @@ pub(super) unsafe fn set_bases(tp: *mut PyTypeObject, value: *mut PyObject) -> c
     }
 }
 
-/// Reassign only equal native storage/deallocation contracts. Managed classes
-/// use object_set_class and can never be installed as a physical ob_type.
+/// Reassign only equal native storage/deallocation contracts. A managed class
+/// can be a physical ob_type only when its own instances are C objects, and
+/// `subtype_traverse` is what its view then publishes.
 pub(super) unsafe fn assign_class(object: *mut PyObject, target: *mut PyTypeObject) -> c_int {
     unsafe {
         let original = (*object).ob_type;
@@ -285,6 +304,12 @@ pub(super) unsafe fn assign_class(object: *mut PyObject, target: *mut PyTypeObje
             .is_some_and(|value| {
                 crate::hooks::hooks_or_stubs().classify_heap(value.bits())
                     == crate::abi_types::MoltTypeTag::Type
+            })
+            && !(*target).tp_traverse.is_some_and(|slot| {
+                ptr::fn_addr_eq(
+                    slot,
+                    native_lifecycle::subtype_traverse as crate::abi_types::PyGcTraverseProc,
+                )
             })
         {
             return reject_type_layout(

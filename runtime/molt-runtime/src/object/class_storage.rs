@@ -245,9 +245,7 @@ impl ClassSemanticPolicy {
                 ) && !crate::builtins::type_ops::class_mro_view(py, class)
                     .get(1)
                     .and_then(|&base| crate::obj_from_bits(base).as_ptr())
-                    .is_some_and(|base| {
-                        class_declares(base, ClassDeclaration::DisallowInstantiation)
-                    }),
+                    .is_some_and(|base| lacks_constructor(base)),
             }
         }
     }
@@ -430,14 +428,18 @@ pub(crate) unsafe fn class_pattern_flags(class: *mut u8) -> PatternFlags {
 
 /// CPython type_ready_inherit: the dominant direct base supplies
 /// match-self. The first collection in C3 order supplies its category.
-/// All bases are managed and retained by the new hierarchy at this point.
+/// The new hierarchy retains all bases at this point.
 pub(crate) unsafe fn class_inherit_pattern_flags(
     class: *mut u8,
     best: super::class_layout::BestBase,
     ancestors: &[u64],
 ) {
     let flags_of = |base| unsafe {
-        class_pattern_flags(crate::obj_from_bits(base).as_ptr().expect("validated base"))
+        let base = crate::obj_from_bits(base).as_ptr().expect("validated base");
+        match super::native_base::view(base) {
+            Some(view) => (*view).tp_flags & (COLLECTION_FLAGS | _Py_TPFLAGS_MATCH_SELF),
+            None => class_pattern_flags(base),
+        }
     };
     let mut flags = unsafe { class_pattern_flags(class) };
     flags |= flags_of(best.direct) & _Py_TPFLAGS_MATCH_SELF;
@@ -653,7 +655,7 @@ impl ClassConstructor {
     pub(crate) unsafe fn of(class: *mut u8) -> Self {
         unsafe {
             if crate::object_type_id(class) != crate::TYPE_ID_TYPE {
-                return Self::Python;
+                return super::native_base::constructor(class).unwrap_or(Self::Python);
             }
             match ClassReferenceSlot::Constructor.load(class) {
                 0 => Self::Object,
@@ -693,6 +695,19 @@ impl ClassConstructor {
                 Self::Python => class,
                 Self::Native(new) => {
                     let native = crate::obj_from_bits(new).as_ptr().expect("a constructor");
+                    if crate::object_type_id(native) == crate::TYPE_ID_FOREIGN {
+                        // A C type: its `__new__`, or the one of its bases.
+                        for &base in crate::builtins::type_ops::class_mro_vec(new).iter() {
+                            let base = crate::ptr_from_bits(base);
+                            let name = crate::NameId::DunderNew.bits(py);
+                            let found =
+                                crate::builtins::attr::class_namespace_lookup_raw(py, base, name)?;
+                            if found.is_some() {
+                                return Ok(found);
+                            }
+                        }
+                        return Ok(None);
+                    }
                     if crate::object_type_id(native) != crate::TYPE_ID_TYPE {
                         return Ok(Some(new));
                     }
@@ -708,6 +723,9 @@ impl ClassConstructor {
     unsafe fn inherited(py: &PyToken<'_>, class: *mut u8) -> Result<Self, ()> {
         unsafe {
             let best = super::class_layout::class_layout_base(py, class)?;
+            if best.is_some_and(|base| lacks_constructor(base)) {
+                class_declare(class, ClassDeclaration::DisallowInstantiation);
+            }
             Ok(best.map_or(Self::Object, |base| Self::of(base)))
         }
     }
@@ -756,7 +774,7 @@ impl ClassConstructor {
 unsafe fn own_new(py: &PyToken<'_>, class: *mut u8) -> Option<u64> {
     let name = crate::NameId::DunderNew.as_c_str().to_bytes();
     unsafe {
-        let namespace = crate::obj_from_bits(crate::class_dict_bits(class)).as_ptr()?;
+        let namespace = super::native_base::namespace(class)?;
         crate::object::ops::dict_get_str_bytes_borrowed(py, namespace, name)
     }
 }
@@ -772,11 +790,10 @@ unsafe fn finds_python_new(py: &PyToken<'_>, class: *mut u8) -> bool {
     unsafe {
         for &base in crate::builtins::type_ops::class_mro_view(py, class).iter() {
             let base = crate::obj_from_bits(base).as_ptr().expect("an MRO class");
-            if crate::object_type_id(base) != crate::TYPE_ID_TYPE {
-                return true;
-            }
             if let Some(new) = own_new(py, base) {
-                return native_new_declarer(py, new).is_none();
+                // A C type declares `__new__` for its own `tp_new`.
+                return crate::object_type_id(base) == crate::TYPE_ID_TYPE
+                    && native_new_declarer(py, new).is_none();
             }
             if class_declares(base, ClassDeclaration::StaticType) {
                 return false;
@@ -872,11 +889,25 @@ unsafe fn native_new_base(py: &PyToken<'_>, class: *mut u8) -> Result<*mut u8, (
         let mut current = class;
         while ClassConstructor::of(current) == ClassConstructor::Python {
             match super::class_layout::class_layout_base(py, current)? {
-                Some(base) if crate::object_type_id(base) == crate::TYPE_ID_TYPE => current = base,
-                _ => break,
+                Some(base) => current = base,
+                None => break,
             }
         }
         Ok(current)
+    }
+}
+
+/// Whether `object`'s `tp_new` makes the instances of `class`, a Python
+/// `__new__` between them or not.
+pub(crate) unsafe fn object_new_makes(py: &PyToken<'_>, class: *mut u8) -> Result<bool, ()> {
+    unsafe { Ok(ClassConstructor::of(native_new_base(py, class)?) == ClassConstructor::Object) }
+}
+
+/// Whether a class has no `tp_new`, its own or inherited.
+unsafe fn lacks_constructor(class: *mut u8) -> bool {
+    unsafe {
+        class_declares(class, ClassDeclaration::DisallowInstantiation)
+            || super::native_base::lacks_constructor(class)
     }
 }
 

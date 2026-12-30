@@ -825,6 +825,9 @@ pub(crate) unsafe fn allocate_default_object(py: &PyToken<'_>, class: *mut u8) -
         if crate::object::class_instance_type_id(class) == crate::TYPE_ID_FILE_HANDLE {
             return crate::builtins::io::new_stream(py, bits);
         }
+        if crate::object::native_base::makes_c_objects(class) {
+            return crate::object::native_base::allocate(py, class);
+        }
         alloc_instance_for_class(py, class)
     }
 }
@@ -860,6 +863,9 @@ unsafe fn admit_object_storage(
             }
             crate::TYPE_ID_FILE_HANDLE => crate::builtins::io::StreamClass::of(py, bits)
                 .is_some_and(crate::builtins::io::StreamClass::wraps_stream),
+            crate::TYPE_ID_FOREIGN => {
+                crate::object::class_storage::object_new_makes(py, class).ok()?
+            }
             _ => false,
         };
         if admitted {

@@ -224,15 +224,13 @@ unsafe fn item_method(py: &PyToken<'_>, class: *mut u8) -> Result<Option<(*mut u
                 let name = NameId::DunderGetitem.bits(py);
                 crate::builtins::attr::class_namespace_lookup_raw(py, base, name)?
             } else {
-                obj_from_bits(class_dict_bits(base))
-                    .as_ptr()
-                    .and_then(|namespace| {
-                        dict_get_str_bytes_borrowed(
-                            py,
-                            namespace,
-                            NameId::DunderGetitem.as_str().as_bytes(),
-                        )
-                    })
+                super::native_base::namespace(base).and_then(|namespace| {
+                    dict_get_str_bytes_borrowed(
+                        py,
+                        namespace,
+                        NameId::DunderGetitem.as_str().as_bytes(),
+                    )
+                })
             };
             if let Some(method) = method {
                 return Ok(Some((base, method)));

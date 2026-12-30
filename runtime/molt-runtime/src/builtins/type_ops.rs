@@ -526,6 +526,10 @@ pub(crate) unsafe fn class_mro_pinned<'a, 'py>(
     class_ptr: *mut u8,
 ) -> Option<crate::object::seq_access::PinnedTuple<'a, 'py>> {
     unsafe {
+        // A C type keeps its MRO in `tp_mro`, not in a class word.
+        if object_type_id(class_ptr) != TYPE_ID_TYPE {
+            return None;
+        }
         let mro_bits = class_mro_bits(class_ptr);
         let mro_obj = obj_from_bits(mro_bits);
         let mro_ptr = mro_obj.as_ptr()?;
@@ -570,7 +574,7 @@ pub(crate) fn class_mro_vec(class_bits: u64) -> Vec<u64> {
     };
     unsafe {
         if object_type_id(ptr) != TYPE_ID_TYPE {
-            return vec![class_bits];
+            return crate::object::native_base::mro(ptr).unwrap_or_else(|| vec![class_bits]);
         }
         let mro_bits = class_mro_bits(ptr);
         if let Some(mro_ptr) = obj_from_bits(mro_bits).as_ptr()

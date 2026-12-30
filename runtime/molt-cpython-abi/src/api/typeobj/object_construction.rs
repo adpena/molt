@@ -213,20 +213,31 @@ unsafe extern "C" fn tp_new_wrapper(
         if count < 0 {
             return ptr::null_mut();
         }
+        let tp = owner.cast::<PyTypeObject>();
+        let name = |tp| type_name(tp, TypeNameForm::TpName);
         if count < 1 {
-            return descriptors::type_error("__new__(): not enough arguments");
+            return descriptors::type_error(&format!(
+                "{}.__new__(): not enough arguments",
+                name(tp)
+            ));
         }
         let subtype = sequences::PyTuple_GetItem(args, 0);
         if subtype.is_null() {
             return ptr::null_mut();
         }
         if PyType_Check(subtype) == 0 {
-            return descriptors::type_error("__new__(X): X is not a type object");
+            return descriptors::type_error(&format!(
+                "{}.__new__(X): X is not a type object ({})",
+                name(tp),
+                super::object_type_name(subtype, TypeNameForm::TpName),
+            ));
         }
-        let tp = owner.cast::<PyTypeObject>();
         let subtype = subtype.cast::<PyTypeObject>();
         if PyType_IsSubtype(subtype, tp) == 0 {
-            return descriptors::type_error("__new__(X): X is not a subtype of the declaring type");
+            let (declaring, subtype) = (name(tp), name(subtype));
+            return descriptors::type_error(&format!(
+                "{declaring}.__new__({subtype}): {subtype} is not a subtype of {declaring}"
+            ));
         }
         let constructor = (*tp).tp_new.map(|f| f as *const () as *mut c_void);
         let mut staticbase = subtype;
@@ -241,7 +252,12 @@ unsafe extern "C" fn tp_new_wrapper(
         if !staticbase.is_null()
             && (*staticbase).tp_new.map(|f| f as *const () as *mut c_void) != constructor
         {
-            return descriptors::type_error("__new__(X) is not safe; use X.__new__()");
+            return descriptors::type_error(&format!(
+                "{}.__new__({}) is not safe, use {}.__new__()",
+                name(tp),
+                name(subtype),
+                name(staticbase),
+            ));
         }
         let tail = OwnedPyObject::from_owned(sequences::PyTuple_GetSlice(args, 1, count));
         if tail.as_ptr().is_null() {

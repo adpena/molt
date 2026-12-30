@@ -14,15 +14,21 @@ fn super_receiver_class(_py: &PyToken<'_>, type_bits: u64, obj_bits: u64) -> Opt
     let obj_is_type = obj_from_bits(obj_bits)
         .as_ptr()
         .is_some_and(|ptr| unsafe { object_type_id(ptr) == TYPE_ID_TYPE });
-    let actual_class = type_of_bits(_py, obj_bits);
+    // A C object has no class word: its live `ob_type` names the class.
+    let Ok(actual_class) = (unsafe { crate::object::class_layout::real_type_bits(_py, obj_bits) })
+    else {
+        crate::cpython_abi_hooks::propagate_native_failure(_py, "super receiver type");
+        return None;
+    };
     if obj_is_type && issubclass_bits(obj_bits, type_bits) {
+        dec_ref_bits(_py, actual_class);
         inc_ref_bits(_py, obj_bits);
         return Some(obj_bits);
     }
     if issubclass_bits(actual_class, type_bits) {
-        inc_ref_bits(_py, actual_class);
         return Some(actual_class);
     }
+    dec_ref_bits(_py, actual_class);
     // CPython's supercheck uses the real subtype relationship first, then the
     // receiver's __class__ attribute. Metaclass __instancecheck__ is not involved.
     let name_bits = crate::NameId::DunderClass.owned_bits(_py)?;

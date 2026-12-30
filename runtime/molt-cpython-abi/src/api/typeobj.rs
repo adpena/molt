@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 mod descriptors;
 pub use descriptors::documentation_bytes;
 mod hierarchy;
+pub use hierarchy::native_solid_owner;
 mod inheritance;
 mod method_descriptors;
 mod native_lifecycle;
@@ -40,6 +41,7 @@ pub(crate) mod native_slot_mutation;
 mod root_metadata;
 pub use root_metadata::{TypeAttributeField, native_type_attribute_get, native_type_attribute_set};
 mod slot_wrappers;
+mod subtype_layout;
 pub use descriptors::{PyDescr_NewGetSet, PyDescr_NewMember};
 pub(crate) use method_descriptors::completes_call_operands as method_descriptor_completes_call_operands;
 pub(crate) use method_descriptors::method_vectorcall as method_descriptor_vectorcall;
@@ -55,6 +57,10 @@ pub(crate) use slot_wrappers::completes_call_operands as slot_wrapper_completes_
 pub use slot_wrappers::{PyDescr_NewWrapper, PyWrapper_New};
 pub(crate) use slot_wrappers::{
     default_getattribute_wrapper, setter_admitted, setter_type_admitted,
+};
+pub use subtype_layout::{
+    NativeStorage, SubtypeLayout, TypeStorageProjection, native_storage, subtype_layout,
+    subtype_slot,
 };
 
 /// Build a real Init wrapper for a runtime integration witness. Runtime-bound
@@ -3130,6 +3136,11 @@ pub unsafe extern "C" fn PyType_Modified(tp: *mut PyTypeObject) {
             (crate::hooks::hooks_or_stubs().type_modified)(class.bits());
             Some(owner)
         } else {
+            // Runtime classes can inherit from a C type. Each one holds the
+            // wrapper of every C type in its MRO, so no wrapper means no class.
+            if let Some(wrapper) = GLOBAL_BRIDGE.existing_foreign_wrapper(tp.cast()) {
+                (crate::hooks::hooks_or_stubs().type_modified)(wrapper);
+            }
             None
         };
         visit_type_invalidation(std::iter::once(tp), |identity| {

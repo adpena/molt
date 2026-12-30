@@ -683,7 +683,10 @@ pub(crate) unsafe fn slot_state_names<'a, 'py>(
         let mro = class_mro_view(py, class);
         let visit_declarations = |visit: &mut dyn FnMut(u64)| {
             for &class in mro.iter() {
-                let Some(class) = obj_from_bits(class).as_ptr() else {
+                let Some(class) = obj_from_bits(class)
+                    .as_ptr()
+                    .filter(|&class| object_type_id(class) == TYPE_ID_TYPE)
+                else {
                     continue;
                 };
                 if let super::layout::ClassSlotDeclaration::Names(names) =

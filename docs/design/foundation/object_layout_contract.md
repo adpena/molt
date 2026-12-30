@@ -46,10 +46,10 @@ The 24 B baseline's Linux x86-64 LLVM release stdout matched pinned CPython 3.15
 | --- | --- | --- |
 | Object head and the base's struct | the best base's `tp_basicsize` | the base type |
 | Items of a variable-size base | `tp_itemsize` each | the base type |
-| Declared `__slots__`, one word each | 8 B per name | the class, as `tp_members` |
-| `__dict__`, if the class adds it | 8 B | the class, at `tp_dictoffset` |
+| Declared `__slots__`, one pointer each | 8 B per name on a 64-bit target | the class, as `tp_members` |
+| `__dict__`, if the class adds it | one pointer | the class, at `tp_dictoffset` |
 
-A variable-size base has no fixed end, so `tp_dictoffset` is -8 there: the last word. Weak references take no word. The class sets `Py_TPFLAGS_MANAGED_WEAKREF` and the runtime registry keeps the list.
+A variable-size base has no fixed end, so `tp_dictoffset` is minus one pointer there: the last word. Weak references take no word. The class sets `Py_TPFLAGS_MANAGED_WEAKREF` and the runtime registry keeps the list.
 
 The live `PyTypeObject` of the base gives the size, the item size and the slot policy. One function, `subtype_layout` in `molt-cpython-abi`, computes the tail. The sealed class rows and the C view read its result; `subtype_traverse`, `subtype_clear` and `subtype_dealloc` read the C view. `PyType_GenericAlloc` makes the instance and `PyObject_GC_Del` frees it, as `type_new_alloc` in CPython 3.12.16 and 3.15.2 orders for every Python class: the class does not inherit the base's `tp_alloc` and `tp_free`. The base's `tp_new` and `tp_dealloc` do run.
 
@@ -61,7 +61,9 @@ The best base alone decides, as in CPython. In `class X(Mixin, C)`, where `C` ad
 
 *Free threading.* The class, its C view and the weak-reference registry stay under the runtime lock, as for every C object today. A concurrent build needs a critical section on the C object around the tail words. The layout does not change.
 
-*Refused, each with CPython's text:* a base that is not a type; a type without `Py_TPFLAGS_BASETYPE`; two bases whose layouts conflict. A failed `PyType_Ready` keeps its own error. A C type derived from `type` stays refused too: `type.__new__` makes a Molt class, not a C object. That refusal is a gap, not an exclusion.
+*Refused, each with CPython's text:* a base that is not a type; a type without `Py_TPFLAGS_BASETYPE`; two bases whose layouts conflict. A failed `PyType_Ready` keeps its own error. `BaseRefusal` is the closed list.
+
+*Refused, and a gap:* a C type over a class whose instances are Molt objects, such as a C subtype of `dict`, of an exception or of `type`. Its C struct has no place in a Molt object, and Molt cannot make its instances today either. This is not an exclusion.
 
 **Compiled-unit entry ABI.** A Molt library callable from C, Rust or Molt needs versioned, typed entry signatures, calling convention, execution context, value transport, ownership transfer, error/unwind and initialization rules. Admit the caller and callee identities before sharing values or direct field access. Direct boxed values require the same layout, target, concurrency and runtime/heap identity. An opaque public boundary can keep internal layouts private while preserving the published calling and ownership contract.
 

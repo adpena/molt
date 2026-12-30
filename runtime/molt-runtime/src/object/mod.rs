@@ -76,6 +76,7 @@ pub(crate) mod list_storage;
 pub(crate) mod mapping_merge;
 pub(crate) use molt_runtime_core::molt_vec;
 pub(crate) mod memoryview;
+pub(crate) mod native_base;
 pub(crate) mod native_handle;
 pub(crate) mod native_instance;
 pub(crate) mod ops;
@@ -1502,8 +1503,10 @@ pub(crate) unsafe fn class_inherit_instance_type_id(
     class_ptr: *mut u8,
     inherited_type_id: u32,
 ) -> bool {
+    // A class over a C type makes C objects, which the runtime holds as FOREIGN.
     if !heap_kind_has_class_shape(inherited_type_id)
         && native_instance::NativePayload::from_type_id(inherited_type_id).is_none()
+        && inherited_type_id != TYPE_ID_FOREIGN
     {
         return false;
     }

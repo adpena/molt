@@ -669,16 +669,16 @@ impl ObjectBridge {
                 object.tp_weaklistoffset =
                     std::mem::offset_of!(crate::abi_types::PyCodeObject, co_weakreflist) as isize;
             }
-            let mut structseq =
-                unsafe { crate::api::typeobj::StructSequenceTypeProjection::prepare(bits) }.ok()?;
+            let mut storage =
+                unsafe { crate::api::typeobj::TypeStorageProjection::prepare(bits, base) }.ok()?;
             let allocation = ManagedTypeAllocation::new(object);
-            if let Some(metadata) = &mut structseq {
+            if let Some(metadata) = &mut storage {
                 unsafe { metadata.attach(allocation.get()) };
             }
             ManagedView::Type {
                 object: allocation,
                 _name: name,
-                structseq,
+                storage,
             }
         } else if tag == MoltTypeTag::Code {
             ManagedView::Code(unsafe {
@@ -2494,7 +2494,7 @@ mod handle_tests {
                 let mut view = ManagedView::Type {
                     object: ManagedTypeAllocation::new(prefix),
                     _name: std::ffi::CString::new("retiring.Type").unwrap(),
-                    structseq: None,
+                    storage: None,
                 };
                 let pointer = view.py_obj().cast::<PyTypeObject>();
                 let address = pointer.addr();
@@ -2593,7 +2593,7 @@ mod handle_tests {
             let mut view = ManagedView::Type {
                 object: allocation,
                 _name: std::ffi::CString::new("storage.Type").unwrap(),
-                structseq: None,
+                storage: None,
             };
             let mut released = Vec::new();
             view.release_owned_items_with(|edge, mirrored| {
