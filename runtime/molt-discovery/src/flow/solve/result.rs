@@ -296,6 +296,17 @@ impl Solver<'_> {
 
     fn rejects_arguments(&self, callee: u32, site: CallSite<'_>) -> bool {
         let arguments = &site.module.extent.arguments[site.arguments.range()];
+        if self.kind[callee as usize] == Kind::Native
+            && self.import_calls.rejects(
+                self.a[callee as usize],
+                Run {
+                    start: site.module.argument + site.arguments.start,
+                    length: site.arguments.length,
+                },
+            )
+        {
+            return true;
+        }
         if self.finder(callee).is_some() {
             let name = self.names.find(molt_codegen_abi::NameId::Name.as_str());
             if arguments.iter().any(|&(pass, _)| {

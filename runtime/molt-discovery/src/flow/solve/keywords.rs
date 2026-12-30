@@ -223,7 +223,7 @@ impl Solver<'_> {
         }
     }
 
-    fn observe_name(&mut self, object: u32, name: u32, target: u32) {
+    pub(super) fn observe_name(&mut self, object: u32, name: u32, target: u32) {
         if let Some(&field) = self.cells.get(&(object, name)) {
             self.edge(field, target, LOAD);
         } else {

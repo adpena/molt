@@ -133,6 +133,12 @@ def _lane_worktree(worktrees: list[WorktreeRegistration], branch: str) -> Path |
     return None
 
 
+def _lane_branches(git: molt_dev.Git) -> frozenset[str]:
+    """The local lane branches, by one ref listing."""
+    refs = git._run(["for-each-ref", "--format=%(refname:short)", "refs/heads/lane/"])
+    return frozenset(refs.stdout.split())
+
+
 def _ref_sha(git: molt_dev.Git, ref: str) -> str | None:
     proc = git._run(
         ["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], check=False
@@ -786,6 +792,7 @@ def _choose_slot(
     *,
     preferred_repo: Path,
     records: list[CoordinationRecord],
+    lane_branches: frozenset[str],
 ) -> tuple[Path, bool]:
     """Prefer the resolved caller's admissible registered slot, then path order.
 
@@ -793,6 +800,11 @@ def _choose_slot(
     Every registered slot keeps its number reserved even when unavailable;
     an unregistered path with a slot's name is also left untouched. Otherwise
     add the first unused slot name.
+
+    A published record claims its slot only while its lane branch exists. A
+    start publishes the record after the branch, so a published record without
+    its branch is a lane that ended outside `lane retire` (HF-1104). It holds
+    no work and no slot. An unfinished start keeps its slot without a branch.
     """
     from tools.linux_vm import LocalHost, _lsof_processes, _under
 
@@ -800,6 +812,10 @@ def _choose_slot(
         Path(location).resolve()
         for record in records
         if record.active
+        and (
+            record.path.suffix == ".creating"
+            or (record.payload.get("lane") or {}).get("branch") in lane_branches
+        )
         for location in (
             record.payload.get("repo_root"),
             (record.payload.get("lane") or {}).get("worktree"),
@@ -1314,6 +1330,7 @@ def cmd_lane_start(args: argparse.Namespace) -> int:
                 ignore_globs,
                 preferred_repo=repo,
                 records=records,
+                lane_branches=_lane_branches(git),
             )
         except DriverError as exc:
             refusals.append(str(exc))

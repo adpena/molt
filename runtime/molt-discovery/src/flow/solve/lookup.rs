@@ -63,7 +63,7 @@ impl Solver<'_> {
             self.classes_of(receiver)
         };
         let row = Constraint::Meta {
-            class: receiver,
+            receiver,
             name,
             dst: value,
             from: NONE,

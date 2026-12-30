@@ -253,7 +253,7 @@ impl Solver<'_> {
         identity.and_then(Acquisition::of)
     }
 
-    fn expanded_argument(&mut self, pass: Pass, value: u32) -> u32 {
+    pub(super) fn expanded_argument(&mut self, pass: Pass, value: u32) -> u32 {
         // Expansion includes protocol effects. A value created by an
         // unrelated iterator or slot lookup does not own those effects.
         match pass {
@@ -307,7 +307,7 @@ impl Solver<'_> {
     }
 
     /// Evaluating operands can call user code even when binding fails.
-    fn expand_arguments(&mut self, arguments: Run) {
+    pub(super) fn expand_arguments(&mut self, arguments: Run) {
         for i in arguments.range() {
             let (pass, value) = self.arguments[i];
             if matches!(pass, Pass::Star | Pass::Mapping) {
@@ -445,8 +445,8 @@ impl Solver<'_> {
         let mut tail = None;
         // Use the catalog's argument roles at the call before the source
         // body transforms its arguments. Its ordinary effects still run.
-        if let Some(identity) = import {
-            self.import_call(identity, receiver, arguments, dst, from);
+        if let Some(signature) = import.and_then(import_callable) {
+            self.import_call(signature, receiver, arguments, dst, from, None);
         }
         if let Some(pack) = pack {
             if plan.limit < positional {
