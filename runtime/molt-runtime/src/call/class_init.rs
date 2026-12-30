@@ -49,8 +49,14 @@ pub(crate) unsafe fn alloc_published_instance_for_class_with_total_size(
     }
 }
 
+/// A class over a C type makes C objects, whichever constructor asks.
 pub(crate) unsafe fn alloc_instance_for_class(_py: &PyToken<'_>, class_ptr: *mut u8) -> u64 {
-    unsafe { alloc_native_instance_for_class(_py, class_ptr) }
+    unsafe {
+        if crate::object::native_base::makes_c_objects(class_ptr) {
+            return crate::object::native_base::allocate(_py, class_ptr);
+        }
+        alloc_native_instance_for_class(_py, class_ptr)
+    }
 }
 
 /// Native constructors initialize their private payload before exposing the object.

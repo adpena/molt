@@ -316,7 +316,17 @@ class ListedChild(probe.Listed):
     pass
 
 
-for kind in (probe.Listed, ListedChild):
+# This C type over list states no constructor, so it inherits both slots.
+class ExtendedChild(probe.Extended):
+    pass
+
+
+class ExtendedNew(probe.Extended):
+    def __new__(cls, *values: object):
+        return super().__new__(cls, *values)
+
+
+for kind in (probe.Listed, ListedChild, probe.Extended, ExtendedChild, ExtendedNew):
     chained = kind("ab")
     chained.append(3)
     print("chain", type(chained) is kind, isinstance(chained, list), list(chained))

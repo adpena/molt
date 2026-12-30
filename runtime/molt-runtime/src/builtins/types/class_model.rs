@@ -829,9 +829,6 @@ pub(crate) unsafe fn allocate_default_object(py: &PyToken<'_>, class: *mut u8) -
         if crate::object::class_instance_type_id(class) == crate::TYPE_ID_FILE_HANDLE {
             return crate::builtins::io::new_stream(py, bits);
         }
-        if crate::object::native_base::makes_c_objects(class) {
-            return crate::object::native_base::allocate(py, class);
-        }
         alloc_instance_for_class(py, class)
     }
 }

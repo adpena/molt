@@ -276,6 +276,13 @@ static PyTypeObject Listed_Type = {
     .tp_init = listed_init,
 };
 
+/* A subtype that states no constructor: it inherits both slots. */
+static PyTypeObject Extended_Type = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "attribute_mutation_probe._native.Extended",
+    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+};
+
 static PyObject *mapped_new(PyTypeObject *type, PyObject *args, PyObject *kwargs) {
     return PyDict_Type.tp_new(type, args, kwargs);
 }
@@ -483,6 +490,7 @@ PyMODINIT_FUNC PyInit__native(void) {
     Final_Type.tp_base = &PyDict_Type;
     Scaled_Type.tp_base = &PyFloat_Type;
     Listed_Type.tp_base = &PyList_Type;
+    Extended_Type.tp_base = &PyList_Type;
     Mapped_Type.tp_base = &PyDict_Type;
     Measured_Type.tp_base = &PyFloat_Type;
     if (PyType_Ready(&Meta_Type) < 0) return NULL;
@@ -491,7 +499,8 @@ PyMODINIT_FUNC PyInit__native(void) {
     if (!module) return NULL;
     PyTypeObject *types[] = {&Probe_Type, &Plain_Type, &Number_Type, &Joined_Type,
                              &Vector_Type, &Meta_Type, &WithMeta_Type, &Final_Type,
-                             &Scaled_Type, &Listed_Type, &Mapped_Type, &Measured_Type};
+                             &Scaled_Type, &Listed_Type, &Extended_Type, &Mapped_Type,
+                             &Measured_Type};
     for (size_t index = 0; index < sizeof(types) / sizeof(types[0]); index++) {
         if (PyModule_AddType(module, types[index]) < 0) {
             Py_DECREF(module);

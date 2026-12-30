@@ -162,17 +162,68 @@ pub(crate) unsafe extern "C" fn type_new(
     }
 }
 
+/// What the adapter of a static type makes for one type at or below it.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum RuntimeInstance {
+    /// An object of the runtime.
+    Molt,
+    /// A zeroed C struct, which is a value of the static type.
+    Struct,
+    /// Nothing: the type needs a C struct that is no value of the static type.
+    Refused,
+}
+
+impl RuntimeMaker {
+    /// The one answer to what the adapter makes for `tp`. The adapter acts on
+    /// it, and `makes_c_instances` tells it to the layout and the class model.
+    ///
+    /// One C type below `declaring` makes the instance a C struct. That is a
+    /// struct of `declaring` only when a C type is the direct subtype: the
+    /// instances of a Python subclass are Molt objects.
+    unsafe fn instance(self, tp: *mut PyTypeObject) -> RuntimeInstance {
+        let (mut native, mut extends_struct) = (false, false);
+        let mut current = tp;
+        while !current.is_null() && current != self.declaring {
+            unsafe {
+                extends_struct = !is_runtime_class(current);
+                native |= extends_struct;
+                current = (*current).tp_base;
+            }
+        }
+        match self.subtype {
+            _ if !native => RuntimeInstance::Molt,
+            NativeSubtype::Allocates if extends_struct => RuntimeInstance::Struct,
+            _ => RuntimeInstance::Refused,
+        }
+    }
+}
+
+/// Whether the constructor of the C type `tp` makes C objects: a constructor in
+/// C, or the adapter of a static type that allocates the struct.
+///
+/// # Safety
+/// `tp` is a live type that passed `PyType_Ready`.
+pub unsafe fn makes_c_instances(tp: *mut PyTypeObject) -> bool {
+    unsafe {
+        match instance_maker(tp) {
+            InstanceMaker::Nobody => false,
+            InstanceMaker::Runtime(maker) => maker.instance(tp) == RuntimeInstance::Struct,
+            InstanceMaker::Native => true,
+        }
+    }
+}
+
 /// The `tp_new` of a static type whose instances the runtime makes: the
 /// `__new__` of its runtime class. A C constructor chains to it with its own
 /// type. The instance of that type is a C struct, which the runtime does not
 /// make.
 pub(crate) unsafe fn runtime_new(
-    declaring: *mut PyTypeObject,
-    subtype: NativeSubtype,
+    maker: RuntimeMaker,
     tp: *mut PyTypeObject,
     args: *mut PyObject,
     kwds: *mut PyObject,
 ) -> *mut PyObject {
+    let declaring = maker.declaring;
     unsafe {
         if !is_runtime_class(declaring) {
             if !descriptors::pending() {
@@ -183,31 +234,17 @@ pub(crate) unsafe fn runtime_new(
             }
             return ptr::null_mut();
         }
-        // One C type below `declaring` makes the instance a C struct. That is a
-        // struct of `declaring` only when a C type is the direct subtype: the
-        // instances of a Python subclass are Molt objects.
-        let (mut native, mut extends_struct) = (false, false);
-        let mut current = tp;
-        while !current.is_null() && current != declaring {
-            extends_struct = !is_runtime_class(current);
-            if descriptors::pending() {
-                return ptr::null_mut();
-            }
-            native |= extends_struct;
-            current = (*current).tp_base;
+        let instance = maker.instance(tp);
+        if descriptors::pending() {
+            return ptr::null_mut();
         }
-        if native {
-            return match (subtype, (*tp).tp_alloc) {
-                (NativeSubtype::Allocates, Some(allocate)) if extends_struct => allocate(tp, 0),
-                _ => descriptors::type_error(&super::instance_refusal(tp, declaring)),
-            };
+        match (instance, (*tp).tp_alloc) {
+            (RuntimeInstance::Molt, _) => native_slot_dispatch::call_declared::<
+                { ts::Py_tp_new.as_abi() },
+            >(declaring, tp.cast(), args, kwds),
+            (RuntimeInstance::Struct, Some(allocate)) => allocate(tp, 0),
+            _ => descriptors::type_error(&super::instance_refusal(tp, declaring)),
         }
-        native_slot_dispatch::call_declared::<{ ts::Py_tp_new.as_abi() }>(
-            declaring,
-            tp.cast(),
-            args,
-            kwds,
-        )
     }
 }
 

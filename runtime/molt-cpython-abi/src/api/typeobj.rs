@@ -33,7 +33,7 @@ pub unsafe fn buffer_export_memoryview(object: *mut PyObject) -> *mut PyObject {
 
 mod object_construction;
 mod protocol_storage;
-pub use object_construction::object_repr;
+pub use object_construction::{makes_c_instances, object_repr};
 pub(crate) use object_construction::{
     object_init, object_new, object_richcompare, object_str, runtime_init, runtime_new, type_init,
     type_new,
@@ -871,7 +871,7 @@ pub(crate) unsafe fn ready_type(
             && (runtime_projection.is_none()
                 || (*tp).tp_base.is_null()
                 // A runtime class publishes its own `__new__`.
-                || instance_maker(tp) != InstanceMaker::Runtime
+                || !matches!(instance_maker(tp), InstanceMaker::Runtime(_))
                     && (*tp).tp_new.map(|f| f as *const ())
                         != (*(*tp).tp_base).tp_new.map(|f| f as *const ()));
         inheritance::prepare_new(tp, runtime_projection);

@@ -233,19 +233,21 @@ pub(crate) unsafe fn solid_owner(
     }
 }
 
-/// Whether a C type has no constructor in C. Its subclasses inherit the absence.
+/// Whether a C type has no constructor that makes its C objects. Its subclasses
+/// inherit the absence.
 pub(crate) unsafe fn lacks_constructor(class: *mut u8) -> bool {
-    unsafe { view(class).is_some_and(|view| !makes_own_instances(view)) }
+    unsafe { view(class).is_some_and(|view| !typeobj::makes_c_instances(view)) }
 }
 
-unsafe fn makes_own_instances(view: *mut PyTypeObject) -> bool {
-    unsafe { instance_maker(view) == InstanceMaker::Native }
-}
-
-/// The constructor of a C type: `object`'s, or its own `tp_new`.
+/// The constructor of a C type: `object`'s, its own `tp_new`, or that of the
+/// runtime class whose adapter it inherits.
 pub(crate) unsafe fn constructor(class: *mut u8) -> Option<ClassConstructor> {
     unsafe {
-        let view = view(class).filter(|&view| makes_own_instances(view))?;
+        let view = view(class).filter(|&view| typeobj::makes_c_instances(view))?;
+        if let InstanceMaker::Runtime(maker) = instance_maker(view) {
+            let declaring = obj_from_bits(managed_handle(maker.declaring().cast())?).as_ptr()?;
+            return Some(ClassConstructor::of(declaring));
+        }
         let own = (*view).tp_new?;
         let object = (&raw const PyBaseObject_Type.tp_new).read();
         Some(
@@ -380,9 +382,9 @@ pub(crate) unsafe fn require_complete_state(
     }
 }
 
-/// Whether the type of a C object has a constructor in C.
+/// Whether the type of a C object has a constructor that makes C objects.
 pub(crate) unsafe fn has_constructor(object: *mut PyObject) -> bool {
-    unsafe { makes_own_instances((*object).ob_type) }
+    unsafe { typeobj::makes_c_instances((*object).ob_type) }
 }
 
 /// The word of the slot at `offset` that `owner` declares, in one C object.

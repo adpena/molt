@@ -158,8 +158,8 @@ pub unsafe fn instance_refusal(tp: *mut PyTypeObject, root: *mut PyTypeObject) -
 }
 
 /// The limit of `tp`, whose nearest runtime ancestor is `root`. None for a C
-/// type that makes its own instances over a real C struct, as a C scalar type
-/// over `float` does. The caller admitted `object` and the classes whose
+/// type whose constructor makes C objects over a real C struct, as that of a C
+/// scalar type over `float` does. The caller admitted `object` and the classes whose
 /// instances are C objects.
 ///
 /// # Safety
@@ -178,7 +178,9 @@ pub unsafe fn storage_limit(
             || super::gc_uses_managed_storage(tp)
         {
             Some(StorageLimit::RuntimeStorage)
-        } else if instance_maker(tp) == InstanceMaker::Runtime {
+        } else if matches!(instance_maker(tp), InstanceMaker::Runtime(_))
+            && !super::makes_c_instances(tp)
+        {
             Some(StorageLimit::RuntimeConstructor)
         } else {
             None

@@ -1656,8 +1656,8 @@ pub(crate) unsafe fn initialize_static_type_storage() {
 
         for (object, slots) in type_static_ptrs().zip(RUNTIME_SLOTS) {
             let tp = object.cast::<PyTypeObject>();
-            if slots.new.is_some() {
-                (*tp).tp_new = slots.new;
+            if let Some((new, _)) = slots.new {
+                (*tp).tp_new = Some(new);
             }
             record_instance_maker(tp);
             if slots.init.is_some() {
@@ -1697,9 +1697,22 @@ pub enum InstanceMaker {
     Nobody,
     /// The runtime class of a static type. `tp_new` is the adapter of that type,
     /// its own or an inherited one.
-    Runtime,
+    Runtime(RuntimeMaker),
     /// A constructor in C.
     Native,
+}
+
+/// The static type whose adapter is a `tp_new`, with its row in `static_types!`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RuntimeMaker {
+    pub(crate) declaring: *mut PyTypeObject,
+    pub(crate) subtype: NativeSubtype,
+}
+
+impl RuntimeMaker {
+    pub fn declaring(self) -> *mut PyTypeObject {
+        self.declaring
+    }
 }
 
 /// What `tp_new` of a static type does for a C type over it. Such an instance
@@ -1717,7 +1730,7 @@ type InitSlot = unsafe extern "C" fn(*mut PyObject, *mut PyObject, *mut PyObject
 
 /// The constructor slots that run the runtime class of one static type.
 struct RuntimeSlots {
-    new: Option<NewSlot>,
+    new: Option<(NewSlot, NativeSubtype)>,
     init: Option<InitSlot>,
 }
 
@@ -1728,10 +1741,13 @@ macro_rules! runtime_new {
             args: *mut PyObject,
             kwds: *mut PyObject,
         ) -> *mut PyObject {
-            let subtype = NativeSubtype::$subtype;
-            unsafe { crate::api::typeobj::runtime_new(&raw mut $name, subtype, tp, args, kwds) }
+            let maker = RuntimeMaker {
+                declaring: &raw mut $name,
+                subtype: NativeSubtype::$subtype,
+            };
+            unsafe { crate::api::typeobj::runtime_new(maker, tp, args, kwds) }
         }
-        Some(new)
+        Some((new as NewSlot, NativeSubtype::$subtype))
     }};
     ($name:ident $maker:ident) => {
         None
@@ -1833,13 +1849,16 @@ pub unsafe fn instance_maker(tp: *mut PyTypeObject) -> InstanceMaker {
     let Some(new) = (unsafe { (*tp).tp_new }) else {
         return InstanceMaker::Nobody;
     };
-    let adapter = |slots: &RuntimeSlots| {
-        (slots.new).is_some_and(|adapter| std::ptr::fn_addr_eq(adapter, new))
-    };
-    if RUNTIME_SLOTS.iter().any(adapter) {
-        InstanceMaker::Runtime
-    } else {
-        InstanceMaker::Native
+    let row = RUNTIME_SLOTS.iter().enumerate().find_map(|(row, slots)| {
+        let (adapter, subtype) = slots.new?;
+        std::ptr::fn_addr_eq(adapter, new).then_some((row, subtype))
+    });
+    match row {
+        Some((row, subtype)) => InstanceMaker::Runtime(RuntimeMaker {
+            declaring: type_static_ptrs().nth(row).expect("a static type").cast(),
+            subtype,
+        }),
+        None => InstanceMaker::Native,
     }
 }
 
@@ -1851,7 +1870,7 @@ pub unsafe fn instance_maker(tp: *mut PyTypeObject) -> InstanceMaker {
 /// `tp` is a live type that no other thread reads yet.
 pub(crate) unsafe fn record_instance_maker(tp: *mut PyTypeObject) {
     unsafe {
-        (*tp).tp_versions_used = u16::from(instance_maker(tp) == InstanceMaker::Runtime);
+        (*tp).tp_versions_used = u16::from(matches!(instance_maker(tp), InstanceMaker::Runtime(_)));
     }
 }
 

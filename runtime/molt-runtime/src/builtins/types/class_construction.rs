@@ -1635,7 +1635,34 @@ mod native_base_tests {
                         assert_eq!(sequences::PyList_Size(made.as_ptr()), 1);
                     }
                 }
-                dec_ref_bits(py, words);
+                // A C type without a constructor is a base when the inherited one
+                // makes its struct. The class then makes C objects too.
+                let inherits = over(
+                    c"native.OverList",
+                    (&raw mut PyList_Type).cast(),
+                    false,
+                    base,
+                );
+                let bits = GLOBAL_BRIDGE
+                    .molt_value_for_pyobj(inherits.as_ptr())
+                    .unwrap();
+                let child = define(py, &[bits], None);
+                assert!(!exception_pending(py));
+                assert!(crate::object::native_base::makes_c_objects(
+                    obj_from_bits(child).as_ptr().unwrap()
+                ));
+                let view = GLOBAL_BRIDGE.handle_to_borrowed_pyobj(child);
+                for class in [inherits.as_ptr(), view] {
+                    let made = OwnedPyObject::from_owned(object::PyObject_Call(
+                        class, arguments, none_given,
+                    ));
+                    assert!(!made.as_ptr().is_null());
+                    assert_eq!((*made.as_ptr()).ob_type, class.cast());
+                    assert_eq!(sequences::PyList_Size(made.as_ptr()), 1);
+                }
+                for bits in [child, bits, words] {
+                    dec_ref_bits(py, bits);
+                }
                 // A C scalar type makes its own instances over the C struct.
                 let scalar = over(
                     c"native.OverFloat",
