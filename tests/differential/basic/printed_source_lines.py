@@ -1,4 +1,4 @@
-# MOLT_META: backends=llvm,native
+# MOLT_META: backends=llvm,native stderr=exception_signature
 # The runtime reads a source line from the program file; the WASI runner
 # preopens only the guest's output directory.
 """Purpose: the runtime's own reports show the source line at their location: a
@@ -12,10 +12,14 @@ PROGRAM = __file__
 
 
 class Lines:
-    text = ""
+    def __init__(self, also=None):
+        self.text = ""
+        self.also = also
 
     def write(self, text):
         self.text += text
+        if self.also is not None:
+            self.also.write(text)
 
     def flush(self):
         pass
@@ -43,6 +47,7 @@ sys.stderr = stderr
 warned.show()
 ignored.show("Traceback")
 
-sys.stderr = uncaught = Lines()
+# The harness takes its oracle for an exit status of 1 from the real stderr.
+sys.stderr = uncaught = Lines(stderr)
 atexit.register(uncaught.show)
 raise ValueError("uncaught")
