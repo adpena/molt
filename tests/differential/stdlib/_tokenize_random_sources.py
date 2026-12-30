@@ -3,6 +3,10 @@
 Each source runs with and without extra tokens: 120,000 cases. A line of the output has the number of
 its first source and one checksum for each of ten sources. The sources come from a fixed seed. Give
 source numbers as arguments to print those sources and their results in full.
+
+CPython 3.12 has a fault in its record of a field with `=` over more than one line: some closing
+braces raise SystemError (HF-1595). On 3.12 no source holds that shape, because `make_source` takes
+the `=` out of each source with a brace and a line end. 3.13 and later get every source unchanged.
 """
 
 import _tokenize
@@ -44,6 +48,13 @@ class Random:
 
 
 def make_source(random):
+    source = join_source(random)
+    if sys.version_info < (3, 13) and "{" in source and "\n" in source:
+        return source.replace("=", "")
+    return source
+
+
+def join_source(random):
     shape = random.below(10)
     if shape < 5:
         return random.join(ANY, 1 + random.below(14))
