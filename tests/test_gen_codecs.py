@@ -94,7 +94,7 @@ def test_runtime_no_longer_owns_charmap_tables() -> None:
     stale = ROOT / "runtime/molt-runtime/src/object/ops_encoding/charmap_codecs.rs"
     assert not stale.exists()
 
-    consumer = (ROOT / "runtime/molt-runtime/src/object/ops_encoding.rs").read_text(
+    consumer = (ROOT / "runtime/molt-runtime/src/object/text_codec.rs").read_text(
         encoding="utf-8"
     )
     assert "molt_stdlib_text::charmap_codecs_generated" in consumer
