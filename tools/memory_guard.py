@@ -205,7 +205,12 @@ from molt.windows_process_snapshot import (  # noqa: E402
     windows_process_handle_rss_kb as windows_process_handle_rss_kb,
     windows_process_handle_started_at_ns as windows_process_handle_started_at_ns,
 )
-from molt.lease_cgroup import GateCgroup, command_gate  # noqa: E402
+from molt.lease_cgroup import (  # noqa: E402
+    GateCgroup,
+    command_gate,
+    held_grant,
+    own_cgroup,
+)
 from molt.process_spawn import (  # noqa: E402
     ProcessGroupKwargs,
     ProcessSpawnKwargs,
@@ -1412,6 +1417,10 @@ def run_guarded(
         child_env[_temporary_artifacts.SCRATCH_ENV] = str(scratch_lease.target)
         if memory_cgroup is None:
             memory_cgroup = command_gate()
+        kernel_grant = held_grant(
+            own_cgroup() if memory_cgroup is None else memory_cgroup.path
+        )
+        kernel_grant_kb = None if kernel_grant is None else kernel_grant // 1024
         launch = _guarded_launch(
             [str(command[0]), "-X", "faulthandler", *command[1:]]
             if dump_python_timeout
@@ -2507,6 +2516,7 @@ def run_guarded(
                 dynamic_process_rss=dynamic_process_rss,
                 dynamic_total_rss=dynamic_total_rss,
                 accounted_rss_kb=0 if observed_total is None else observed_total.rss_kb,
+                kernel_grant_kb=kernel_grant_kb,
             )
             last_limits = current_limits
             violation = find_rss_violation(
@@ -2699,6 +2709,7 @@ def run_guarded(
                 dynamic_process_rss=dynamic_process_rss,
                 dynamic_total_rss=dynamic_total_rss,
                 accounted_rss_kb=0,
+                kernel_grant_kb=kernel_grant_kb,
             )
             rusage_peak = RssViolation(
                 pid=proc.pid,
@@ -2730,7 +2741,10 @@ def run_guarded(
                 command="process tree stopped by the kernel at its lease's grant",
                 scope="process_tree",
             )
-            limit_at_violation = last_limits
+            if last_limits is not None:
+                limit_at_violation = replace(
+                    last_limits, max_total_rss_kb=kernel_grant_kb
+                )
             violation_trees = peak_trees
             if peak_total is None or violation.rss_kb > peak_total.rss_kb:
                 peak_total = violation

@@ -632,8 +632,23 @@ slot and `placement_score`. `FarmDemand.needs_admission` keeps it: it only asks
 whether a run must pass admission at all. `FarmHold` holds the try's place, not
 the precheck lock, or the try would still keep development work out. The guard's
 live global read (collision 6) goes for a tree inside a lease's cgroup.
-`BlockMemoryLedger` stays: it reads only its own trees and picks the gate that
-is furthest over its share.
+
+**One authority for the grant.** On a `guard` host the guard's poll stops a tree
+at the grant, and `BlockMemoryLedger` picks the gate that is furthest over its
+share. On a `cgroup` host only the kernel stops at the grant. The guard's sum of
+RSS counts a shared page once for each process, so the guard would stop trees
+that the kernel lets run. There the guard samples, records each peak and each
+`share_overrun`, and reports the kernel's stop. The kernel stops the largest
+process and its whole gate. That gate is not always the one furthest over its
+share, so a sibling that kept its share can be the one that stops.
+
+Inside a lease the guard still ends a command at its timeout, at its silence
+bound or when it is cancelled, and it closes what the command left. It also
+keeps each memory limit that is not the grant: a limit that a command declares
+for its own child, and the guard's hard limit of 112 GiB. It does not guard the
+host's reserve there. Admission keeps it, because the grants never sum past the
+budget. The executor's repository sentinel, which reads the live host, does not
+run beside a gate in a cgroup.
 
 **Platforms.** The inventory states `memory_enforcement = "cgroup"` or
 `"guard"` for each host. Worker preflight checks it once and refuses a host

@@ -51,7 +51,7 @@ from molt.dx import (  # noqa: E402
 )
 from molt.cargo_execution_policy import cargo_subprocess_environment  # noqa: E402
 from molt.guard_scope import require_guard_stem  # noqa: E402
-from molt.lease_cgroup import GateCgroup  # noqa: E402
+from molt.lease_cgroup import GateCgroup, held_grant, own_cgroup  # noqa: E402
 from molt.memory_guard_paths import harness_guard_artifact_dir  # noqa: E402
 from molt.llvm_linker_roles import lexical_executable_path  # noqa: E402
 from molt import process_model as _process_model  # noqa: E402
@@ -309,6 +309,7 @@ class HarnessMemoryLimits:
         accounted_rss_kb: int = 0,
     ) -> ResolvedMemoryLimits:
         source = _effective_env(env)
+        grant = held_grant(own_cgroup())
 
         def provider(accounted: int) -> memory_guard.AdaptiveMemoryBudget:
             return memory_guard.adaptive_memory_budget(
@@ -326,6 +327,7 @@ class HarnessMemoryLimits:
             dynamic_total_rss=self.dynamic_total_rss,
             dynamic_global_rss=self.dynamic_global_rss,
             accounted_rss_kb=accounted_rss_kb,
+            kernel_grant_kb=None if grant is None else grant // 1024,
         )
 
     def current_child_rlimit_kb(
@@ -1251,7 +1253,8 @@ def guarded_completed_process(
 ) -> GuardedCompletedProcess:
     """``memory_lease`` replaces the limits from ``env``: the kill limit is the
     lease's block budget, fixed, and its ledger decides a block overrun. The
-    child runs inside ``memory_cgroup``, where the kernel holds that limit."""
+    child runs inside ``memory_cgroup``, where the kernel stops it at that limit
+    and the guard only observes."""
     requested_argv = tuple(command)
     command, env, no_output_timeout = _bound_git_transfer(
         command, cwd=cwd, env=env, capture_output=capture_output
@@ -1303,7 +1306,8 @@ def guarded_completed_process(
         )
     sentinel_context = (
         contextlib.nullcontext(None)
-        if sampling_scope == "owned_tree"
+        # The kernel holds a tree in ``memory_cgroup`` and every other lease.
+        if sampling_scope == "owned_tree" or memory_cgroup is not None
         else _auto_repo_sentinel(prefix=prefix, env=env, limits=sentinel_limits)
     )
     with sentinel_context:

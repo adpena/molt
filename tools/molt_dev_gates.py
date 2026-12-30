@@ -3309,7 +3309,7 @@ def _run_executor_block(
     # The lease's share admits and sizes the block's gates; its limit, the
     # grant, is each gate's kill limit, fixed for the lease. The block ledger
     # (memory_limits.BlockMemoryLedger) picks the gate to stop. On a farm host
-    # with cgroups the kernel holds the grant too. An integration block holds
+    # with cgroups the kernel stops it, and the ledger records. An integration block holds
     # the whole class: this one sample is its admission.
     if lease is None:
         memory_budget = limit = proof_executor.execution_memory_budget(os.environ)
@@ -3318,7 +3318,9 @@ def _run_executor_block(
     ledger = (
         None
         if limit is None
-        else harness_memory_guard.memory_guard.BlockMemoryLedger(limit)
+        else harness_memory_guard.memory_guard.BlockMemoryLedger(
+            limit, kernel_held=runtime.lease_cgroup is not None
+        )
     )
     cargo_jobs = None
     pytest_cpu_budget = None
