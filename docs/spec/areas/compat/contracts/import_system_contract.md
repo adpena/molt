@@ -204,11 +204,11 @@ FrozenImporter, PathFinder]` and `sys.path_hooks` is the archive hook followed
 by `FileFinder.path_hook()`. `PathFinder`, `FileFinder` and both hooks are
 runtime-owned (`_frozen_importlib_external` class origin); `importlib.machinery`
 re-exports them. No later step appends, repairs or cancels these lists, so
-public customization before the first import keeps the defaults. The file
-loader classes and `_NamespacePath` stay in the machinery body, which declares
-them to the runtime; a filesystem hit or a namespace result acquires them by
-running that admitted body, never through a public `sys.modules` spelling. A
-catalog hit, a miss and a custom finder run no facade body. Design:
+public customization before the first import keeps the defaults. The other file
+loader classes, `FileFinder` and `_NamespacePath` are classes of the pinned
+`_bootstrap_external`. A file that the build did not see, or a namespace result,
+runs that body. A catalog hit, a miss and a custom finder run no facade body.
+Design:
 [native default finders](../../../../design/foundation/import_native_default_finders.md).
 
 The protocol uses ordered control flow; persistent initialization state stays in
@@ -237,12 +237,9 @@ Finder results are not memoized by finder identity: both absence and successful
 results can change on the next invocation. `PathFinder` alone consults path hooks
 and owns the public path-to-finder cache, including cached `None`. A hook returning
 `None` finishes that path's hook selection; only `ImportError` rejects a hook.
-`FileFinder` is a native physical lookup leaf over its explicit directory, with
-no hook reentry, hidden bootstrap path injection, or module-name authorization
-exception. Raw extension discovery and metadata validation share the same native
-resolution owner. Invalidating a stateless `FileFinder` preserves its identity;
-`PathFinder` retires negative and relative entries and calls retained finders'
-invalidators.
+Raw extension discovery and metadata validation share the same native
+resolution owner. `PathFinder` retires negative and relative entries and calls
+retained finders' invalidators.
 
 Cache disposition is lexical bookkeeping and does not import the filesystem
 facade or require filesystem authority. It follows the import-specific root
@@ -393,8 +390,7 @@ Frozen bootstrap payloads publish these runtime identities without reading
 the machinery facade; internal loader classification, including reload's
 compiled-loader detection, does not change when a facade alias is rebound.
 Public source/spec loader callbacks continue to use their explicit Python
-callables and objects. The frozen-external facade still requires machinery for
-its file, source and extension loader classes.
+callables and objects.
 Module-name recovery reads `ModuleSpec.name` (not `ModuleSpec.__name__`) in
 loader coercion, reload and resource lookup. Coercion propagates failure to
 publish a recovered module name; it does not clear a failed attribute write.
