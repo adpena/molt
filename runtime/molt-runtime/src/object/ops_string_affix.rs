@@ -1,12 +1,11 @@
 use super::*;
 use crate::BuiltinExc;
 use crate::TypeNameForm;
-use crate::builtins::numbers::{index_c_int_from_obj, index_ssize_from_obj};
+use crate::builtins::numbers::{bounded_integral_bits, index_c_int_from_obj, index_ssize_from_obj};
 use crate::builtins::type_names::object_type_name;
 use crate::object::ops_format::string_storage;
 use crate::object::ops_sys::runtime_target_minor;
 use molt_obj_model::text_storage;
-use num_traits::ToPrimitive;
 use std::collections::HashSet;
 
 fn string_strip_impl(
@@ -504,19 +503,19 @@ fn push_mapping(py: &PyToken<'_>, out: &mut Vec<u8>, mapped_bits: u64) -> Option
         out.extend_from_slice(text);
         return Some(());
     }
-    let Some(code) = to_bigint(mapped) else {
+    let Some(code) = bounded_integral_bits(mapped_bits) else {
         return raise_exception(
             py,
             BuiltinExc::TypeError,
             "character mapping must return integer, None or str",
         );
     };
-    match code.to_u32().filter(|&code| code <= 0x10_FFFF) {
-        Some(code) => {
+    match code.ok().and_then(|code| u32::try_from(code).ok()) {
+        Some(code @ 0..=0x10_FFFF) => {
             text_storage::push_code_point(out, code);
             Some(())
         }
-        None => raise_exception(
+        _ => raise_exception(
             py,
             BuiltinExc::ValueError,
             "character mapping must be in range(0x110000)",
@@ -655,7 +654,7 @@ fn fill_table(
                 };
                 code(point)
             }
-            None if to_bigint(obj_from_bits(key)).is_some() => key,
+            None if bounded_integral_bits(key).is_some() => key,
             None => {
                 return raise_exception(
                     py,
