@@ -108,11 +108,14 @@ impl Solver<'_> {
         match (kind, row) {
             (Kind::Constant | Kind::Text, r)
                 if r.text_use() == TextUse::Always || matches!(r, C::Level { .. }) => Transfer,
-            (_, C::Format { .. } | C::ImportArgument { .. })
+            (_, C::Format { .. } | C::ImportArgument { .. } | C::Defaults { .. } | C::Rebind(_))
             | (Kind::Function | Kind::Bound | Kind::Native | Kind::Finder, C::Initializer { .. })
             | (_, C::Super { .. } | C::SuperOf { .. })
             | (Kind::Class | Kind::Native, C::Inherit { .. } | C::InheritAfter { .. } | C::InheritAll { .. })
             | (Kind::Instance, C::Call { .. })
+            // A class subscription can still run a concrete class hook.
+            | (Kind::Class, C::Item { .. })
+            | (Kind::Instance | Kind::Class, C::Spread { .. })
             // An open receiver covers the result, but the concrete table
             // still contributes key protocols, slice identity and writes.
             | (
@@ -172,7 +175,7 @@ impl Solver<'_> {
                 }
                 Absorbed
             }
-            (Kind::Container, C::Iterate { dst, .. }) => {
+            (Kind::Container, C::Iterate { dst, .. } | C::Spread { dst }) => {
                 self.project_initial(object, dst);
                 Absorbed
             }
@@ -382,11 +385,11 @@ impl Solver<'_> {
                     let arguments = self.pass(&[(Pass::Positional, key)]);
                     let slot = self.slot(object, self.words.getitem, arguments, dst, from);
                     if kind == Kind::Class {
-                        let found = self.lookup(object, self.words.class_getitem);
-                        let receiver = self.only(object);
-                        let rows =
-                            self.pass(&[(Pass::Positional, receiver), (Pass::Positional, key)]);
-                        self.call(found, rows, dst, from);
+                        let name = self.words.class_getitem;
+                        let found = self.lookup(object, name);
+                        let hook = self.derive(Derived::Hook(object, NONE, name)).0;
+                        self.bind(found, name, NONE, object, hook, from);
+                        self.call(hook, arguments, dst, from);
                     }
                     slot.0.into()
                 }
@@ -521,30 +524,30 @@ impl Solver<'_> {
                     self.watch(value, Constraint::Contents { dst }).into()
                 }
             }
-            Constraint::Resume { rest, dst, pack } => {
-                self.first_argument(rest, dst, pack, 0);
+            Constraint::Resume { rest, dst, head } => {
+                self.first_argument(rest, dst, head, 0);
                 Given::to(dst).into()
             }
             Constraint::First {
                 rest,
                 dst,
-                pack,
+                head,
                 skip,
             } => {
                 let site = self.display(object);
                 if skip == 0
                     && let Some((_, Site::Args(_))) = site
                 {
-                    let head = self.derive(Derived::PackHead(object)).0;
-                    if rest.length != 0 || pack != NONE {
+                    let first = self.derive(Derived::PackHead(object)).0;
+                    if rest.length != 0 || matches!(head, Head::Pack(_)) {
                         let empty = self.derive(Derived::EmptyPack(object)).0;
-                        self.watch(empty, Constraint::Resume { rest, dst, pack });
+                        self.watch(empty, Constraint::Resume { rest, dst, head });
                     }
-                    self.edge(head, dst, LOAD).into()
+                    self.edge(first, dst, LOAD).into()
                 } else if let Some((_, Site::Tuple(_, initial))) = site
                     && skip >= initial.length
                 {
-                    self.first_argument(rest, dst, pack, skip - initial.length);
+                    self.first_argument(rest, dst, head, skip - initial.length);
                     Given::to(dst).into()
                 } else if let Some((module, Site::Tuple(_, initial) | Site::TupleHead(_, initial))) =
                     site
@@ -557,6 +560,9 @@ impl Solver<'_> {
                     // An unknown length can straddle the fixed parameters.
                     // Its aggregate bounds the head. Definite positions in
                     // the suffix can still rule out an empty surplus.
+                    let Head::Pack(pack) = head else {
+                        unreachable!("only a surplus pack skips fixed positions");
+                    };
                     let aggregate = self.cell(pack, self.words.rest);
                     let head = u32::from(matches!(site, Some((_, Site::TupleHead(..)))));
                     let tail = self.arguments[rest.range()]
@@ -568,7 +574,7 @@ impl Solver<'_> {
                     }
                     self.edge(aggregate, dst, LOAD).into()
                 } else {
-                    self.first_argument(rest, dst, pack, 0);
+                    self.first_argument(rest, dst, head, 0);
                     if kind == Kind::Container {
                         let source = self.cell(object, self.words.rest);
                         self.edge(source, dst, LOAD).into()
@@ -589,6 +595,14 @@ impl Solver<'_> {
                 }
             }
             Constraint::Iterate { dst, from } => self.iterate(object, dst, from),
+            Constraint::Spread { dst } => {
+                if matches!(kind, Kind::Instance | Kind::Class) {
+                    for name in [self.words.len, self.words.length_hint] {
+                        self.slot(object, name, Run::default(), self.void, NONE);
+                    }
+                }
+                self.iterate(object, dst, NONE)
+            }
             Constraint::Next { dst, from } => match kind {
                 Kind::Container => {
                     let contents = self.contents(object);
@@ -862,6 +876,18 @@ impl Solver<'_> {
                 self.call(callable, projected, self.void, from);
                 Flow::Effect
             }
+            Constraint::Defaults { function } => {
+                self.positional_defaults(function, object);
+                Flow::Effect
+            }
+            Constraint::Rebind(call) => {
+                // The first default rechecks the next missing slot. Later
+                // values reach existing edges without dispatching again.
+                if std::mem::replace(&mut self.done[id as usize], u64::MAX) == u64::MAX {
+                    return Flow::Before;
+                }
+                self.invoke(call)
+            }
             Constraint::Call {
                 arguments,
                 dst,
@@ -883,10 +909,7 @@ impl Solver<'_> {
                     return Flow::Before;
                 }
                 match kind {
-                    Kind::Function => self.invoke(a, NONE, arguments, dst, from).into(),
-                    Kind::Bound => {
-                        (self.invoke(self.a[a as usize], b, arguments, dst, from)).into()
-                    }
+                    Kind::Function | Kind::Bound => self.invoke(key),
                     Kind::Class => self.construct(object, arguments, dst, from).into(),
                     Kind::Native => self.native(a, b, arguments, dst, from).into(),
                     Kind::Star => {
@@ -1064,15 +1087,7 @@ impl Solver<'_> {
                         let hook = self.lookup(object, self.words.init_subclass);
                         let key = Derived::Hook(object, class, self.words.init_subclass);
                         let bound = self.derive(key).0;
-                        self.watch(
-                            hook,
-                            Constraint::Bind {
-                                receiver: class,
-                                class,
-                                dst: bound,
-                                from,
-                            },
-                        );
+                        self.bind(hook, self.words.init_subclass, NONE, class, bound, from);
                         let keywords = self.class_keywords(class);
                         let void = self.void;
                         self.call(bound, keywords, void, from);
@@ -1138,7 +1153,9 @@ impl Solver<'_> {
                 let mut head = vec![(Pass::Positional, name), (Pass::Positional, bases)];
                 head.extend_from_slice(&rows[3..]);
                 let head = self.pass(&head);
-                if kind != Kind::Class && !(kind == Kind::Native && a == self.words.type_) {
+                // Preparation is an attribute read on the metaclass. The
+                // class under construction is only a receiver for __init__.
+                if !(kind == Kind::Native && a == self.words.type_) {
                     let prepare = self.words.prepare;
                     let hook = self.derive(Derived::Hook(object, NONE, prepare)).0;
                     self.attribute(object, prepare, hook, from);
@@ -1147,23 +1164,11 @@ impl Solver<'_> {
                 match kind {
                     Kind::Class => {
                         let arguments = self.pass(&rows);
-                        for (name, arguments, dst) in [
-                            (self.words.init, arguments, self.void),
-                            (self.words.prepare, head, prepared),
-                        ] {
-                            let found = self.lookup(object, name);
-                            let bound = self.derive(Derived::Hook(object, class, name)).0;
-                            self.watch(
-                                found,
-                                Constraint::Bind {
-                                    receiver: class,
-                                    class: object,
-                                    dst: bound,
-                                    from,
-                                },
-                            );
-                            self.call(bound, arguments, dst, from);
-                        }
+                        let init = self.words.init;
+                        let found = self.lookup(object, init);
+                        let bound = self.derive(Derived::Hook(object, class, init)).0;
+                        self.bind(found, init, class, object, bound, from);
+                        self.call(bound, arguments, self.void, from);
                         let found = self.lookup(object, self.words.mro);
                         self.watch(
                             found,
@@ -1628,6 +1633,19 @@ impl Solver<'_> {
             return self.edge(found, dst, LOAD);
         }
         let by_class = name == self.words.init_subclass || name == self.words.class_getitem;
+        // Only functions in the initial class namespace are automatically
+        // class methods. The lookup also contains later ordinary stores.
+        if by_class && receiver == NONE {
+            self.watch(
+                found,
+                Constraint::Bind {
+                    receiver,
+                    class,
+                    dst,
+                    from,
+                },
+            );
+        }
         let row = Constraint::Bind {
             receiver: if by_class && receiver == NONE {
                 class
@@ -1726,6 +1744,11 @@ impl Solver<'_> {
             }
             Kind::Module | Kind::Function | Kind::Bound => {
                 self.read(object, name, dst);
+                if kind == Kind::Function
+                    && self.names.text(name) == molt_codegen_abi::NameId::DunderKwdefaults.as_str()
+                {
+                    self.keyword_defaults(object, dst);
+                }
                 if kind == Kind::Module {
                     let hook = self.cell(object, self.words.getattr);
                     let key = self.name_value(name);
@@ -1947,6 +1970,9 @@ impl Solver<'_> {
                 }
             }
             Kind::Module | Kind::Function | Kind::Bound | Kind::Class | Kind::Instance => {
+                if kind == Kind::Function {
+                    self.signature_store(object, name, src);
+                }
                 if name == self.dict_name {
                     self.watch(src, Constraint::Adopt { object });
                     return;

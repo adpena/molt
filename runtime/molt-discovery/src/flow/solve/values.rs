@@ -254,6 +254,9 @@ pub(super) struct CycleSearch {
     path: Vec<Walk>,
     visited: Vec<u32>,
     generation: u32,
+    /// A distinct nonzero stamp marks vertices whose entire reachable
+    /// copy graph is acyclic. Zero means no certificates are live.
+    closed: u32,
 }
 
 impl CycleSearch {
@@ -264,12 +267,31 @@ impl CycleSearch {
             remaining,
         });
         self.visited.resize(count, 0);
-        self.generation = self.generation.wrapping_add(1);
-        if self.generation == 0 {
+        // Reserve the certificate stamp and a visit stamp from the same
+        // sequence. Old stamps can never become live again after a wrap.
+        if self.generation >= u32::MAX - 1 {
             self.visited.fill(0);
-            self.generation = 1;
+            self.generation = 0;
+            self.closed = 0;
         }
+        if self.closed == 0 {
+            self.generation += 1;
+            self.closed = self.generation;
+        }
+        self.generation += 1;
         self.visited[first as usize] = self.generation;
+    }
+
+    fn is_closed(&self, value: u32) -> bool {
+        self.closed != 0 && self.visited.get(value as usize) == Some(&self.closed)
+    }
+
+    fn certify(&mut self, value: u32) {
+        self.visited[value as usize] = self.closed;
+    }
+
+    fn invalidate(&mut self) {
+        self.closed = 0;
     }
 
     fn visit(&mut self, value: u32) -> bool {
@@ -423,6 +445,11 @@ impl Solver<'_> {
         {
             return given;
         }
+        // A new edge can only break a certificate if its source
+        // belongs to the certified subgraph. Payload growth cannot.
+        if self.cycle_search.is_closed(src) {
+            self.cycle_search.invalidate();
+        }
         self.edge_counts[family] += 1;
         let mut copied = std::mem::take(&mut self.copied);
         copied.clear();
@@ -485,11 +512,26 @@ impl Solver<'_> {
             return;
         }
         self.cycle_tried.insert((src, dst));
-        self.cycle_search
-            .begin(self.parent.len(), dst, self.edges.rows[dst as usize].len);
-        while let Some(walk) = self.cycle_search.path.last_mut() {
+        let degree = self.edges.rows[dst as usize].len;
+        if degree == 0 || self.cycle_search.is_closed(dst) {
+            return;
+        }
+        self.cycle_search.begin(self.parent.len(), dst, degree);
+        // An unresolved child disqualifies all its active ancestors.
+        // Only this prefix of the stack lacks a proof. Independent
+        // siblings can still close on the way back up.
+        let mut unresolved = 0;
+        let mut budget = degree;
+        'search: while let Some(walk) = self.cycle_search.path.last_mut() {
             if walk.remaining == 0 {
+                let value = walk.value;
                 self.cycle_search.path.pop();
+                let depth = self.cycle_search.path.len();
+                if depth >= unresolved {
+                    self.cycle_search.certify(value);
+                } else {
+                    unresolved = depth;
+                }
                 continue;
             }
             walk.remaining -= 1;
@@ -506,13 +548,44 @@ impl Solver<'_> {
                 self.report.cycles += 1;
                 return;
             }
-            // No set changes until a cycle closes and this walk ends.
-            // Even a failed comparison is final for this walk.
-            if self.cycle_search.visit(target) && self.sets.full(target) == self.sets.full(src) {
+            if self.cycle_search.is_closed(target) {
+                continue;
+            }
+            let remaining = self.edges.rows[target as usize].len;
+            if remaining == 0 {
+                // Stamp leaves too. A later edge out of a leaf must
+                // invalidate every proof that depended on it.
+                self.cycle_search.certify(target);
+            } else if !self.cycle_search.visit(target) {
+                // A back edge or a previously unresolved subtree.
+                unresolved = self.cycle_search.path.len();
+            } else if self.sets.full(target) == self.sets.full(src) {
                 self.cycle_search.path.push(Walk {
                     value: target,
-                    remaining: self.edges.rows[target as usize].len,
+                    remaining,
                 });
+            } else if remaining <= budget {
+                // Equality stops here. A structural proof can still
+                // succeed before this row receives its pending delta.
+                // Bound extra reads by the starting row's width. Never
+                // mark a child visited through an ineligible path.
+                budget -= remaining;
+                for i in 0..remaining {
+                    let child = self.root(self.edges.targets(target)[i as usize]);
+                    self.report.cycle_visits += 1;
+                    if self.report.cycle_visits.is_multiple_of(1 << 16) && self.late() {
+                        return;
+                    }
+                    if self.edges.rows[child as usize].len == 0 {
+                        self.cycle_search.certify(child);
+                    } else if !self.cycle_search.is_closed(child) {
+                        unresolved = self.cycle_search.path.len();
+                        continue 'search;
+                    }
+                }
+                self.cycle_search.certify(target);
+            } else {
+                unresolved = self.cycle_search.path.len();
             }
         }
     }
@@ -615,6 +688,7 @@ impl Solver<'_> {
         } else {
             (keep, gone)
         };
+        self.cycle_search.invalidate();
         self.parent[gone as usize] = keep;
         // Each side still has to see what only the other side saw. What
         // neither saw is the news of the merged value.

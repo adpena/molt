@@ -115,7 +115,7 @@ An archive path imports `zipimport` through the ordinary import transaction
 (`importlib_import_module_impl` in `import_transaction.rs`) and returns
 `zipimporter(path)`. `machinery.py:598` was the compiler's only static edge to
 `zipimport`, so `zipimport` joins `_RUNTIME_IMPORT_SUPPORT_ROOT_MODULES`
-(`src/molt/cli/module_import_scanner.py:32`). The closure of an importing
+(`src/molt/cli/module_graph.py`). The closure of an importing
 program keeps the same module set as today.
 
 **`file_hook`** is a native function (`__name__` `path_hook_for_FileFinder`). It answers with
@@ -1390,7 +1390,7 @@ Donor program 6 waits for 34 of its 80 C modules (HF-1336). Its other imports re
 ### 15.9 Owner decisions
 
 **Approved contract sentences.** The owner approved each sentence below on 2026-12-29. No question is
-open. The rows change no contract yet: each lands with its slice. "Lines" are of
+open. Row 6 is in the contract since 2026-12-29. Each other row lands with its slice. "Lines" are of
 `docs/spec/areas/compat/contracts/import_system_contract.md` on this branch, then on `origin/main` at
 28d9b5ff19, unless the row names another file. `lane/native-typing-ast-3` has the text of this branch.
 0025 is `docs/spec/areas/core/0025_REPRODUCIBLE_AND_DETERMINISTIC_MODE.md`.
@@ -1470,9 +1470,9 @@ text.
   when a loader supplies the bytes itself. ZIP archives and loaders with their own `get_data` are that
   case. The digests of slice 3 serve it, and V1-15 keeps the work.
 
-**Text for the integrator. The ledger has no row that names `iter_modules` or `walk_packages`.**
+**Rows opened from this page on 2026-12-29.**
 
-New row, `pkgutil` and an absent directory:
+HF-1566, `pkgutil` and an absent directory:
 
 > `pkgutil.iter_modules(package.__path__)` and `pkgutil.walk_packages` give an empty list and no error
 > when the sources of a compiled package are not on the machine. CPython lists the modules. By reading,
@@ -1481,7 +1481,7 @@ New row, `pkgutil` and an absent directory:
 > `docs/design/foundation/import_native_default_finders.md`, 15.5. Close with `pkgutil_compiled_package`
 > on native and WASM, run where the sources are absent.
 
-New row, the modules of the program and `sys.path`:
+HF-1567, the modules of the program and `sys.path`:
 
 > `importlib.machinery.PathFinder.find_spec(name, sys.path)` is None for each compiled module of the
 > program, and `pkgutil.iter_modules()` lists none of them. CPython finds them through the directory of
@@ -1489,7 +1489,7 @@ New row, the modules of the program and `sys.path`:
 > roots, and `''` for the trusted tier. Next: `docs/design/foundation/import_native_default_finders.md`,
 > 15.5. Close with program 4 of 15.8.
 
-New row, modules that only a listing names:
+HF-1568, modules that only a listing names:
 
 > A program that imports the names it gets from `pkgutil.iter_modules` or `walk_packages` finds only
 > modules that the build linked for another reason. The closed-world rule links nothing for a computed
@@ -1498,7 +1498,7 @@ New row, modules that only a listing names:
 > Next: decide whether a listing of a package whose path the build proves is a demand for its modules.
 > Close with a package whose modules only a listing names.
 
-New row, `get_code` of the other loaders:
+HF-1569, `get_code` of the other loaders:
 
 > `get_code` of `NamespaceLoader`, `SourcelessFileLoader` and `zipimporter` returns a code object in
 > CPython. Their pinned bodies reach `compile` or `marshal`, which contract 0216 refuses. So the
@@ -1506,7 +1506,7 @@ New row, `get_code` of the other loaders:
 > run. Next: the refusal of `SourceLoader.get_code` for all of them, and an empty compiled body for
 > `NamespaceLoader`.
 
-New row, `_setup` writes into a module of the program:
+HF-1570, `_setup` writes into a module of the program:
 
 > A program that puts its own module in `sys.modules['math']` and then imports `importlib` finds a new
 > `__spec__` and `__loader__` on that module. CPython leaves it alone, because it runs `_setup` before
@@ -1514,7 +1514,8 @@ New row, `_setup` writes into a module of the program:
 > `_setup` in CPython, 2026-12-29. No Molt program was run. Next: the completion steps of
 > `docs/design/foundation/import_native_default_finders.md`, 15.4.
 
-Correction of HF-1407. Replace "CPython returns None there and finds site with the path finder." with:
+Correction of HF-1407, made on 2026-12-29. It replaced "CPython returns None there and finds site with
+the path finder." with:
 
 > `BuiltinImporter.find_spec('site')` is None in CPython. `FrozenImporter` finds `site` by default: it
 > is in `stdlib_modules` of `Python/frozen.c` on 3.12 to 3.15. Under `-X frozen_modules=off`,

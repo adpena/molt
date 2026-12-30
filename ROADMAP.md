@@ -53,8 +53,10 @@ owns the current work and evidence.
   Use independent CPython controls for mutation, exceptions, identity, lifetime
   and extension boundaries. Measure emitted code against the C reference.
   Carry the [same provider and argument facts](docs/design/discovery_value_flow.md#call-operands-and-provider-demand-hf-981-2026-12-27)
-  through import discovery, binding and emission. Check forwarded calls,
-  callbacks and edits against the linked program before removing a dependency.
+  through import discovery, binding and emission. [Expanded import names](docs/design/discovery_value_flow.md#wide-calls-and-expanded-import-names-hf-1445)
+  now survive forwarded packs. Resolve the other import arguments and
+  check forwarded calls, callbacks and edits against the linked program
+  before removing a dependency.
   See [whole-program type flow](docs/design/foundation/78_whole_program_type_flow.md)
   and [call anatomy](docs/design/foundation/call_anatomy.md).
 - **Switch the frontend once.** The [Rust pipeline](docs/design/rust_compiler_pipeline.md#the-switch-adopted-2026-12-23)

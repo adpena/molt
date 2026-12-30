@@ -150,6 +150,7 @@ impl Keys<'_, '_> {
             Kind::Names if object == solver.registry => 1,
             Kind::Names if object == solver.every_globals => 2,
             Kind::Names if object == solver.every_locals => 3,
+            Kind::Names if b != NONE => mix(&(self.frame(a), self.object(b))),
             Kind::Names => self.frame(a),
             Kind::Super => {
                 let parts = (self.value(a), self.value(b));
@@ -227,6 +228,8 @@ impl Keys<'_, '_> {
     fn derived(&mut self, row: Derived) -> u64 {
         use Derived as D;
         let parts = match row {
+            D::CodeResult(object) => (39u8, self.object(object), 0, 0),
+            D::Default(value) => (40, self.value(value), 0, 0),
             D::Receivers(object) => (10u8, self.object(object), 0, 0),
             D::Store(name) => (24, mix(&self.text(name)), 0, 0),
             D::Classes(object) => (11, self.object(object), 0, 0),
@@ -255,7 +258,9 @@ impl Keys<'_, '_> {
             D::Forwarded(object, name) => (30, self.object(object), mix(&self.text(name)), 0),
             D::PackHead(object) => (31, self.object(object), 0, 0),
             D::EmptyPack(object) => (32, self.object(object), 0, 0),
-            D::FirstArgument(arguments) => {
+            D::FirstArgument(arguments, _)
+            | D::FirstPositional(arguments)
+            | D::PositionalTail(arguments) => {
                 let mut hash = DefaultHasher::new();
                 for index in arguments.range() {
                     let (pass, value) = self.solver.arguments[index];
@@ -265,7 +270,12 @@ impl Keys<'_, '_> {
                     }
                     self.value(value).hash(&mut hash);
                 }
-                (33, hash.finish(), 0, 0)
+                let inputs = hash.finish();
+                match row {
+                    D::FirstArgument(_, name) => (33, inputs, mix(&self.text(name)), 0),
+                    D::FirstPositional(_) => (42, inputs, 0, 0),
+                    _ => (41, inputs, 0, 0),
+                }
             }
             D::Keywords(value) => (28, self.value(value), 0, 0),
             D::Entry(value) => (20, self.value(value), 0, 0),
