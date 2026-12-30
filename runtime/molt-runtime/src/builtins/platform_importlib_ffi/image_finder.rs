@@ -5,7 +5,7 @@
 //! files the build did not see. The finder keeps no state but its `path`.
 
 use super::path_finder::{
-    ImportRootFlavor, attribute, checked, current_directory, disk_finder, external_global,
+    ImportRootFlavor, attribute, checked, disk_finder, external_global,
     import_probe, import_root_is_absolute, is_none, namespace_spec, none_bits, set_attribute,
     truth,
 };
@@ -48,7 +48,10 @@ pub(crate) fn image_directory(
     if !relative {
         return Ok(None);
     }
-    let Some(current) = current_directory(py)? else {
+    // The pinned hook asks whether the path is a directory and takes each
+    // OSError for a no, on every version.
+    let current = checked(py, crate::molt_os_getcwd_attached_body(py.core_token()));
+    let Some(current) = import_probe(py, current, &[BuiltinExc::OSError])? else {
         return Ok(None);
     };
     let Some(current) = string_obj_to_owned(obj_from_bits(current.bits())) else {

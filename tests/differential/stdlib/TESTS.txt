@@ -1208,6 +1208,7 @@ tests/differential/stdlib/imghdr_version_gate.py
 tests/differential/stdlib/imp_import_state_functions.py
 tests/differential/stdlib/imp_pyc_constants.py
 tests/differential/stdlib/import_miss_in_denied_current_directory.py
+tests/differential/stdlib/import_miss_in_denied_relative_directory.py
 tests/differential/stdlib/import_missing_child_without_fs_read.py
 tests/differential/stdlib/import_spec_pep451.py
 tests/differential/stdlib/import_spec_shape.py

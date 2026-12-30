@@ -137,7 +137,7 @@ pub(crate) fn external_global<'a, 'py>(
 
 /// `os.getcwd()` for a `""` path entry; `None` when the directory is gone or,
 /// from 3.14, may not be read (`PathFinder._path_importer_cache`).
-pub(super) fn current_directory<'a, 'py>(
+fn current_directory<'a, 'py>(
     py: &'a PyToken<'py>,
 ) -> Result<Option<ExceptionValue<'a, 'py>>, u64> {
     let unreadable: &[BuiltinExc] = if crate::object::ops_sys::runtime_target_minor(py) >= 14 {
