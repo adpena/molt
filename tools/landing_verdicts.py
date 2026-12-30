@@ -13,6 +13,7 @@ import json
 import os
 import platform
 import re
+import subprocess
 from contextlib import contextmanager
 from collections.abc import (
     Callable,
@@ -42,6 +43,7 @@ from tools.molt_dev_policy import (
 from tools.molt_dev_try_run import TryPhase
 
 if TYPE_CHECKING:
+    from molt.file_locks import _FileLockHandle
     from tools.finding_status import RetiredTest
     from tools.landing_receipt import OwnerApproval
     from tools.molt_dev import Git
@@ -809,7 +811,72 @@ def independent_replay(
     )
 
 
-def _retire_parent(git: Git, root: Path, owner: Path) -> None:
+class BaseCheckoutState(StrEnum):
+    """A base checkout that Git is making or removing. Nothing reads it: the
+    first reader starts after the owner record names a finished checkout, and
+    the last has closed before the removal starts."""
+
+    ADDING = "adding"
+    REMOVING = "removing"
+
+
+def _change_worktrees(git: Git, slot: _FileLockHandle, *arguments: str) -> None:
+    """Run `git worktree` for a base slot. Git inherits the slot's lock, so
+    when the comparison is killed the slot stays held until Git exits too."""
+    from molt.process_environment import ProcessEnvironment
+    from tools.git_identity import immutable_git_environment
+    from tools.molt_dev_common import _COMMANDS
+
+    process = _COMMANDS.start_owned(
+        ["git", "-C", str(git.repo.absolute()), "worktree", *arguments],
+        cwd=git.repo,
+        env=ProcessEnvironment(immutable_git_environment(os.environ)),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        pass_fds=() if os.name == "nt" else (slot.file.fileno(),),
+    )
+    output, _ = process.communicate()
+    if process.returncode != 0:
+        raise DriverError(
+            f"git worktree {' '.join(arguments)} failed "
+            f"(exit {process.returncode}):\n{output.strip()}"
+        )
+
+
+def _finish_interrupted(
+    git: Git, slot: _FileLockHandle, root: Path, owner: Path
+) -> None:
+    """Remove what a killed `git worktree add` or `remove` left. Any part can
+    be missing: the tree, its `.git` file, or its registration."""
+    from molt.custody_layout import git_directories
+    from molt.exact_json import write_exact
+    from molt.file_deletion import delete_path
+    from tools.molt_dev_lanes import _worktrees
+
+    write_exact(owner, {BaseCheckoutState.REMOVING.value: str(root)})
+    removed, error = delete_path(root, owning_root=root.parent)
+    if not removed:
+        raise DriverError(f"cannot remove the interrupted base checkout: {error}")
+    if any(row.path == root for row in _worktrees(git)):
+        # Git locks a worktree while it makes it; the second force passes that.
+        _change_worktrees(git, slot, "remove", "--force", "--force", str(root))
+    # Git stopped before it named the tree. It lists no such registration, and
+    # its own prune keeps one that is still locked.
+    directories = git_directories(git.repo)
+    if directories is None:
+        raise DriverError(f"cannot resolve the Git directories of {git.repo}")
+    unnamed = directories[1] / "worktrees" / root.name
+    if unnamed.is_dir() and not (unnamed / "gitdir").exists():
+        removed, error = delete_path(unnamed, owning_root=unnamed.parent)
+        if not removed:
+            raise DriverError(f"cannot remove {unnamed}: {error}")
+    owner.unlink()
+
+
+def _retire_parent(git: Git, slot: _FileLockHandle, root: Path, owner: Path) -> None:
     """A dead controller releases its lock. Its readers can still be alive."""
     from molt.custody_layout import git_directories
     from molt.exact_json import read_exact, write_exact
@@ -818,6 +885,8 @@ def _retire_parent(git: Git, root: Path, owner: Path) -> None:
     from tools.molt_dev_lanes import _worktrees
 
     record = read_exact(owner, max_bytes=64 * 1024, label="base checkout owner")
+    if any(record == {state.value: str(root)} for state in BaseCheckoutState):
+        return _finish_interrupted(git, slot, root, owner)
     if not isinstance(record, dict) or record.get("root") != str(root):
         raise DriverError(f"unrecognized base checkout owner: {owner}")
     markers = record.get("markers")
@@ -855,9 +924,8 @@ def _retire_parent(git: Git, root: Path, owner: Path) -> None:
     ):
         raise DriverError(f"base checkout changed ownership: {root}")
     _assert_integration_source(type(git)(root), row.head)
-    # Never retry an interrupted registry mutation as if it were a test.
-    write_exact(owner, {"removing": str(root)})
-    git._run(["worktree", "remove", str(root)])
+    write_exact(owner, {BaseCheckoutState.REMOVING.value: str(root)})
+    _change_worktrees(git, slot, "remove", str(root))
     owner.unlink()
 
 
@@ -891,12 +959,14 @@ def parent_checkout(
             if root.resolve() != root:
                 raise DriverError(f"base checkout path is redirected: {root}")
             if os.path.lexists(owner):
-                _retire_parent(git, root, owner)
+                _retire_parent(git, lock, root, owner)
             if os.path.lexists(root):
                 raise DriverError(f"unowned base checkout: {root}")
             root.parent.mkdir(parents=True, exist_ok=True)
-            write_exact(owner, {"adding": str(root)}, exclusive=True)
-            git._run(["worktree", "add", "--detach", "--quiet", str(root), base])
+            write_exact(
+                owner, {BaseCheckoutState.ADDING.value: str(root)}, exclusive=True
+            )
+            _change_worktrees(git, lock, "add", "--detach", "--quiet", str(root), base)
             directories = git_directories(root)
             if not directories or directories[1] != paths.root.parents[1]:
                 raise DriverError(f"missing base checkout metadata: {root}")
@@ -921,7 +991,7 @@ def parent_checkout(
             try:
                 yield root
             finally:
-                _retire_parent(git, root, owner)
+                _retire_parent(git, lock, root, owner)
             return
         finally:
             _release_file_lock(lock)
