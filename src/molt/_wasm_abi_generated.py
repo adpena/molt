@@ -33801,6 +33801,7 @@ RUNTIME_EXECUTION_ABIS: dict[str, RuntimeExecutionAbi] = {
     'molt_importlib_frozen_importer_find_spec': RuntimeExecutionAbi('Attached', 'molt_importlib_frozen_importer_find_spec__molt_context_b975588d9db84349'),
     'molt_importlib_frozen_importer_type': RuntimeExecutionAbi('Attached', 'molt_importlib_frozen_importer_type__molt_context_b975588d9db84349'),
     'molt_importlib_image_finder_discover': RuntimeExecutionAbi('Attached', 'molt_importlib_image_finder_discover__molt_context_b975588d9db84349'),
+    'molt_importlib_image_finder_find_children': RuntimeExecutionAbi('Attached', 'molt_importlib_image_finder_find_children__molt_context_b975588d9db84349'),
     'molt_importlib_image_finder_find_spec': RuntimeExecutionAbi('Attached', 'molt_importlib_image_finder_find_spec__molt_context_b975588d9db84349'),
     'molt_importlib_image_finder_invalidate_caches': RuntimeExecutionAbi('Attached', 'molt_importlib_image_finder_invalidate_caches__molt_context_b975588d9db84349'),
     'molt_importlib_image_finder_iter_modules': RuntimeExecutionAbi('Attached', 'molt_importlib_image_finder_iter_modules__molt_context_b975588d9db84349'),

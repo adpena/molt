@@ -868,6 +868,7 @@ pub(crate) mod targets {
     pub(crate) use crate::molt_importlib_frozen_importer_create_module;
     pub(crate) use crate::molt_importlib_frozen_importer_find_spec;
     pub(crate) use crate::molt_importlib_image_finder_discover;
+    pub(crate) use crate::molt_importlib_image_finder_find_children;
     pub(crate) use crate::molt_importlib_image_finder_find_spec;
     pub(crate) use crate::molt_importlib_image_finder_invalidate_caches;
     pub(crate) use crate::molt_importlib_image_finder_iter_modules;

@@ -42,6 +42,19 @@ pub unsafe extern "C" fn molt_importlib_image_finder_discover(
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_importlib_image_finder_discover_attached_body(_py, finder, parent)
 }
+#[unsafe(export_name = "molt_importlib_image_finder_find_children__molt_context_b975588d9db84349")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_importlib_image_finder_find_children(
+    __context: u64,
+    finder: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_importlib_image_finder_find_children,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_importlib_image_finder_find_children_attached_body(_py, finder)
+}
 #[unsafe(export_name = "molt_importlib_image_finder_invalidate_caches__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_importlib_image_finder_invalidate_caches(

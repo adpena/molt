@@ -1073,8 +1073,8 @@ one each time. It keeps an entry whose finder is the image finder. The test is
   admitted extension beside compiled modules still loads.
 - `iter_modules(prefix='')` gives the rows of the directory and the real files that `find_spec` would
   find, each name once. The order is CPython's, which is by file name. `pkgutil` calls this function
-  because the finder has it (probed with a hook of my own). `discover` exists on 3.15 only, and gives
-  the specs of the same names.
+  because the finder has it (probed with a hook of my own). `discover` exists on 3.15 only. It is
+  the generator of the pinned `FileFinder`, which asks this finder for the same names.
 - The two agree by construction: one native function gives the names of a directory, and `find_spec`
   asks it for one name. On a machine without the directory, both give the rows alone. A refused read
   gives the rows alone too, as `FileFinder` treats an unreadable directory.

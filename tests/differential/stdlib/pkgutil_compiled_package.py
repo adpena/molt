@@ -27,9 +27,20 @@ print(sys.path_importer_cache[package.__path__[0]] is finder)
 
 if hasattr(machinery.PathFinder, "discover"):
     found = sorted(spec.name for spec in machinery.PathFinder.discover(package.__spec__))
+    # The finder gives an iterator, and its error comes with the first item.
+    specs = finder.discover(package.__spec__)
+    lazy = iter(specs) is specs and next(specs).name in found
+    unread = finder.discover(package.plain.__spec__)
+    try:
+        next(unread)
+    except ValueError as error:
+        lazy = lazy and str(error).endswith("is not a package module")
+    else:
+        lazy = False
 else:
     found = [package.__name__ + "." + name for name in ("__init__", "plain")]
-print(found)
+    lazy = True
+print(found, lazy)
 
 name = package.__name__ + ".plain"
 path = package.__path__

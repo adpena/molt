@@ -62,8 +62,9 @@ pub use find_spec::molt_importlib_find_spec;
 #[cfg(test)]
 pub(crate) use image_finder::{find_in_image, image_directory};
 pub use image_finder::{
-    molt_importlib_image_finder_discover, molt_importlib_image_finder_find_spec,
-    molt_importlib_image_finder_invalidate_caches, molt_importlib_image_finder_iter_modules,
+    molt_importlib_image_finder_discover, molt_importlib_image_finder_find_children,
+    molt_importlib_image_finder_find_spec, molt_importlib_image_finder_invalidate_caches,
+    molt_importlib_image_finder_iter_modules,
 };
 pub(crate) use import_transaction::{
     ImportlibImportMode, force_import, importlib_import_resolved_attempt,

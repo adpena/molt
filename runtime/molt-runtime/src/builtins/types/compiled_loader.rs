@@ -193,7 +193,7 @@ pub(crate) fn path_finder_class(py: &PyToken<'_>) -> u64 {
 /// has no such class. It is not a `FileFinder`: `pkgutil` would then list the
 /// disk. The bodies are in `platform_importlib_ffi/image_finder.rs`.
 pub(crate) fn image_finder_class(py: &PyToken<'_>) -> u64 {
-    let methods: [(crate::NameId, _, &[&[u8]]); 4] = [
+    let methods: [(crate::NameId, _, &[&[u8]]); 5] = [
         (
             crate::NameId::FindSpec,
             fn_ref!(molt_importlib_image_finder_find_spec),
@@ -215,7 +215,18 @@ pub(crate) fn image_finder_class(py: &PyToken<'_>) -> u64 {
             fn_ref!(molt_importlib_image_finder_discover),
             &[b"self", b"parent"],
         ),
+        (
+            crate::NameId::PrivateFindChildren,
+            fn_ref!(molt_importlib_image_finder_find_children),
+            &[b"self"],
+        ),
     ];
+    let of_discover = |name| {
+        matches!(
+            name,
+            crate::NameId::Discover | crate::NameId::PrivateFindChildren
+        )
+    };
     let has_discover = crate::object::ops_sys::runtime_target_minor(py) >= 15;
     let none = MoltObject::none().bits();
     init_cached_runtime_class_configured(
@@ -227,11 +238,12 @@ pub(crate) fn image_finder_class(py: &PyToken<'_>) -> u64 {
             loader_class_module(py, dict_ptr, crate::NameId::ImportlibMachinery)
                 && methods
                     .into_iter()
-                    .filter(|(name, ..)| has_discover || *name != crate::NameId::Discover)
+                    .filter(|&(name, ..)| has_discover || !of_discover(name))
                     .all(|(name, callable, arguments)| {
                         // The last argument of each optional one is None.
                         let optional = match name {
-                            crate::NameId::InvalidateCaches => &[][..],
+                            crate::NameId::InvalidateCaches
+                            | crate::NameId::PrivateFindChildren => &[][..],
                             _ => &[none][..],
                         };
                         let function = crate::builtins::methods::builtin_func_bits_with_signature(

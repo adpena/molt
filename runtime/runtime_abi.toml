@@ -12582,6 +12582,11 @@ runtime_roots = ["_frozen_importlib_external"]
 importer = { member = "discover", reached_by = ["sys.path_hooks", "sys.path_importer_cache", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
 
 [[runtime_callable]]
+name = "molt_importlib_image_finder_find_children"
+runtime_roots = ["_frozen_importlib_external"]
+importer = { member = "_find_children", reached_by = ["sys.path_hooks", "sys.path_importer_cache", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
+
+[[runtime_callable]]
 name = "molt_importlib_image_finder_find_spec"
 runtime_roots = ["_frozen_importlib_external"]
 importer = { member = "find_spec", reached_by = ["sys.path_hooks", "sys.path_importer_cache", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }

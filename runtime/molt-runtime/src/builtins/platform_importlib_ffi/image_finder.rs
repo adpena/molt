@@ -6,7 +6,7 @@
 
 use super::path_finder::{
     ImportRootFlavor, attribute, checked, disk_finder, external_global, import_probe,
-    import_root_is_absolute, is_none, namespace_spec, none_bits, set_attribute, truth,
+    import_root_is_absolute, is_none, namespace_spec, none_bits, set_attribute,
 };
 use super::*;
 use crate::BuiltinExc;
@@ -385,47 +385,28 @@ fn iter_modules(py: &PyToken<'_>, finder: u64, prefix: u64) -> Result<u64, u64> 
     owned_list(py, &found)
 }
 
-/// `FileFinder.discover(parent)`: the spec of each name in the directory.
+/// `FileFinder.discover(parent)`: the generator of the pinned class. It reads
+/// `_find_children` and `find_spec` of this finder.
 fn discover(py: &PyToken<'_>, finder: u64, parent: u64) -> Result<u64, u64> {
+    let class = external_global(py, crate::NameId::FileFinder)?;
+    let function = attribute(py, class.bits(), crate::NameId::Discover)?;
+    Ok(checked(py, unsafe {
+        call_callable2(py, function.bits(), finder, parent)
+    })?
+    .into_bits())
+}
+
+/// Each name that the directory of `finder` holds, once.
+fn find_children(py: &PyToken<'_>, finder: u64) -> Result<u64, u64> {
     let directory = directory_of(py, finder)?;
-    let prefix = if truth(py, parent)? {
-        let locations = attribute(py, parent, crate::NameId::SubmoduleSearchLocations)?;
-        if is_none(locations.bits()) {
-            let shown = crate::object::ops_format::format_obj_str_bytes(py, obj_from_bits(parent));
-            if exception_pending(py) {
-                return Err(none_bits());
-            }
-            return Err(raise_exception::<u64>(
-                py,
-                BuiltinExc::ValueError,
-                &format!(
-                    "{} is not a package module",
-                    String::from_utf8_lossy(&shown)
-                ),
-            ));
-        }
-        let name = attribute(py, parent, crate::NameId::Name)?;
-        format!("{}.", string_arg_from_bits(py, name.bits(), "module name")?)
-    } else {
-        String::new()
-    };
-    let Some(registry) = module_registry() else {
-        return owned_list(py, &[]);
-    };
     let mut seen = HashSet::new();
-    let mut found = Vec::new();
+    let mut names = Vec::new();
     for child in children(py, &directory)? {
-        if !seen.insert(child.name.clone()) {
-            continue;
-        }
-        let name =
-            ExceptionValue::adopt(py, alloc_str_bits(py, &format!("{prefix}{}", child.name))?);
-        let spec = find_in_image(py, registry, &directory, name.bits(), none_bits())?;
-        if !is_none(spec) {
-            found.push(ExceptionValue::adopt(py, spec));
+        if seen.insert(child.name.clone()) {
+            names.push(ExceptionValue::adopt(py, alloc_str_bits(py, &child.name)?));
         }
     }
-    owned_list(py, &found)
+    owned_list(py, &names)
 }
 
 pub(super) fn find_spec(
@@ -481,6 +462,15 @@ pub fn molt_importlib_image_finder_discover_attached_body(
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
         discover(py, finder, parent).unwrap_or_else(|error| error)
+    })
+}
+
+pub fn molt_importlib_image_finder_find_children_attached_body(
+    _py: &crate::PyToken<'_>,
+    finder: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, py, {
+        find_children(py, finder).unwrap_or_else(|error| error)
     })
 }
 
