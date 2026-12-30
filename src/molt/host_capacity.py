@@ -864,11 +864,16 @@ class HostBudget:
     available_bytes: int | None = None
     enforcement: MemoryEnforcement = MemoryEnforcement.GUARD
 
+    def uncommitted(self, held: Sequence[Lease]) -> int | None:
+        """The budget less what the ``held`` leases commit."""
+        budget = self.memory_bytes
+        if budget is None:
+            return None
+        return budget - sum(self._committed(lease, budget) for lease in held)
+
     def free_memory(self, held: Sequence[Lease]) -> int | None:
-        """What the ``held`` leases leave for one more."""
-        free = self.memory_bytes
-        if free is not None:
-            free -= sum(self._committed(lease, free) for lease in held)
+        """What the ``held`` leases leave for one more, also in the live sample."""
+        free = self.uncommitted(held)
         if self.available_bytes is None:
             return free
         # The live sample cannot see the part of a grant that is not used yet.
@@ -958,19 +963,26 @@ def admit(
         if free_memory is not None:
             share = waiting.memory_for(most)
             free_memory -= budget.grant(most, share, None) or share
-    least_memory = demand.memory_floor_bytes
+    squeezed = False
     if (
         budget.enforcement is MemoryEnforcement.CGROUP
         and work is HostWorkClass.TRY_RUN
         and any(peer.work is not HostWorkClass.TRY_RUN for peer in held)
     ):
         floor = top
-        share = demand.memory_for(top)
-        least_memory = budget.grant(top, share, None) or share
+        whole = budget.grant(top, demand.memory_for(top), None)
+        left = budget.uncommitted(held)
+        # Memory that no lease owns is the live sample's: it can lower this
+        # grant a little, as it does for a job alone.
+        squeezed = whole is not None and left is not None and left < whole
     cpus = min(top, free_cpus)
     if free_memory is not None:
         cpus = min(cpus, free_memory // unit)
-    if cpus < floor or (free_memory is not None and free_memory < least_memory):
+    if (
+        squeezed
+        or cpus < floor
+        or (free_memory is not None and free_memory < demand.memory_floor_bytes)
+    ):
         return Refusal(demand, free_cpus, free_memory, tuple(held))
     if budget.enforcement is MemoryEnforcement.GUARD and any(
         work.conflicts_with(peer.work) for peer in held

@@ -615,6 +615,10 @@ for a whole batch, and the try's run budget pays for the batch. If a try took
 what development work left, 1 free CPU could size a batch that asked for 6. The
 wait is bounded: no development work enters while the try waits, and each lease
 that is held ends. Alone, or beside another try, a try still starts smaller.
+"Full" is its CPUs and its whole grant, counted against the grants that are
+held. Memory that no lease owns can still lower the grant a little, as it does
+for a job alone. Otherwise two jobs of half the host would never fit: the live
+host is always somewhat smaller than its budget.
 
 A try has times with neither a ticket nor a lease: before its first batch and
 between its runs. A locked file in `development.places` keeps its room then.

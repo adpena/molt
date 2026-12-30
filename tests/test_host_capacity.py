@@ -789,6 +789,16 @@ def test_a_try_beside_development_work_gets_all_it_asked_for_or_waits() -> None:
     beside = tried([held(6, work.DEVELOPMENT)])
     assert _share(beside) == (6, 6 * _GIB_BYTES)
     assert isinstance(tried([held(7, work.DEVELOPMENT)]), host_capacity.Refusal)
+    # A grant above its part of the CPUs squeezes the try's memory alone.
+    wide = replace(held(1, work.DEVELOPMENT), limit_bytes=40 * _GIB_BYTES)
+    assert isinstance(tried([wide]), host_capacity.Refusal)
+    # Memory that no lease owns is not development work's: two halves fit.
+    live = replace(kernel, available_bytes=70 * _GIB_BYTES)
+    half = host_capacity.admit(
+        live, elastic, [held(6, work.DEVELOPMENT)], work=work.TRY_RUN
+    )
+    assert isinstance(half, host_capacity.Lease)
+    assert (half.cpus, half.limit_bytes) == (6, 34 * _GIB_BYTES)
     # Another try left less than it asked for: it takes that.
     assert _share(tried([held(7, work.TRY_RUN)])) == (5, 5 * _GIB_BYTES)
     # Its waiting ticket keeps the same room, not its smallest size.
