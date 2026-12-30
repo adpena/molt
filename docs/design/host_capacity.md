@@ -590,10 +590,11 @@ beside that leaf (`command_gate`). The kernel stops the command, and the
 writer and the guard live on. The receipt then names the memory stop of that
 command, as it does on a `guard` host. The rest is also the same: the
 executor's global stop ends the run as infrastructure, later cells do not run,
-and the worker's log names them. The run's result carries the peak in
-`memory_stop_bytes`. An older candidate brings its own guard, which makes no
-gate. Its command runs in `writer`, where the kernel stops the largest process
-alone, and only the run's result names the memory stop.
+and the worker's log names them. An older candidate brings its own guard, which
+makes no gate. Its command runs in `writer`, where the kernel stops the largest
+process alone, and the receipt can report a test failure. So the worker reads
+the lease's own count after each cell. A memory stop there ends the run as
+infrastructure, keeps the receipt, and logs the peak.
 
 **What the slice does not set.**
 

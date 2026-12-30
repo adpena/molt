@@ -5370,8 +5370,6 @@ def worker(record_path: Path) -> int:
                 "receipt": True,
             }
             if memory_stop is not None:
-                # Also for an older candidate, whose receipt names a signal.
-                result["memory_stop_bytes"] = memory_stop
                 print(
                     f"{cell}: memory stop: the kernel stopped its process tree at "
                     f"the lease's grant (peak {memory_stop} bytes)",
@@ -5411,6 +5409,11 @@ def worker(record_path: Path) -> int:
                 )
             copy_declared_evidence(receipt, Path(record["checkout"]), directory)
             cells.append(result)
+            if memory_stop is not None:
+                # An older candidate's guard makes no gate. The kernel then
+                # stops one process, and pytest reports a test failure.
+                status = TerminalStatus.INFRASTRUCTURE
+                break
             if (
                 "landing" in record
                 and TerminalStatus(receipt.get("status"))
