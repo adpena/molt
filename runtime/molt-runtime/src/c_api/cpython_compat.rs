@@ -15,7 +15,10 @@ pub(super) fn c_dict_pointer(py: &PyToken<'_>, dict: u64) -> Option<*mut u8> {
     c_dict_storage(py, crate::object::ops::dict_backing_bits(py, dict))
 }
 
-fn c_dict_storage(py: &PyToken<'_>, storage: Result<Option<u64>, ()>) -> Option<*mut u8> {
+pub(crate) fn c_dict_storage(
+    py: &PyToken<'_>,
+    storage: Result<Option<u64>, ()>,
+) -> Option<*mut u8> {
     match storage {
         Ok(Some(bits)) => obj_from_bits(bits).as_ptr(),
         Ok(None) => {

@@ -668,6 +668,13 @@ def render_runtime_fn_rs(data: dict) -> str:
             "            .ok()\n",
             "            .map(|index| Self::ALL[index])\n",
             "    }\n",
+            "\n    /// The entry whose callable has this `RuntimeCallable::key`.\n",
+            "    pub fn from_callable_key(key: u64) -> Option<Self> {\n",
+            "        RUNTIME_FN_ABIS\n",
+            "            .iter()\n",
+            "            .position(|abi| abi.callable.is_some_and(|facts| facts.key == key))\n",
+            "            .map(|index| Self::ALL[index])\n",
+            "    }\n",
             "\n    /// Admit a physical name supplied by the object linker.\n",
             "    pub fn from_linker_symbol(symbol: &str) -> Option<Self> {\n",
             "        let logical = symbol.strip_suffix(crate::runtime_callable_abi_generated::ATTACHED_EXECUTION_CONTEXT_ABI_SUFFIX).unwrap_or(symbol);\n",
@@ -1440,12 +1447,11 @@ def _python_builtin_global_callables(data: dict) -> list[dict]:
                 f"builtin {python_name!r} has invalid fixed positional metadata"
             )
         if spec.bind_kind == BuiltinBindingPolicy.CLINIC_NAMED and (
-            spec.params
-            or spec.vararg
+            spec.vararg
             or spec.varkw
             or spec.kwonly_params
             or spec.kw_defaults
-            or len(spec.defaults) > len(spec.pos_or_kw_params)
+            or len(spec.defaults) > len(spec.params) + len(spec.pos_or_kw_params)
         ):
             raise ValueError(
                 f"builtin {python_name!r} has invalid fixed named Clinic metadata"
@@ -1486,6 +1492,7 @@ def _python_builtin_global_callables(data: dict) -> list[dict]:
                 "python_name": python_name,
                 "python_module": spec.module,
                 "text_signature": spec.text_signature,
+                "text_signature_312": spec.text_signature_312,
                 "runtime_name": spec.runtime,
                 "arity": arity,
                 "posonly_params": list(spec.params),
@@ -1740,6 +1747,8 @@ def render_runtime_callables_rs(data: dict) -> str:
             "    pub(crate) public: crate::intrinsics::public_objects_generated::PublicObjectId,\n",
             "    pub(crate) callable: RuntimeCallable,\n",
             "    pub(crate) text_signature: Option<&'static str>,\n",
+            "    /// Set when every positional parameter is positional-only before 3.13.\n",
+            "    pub(crate) text_signature_312: Option<&'static str>,\n",
             "    pub(crate) runtime_name: &'static str,\n",
             "    pub(crate) arity: u64,\n",
             "    pub(crate) since_minor: i64,\n",
@@ -1769,6 +1778,7 @@ def render_runtime_callables_rs(data: dict) -> str:
                 + ",\n",
                 f"            callable: RuntimeCallable::{variants[entry['runtime_name']]},\n",
                 f"            text_signature: {_rust_optional_str(entry['text_signature'])},\n",
+                f"            text_signature_312: {_rust_optional_str(entry['text_signature_312'])},\n",
                 f'            runtime_name: "{entry["runtime_name"]}",\n',
                 f"            arity: {entry['arity']},\n",
                 f"            since_minor: {entry['since_minor']},\n",

@@ -193,10 +193,33 @@ fn bind_registry(mut ops: Vec<OpIR>, rows: &[wire::ProgramApplicationImport]) ->
     bound
 }
 
-fn build(
+/// The bodies of the texts, the operations that publish them and one report
+/// line for each call.
+#[derive(Default)]
+pub(super) struct CompiledTexts {
+    pub functions: Vec<FunctionIR>,
+    pub table: Vec<OpIR>,
+    pub report: Vec<String>,
+}
+
+fn code_slots(ops: &[OpIR]) -> usize {
+    ops.iter()
+        .filter(|op| op.kind == OpKind::CodeSlotSet)
+        .count()
+}
+
+/// The image already numbered every definition. A wire request reports
+/// only the slots it owns, before the compiler adds its text bodies.
+pub(super) enum EntrySlots<'a> {
+    Complete,
+    AddText(&'a [FunctionIR]),
+}
+
+pub(super) fn build(
     input: &wire::ProgramApplicationEntries,
     minor: TargetMinor,
     constants: Vec<OpIR>,
+    source_slots: EntrySlots<'_>,
 ) -> Result<Vec<FunctionIR>, String> {
     let slots =
         i64::try_from(input.code_slots).map_err(|_| "invalid application code-slot count")?;
@@ -243,6 +266,17 @@ fn build(
             )
         });
     }
+    let slots = match source_slots {
+        EntrySlots::Complete => slots,
+        EntrySlots::AddText(bodies) => bodies
+            .iter()
+            .map(|body| body.ops.as_slice())
+            .chain([constants.as_slice()])
+            .try_fold(slots, |total, ops| {
+                total.checked_add(i64::try_from(code_slots(ops)).ok()?)
+            })
+            .ok_or("too many code slots")?,
+    };
     let bootstrap = prefix(input, minor, slots);
     // Materialize the image once per interpreter. Keep the large object
     // construction stream in the bootstrap shared by every entry.
@@ -309,19 +343,36 @@ fn build(
     Ok(functions)
 }
 
+/// The entry bodies and the bodies of the texts.
+type PublishedEntries = (
+    Option<Vec<wire::ProgramInitializerBody>>,
+    Option<wire::ProgramTexts>,
+);
+
 impl super::OwnerSession {
     pub(super) fn publish_application_entries(
         &mut self,
         input: Option<&wire::ProgramApplicationEntries>,
         minor: TargetMinor,
-    ) -> Result<Option<Vec<wire::ProgramInitializerBody>>, String> {
-        let Some(input) = input else { return Ok(None) };
+    ) -> Result<PublishedEntries, String> {
+        let Some(input) = input else {
+            return Ok((None, None));
+        };
         if input.hold_for_link && !cfg!(feature = "native-backend") {
             return Err("this compiler cannot hold application entries for linking".into());
         }
+        let (constants, texts) = self.source_constants();
+        let mut functions = build(
+            input,
+            minor,
+            constants,
+            EntrySlots::AddText(&texts.functions),
+        )?;
+        let entries = functions.len();
+        functions.extend(texts.functions);
         let document = BackendIrDocument {
             ir: SimpleIR {
-                functions: build(input, minor, self.source_constants())?,
+                functions,
                 profile: None,
             },
             module_registry: None,
@@ -355,7 +406,16 @@ impl super::OwnerSession {
             )?);
         }
         self.held_application = input.hold_for_link.then_some(program);
-        Ok(Some(bodies))
+        // The daemon's log keeps the report without a request for diagnostics.
+        // The Python driver keeps a copy only when they are on.
+        for row in &texts.report {
+            eprintln!("MOLT_BACKEND: text {row}");
+        }
+        let texts = wire::ProgramTexts {
+            bodies: bodies.split_off(entries),
+            report: texts.report,
+        };
+        Ok((Some(bodies), Some(texts)))
     }
 }
 
@@ -391,7 +451,7 @@ mod tests {
     fn each_application_entry_matches_the_previous_operation_stream() {
         for (name, baseline) in baselines() {
             let minor = TargetMinor::from_minor(baseline.minor).unwrap();
-            let actual = build(&baseline.request, minor, Vec::new()).unwrap();
+            let actual = build(&baseline.request, minor, Vec::new(), EntrySlots::Complete).unwrap();
             assert_eq!(
                 rmp_serde::to_vec_named(&actual).unwrap(),
                 rmp_serde::to_vec_named(&baseline.functions).unwrap(),
@@ -414,6 +474,7 @@ mod tests {
         let old = session
             .publish_application_entries(Some(&baseline.request), minor)
             .unwrap()
+            .0
             .unwrap();
         for (published, mut original) in old.iter().zip(baseline.functions) {
             let (pairs, remainder) = published.assembly.as_bytes().as_chunks::<2>();
@@ -439,6 +500,7 @@ mod tests {
         let current = session
             .publish_application_entries(Some(&baseline.request), minor)
             .unwrap()
+            .0
             .unwrap();
         assert!(
             old.iter()
@@ -452,13 +514,59 @@ mod tests {
     }
 
     #[test]
+    fn text_slots_extend_partial_counts_once_and_refuse_overflow() {
+        let mut request = baselines().remove("named_full_spawn").unwrap().request;
+        let minor = TargetMinor::from_minor(14).unwrap();
+        let text = FunctionIR {
+            ops: vec![OpIR::new(OpKind::CodeSlotSet)],
+            ..Default::default()
+        };
+        let slots = |request: &wire::ProgramApplicationEntries, mode| {
+            build(request, minor, vec![OpIR::new(OpKind::CodeSlotSet)], mode).map(|functions| {
+                functions
+                    .into_iter()
+                    .flat_map(|f| f.ops)
+                    .find(|op| op.kind == OpKind::CodeSlotsInit)
+                    .unwrap()
+                    .value
+                    .unwrap()
+            })
+        };
+        request.code_slots = 7;
+        let texts = [text];
+        assert_eq!(slots(&request, EntrySlots::Complete).unwrap(), 7);
+        assert_eq!(slots(&request, EntrySlots::AddText(&texts)).unwrap(), 9);
+        request.code_slots = i64::MAX as u64;
+        assert_eq!(
+            slots(&request, EntrySlots::AddText(&texts)).unwrap_err(),
+            "too many code slots"
+        );
+    }
+
+    #[test]
     fn mismatched_registry_and_source_dispatch_cannot_be_published() {
         let mut cases = baselines();
         let mut source = cases.remove("source_named").unwrap().request;
         source.registry_imports = cases.remove("script").unwrap().request.registry_imports;
-        assert!(build(&source, TargetMinor::from_minor(13).unwrap(), Vec::new()).is_err());
+        assert!(
+            build(
+                &source,
+                TargetMinor::from_minor(13).unwrap(),
+                Vec::new(),
+                EntrySlots::Complete
+            )
+            .is_err()
+        );
         let mut compiled = cases.remove("named_full_spawn").unwrap().request;
         compiled.registry_imports[0].symbol = "different_provider".into();
-        assert!(build(&compiled, TargetMinor::from_minor(14).unwrap(), Vec::new()).is_err());
+        assert!(
+            build(
+                &compiled,
+                TargetMinor::from_minor(14).unwrap(),
+                Vec::new(),
+                EntrySlots::Complete
+            )
+            .is_err()
+        );
     }
 }

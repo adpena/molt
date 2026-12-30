@@ -364,7 +364,7 @@ fn attached_list_init_self_alias_respects_target_and_iterator_custody() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     let observations = crate::with_gil_entry_nopanic!(py, {
         let state = crate::runtime_state(py);
-        let saved = *state.sys_version_info.lock().unwrap();
+        let saved = state.sys_version_info.get();
         let class = list_class(py, None);
         for (name, callback) in [
             (b"__iter__".as_slice(), list_init_alias_iter as *const ()),
@@ -387,14 +387,15 @@ fn attached_list_init_self_alias_respects_target_and_iterator_custody() {
         let int = |n| MoltObject::from_int(n).bits();
         let mut observations = Vec::new();
         for minor in [12, 13, 14, 15] {
-            *state.sys_version_info.lock().unwrap() =
-                Some(molt_obj_model::python_version::PythonVersionInfo {
+            state.sys_version_info.replace(Some(
+                molt_obj_model::python_version::PythonVersionInfo {
                     major: 3,
                     minor,
                     micro: 0,
                     releaselevel: molt_obj_model::python_version::PythonReleaseLevel::Final,
                     serial: 0,
-                });
+                },
+            ));
             for (exact, alias, fail) in [
                 (true, true, false),
                 (false, true, false),
@@ -445,7 +446,7 @@ fn attached_list_init_self_alias_respects_target_and_iterator_custody() {
             }
         }
         dec_ref_bits(py, class);
-        *state.sys_version_info.lock().unwrap() = saved;
+        state.sys_version_info.replace(saved);
         observations
     });
     for (case, observed, expected) in observations {

@@ -197,7 +197,7 @@ static SYS_INIT_RUNS: TestCounter = TestCounter::new(0);
 static CYCLE_OBSERVED_PARTIAL: TestCounter = TestCounter::new(0);
 static EXT_FAIL_RUNS: TestCounter = TestCounter::new(0);
 
-fn publish_test_module(name: &str, supplied_spec: Option<u64>) -> u64 {
+fn publish_test_module(name: &str) -> u64 {
     crate::with_gil_entry_nopanic!(_py, {
         let name_ptr = alloc_string(_py, name.as_bytes());
         assert!(!name_ptr.is_null());
@@ -215,26 +215,15 @@ fn publish_test_module(name: &str, supplied_spec: Option<u64>) -> u64 {
         if !is_none_bits(set_bits) {
             dec_ref_bits(_py, set_bits);
         }
-        use crate::builtins::exceptions::ExceptionValue;
-        // Model one compiler metadata admission. A supplied private-body
-        // spec must be selected here, before the one-shot runpy projection.
-        let spec = match supplied_spec {
-            Some(spec) => ExceptionValue::pin(_py, spec),
-            None => ExceptionValue::adopt(
-                _py,
-                crate::builtins::types::alloc_module_spec(
-                    _py,
-                    name_bits,
-                    none_bits(),
-                    none_bits(),
-                    MoltObject::from_bool(false).bits(),
-                )
-                .expect("fixture uses actual runtime ModuleSpec producer"),
-            ),
-        };
-        molt_module_initialization_spec_attached_body(_py, module_bits, spec.bits());
+        // The first step of a compiled body in its frame.
+        if let Some(body) = InitializingBody::current(_py)
+            && body.registry.name_of(body.id) == name
+        {
+            let namespace =
+                unsafe { crate::module_dict_bits(obj_from_bits(module_bits).as_ptr().unwrap()) };
+            assert_eq!(body.publish_metadata(_py, namespace), Ok(()));
+        }
         assert!(!exception_pending(_py));
-        drop(spec);
         dec_ref_bits(_py, name_bits);
         module_bits
     })
@@ -269,7 +258,6 @@ extern "C" fn init_test_sys(__context: u64) -> u64 {
     }
 }
 
-static PRIVATE_BODY_SPEC: AtomicU64 = AtomicU64::new(0);
 static PRIVATE_SELF_IMPORT: AtomicU64 = AtomicU64::new(0);
 static PRIVATE_SELF_RESULT: AtomicU64 = AtomicU64::new(0);
 
@@ -286,7 +274,7 @@ impl Drop for PrivateSelfScope<'_, '_> {
 
 extern "C" fn init_g4_zz_fixed(__context: u64) -> u64 {
     let py = unsafe { crate::PyToken::from_attached_context(__context) };
-    let bits = publish_test_module("g4_zz_fixed", None);
+    let bits = publish_test_module("g4_zz_fixed");
     dec_ref_bits(py, bits);
     0
 }
@@ -302,9 +290,7 @@ extern "C" fn init_g4_src(__context: u64) -> u64 {
     INIT_RUNS.fetch_add(1, Ordering::SeqCst);
     {
         let _py = __py;
-        let spec = PRIVATE_BODY_SPEC.load(Ordering::SeqCst);
-        let supplied_spec = (spec != 0 && executing_private_body(_py, "g4_src")).then_some(spec);
-        let bits = publish_test_module("g4_src", supplied_spec);
+        let bits = publish_test_module("g4_src");
         if PRIVATE_SELF_IMPORT.load(Ordering::SeqCst) != 0 && executing_private_body(_py, "g4_src")
         {
             let imported = module_ensure(_py, test_registry_id("g4_src"));
@@ -359,7 +345,7 @@ extern "C" fn init_g4_pkg(__context: u64) -> u64 {
     );
     let __py = unsafe { crate::PyToken::from_attached_context(__context) };
 
-    let bits = publish_test_module("g4_pkg", None);
+    let bits = publish_test_module("g4_pkg");
     {
         let _py = __py;
         let replacement = PARENT_CHILD_OVERRIDE.load(Ordering::Relaxed);
@@ -390,7 +376,7 @@ extern "C" fn init_g4_pkg_sub(__context: u64) -> u64 {
         // Parent-first must have completed g4_pkg before this body runs.
         assert!(publication_for_test(_py, "g4_pkg").is_some());
     };
-    let bits = publish_test_module("g4_pkg.sub", None);
+    let bits = publish_test_module("g4_pkg.sub");
     {
         let _py = __py;
         dec_ref_bits(_py, bits);
@@ -406,7 +392,7 @@ extern "C" fn init_g4_target(__context: u64) -> u64 {
     );
     let __py = unsafe { crate::PyToken::from_attached_context(__context) };
 
-    let bits = publish_test_module("g4_target", None);
+    let bits = publish_test_module("g4_target");
     {
         let _py = __py;
         dec_ref_bits(_py, bits);
@@ -422,7 +408,7 @@ extern "C" fn init_g4_tomb(__context: u64) -> u64 {
     );
     let __py = unsafe { crate::PyToken::from_attached_context(__context) };
 
-    let bits = publish_test_module("g4_tomb", None);
+    let bits = publish_test_module("g4_tomb");
     {
         let _py = __py;
         dec_ref_bits(_py, bits);
@@ -438,7 +424,7 @@ extern "C" fn init_g4_tomb_ext(__context: u64) -> u64 {
     );
     let __py = unsafe { crate::PyToken::from_attached_context(__context) };
 
-    let bits = publish_test_module("g4_tomb_ext", None);
+    let bits = publish_test_module("g4_tomb_ext");
     {
         let _py = __py;
         dec_ref_bits(_py, bits);
@@ -454,7 +440,7 @@ extern "C" fn init_g4_cycle_a(__context: u64) -> u64 {
     );
     let __py = unsafe { crate::PyToken::from_attached_context(__context) };
 
-    let bits = publish_test_module("g4_cycle_a", None);
+    let bits = publish_test_module("g4_cycle_a");
     {
         let _py = __py;
         dec_ref_bits(_py, bits);
@@ -474,7 +460,7 @@ extern "C" fn init_g4_cycle_b(__context: u64) -> u64 {
     );
     let __py = unsafe { crate::PyToken::from_attached_context(__context) };
 
-    let bits = publish_test_module("g4_cycle_b", None);
+    let bits = publish_test_module("g4_cycle_b");
     {
         let _py = __py;
         dec_ref_bits(_py, bits);
@@ -1113,7 +1099,7 @@ fn python_busy_reobservation_retires_old_value_under_first_execution_lock() {
 }
 
 #[test]
-fn deadlock_exception_payload_projects_one_internal_runtime_error_identity() {
+fn deadlock_exception_is_one_internal_runtime_error() {
     use crate::builtins::exceptions::ExceptionValue;
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
@@ -1123,24 +1109,6 @@ fn deadlock_exception_payload_projects_one_internal_runtime_error_identity() {
         assert_ne!(class, 0);
         let base = crate::builtins::exceptions::exception_class_bits(py, BuiltinExc::RuntimeError);
         assert!(crate::issubclass_bits(class, base));
-        let name = ExceptionValue::adopt(
-            py,
-            crate::dynamic_attr_name_bits(py, b"_DeadlockError").unwrap(),
-        );
-        for _ in 0..2 {
-            let payload = ExceptionValue::adopt(
-                py,
-                crate::builtins::platform::molt_importlib_frozen_payload_attached_body(py),
-            );
-            assert!(!exception_pending(py));
-            assert_eq!(
-                unsafe {
-                    crate::dict_get_in_place(py, crate::ptr_from_bits(payload.bits()), name.bits())
-                }
-                .unwrap(),
-                Some(class)
-            );
-        }
         let key = ExceptionValue::adopt(
             py,
             crate::dynamic_attr_name_bits(py, b"__module__").unwrap(),
@@ -1443,7 +1411,7 @@ extern "C" fn init_g4_z_recursive(__context: u64) -> u64 {
     let __py = unsafe { crate::PyToken::from_attached_context(__context) };
 
     let generation = RECURSIVE_RUNS.fetch_add(1, Ordering::SeqCst) + 1;
-    let original = publish_test_module("g4_z_recursive", None);
+    let original = publish_test_module("g4_z_recursive");
     {
         let py = __py;
         let mode = RECURSIVE_MODE.load(Ordering::SeqCst);
@@ -1553,7 +1521,7 @@ extern "C" fn init_g4_z_success_mutation(__context: u64) -> u64 {
     );
     let __py = unsafe { crate::PyToken::from_attached_context(__context) };
 
-    let original = publish_test_module("g4_z_success_mutation", None);
+    let original = publish_test_module("g4_z_success_mutation");
     {
         let py = __py;
         let dictionary = module_dictionary(py).unwrap();
@@ -1594,7 +1562,7 @@ extern "C" fn init_test_io(__context: u64) -> u64 {
     );
     let __py = unsafe { crate::PyToken::from_attached_context(__context) };
 
-    let module = publish_test_module("_io", None);
+    let module = publish_test_module("_io");
     {
         let py = __py;
         dec_ref_bits(py, module);
@@ -1759,7 +1727,7 @@ fn synthetic_initializer_scope_restores_cache_and_row_after_unwind() {
     install_test_registry();
     crate::with_gil_entry_nopanic!(py, {
         let _outer = ModuleTestRestore::capture(py, "g4_src");
-        let module = publish_test_module("g4_src", None);
+        let module = publish_test_module("g4_src");
         let _module_owner = crate::PtrDropGuard::new(py, obj_from_bits(module).as_ptr().unwrap());
         let index = test_registry_id("g4_src") as usize;
         let table = module_table(py).unwrap();
@@ -2027,7 +1995,10 @@ fn explicit_private_body_self_import_reads_public_missing_present_and_none() {
             }
             let before = INIT_RUNS.load(Ordering::SeqCst);
             PRIVATE_SELF_IMPORT.store(1, Ordering::SeqCst);
-            let loader = crate::builtins::types::molt_importlib_compiled_loader_attached_body(py);
+            let loader = crate::state::cache::retain_cached_result(
+                py,
+                crate::builtins::types::compiled_loader_singleton(py),
+            );
             let outcome =
                 crate::builtins::types::molt_importlib_compiled_loader_exec_module_attached_body(
                     py, loader, target,
@@ -2082,7 +2053,10 @@ fn compiled_load_module_preseeds_exact_namespace_under_ordinary_owner() {
         let _self_scope = PrivateSelfScope(py);
         remove_for_test(py, "g4_src");
         let name = crate::dynamic_attr_name_bits(py, b"g4_src").unwrap();
-        let loader = crate::builtins::types::molt_importlib_compiled_loader_attached_body(py);
+        let loader = crate::state::cache::retain_cached_result(
+            py,
+            crate::builtins::types::compiled_loader_singleton(py),
+        );
         let before = INIT_RUNS.load(Ordering::SeqCst);
         PRIVATE_SELF_IMPORT.store(1, Ordering::SeqCst);
         let loaded =
@@ -2133,24 +2107,6 @@ fn private_script_and_runpy_cached_projection_preserve_versioned_init_globals() 
     install_test_registry();
     crate::with_gil_entry_nopanic!(py, {
         let cached = crate::dynamic_attr_name_bits(py, b"__cached__").unwrap();
-        let spec = ExceptionValue::adopt(py, unsafe {
-            crate::call_callable0(py, crate::builtins::types::simplenamespace_class(py))
-        });
-        for (name, value) in [
-            (b"cached".as_slice(), MoltObject::from_int(431).bits()),
-            (b"loader".as_slice(), none_bits()),
-        ] {
-            let key = crate::dynamic_attr_name_bits(py, name).unwrap();
-            crate::builtins::attributes::mutate_attr_name(
-                py,
-                spec.bits(),
-                key,
-                crate::builtins::attr::DescriptorMutation::Set(value),
-                molt_cpython_abi::hooks::AttributeMutation::Normal,
-            )
-            .unwrap();
-            dec_ref_bits(py, key);
-        }
         let initial = ExceptionValue::adopt(
             py,
             MoltObject::from_ptr(crate::alloc_dict_with_pairs(
@@ -2159,10 +2115,6 @@ fn private_script_and_runpy_cached_projection_preserve_versioned_init_globals() 
             ))
             .bits(),
         );
-        let _spec_scope = std::mem::DropGuard::new((), |()| {
-            PRIVATE_BODY_SPEC.store(0, Ordering::SeqCst);
-        });
-        PRIVATE_BODY_SPEC.store(spec.bits(), Ordering::SeqCst);
         for minor in 12..=15 {
             transaction.with_target_python_minor(py, minor, || {
                 for script in [false, true] {
@@ -2187,12 +2139,8 @@ fn private_script_and_runpy_cached_projection_preserve_versioned_init_globals() 
                     let observed_spec =
                         crate::builtins::attributes::get_attr_name(py, module.bits(), spec_key)
                             .unwrap();
-                    assert_eq!(
-                        observed_spec,
-                        if script { none_bits() } else { spec.bits() },
-                        "the actual body admits its selected spec exactly once"
-                    );
-                    dec_ref_bits(py, observed_spec);
+                    let observed_spec = ExceptionValue::adopt(py, observed_spec);
+                    assert_eq!(is_none_bits(observed_spec.bits()), script);
                     dec_ref_bits(py, spec_key);
                     let value =
                         crate::builtins::attributes::get_attr_name(py, module.bits(), cached)
@@ -2202,7 +2150,15 @@ fn private_script_and_runpy_cached_projection_preserve_versioned_init_globals() 
                     } else if script {
                         none_bits()
                     } else {
-                        MoltObject::from_int(431).bits()
+                        let cached = crate::dynamic_attr_name_bits(py, b"cached").unwrap();
+                        let read = crate::builtins::attributes::get_attr_name(
+                            py,
+                            observed_spec.bits(),
+                            cached,
+                        )
+                        .unwrap();
+                        dec_ref_bits(py, cached);
+                        ExceptionValue::adopt(py, read).bits()
                     };
                     assert_eq!(value, expected, "minor={minor} script={script}");
                     dec_ref_bits(py, value);
@@ -2258,8 +2214,6 @@ fn explicit_spec_producer_owns_original_through_snapshot_and_metadata_replacemen
         let id = test_registry_id("g4_src");
         let index = id as usize;
         let table = module_table(py).unwrap();
-        let spec =
-            unsafe { crate::call_callable0(py, crate::builtins::types::simplenamespace_class(py)) };
         let replacement =
             unsafe { crate::call_callable0(py, crate::builtins::types::simplenamespace_class(py)) };
         let key = crate::dynamic_attr_name_bits(py, b"__spec__").unwrap();
@@ -2271,12 +2225,15 @@ fn explicit_spec_producer_owns_original_through_snapshot_and_metadata_replacemen
             "generic attribute spelling cannot acquire compiler provenance"
         );
         let _context = InitializerContext::enter(py, id, InitializerKind::Import);
-        molt_module_initialization_spec_attached_body(py, module, spec);
+        let namespace = unsafe { crate::module_dict_bits(obj_from_bits(module).as_ptr().unwrap()) };
+        InitializingBody::current(py)
+            .unwrap()
+            .publish_metadata(py, namespace)
+            .unwrap();
         assert!(!exception_pending(py));
-        assert_eq!(
-            table.initialization().specs[index].load(Ordering::Acquire),
-            spec
-        );
+        let spec = table.initialization().specs[index].load(Ordering::Acquire);
+        assert_ne!(spec, replacement);
+        inc_ref_bits(py, spec);
         assert_eq!(
             crate::builtins::platform::spec_is_initializing(py, spec, ModuleImportPolicy::Python),
             Ok(true)
@@ -2601,7 +2558,7 @@ fn sys_bootstrap_exposes_existing_dictionary_without_replay() {
     crate::with_gil_entry_nopanic!(py, {
         let _restore = ModuleTestRestore::capture(py, "g4_src");
         let before = module_dictionary(py).unwrap();
-        let module = publish_test_module("g4_src", None);
+        let module = publish_test_module("g4_src");
         let sys_name = crate::dynamic_attr_name_bits(py, b"sys").unwrap();
         let sys = crate::molt_module_new_attached_body(py, sys_name);
         publish_interpreter_sys_for_test(py, sys);
@@ -2838,7 +2795,7 @@ fn extension_publication_retires_ready_owner_and_preserves_foreign_custody() {
     crate::with_gil_entry_nopanic!(py, {
         let _g4_src_restore = ModuleTestRestore::capture(py, "g4_src");
         remove_for_test(py, "sys");
-        let sys = publish_test_module("sys", None);
+        let sys = publish_test_module("sys");
         let id = test_registry_id("g4_src");
         let table = module_table(py).unwrap();
         let idx = id as usize;
@@ -2932,7 +2889,7 @@ fn import_outcome_registered_cache_refresh_preserves_initializer_custody() {
             inc_ref_bits(py, bits);
         }
         remove_for_test(py, "sys");
-        let sys = publish_test_module("sys", None);
+        let sys = publish_test_module("sys");
         let modules_bits = crate::builtins::modules::sys_modules_dict_bits(py, sys).unwrap();
         let modules = obj_from_bits(modules_bits).as_ptr().unwrap();
         let _modules_owner = crate::PtrDropGuard::new(py, modules);
@@ -2945,7 +2902,7 @@ fn import_outcome_registered_cache_refresh_preserves_initializer_custody() {
         let table = module_table(py).unwrap();
         table.initialization().states[id as usize]
             .store(ModuleLifecycleState::Uninit, Ordering::Release);
-        let previous = publish_test_module("g4_src", None);
+        let previous = publish_test_module("g4_src");
         assert!(unsafe {
             crate::object::ops::dict_del_in_place(py, modules, name).expect("operation succeeds")
         });
@@ -3205,7 +3162,7 @@ fn builtin_bootstrap_lookup_is_exact_namespace_and_execution_owned() {
         let idx = builtins_id as usize;
         remove_for_test(_py, "builtins");
         assert!(!exception_pending(_py));
-        let builtins_bits = publish_test_module("builtins", None);
+        let builtins_bits = publish_test_module("builtins");
         let builtins_ptr = obj_from_bits(builtins_bits).as_ptr().expect("builtins");
         // A same-named module is still a distinct namespace: spelling is
         // not sufficient to obtain bootstrap execution privileges.
@@ -3450,7 +3407,7 @@ fn builtin_bootstrap_lookup_is_exact_namespace_and_execution_owned() {
 fn assert_g4_ensure_state_machine_transitions(public_cache: bool) {
     crate::with_gil_entry_nopanic!(_py, {
         let _ = crate::molt_exception_clear_attached_body(_py);
-        let sys = public_cache.then(|| publish_test_module("sys", None));
+        let sys = public_cache.then(|| publish_test_module("sys"));
         let modules_bits = module_dictionary(_py).unwrap();
         inc_ref_bits(_py, modules_bits);
         let modules = Some(crate::ptr_from_bits(modules_bits));

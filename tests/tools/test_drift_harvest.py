@@ -9,6 +9,7 @@ commits are SUPERSEDED (prunable); clean+old WITH unique commits is SIGNAL
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Literal
 
@@ -366,67 +367,9 @@ def test_classify_keeps_the_queue_sandbox_on_every_volume(
     assert not dh.gate(rows, 1_000_000.0, max_worktrees=2, max_signal_age_hours=1.0)
 
 
-def test_prune_releases_a_landed_slot_and_removes_other_worktrees(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """A slot keeps its path, detached at origin/main, so its Cargo target and
-    environment stay warm (HF-491); any other superseded worktree goes."""
+def _harvest_repository(tmp_path: Path) -> Path:
     main = tmp_path / "molt-src"
-    slot = tmp_path / "worktrees" / "slot-04"
-    stray = tmp_path / "worktrees" / "wt-stray"
-    for path in (main, slot, stray):
-        path.mkdir(parents=True)
-    wts = [_reg(main, "main"), _reg(slot, "design/x"), _reg(stray, "perf/y")]
-    calls: list[tuple[list[str], Path]] = []
-
-    class _R:
-        returncode = 0
-        stdout = ""
-        stderr = ""
-
-    def fake_git(args: list[str], cwd: Path) -> _R:
-        calls.append((args, Path(cwd)))
-        return _R()
-
-    monkeypatch.setattr(dh, "_git", fake_git)
-    monkeypatch.setattr(dh, "_worktrees", lambda _root: wts)
-    scratch = tmp_path / "scratch"
-    scratch.mkdir()
-    live_payload = scratch / "postsubmit"
-    live_payload.write_bytes(b"current proof input")
-    monkeypatch.setattr("molt.dx.scratch_root", lambda _path: scratch)
-    monkeypatch.setattr(
-        dh.lane_maturity, "complete_worktree_lanes_fail_open", lambda **_kw: None
-    )
-
-    class _Retirement:
-        def __enter__(self) -> Callable[[], None]:
-            return lambda: None
-
-        def __exit__(self, *_exc: object) -> bool:
-            return False
-
-    monkeypatch.setattr(dh, "prepare_checkout_retirement", lambda _path: _Retirement())
-    rows = [
-        Worktree(_reg(slot, "design/x"), S.SUPERSEDED, dirty=0),
-        Worktree(_reg(stray, "perf/y"), S.SUPERSEDED, dirty=0),
-        # Kept: live work, and unlanded commits.
-        Worktree(_reg("/fresh", "f"), S.FRESH, dirty=1),
-        Worktree(_reg("/signal", "s"), S.SIGNAL, dirty=0, uniq=3),
-    ]
-    assert dh.prune(main, rows) == (2, 2)
-    assert (["switch", "--quiet", "--detach", "origin/main"], slot) in calls
-    assert (["worktree", "remove", str(stray)], main) in calls
-    assert live_payload.read_bytes() == b"current proof input"
-    removed = {args[2] for args, _ in calls if args[:2] == ["worktree", "remove"]}
-    assert removed == {str(stray)}
-
-
-def test_landed_lane_with_idle_edits_requires_recall(tmp_path: Path) -> None:
-    """A four-day-old edit is neither active work nor safe to prune."""
-    main = tmp_path / "main"
     main.mkdir()
-    lane = tmp_path / "checkout"
     for args in (
         ["init", "-b", "main"],
         [
@@ -440,9 +383,51 @@ def test_landed_lane_with_idle_edits_requires_recall(tmp_path: Path) -> None:
             "base",
         ],
         ["update-ref", "refs/remotes/origin/main", "HEAD"],
-        ["worktree", "add", "-b", "lane/landed", str(lane)],
     ):
         dh._git(args, main).check_returncode()
+    return main
+
+
+def test_prune_releases_a_landed_slot_and_removes_other_worktrees(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A slot keeps its path, detached at origin/main, so its Cargo target and
+    environment stay warm (HF-491); any other superseded worktree goes."""
+    main = _harvest_repository(tmp_path)
+    slot, stray = (tmp_path / "worktrees" / name for name in ("slot-04", "wt-stray"))
+    for path, branch in ((slot, "design/x"), (stray, "perf/y")):
+        dh._git(["worktree", "add", "-b", branch, str(path)], main).check_returncode()
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    live_payload = scratch / "postsubmit"
+    live_payload.write_bytes(b"current proof input")
+    monkeypatch.setattr("molt.dx.scratch_root", lambda _path, *_: scratch)
+    monkeypatch.setattr(
+        dh.lane_maturity, "complete_worktree_lanes_fail_open", lambda **_kw: None
+    )
+
+    monkeypatch.setattr(
+        dh, "prepare_checkout_retirement", lambda _path: nullcontext(lambda: None)
+    )
+    rows = [
+        Worktree(w, S.SUPERSEDED, dirty=0)
+        for w in dh._worktrees(main)
+        if w.path != main
+    ]
+    assert dh.prune(main, rows) == (2, 2)
+    remaining = [w for w in dh._worktrees(main) if w.path != main]
+    assert len(remaining) == 1 and remaining[0].path == slot and remaining[0].detached
+    assert not stray.exists()
+    assert live_payload.read_bytes() == b"current proof input"
+
+
+def test_landed_lane_with_idle_edits_requires_recall(tmp_path: Path) -> None:
+    """A four-day-old edit is neither active work nor safe to prune."""
+    main = _harvest_repository(tmp_path)
+    lane = tmp_path / "checkout"
+    dh._git(
+        ["worktree", "add", "-b", "lane/landed", str(lane)], main
+    ).check_returncode()
     edits = lane / "new files"
     edits.mkdir()
     changed = edits / "draft"
@@ -456,3 +441,26 @@ def test_landed_lane_with_idle_edits_requires_recall(tmp_path: Path) -> None:
     assert len(issues) == 1
     for fact in ("IDLE", "96", "lane/landed", str(lane), "dirty=1", "uniq=0"):
         assert fact in issues[0]
+
+    # A holder can disappear between the inventory and retirement.
+    stale = Worktree(_reg(tmp_path / "gone"), S.STALE)
+    old = Worktree(row.registration, S.SUPERSEDED)
+    dh._git(["config", "gc.worktreePruneExpire", "now"], main).check_returncode()
+    # Temporary-directory cleanup can remove only the Git pointer. Neither
+    # admission nor the postsubmit sweep may mistake the surviving draft for
+    # a free slot, or run git status in a parent checkout.
+    (lane / ".git").unlink()
+    rows = dh.classify(24, now, root=main)
+    row = next(r for r in rows if r.branch == "lane/landed")
+    assert row.state is S.BROKEN and row.dirty is None
+    assert dh.live_worktree_count(main) == 2
+    issues = dh.gate(rows, now, max_worktrees=2, max_signal_age_hours=72)
+    assert len(issues) == 1 and "BROKEN" in issues[0] and str(lane) in issues[0]
+    assert dh.prune(main, [old, stale]) == (0, 0)
+    assert row.registration in dh._worktrees(main)
+    assert changed.read_text(encoding="utf-8") == "uncommitted"
+    assert dh._git(["rev-parse", "lane/landed"], main).returncode == 0
+    lane.rename(tmp_path / "survivor")
+    assert dh.prune(main, [old, stale]) == (0, 0)
+    assert row.registration in dh._worktrees(main)
+    assert dh.live_worktree_count(main) == 2

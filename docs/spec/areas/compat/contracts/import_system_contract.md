@@ -26,8 +26,7 @@ covered native path, static package `__all__` child discovery for source
 `from package import *` and canonically identified call-form star requests, CPython 3.12 package-context resolution for the covered
 relative `builtins.__import__` cases, public resolver validation for
 `importlib.import_module` and `importlib.util.resolve_name`,
-`FileLoader`/`SourceFileLoader.load_module` execution through the Rust
-spec-execution transaction, and persisted source-only import requests keyed by
+the pinned bootstrap modules' own finders and loaders, and persisted source-only import requests keyed by
 source and compiler/tooling policy inputs. Filesystem-dependent edges are
 completed live on every graph walk; completed graphs and derived imports are
 not persisted. Remaining transaction work is not closed:
@@ -158,8 +157,23 @@ and [finder protocol](https://peps.python.org/pep-0451/), a relative empty suffi
 with package `pkg` resolves to a valid request for `pkg`. Compiled-provider
 absence then permits the existing spec/finder lane; it does not prove overall
 absence. A host path search requires `fs.read` under the
-[capability contract](../../../../CAPABILITIES.md). Authorization denial
-propagates as `PermissionError`, distinct from a finder returning no spec.
+[capability contract](../../../../CAPABILITIES.md). A path entry that the program
+may not read holds no module: the search goes on, and a name that no other entry
+has is a `ModuleNotFoundError`, or an `ImportError` for `from package import name`.
+CPython's `FileFinder` does the same for an unreadable directory. Molt does not yet
+ask the host for a listing, so a directory with search but no read permission still
+yields its modules (HF-1418). Each site follows
+the `except` clause of the target release: a `''` entry whose current directory may
+not be read is skipped from 3.14 and raises `PermissionError` before
+(gh-115911, `_path_importer_cache` in the pinned `importlib/_bootstrap_external.py`: 3.13.18
+line 1512, 3.14.10 line 1248). This is a rule
+of the search only. Loading a found file, a metadata read and a call of `os.path.isdir`
+still raise the denial (HF-595 owns `os.path`).
+
+A module that is on the disk of the host is then reported as missing. The error text
+is CPython's and does not name the capability. To see the cause, run the program with
+`MOLT_AUDIT_ENABLED=1`: each denied operation is one line on stderr with its name and
+the missing capability.
 Cached, compiled and in-memory finder hits do not gain filesystem requirements
 from a different branch. Source discovery does not authorize interpreting an
 arbitrary source file: the source/sourceless loaders execute admitted compiled
@@ -177,6 +191,12 @@ post-callback cache/spec reads occur after release. `util.find_spec` retains its
 separate relative-name, parent-path and cached-spec API. No import enters that
 public helper to bootstrap its own implementation.
 
+A module that CPython implements in C and Molt provides is a built-in module.
+Its registry row has the kind `runtime_builtin`, which the compiler takes from
+the pinned CPython sources (`CPYTHON_C_MODULES`). From that row the runtime
+gives it `BuiltinImporter`, the origin `built-in`, no location and no
+`__file__`. `sys.builtin_module_names` is generated from the same sources.
+
 The runtime seeds CPython's default finders when `sys` is created, before any
 Python importlib facade runs, as CPython's `_bootstrap._install` and
 `_bootstrap_external._install` do: `sys.meta_path` is `[BuiltinImporter,
@@ -184,11 +204,11 @@ FrozenImporter, PathFinder]` and `sys.path_hooks` is the archive hook followed
 by `FileFinder.path_hook()`. `PathFinder`, `FileFinder` and both hooks are
 runtime-owned (`_frozen_importlib_external` class origin); `importlib.machinery`
 re-exports them. No later step appends, repairs or cancels these lists, so
-public customization before the first import keeps the defaults. The file
-loader classes and `_NamespacePath` stay in the machinery body, which declares
-them to the runtime; a filesystem hit or a namespace result acquires them by
-running that admitted body, never through a public `sys.modules` spelling. A
-catalog hit, a miss and a custom finder run no facade body. Design:
+public customization before the first import keeps the defaults. The other file
+loader classes, `FileFinder` and `_NamespacePath` are classes of the pinned
+`_bootstrap_external`. A file that the build did not see, or a namespace result,
+runs that body. A catalog hit, a miss and a custom finder run no facade body.
+Design:
 [native default finders](../../../../design/foundation/import_native_default_finders.md).
 
 The protocol uses ordered control flow; persistent initialization state stays in
@@ -211,18 +231,15 @@ protocol; it does not establish preservation of arbitrary finder results.
 | Uncached child | Import the parent through the existing module transaction, then pass its exact `__path__` object to the finders. |
 | Registered finder returns `None` | Advance only to the next registered finder. Exhaustion returns `None`; an empty path first calls `_warnings.warn("sys.meta_path is empty", ImportWarning)` and propagates its failure. |
 | Finder raises | Propagate that exception after the single specified call; `TypeError` is not an arity probe. |
-| Finder supplies a spec | Select any callback-published public spec under CPython's precedence rule, apply extension admission, then return it. |
+| Finder supplies a spec | Select any callback-published public spec under CPython's precedence rule and return it. A spec search opens no extension file, so it needs no extension admission. |
 
 Finder results are not memoized by finder identity: both absence and successful
 results can change on the next invocation. `PathFinder` alone consults path hooks
 and owns the public path-to-finder cache, including cached `None`. A hook returning
 `None` finishes that path's hook selection; only `ImportError` rejects a hook.
-`FileFinder` is a native physical lookup leaf over its explicit directory, with
-no hook reentry, hidden bootstrap path injection, or module-name authorization
-exception. Raw extension discovery and metadata validation share the same native
-resolution owner. Invalidating a stateless `FileFinder` preserves its identity;
-`PathFinder` retires negative and relative entries and calls retained finders'
-invalidators.
+Raw extension discovery and metadata validation share the same native
+resolution owner. `PathFinder` retires negative and relative entries and calls
+retained finders' invalidators.
 
 Cache disposition is lexical bookkeeping and does not import the filesystem
 facade or require filesystem authority. It follows the import-specific root
@@ -357,9 +374,10 @@ snapshot, heap allocation or work to cached imports.
 
 Generated module metadata, the machinery facade and bootstrap-free extension
 initialization share one runtime-owned `ModuleSpec` class and its initializer.
-The runtime likewise owns `_MoltLoader`, `BuiltinImporter`, `FrozenImporter`
-and the shared compiled-loader singleton; the machinery facade publishes these
-same mutable, subclassable classes. Their load and execution methods use the
+The runtime likewise owns `BuiltinImporter`, `FrozenImporter`, `PathFinder`,
+`_LoaderBasics` and the shared compiled-loader singleton. The two pinned
+bootstrap modules publish the same mutable, subclassable classes, and their
+other functions run the pinned source. Their load and execution methods use the
 canonical compiled-module import transaction, including name validation,
 exception propagation and failed-publication cleanup. This is not a claim of
 complete CPython builtin/frozen-loader API compatibility.
@@ -372,8 +390,7 @@ Frozen bootstrap payloads publish these runtime identities without reading
 the machinery facade; internal loader classification, including reload's
 compiled-loader detection, does not change when a facade alias is rebound.
 Public source/spec loader callbacks continue to use their explicit Python
-callables and objects. The frozen-external facade still requires machinery for
-its file, source and extension loader classes.
+callables and objects.
 Module-name recovery reads `ModuleSpec.name` (not `ModuleSpec.__name__`) in
 loader coercion, reload and resource lookup. Coercion propagates failure to
 publish a recovered module name; it does not clear a failed attribute write.
@@ -523,7 +540,10 @@ separate from host graph and binding-fact validation.
   candidates stay. The build does not fail for it. At run time the ordinary
   protocol applies over the admitted runtime catalog, admitted native
   extensions and the program's own finders. If every finder declines, the
-  import raises `ModuleNotFoundError`; `find_spec` returns `None`. Argument,
+  import raises `ModuleNotFoundError`; `find_spec` returns `None`. A file that
+  the build did not compile can still have a spec from `FileFinder`. Its load
+  raises `ModuleNotFoundError` at one place, `_LoaderBasics.exec_module`,
+  before any read of source, byte code or archive. Argument,
   relative-name, capability and finder errors keep their own classes.
 - Import-call dependency binding distinguishes a proven invalid call from an
   unresolved expansion. Missing, excess, duplicate, and unexpected arguments
@@ -784,8 +804,9 @@ separate from host graph and binding-fact validation.
   current MRO. Class names, writable attributes, facade aliases, and
   `sys.modules` membership are not loader identity. A declared loader needs
   an origin even when its artifact has a nonstandard suffix. File/archive
-  custody and manifest validation remain mandatory at every finder/import
-  boundary; a loader declaration grants no execution capability.
+  custody and manifest validation remain mandatory at every import and
+  load boundary; a loader declaration grants no execution capability.
+  `importlib.util.find_spec` returns the spec alone, as in CPython.
 - Explicit external package admission is also native-artifact custody. Any
   package-local `.so`/`.pyd` artifact discovered under an admitted package must
   have a nearby `extension_manifest.json` sidecar whose module name, extension
@@ -988,18 +1009,12 @@ separate from host graph and binding-fact validation.
   present non-`None` `__path__` as package context, and otherwise uses the
   dotted-name parent. Empty package context raises the normal relative-import
   no-known-parent `ImportError`.
-- `FileLoader` and `SourceFileLoader.load_module` delegate module materializing,
-  `sys.modules` preinsert, rollback/pop on failed new loads, existing-module
-  reload no-rollback behavior, loader execution, and successful
-  `sys.modules` substitution return selection to the shared Rust
-  spec-execution transaction. Python loader code may still normalize arguments
-  and build specs, but it must not own the module-cache transaction.
-- `SourceFileLoader`/`ZipSourceLoader.exec_module(module)` and compiler-admitted
-  extension/sourceless shim execution run the compiler initializer directly in
-  the supplied module object. The execution transaction redirects the
-  initializer's `MODULE_NEW` to that object, preserves loader-created metadata,
-  and leaves partial namespace mutations on failure; no dict-copy executor or
-  dict-only compatibility ABI remains.
+- The loaders of files are the pinned `_bootstrap_external` and `zipimport`
+  classes. `_LoaderBasics.exec_module` is native and starts no file code. A
+  compiled module runs its initializer directly in the supplied module object:
+  the execution transaction redirects the initializer's `MODULE_NEW` to that
+  object, preserves loader-created metadata, and leaves partial namespace
+  mutations on failure.
 - Target/device-specific lazy imports, such as GPU backend families, must be
   represented as explicit runtime/device policy edges before they are admitted
   to the compiled graph. Non-admitted imports raise deterministic errors.

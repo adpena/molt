@@ -119,7 +119,8 @@ impl ModuleTable {
 }
 
 /// [`ModuleTable::owner`] for every node, in one pass from the root.
-fn owners(tree: &Tree, scopes: &ScopeTree) -> Vec<ScopeId> {
+fn owners(tree: &Tree, scopes: &ScopeTree) -> (Vec<ScopeId>, Vec<SourceKey>) {
+    let mut star_import_origins = Vec::new();
     let mut owners = vec![ScopeId::MODULE; tree.len()];
     // An enclosing expression runs in its definition's surrounding scope.
     let mut outside: std::collections::HashMap<NodeId, ScopeId> = Default::default();
@@ -130,6 +131,9 @@ fn owners(tree: &Tree, scopes: &ScopeTree) -> Vec<ScopeId> {
             .or_else(|| outside.remove(&node))
             .unwrap_or(inherited);
         owners[node.index()] = owner;
+        if let Some(alias) = tree.star_import_alias(node) {
+            star_import_origins.push(tree.source_key(alias));
+        }
         let inner = match scopes.scope_of(node) {
             // A list, set or dict comprehension runs inline in its
             // definer's graph (PEP 709), so its definer evaluates it.
@@ -154,7 +158,8 @@ fn owners(tree: &Tree, scopes: &ScopeTree) -> Vec<ScopeId> {
         tree.node(node)
             .for_each_child(|child| work.push((child, inner)));
     }
-    owners
+    star_import_origins.sort_unstable();
+    (owners, star_import_origins)
 }
 
 /// Build the table of one canonical module tree.
@@ -195,11 +200,11 @@ pub(super) fn module_table_with_scopes(
     // The table starts with the catalog symbols, so the implicit module slots
     // the loader, export and namespace queries read have their ids (`sym::`)
     // even when the tree never spells them.
-    let mut names = LocalSymbols::default();
+    let mut builder = cfg::ModuleGraphs::new(tree, &scopes);
     let graphs = (0..scopes.scopes.len())
         .map(|index| {
             let scope = ScopeId(index as u32);
-            let cfg = cfg::build(tree, &scopes, scope, &mut names);
+            let cfg = builder.build(scope);
             let ssa = if scope == ScopeId::MODULE {
                 OnceLock::from(ssa::build(tree, &cfg))
             } else {
@@ -212,15 +217,9 @@ pub(super) fn module_table_with_scopes(
             }
         })
         .collect::<Vec<_>>();
+    let names = builder.into_names();
     let resolution = Resolution::build(tree, &scopes, &names, &graphs);
-    let owners = owners(tree, &scopes);
-    let mut star_import_origins: Vec<SourceKey> = tree
-        .walk(Tree::ROOT)
-        .into_iter()
-        .filter_map(|node| tree.star_import_alias(node))
-        .map(|alias| tree.source_key(alias))
-        .collect();
-    star_import_origins.sort();
+    let (owners, star_import_origins) = owners(tree, &scopes);
     ModuleTable {
         scopes,
         graphs,
@@ -238,7 +237,7 @@ mod tests {
     use crate::closed_world::premise::ANY_CALLBACK_WITHOUT_STORES;
     use crate::closed_world::scan::{ModuleContext, ScanUnit, scan_unit};
     use crate::closed_world::tests::tree_of;
-    use crate::closed_world::transfer::{CodeRebinding, ModuleEvaluation, UnitPolicy};
+    use crate::closed_world::transfer::{CodeRebinding, ModuleEvaluation, UnitEntry, UnitPolicy};
 
     #[test]
     fn source_tables_transfer_between_workers_and_share_lazy_ssa() {
@@ -282,7 +281,7 @@ mod tests {
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,
-            imported_as: None,
+            entry: UnitEntry::MODULE,
             native_class_preparation: false,
             activation_arguments: &[],
             code_rebinding: CodeRebinding::Closed,

@@ -3,11 +3,12 @@
 use super::{OwnerSession, source_bodies::refusal_kind, wire};
 use crate::backend_process::syntax_facts::{is_sha256, text_key, write_record_bytes};
 use molt_backend::source_bodies::{
-    FixedImportRow, ImportDependencies, ImportHook, ModuleCallableDeclarations, ModuleImportPolicy,
-    ModuleInitializerInput, ModuleInvocation, NamedEntry, SourceOperationFacts,
-    lower_module_initializer, reserve_code_symbols,
+    FixedImportRow, ImportDependencies, ImportHook, ModuleCallableDeclarations, ModuleEntry,
+    ModuleImportPolicy, ModuleInitializerInput, SourceOperationFacts, lower_module_initializer,
+    reserve_code_symbols,
 };
 use molt_discovery::TargetMinor;
+use molt_discovery::tree::Tree;
 use molt_ir::addressed_program::{AddressedProgram, FunctionDigest};
 use molt_ir::content_digest::bytes_to_lower_hex;
 use molt_ir::ir::validate_function_transport_execution;
@@ -47,23 +48,15 @@ pub(super) fn lowering_input<'a>(
     imports: ModuleImportPolicy<'a>,
     target_sys_platform: Option<&'a str>,
     own_namespace_deletes: &'a [molt_discovery::SourceKey],
+    pinned_classes: &'a [(
+        molt_discovery::NodeId,
+        molt_discovery::pinned_class::PinnedClass,
+    )],
 ) -> ModuleInitializerInput<'a> {
-    let invocation = match module.mode {
-        wire::ProgramInitializerMode::Script => ModuleInvocation::Script,
-        wire::ProgramInitializerMode::ScriptUnlessSpawning => {
-            ModuleInvocation::ScriptUnlessSpawning
-        }
-        mode => ModuleInvocation::Named {
-            spec_name: &module.module,
-            package_directory: module.package_directory.as_deref(),
-            entry: match mode {
-                wire::ProgramInitializerMode::Imported => NamedEntry::Imported,
-                wire::ProgramInitializerMode::Main => NamedEntry::Main,
-                wire::ProgramInitializerMode::MainUnlessSpawning => NamedEntry::MainUnlessSpawning,
-                wire::ProgramInitializerMode::Script
-                | wire::ProgramInitializerMode::ScriptUnlessSpawning => unreachable!(),
-            },
-        },
+    let entry = match module.mode {
+        wire::ProgramInitializerMode::Imported => ModuleEntry::Imported,
+        wire::ProgramInitializerMode::Main => ModuleEntry::Main,
+        wire::ProgramInitializerMode::MainUnlessSpawning => ModuleEntry::MainUnlessSpawning,
     };
 
     ModuleInitializerInput {
@@ -71,12 +64,13 @@ pub(super) fn lowering_input<'a>(
         module: &module.module,
         symbol: &module.symbol,
         filename: &module.filename,
-        invocation,
+        entry,
         code_symbols,
         imports,
         global_layout: &module.global_layout,
         frame_locals_may_be_written: module.frame_locals == wire::ProgramFrameLocals::MayWrite,
         own_namespace_deletes,
+        pinned_classes,
     }
 }
 
@@ -162,17 +156,54 @@ fn initializer_assembly<'a>(
     function: &'a FunctionIR,
     context: InitializerContext<'a>,
 ) -> Result<(SourceOperationFacts, InitializerAssembly<'a>), String> {
-    let InitializerContext {
-        namespace,
-        dominance,
-        declarations,
-        tree,
-    } = context;
+    let InitializerContext { namespace, .. } = context;
     let ops = &function.ops;
     let module_object_index = ops
         .iter()
         .position(|op| op.kind == OpKind::ModuleNew && op.out.as_deref() == Some(namespace))
         .ok_or("initializer lost its owning module object")?;
+    let mut assembly = InitializerAssembly {
+        module_object_index,
+        stores: Vec::new(),
+        deletes: BTreeSet::new(),
+        open_write: None,
+        declarations: context.declarations,
+    };
+    let mut facts = SourceOperationFacts::default();
+    visit_writes(
+        function,
+        context,
+        |index, op| facts.observe(index, op),
+        |effect| match effect {
+            Effect::Store(store) => assembly.stores.push(store),
+            Effect::Delete(name, ..) => {
+                assembly.deletes.insert(name);
+            }
+            Effect::Open(reason) => assembly.open_write = Some(reason),
+        },
+    )?;
+    Ok((facts, assembly))
+}
+
+enum Effect<'a> {
+    Store(InitializerStore<'a>),
+    Delete(&'a str, usize, bool),
+    Open(wire::OpenNamespaceWrite),
+}
+
+fn visit_writes<'a>(
+    function: &'a FunctionIR,
+    context: InitializerContext<'a>,
+    mut observe: impl FnMut(usize, &'a OpIR),
+    mut write: impl FnMut(Effect<'a>),
+) -> Result<(), String> {
+    let InitializerContext {
+        namespace,
+        dominance,
+        tree,
+        ..
+    } = context;
+    let ops = &function.ops;
     let normal_returns: Vec<_> = ops
         .iter()
         .enumerate()
@@ -181,17 +212,9 @@ fn initializer_assembly<'a>(
         })
         .map(|(index, _)| index)
         .collect();
-    let mut assembly = InitializerAssembly {
-        module_object_index,
-        stores: Vec::new(),
-        deletes: BTreeSet::new(),
-        open_write: None,
-        declarations,
-    };
-    let mut facts = SourceOperationFacts::default();
     let definitions = SimpleDefinitionFacts::compute(&function.params, ops);
     for (index, op) in ops.iter().enumerate() {
-        facts.observe(index, op);
+        observe(index, op);
         let producer = |name: &str| {
             let site = definitions.unique_definition(name)?;
             let SimpleDefinitionSite::Operation(at) = site else {
@@ -207,7 +230,7 @@ fn initializer_assembly<'a>(
                 .s_value
                 .as_deref()
         };
-        let Some(write) = namespace_write(op, namespace, |receiver| {
+        let Some(kind) = namespace_write(op, namespace, |receiver| {
             use molt_ir::runtime_fn_generated::RuntimeFn;
             producer(receiver).is_some_and(|source| {
                 source.kind == OpKind::Call
@@ -217,52 +240,54 @@ fn initializer_assembly<'a>(
         }) else {
             continue;
         };
-        match (write, op.args.as_deref()) {
+        let unconditional = |name: &str| {
+            // A handler may swallow a failed write. Require the
+            // successful continuation on every normal exit.
+            let completed = if ops
+                .get(index + 1)
+                .is_some_and(|next| next.kind == OpKind::CheckException)
+            {
+                index + 1
+            } else {
+                index
+            };
+            // A nested writer can run after this initializer returns.
+            !tree.may_write_global_from_child(name)
+                && !normal_returns.is_empty()
+                && dominance.operation_runs_at_most_once(index)
+                && normal_returns.iter().all(|&ret| {
+                    dominance.definition_available(
+                        SimpleDefinitionSite::Operation(completed),
+                        SimpleProgramPoint::Before(ret),
+                    )
+                })
+        };
+        match (kind, op.args.as_deref()) {
             (NamespaceWrite::ImportAll, Some([_, target])) if target == namespace => {
-                assembly.open_write = Some(wire::OpenNamespaceWrite::ImportAll);
+                write(Effect::Open(wire::OpenNamespaceWrite::ImportAll));
             }
             (NamespaceWrite::Delete, Some([_, key])) => {
                 // The tolerant delete of globals().pop uses the current
                 // frame's globals, represented by a None receiver.
                 if let Some(name) = literal(key) {
-                    assembly.deletes.insert(name);
+                    write(Effect::Delete(name, index, unconditional(name)));
                 } else {
-                    assembly.open_write = Some(wire::OpenNamespaceWrite::ComputedDelete);
+                    write(Effect::Open(wire::OpenNamespaceWrite::ComputedDelete));
                 }
             }
             (NamespaceWrite::Store, Some([_, key, value])) => {
                 let Some(name) = literal(key) else {
-                    assembly.open_write = Some(wire::OpenNamespaceWrite::ComputedStore);
+                    write(Effect::Open(wire::OpenNamespaceWrite::ComputedStore));
                     continue;
                 };
-                // A handler may swallow a failed store. Require the
-                // successful continuation on every normal exit.
-                let completed = if ops
-                    .get(index + 1)
-                    .is_some_and(|next| next.kind == OpKind::CheckException)
-                {
-                    index + 1
-                } else {
-                    index
-                };
-                // A nested writer can run after this initializer returns.
-                let unconditional = !tree.may_write_global_from_child(name)
-                    && !normal_returns.is_empty()
-                    && dominance.operation_runs_at_most_once(index)
-                    && normal_returns.iter().all(|&ret| {
-                        dominance.definition_available(
-                            SimpleDefinitionSite::Operation(completed),
-                            SimpleProgramPoint::Before(ret),
-                        )
-                    });
-                assembly.stores.push(InitializerStore {
+                write(Effect::Store(InitializerStore {
                     index,
                     name,
                     value,
                     source_line: op.source_line,
-                    unconditional,
+                    unconditional: unconditional(name),
                     producer: producer(value),
-                });
+                }));
             }
             (NamespaceWrite::ImportAll, _) => {
                 return Err("initializer lost its star-import destination".into());
@@ -273,8 +298,13 @@ fn initializer_assembly<'a>(
             (NamespaceWrite::Store, _) => return Err("initializer lost its store operands".into()),
         }
     }
-    Ok((facts, assembly))
+    Ok(())
 }
+
+mod entry;
+#[cfg(test)]
+pub(super) use entry::Decision;
+pub(super) use entry::{EntryBindings, entry_bindings};
 
 #[derive(Clone)]
 pub(super) struct ImportInputs {
@@ -534,8 +564,14 @@ impl OwnerSession {
                         .map(|(site, symbol)| (*site, symbol.as_str()))
                         .collect();
                     let deletes = own_namespace_deletes(module)?;
-                    let lowering =
-                        lowering_input(module, &code_symbols, imports, platform, &deletes);
+                    let lowering = lowering_input(
+                        module,
+                        &code_symbols,
+                        imports,
+                        platform,
+                        &deletes,
+                        &selected.pinned_classes,
+                    );
                     lower_module_initializer(&source, lowering).map_err(|refusal| {
                         wire::ProgramModuleRefusal {
                             reason: refusal_kind(refusal.reason),
@@ -560,6 +596,25 @@ impl OwnerSession {
             let mut initializer = match lowered {
                 Ok(initializer) => initializer,
                 Err(refusal) => {
+                    // The transitional lowering creates its own class. The
+                    // program would then hold two classes with one name.
+                    if let Some((_, class)) = selected.pinned_classes.first() {
+                        let tree = source.tree();
+                        let construct = tree
+                            .walk(Tree::ROOT)
+                            .into_iter()
+                            .filter(|&id| tree.node(id).is_stmt())
+                            .map(|id| tree.source_key(id))
+                            .rfind(|key| key.line == refusal.line)
+                            .map_or("the module body".to_owned(), |key| {
+                                format!("{:?}", key.kind)
+                            });
+                        return Err(format!(
+                            "module {}, line {}: {construct} is refused ({:?}). The runtime \
+                             supplies {:?} to this module, so it has no other lowering",
+                            module.module, refusal.line, refusal.reason, class.class
+                        ));
+                    }
                     if request.hold_for_link {
                         *selected
                             .products
@@ -693,7 +748,6 @@ mod tests {
                 filename: format!("{module}.py"),
                 mode: wire::ProgramInitializerMode::Imported,
                 requires_app_bindings: false,
-                package_directory: None,
                 global_layout: vec!["value".to_owned()],
                 import_hook: wire::ProgramImportHook::ObserveFrame,
                 frame_locals: wire::ProgramFrameLocals::MayWrite,
@@ -721,7 +775,7 @@ mod tests {
         };
         let symbols = BTreeMap::new();
         for platform in [Some("darwin"), Some("win32"), None] {
-            let input = lowering_input(&row.context, &symbols, imports, platform, &[]);
+            let input = lowering_input(&row.context, &symbols, imports, platform, &[], &[]);
             let lowered = lower_module_initializer(&source, input).unwrap();
             let (document, _) = lowered
                 .into_document(imports, &row.context.global_layout, true)
@@ -775,7 +829,7 @@ mod tests {
             .collect();
         let lowered = lower_module_initializer(
             &source,
-            lowering_input(&row.context, &symbols, imports, None, &[]),
+            lowering_input(&row.context, &symbols, imports, None, &[], &[]),
         )
         .unwrap();
         let namespace = lowered.namespace.clone();
@@ -913,7 +967,7 @@ mod tests {
             "provider",
             "def advance(value): return value + 1\nadvance = 0\n",
         );
-        request.modules[0].context.mode = wire::ProgramInitializerMode::Script;
+        request.modules[0].context.mode = wire::ProgramInitializerMode::Main;
         let _ = callable(&mut owners, &request);
         request.modules[0].context.requires_app_bindings = true;
         let result = owners

@@ -73,19 +73,10 @@ def test_a1_layer_plan_forces_serial_for_scc_unit_but_parallel_for_peers(
     monkeypatch,
 ) -> None:
     monkeypatch.setenv("MOLT_FRONTEND_PARALLEL_MIN_PREDICTED_COST", "0")
-    from molt.cli.module_source import _ModuleSourceCatalog
 
     module_graph = _graph(["a", "b", "c", "d", "e"])
-    module_deps = {
-        "a": {"b"},
-        "b": {"a"},
-        "c": set(),
-        "d": set(),
-        "e": set(),
-    }
     costs = {name: 100000.0 for name in module_graph}
     roles: dict[str, ModuleSourceRole] = dict.fromkeys(module_graph, "user")
-    catalog = _ModuleSourceCatalog(leases={})
     config = cli_frontend_parallel._resolve_frontend_parallel_config(
         module_count=len(module_graph),
     )
@@ -96,9 +87,6 @@ def test_a1_layer_plan_forces_serial_for_scc_unit_but_parallel_for_peers(
     scc_plan = cli_frontend_parallel._frontend_layer_plan(
         ["a", "b"],
         syntax_error_modules={},
-        module_source_catalog=catalog,
-        module_graph=module_graph,
-        module_deps=module_deps,
         frontend_module_costs=costs,
         module_source_role_by_module=roles,
         frontend_parallel_config=config,
@@ -115,9 +103,6 @@ def test_a1_layer_plan_forces_serial_for_scc_unit_but_parallel_for_peers(
     peer_plan = cli_frontend_parallel._frontend_layer_plan(
         ["c", "d", "e"],
         syntax_error_modules={},
-        module_source_catalog=catalog,
-        module_graph=module_graph,
-        module_deps=module_deps,
         frontend_module_costs=costs,
         module_source_role_by_module=roles,
         frontend_parallel_config=config,
@@ -268,7 +253,6 @@ def _make_execution_context(
         module_functions={},
         native_callable_exports={},
         native_python_exports=[],
-        module_deps={name: set() for name in names},
         source_modules=names,
         module_chunk_max_ops=0,
         known_modules_sorted=tuple(names),
@@ -276,6 +260,7 @@ def _make_execution_context(
         module_dep_closures={name: frozenset({name}) for name in names},
         module_graph_metadata=cli_module_graph._build_module_graph_metadata(
             module_graph,
+            frontend_module_costs={name: 1.0 for name in names},
             entry_module="__main__",
             entry_execution_kind="direct_main",
             namespace_portions_by_module={},
@@ -283,7 +268,6 @@ def _make_execution_context(
         ),
         module_chunking=False,
         scoped_lowering_inputs=None,
-        frontend_module_costs={name: 1.0 for name in names},
         known_classes={},
         target_python=None,
         target_sys_platform=None,

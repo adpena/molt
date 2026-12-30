@@ -33,6 +33,18 @@ impl<'a> Evaluator<'a> {
         self.evaluating.insert(node);
         let mut fact = self.evaluate(results, node);
         self.evaluating.remove(&node);
+        let tree = self.tree;
+        match tree.node(node) {
+            Node::Name { id, .. } => self.importer_source(tree.source_key(node), id),
+            Node::Constant {
+                value: crate::Constant::Str(text),
+            } => {
+                if let Some(text) = text.as_utf8() {
+                    self.importer_source(tree.source_key(node), text);
+                }
+            }
+            _ => {}
+        }
         // `_record_expression`: a name or attribute whose only identity is
         // the static `False` constant (`typing.TYPE_CHECKING`) is that scalar,
         // and one with a static string or integer value is that scalar: a
@@ -74,6 +86,19 @@ impl<'a> Evaluator<'a> {
         // (`source_callables`): its call sites carry its value's flow.
         if fact.identities.intersects(SOURCE_CALLABLE_IDENTITIES) {
             let key = self.tree.source_key(node);
+            fact.result = with_origin(results, fact.result, key);
+        }
+        // `getattr` used as a value selects a member where a later call of
+        // it runs. A direct call is `reflective_member_call`.
+        if fact
+            .identities
+            .intersects(PythonIdentity::BUILTIN_GETATTR.mask())
+            && !self.tree.parent(node).is_some_and(
+                |parent| matches!(self.tree.node(parent), Node::Call { func, .. } if *func == node),
+            )
+        {
+            let key = self.tree.source_key(node);
+            self.runtime_values.insert((key, RuntimeValue::Reflector));
             fact.result = with_origin(results, fact.result, key);
         }
         // A global lookup in a module with star imports may find a
@@ -283,6 +308,11 @@ impl<'a> Evaluator<'a> {
             Node::Attribute { value, attr, .. } => {
                 let (value, attr) = (*value, attr.clone());
                 let owner = self.expression(results, value);
+                if !self.tree.parent(node).is_some_and(|call| {
+                    crate::closed_world::cfg::globals_keyed_call(self.tree, call).is_some()
+                }) {
+                    self.computed_global(results, node, owner.result);
+                }
                 // A member read of a source value is a source of its own
                 // (`source_attributes`); the member may be any value the
                 // owner exposes, so it may run or resume what they hold.
@@ -348,6 +378,9 @@ impl<'a> Evaluator<'a> {
                     crate::facts::result::DemandPhase::Protocol,
                 );
                 self.record_deferred(node, dispatched);
+                for operand in [left.result, right.result] {
+                    self.copies_contents(results, node, operand);
+                }
                 let result = results.binary(retained, op, right.result);
                 Fact {
                     effects: left.effects | right.effects | boundary,
@@ -392,6 +425,14 @@ impl<'a> Evaluator<'a> {
                         .or_else(|| closed_names(results, self.callback, index.result)),
                 };
                 let source = self.tree.source_key(node);
+                match &key {
+                    Some(key) => {
+                        for name in &key.names {
+                            self.importer_source(source, name);
+                        }
+                    }
+                    None => self.computed_global(results, node, owner.result),
+                }
                 // A store or delete target writes the mapping, a projection
                 // of its own (`_mapping_write_execution`); an augmented
                 // target loads its element first.
@@ -864,7 +905,7 @@ impl<'a> Evaluator<'a> {
         let mut fields = results.fields();
         // An opaque receiver still inherits native descriptors. Preserve
         // the load site even when no source class flowed to it.
-        let native = self.runtime_method(key, member);
+        let native = self.runtime_method(results, key, member, owner);
         if native || data.exposed_source_origins != results.empty_keys {
             fields.source_origins = results.intern_keys(vec![key]);
         }
@@ -888,7 +929,12 @@ impl<'a> Evaluator<'a> {
         match self.tree.node(node) {
             Node::Tuple { elts, .. } | Node::List { elts, .. } => {
                 for element in elts.clone() {
-                    effects |= self.expression(results, element).effects;
+                    let fact = self.expression(results, element);
+                    effects |= fact.effects;
+                    if let Node::Starred { value, .. } = self.tree.node(element) {
+                        let value = self.expression(results, *value).result;
+                        self.copies_contents(results, node, value);
+                    }
                 }
             }
             Node::Set { elts } => {
@@ -898,6 +944,7 @@ impl<'a> Evaluator<'a> {
                     let hashing = match self.tree.node(element) {
                         Node::Starred { value, .. } => {
                             let value = self.expression(results, *value).result;
+                            self.copies_contents(results, node, value);
                             (keys.extend(results, value), value)
                         }
                         _ => (keys.add(results, fact.result), fact.result),
@@ -914,6 +961,9 @@ impl<'a> Evaluator<'a> {
                     let value_fact = self.expression(results, value);
                     effects |=
                         key_fact.map_or(NO_EFFECTS, |fact| fact.effects) | value_fact.effects;
+                    if key_fact.is_none() {
+                        self.copies_contents(results, node, value_fact.result);
+                    }
                     hashed.push(match key_fact {
                         Some(fact) => (keys.add(results, fact.result), fact.result),
                         None => (

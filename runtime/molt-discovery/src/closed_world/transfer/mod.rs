@@ -45,10 +45,10 @@ use crate::catalog_generated::{
     intrinsic_target_property,
 };
 use crate::closed_world::cfg::{
-    BlockId, EffectKind, Event, Terminator, Var, WriteSource, globals_keyed_call,
+    BlockId, EffectKind, Event, ImportSlot, Terminator, Var, WriteSource, globals_keyed_call,
 };
 use crate::closed_world::premise::{CallbackWritable, PolicyReadLog, PolicyReader};
-use crate::closed_world::scan::is_compiler_intrinsics_module;
+use crate::closed_world::scan::{CompilerImport, is_compiler_intrinsics_module};
 use crate::closed_world::scope::{ScopeId, ScopeKind, Storage};
 use crate::closed_world::ssa::{EventRef, ValueDef, ValueId};
 use crate::closed_world::table::ModuleTable;
@@ -100,8 +100,8 @@ pub struct UnitPolicy<'p> {
     pub target_minor: u8,
     /// The target `sys.platform`, when the build fixes it.
     pub target_sys_platform: Option<&'p str>,
-    /// Name supplied at module entry for a known import.
-    pub imported_as: Option<&'p str>,
+    /// What the globals hold before the first statement.
+    pub entry: UnitEntry<'p>,
     /// Molt prepares a class with no bases or keywords natively
     /// (`PythonClassPreparation.MOLT_NATIVE`).
     pub native_class_preparation: bool,
@@ -112,6 +112,79 @@ pub struct UnitPolicy<'p> {
     /// Whether code elsewhere may run a function with another globals
     /// mapping (`code_rebinding`).
     pub code_rebinding: CodeRebinding<'p>,
+}
+
+/// Who wrote the source of a module. The build evaluates a function of the
+/// pinned library to predict a text, and never a function of a program
+/// (`docs/design/rust_compiler_pipeline.md`, "Text that a call evaluates").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceOrigin {
+    /// A listed file of the pinned CPython library, admitted by its digest.
+    PinnedLibrary,
+    /// Every other source.
+    Program,
+}
+
+/// The globals a unit's first statement finds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnitEntry<'p> {
+    /// A new module namespace, with the `__name__` of a known import.
+    Module {
+        imported_as: Option<&'p str>,
+        origin: SourceOrigin,
+    },
+    /// A mapping the caller passes to `eval` or `exec`. Each name may be bound
+    /// or not, to any value, `__builtins__` included.
+    PassedGlobals,
+}
+
+impl UnitEntry<'_> {
+    /// A program's module entered under a name the build does not know.
+    pub const MODULE: Self = Self::Module {
+        imported_as: None,
+        origin: SourceOrigin::Program,
+    };
+
+    pub fn origin(self) -> SourceOrigin {
+        match self {
+            Self::Module { origin, .. } => origin,
+            Self::PassedGlobals => SourceOrigin::Program,
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum UnitEntryInputs {
+    Module(Option<Box<str>>, SourceOrigin),
+    PassedGlobals,
+}
+
+impl UnitEntryInputs {
+    fn holds_under(&self, entry: UnitEntry<'_>) -> bool {
+        match (self, entry) {
+            (
+                Self::Module(name, written),
+                UnitEntry::Module {
+                    imported_as,
+                    origin,
+                },
+            ) => name.as_deref() == imported_as && *written == origin,
+            (Self::PassedGlobals, UnitEntry::PassedGlobals) => true,
+            _ => false,
+        }
+    }
+}
+
+impl From<UnitEntry<'_>> for UnitEntryInputs {
+    fn from(entry: UnitEntry<'_>) -> Self {
+        match entry {
+            UnitEntry::Module {
+                imported_as,
+                origin,
+            } => Self::Module(imported_as.map(Into::into), origin),
+            UnitEntry::PassedGlobals => Self::PassedGlobals,
+        }
+    }
 }
 
 /// Non-callback premises of a local solve. Preserve all exact inputs. The
@@ -127,7 +200,7 @@ pub(super) struct UnitPolicyInputs {
     foreign_writes_builtins: bool,
     target_minor: u8,
     target_sys_platform: Option<String>,
-    imported_as: Option<String>,
+    entry: UnitEntryInputs,
     native_class_preparation: bool,
     activation_arguments: Vec<(NodeId, Box<str>)>,
     code_rebinding: CodeRebindingInputs,
@@ -178,7 +251,7 @@ impl UnitPolicyInputs {
             && self.foreign_writes_builtins == policy.foreign_writes_builtins
             && self.target_minor == policy.target_minor
             && self.target_sys_platform.as_deref() == policy.target_sys_platform
-            && self.imported_as.as_deref() == policy.imported_as
+            && self.entry.holds_under(policy.entry)
             && self.native_class_preparation == policy.native_class_preparation
             && self.activation_arguments == policy.activation_arguments
             && code_rebinding_holds
@@ -197,7 +270,7 @@ impl From<&UnitPolicy<'_>> for UnitPolicyInputs {
             foreign_writes_builtins,
             target_minor,
             target_sys_platform,
-            imported_as,
+            entry,
             native_class_preparation,
             activation_arguments,
             code_rebinding,
@@ -219,7 +292,7 @@ impl From<&UnitPolicy<'_>> for UnitPolicyInputs {
             foreign_writes_builtins,
             target_minor,
             target_sys_platform: target_sys_platform.map(str::to_owned),
-            imported_as: imported_as.map(str::to_owned),
+            entry: entry.into(),
             native_class_preparation,
             activation_arguments: activation_arguments.to_vec(),
             code_rebinding,
@@ -407,6 +480,25 @@ fn exact_builtin_shape(identities: IdentityMask) -> bool {
         .is_some()
 }
 
+/// Whether a call copies its one operand into a new builtin container.
+fn copies_operand(identities: IdentityMask) -> bool {
+    use crate::catalog_generated::BuiltinShape;
+    PythonIdentity::ALL
+        .into_iter()
+        .find(|identity| identity.mask() == identities)
+        .and_then(builtin_shape)
+        .is_some_and(|shape| {
+            matches!(
+                shape,
+                BuiltinShape::Tuple
+                    | BuiltinShape::List
+                    | BuiltinShape::Set
+                    | BuiltinShape::Frozenset
+                    | BuiltinShape::Dict
+            )
+        })
+}
+
 /// The node an event names.
 fn event_node(event: &Event) -> NodeId {
     match event {
@@ -583,7 +675,7 @@ struct SolvedScope {
     /// The module or another module may bind `__builtins__`.
     builtins_rebindable: bool,
     /// Reads a class definition makes of the enclosing scope's bindings for
-    /// its body (`cfg::build`'s captures), by (class statement, storage identity).
+    /// its body (`cfg::ModuleGraphs::build`), by (class statement, storage identity).
     captures: HashMap<(NodeId, Var), ValueId>,
     /// Per own cell: the events where a nested definition captures it
     /// (`cell_exposed`), built on first use.
@@ -643,7 +735,7 @@ struct SolvedScope {
     /// (`_publish_source_attribute`): per site, each member name with the
     /// receivers' source origins.
     attributes: HashMap<SourceKey, std::collections::BTreeMap<Box<str>, Vec<SourceKey>>>,
-    runtime_values: HashSet<(SourceKey, molt_codegen_abi::RuntimeCallable)>,
+    runtime_values: HashSet<(SourceKey, RuntimeValue)>,
     /// The member facts of each class statement this scope (or a class body
     /// it created) executed.
     classes: HashMap<SourceKey, SourceClass>,
@@ -881,7 +973,7 @@ impl<'a> Evaluator<'a> {
         table: &'a ModuleTable,
         policy: &'a UnitPolicy<'a>,
     ) -> (Self, Results) {
-        Self::solved_module_observing(tree, table, policy, None)
+        Self::solved_module_observing(tree, table, policy, None, Results::new())
     }
 
     fn solved_module_observing(
@@ -889,8 +981,8 @@ impl<'a> Evaluator<'a> {
         table: &'a ModuleTable,
         policy: &'a UnitPolicy<'a>,
         reads: Option<&'a PolicyReadLog>,
+        mut results: Results,
     ) -> (Self, Results) {
-        let mut results = Results::new();
         if !policy.activation_arguments.is_empty() {
             results.enable_contextual_string_witnesses();
         }
@@ -919,6 +1011,7 @@ impl<'a> Evaluator<'a> {
     ) -> Self {
         let module = &table.graphs[ScopeId::MODULE.index()];
         let builtins_rebindable = policy.foreign_writes_builtins
+            || policy.entry == UnitEntry::PassedGlobals
             || module
                 .cfg()
                 .blocks
@@ -1098,7 +1191,7 @@ impl<'a> Evaluator<'a> {
             else {
                 continue;
             };
-            let [decorator] = decorator_list.as_slice() else {
+            let [decorator] = decorator_list.as_ref() else {
                 continue;
             };
             let (decorator, args, returns) = (*decorator, *args, *returns);
@@ -1590,6 +1683,26 @@ fn guarded_member_identity(
     } else {
         identity.mask() | OTHER_IDENTITY
     }
+}
+
+/// What a site takes from the runtime's own objects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RuntimeValue {
+    /// A function whose body stays in a pinned module.
+    Entry(molt_codegen_abi::RuntimeCallable),
+    /// A read of this name can give a native import object.
+    Importers(molt_codegen_abi::NameId),
+    /// The namespace of an object that can hold such functions
+    /// (`x.__dict__`, `vars(x)`).
+    Namespace,
+    /// `x.__getattribute__`: a call selects the member its last argument
+    /// names.
+    Getter,
+    /// The builtin `getattr` as a value: a call selects some member.
+    Reflector,
+    /// A builtin operation copies the contents of this operand into a new
+    /// container. The flow does not follow an element of the copy.
+    Copied(SourceKey),
 }
 
 /// An element of an unknown source value read at `source`
@@ -2115,7 +2228,32 @@ impl<'a> ModuleEvaluation<'a> {
         policy: &'a UnitPolicy<'a>,
         reads: Option<&'a PolicyReadLog>,
     ) -> Self {
-        let (evaluator, results) = Evaluator::solved_module_observing(tree, table, policy, reads);
+        Self::solve_with(tree, table, policy, reads, Results::new())
+    }
+
+    /// Packaging and scheduling observe possible files even at open joins.
+    /// Preserve the caller's policy reads for incremental scheduling. These
+    /// partial witnesses never refine the execution solver's exact values.
+    pub(super) fn for_file_inventory(
+        tree: &'a Tree,
+        table: &'a ModuleTable,
+        policy: &'a UnitPolicy<'a>,
+        reads: Option<&'a PolicyReadLog>,
+    ) -> Self {
+        let mut results = Results::new();
+        results.enable_contextual_string_witnesses();
+        Self::solve_with(tree, table, policy, reads, results)
+    }
+
+    fn solve_with(
+        tree: &'a Tree,
+        table: &'a ModuleTable,
+        policy: &'a UnitPolicy<'a>,
+        reads: Option<&'a PolicyReadLog>,
+        results: Results,
+    ) -> Self {
+        let (evaluator, results) =
+            Evaluator::solved_module_observing(tree, table, policy, reads, results);
         ModuleEvaluation {
             tree,
             table,
@@ -2781,13 +2919,23 @@ impl<'a> ModuleEvaluation<'a> {
         &self,
         region: Option<SourceKey>,
         scopes: &HashSet<ScopeId>,
-    ) -> Vec<(SourceKey, molt_codegen_abi::RuntimeCallable)> {
+    ) -> Vec<(SourceKey, RuntimeValue)> {
         let mut rows: Vec<_> = self
             .unit_evaluators(scopes)
             .flat_map(|scope| scope.runtime_values.iter().copied())
             .filter(|(site, _)| region.is_none_or(|region| contains(region, *site)))
             .collect();
-        rows.sort_unstable_by_key(|(site, entry)| (*site, entry.key()));
+        rows.sort_unstable_by_key(|(site, value)| {
+            let (kind, entry, copied) = match *value {
+                RuntimeValue::Entry(entry) => (0, Some(entry.key()), None),
+                RuntimeValue::Namespace => (1, None, None),
+                RuntimeValue::Getter => (2, None, None),
+                RuntimeValue::Reflector => (3, None, None),
+                RuntimeValue::Copied(operand) => (4, None, Some(operand)),
+                RuntimeValue::Importers(name) => (5 + name as u64, None, None),
+            };
+            (*site, kind, entry, copied)
+        });
         rows.dedup();
         rows
     }
@@ -2905,97 +3053,519 @@ impl<'a> ModuleEvaluation<'a> {
         closed_names(&self.results, premise, fact.result)
     }
 
-    pub(crate) fn string_witnesses(&mut self, node: NodeId) -> Vec<crate::PythonString> {
-        self.fact(node).map_or_else(Vec::new, |fact| {
-            self.results.string_witnesses(fact.result).to_vec()
-        })
+    /// A callback can erase the exact value without erasing the reaching
+    /// store. Observe only this read's definitions, never later writers.
+    /// Only an explicit package operand can borrow the loader's value.
+    pub(super) fn import_spellings(&mut self, node: NodeId, loader: Option<String>) -> Vec<String> {
+        let mut names = Vec::new();
+        if let Some(fact) = self.fact(node) {
+            self.extend_strings(fact.result, &mut names);
+        }
+        let package =
+            matches!(self.tree.node(node), Node::Name { id, .. } if id.as_ref() == "__package__");
+        self.reaching_name(node, |eval, scope, id, def| match def {
+            ValueDef::Entry(_) if package && scope == ScopeId::MODULE => {
+                names.extend(loader.iter().cloned());
+            }
+            ValueDef::Write(at) => {
+                let (_, result) = eval.write_witness(scope, id, *at);
+                eval.extend_strings(result, &mut names);
+            }
+            _ => {}
+        });
+        names.sort_unstable();
+        names.dedup();
+        names
     }
 
-    /// The strings of a tuple or list expression whose every item is a
-    /// known string (`_resolve_string_sequence`).
-    pub fn strings(&mut self, node: NodeId) -> Option<Vec<crate::PythonString>> {
-        use crate::facts::result::{Kind, LiteralKey};
-        let fact = self.fact(node)?;
-        let data = self.results.get(fact.result);
-        if !matches!(data.kind, Kind::Tuple | Kind::List) {
-            return None;
+    /// A class store may run a mapping callback. Its input is still a
+    /// possible value even when the public binding has lost all precision.
+    fn write_witness(
+        &mut self,
+        scope: ScopeId,
+        id: ValueId,
+        at: EventRef,
+    ) -> (IdentityMask, ResultId) {
+        if let Event::Write { var, source, .. } = event(self.table, scope, at)
+            && var.storage == Storage::ClassNamespace
+            && matches!(source, WriteSource::Value(_) | WriteSource::Import(_))
+        {
+            // Recover the input to the namespace store, before a custom
+            // mapping can erase its identity. This also covers import aliases.
+            let frame = self
+                .evaluators
+                .get_mut(&scope)
+                .expect("evaluated reaching write");
+            let value = frame.written(&mut self.results, *source, at);
+            return (value.identities, value.result);
         }
-        let items = self.results.item_list(data.items?);
-        items
-            .iter()
-            .map(|item| match self.results.get(item.result).value.as_ref() {
-                Some(LiteralKey(crate::value::Scalar::Str(text))) if !item.expanded => {
-                    Some(text.clone())
+        let value = self.evaluators[&scope].resolve(&self.results, id);
+        (value.identities, value.result)
+    }
+
+    /// A dynamic class namespace can still return a reaching importer.
+    /// This is file evidence only and must not authorize a direct call.
+    pub(super) fn class_callee_may_be(&mut self, node: NodeId, target: PythonIdentity) -> bool {
+        if self.table.scopes.scope(self.table.owner(node)).kind != ScopeKind::Class {
+            return false;
+        }
+        // Follow only reaching writes and the member path requested by
+        // this call. Loop-carried aliases may lead back to the same read.
+        let tree = self.tree;
+        let mut pending = vec![(node, target)];
+        let mut seen = HashSet::new();
+        while let Some((operand, wanted)) = pending.pop() {
+            if !seen.insert((operand, wanted)) {
+                continue;
+            }
+            match tree.node(operand) {
+                Node::NamedExpr { value, .. } => pending.push((*value, wanted)),
+                Node::IfExp { test, body, orelse } => match self.truth(*test) {
+                    Some(true) => pending.push((*body, wanted)),
+                    Some(false) => pending.push((*orelse, wanted)),
+                    None => pending.extend([(*body, wanted), (*orelse, wanted)]),
+                },
+                Node::BoolOp { op, values } => {
+                    let advance = *op == ruff_python_ast::BoolOp::And;
+                    for (i, &item) in values.iter().enumerate() {
+                        let truth = self.truth(item);
+                        if i + 1 == values.len() || truth != Some(advance) {
+                            pending.push((item, wanted));
+                        }
+                        if truth == Some(!advance) {
+                            break;
+                        }
+                    }
                 }
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// Which loader bindings a relative statement may use at a module-body
-    /// effect or class definition. `None` means the node has no such event.
-    pub(super) fn relative_import_anchor(&self, node: NodeId) -> Option<LoaderImportAnchor> {
-        if self.initializer_activation {
-            // Definition-time loader bindings cannot witness a call-time
-            // relative import. Retain the site's runtime obligation.
-            return Some(LoaderImportAnchor::UnknownPackage);
-        }
-        let evaluator = &self.evaluators[&ScopeId::MODULE];
-        let table = evaluator.table;
-        let cfg = table.graphs[ScopeId::MODULE.index()].cfg();
-        let at = cfg.blocks.iter().enumerate().find_map(|(block, data)| {
-            data.events
-                .iter()
-                .position(|event| {
-                    matches!(event, Event::Effect { node: at, .. } | Event::Define { node: at }
-                        if *at == node)
-                })
-                .map(|index| EventRef {
-                    block: BlockId(block as u32),
-                    index: index as u32,
-                })
-        })?;
-        let reads = &table.graphs[ScopeId::MODULE.index()].ssa().package_reads;
-        if let Ok(index) = reads.binary_search_by_key(&at, |&(site, _)| site) {
-            let value = evaluator.resolve(&self.results, reads[index].1);
-            if value.clean
-                && value.star_clean
-                && let crate::closed_world::scan::MetadataValue::Known(package) =
-                    self.metadata_result(value.result)
-            {
-                return Some(LoaderImportAnchor::ExplicitPackage(package));
+                Node::Name { .. } => {
+                    let mut found = false;
+                    self.reaching_name(operand, |eval, scope, id, def| {
+                        if let ValueDef::Write(at) = *def {
+                            if eval
+                                .write_witness(scope, id, at)
+                                .0
+                                .intersects(wanted.mask())
+                            {
+                                found = true;
+                            } else if let Event::Write {
+                                source: WriteSource::Value(rhs),
+                                ..
+                            } = event(eval.table, scope, at)
+                            {
+                                pending.push((*rhs, wanted));
+                            }
+                        }
+                    });
+                    if found {
+                        return true;
+                    }
+                }
+                Node::Attribute { value, attr, .. } => {
+                    if let Some(frame) = self.evaluators.get(&self.table.owner(operand))
+                        && let Some(at) = frame.point_of(operand)
+                    {
+                        for &(owner, member, _) in canonical_member_identities(attr) {
+                            if member == wanted
+                                && frame
+                                    .member_value(owner.mask(), attr, at)
+                                    .intersects(wanted.mask())
+                            {
+                                pending.push((*value, owner));
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
         }
-        let tainted = evaluator.tainted_before(at);
-        let loader_binding = |name: &str| {
-            let Some(metadata) = table.names.find(&Box::from(name)) else {
-                // Neither the module nor a bounded premise names it.
-                return !tainted || !evaluator.callback.is_unrestricted();
-            };
-            let callback_rebinds = tainted && evaluator.callback.admits(metadata);
-            let module_rebinds = cfg
-                .blocks
+        false
+    }
+
+    fn extend_strings(&self, result: ResultId, names: &mut Vec<String>) {
+        names.extend(
+            self.results
+                .string_witnesses(result)
                 .iter()
-                .flat_map(|block| &block.events)
-                .any(|event| match event {
-                    Event::Write { var, source, .. } => {
-                        source.binds() && var.storage == Storage::Global && var.name == metadata
-                    }
-                    Event::Delete { var, .. } => {
-                        var.storage == Storage::Global && var.name == metadata
-                    }
-                    _ => false,
-                });
-            !module_rebinds && !callback_rebinds
+                .filter_map(|s| s.as_utf8().map(str::to_owned)),
+        );
+    }
+
+    /// An eager class can publish globals even when it reads none. Follow
+    /// its exit for just the requested binding. A conditional write passes
+    /// its unchanged arm through to the SSA value before class construction.
+    fn class_exit(&self, scope: ScopeId, effect: EventRef, var: Var) -> Option<(ScopeId, ValueId)> {
+        if var.storage != Storage::Global || self.table.scopes.class_globals.is_empty() {
+            return None;
+        }
+        let Event::Effect {
+            node,
+            kind: EffectKind::Operation,
+        } = event(self.table, scope, effect)
+        else {
+            return None;
         };
-        Some(if !loader_binding("__package__") {
-            LoaderImportAnchor::UnknownPackage
-        } else if loader_binding("__spec__") {
-            LoaderImportAnchor::PackageAndSpec
-        } else {
-            LoaderImportAnchor::PackageOnly
+        let globals = self.table.scopes.class_globals.get(node)?;
+        if !globals.contains(self.table.names.get(var.name)) {
+            return None;
+        }
+        let child = self.table.scopes.scope_of(*node)?;
+        let ssa = self.table.graphs[child.index()].ssa();
+        ssa.exits
+            .iter()
+            .find_map(|&(slot, id)| (*ssa.var(slot) == var).then_some((child, id)))
+    }
+
+    fn reaching_slot(&self, scope: ScopeId, read: ValueId, var: Var) -> Vec<(ScopeId, ValueId)> {
+        let ssa = self.table.graphs[scope.index()].ssa();
+        let mut published = Vec::new();
+        let mut result = ssa
+            .reaching_through(read, |effect| {
+                let Some((child, exit)) = self.class_exit(scope, effect, var) else {
+                    return true;
+                };
+                let mut entry = false;
+                for (owner, id) in self.reaching_slot(child, exit, var) {
+                    if matches!(
+                        self.table.graphs[owner.index()].ssa().value(id),
+                        ValueDef::Entry(_)
+                    ) {
+                        entry = true;
+                    } else {
+                        published.push((owner, id));
+                    }
+                }
+                entry
+            })
+            .map(|id| (scope, id))
+            .collect::<Vec<_>>();
+        result.append(&mut published);
+        result
+    }
+
+    /// Collect only witnesses, never static proof. Entry passes through a
+    /// class to its definition site. A delete removes a global, and a
+    /// reaching None can fall through to the next metadata field.
+    fn import_alternatives(&mut self, node: NodeId, field: ImportSlot) -> ImportAlternatives {
+        use crate::facts::result::Kind;
+        let mut alternatives = ImportAlternatives::default();
+        for (scope, reads) in self.import_frames(node) {
+            let mut entry = false;
+            for (owner, id) in self.reaching_slot(scope, reads[field as usize], field.var()) {
+                let ssa = self.table.graphs[owner.index()].ssa();
+                match ssa.value(id) {
+                    ValueDef::Entry(_) => entry = true,
+                    ValueDef::Delete(_) => alternatives.absent = true,
+                    ValueDef::Write(_) => {
+                        alternatives.written = true;
+                        if matches!(field, ImportSlot::Path) {
+                            continue;
+                        }
+                        if self.evaluator(owner).is_none() {
+                            continue;
+                        }
+                        let result = self.evaluators[&owner].resolve(&self.results, id).result;
+                        alternatives.none |= self
+                            .results
+                            .get(result)
+                            .scalar_kinds
+                            .contains(Kind::NoneType);
+                        if matches!(field, ImportSlot::Package | ImportSlot::Name) {
+                            self.extend_strings(result, &mut alternatives.names);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !entry {
+                break;
+            }
+            alternatives.loader = scope == ScopeId::MODULE;
+        }
+        alternatives
+    }
+
+    pub(super) fn statement_packages(
+        &mut self,
+        node: NodeId,
+        context: &super::scan::ModuleContext<'_>,
+    ) -> Vec<String> {
+        let package = self.import_alternatives(node, ImportSlot::Package);
+        let mut names = package.names;
+        let mut loader = package.loader;
+        if package.absent || package.none {
+            let spec = self.import_alternatives(node, ImportSlot::Spec);
+            loader |= spec.loader;
+            if spec.absent || spec.none {
+                let mut name = self.import_alternatives(node, ImportSlot::Name);
+                if name.loader {
+                    name.names.extend(context.module_name.map(str::to_owned));
+                }
+                let path = self.import_alternatives(node, ImportSlot::Path);
+                for spelling in name.names {
+                    if (path.absent || path.loader && !context.is_package)
+                        && let Some((parent, _)) = spelling.rsplit_once('.')
+                    {
+                        names.push(parent.to_owned());
+                    }
+                    if path.written || path.loader && context.is_package {
+                        names.push(spelling);
+                    }
+                }
+            }
+        }
+        if loader {
+            names.extend(context.package().map(str::to_owned));
+        }
+        names
+    }
+
+    /// A statement consults globals, regardless of a class namespace.
+    /// An entry definition in an eager body continues at its definition
+    /// event in the enclosing graph. Never cross a deferred activation.
+    fn import_frames(&self, node: NodeId) -> impl Iterator<Item = (ScopeId, [ValueId; 4])> + 'a {
+        let table = self.table;
+        std::iter::successors(Some(node), move |&site| {
+            let scope = table.scopes.scope(table.owner(site));
+            (scope.kind == ScopeKind::Class).then_some(scope.node)
+        })
+        .map_while(move |site| {
+            let scope = table.owner(site);
+            let reads = table.graphs[scope.index()].ssa().import_read(site)?;
+            Some((scope, reads))
         })
     }
+
+    /// An initializer read forces only aliases reaching the actual operand.
+    pub(super) fn reaching_imports(&mut self, node: NodeId, aliases: &mut HashSet<NodeId>) {
+        if self.evaluator(self.table.owner(node)).is_none() {
+            return;
+        }
+        self.reaching_name(node, |eval, scope, _, def| {
+            if let ValueDef::Write(at) = *def
+                && let Event::Write {
+                    source: WriteSource::Import(alias),
+                    ..
+                } = event(eval.table, scope, at)
+            {
+                aliases.insert(*alias);
+            }
+        });
+    }
+
+    /// Both lazy alias reads and explicit package arguments use ordinary
+    /// name resolution. A class-local miss consults globals at definition
+    /// time, skipping all enclosing class namespaces.
+    fn reaching_name(
+        &mut self,
+        node: NodeId,
+        mut visit: impl FnMut(&mut Self, ScopeId, ValueId, &ValueDef),
+    ) {
+        let table = self.table;
+        let mut scope = table.owner(node);
+        let Some((_, mut var, mut read)) = self
+            .evaluators
+            .get(&scope)
+            .and_then(|frame| frame.reads.get(&node).copied())
+        else {
+            return;
+        };
+        if !matches!(var.storage, Storage::Global | Storage::ClassNamespace) {
+            return;
+        }
+        loop {
+            let mut needs_global = false;
+            for (origin, id) in self.reaching_slot(scope, read, var) {
+                if self.evaluator(origin).is_none() {
+                    continue;
+                }
+                let ssa = table.graphs[origin.index()].ssa();
+                match *ssa.value(id) {
+                    ValueDef::Entry(_) if scope != ScopeId::MODULE => needs_global = true,
+                    ValueDef::Delete(_) if var.storage == Storage::ClassNamespace => {
+                        needs_global = true
+                    }
+                    _ => visit(self, origin, id, ssa.value(id)),
+                }
+            }
+            let owner = table.scopes.scope(scope);
+            if !needs_global || owner.kind != ScopeKind::Class {
+                break;
+            }
+            scope = table.owner(owner.node);
+            var.storage = Storage::Global;
+            let Some(&capture) = self.evaluators[&scope].captures.get(&(owner.node, var)) else {
+                break;
+            };
+            read = capture;
+        }
+    }
+
+    /// Missing or unresolved items never erase a witnessed member.
+    pub(super) fn fromlist(&mut self, node: NodeId) -> FromList {
+        use crate::facts::result::{Kind, LiteralKey};
+        let truth = self.truth(node);
+        if let Some(fact) = self.fact(node) {
+            let data = self.results.get(fact.result);
+            if matches!(data.kind, Kind::Tuple | Kind::List)
+                && let Some(items) = data.items
+            {
+                let items = self.results.item_list(items);
+                let names: Vec<_> = items
+                    .iter()
+                    .filter_map(|item| match self.results.get(item.result).value.as_ref() {
+                        Some(LiteralKey(crate::value::Scalar::Str(text))) if !item.expanded => {
+                            text.as_utf8().map(str::to_owned)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                return FromList {
+                    complete: names.len() == items.len(),
+                    names,
+                    truth,
+                };
+            }
+        }
+        // A proven falsy value skips the fromlist protocol.
+        FromList {
+            names: Vec::new(),
+            complete: truth == Some(false) && self.value(node).is_some(),
+            truth,
+        }
+    }
+
+    /// A clean write cuts off earlier definitions. Only an unchanged entry
+    /// reaches the enclosing class or loader. Joins still supply witnesses
+    /// through statement_packages, never a definite loader identity.
+    fn import_binding(&self, node: NodeId, field: ImportSlot) -> ImportBinding {
+        for (scope, reads) in self.import_frames(node) {
+            let graph = &self.table.graphs[scope.index()];
+            let ssa = graph.ssa();
+            let frame = &self.evaluators[&scope];
+            let mut id = reads[field as usize];
+            let value = frame.resolve(&self.results, id);
+            if !value.star_clean || (!value.clean && frame.callback.admits(field.var().name)) {
+                return ImportBinding::Unknown;
+            }
+            while let ValueDef::Clobber { prev, effect, .. } = *ssa.value(id) {
+                if self.class_exit(scope, effect, field.var()).is_some() {
+                    return ImportBinding::Unknown;
+                }
+                id = prev;
+            }
+            match ssa.value(id) {
+                ValueDef::Entry(_) if scope == ScopeId::MODULE => return ImportBinding::Loader,
+                ValueDef::Entry(_) => continue,
+                ValueDef::Delete(_) => return ImportBinding::Absent,
+                ValueDef::Write(_) => {
+                    return ImportBinding::Written(self.metadata_result(value.result));
+                }
+                _ => return ImportBinding::Unknown,
+            }
+        }
+        ImportBinding::Unknown
+    }
+
+    pub(super) fn relative_import_anchor(
+        &mut self,
+        node: NodeId,
+        context: &super::scan::ModuleContext<'_>,
+    ) -> LoaderImportAnchor {
+        use super::scan::MetadataValue;
+        use ImportBinding::{Absent, Loader, Written};
+        use LoaderImportAnchor::{ExplicitPackage, PackageAndSpec, PackageOnly, UnknownPackage};
+
+        if self.initializer_activation {
+            return UnknownPackage;
+        }
+        let scope = self.table.owner(node);
+        let mut outer = scope;
+        while self.table.scopes.scope(outer).kind == ScopeKind::Class {
+            outer = self.table.owner(self.table.scopes.scope(outer).node);
+        }
+        if outer != ScopeId::MODULE {
+            // A deferred body can observe writes after its definition. Only
+            // borrow the loader when no module write or callback can replace it.
+            let module = &self.evaluators[&ScopeId::MODULE];
+            let graph = &self.table.graphs[ScopeId::MODULE.index()];
+            let intact = |var: Var| {
+                !module.callback.admits(var.name)
+                    && !graph.ssa().overwrites.iter().any(|&(at, _)| {
+                        match event(self.table, ScopeId::MODULE, at) {
+                            Event::Write {
+                                var: target,
+                                source,
+                                ..
+                            } => *target == var && source.binds(),
+                            Event::Delete { var: target, .. } => *target == var,
+                            _ => false,
+                        }
+                    })
+            };
+            return if !intact(ImportSlot::Package.var()) {
+                UnknownPackage
+            } else if intact(ImportSlot::Spec.var()) {
+                PackageAndSpec
+            } else {
+                PackageOnly
+            };
+        }
+        if self.evaluator(scope).is_none() {
+            return UnknownPackage;
+        }
+        match self.import_binding(node, ImportSlot::Package) {
+            Loader if self.import_binding(node, ImportSlot::Spec) == Loader => PackageAndSpec,
+            Loader => PackageOnly,
+            Written(MetadataValue::Known(package)) => ExplicitPackage(package),
+            Absent | Written(MetadataValue::None) => {
+                match self.import_binding(node, ImportSlot::Spec) {
+                    // The original spec's parent is independent of any __name__ write.
+                    Loader => PackageOnly,
+                    Absent | Written(MetadataValue::None) => {
+                        let name = match self.import_binding(node, ImportSlot::Name) {
+                            Loader => context.module_name.map(str::to_owned),
+                            Written(MetadataValue::Known(name)) => Some(name),
+                            _ => None,
+                        };
+                        let Some(name) = name else {
+                            return UnknownPackage;
+                        };
+                        let has_path = match self.import_binding(node, ImportSlot::Path) {
+                            Loader => context.is_package,
+                            Absent => false,
+                            Written(_) => true,
+                            _ => return UnknownPackage,
+                        };
+                        ExplicitPackage(if has_path {
+                            name
+                        } else {
+                            name.rsplit_once('.')
+                                .map_or_else(String::new, |(parent, _)| parent.to_owned())
+                        })
+                    }
+                    _ => UnknownPackage,
+                }
+            }
+            _ => UnknownPackage,
+        }
+    }
+}
+
+#[derive(Default)]
+struct ImportAlternatives {
+    names: Vec<String>,
+    loader: bool,
+    absent: bool,
+    none: bool,
+    written: bool,
+}
+
+#[derive(PartialEq, Eq)]
+enum ImportBinding {
+    Loader,
+    Absent,
+    Written(super::scan::MetadataValue),
+    Unknown,
 }
 
 /// Relative import metadata that can be borrowed from the loader. A known
@@ -3007,4 +3577,12 @@ pub(super) enum LoaderImportAnchor {
     UnknownPackage,
     PackageOnly,
     PackageAndSpec,
+}
+
+/// The names to retain, whether they are exhaustive, and which module
+/// __import__ returns are independent observations of the same operand.
+pub(super) struct FromList {
+    pub(super) names: Vec<String>,
+    pub(super) complete: bool,
+    pub(super) truth: Option<bool>,
 }

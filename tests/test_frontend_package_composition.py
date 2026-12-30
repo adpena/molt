@@ -238,7 +238,6 @@ def test_moved_methods_resolve_on_class() -> None:
     # module lifecycle
     assert hasattr(SimpleTIRGenerator, "_init_module_lifecycle_state")
     assert hasattr(SimpleTIRGenerator, "_emit_initial_module_object")
-    assert hasattr(SimpleTIRGenerator, "_emit_module_metadata")
     assert hasattr(SimpleTIRGenerator, "_emit_module_frame_enter")
     assert hasattr(SimpleTIRGenerator, "_reset_module_chunk_state")
     # sema-state population

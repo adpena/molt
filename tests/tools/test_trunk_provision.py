@@ -1079,6 +1079,80 @@ def test_prepare_checkouts_adds_both_worktrees_and_returns_the_description(
         )
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux farm flock")
+def test_prepare_checkouts_holds_the_worktree_registry_on_a_linux_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``git worktree add`` writes a null HEAD first, and a sibling's walk of
+    all refs dies on it (2026-12-24: a base replay was refused as "not
+    connected"). Each add holds the registry. The run that follows does not.
+    Each removal at retirement holds it again."""
+    import shutil
+
+    from tests.process_guard_common import run_custody_subject_process
+
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull}
+
+    def run(argv: list[str]) -> subprocess.CompletedProcess:
+        return run_custody_subject_process(
+            argv,
+            check=True,
+            timeout=120,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+
+    repo, seen = tmp_path / "repo", tmp_path / "seen"
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+    run(["git", "init", "-q", str(repo)])
+    run([*git, "commit", "-q", "--allow-empty", "-m", "only"])
+    commit = run([*git, "rev-parse", "HEAD"]).stdout.strip()
+    probe = "if flock -n {} true; then echo free; else echo held; fi >> {}".format(
+        shlex.quote(str(repo)), shlex.quote(str(seen))
+    )
+    hook = repo / ".git" / "hooks" / "post-checkout"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("#!/bin/sh\n" + probe + "\n", encoding="utf-8")
+    hook.chmod(0o755)
+
+    class Transport:
+        def shell_command(self, script: str, *, timeout: int = 60) -> str:
+            return run(["bash", "-c", script]).stdout
+
+    monkeypatch.setattr(trunk_loop, "remote_argv", lambda _host, argv: shlex.join(argv))
+    host = replace(host_named("molt-linux"), checkout=str(repo))
+    described = trunk_loop.prepare_checkouts(
+        host,
+        Transport(),
+        None,
+        commit,
+        commit,
+        str(tmp_path / "s"),
+        str(tmp_path / "c"),
+        then=probe + "\necho described",
+    )
+    assert described == "described"
+    assert seen.read_text(encoding="utf-8").split() == ["held", "held", "free"]
+
+    # ``git worktree remove`` runs no hook, so a ``git`` in front probes there.
+    front = tmp_path / "bin"
+    front.mkdir()
+    (front / "git").write_text(
+        '#!/bin/sh\ncase "$*" in *"worktree remove"*) {} ;; esac\nexec {} "$@"\n'.format(
+            probe, shlex.quote(shutil.which("git") or "git")
+        ),
+        encoding="utf-8",
+    )
+    (front / "git").chmod(0o755)
+    env["PATH"] = str(front) + os.pathsep + env["PATH"]
+    trees = [(str(tmp_path / "s"), commit), (str(tmp_path / "c"), commit)]
+    run(["bash", "-c", trunk_loop.worktree_retirement_script(host, trees)])
+    assert seen.read_text(encoding="utf-8").split()[3:] == ["held", "held"]
+    assert not (tmp_path / "s").exists() and not (tmp_path / "c").exists()
+
+
 def test_farm_hosts_run_no_command_that_needs_a_runner_image_toolchain():
     """`hosted-*` toolchains (the GitHub runner image's CMake and clang-cl) do not
     exist on farm hosts, so provisioning never installs them: no farm host may be

@@ -46,6 +46,32 @@ pub(crate) fn globals_module_name(py: &PyToken<'_>, globals: u64) -> Result<u64,
     )
 }
 
+/// `eval` and `exec` bind a missing `__builtins__` in the globals of a call
+/// to the builtins of the executing frame.
+pub(crate) fn bind_missing_builtins(py: &PyToken<'_>, globals: u64) -> Result<(), ()> {
+    let invalid = |message| {
+        raise_exception::<()>(py, BuiltinExc::SystemError, message);
+    };
+    let storage = globals_namespace_storage_ptr(py, globals)?
+        .ok_or_else(|| invalid("evaluated code needs a globals dictionary"))?;
+    let key = crate::NameId::DunderBuiltins.bits(py);
+    if key == 0 {
+        return Err(());
+    }
+    if unsafe { crate::dict_get_in_place(py, storage, key) }?.is_some() {
+        return Ok(());
+    }
+    let builtins = super::frame_effective_builtins_bits(py, 0)?;
+    if builtins == 0 {
+        invalid("evaluated code has no active builtins");
+        return Err(());
+    }
+    inc_ref_bits(py, builtins);
+    let bound = unsafe { crate::dict_set_in_place(py, storage, key, builtins) };
+    dec_ref_bits(py, builtins);
+    if bound { Ok(()) } else { Err(()) }
+}
+
 pub(crate) fn globals_namespace_storage_ptr(
     py: &PyToken<'_>,
     namespace_bits: u64,

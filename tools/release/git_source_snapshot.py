@@ -42,23 +42,22 @@ _COMMANDS = CommandExecutor.for_file(__file__, stem="MOLT_RELEASE")
 # selected build interpreter's installed dependency directories are appended.
 # Project modules still compile exclusively from staged .py files.
 _SOURCE_PYTHON_BOOTSTRAP = """
-import importlib.machinery
+from importlib.machinery import FileFinder, SourceFileLoader, SOURCE_SUFFIXES
 import json
 from pathlib import Path
 import sys
 _staged_root = Path(sys.argv[1]).resolve(strict=True)
-class _StagedSourceLoader(importlib.machinery.SourceFileLoader):
+class _StagedSourceLoader(SourceFileLoader):
     def get_code(self, fullname):
         filename = self.get_filename(fullname)
         return self.source_to_code(self.get_data(filename), filename)
+_source_directory = FileFinder.path_hook((_StagedSourceLoader, SOURCE_SUFFIXES))
 def _staged_source_hook(path):
     try:
         Path(path).resolve(strict=True).relative_to(_staged_root)
     except (OSError, ValueError):
         raise ImportError
-    return importlib.machinery.FileFinder(
-        path, (_StagedSourceLoader, importlib.machinery.SOURCE_SUFFIXES)
-    )
+    return _source_directory(path)
 sys.path_hooks.insert(0, _staged_source_hook)
 sys.path[:0] = [str(_staged_root / 'tools'), str(_staged_root / 'src'), str(_staged_root)]
 sys.path.extend(json.loads(sys.argv[2]))

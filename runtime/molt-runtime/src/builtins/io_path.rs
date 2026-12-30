@@ -2589,37 +2589,17 @@ pub(crate) fn molt_os_pipe_attached_body(_py: &crate::PyToken<'_>) -> u64 {
         {
             #[cfg(unix)]
             {
-                let mut fds = [0 as libc::c_int; 2];
-                if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-                    let err = std::io::Error::last_os_error();
-                    if let Some(errno) = err.raw_os_error() {
-                        return raise_os_error_errno::<u64>(_py, errno as i64, "pipe");
+                use std::os::fd::IntoRawFd;
+                // Closed in children (PEP 446), in one step where the system can.
+                let fds = match std::io::pipe() {
+                    Ok((read, write)) => [read.into_raw_fd(), write.into_raw_fd()],
+                    Err(err) => {
+                        if let Some(errno) = err.raw_os_error() {
+                            return raise_os_error_errno::<u64>(_py, errno as i64, "pipe");
+                        }
+                        return raise_os_error::<u64>(_py, err, "pipe");
                     }
-                    return raise_os_error::<u64>(_py, err, "pipe");
-                }
-
-                let set_cloexec = |fd: libc::c_int| -> Result<(), std::io::Error> {
-                    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-                    if flags < 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    if (flags & libc::FD_CLOEXEC) != 0 {
-                        return Ok(());
-                    }
-                    if unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    Ok(())
                 };
-
-                if let Err(err) = set_cloexec(fds[0]).and_then(|_| set_cloexec(fds[1])) {
-                    let _ = unsafe { libc::close(fds[0]) };
-                    let _ = unsafe { libc::close(fds[1]) };
-                    if let Some(errno) = err.raw_os_error() {
-                        return raise_os_error_errno::<u64>(_py, errno as i64, "pipe");
-                    }
-                    return raise_os_error::<u64>(_py, err, "pipe");
-                }
 
                 let read_bits = int_bits_from_i64(_py, fds[0] as i64);
                 let write_bits = int_bits_from_i64(_py, fds[1] as i64);

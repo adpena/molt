@@ -801,6 +801,25 @@ def test_commit_tree_and_cache_agree_with_the_worktree(tmp_path):
     assert "tests/test_core.py" not in committed.select(["config/data.toml"])
 
 
+@pytest.mark.host("non_windows", "POSIX Git names need not be UTF-8")
+def test_graph_preserves_git_bytes_until_display(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tools.test_dependency_graph import main
+
+    monkeypatch.setenv("MOLT_CACHE", str(tmp_path / "cache"))
+    root = _repository(tmp_path / "repo", {"base.py": "pass\n"})
+    # The index can represent this name even on a UTF-8-only filesystem.
+    name = "tests/test_byte_\udcff.py"
+    oid = _git(root, "rev-parse", "HEAD:base.py").strip()
+    _git(root, "update-index", "--add", "--cacheinfo", f"100644,{oid},{name}")
+    tree = _git(root, "write-tree").strip()
+    assert RepositoryTree.from_commit(root, tree).read([name]) == {name: b"pass\n"}
+    assert name not in RepositoryTree.from_worktree(root).blobs
+    assert main(["--root", str(root), "--commit", tree, "--dependencies-of", name]) == 0
+    assert r"tests/test_byte_\udcff.py" in capsys.readouterr().out
+
+
 def test_landing_envelopes_come_from_pre_push_cells_without_builds():
     commands = [
         {
@@ -1297,6 +1316,16 @@ def test_gate_key_reruns_a_gate_whose_declared_input_changed(tmp_path: Path) -> 
     changed = key()
     assert changed != passed
     assert gate_result_cache.recorded_pass(changed, cache) is None
+
+
+def test_gate_key_takes_a_name_that_is_not_valid_unicode() -> None:
+    from tools import gate_result_cache
+
+    def key(code: int) -> str:
+        return gate_result_cache.gate_key({}, [(f"byte-name-{chr(code)}", "missing")])
+
+    assert key(0xDCFF) != key(0xDCFE)
+    assert key(0xD800) != key(0xDCFF)
 
 
 def test_first_postsubmit_without_last_green_selects_all_source(
@@ -1940,6 +1969,14 @@ def test_presubmit_selects_users_of_an_opt_in_fixture_body(tmp_path: Path) -> No
 
                 # A fixture's label at module scope is not a fixture request.
                 LABEL = "host_syntax_facts"
+                def pytest_collection_modifyitems(items): pass
+                def lookup(request): return request.getfixturevalue(LABEL)
+                def helper(request):
+                    from tests.indirect_helper import read
+                    return read(request)
+
+                @pytest.fixture
+                def wrapped(request): return helper(request)
 
                 @pytest.fixture(scope="session")
                 def host_syntax_facts():
@@ -1966,6 +2003,23 @@ def test_presubmit_selects_users_of_an_opt_in_fixture_body(tmp_path: Path) -> No
                     name = 'host_syntax_' + 'facts'
                     assert request.getfixturevalue(name) > 0
             """,
+            "tests/indirect_helper.py": "def read(request): return request.getfixturevalue('host_syntax_facts')",
+            "tests/proxy.py": "import tests.conftest as harness",
+            "tests/test_reexport.py": "from tests.proxy import harness\ndef test_reexport(request): harness.helper(request)",
+            "tests/test_attribute.py": "import tests.proxy as p\ndef test_attr(request): p.harness.helper(request)",
+            "tests/test_wrapped.py": "def test_wrapped(wrapped): pass",
+            "tests/test_helper.py": "from tests.conftest import helper as f\ndef test_helper(request): f(request)",
+            "tests/test_getattr.py": "def test_it(request): getattr(request, 'getfixturevalue')('host_syntax_' + 'facts')",
+            "tests/test_hook.py": "from tests.conftest import pytest_collection_modifyitems as hook\ndef test_hook(): hook([])",
+            "tests/test_renamed.py": "from tests.conftest import build as b\ndef test_renamed(b): pass",
+            "tests/test_lookup.py": "from tests.conftest import lookup\ndef test_lookup(request): lookup(request)",
+            "tests/test_opaque.py": "import tests.conftest as c\ndef test_opaque(): vars(c)",
+            "tests/test_label.py": """
+                import pytest
+                from tests.conftest import LABEL
+                @getattr(pytest.mark, "usefixtures")(LABEL)
+                def test_label(): pass
+            """,
             "tests/test_other.py": "def test_other():\n    assert True\n",
         },
     )
@@ -1975,26 +2029,43 @@ def test_presubmit_selects_users_of_an_opt_in_fixture_body(tmp_path: Path) -> No
         path.read_text(encoding="utf-8").replace("25", "50"), encoding="utf-8"
     )
     graph = build_graph(RepositoryTree.from_worktree(root), cache=None)
-    assert not pytest_needs_backend(graph, ("tests/test_other.py::test_other",))
+    assert not pytest_needs_backend(
+        graph, ("tests/test_other.py::test_other", "tests/test_hook.py")
+    )
     assert pytest_needs_backend(graph, ("tests/test_other.py", "tests/test_marked.py"))
     assert pytest_needs_backend(graph, ("tests/test_dynamic.py",))
     assert pytest_needs_backend(graph, ("tests",))
-    assert graph.direct_readers([conftest], before=previous).importers == (
-        "tests/test_alias.py",
-        "tests/test_build.py",
-        "tests/test_dynamic.py",
-        "tests/test_marked.py",
+    users = tuple(
+        sorted(set(graph.tests) - {"tests/test_other.py", "tests/test_hook.py"})
     )
+    assert graph.direct_readers([conftest], before=previous).importers == users
+    assert all(pytest_needs_backend(graph, (test,)) for test in users)
+    for case in ("helper", "reexport", "attribute"):
+        assert "tests/indirect_helper.py" in graph.dependencies(f"tests/test_{case}.py")
+    assert "tests/indirect_helper.py" not in graph.dependencies("tests/test_hook.py")
 
-    path.write_text(
-        path.read_text(encoding="utf-8").replace(
-            '@pytest.fixture(scope="session")\ndef host_syntax_facts',
-            "@pytest.fixture(autouse=True)\ndef host_syntax_facts",
-        ),
-        encoding="utf-8",
-    )
-    graph = build_graph(RepositoryTree.from_worktree(root), cache=None)
-    assert graph.direct_readers([conftest], before=previous).importers == graph.tests
+    source = path.read_text(encoding="utf-8")
+    variants = [
+        source.replace(
+            '@pytest.fixture(scope="session")', "@pytest.fixture(autouse=True)"
+        )
+    ]
+    for decorator in (
+        "enabled = True\n@pytest.fixture(autouse=enabled)",
+        "label = 'hidden'\n@pytest.fixture(name=label)",
+        "from pytest import fixture as fx\n@fx(autouse=True)",
+        "fx = pytest.fixture\n@fx(autouse=True)",
+    ):
+        variants.append(
+            source.replace("@pytest.fixture\ndef wrapped", f"{decorator}\ndef wrapped")
+        )
+    for variant in variants:
+        path.write_text(variant, encoding="utf-8")
+        graph = build_graph(RepositoryTree.from_worktree(root), cache=None)
+        assert (
+            graph.direct_readers([conftest], before=previous).importers == graph.tests
+        )
+        assert pytest_needs_backend(graph, ("tests/test_other.py",))
 
 
 def test_an_apparatus_suite_runs_in_presubmit_only_when_a_path_it_owns_changes(

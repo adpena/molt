@@ -53,6 +53,8 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_io_member_get" => Some(crate::molt_io_member_get as *const ()),
         "molt_get_awaitable" => Some(crate::molt_get_awaitable as *const ()),
         "molt_task_register_execution" => Some(crate::molt_task_register_execution as *const ()),
+        "molt_eval_builtin" => Some(crate::molt_eval_builtin as *const ()),
+        "molt_exec_builtin" => Some(crate::molt_exec_builtin as *const ()),
         "molt_input_builtin" => Some(crate::molt_input_builtin as *const ()),
         "molt_globals_builtin" => Some(crate::molt_globals_builtin as *const ()),
         "molt_locals_builtin" => Some(crate::molt_locals_builtin as *const ()),
@@ -73,10 +75,15 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_imp_acquire_lock" => Some(crate::molt_imp_acquire_lock as *const ()),
         "molt_imp_release_lock" => Some(crate::molt_imp_release_lock as *const ()),
         "molt_imp_lock_held" => Some(crate::molt_imp_lock_held as *const ()),
-        "molt_module_cache_set" => Some(crate::molt_module_cache_set as *const ()),
-        "molt_module_initialization_spec" => {
-            Some(crate::molt_module_initialization_spec as *const ())
+        "molt_imp_pyc_magic_number_token" => {
+            Some(crate::molt_imp_pyc_magic_number_token as *const ())
         }
+        "molt_imp_find_frozen" => Some(crate::molt_imp_find_frozen as *const ()),
+        "molt_imp_override_multi_interp_extensions_check" => {
+            Some(crate::molt_imp_override_multi_interp_extensions_check as *const ())
+        }
+        "molt_imp_set_lazy_attributes" => Some(crate::molt_imp_set_lazy_attributes as *const ()),
+        "molt_module_cache_set" => Some(crate::molt_module_cache_set as *const ()),
         "molt_exception_match_handler" => Some(crate::molt_exception_match_handler as *const ()),
         "molt_exception_new_builtin_kw" => Some(crate::molt_exception_new_builtin_kw as *const ()),
         "molt_exception_active" => Some(crate::molt_exception_active as *const ()),

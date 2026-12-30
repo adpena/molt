@@ -240,7 +240,7 @@ def _excluded_read_roots(request: BuildRequest) -> tuple[Path, ...]:
         cache_control_root,
         compiler_tooling_cache_root,
         file_digest_cache_path,
-        frontend_record_files_root,
+        syntax_facts_store_root,
         runtime_wasm_link_input_root,
     )
     from molt.source_root import compiler_source_root
@@ -268,7 +268,7 @@ def _excluded_read_roots(request: BuildRequest) -> tuple[Path, ...]:
         python_source_closure_cache_path(
             compiler_root, cache_root=compiler_tooling_cache_root(compiler_root)
         ).parent,
-        frontend_record_files_root(cache.resolve()),
+        syntax_facts_store_root(cache.resolve()),
         cache_control_root(cache),
         digests,
         *(
@@ -297,7 +297,13 @@ def _excluded_read_roots(request: BuildRequest) -> tuple[Path, ...]:
     ]
     backend_cache = _resolve_cache_root(project_root, request.cache_dir)
     if backend_cache != cache:
-        roots.extend((backend_cache, cache_control_root(backend_cache)))
+        roots.extend(
+            (
+                backend_cache,
+                cache_control_root(backend_cache),
+                syntax_facts_store_root(backend_cache.resolve()),
+            )
+        )
     out_dir = request.out_dir
     if out_dir:
         roots.append(Path(out_dir).expanduser() / ".molt_build")

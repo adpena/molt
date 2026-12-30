@@ -25,6 +25,7 @@
 //! the cache is advisory, and verification turns any crash residue into a
 //! miss. Opening a cache performs no I/O.
 
+use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::fs::{File, Metadata};
 use std::io::{self, Read, Write};
@@ -237,7 +238,7 @@ enum ResidentLookup {
 enum ResidentWrite {
     CheckDisk,
     Fenced,
-    Reuse,
+    Reuse(Option<CachedArtifact>),
     Conflict(CachedArtifact),
 }
 
@@ -717,6 +718,27 @@ impl CompilationCache {
         content_hash: &str,
         artifact: &[u8],
     ) -> Result<(), CompilationCacheWriteError> {
+        self.put_payload(content_hash, Cow::Borrowed(artifact))
+            .map(drop)
+    }
+
+    /// Transfer a finished buffer to the cache. Return the shared publication
+    /// even if the resident tier cannot hold it. An explicit directory can
+    /// accept an oversized entry in memory alone, which yields no publication.
+    pub fn put_owned(
+        &mut self,
+        content_hash: &str,
+        artifact: Vec<u8>,
+    ) -> Result<Option<CachedArtifact>, CompilationCacheWriteError> {
+        self.put_payload(content_hash, Cow::Owned(artifact))
+    }
+
+    fn put_payload(
+        &mut self,
+        content_hash: &str,
+        payload: Cow<'_, [u8]>,
+    ) -> Result<Option<CachedArtifact>, CompilationCacheWriteError> {
+        let artifact = payload.as_ref();
         assert!(
             is_canonical_cache_hash(content_hash),
             "persistent compilation cache requires a canonical lowercase SHA-256 key"
@@ -742,7 +764,11 @@ impl CompilationCache {
             Some(entry) if *entry.data != *artifact => ResidentWrite::Conflict(entry.data.clone()),
             Some(entry) => {
                 if entry.matches_disk(content_hash, &mut self.artifact_header) {
-                    ResidentWrite::Reuse
+                    let published = entry
+                        .disk_check
+                        .as_ref()
+                        .is_none_or(|check| check.custody == ResidentDiskCustody::Published);
+                    ResidentWrite::Reuse(published.then(|| entry.data.clone()))
                 } else if entry.has_disk_conflict() {
                     ResidentWrite::Fenced
                 } else {
@@ -770,9 +796,9 @@ impl CompilationCache {
             ResidentWrite::Conflict(existing) => {
                 return Err(self.quarantine(content_hash, &existing, artifact));
             }
-            ResidentWrite::Reuse => {
+            ResidentWrite::Reuse(published) => {
                 self.telemetry.reuses = self.telemetry.reuses.saturating_add(1);
-                return Ok(());
+                return Ok(published);
             }
             ResidentWrite::Fenced => true,
             ResidentWrite::CheckDisk => false,
@@ -821,10 +847,10 @@ impl CompilationCache {
             }
             self.store_memory_data(
                 content_hash,
-                CachedArtifact::from_published_payload(artifact.to_vec()),
+                CachedArtifact::from_published_payload(payload.into_owned()),
                 ResidentBacking::MemoryOnly(artifact_path),
             );
-            return Ok(());
+            return Ok(None);
         }
         self.reserve_managed(envelope_bytes)?;
         let envelope = encode_cache_envelope(content_hash, CacheEnvelopeKind::Artifact, artifact);
@@ -844,12 +870,9 @@ impl CompilationCache {
         let published = self.publish(content_hash, &temp, &artifact_path, &poison_path, artifact);
         let _ = std::fs::remove_file(&temp);
         published?;
-        self.store_memory_data(
-            content_hash,
-            CachedArtifact::from_published_payload(artifact.to_vec()),
-            ResidentBacking::Published,
-        );
-        Ok(())
+        let record = CachedArtifact::from_published_payload(payload.into_owned());
+        self.store_memory_data(content_hash, record.clone(), ResidentBacking::Published);
+        Ok(Some(record))
     }
 
     /// Tag this cache's own directory as a cache directory on its first

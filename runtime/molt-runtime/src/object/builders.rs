@@ -689,6 +689,12 @@ pub(crate) fn build_frozendict(
 /// The ordinary dictionary owner still supplies tracking, mutation and cleanup.
 pub(crate) fn alloc_internal_dict(py: &PyToken<'_>) -> *mut u8 {
     let ptr = alloc_hash_aggregate_unpublished(py, 0, TYPE_ID_DICT);
+    unsafe { publish_internal_owner(py, ptr) }
+}
+
+/// # Safety
+/// `ptr` must be null or an initialized, GC-unpublished allocation.
+unsafe fn publish_internal_owner(py: &PyToken<'_>, ptr: *mut u8) -> *mut u8 {
     if !ptr.is_null() {
         unsafe {
             (*super::header_from_obj_ptr(ptr)).fetch_or_flags(super::HEADER_FLAG_INTERNAL_OWNER);
@@ -1976,7 +1982,20 @@ pub(crate) fn canonical_special_singleton_bits(
         CanonicalSpecialSingleton::Ellipsis => (&cache.ellipsis, TYPE_ID_ELLIPSIS),
     };
     let ptr = canonical_singleton(py, slot, false, || {
-        alloc_object(py, std::mem::size_of::<MoltHeader>(), type_id)
+        let size = std::mem::size_of::<MoltHeader>();
+        if matches!(kind, CanonicalSpecialSingleton::Missing) {
+            // An empty cell owns this marker, but it has no public referent.
+            // Mark it before either GC or singleton publication.
+            let ptr = super::alloc_object_zeroed_unpublished_with_aux(
+                py,
+                size,
+                type_id,
+                ObjectAuxPreselection::Default,
+            );
+            unsafe { publish_internal_owner(py, ptr) }
+        } else {
+            alloc_object(py, size, type_id)
+        }
     });
     if ptr.is_null() {
         MoltObject::none().bits()
@@ -2633,6 +2652,12 @@ pub(crate) fn alloc_class_obj_with_spec(
                 ptr,
                 super::class_storage::ClassDeclaration::StructSequence,
             );
+            if crate::builtins::structseq::spec_forbids_instances(spec) {
+                super::class_storage::class_declare(
+                    ptr,
+                    super::class_storage::ClassDeclaration::DisallowInstantiation,
+                );
+            }
             inc_ref_bits(_py, spec);
         }
         inc_ref_bits(_py, name_bits);

@@ -2,12 +2,13 @@
 
 use super::{
     BodyRefusal, CodeSite, Emitter, FrameLocations, Lowered, ModuleCallableDeclarations,
-    ModuleInitializerInput, Operand, SourceOp,
+    ModuleInitializerInput, Operand, SourceOp, location_marker,
 };
 use crate::source_bodies::ClassBinding;
 use crate::source_bodies::ClassNamespace;
 use molt_discovery::closed_world::program::{ClassStatementPlan, ProgramSource};
 use molt_discovery::closed_world::scope::{ScopeId, Storage};
+use molt_discovery::pinned_class::{MemberSource, PinnedClass};
 use molt_discovery::{Node, NodeId, Position};
 use molt_ir::compiled_declaration::{CodeExecutionKind, CompiledDeclaration};
 use molt_ir::runtime_fn_generated::RuntimeFn;
@@ -22,12 +23,24 @@ pub(in crate::source_bodies) struct NamespaceDeclarations {
     pub(super) functions: Vec<FunctionIR>,
     pub(super) regions: Vec<ClassRegion>,
     pub(super) published: ModuleCallableDeclarations,
+    pub(super) entry: Option<super::EntryOrigins>,
 }
 
 pub(super) struct ClassRegion {
     body: Range<usize>,
     table_op: usize,
     first_line: i64,
+}
+
+/// The statements that the Python class body supplies. The runtime class
+/// already has every other member.
+fn pinned_statements(class: &PinnedClass) -> Vec<NodeId> {
+    class
+        .members
+        .iter()
+        .filter(|(_, source)| *source == MemberSource::Pinned)
+        .map(|(statement, _)| *statement)
+        .collect()
 }
 
 impl<'t> Emitter<'t> {
@@ -39,6 +52,10 @@ impl<'t> Emitter<'t> {
     ) -> Lowered<()> {
         let tree = self.tree;
         let plan = source.class_statement(id).ok_or(BodyRefusal::ClassPlan)?;
+        let pinned = input
+            .pinned_classes
+            .iter()
+            .find_map(|(statement, class)| (*statement == id).then_some(class));
         let ClassStatementPlan {
             source: class_key,
             owner,
@@ -62,6 +79,15 @@ impl<'t> Emitter<'t> {
         }
         if layout.class_cells.conditional_annotations {
             return Err(BodyRefusal::ConditionalAnnotations);
+        }
+        // A runtime class has its bases and its type already.
+        if pinned.is_some()
+            && !(bases.is_empty()
+                && keywords.is_empty()
+                && decorator_list.is_empty()
+                && parameters.is_empty())
+        {
+            return Err(BodyRefusal::ClassPlan);
         }
         let symbol = input
             .code_symbols
@@ -318,7 +344,14 @@ impl<'t> Emitter<'t> {
             if layout.setup_annotations {
                 self.setup_annotation_mapping(namespace.clone(), Some(position));
             }
-            let mut statements = body;
+            let supplied: Vec<NodeId>;
+            let mut statements = match pinned {
+                Some(class) => {
+                    supplied = pinned_statements(class);
+                    &supplied
+                }
+                None => body,
+            };
             if let Some((&first, rest)) = statements.split_first()
                 && let Some(doc) = tree.statement_docstring(first)
             {
@@ -393,11 +426,22 @@ impl<'t> Emitter<'t> {
         self.class_label(OpKind::Jump, outer_failure, true);
         self.class_label(OpKind::Label, done, false);
 
-        let mut class = self.runtime_call(
-            RuntimeFn::ClassFinishStatement,
-            [name_value.clone(), bases, prepared],
-            Some(position),
-        );
+        let mut class = if let Some(pinned) = pinned {
+            let entry =
+                RuntimeFn::from_callable_key(pinned.class.key()).ok_or(BodyRefusal::CallBinding)?;
+            let class = self.runtime_call(entry, [], Some(position));
+            self.runtime_call(
+                RuntimeFn::ClassPublishStatement,
+                [class, namespace],
+                Some(position),
+            )
+        } else {
+            self.runtime_call(
+                RuntimeFn::ClassFinishStatement,
+                [name_value.clone(), bases, prepared],
+                Some(position),
+            )
+        };
         if let Some(cell) = class_cell {
             self.runtime_call(
                 RuntimeFn::ClassVerifyCell,
@@ -444,6 +488,16 @@ impl<'t> Emitter<'t> {
         value: String,
         pos: Position,
     ) -> Lowered<()> {
+        if self.class_namespace.is_none()
+            && self.callable_scope.is_none()
+            && let Some(origins) = self
+                .namespace
+                .as_mut()
+                .and_then(|ns| ns.declarations.entry.as_mut())
+            && matches!(self.tree.node(site), Node::Alias { .. })
+        {
+            origins.insert(value.clone(), super::EntryOrigin::Import);
+        }
         self.write_place(super::super::Place::Name(name, site), value, pos)
     }
     fn exit_class_frame(&mut self, code: &str) {
@@ -585,11 +639,6 @@ pub(super) fn publish_locations<T>(
     mut regions: Vec<ClassRegion>,
     publish: impl FnOnce(&mut [SourceOp], &FrameLocations) -> T,
 ) -> (Vec<OpIR>, T) {
-    if regions.is_empty() {
-        let mut locations = FrameLocations::from_body(&rows);
-        let line_table = publish(&mut rows, &locations);
-        return (super::located_operations(rows, &mut locations), line_table);
-    }
     regions.sort_unstable_by_key(|class| (class.body.start, std::cmp::Reverse(class.body.end)));
     let spans = frame_spans(&regions, rows.len());
     let mut frame_rows = vec![Vec::new(); regions.len() + 1];
@@ -604,13 +653,27 @@ pub(super) fn publish_locations<T>(
     for (class, table) in regions.iter().zip(&locations[1..]) {
         rows[class.table_op].op.bytes = Some(table.code_table(class.first_line));
     }
-    let mut rows = rows.into_iter().enumerate();
-    let mut ops = Vec::with_capacity(rows.len());
-    for (owner, span) in spans {
-        let table = &mut locations[owner];
+    // Find the markers first: the body then owns exactly the operations it
+    // publishes. A class frame needs two operations for each location.
+    let mut due = Vec::new();
+    let mut inserted = 0;
+    for (owner, span) in &spans {
+        let table = &mut locations[*owner];
         table.reset();
+        for index in span.clone() {
+            if let Some(location) = table.locate(&rows[index]) {
+                due.push((index, location));
+                inserted += if *owner == 0 { 1 } else { 2 };
+            }
+        }
+    }
+    let mut due = due.into_iter().peekable();
+    let mut ops = Vec::with_capacity(rows.len() + inserted);
+    let mut rows = rows.into_iter().enumerate();
+    for (owner, span) in spans {
         for (index, row) in rows.by_ref().take(span.len()) {
-            if let Some(marker) = table.marker(&row) {
+            if let Some((_, location)) = due.next_if(|(at, _)| *at == index) {
+                let marker = location_marker(&row, location);
                 if owner == 0 {
                     ops.push(marker);
                 } else {
@@ -628,6 +691,7 @@ pub(super) fn publish_locations<T>(
             ops.push(row.op);
         }
     }
+    debug_assert!(due.next().is_none());
     (ops, line_table)
 }
 

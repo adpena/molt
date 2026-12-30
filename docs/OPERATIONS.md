@@ -325,7 +325,7 @@ exports during classification. Actual import custody is checked separately.
 ### Standard First Commands
 Run these first to establish current state:
 ```bash
-python3 tools/gen_stdlib_stubs.py --check
+python3 tools/gen_stdlib_module_union.py --check
 python3 tools/check_stdlib_intrinsics.py
 python3 tools/check_stdlib_intrinsics.py --critical-allowlist
 cat tools/stdlib_intrinsics_ratchet.json
@@ -364,89 +364,22 @@ uv run pytest -q \
   tests/cli/test_runtime_wasm_single_compile.py::test_app_path_freestanding_also_requires_atomic_pair
 ```
 
-### Failure String -> Copy-Paste Response
-`stdlib intrinsics lint failed: stdlib top-level coverage gate violated`
+### Standard library coverage failures
+
+For missing modules, collisions or package kind mismatches, inspect the
+audit diagnostics. They include both SDK and verified CPython sources.
+
 ```bash
-python3 tools/gen_stdlib_stubs.py --write
-python3 tools/check_stdlib_intrinsics.py
+uv run --no-project python -B tools/venv_exec.py python tools/gen_stdlib_module_union.py --check
+uv run --no-project python -B tools/venv_exec.py python tools/check_stdlib_intrinsics.py --critical-allowlist
 ```
 
-`stdlib intrinsics lint failed: top-level module/package duplicate mapping`
-```bash
-uv run python - <<'PY'
-from pathlib import Path
-root = Path("src/molt/stdlib")
-mods = {}
-pkgs = {}
-for p in root.rglob("*.py"):
-    rel = p.relative_to(root)
-    if p.name == "__init__.py" and len(rel.parts) == 2:
-        pkgs[rel.parts[0]] = str(rel)
-    elif len(rel.parts) == 1 and p.suffix == ".py":
-        mods[p.stem] = str(rel)
-for name in sorted(set(mods) & set(pkgs)):
-    print(name, mods[name], pkgs[name])
-PY
-```
+Check the path and pin against the
+[coverage requirements](spec/areas/compat/surfaces/stdlib/stdlib_union_baseline.md#6-triage).
+A package needs its initializer. Preserve the upstream source and the named
+refusal for any missing native provider.
 
-`stdlib intrinsics lint failed: stdlib package kind gate violated`
-```bash
-uv run python - <<'PY'
-from pathlib import Path
-import runpy
-base = runpy.run_path("tools/stdlib_module_union.py")
-required_packages = set(base["STDLIB_PACKAGE_UNION"])
-root = Path("src/molt/stdlib")
-for name in sorted(required_packages):
-    mod = root / f"{name}.py"
-    pkg = root / name / "__init__.py"
-    if mod.exists() and not pkg.exists():
-        print(f"convert-to-package: {mod} -> {pkg}")
-PY
-```
-
-`stdlib intrinsics lint failed: stdlib submodule coverage gate violated`
-```bash
-python3 tools/gen_stdlib_stubs.py --write
-python3 tools/check_stdlib_intrinsics.py
-```
-
-`stdlib intrinsics lint failed: submodule/package duplicate mapping`
-```bash
-uv run python - <<'PY'
-from pathlib import Path
-root = Path("src/molt/stdlib")
-mods = {}
-pkgs = {}
-for p in root.rglob("*.py"):
-    rel = p.relative_to(root)
-    if p.name == "__init__.py":
-        if len(rel.parts) > 1:
-            pkgs[".".join(rel.parts[:-1])] = str(rel)
-    else:
-        mods[".".join((*rel.parts[:-1], p.stem))] = str(rel)
-for name in sorted((set(mods) & set(pkgs))):
-    if "." in name:
-        print(name, mods[name], pkgs[name])
-PY
-```
-
-`stdlib intrinsics lint failed: stdlib subpackage kind gate violated`
-```bash
-uv run python - <<'PY'
-from pathlib import Path
-import runpy
-base = runpy.run_path("tools/stdlib_module_union.py")
-required = set(base["STDLIB_PY_SUBPACKAGE_UNION"])
-root = Path("src/molt/stdlib")
-for name in sorted(required):
-    parts = name.split(".")
-    mod = root.joinpath(*parts[:-1], f"{parts[-1]}.py")
-    pkg = root.joinpath(*parts, "__init__.py")
-    if mod.exists() and not pkg.exists():
-        print(f"convert-to-package: {mod} -> {pkg}")
-PY
-```
+### Intrinsic failures
 
 `stdlib intrinsics lint failed: unknown intrinsic names`
 ```bash
@@ -563,7 +496,7 @@ PY
 `stdlib intrinsics lint failed: ...` (dynamic message, e.g. baseline invalid/missing)
 ```bash
 python3 tools/gen_stdlib_module_union.py --write
-python3 tools/gen_stdlib_stubs.py --write
+python3 tools/gen_stdlib_members.py --write
 python3 tools/check_stdlib_intrinsics.py
 ```
 
@@ -584,7 +517,7 @@ that is documented by vision/break-policy constraints.
 #
 # 2) Run the differential lane as normal. The shared typed policy converts a
 #    Molt failure to XFAIL only when CPython passes and the source marker applies.
-uv run python -u tests/molt_diff.py tests/differential/basic/exec_locals_scope.py
+uv run python -u tests/molt_diff.py tests/differential/basic/exec_locals_mapping.py
 
 # 3) XPASS is a failure; remove the source-local expected-failure pair when Molt
 #    gains support. Dynamic-policy guards discover the physical suites from the
@@ -1121,7 +1054,7 @@ port to the host. Design, measurements and costs:
 ```bash
 python3 tools/linux_vm.py check                      # drift from the definition: exit 1
 python3 tools/linux_vm.py push molt-linux --checkout # this checkout's HEAD into ~/molt-main
-python3 tools/linux_vm.py push molt-x86 origin/main --ref main # as refs/heads/host/main
+python3 tools/linux_vm.py push molt-x86 origin/main --ref main # as refs/molt/linux-vm/main
 python3 tools/linux_vm.py release                    # free host files a mounting VM pins
 python3 tools/linux_vm.py render molt-linux
 python3 tools/linux_vm.py apply molt-linux --confirm-restart
@@ -1129,8 +1062,14 @@ python3 tools/linux_vm.py apply molt-linux --confirm-restart
 
 - **Moving commits in.** `push <vm> [rev]` sends a commit of the checkout you
   run it from into the guest clone (`~/molt-main`) over Lima's SSH, as
-  `refs/heads/host/head` (`--ref <name>`: `refs/heads/host/<name>`). It writes
-  only that host-owned namespace, so a guest branch is never moved. With
+  `refs/molt/linux-vm/head`. The host advances one tip per stream by fast-forward.
+  Reuse the default or choose a stable `--ref <name>` for an independent stream.
+  Guest branches, including earlier transport branches, stay untouched.
+  The guest's `queue status` counts these tips as `linux_vm_refs`. When a named
+  transfer ends and the last reader exits, the host operator verifies that
+  the host retains its history and retires it in the guest with
+  `git -C ~/molt-main update-ref -d refs/molt/linux-vm/<name> <verified-tip-oid>`.
+  A changed tip requires a fresh review. The default retires with the clone. With
   `--checkout` it checks the exact commit out, detached, but refuses while the
   clone has changes (untracked files too), a Git command holds its index, or
   a guest process has its working directory or an open file in the clone
@@ -1140,7 +1079,7 @@ python3 tools/linux_vm.py apply molt-linux --confirm-restart
   the clone only by path between file accesses (`git -C`, `cargo
   --manifest-path`), or one that starts between the check and the checkout:
   on a shared VM, check by hand. For a writable tree,
-  `git -C ~/molt-main archive host/head | tar -x -C /tmp/<x>` in the guest.
+  `git -C ~/molt-main archive refs/molt/linux-vm/head | tar -x -C /tmp/<x>` in the guest.
   Copy a single file with `limactl copy <file> <vm>:/tmp/`. A guest cannot
   fetch from a host path: nothing is mounted, and the clones' `origin`
   remotes, which still name `~/Molt/molt-src` on the host, no longer work.

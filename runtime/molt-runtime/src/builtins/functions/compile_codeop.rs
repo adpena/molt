@@ -591,6 +591,50 @@ fn compile_validate_source(
     }
 }
 
+/// CPython's `_Py_SourceAsString`: the text of a `str`, or of a bytes-like
+/// object decoded by its byte order mark and coding cookie.
+fn compile_source_text(py: &PyToken<'_>, source_bits: u64) -> Option<String> {
+    let null_byte = || {
+        raise_exception(
+            py,
+            BuiltinExc::SyntaxError,
+            "source code string cannot contain null bytes",
+        )
+    };
+    let source = obj_from_bits(source_bits);
+    let pointer = source.as_ptr();
+    let text = if pointer.is_some_and(|ptr| unsafe { object_type_id(ptr) } == TYPE_ID_STRING) {
+        if !crate::object::ops_string::require_strict_utf8(py, source_bits) {
+            return None;
+        }
+        let text = string_obj_to_owned(source)?;
+        if text.contains('\0') {
+            return null_byte();
+        }
+        text
+    } else if let Some(bytes) =
+        pointer.and_then(|ptr| unsafe { crate::object::memoryview::bytes_like_slice(ptr) })
+    {
+        // The null byte is found before the text is decoded.
+        if bytes.contains(&0) {
+            return null_byte();
+        }
+        match molt_stdlib_text::tokenize::decode_source(&mut bytes.to_vec()) {
+            Ok((text, _)) => text,
+            Err(error) => {
+                return raise_exception(py, BuiltinExc::SyntaxError, &error.to_string());
+            }
+        }
+    } else {
+        return raise_exception(
+            py,
+            BuiltinExc::TypeError,
+            "compile() arg 1 must be a string, bytes or AST object",
+        );
+    };
+    Some(text)
+}
+
 pub(crate) fn molt_compile_builtin_attached_body(
     _py: &crate::PyToken<'_>,
     source_bits: u64,
@@ -601,16 +645,6 @@ pub(crate) fn molt_compile_builtin_attached_body(
     optimize_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let source = match string_obj_to_owned(obj_from_bits(source_bits)) {
-            Some(val) => val,
-            None => {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "compile() arg 1 must be a string",
-                );
-            }
-        };
         let filename = match string_obj_to_owned(obj_from_bits(filename_bits)) {
             Some(val) => val,
             None => {
@@ -647,6 +681,11 @@ pub(crate) fn molt_compile_builtin_attached_body(
         if to_i64(obj_from_bits(optimize_bits)).is_none() {
             return raise_exception::<_>(_py, BuiltinExc::TypeError, "compile() arg 6 must be int");
         }
+        // CPython reads the source after it has checked every other argument.
+        let source = match compile_source_text(_py, source_bits) {
+            Some(value) => value,
+            None => return MoltObject::none().bits(),
+        };
         if let Err((error_type, message)) = compile_validate_source(&source, &filename, &mode) {
             return raise_exception::<_>(_py, error_type, &message);
         }

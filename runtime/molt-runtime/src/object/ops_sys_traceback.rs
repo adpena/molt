@@ -339,14 +339,14 @@ fn traceback_trim<'a>(data: &molt_obj_model::unicode::UnicodeData, bytes: &'a [u
     let mut start = 0;
     let mut end = bytes.len();
     while start < end {
-        let (next, code) = crate::object::ops_string::wtf8_step(bytes, start, false).unwrap();
+        let (next, code) = molt_obj_model::text_storage::step(bytes, start, false).unwrap();
         if !traceback_whitespace(data, code) {
             break;
         }
         start = next;
     }
     while end > start {
-        let (previous, code) = crate::object::ops_string::wtf8_step(bytes, end, true).unwrap();
+        let (previous, code) = molt_obj_model::text_storage::step(bytes, end, true).unwrap();
         if !traceback_whitespace(data, code) {
             break;
         }
@@ -360,7 +360,7 @@ fn traceback_slice(bytes: &[u8], start: usize, end: usize) -> &[u8] {
     let mut byte_end = 0;
     let mut cursor = 0;
     let mut index = 0;
-    while let Some((next, _)) = crate::object::ops_string::wtf8_step(bytes, cursor, false) {
+    while let Some((next, _)) = molt_obj_model::text_storage::step(bytes, cursor, false) {
         if index < start {
             byte_start = next;
         }
@@ -549,7 +549,7 @@ mod traceback_format_tests {
                 },
             ];
             let state = crate::runtime_state(py);
-            let saved_version = *state.sys_version_info.lock().unwrap();
+            let saved_version = state.sys_version_info.get();
             for (minor, expected) in [
                 (
                     12,
@@ -564,13 +564,13 @@ mod traceback_format_tests {
                     "  File \"<first>\", line 3, in first\n    value = source\n            ^^^^^^\n",
                 ),
             ] {
-                *state.sys_version_info.lock().unwrap() = Some(PythonVersionInfo {
+                state.sys_version_info.replace(Some(PythonVersionInfo {
                     major: 3,
                     minor,
                     micro: 0,
                     releaselevel: molt_obj_model::python_version::PythonReleaseLevel::Final,
                     serial: 0,
-                });
+                }));
                 let entries = traceback_payload_to_formatted_entries(py, &payload)
                     .unwrap()
                     .into_iter()
@@ -592,7 +592,7 @@ mod traceback_format_tests {
                 );
                 payload[0].line.pop();
             }
-            *state.sys_version_info.lock().unwrap() = saved_version;
+            state.sys_version_info.replace(saved_version);
             crate::MoltObject::none().bits()
         });
     }

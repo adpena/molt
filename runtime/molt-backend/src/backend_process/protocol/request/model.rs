@@ -44,7 +44,7 @@ pub(crate) struct DaemonRequest {
     pub(crate) jobs: Option<Vec<DaemonJobRequest>>,
     /// One discovery wave's module-local syntax facts (HF-938).
     pub(crate) program_revision: Option<super::super::schema_generated::ProgramRevisionRequest>,
-    pub(crate) owner_scans: Option<super::super::schema_generated::OwnerScansRequest>,
+    pub(crate) import_inventory: Option<super::super::schema_generated::ImportInventoryRequest>,
     pub(crate) image: Option<super::super::schema_generated::ImageRequest>,
     pub(crate) link_prepare: Option<super::super::schema_generated::LinkPrepareRequest>,
     pub(crate) link_release: Option<super::super::schema_generated::LinkReleaseRequest>,

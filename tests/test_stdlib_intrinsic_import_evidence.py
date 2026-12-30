@@ -6,6 +6,7 @@ from types import ModuleType
 
 import pytest
 
+from molt.cli.syntax_facts import SyntaxFactsProducer
 from molt.compiler_analysis.python_imports import UnresolvedStaticImportError
 from molt.stdlib_intrinsic_policy import (
     STATUS_INTRINSIC,
@@ -13,10 +14,12 @@ from molt.stdlib_intrinsic_policy import (
     STATUS_POLICY_GATE,
     STATUS_PYTHON_COMPILED,
     StdlibIntrinsicClassification,
+    StdlibNamespaceInventory,
     classify_stdlib_module_statuses,
     stdlib_module_import_evidence,
     stdlib_module_namespace_summary,
-    stdlib_module_static_imports,
+    import_site_unresolved,
+    require_inventory_modules,
     stdlib_namespace_inventory,
 )
 from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
@@ -26,12 +29,43 @@ from tests.source_record_test_support import replace_source_record, source_recor
 pytestmark = pytest.mark.usefixtures("isolated_molt_cache", "host_syntax_facts")
 
 
-def test_intrinsic_facts_reuse_the_full_scan_namespace_authority(tmp_path):
+def test_unknown_graph_writer_absorbs_only_graph_wide_names(tmp_path: Path) -> None:
+    paths = {name: tmp_path / f"{name}.py" for name in ("first", "second", "writer")}
+    for path in paths.values():
+        path.write_text(
+            "from typing import TYPE_CHECKING\nif TYPE_CHECKING: import dep\n",
+            encoding="utf-8",
+        )
+
+    def inventory(source: str) -> StdlibNamespaceInventory:
+        paths["writer"].write_text(source, encoding="utf-8")
+        return stdlib_namespace_inventory(
+            paths, target_python=_DEFAULT_TARGET_PYTHON_VERSION
+        )
+
+    all_modules = inventory("import sys\nsys.modules[key].__dict__[member] = 1\n")
+    shared = all_modules.premises["first"]
+    assert shared.foreign_writes is shared.foreign_universe is None
+    assert shared.member_writes and shared.noncanonical_imports
+    assert all(p is shared for p in all_modules.premises.values())
+
+    one = inventory("import first\nfirst.__dict__[member] = 1\n")
+    assert one.premises["first"].foreign_writes is None
+    assert one.premises["second"].foreign_writes == ()
+    assert one.premises["second"].foreign_universe is not None
+    named = inventory("import first\nfirst.TYPE_CHECKING = True\n")
+    assert named.premises["first"].foreign_writes == ("TYPE_CHECKING",)
+    assert named.premises["second"].foreign_writes == ()
+
+
+def test_intrinsic_facts_reuse_the_admitted_namespace_summary(
+    tmp_path: Path, host_syntax_facts: SyntaxFactsProducer
+) -> None:
     from molt.stdlib_intrinsic_policy import stdlib_module_intrinsic_facts
 
     from molt.cli.cache_fingerprints import _source_tree_fingerprint_transaction
     from molt.cli.syntax_facts import (
-        default_syntax_facts_table,
+        SyntaxFactsTable,
         operation_syntax_facts_table,
     )
 
@@ -40,7 +74,8 @@ def test_intrinsic_facts_reuse_the_full_scan_namespace_authority(tmp_path):
         "from . import target\ndef callback():\n    target.flag = 1\n", encoding="utf-8"
     )
     with _source_tree_fingerprint_transaction(fresh=True):
-        table = operation_syntax_facts_table(default_syntax_facts_table())
+        producer = replace(host_syntax_facts, store=None)
+        table = operation_syntax_facts_table(SyntaxFactsTable(lambda: producer))
         inventory = stdlib_namespace_inventory(
             {"pkg.owner": owner, "other.owner": owner},
             target_python=_DEFAULT_TARGET_PYTHON_VERSION,
@@ -50,12 +85,14 @@ def test_intrinsic_facts_reuse_the_full_scan_namespace_authority(tmp_path):
         )
         assert inventory.snapshots["pkg.owner"] is inventory.snapshots["other.owner"]
         assert (table.stats.waves, table.stats.sources) == (1, 2)
+        assert (table.stats.inventory_waves, table.stats.inventory_sources) == (1, 1)
         assert inventory.summaries["pkg.owner"] is facts.namespace_summary
         assert {
             w.module for w in inventory.summaries["other.owner"].foreign_writes
         } == {"other.target"}
-    assert (
-        facts.namespace_summary is facts.import_evidence.source_scan.namespace_summary
+    assert facts.import_evidence.inventory.sites[0].plan.modules == (
+        "pkg",
+        "pkg.target",
     )
     assert {
         (write.module, write.name) for write in facts.namespace_summary.foreign_writes
@@ -93,9 +130,7 @@ def test_intrinsic_relationships_do_not_turn_dynamic_metadata_into_static_edges(
     with pytest.raises(
         UnresolvedStaticImportError, match=r"pkg.owner.*runtime import custody"
     ):
-        stdlib_module_static_imports(
-            "pkg.owner", owner, target_python=_DEFAULT_TARGET_PYTHON_VERSION
-        )
+        require_inventory_modules(evidence.unresolved_sites[0][2], consumer="pkg.owner")
     classification = classify_stdlib_module_statuses(
         {
             "pkg.owner": owner,
@@ -747,6 +782,34 @@ def test_import_only_forwarding_cannot_hide_an_unproved_owner(tmp_path, other_so
     assert classification.import_evidence["public"].facade.owners == {"owner", "other"}
 
 
+def test_open_star_keeps_files_without_proving_a_binding(tmp_path: Path) -> None:
+    graph = {
+        name: tmp_path / file
+        for name, file in (
+            ("pkg", "__init__.py"),
+            ("pkg.child", "child.py"),
+            ("use", "use.py"),
+        )
+    }
+    graph["pkg"].write_text("__all__ = ['child']\n", encoding="utf-8")
+    graph["pkg.child"].touch()
+    graph["use"].write_text(
+        "__import__('pkg', fromlist=('*', other))\n", encoding="utf-8"
+    )
+    for present in (True, False, True):
+        inputs = {k: p for k, p in graph.items() if present or k != "pkg.child"}
+        evidence = classify_stdlib_module_statuses(
+            inputs, target_python=_DEFAULT_TARGET_PYTHON_VERSION
+        ).import_evidence["use"]
+        [site] = evidence.sites
+        assert (
+            site.request is None
+            and import_site_unresolved(site)
+            and not evidence.proven_modules
+        )
+        assert ("pkg.child" in site.plan.modules) is present
+
+
 def test_star_facade_cannot_prove_a_later_relative_owner(tmp_path: Path) -> None:
     classification = _classify_sources(
         tmp_path,
@@ -779,10 +842,10 @@ def test_import_sites_distinguish_required_owner_from_attribute_candidate(tmp_pa
     assert first.owner_plan.modules == ("pkg",)
     assert first.plan.modules == ("pkg", "pkg.Value", "pkg.child")
     assert second.owner_plan.modules == ("pkg.missing",)
-    assert (first.line, second.line) == (2, 6)
-    assert not first.unresolved and not second.unresolved
+    assert (first.source.line, second.source.line) == (2, 6)
+    assert not import_site_unresolved(first) and not import_site_unresolved(second)
     assert evidence.source_path == path
-    assert [site.source[-1] for site in evidence.source_scan.source_sites] == [
+    assert [site.source.kind for site in evidence.inventory.sites] == [
         "ImportFrom",
         "Import",
     ]
@@ -814,7 +877,7 @@ def test_import_discovery_retains_eager_and_deferred_regions(tmp_path, except_wo
     observed = {}
     for site in evidence.sites:
         assert site.request is not None
-        observed[site.request.name] = site.line
+        observed[site.request.name] = site.source.line
     assert observed == {
         "immediate": 2,
         "later": 4,
@@ -824,15 +887,7 @@ def test_import_discovery_retains_eager_and_deferred_regions(tmp_path, except_wo
         "otherwise": 12,
         "cleanup": 14,
     }
-    assert evidence.proven_modules == {
-        "immediate",
-        "later",
-        "class_body",
-        "method_body",
-        "handler",
-        "otherwise",
-        "cleanup",
-    }
+    assert evidence.proven_modules == observed.keys()
     assert not evidence.unresolved_sites
 
 
@@ -856,7 +911,7 @@ def test_import_discovery_retains_nested_handler_and_finally_bodies(tmp_path):
     observed = {}
     for site in evidence.sites:
         assert site.request is not None
-        observed[site.request.name] = site.line
+        observed[site.request.name] = site.source.line
     assert observed == {
         "inner": 3,
         "recovery": 5,
@@ -929,9 +984,9 @@ def test_import_custody_is_independent_of_exception_handler_expression(
         "consumer", path, target_python=_DEFAULT_TARGET_PYTHON_VERSION
     )
     [site] = evidence.sites
-    assert site.line == 2
+    assert site.source.line == 2
     assert site.owner_plan.modules == site.plan.modules == ("provider",)
-    assert not site.unresolved
+    assert not import_site_unresolved(site)
     assert evidence.source_path == path
 
 
@@ -959,7 +1014,7 @@ def test_literal_import_calls_use_bound_requests_and_unknown_calls_remain_obliga
     assert (site.request.kind if site.request is not None else None) == kind
     assert site.owner_plan.modules == owners
     assert site.plan.modules == candidates
-    assert site.unresolved is (kind is None)
+    assert import_site_unresolved(site) is (kind is None)
 
 
 @pytest.mark.parametrize(
@@ -1015,10 +1070,12 @@ def test_proven_import_owner_retains_runtime_warning_protocol(tmp_path):
     assert site.owner_plan.modules == ("pkg",)
     assert site.plan.modules == ("pkg", "pkg.child")
     assert site.plan.requires_runtime_execution
-    assert not site.unresolved
-    assert stdlib_module_static_imports(
-        "consumer", path, target_python=_DEFAULT_TARGET_PYTHON_VERSION
-    ) == frozenset({"pkg", "pkg.child"})
+    assert not import_site_unresolved(site)
+    assert (
+        set(require_inventory_modules(site.plan, consumer="consumer"))
+        == evidence.proven_modules
+        == {"pkg", "pkg.child"}
+    )
 
 
 @pytest.fixture
@@ -1097,16 +1154,16 @@ def test_intrinsic_source_metadata_rebinds_facts_but_reuses_syntax_summary(
 
 
 def test_intrinsic_warmer_transports_each_modules_namespace_premise(
-    tmp_path, monkeypatch, isolated_molt_cache
-):
-    import molt.host_capacity
+    tmp_path: Path, isolated_molt_cache: Path, host_syntax_facts: SyntaxFactsProducer
+) -> None:
     from molt.cli import module_graph_cache as cache
+    from molt.cli.cache_fingerprints import _source_tree_fingerprint_transaction
+    from molt.cli.syntax_facts import (
+        SyntaxFactsTable,
+        operation_syntax_facts_table,
+    )
     from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 
-    # Actual spawned workers prove the frozen premise crosses the process
-    # boundary and populates the same identity the serial reader will admit.
-    monkeypatch.setattr(molt.host_capacity, "worker_count", lambda **_kwargs: 2)
-    monkeypatch.setattr(cache, "_INTRINSIC_FACTS_MODULES_PER_WORKER", 1)
     paths = {}
     for module in ("stable", "rewritten"):
         path = tmp_path / f"{module}.py"
@@ -1132,14 +1189,23 @@ def test_intrinsic_warmer_transports_each_modules_namespace_premise(
             opaque_activation_sources=None,
         ),
     }
-    admitted = stdlib_namespace_inventory(
-        paths, target_python=_DEFAULT_TARGET_PYTHON_VERSION
-    )
-    with pytest.raises(ValueError, match="different compiler"):
-        cache.stdlib_intrinsic_source_facts_inventory(
-            replace(admitted, producer="other"), premises
+    # Identical text needs one syntax answer but two distinct binding premises.
+    with _source_tree_fingerprint_transaction(fresh=True):
+        producer = replace(host_syntax_facts, store=None)
+        table = operation_syntax_facts_table(SyntaxFactsTable(lambda: producer))
+        admitted = stdlib_namespace_inventory(
+            paths, target_python=_DEFAULT_TARGET_PYTHON_VERSION
         )
-    inventory = cache.stdlib_intrinsic_source_facts_inventory(admitted, premises)
+        with pytest.raises(ValueError, match="different compiler"):
+            cache.stdlib_intrinsic_source_facts_inventory(
+                replace(admitted, producer="other"), premises
+            )
+        assert table.stats.inventory_waves == 0
+        inventory = cache.stdlib_intrinsic_source_facts_inventory(admitted, premises)
+        assert (table.stats.waves, table.stats.sources) == (1, 1)
+        assert (table.stats.inventory_waves, table.stats.inventory_sources) == (1, 2)
+        assert table.stats.inventory_resent == 0
+    # Independent readers must admit the published answers for their own premise.
     counts = {}
     for module, path in paths.items():
         facts = cache._stdlib_intrinsic_source_facts(
@@ -1157,8 +1223,8 @@ def test_intrinsic_warmer_transports_each_modules_namespace_premise(
 
 
 def test_intrinsic_metadata_rejects_boolean_namespace_member_mask(
-    tmp_path, monkeypatch, premise_source_cache
-):
+    tmp_path: Path, premise_source_cache: ModuleType
+) -> None:
     from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 
     cache = premise_source_cache
@@ -1179,7 +1245,7 @@ def test_intrinsic_metadata_rejects_boolean_namespace_member_mask(
     )
     [(key, payload)] = source_records("intrinsic-facts").items()
 
-    payload["identity"]["namespace_premise"]["member_writes"] = False
+    payload["premise"]["member_writes"][0] = False
     replace_source_record("intrinsic-facts", key, payload)
     counts = {}
     assert (

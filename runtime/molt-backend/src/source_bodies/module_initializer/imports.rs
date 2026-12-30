@@ -1,8 +1,8 @@
 //! Import statements consume source identities and registry decisions.
 
 use super::{BodyRefusal, Emitter, Lowered};
-use molt_discovery::catalog_generated::compiler_intrinsic_callable;
-use molt_discovery::closed_world::scan::is_compiler_intrinsics_module;
+use molt_discovery::catalog_generated::CompilerIntrinsic;
+use molt_discovery::closed_world::scan::CompilerImport;
 use molt_discovery::tree::ImportMode;
 use molt_discovery::{Node, NodeId, Position, SourceKey};
 use molt_ir::runtime_fn_generated::RuntimeFn;
@@ -130,12 +130,7 @@ impl Emitter<'_> {
                     // and code-object semantics before entering this owner.
                     return Err(BodyRefusal::ImportDecision);
                 }
-                if mode == ImportMode::Ordinary
-                    && *level == 0
-                    && imported
-                        .as_deref()
-                        .is_some_and(is_compiler_intrinsics_module)
-                {
+                if let Some(provider) = CompilerImport::of(tree.node(statement)) {
                     // The provider is synthetic in every scope. Publish ordinary
                     // bindings so later reads observe replacement and deletion.
                     for &alias in names {
@@ -146,7 +141,7 @@ impl Emitter<'_> {
                             return Err(BodyRefusal::ImportDecision);
                         }
                         self.import_binding(alias, |emitter| {
-                            let value = emitter.intrinsic_member(name, pos)?;
+                            let value = emitter.intrinsic_member(provider.callable(name), pos)?;
                             emitter.store_declaration(
                                 alias,
                                 tree.import_binding(alias),
@@ -163,7 +158,9 @@ impl Emitter<'_> {
                         return Err(BodyRefusal::syntax(tree, alias));
                     };
                     if name.as_ref() == "*"
-                        && (self.module.is_none() || self.class_namespace.is_some())
+                        && (self.module.is_none()
+                            || self.module_name.is_none()
+                            || self.class_namespace.is_some())
                     {
                         return Err(BodyRefusal::ImportDecision);
                     }
@@ -239,8 +236,12 @@ impl Emitter<'_> {
         }
     }
 
-    fn intrinsic_member(&mut self, member: &str, pos: Option<Position>) -> Lowered<String> {
-        let Some(binding) = compiler_intrinsic_callable(member) else {
+    fn intrinsic_member(
+        &mut self,
+        binding: Option<CompilerIntrinsic>,
+        pos: Option<Position>,
+    ) -> Lowered<String> {
+        let Some(binding) = binding else {
             // Non-callable members have the inert value in discovery too.
             return Ok(self.value(OpIR::new(OpKind::ConstNone), pos).name);
         };

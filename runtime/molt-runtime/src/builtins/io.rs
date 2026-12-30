@@ -83,6 +83,8 @@ use text::*;
 #[path = "io/open.rs"]
 mod open;
 pub(crate) use open::dup_fd;
+#[cfg(all(unix, not(target_os = "linux")))]
+pub(crate) use open::set_close_on_exec;
 #[cfg(windows)]
 use open::windows_handle_isatty;
 use open::{open_arg_newline, reconfigure_arg_newline, reconfigure_arg_type};
@@ -480,6 +482,22 @@ pub(crate) fn path_read_link(
     })
 }
 
+#[cfg(target_os = "wasi")]
+fn wasi_file_identity(path: &std::path::Path) -> Result<(u64, u64), PathIoError> {
+    let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
+        .map_err(|error| PathIoError::from_native(error.into()))?;
+    let mut stat = std::mem::MaybeUninit::<::libc::stat>::uninit();
+    if unsafe { ::libc::stat(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+        return Err(PathIoError::from_native(std::io::Error::last_os_error()));
+    }
+    let stat = unsafe { stat.assume_init() };
+    if stat.st_ino == 0 {
+        // The host gives no identity, so no two paths are proved the same.
+        return Err(PathIoError::canonical(libc::ENOTSUP, "file identity"));
+    }
+    Ok((stat.st_ino, stat.st_dev))
+}
+
 pub(crate) fn paths_same_file(
     py: &PyToken<'_>,
     left: &std::path::Path,
@@ -504,7 +522,13 @@ pub(crate) fn paths_same_file(
                 {
                     Ok(left_metadata.fields[1..3] == right_metadata.fields[1..3])
                 }
-                #[cfg(not(any(unix, windows)))]
+                // The same pair. `std` does not give it, nor a canonical path.
+                #[cfg(target_os = "wasi")]
+                {
+                    let _ = (left_metadata, right_metadata);
+                    Ok(wasi_file_identity(left)? == wasi_file_identity(right)?)
+                }
+                #[cfg(not(any(unix, windows, target_os = "wasi")))]
                 {
                     let _ = (left_metadata, right_metadata);
                     Ok(

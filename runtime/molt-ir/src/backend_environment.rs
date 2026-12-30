@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::content_digest::CompilationCacheKey;
 use crate::debug_artifacts::DebugArtifacts;
+use crate::runtime_callable_symbols::{RuntimeCallableAdmissionError, RuntimeCallableSymbols};
 use crate::stage_audit::AuditStage;
 
 include!(concat!(env!("OUT_DIR"), "/backend_environment_keys.rs"));
@@ -119,7 +120,7 @@ pub struct BackendEnvironment {
     semantics: OnceLock<SemanticBackendIdentity>,
     codegen: OnceLock<SemanticBackendIdentity>,
     runtime_callable_symbols:
-        OnceLock<Arc<crate::runtime_callable_symbols::RuntimeCallableSymbols>>,
+        OnceLock<Result<Arc<RuntimeCallableSymbols>, RuntimeCallableAdmissionError>>,
     debug_artifacts: OnceLock<DebugArtifacts>,
     profile: OnceLock<ProfileStream>,
     audit_stage: OnceLock<Option<AuditStage>>,
@@ -205,7 +206,9 @@ impl BackendEnvironment {
         Self::from_process_settings(std::env::vars_os())
     }
 
-    fn from_process_settings(
+    /// Admit an explicit process snapshot for an embedded compiler. Request
+    /// overlays must still pass through `from_request`.
+    pub fn from_process_settings(
         settings: impl IntoIterator<Item = (OsString, OsString)>,
     ) -> Result<Self, BackendEnvironmentRefusal> {
         Ok(Self {
@@ -221,6 +224,17 @@ impl BackendEnvironment {
                 .collect::<Result<_, _>>()?,
             ..Self::default()
         })
+    }
+
+    /// Repeat the same standalone invocation with fresh observations. A callable
+    /// manifest can disappear or be repaired between builds. Neither a successful
+    /// admission nor a refusal may outlive the request that observed it.
+    pub fn begin_invocation(&mut self) {
+        *self = Self {
+            values: std::mem::take(&mut self.values),
+            transport: self.transport,
+            ..Self::default()
+        };
     }
 
     /// Only service-owned settings are inherited on a request carrier.
@@ -306,15 +320,11 @@ impl BackendEnvironment {
 
     pub(crate) fn runtime_callable_symbols(
         &self,
-    ) -> Arc<crate::runtime_callable_symbols::RuntimeCallableSymbols> {
-        Arc::clone(self.runtime_callable_symbols.get_or_init(|| {
-            Arc::new(
-                crate::runtime_callable_symbols::RuntimeCallableSymbols::load(|key| {
-                    self.var_os(key)
-                })
-                .unwrap_or_else(|err| panic!("native runtime callable admission failed: {err}")),
-            )
-        }))
+    ) -> Result<Arc<RuntimeCallableSymbols>, &RuntimeCallableAdmissionError> {
+        self.runtime_callable_symbols
+            .get_or_init(|| RuntimeCallableSymbols::load(|key| self.var_os(key)).map(Arc::new))
+            .as_ref()
+            .cloned()
     }
 
     /// Request settings never leak from the process that serves the carrier.

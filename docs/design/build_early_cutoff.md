@@ -102,6 +102,36 @@ to those reads.
   owns the cache layout in the interpreter that observed the read, including
   its `sys.pycache_prefix`.
 
+### Carnage and local Rust edit feedback
+
+On 2026-12-29 we replayed Carnage's unmodified
+[gate](https://github.com/stefanpenner/carnage/blob/19b585d58047d238d7ab10b63c84f36bcf780094/crates/carnage/src/gate.rs#L220-L254)
+with Rust 1.100.0. Take first-parent diffs through `0abfa1cb87` since
+2026-12-22 00:00 UTC, with rename detection off. Pass old and new Rust
+blobs to `fingerprint_source` and `evaluate_gate`. Of 394 commits, 100
+changed Rust. The 1,363 modified pairs yielded 174 body-only, 24 test-only,
+six unchanged fingerprints and 1,159 fallbacks. Another 85 additions or
+deletions changed the file set. Only eight commits cleared that file screen
+for every Rust change, including one with no fingerprint change.
+
+Test this as interactive advice on individual saves. These are committed
+diffs, not a save trace or a timing result. Fallback can still
+[scope downstream checks](https://github.com/stefanpenner/carnage/blob/19b585d58047d238d7ab10b63c84f36bcf780094/crates/carnage/src/daemon.rs#L1123-L1164).
+[Capture](https://github.com/stefanpenner/carnage/blob/19b585d58047d238d7ab10b63c84f36bcf780094/crates/carnage/src/check.rs#L149-L177)
+changes the target directory and clears compiler wrappers. Measure that
+cost against warm managed Cargo with kache. Compare diagnostics against
+an independent Cargo check including manifest, build script, generated
+input and feature changes. A file classification cannot qualify a compiler
+product or discharge a landing obligation.
+
+Account for consumers outside Cargo. On the first call-view candidate
+based on `0abfa1cb87`, the linked Wasm size test took 170 of 172 seconds
+of importer pytest time. It imports the analyzer for its 20 MiB default,
+then builds and optimizes `hello.py`. The [size budget design](foundation/61_binary_size_and_output_optimization.md#31-fact-sizebudget-typed-table--retires-scattered-magic-constant-budgets)
+should give the budget its own input identity. Keep the linked check for
+budget and product changes. Prove that changing a diagnostic reader alone
+leaves both inputs unchanged before reusing that result.
+
 ## Design
 
 **Request identity and authority.** The native launcher's generated
@@ -245,7 +275,22 @@ conflict:
   external owner establishes process-tree closure; no age-based reclaimer or
   alternate scratch lifecycle is introduced.
 
-**Import lookup scope.** A successful `PythonImportTopology.probe` consumes the
+**Import lookup scope.** The Rust provider fence projects each held graph's
+lookup premises into the same record on cold and retained requests.
+Simple and dotted imports consult the same Ruff database. A module
+filename or package directory requires its exact spelling. CPython checks
+the package initializer by direct metadata, even in a directory with only
+search permission. An absent earlier provider stays
+absent in the record even if it appears between selection and publication.
+The launcher checks the exact path before reusing the binary. When a
+lookup resolves, the reader checks spelling against the parent directory
+once per worker, so a case-only rename cannot keep the previous provider
+alive on a case-insensitive volume. Absent paths need no enumeration when
+the strict lookup still misses. If Ruff could
+not list an admitted directory, the build cannot publish a reusable record
+because restoring access can change the provider (HF-1534).
+
+A successful `PythonImportTopology.probe` consumes the
 selected path's resolved target and file type. Its existing exact probe report
 captures those facts; it does not consume the other entries in the parent.
 Internal directory observations and operation-local validation remain intact.
@@ -471,14 +516,6 @@ handle and close it directly. Callers retaining a handle for later consumption
 still get a rewind. The lifetime is
 the compiler operation, as with [rustc's shared compilation data](https://rustc-dev-guide.rust-lang.org/memory.html).
 
-Installed stdlib summary admission binds the release manifest digest to one
-stable read. A compiler operation retains that same immutable archive for
-frontend consumers and refuses a different live file generation during the
-operation. Release verification outside the operation streams the digest
-without retaining the archive. The build record uses its existing consumed
-read receipt and validates the checksum on reuse. A separate raw read still
-retains its independent obligation.
-
 Wasm runtime admission derives layout facts and any new typed linking obligations
 from the same content-verified member bytes. The structural validator runs
 while that direct-file observation is held, and the closing fence precedes
@@ -531,8 +568,12 @@ It refuses publication residue, then validates recorded directories, probes,
 listings and files. A consumed source row checks current bytes through the
 stable-file hash owner even when tokens match and after aging. A metadata row
 with a changed token and a recorded digest falls back to a digest comparison.
-A final output/product generation fence rejects replacements during input
-validation. Malformed records, trailing bytes and retired epochs are misses.
+Before returning a hit, the reader scans the distinct output and product
+parents again in first-seen order for journals and stages, then rechecks
+the file generations. This catches a transaction started during validation
+even before any file has changed. Repeated roles for one path ID must agree
+on its token. These checks describe the decision instant. The native
+launcher retains its separate checks before execution. Malformed records, trailing bytes and retired epochs are misses.
 There is no artifact copy or compatibility reader.
 
 The reader validates every parent index, path length and the aggregate
@@ -855,6 +896,156 @@ the repaired launcher or release-bundle latency. An earlier 468,515-byte record 
 runtime-source checks among 5,175 file checks and hashed 436,399 bytes in 44
 checks. The final reader avoids following each non-link again during listings
 and reuses its path buffer when walking a lookup's components.
+
+## Sealed native image reuse (HF-908)
+
+The Rust `--image` object path can now stop at the current provider image.
+Resolve and seal on every invocation. The plan that supplies the lowerer also
+supplies the key, including capture digests, module roles and paths, absent
+and excluded names, entry, store and target version. External text decoders
+without a bound capture, incomplete plans, relative stores and incompatible
+emission modes take the ordinary path. This assumes lowering consumes only
+the selected providers. If a solver answer influences a body, bind that
+answer before admitting reuse.
+
+The speculative lookup never constructs a compiler. The semantic request
+binds raw native settings. Only a successful standalone build can record an
+answer for them. For native tuning, the key also binds Cranelift's detected
+host features. Invalid codegen settings must leave earlier source refusals
+intact. A valid program still reaches ordinary codegen validation on a miss.
+
+The existing [standalone object](discovery_value_flow.md#standalone-object-reuse-hf-908)
+producer owns both compiler identity and object validity. A small record in
+the same bounded store points to its object and carries four reporting counts.
+Eviction of either entry requires ordinary work. A hit avoids lowering, program
+assembly and the function walk. Both paths validate runtime inputs, stage
+output, recheck the search and publish exclusively. Only successful publication
+can create the record. The [independent reader](optimization_evidence_registry.md#zerolang-as-an-independent-reader)
+still consumes actual addressed bodies. A native hit cannot answer a request
+for those bodies. This implementation uses Molt's own types and store.
+
+On Apple arm64, 40 interleaved warm pairs against `5cb6e5c54f` had a pooled
+median of 118.02 → 69.63 ms and p90 of 127.35 → 73.96 ms from backend
+process start to exit while other tests ran. Each program
+had one priming run, one warmup and eight measured runs per arm with separate
+managed stores. Both arms hit the object cache. Every object matched byte for
+byte. Median peak RSS fell from 35,640 to 23,200 KiB. The new
+restore phase includes checking
+the loaded compiler and reading the object, about 41 ms on these inputs.
+
+| Program | Median ms before → after | p90 ms before → after |
+| --- | ---: | ---: |
+| hello | 116.19 → 69.09 | 117.76 → 73.39 |
+| imported function | 117.23 → 69.39 | 120.13 → 72.39 |
+| loop | 117.45 → 69.19 | 121.37 → 73.16 |
+| bench_fib | 119.07 → 68.46 | 124.93 → 77.25 |
+| import chain | 126.71 → 72.64 | 134.37 → 74.06 |
+
+These are small dev-fast backend runs. Compiler build, link and guest time
+are excluded. Separately, twelve linked native executions matched CPython
+3.15.2 on status, stdout and stderr, including provider replacement, removal,
+package shadowing, recovery and damaged store entries. General CLI builds,
+changed-image partial reuse, larger applications and Wasm remain open.
+
+### Retain the verified compiler across independent image builds (HF-908)
+
+A single `--image` request still ends at EOF and returns the original report.
+A build owner can instead start `--image --stdio` on a host that can observe
+its loaded compiler (macOS or GNU/Linux). Send one compact JSON request per
+line. The bound `MOLT_BACKEND_STDIN_REQUEST_LIMIT_BYTES` includes the newline.
+Read the flushed reply before sending another request. EOF between requests
+ends the session. A partial or oversized frame ends it with an error.
+
+The reply's `status` identifies the publication boundary. `published` carries
+the build report. `failed` carries an error and a report when available.
+`published_with_error` means the exclusive output already exists but a later
+step failed. A client that loses the reply must check output custody before
+retrying. It cannot assume that nothing was published.
+
+The process owns the verified producer, worker resources and captured settings.
+Change settings by starting a new process. Every request has its own source
+session and solver. It rechecks runtime callable inputs, including after
+a previous failure. Even a cache hit must pass the source and provider fences.
+The first observed change to the loaded compiler retires it for every reader.
+There is no second graph or history of previous applications to invalidate.
+
+On Apple arm64 at parent `bcc3c35b07`, one dev-fast compiler seeded all 77 core
+benchmark inputs in separate processes. For the 62 admitted programs, one
+warm pair per file alternated execution order. Process per request versus one
+live compiler took 56.71 → 15.46 ms median and 61.80 → 18.44 ms p90. Objects
+matched byte for byte. The other 15 had identical refusals. These are backend
+times through publication, excluding compilation of the compiler, linking
+and execution. The public CLI and Wasm still need separate qualification.
+
+Retaining a process also retains allocator capacity. In a separate sequence,
+five refused orders ETL solves followed by a small build left about 699 MiB
+resident. The macOS allocator reported only 206 KiB of live allocations in
+its default zone. A build owner can close the stream to return the process
+footprint. Measure idle and peak memory independently of response time before
+adopting a long-lived session for large graphs.
+
+### Sealed source work before the switch (HF-938)
+
+An image request stops at a failed seal or a changed provider. After a
+successful seal, an unresolved import can prevent publication while each
+held source still has a well-defined lowering. This relies on the current
+by-name global reads, frame-observing imports and empty fixed layouts. A
+specialization that consumes a solver fact must establish that dependency
+before lowering the affected body.
+
+The plan keeps source units in provider order, apart from namespace
+portions and refusals. A clean object hit skips the entire source pass.
+On a miss the compiler pool uses the existing CPU and memory budget.
+Workers lower independent sources. One ordered fold assigns tuple
+temporaries and appends functions. The first failure discards the provisional
+assembly. Subsequent workers can check the full remaining range, dropping
+successful bodies immediately. An unwind during source work becomes a
+module-attributed `internal_fault` on unwind-enabled builds. A blocked plan
+cannot restore an object or publish rows. `source_attempts` counts actual
+source visits, including failures. Namespaces count only toward `modules`.
+
+On Apple arm64 with the dev-fast compiler at parent `902829aca8`, the
+previous ETL and SQLGlot requests stopped at 648 and 675 import refusals.
+Replaying those inputs reached 419 and 503 sources with the same ordered
+refusals and no additional lowering errors. Serial lowering took 2.64 and
+4.06 seconds. The bounded pool with a CPU limit of eight took 1.46 and
+2.19 seconds. These are single observations. The four-request stream,
+including two failures before sealing, took 10.88 seconds with the old
+early return, 17.11 with serial checks and 14.46 with the bounded pool.
+Peak resident memory rose from 935 to 1,126 MiB over the old
+early return. This buys diagnostic coverage. The public CLI switch still
+requires resolved imports, judged TIR and successful publication.
+
+### The Rust schedule owns reachability and work estimates (HF-982)
+
+Protocol 66 stops sending named direct edges to the CLI. The lowering
+schedule already groups import cycles and shares their transitive premises.
+The compiler marks each seeded component with one bit per entry or support
+role, then reads its existing closure once for all those roles. Roots win
+over closure membership within the same role. A module can be a root for
+one role and a dependency of another. Independent modules in a wave stay
+separate. The direct request union includes support roots and non-job
+providers before the native catalog checks custody. Entry execution alone
+does not request an import.
+
+The scheduler receives one estimate per admitted source from the raw
+capture size and direct provider count. A refused source has a runtime
+stub, a checksum and a singleton premise, with no scheduling cost. Missing
+jobs fail admission. Build recording and publication still check the source
+generation independently. The CLI no longer builds either direction of
+the direct graph or predicts costs. Transitive premises remain necessary
+for scoped cache keys and downstream optimization. The image compiler
+continues to use held inputs without this wire projection.
+
+In an arm64 macOS dev-fast comparison against `18fba784ae2d`, the orders
+ETL revision scheduled 388 sources and had 2,438 direct edges. Its JSON
+response fell from 5,816,360 to 5,789,411 bytes excluding the newline.
+An independent traversal of the previous edges reproduced the three
+roles and 387 requests. The raw byte lengths and direct counts reproduced
+all costs. Four requests with a cycle, independent imports, overlapping
+roots and an entry change also matched, including a small response that
+grew by 14 bytes. These measurements establish the transfer of graph work.
+End-to-end build time and the public CLI switch remain open.
 
 ## Next
 

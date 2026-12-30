@@ -223,21 +223,16 @@ mod tests {
                 },
                 _ => unreachable!("at most two successors"),
             };
-            func.blocks.insert(
-                ids[index],
-                TirBlock {
-                    id: ids[index],
-                    args: vec![],
-                    ops: vec![],
-                    terminator,
-                },
-            );
+            func.insert_block(TirBlock {
+                id: ids[index],
+                args: vec![],
+                ops: vec![],
+                terminator,
+            });
         }
         if exception_edge {
             // Block 1 observes a pending exception that enters block 3.
-            func.blocks
-                .get_mut(&ids[1])
-                .unwrap()
+            func.block_mut(ids[1])
                 .ops
                 .push(TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(7));
             func.label_id_map.insert(ids[3].0, 7);

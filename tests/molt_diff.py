@@ -25,7 +25,7 @@ from collections.abc import (
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 
 # Make the repository root importable so the `tools` / `tests` packages resolve
@@ -2690,8 +2690,10 @@ def _run_cpython_owned(
     diff_output_layout.enforce_child(env, repo_root=_repo_root())
     bootstrap = """
 def _molt_diff_execute_script():
+    # CPython holds this module before any script. `import importlib` would
+    # rename it, so the guest would see a module it never imported.
+    import _frozen_importlib_external as _machinery
     import builtins as _builtins
-    import importlib.machinery as _machinery
     import os as _os
     import sys as _sys
 
@@ -2718,13 +2720,14 @@ def _molt_diff_execute_script():
     _main_globals.update(
         __name__="__main__",
         __file__=_script_path,
-        __cached__=None,
         __doc__=None,
         __loader__=_script_loader,
         __package__=None,
         __spec__=None,
         __builtins__=_builtins,
     )
+    if _sys.version_info < (3, 15):
+        _main_globals["__cached__"] = None
     # The helper frame retains everything needed to execute the script.  Drop
     # the sole bootstrap global first so user globals and atexit callbacks see
     # the same persistent __main__ namespace as direct CPython script entry.
@@ -3643,15 +3646,17 @@ def tir_corpus(
 
 def _replay_tir(
     backend: str,
-    corpus: compat_backends.TirCorpus,
-    document: Path,
-    expected: compat_comparison.Outputs,
+    subject: tuple[Literal["document", "rows"], Path],
     compiled: compat_backends.BackendResult,
     context: compat_backends.BackendExecutionContext,
     argv0: str,
 ) -> compat_backends.TirObservation:
     """Run the sole runtime test in the same guarded capture used by the guest."""
     refuse = compat_backends.TirObservation.refused
+    kind, document = subject
+    if context.reference is None:
+        return refuse("missing replay context")
+    corpus, expected = context.reference
     if not document.is_file() or expected.stdout is None:
         return refuse("missing backend input or CPython output")
     context.budget.check()
@@ -3659,6 +3664,7 @@ def _replay_tir(
     # escapes used by the differential adapters for non-UTF-8 output.
     out = expected.stdout.encode("utf-8", "surrogateescape")
     err = expected.stderr.encode("utf-8", "surrogateescape")
+
     from tools.compat.backends import ReplayScope, TirRoute
 
     guest_out = guest_err = b""
@@ -3672,7 +3678,7 @@ def _replay_tir(
         guest_err = (compiled.child_stderr or "").encode("utf-8", "surrogateescape")
         guest = (compiled.returncode, len(guest_out), len(guest_err))
     header = (
-        str(document),
+        {kind: str(document)},
         compat_backends.TIR_PIPELINES[backend],
         {
             "environment": {
@@ -3786,7 +3792,6 @@ def _run_backend_for_diff(
             print(f"[UNCALIBRATED] {file_path} ({backend}: {availability.reason})")
             return availability
         if context.reference is not None:
-            corpus, expected = context.reference
             with tempfile.TemporaryDirectory(
                 dir=_diff_tmp_root(context.environment)
             ) as root:
@@ -3794,7 +3799,7 @@ def _run_backend_for_diff(
                 replay = compat_backends.TirReplay(
                     document,
                     lambda guest, argv0: _replay_tir(
-                        backend, corpus, document, expected, guest, context, argv0
+                        backend, ("document", document), guest, context, argv0
                     ),
                 )
                 result = adapter.build_and_run(
@@ -3804,12 +3809,10 @@ def _run_backend_for_diff(
                     ),
                 )
                 if result.tir is None:
-                    result = replace(
-                        result,
-                        tir=compat_backends.TirObservation.refused(
-                            "no guest invocation available for replay"
-                        ),
+                    missing = compat_backends.TirObservation.refused(
+                        "no guest invocation available for replay"
                     )
+                    result = replace(result, tir=missing)
         else:
             result = adapter.build_and_run(file_path, context=context)
     except compat_backends.ItemBudgetExpired as error:

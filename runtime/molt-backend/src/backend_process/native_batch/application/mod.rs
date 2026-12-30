@@ -1,3 +1,4 @@
+use crate::backend_process::origin::EmittedArtifact;
 use std::io;
 use std::path::Path;
 
@@ -5,8 +6,7 @@ use molt_backend::SimpleIR;
 
 use super::super::config::{DEFAULT_BACKEND_BATCH_OP_BUDGET, DEFAULT_BACKEND_BATCH_SIZE};
 use super::{
-    NativeApplicationArtifactOptions, NativeApplicationArtifactResult,
-    resolved_batch_op_budget_limit, resolved_batch_size_limit,
+    NativeApplicationArtifactOptions, resolved_batch_op_budget_limit, resolved_batch_size_limit,
 };
 
 mod batched;
@@ -17,7 +17,7 @@ pub(crate) fn compile_native_application_artifact_to_path(
     mut ir: SimpleIR,
     output_path: &Path,
     mut options: NativeApplicationArtifactOptions<'_>,
-) -> io::Result<NativeApplicationArtifactResult> {
+) -> io::Result<EmittedArtifact> {
     options
         .native_output_kind
         .validate_shared_stdlib(options.stdlib_split_enabled, options.target_triple)

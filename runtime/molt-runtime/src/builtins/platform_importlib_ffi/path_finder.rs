@@ -1,32 +1,14 @@
 //! Runtime-owned default path finders (HF-737).
 //!
-//! `PathFinder`, `FileFinder` and the two default path hooks exist from
-//! bootstrap, so `sys.meta_path` and `sys.path_hooks` hold CPython's defaults
-//! before user code runs. These bodies port the former Python bodies of
-//! `importlib/machinery.py`; the design and its invariants are in
+//! `PathFinder` and the two default path hooks exist from bootstrap, so
+//! `sys.meta_path` and `sys.path_hooks` hold CPython's defaults before user
+//! code runs. `FileFinder` is the class of the pinned `_bootstrap_external`,
+//! and the hook loads that module on its first call. The design is in
 //! `docs/design/foundation/import_native_default_finders.md`.
 
 use super::*;
 use crate::BuiltinExc;
 use crate::builtins::exceptions::ExceptionValue;
-
-/// Position of each class that the `importlib.machinery` body declares.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in super::super) enum FileLoaderKind {
-    Extension = 0,
-    Source = 1,
-    Sourceless = 2,
-    ZipSource = 3,
-    NamespacePath = 4,
-}
-
-const DECLARED_FILE_LOADER_NAMES: [crate::NameId; 5] = [
-    crate::NameId::ExtensionFileLoader,
-    crate::NameId::SourceFileLoader,
-    crate::NameId::SourcelessFileLoader,
-    crate::NameId::ZipSourceLoader,
-    crate::NameId::PrivateNamespacePath,
-];
 
 fn none_bits() -> u64 {
     MoltObject::none().bits()
@@ -106,212 +88,61 @@ fn take_pending(py: &PyToken<'_>, kind: BuiltinExc) -> bool {
     matched
 }
 
-// --- The declared `importlib.machinery` classes ---------------------------
-
-fn machinery_provider() -> Option<&'static str> {
-    crate::builtins::module_table::module_registry()?
-        .compiled_spec(crate::NameId::ImportlibMachinery.as_str())
-        .filter(|spec| spec.is_stdlib_provider)
-        .map(|spec| spec.provider_name)
-}
-
-fn machinery_unavailable(py: &PyToken<'_>) -> u64 {
-    raise_exception::<u64>(
-        py,
-        BuiltinExc::RuntimeError,
-        "runtime support module unavailable: importlib.machinery",
-    )
-}
-
-fn declared_file_loaders<'a, 'py>(py: &'a PyToken<'py>) -> Option<ExceptionValue<'a, 'py>> {
-    let bits = platform_state(py).file_loader_types.load(Ordering::Acquire);
-    (bits != 0).then(|| ExceptionValue::pin(py, bits))
-}
-
-/// The loader tuple, running the admitted machinery body once when no body has
-/// declared yet. The public cache entry is never read for the classes: a
-/// replaced or `None` entry leads to a private execution of the same body.
-pub(in super::super) fn importlib_file_loader_types<'a, 'py>(
-    py: &'a PyToken<'py>,
-) -> Result<ExceptionValue<'a, 'py>, u64> {
-    if let Some(loaders) = declared_file_loaders(py) {
-        return Ok(loaders);
-    }
-    let Some(provider) = machinery_provider() else {
-        return Err(machinery_unavailable(py));
-    };
-    let provider_key = crate::builtins::module_table::ModuleKey::of(provider);
-    let _execution = crate::builtins::module_table::ModuleExecutionGuard::acquire(py, provider_key)
-        .map_err(|failure| failure.into_exception(py, provider_key))?;
-    if let Some(loaders) = declared_file_loaders(py) {
-        return Ok(loaders);
-    }
-    if let crate::builtins::modules::PublicModuleCache::Missing =
-        crate::builtins::modules::public_module_cache_lookup(py, provider)?
-    {
-        let module = crate::builtins::module_table::ensure_root_owned(
-            py,
-            molt_runtime_core::RuntimeRoot::ImportlibMachinery,
-        )?;
-        drop(ExceptionValue::adopt(py, module));
-    }
-    if let Some(loaders) = declared_file_loaders(py) {
-        return Ok(loaders);
-    }
-    // The public entry is `None` or a stand-in: run the admitted body in its
-    // private namespace without changing any public entry.
-    let module = execute_compiled_module(
-        py,
-        provider,
-        provider,
-        None,
-        false,
-        ExecutionMetadata::Module { argv0: None },
-    )
-    .map_err(|error| error.into_import_error(py, provider))?;
-    drop(ExceptionValue::adopt(py, module));
-    declared_file_loaders(py).ok_or_else(|| machinery_unavailable(py))
-}
-
-/// Borrowed class of `kind` from an owned loader tuple.
-pub(in super::super) fn file_loader_class(loaders: u64, kind: FileLoaderKind) -> u64 {
-    let pointer = obj_from_bits(loaders)
-        .as_ptr()
-        .expect("declared file loaders are a tuple");
-    unsafe {
-        crate::object::seq_access::with_immutable_tuple_slice(pointer, |items| items[kind as usize])
-    }
-    .expect("declared file loaders are a tuple")
-}
-
-/// The machinery body passes its own loader classes, in
-/// `DECLARED_FILE_LOADER_NAMES` order. It passes values, not `globals()`, so
-/// its row keeps a bounded namespace summary (it can be Fixed) and a global
-/// kept in a static cell reads correctly. Only the admitted body this thread
-/// runs may declare.
-fn declare_file_loader_types(
+/// The answer to a question that an import asks the file system. An `unreadable`
+/// error is no answer, so the search goes on to its next place, as it does at
+/// the `except` clause of the pinned `_bootstrap_external`. A capability denial
+/// is a `PermissionError`, so it is unreadable where that clause names it.
+fn import_probe<T>(
     py: &PyToken<'_>,
-    declared: [u64; DECLARED_FILE_LOADER_NAMES.len()],
-) -> Result<(), u64> {
-    let Some(provider) = machinery_provider() else {
-        return Err(machinery_unavailable(py));
-    };
-    if crate::builtins::modules::module_body_globals(py, provider).is_none() {
+    answer: Result<T, u64>,
+    unreadable: &[BuiltinExc],
+) -> Result<Option<T>, u64> {
+    match answer {
+        Ok(value) => Ok(Some(value)),
+        Err(_) if unreadable.iter().any(|&kind| take_pending(py, kind)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+// --- The classes of the pinned `_bootstrap_external` ----------------------
+
+/// A global of `_frozen_importlib_external` (owned), read where CPython's
+/// `_bootstrap_external` reads its own. Loads the module when no import has.
+pub(crate) fn external_global<'a, 'py>(
+    py: &'a PyToken<'py>,
+    name: crate::NameId,
+) -> Result<ExceptionValue<'a, 'py>, u64> {
+    use crate::builtins::module_table::{completed_global, completed_globals, ensure_root_owned};
+    let root = molt_runtime_core::RuntimeRoot::PrivateFrozenImportlibExternal;
+    if completed_globals(py, root).is_none() {
+        drop(ExceptionValue::adopt(py, ensure_root_owned(py, root)?));
+    }
+    let Some(globals) = completed_globals(py, root) else {
         return Err(raise_exception::<u64>(
             py,
             BuiltinExc::RuntimeError,
-            "file loader declaration runs outside the importlib.machinery body",
+            "the body of _frozen_importlib_external has not completed",
         ));
-    }
-    let mut classes = [0u64; DECLARED_FILE_LOADER_NAMES.len()];
-    for ((slot, name), value) in classes
-        .iter_mut()
-        .zip(DECLARED_FILE_LOADER_NAMES)
-        .zip(declared)
-    {
-        let Some(value) = Some(value).filter(|value| {
-            obj_from_bits(*value)
-                .as_ptr()
-                .is_some_and(|pointer| unsafe { object_type_id(pointer) } == TYPE_ID_TYPE)
-        }) else {
-            return Err(raise_exception::<u64>(
-                py,
-                BuiltinExc::TypeError,
-                &format!("importlib.machinery.{} must be a class", name.as_str()),
-            ));
-        };
-        *slot = value;
-    }
-    // Record the extension-admission role on the actual declared class.
-    // Names, facade rebinding and sys.modules removal cannot erase it.
-    // Declaring this role only adds admission checks; it never authorizes loading.
-    unsafe {
-        crate::object::class_storage::class_declare(
-            obj_from_bits(classes[FileLoaderKind::Extension as usize])
-                .as_ptr()
-                .unwrap(),
-            crate::object::class_storage::ClassDeclaration::ExtensionLoader,
-        );
-    }
-    let tuple = alloc_tuple(py, &classes);
-    if tuple.is_null() {
-        return Err(none_bits());
-    }
-    let previous = platform_state(py)
-        .file_loader_types
-        .swap(MoltObject::from_ptr(tuple).bits(), Ordering::AcqRel);
-    if previous != 0 {
-        dec_ref_bits(py, previous);
-    }
-    Ok(())
-}
-
-pub fn molt_importlib_file_loader_types_declare_attached_body(
-    _py: &crate::PyToken<'_>,
-    extension_bits: u64,
-    source_bits: u64,
-    sourceless_bits: u64,
-    zip_source_bits: u64,
-    namespace_path_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, py, {
-        declare_file_loader_types(
-            py,
-            [
-                extension_bits,
-                source_bits,
-                sourceless_bits,
-                zip_source_bits,
-                namespace_path_bits,
-            ],
-        )
-        .map_or_else(|error| error, |()| none_bits())
-    })
-}
-
-/// CPython's private `_NamespacePath._epoch` (bpo-45703), owned natively so
-/// `PathFinder.invalidate_caches` needs no facade.
-pub fn molt_importlib_namespace_path_epoch_attached_body(_py: &crate::PyToken<'_>) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, py, {
-        let epoch = platform_state(py)
-            .namespace_path_epoch
-            .load(Ordering::Relaxed);
-        MoltObject::from_int(epoch as i64).bits()
-    })
-}
-
-pub fn molt_importlib_path_finder_types_attached_body(_py: &crate::PyToken<'_>) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, py, {
-        let path_finder = crate::builtins::types::path_finder_class(py);
-        let file_finder = crate::builtins::types::file_finder_class(py);
-        if path_finder == 0 || file_finder == 0 || exception_pending(py) {
-            return none_bits();
-        }
-        let tuple = alloc_tuple(py, &[path_finder, file_finder]);
-        if tuple.is_null() {
-            return none_bits();
-        }
-        MoltObject::from_ptr(tuple).bits()
-    })
+    };
+    completed_global(py, globals, name)
+        .map(|bits| ExceptionValue::adopt(py, bits))
+        .ok_or_else(none_bits)
 }
 
 // --- PathFinder ------------------------------------------------------------
 
-/// `os.getcwd()` for a `""` path entry; `None` when the directory is gone.
+/// `os.getcwd()` for a `""` path entry; `None` when the directory is gone or,
+/// from 3.14, may not be read (`PathFinder._path_importer_cache`).
 fn current_directory<'a, 'py>(
     py: &'a PyToken<'py>,
 ) -> Result<Option<ExceptionValue<'a, 'py>>, u64> {
-    let bits = crate::molt_os_getcwd_attached_body(py.core_token());
-    if exception_pending(py) {
-        if !is_none(bits) {
-            dec_ref_bits(py, bits);
-        }
-        if take_pending(py, BuiltinExc::FileNotFoundError) {
-            return Ok(None);
-        }
-        return Err(none_bits());
-    }
-    Ok(Some(ExceptionValue::adopt(py, bits)))
+    let unreadable: &[BuiltinExc] = if crate::object::ops_sys::runtime_target_minor(py) >= 14 {
+        &[BuiltinExc::FileNotFoundError, BuiltinExc::PermissionError]
+    } else {
+        &[BuiltinExc::FileNotFoundError]
+    };
+    let directory = checked(py, crate::molt_os_getcwd_attached_body(py.core_token()));
+    import_probe(py, directory, unreadable)
 }
 
 /// `sys.path_importer_cache[entry]`, filled from `sys.path_hooks` on a miss.
@@ -462,13 +293,12 @@ fn path_finder_find_spec(
         return Ok(none_bits());
     }
     set_attribute(py, spec.bits(), crate::NameId::Origin, none_bits())?;
-    let loaders = importlib_file_loader_types(py)?;
-    let namespace_path = file_loader_class(loaders.bits(), FileLoaderKind::NamespacePath);
+    let namespace_path = external_global(py, crate::NameId::PrivateNamespacePath)?;
     let get_spec = attribute(py, class, crate::NameId::PrivateGetSpec)?;
     let wrapped = checked(py, unsafe {
         call_callable3(
             py,
-            namespace_path,
+            namespace_path.bits(),
             fullname,
             portions.bits(),
             get_spec.bits(),
@@ -653,10 +483,13 @@ fn path_finder_invalidate_caches_with(
         checked(py, unsafe { call_callable0(py, method.bits()) })?;
     }
     // Namespace paths recompute after this (bpo-45703).
-    platform_state(py)
-        .namespace_path_epoch
-        .fetch_add(1, Ordering::Relaxed);
-    Ok(())
+    let class = external_global(py, crate::NameId::PrivateNamespacePath)?;
+    let epoch = attribute(py, class.bits(), crate::NameId::PrivateEpoch)?;
+    let next = checked(
+        py,
+        crate::molt_add_attached_body(py, epoch.bits(), MoltObject::from_int(1).bits()),
+    )?;
+    set_attribute(py, class.bits(), crate::NameId::PrivateEpoch, next.bits())
 }
 
 pub fn molt_importlib_path_finder_find_spec_attached_body(
@@ -692,204 +525,41 @@ pub fn molt_importlib_path_finder_invalidate_caches_attached_body(_py: &crate::P
     })
 }
 
-// --- FileFinder and the default hooks --------------------------------------
+// --- The default hooks -----------------------------------------------------
 
-pub fn molt_importlib_file_finder_init_attached_body(
-    _py: &crate::PyToken<'_>,
-    self_bits: u64,
-    path_bits: u64,
-    details_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, py, {
-        let result = (|| -> Result<(), u64> {
-            let text = checked(py, crate::molt_str_from_obj_attached_body(py, path_bits))?;
-            set_attribute(py, self_bits, crate::NameId::Path, text.bits())?;
-            let details = ExceptionValue::adopt(
-                py,
-                unsafe { crate::object::ops::tuple_from_iter_bits(py, details_bits) }
-                    .ok_or_else(none_bits)?,
-            );
-            set_attribute(
-                py,
-                self_bits,
-                crate::NameId::PrivateLoaderDetails,
-                details.bits(),
-            )
-        })();
-        result.map_or_else(|error| error, |()| none_bits())
-    })
-}
-
-pub fn molt_importlib_file_finder_repr_attached_body(
-    _py: &crate::PyToken<'_>,
-    self_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, py, {
-        let result = (|| -> Result<u64, u64> {
-            let path = attribute(py, self_bits, crate::NameId::Path)?;
-            let rendered = checked(py, crate::molt_repr_from_obj_attached_body(py, path.bits()))?;
-            let rendered =
-                crate::object::ops_format::string_obj_bytes(obj_from_bits(rendered.bits()))
-                    .ok_or_else(none_bits)?;
-            let text = [b"<MoltFileFinder path=".as_slice(), &rendered, b">"].concat();
-            let pointer = alloc_string(py, &text);
-            if pointer.is_null() {
-                return Err(none_bits());
-            }
-            Ok(MoltObject::from_ptr(pointer).bits())
-        })();
-        result.unwrap_or_else(|error| error)
-    })
-}
-
-pub fn molt_importlib_file_finder_find_spec_attached_body(
-    _py: &crate::PyToken<'_>,
-    self_bits: u64,
-    fullname_bits: u64,
-    _target_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, py, {
-        let result = (|| -> Result<u64, u64> {
-            let path = attribute(py, self_bits, crate::NameId::Path)?;
-            let fullname = string_arg_from_bits(py, fullname_bits, "module name")?;
-            let path = string_arg_from_bits(py, path.bits(), "path")?;
-            crate::require_operation::<u64>(
-                py,
-                crate::OperationId::ImportlibFilefinderFindSpec,
-                AuditArgs::None,
-            )?;
-            match importlib_resolve_spec_in_paths(py, &fullname, &[path], true)? {
-                Some(resolution) => importlib_find_spec_object_bits(py, &fullname, &resolution),
-                None => Ok(none_bits()),
-            }
-        })();
-        result.unwrap_or_else(|error| error)
-    })
-}
-
-pub fn molt_importlib_file_finder_invalidate_caches_attached_body(
-    _py: &crate::PyToken<'_>,
-    _self_bits: u64,
-) -> u64 {
-    // The native leaf has no directory-result cache. PathFinder owns the
-    // separate path-to-finder cache and never re-enters it from this leaf.
-    none_bits()
-}
-
-/// `FileFinder.path_hook(*loader_details)`: a hook that closes over the class
-/// it was called on and the details.
-pub(crate) fn file_finder_path_hook(
-    py: &PyToken<'_>,
-    class: u64,
-    details: u64,
-) -> Result<u64, u64> {
-    use crate::builtins::functions::native_callable::{
-        NativeCallableKind, NativeCallableName, NativeCallableSpec,
-    };
-    let context = alloc_tuple(py, &[class, details]);
-    if context.is_null() {
-        return Err(none_bits());
-    }
-    let context = ExceptionValue::adopt(py, MoltObject::from_ptr(context).bits());
-    let spec = NativeCallableSpec {
-        kind: NativeCallableKind::Function,
-        name: Some(NativeCallableName::Known(
-            crate::NameId::PathHookForFileFinder,
-        )),
-        ..NativeCallableSpec::uncached_function()
-    };
-    let function = crate::builtins::methods::alloc_builtin_function_with_signature(
+/// `FileFinder.path_hook(*_get_supported_file_loaders())(path)`, as `_install`
+/// of the pinned module builds it. The classes load with the first path entry.
+fn file_path_hook(py: &PyToken<'_>, path: u64) -> Result<u64, u64> {
+    let supported = external_global(py, crate::NameId::PrivateGetSupportedFileLoaders)?;
+    let details = checked(py, unsafe { call_callable0(py, supported.bits()) })?;
+    let details = ExceptionValue::adopt(
         py,
-        spec,
-        fn_ref!(molt_importlib_file_finder_path_hook_call),
-        crate::intrinsics::public_objects_generated::PublicSignatureSpec {
-            arity: 1,
-            positional: &[b"path"],
-            posonly: 0,
-            vararg: false,
-            varkw: false,
-            defaults: &[],
-            kwonly: &[],
-            kwdefaults: &[],
-        },
-        &[],
+        unsafe { crate::object::ops::tuple_from_iter_bits(py, details.bits()) }
+            .ok_or_else(none_bits)?,
     );
-    if function == 0 || exception_pending(py) {
-        if function != 0 {
-            dec_ref_bits(py, function);
-        }
-        return Err(none_bits());
+    let arguments = unsafe {
+        crate::object::seq_access::with_immutable_tuple_slice(
+            obj_from_bits(details.bits())
+                .as_ptr()
+                .ok_or_else(none_bits)?,
+            <[u64]>::to_vec,
+        )
     }
-    unsafe {
-        crate::function_set_closure_bits(
-            py,
-            obj_from_bits(function).as_ptr().unwrap(),
-            context.bits(),
-            crate::FunctionCallAbi::OpaqueContextFirst,
-        );
-    }
-    Ok(function)
+    .ok_or_else(none_bits)?;
+    let class = external_global(py, crate::NameId::FileFinder)?;
+    let factory = attribute(py, class.bits(), crate::NameId::PathHook)?;
+    let hook = call_callable_positional(py, factory.bits(), &arguments)?;
+    let hook = checked(py, hook)?;
+    let finder = checked(py, unsafe { call_callable1(py, hook.bits(), path) })?;
+    Ok(finder.into_bits())
 }
 
-pub fn molt_importlib_file_finder_path_hook_attached_body(
+pub fn molt_importlib_file_path_hook_attached_body(
     _py: &crate::PyToken<'_>,
-    class_bits: u64,
-    details_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, py, {
-        let result = (|| -> Result<u64, u64> {
-            let details = ExceptionValue::adopt(
-                py,
-                unsafe { crate::object::ops::tuple_from_iter_bits(py, details_bits) }
-                    .ok_or_else(none_bits)?,
-            );
-            file_finder_path_hook(py, class_bits, details.bits())
-        })();
-        result.unwrap_or_else(|error| error)
-    })
-}
-
-pub fn molt_importlib_file_finder_path_hook_call_attached_body(
-    _py: &crate::PyToken<'_>,
-    context_bits: u64,
     path_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        let result = (|| -> Result<u64, u64> {
-            let context = obj_from_bits(context_bits)
-                .as_ptr()
-                .filter(|pointer| unsafe { object_type_id(*pointer) } == TYPE_ID_TUPLE)
-                .ok_or_else(none_bits)?;
-            let (class, details) = unsafe {
-                crate::object::seq_access::with_immutable_tuple_slice(context, |items| {
-                    (items[0], items[1])
-                })
-            }
-            .ok_or_else(none_bits)?;
-            let directory = is_str_instance(py, path_bits)? && {
-                let result = checked(py, crate::molt_path_isdir_attached_body(py, path_bits))?;
-                truth(py, result.bits())?
-            };
-            if !directory {
-                return Err(crate::builtins::exceptions::raise_import_error(
-                    py,
-                    b"only directories are supported",
-                    none_bits(),
-                    path_bits,
-                    none_bits(),
-                ));
-            }
-            let mut arguments = vec![path_bits];
-            let details = obj_from_bits(details).as_ptr().ok_or_else(none_bits)?;
-            unsafe {
-                crate::object::seq_access::with_immutable_tuple_slice(details, |items| {
-                    arguments.extend_from_slice(items)
-                });
-            }
-            let finder = call_callable_positional(py, class, &arguments)?;
-            Ok(checked(py, finder)?.into_bits())
-        })();
-        result.unwrap_or_else(|error| error)
+        file_path_hook(py, path_bits).unwrap_or_else(|error| error)
     })
 }
 
@@ -938,21 +608,22 @@ pub fn molt_importlib_zip_path_hook_attached_body(_py: &crate::PyToken<'_>, path
     })
 }
 
-/// The bootstrap hook list, in CPython order: the archive hook, then
-/// `FileFinder.path_hook()`.
-pub(crate) fn default_path_hooks(py: &PyToken<'_>) -> Result<[u64; 2], u64> {
+fn default_path_hook<'a, 'py>(
+    py: &'a PyToken<'py>,
+    name: crate::NameId,
+    callable: crate::builtins::functions::RuntimeCallableRef,
+) -> Result<ExceptionValue<'a, 'py>, u64> {
     use crate::builtins::functions::native_callable::{
         NativeCallableKind, NativeCallableName, NativeCallableSpec,
     };
-    let spec = NativeCallableSpec {
-        kind: NativeCallableKind::Function,
-        name: Some(NativeCallableName::Known(crate::NameId::PrivateZipPathHook)),
-        ..NativeCallableSpec::uncached_function()
-    };
-    let zip_hook = crate::builtins::methods::alloc_builtin_function_with_signature(
+    let hook = crate::builtins::methods::alloc_builtin_function_with_signature(
         py,
-        spec,
-        fn_ref!(molt_importlib_zip_path_hook),
+        NativeCallableSpec {
+            kind: NativeCallableKind::Function,
+            name: Some(NativeCallableName::Known(name)),
+            ..NativeCallableSpec::uncached_function()
+        },
+        callable,
         crate::intrinsics::public_objects_generated::PublicSignatureSpec {
             arity: 1,
             positional: &[b"path"],
@@ -965,24 +636,27 @@ pub(crate) fn default_path_hooks(py: &PyToken<'_>) -> Result<[u64; 2], u64> {
         },
         &[],
     );
-    if zip_hook == 0 || exception_pending(py) {
-        if zip_hook != 0 {
-            dec_ref_bits(py, zip_hook);
-        }
+    let hook = checked(py, hook)?;
+    if hook.bits() == 0 {
         return Err(none_bits());
     }
-    let zip_hook = ExceptionValue::adopt(py, zip_hook);
-    let class = crate::builtins::types::file_finder_class(py);
-    if class == 0 {
-        return Err(none_bits());
-    }
-    let details = alloc_tuple(py, &[]);
-    if details.is_null() {
-        return Err(none_bits());
-    }
-    let details = ExceptionValue::adopt(py, MoltObject::from_ptr(details).bits());
-    let file_hook = file_finder_path_hook(py, class, details.bits())?;
-    Ok([zip_hook.into_bits(), file_hook])
+    Ok(hook)
+}
+
+/// The bootstrap hook list, in CPython order: the archive hook, then the
+/// hook of `FileFinder`.
+pub(crate) fn default_path_hooks(py: &PyToken<'_>) -> Result<[u64; 2], u64> {
+    let zip = default_path_hook(
+        py,
+        crate::NameId::PrivateZipPathHook,
+        fn_ref!(molt_importlib_zip_path_hook),
+    )?;
+    let file = default_path_hook(
+        py,
+        crate::NameId::PathHookForFileFinder,
+        fn_ref!(molt_importlib_file_path_hook),
+    )?;
+    Ok([zip.into_bits(), file.into_bits()])
 }
 
 include!("../../attached_exports_generated/builtins/platform_importlib_ffi/path_finder.rs");

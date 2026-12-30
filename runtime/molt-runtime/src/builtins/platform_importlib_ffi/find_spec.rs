@@ -1,16 +1,6 @@
 use super::*;
 use crate::BuiltinExc;
 
-pub(crate) fn molt_importlib_find_in_path_package_context_attached_body(
-    _py: &crate::PyToken<'_>,
-    fullname_bits: u64,
-    search_paths_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        importlib_find_in_path_payload(_py, fullname_bits, search_paths_bits, true)
-    })
-}
-
 /// The single ordered meta-path protocol, available before Python facades run.
 /// CPython v3.12.15 walks the live iterable; v3.13.16+ copies it first
 /// (gh-130094). Each finder lookup/call holds the interpreter import lock;

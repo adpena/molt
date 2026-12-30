@@ -939,6 +939,53 @@ pub(crate) unsafe fn function_set_trampoline_ptr(py: &PyToken<'_>, ptr: *mut u8,
     }
 }
 
+/// Move the executable body of `source` into `target`, which keeps its
+/// identity, its public metadata and its attribute dictionary. The two trade
+/// owners, so no reference count changes; `source` then holds what `target`
+/// had. A call site that cached `target` sees the version change.
+pub(crate) unsafe fn function_take_body(py: &PyToken<'_>, target: *mut u8, source: *mut u8) {
+    use super::function_metadata::FunctionMetadataField as Field;
+    unsafe {
+        crate::gil_assert();
+        for slot in [
+            FunctionPayloadSlot::Identity,
+            FunctionPayloadSlot::Arity,
+            FunctionPayloadSlot::Closure,
+            FunctionPayloadSlot::Code,
+            FunctionPayloadSlot::Trampoline,
+            FunctionPayloadSlot::Annotations,
+            FunctionPayloadSlot::Annotate,
+            FunctionPayloadSlot::CallTarget,
+            FunctionPayloadSlot::Globals,
+            FunctionPayloadSlot::Builtins,
+            FunctionPayloadSlot::CallAbi,
+        ] {
+            std::ptr::swap(slot.address(target), slot.address(source));
+        }
+        for field in Field::ALL {
+            if !matches!(
+                field,
+                Field::Name
+                    | Field::QualName
+                    | Field::Doc
+                    | Field::Module
+                    | Field::TextSignature
+                    | Field::SelfValue
+                    | Field::Owner
+            ) {
+                field.exchange(target, source);
+            }
+        }
+        crate::object_mark_has_ptrs(py, target);
+        crate::object_mark_has_ptrs(py, source);
+        for function in [target, source] {
+            bump_function_mutation_version(function);
+            crate::call::bind::forget_method_site_call_plans(function);
+            crate::call::bind::refresh_function_requires_binder_flag(py, function);
+        }
+    }
+}
+
 /// Read the captured globals dict bits from function slot 9.
 pub(crate) unsafe fn function_globals_bits(ptr: *mut u8) -> u64 {
     unsafe { *FunctionPayloadSlot::Globals.address(ptr) }
@@ -2242,6 +2289,24 @@ pub(crate) unsafe fn class_set_name_bits(py: &PyToken<'_>, ptr: *mut u8, bits: u
         }
     }
     true
+}
+
+/// Rename a static class at the commit of the target. Preparation checked that
+/// C holds no view of the class. A sealed static class keeps its module in a
+/// slot, not in its namespace.
+pub(crate) unsafe fn class_publish_static_name(
+    py: &PyToken<'_>,
+    ptr: *mut u8,
+    name: u64,
+    module: u64,
+) {
+    unsafe {
+        ClassReferenceSlot::Name.replace_borrowed(py, ptr, name);
+        ClassReferenceSlot::NativeModule.replace_borrowed(py, ptr, module);
+        if ClassReferenceSlot::Qualname.load(ptr) != 0 {
+            ClassReferenceSlot::Qualname.replace_borrowed(py, ptr, name);
+        }
+    }
 }
 
 pub(crate) unsafe fn class_dict_bits(ptr: *mut u8) -> u64 {

@@ -110,7 +110,12 @@ source_table = "runtime/molt-ir/src/tir/runtime_names.toml"
 # A namespace intentionally contains a subset of known names: an absent member
 # continues its ordinary lookup tier. This is membership, not classification of
 # every runtime name; method tables and input decoding remain typed.
-audited_defaults = ["runtime/molt-runtime/src/builtins/attributes.rs"]
+# The special method lookup is a membership too: CPython's slot functions have
+# one rule, and the two tables name the methods that leave it.
+audited_defaults = [
+  "runtime/molt-cpython-abi/src/slot_lookup.rs",
+  "runtime/molt-runtime/src/builtins/attributes.rs",
+]
 
 [[generator]]
 tool = "tools/gen_project_version.py"
@@ -493,6 +498,7 @@ outputs = [
   "runtime/molt-runtime/src/attached_exports_generated/async_rt/threads.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/abc.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/array_mod.rs",
+  "runtime/molt-runtime/src/attached_exports_generated/builtins/ast_nodes.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/atexit.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/attributes/mutation.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/attributes/wrapper_attrs.rs",
@@ -530,6 +536,7 @@ outputs = [
   "runtime/molt-runtime/src/attached_exports_generated/builtins/functions/function_abi.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/functions/native_callable.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/functions/opcode_payload.rs",
+  "runtime/molt-runtime/src/attached_exports_generated/builtins/functions/text_calls.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/functions/tokenize.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/functions.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/functions_fnmatch.rs",
@@ -593,15 +600,14 @@ outputs = [
   "runtime/molt-runtime/src/attached_exports_generated/builtins/types/class_model.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/types/compiled_loader.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/types/concrete_types.rs",
-  "runtime/molt-runtime/src/attached_exports_generated/builtins/types/dataclasses/field_runtime.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/types/dataclasses/initializer.rs",
-  "runtime/molt-runtime/src/attached_exports_generated/builtins/types/dataclasses/projection.rs",
-  "runtime/molt-runtime/src/attached_exports_generated/builtins/types/dataclasses.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/types/descriptor_objects.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/types/dynamic_class_attr.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/types/keyword_metadata.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/types/module_spec.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/types/native_descriptors.rs",
+  "runtime/molt-runtime/src/attached_exports_generated/builtins/types/pinned_members.rs",
+  "runtime/molt-runtime/src/attached_exports_generated/builtins/types/typing.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/types/wrappers.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/types.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/warnings_ext.rs",
@@ -818,6 +824,8 @@ output_family = "Embedded public-object publication regions in src/molt/stdlib, 
 outputs = [
   "src/molt/_public_objects_generated.py",
   "runtime/molt-runtime/src/intrinsics/public_objects_generated.rs",
+  "runtime/molt-discovery/src/pinned_classes_generated.rs",
+  "runtime/molt-runtime/src/intrinsics/pinned_class_members_generated.rs",
   "runtime/molt-runtime-itertools/src/public_types_generated.rs",
   "runtime/molt-runtime/src/builtins/functools/public_types_generated.rs",
   "runtime/molt-ir/src/intrinsic_names_generated.rs",
@@ -832,7 +840,7 @@ outputs = [
 # runtime/molt-runtime*/src/intrinsics_generated*/ ; those carry the standard
 # @generated header and are covered by the header-marker orphan scan + this
 # generator's own --check freshness, so they need not all be enumerated here.
-source = "runtime/molt-runtime/src/intrinsics/public_objects.toml + runtime/molt-runtime-path/src/posix_inventory.toml + tools/public_objects.py + runtime/molt-runtime/src/intrinsics/manifest.pyi + tools/intrinsic_manifest.py + tools/generator_io.py + runtime/molt-runtime/src/intrinsics/categories.toml + runtime/molt-runtime/Cargo.toml + tools/wasm_abi_gen/intrinsic_availability.py + src/molt/_host_capabilities_generated.py + tools/gen_runtime_names.py + runtime/molt-ir/src/tir/runtime_names.toml"
+source = "runtime/runtime_abi.toml + runtime/molt-runtime/src/intrinsics/public_objects.toml + config/pinned_class_receipts/*.json + src/molt/_stdlib_members_generated.py + runtime/molt-runtime-path/src/posix_inventory.toml + tools/public_objects.py + runtime/molt-runtime/src/intrinsics/manifest.pyi + tools/intrinsic_manifest.py + tools/generator_io.py + runtime/molt-runtime/src/intrinsics/categories.toml + runtime/molt-runtime/Cargo.toml + tools/wasm_abi_gen/intrinsic_availability.py + src/molt/_host_capabilities_generated.py + tools/gen_runtime_names.py + runtime/molt-ir/src/tir/runtime_names.toml"
 upstream_generators = ["tools/gen_host_capabilities.py"]
 check_mode = true
 check_command = "tools/gen_intrinsics.py --check"
@@ -969,9 +977,13 @@ discovery_only = false
 [[generator]]
 tool = "tools/gen_stdlib_module_union.py"
 # The development interpreter is independently pinned by .python-version.
-outputs = ["src/molt/_python_release_generated.py"]
-output_family = "tools/stdlib_module_union.py and tools/stdlib_module_union_<major>_<minor>.py for the canonical admitted target catalog; pending pins produce no module baseline"
-source = "config/cpython_stdlib_snapshot.json (stdlib, AST, startup, ABI, release-note and token source inputs at config/cpython_regrtest_sources.toml revisions; pending source evidence is distinct from admitted target projections) + src/molt/target_python_policy.py + tools/generator_io.py"
+outputs = [
+  "src/molt/_python_release_generated.py",
+  "tools/stdlib_module_union.json",
+  "runtime/molt-runtime/src/builtins/platform_importlib_ffi/pyc_magic_generated.rs",
+  "include/molt/shared/_molt_pyc_magic.generated.h",
+]
+source = "config/cpython_stdlib_snapshot.json (stdlib, AST, startup, ABI, release-note, token and Include/internal/pycore_magic_number.h source inputs at config/cpython_regrtest_sources.toml revisions; pending source evidence is distinct from admitted target projections) + src/molt/target_python_policy.py + tools/generator_io.py"
 check_mode = true
 toolchains = []
 check_command = "tools/gen_stdlib_module_union.py --check"
@@ -979,6 +991,21 @@ check_command = "tools/gen_stdlib_module_union.py --check"
 # network mode and fails closed on a receipt mismatch.
 idempotent = true
 sync_test = "tests/tools/test_gen_stdlib_module_union_memory_guard.py"
+closed_domains = []
+discovery_only = false
+
+[[generator]]
+tool = "tools/gen_ast_schema.py"
+outputs = [
+  "runtime/molt-runtime/src/builtins/ast_schema_generated.rs",
+  "src/molt/stdlib/_ast.py",
+]
+source = "config/cpython_stdlib_snapshot.json (receipted CPython Parser/Python.asdl at config/cpython_regrtest_sources.toml revisions) + src/molt/target_python.py + tools/gen_stdlib_module_union.py + tools/generator_io.py"
+check_mode = true
+toolchains = ["rustfmt"]
+check_command = "tools/gen_ast_schema.py --check"
+idempotent = true
+sync_test_reason = "generators.py check compares the bytes; tests/differential/stdlib/_ast_node_types.py compares each type with CPython"
 closed_domains = []
 discovery_only = false
 

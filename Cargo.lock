@@ -2798,6 +2798,7 @@ dependencies = [
  "indexmap",
  "molt-codegen-abi",
  "molt-lang-obj-model",
+ "molt-python-codec",
  "molt-python-identity",
  "molt-python-text",
  "num-bigint 0.5.1",
@@ -2810,6 +2811,7 @@ dependencies = [
  "ruff_text_size",
  "ruff_unicode_names2",
  "salsa",
+ "sha2 0.11.1",
  "tempfile",
  "ty_module_resolver",
  "ty_vendored",
@@ -2867,6 +2869,7 @@ name = "molt-ir"
 version = "0.1.0"
 dependencies = [
  "hashbrown 0.17.1",
+ "indexmap",
  "libc",
  "molt-python-identity",
  "molt-python-text",
@@ -2927,6 +2930,7 @@ name = "molt-lang-obj-model"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "memchr",
  "molt-codegen-abi",
  "molt-text-storage",
  "proptest",

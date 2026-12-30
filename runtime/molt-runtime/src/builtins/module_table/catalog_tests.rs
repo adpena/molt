@@ -149,6 +149,7 @@ fn compiled_spec_projects_alias_provider_without_running_initializers() {
                 origin: "/catalog/package/__init__.py",
                 is_package: true,
                 has_location: true,
+                is_builtin: false,
                 namespace_portions: None,
             })
         );
@@ -162,6 +163,7 @@ fn compiled_spec_projects_alias_provider_without_running_initializers() {
             origin: "",
             is_package: false,
             has_location: false,
+            is_builtin: false,
             namespace_portions: None,
         })
     );
@@ -174,6 +176,7 @@ fn compiled_spec_projects_alias_provider_without_running_initializers() {
             origin: "",
             is_package: false,
             has_location: false,
+            is_builtin: false,
             namespace_portions: None,
         }),
         "source kind alone does not admit a file location"

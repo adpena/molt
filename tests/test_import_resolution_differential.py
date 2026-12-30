@@ -243,7 +243,7 @@ def _rust(
     # call graph into memory before answering a single location query.
     if not names:
         return {}
-    result = discover_filesystem(target, tuple(names), search)
+    result = discover_filesystem(target, tuple(names), search).filesystem
     assert result is not None
     answered = _rust_rows(result, search, tag)
     for name, entry in zip(names, result.entries, strict=True):
@@ -496,7 +496,7 @@ def test_program_closure_contains_cpython_imports(
     )
     roots = _resolution_roots(target, [entry.parent])
     try:
-        result = discover_filesystem(target, entry, roots)
+        result = discover_filesystem(target, entry, roots).filesystem
     finally:
         close_producer_host()
     assert result is not None

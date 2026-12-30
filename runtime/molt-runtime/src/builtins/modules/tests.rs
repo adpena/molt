@@ -990,8 +990,7 @@ fn module_cache_publication_preserves_duplicate_and_aliased_owners() {
                 MoltObject::from_ptr(alloc_string(py, b"_molt_publication_ownership")).bits();
             let cache_restore = ModuleCacheRestore::new(py, name);
             // This proves cache ownership, including a sole-owner
-            // borrowed replacement. molt_module_new can additionally
-            // anchor the first module as the runtime intrinsic registry.
+            // borrowed replacement.
             let first_ptr = alloc_module_obj(py, name);
             let duplicate_ptr = alloc_module_obj(py, name);
             assert!(!first_ptr.is_null());

@@ -856,13 +856,17 @@ pub(crate) fn symbolic_function_body<'body, 'symbols>(
     };
     let mut symbolic = function.clone();
     for (site, op) in symbolic.ops.iter_mut().enumerate().skip(first) {
-        if let Some(callee) = op.callee.take() {
+        if let Some(callee) = op
+            .checked_callee()
+            .map_err(|why| format!("function `{}` op#{site} `{}` {why}", function.name, op.kind))?
+        {
             let symbol = symbol_of(callee).ok_or_else(|| {
                 format!(
                     "function `{}` op#{site} has callee {} outside its document",
                     function.name, callee.0
                 )
             })?;
+            op.callee = None;
             op.s_value = Some(symbol.to_owned());
             resolved_site(site);
         }

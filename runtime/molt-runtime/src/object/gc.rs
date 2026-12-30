@@ -404,6 +404,8 @@ molt_codegen_abi::define_gc_runtime_state!(GcWord, Membership;
     pending_work: std::sync::Arc<crate::state::pending_work::PendingWork>,
     enabled: GcWord,
     pending: GcWord,
+    /// Nonzero while a collection runs (CPython `gcstate->collecting`).
+    collecting: GcWord,
     debug_flags: GcWord,
     /// Nonzero once `gc.set_threshold` (or the C API) chose the thresholds;
     /// committing the compiled target then keeps them.
@@ -437,6 +439,7 @@ impl GcRuntimeState {
             pending_work,
             enabled: GcWord::new(1),
             pending: GcWord::new(0),
+            collecting: GcWord::new(0),
             debug_flags: GcWord::new(0),
             thresholds: policy
                 .thresholds
@@ -677,7 +680,11 @@ impl GcRuntimeState {
         }
         let threshold0 = self.thresholds[0].load(AtomicOrdering::Relaxed) as i64;
         let count0 = self.counts[0].load(AtomicOrdering::Relaxed) as i64;
-        if threshold0 != 0 && count0 > threshold0 {
+        // The running collection has yet to reset the count it answers.
+        if threshold0 != 0
+            && count0 > threshold0
+            && self.collecting.load(AtomicOrdering::Relaxed) == 0
+        {
             self.pending.store(1, AtomicOrdering::Release);
             // CPython `_Py_ScheduleGC(tstate)`: the allocating thread collects.
             crate::state::thread_state::request_on_current(
@@ -753,7 +760,6 @@ impl GcRuntimeState {
             self.long_lived_total
                 .store(survivors as u64, AtomicOrdering::Relaxed);
         }
-        self.schedule_if_due();
     }
 
     /// Embedded teardown: the next runtime starts from the policy of the
@@ -839,7 +845,7 @@ impl GcRuntimeState {
         self.api_root_bits(py, false)
     }
 
-    fn existing_api_root_bits(&self, py: &PyToken<'_>, callbacks: bool) -> u64 {
+    pub(crate) fn existing_api_root_bits(&self, py: &PyToken<'_>, callbacks: bool) -> u64 {
         Self::assert_custody();
         let roots = self
             .api_roots
@@ -3769,7 +3775,8 @@ fn retired_native_count(scratch: &GcScratch) -> usize {
 /// Stop-the-world under the deterministic GIL.
 ///
 /// # Safety
-/// The GIL must be held (asserted). Reentrancy is prevented by `GC_RUNNING`.
+/// The GIL must be held (asserted). The runtime's `collecting` word refuses
+/// a second collection while one runs.
 pub(crate) unsafe fn collect_generation(py: &PyToken<'_>, generation: u8) -> CollectStats {
     unsafe {
         crate::gil_assert();
@@ -3784,12 +3791,12 @@ pub(crate) unsafe fn collect_generation(py: &PyToken<'_>, generation: u8) -> Col
 
         // Reentrancy guard: a `__del__` run during finalization must not recursively
         // launch another collection (CPython sets `gcstate->collecting`).
-        let gc_running = &crate::runtime_state(py).gc_running;
-        if gc_running.swap(true, AtomicOrdering::AcqRel) {
+        let collecting = &crate::runtime_state(py).gc.collecting;
+        if collecting.swap(1, AtomicOrdering::AcqRel) != 0 {
             return CollectStats::failure(py, GcCollectStatus::ReentrantNoop);
         }
-        let _guard = std::mem::DropGuard::new(gc_running, |running| {
-            running.store(false, AtomicOrdering::Release);
+        let _guard = std::mem::DropGuard::new(collecting, |collecting| {
+            collecting.store(0, AtomicOrdering::Release);
         });
         crate::runtime_state(py)
             .gc_last_failure
@@ -4238,6 +4245,70 @@ mod tests {
     use crate::{DEALLOC_COUNT, dict_set_in_place, exception_pending, obj_from_bits};
     use molt_cpython_abi::abi_types::{PyLong_Type, PyObject};
     use std::sync::atomic::Ordering;
+
+    #[test]
+    #[cfg(not(feature = "free-threaded"))]
+    fn empty_cell_hides_only_the_missing_marker_from_public_traversal() {
+        use crate::object::builders::{
+            CanonicalSpecialSingleton, canonical_special_singleton_bits,
+        };
+        use crate::object::cells::{alloc_cell, cell_replace_value};
+        use molt_cpython_abi::bridge::GLOBAL_BRIDGE;
+
+        let _transaction = crate::test_support::RuntimeTestTransaction::with_gc_isolation();
+        crate::with_gil_entry_nopanic!(py, {
+            let singleton = |kind| canonical_special_singleton_bits(py, kind);
+            let missing = singleton(CanonicalSpecialSingleton::Missing);
+            let cell = alloc_cell(py, missing);
+            let ordinary = super::super::alloc_object(
+                py,
+                std::mem::size_of::<super::super::MoltHeader>(),
+                TYPE_ID_OBJECT,
+            );
+            assert!(!cell.is_null() && !ordinary.is_null());
+            let cell_bits = MoltObject::from_ptr(cell).bits();
+            let ordinary_bits = MoltObject::from_ptr(ordinary).bits();
+            let args = alloc_tuple(py, &[cell_bits]);
+            assert!(!args.is_null());
+            unsafe {
+                for (bits, visible) in [(missing, false), (ordinary_bits, true)] {
+                    let alias = GLOBAL_BRIDGE.handle_to_borrowed_pyobj(bits);
+                    let edge = NativeGcEdge::NativePointer(std::ptr::NonNull::new(alias).unwrap());
+                    assert_eq!(public_gc_edge_is_visible(edge), visible);
+                }
+                for value in [
+                    missing,
+                    ordinary_bits,
+                    MoltObject::none().bits(),
+                    singleton(CanonicalSpecialSingleton::Ellipsis),
+                    singleton(CanonicalSpecialSingleton::NotImplemented),
+                    missing,
+                ] {
+                    cell_replace_value(py, cell, value);
+                    let mut physical = Vec::new();
+                    super::super::heap_lifecycle::visit_payload_owned_values(
+                        py,
+                        cell,
+                        &mut |bits| physical.push(bits),
+                    );
+                    assert_eq!(physical, [value]);
+                    let referents = get_referents(py, args).unwrap();
+                    super::super::seq_access::with_borrowed(referents, |values| {
+                        if value == missing {
+                            assert!(values.is_empty());
+                        } else {
+                            assert_eq!(values, &[value]);
+                        }
+                    });
+                    dec_ref_bits(py, MoltObject::from_ptr(referents).bits());
+                }
+            }
+            dec_ref_bits(py, MoltObject::from_ptr(args).bits());
+            dec_ref_bits(py, cell_bits);
+            dec_ref_bits(py, ordinary_bits);
+            assert!(!exception_pending(py));
+        });
+    }
 
     #[test]
     #[cfg(not(feature = "free-threaded"))]

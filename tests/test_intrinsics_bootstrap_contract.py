@@ -13,12 +13,11 @@ import ast
 
 ROOT = Path(__file__).resolve().parents[1]
 ROOT_INTRINSICS_PATH = ROOT / "src" / "_intrinsics.py"
-STDLIB_INTRINSICS_PATH = ROOT / "src" / "molt" / "stdlib" / "_intrinsics.py"
 
 
 def test_builtins_facade_does_not_duplicate_runtime_namespace_publication() -> None:
     tree = ast.parse(
-        (STDLIB_INTRINSICS_PATH.parent / "builtins.py").read_text(encoding="utf-8")
+        (ROOT / "src" / "molt" / "stdlib" / "builtins.py").read_text(encoding="utf-8")
     )
     assert not any(
         isinstance(node, (ast.FunctionDef, ast.Name))
@@ -58,23 +57,19 @@ def _load_root_intrinsics(module_name: str) -> types.ModuleType:
     return _load_intrinsics(ROOT_INTRINSICS_PATH, module_name)
 
 
-def _load_stdlib_intrinsics(module_name: str) -> types.ModuleType:
-    return _load_intrinsics(STDLIB_INTRINSICS_PATH, module_name)
-
-
 def test_builtins_facade_only_acquires_its_wrapper_dependencies(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    loader = _load_stdlib_intrinsics("_molt_test_facade_intrinsics")
+    loader = _load_root_intrinsics("_molt_test_facade_intrinsics")
     marked = []
     registry = {
         "molt_function_set_builtin": marked.append,
         "molt_sys_version_info": lambda: sys.version_info,
     }
     monkeypatch.setattr(builtins, "_molt_intrinsics", registry, raising=False)
-    monkeypatch.setattr(builtins, "_molt_runtime", True, raising=False)
+    monkeypatch.setattr(builtins, "_molt_intrinsics_strict", True, raising=False)
     monkeypatch.setitem(sys.modules, "_intrinsics", loader)
-    path = STDLIB_INTRINSICS_PATH.parent / "builtins.py"
+    path = ROOT / "src" / "molt" / "stdlib" / "builtins.py"
     namespace: dict[str, object] = {"__builtins__": builtins}
     exec(compile(path.read_text(encoding="utf-8"), str(path), "exec"), namespace)
     # A program starts as CPython does under -I -S (owner, 2026-12-17): site
@@ -85,22 +80,20 @@ def test_builtins_facade_only_acquires_its_wrapper_dependencies(
         "compile",
         "input",
         "breakpoint",
-        "eval",
-        "exec",
     }
     # Runtime publication owns pow; the facade neither reacquires nor wraps it.
     assert "pow" not in namespace
     assert "_molt_asyncgen_hooks_get" not in namespace
 
 
-@pytest.mark.parametrize("path", [ROOT_INTRINSICS_PATH, STDLIB_INTRINSICS_PATH])
+@pytest.mark.parametrize("path", [ROOT_INTRINSICS_PATH])
 @pytest.mark.parametrize("attribute", ["molt_probe", "_molt_probe"])
 def test_intrinsic_registry_miss_cannot_be_bypassed_by_builtin_attributes(
     monkeypatch: pytest.MonkeyPatch, path: Path, attribute: str
 ) -> None:
     loader = _load_intrinsics(path, "_molt_test_intrinsics_attribute_denial")
     monkeypatch.setattr(builtins, "_molt_intrinsics", {}, raising=False)
-    monkeypatch.setattr(builtins, "_molt_runtime", True, raising=False)
+    monkeypatch.setattr(builtins, "_molt_intrinsics_strict", True, raising=False)
     monkeypatch.setattr(builtins, attribute, lambda: "not admitted", raising=False)
     with pytest.raises(RuntimeError, match="intrinsic unavailable: molt_probe"):
         loader.require_intrinsic("molt_probe")
@@ -109,60 +102,24 @@ def test_intrinsic_registry_miss_cannot_be_bypassed_by_builtin_attributes(
 
 @pytest.fixture(autouse=True)
 def _clear_runtime_intrinsics(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delattr(builtins, "_molt_intrinsic_lookup", raising=False)
     monkeypatch.delattr(builtins, "_molt_intrinsics", raising=False)
-    monkeypatch.delattr(builtins, "_molt_runtime", raising=False)
     monkeypatch.delattr(builtins, "_molt_intrinsics_strict", raising=False)
 
 
 def test_stdlib_intrinsics_does_not_use_namespace_binding_without_helper() -> None:
-    loader = _load_stdlib_intrinsics("_molt_test_intrinsics_ns")
+    loader = _load_root_intrinsics("_molt_test_intrinsics_ns")
     namespace_fn = lambda: "namespace"  # noqa: E731
     namespace = {"molt_probe": namespace_fn}
     with pytest.raises(RuntimeError, match="runtime inactive"):
         loader.require_intrinsic("molt_probe", namespace)
 
 
-def test_stdlib_intrinsics_runtime_mode_uses_builtins_registry() -> None:
-    loader = _load_stdlib_intrinsics("_molt_test_intrinsics_runtime")
-    runtime_fn = lambda: "runtime"  # noqa: E731
-    builtins._molt_intrinsics = {"molt_probe": runtime_fn}
-    builtins._molt_runtime = True
-    assert loader.require_intrinsic("molt_probe", None) is runtime_fn
-
-
 def test_stdlib_intrinsics_module_registry_alone_does_not_activate_runtime() -> None:
-    loader = _load_stdlib_intrinsics("_molt_test_intrinsics_no_sys_modules_fallback")
+    loader = _load_root_intrinsics("_molt_test_intrinsics_no_sys_modules_fallback")
     runtime_fn = lambda: "runtime"  # noqa: E731
     loader.__dict__["_molt_intrinsics"] = {"molt_probe": runtime_fn}
     with pytest.raises(RuntimeError, match="runtime inactive"):
         loader.require_intrinsic("molt_probe", None)
-
-
-def test_stdlib_intrinsics_uses_runtime_lookup_helper() -> None:
-    loader = _load_stdlib_intrinsics("_molt_test_intrinsics_runtime_helper")
-    runtime_fn = lambda: "runtime"  # noqa: E731
-
-    def _lookup(name: str):  # type: ignore[no-untyped-def]
-        if name == "molt_probe":
-            return runtime_fn
-        return None
-
-    loader.__dict__["_molt_intrinsic_lookup"] = _lookup
-    assert loader.require_intrinsic("molt_probe", None) is runtime_fn
-
-
-def test_root_intrinsics_uses_runtime_lookup_helper() -> None:
-    loader = _load_root_intrinsics("_molt_test_root_intrinsics_runtime_helper")
-    runtime_fn = lambda: "runtime"  # noqa: E731
-
-    def _lookup(name: str):  # type: ignore[no-untyped-def]
-        if name == "molt_probe":
-            return runtime_fn
-        return None
-
-    loader.__dict__["_molt_intrinsic_lookup"] = _lookup
-    assert loader.require_intrinsic("molt_probe", None) is runtime_fn
 
 
 def test_root_intrinsics_uses_builtins_registry(
@@ -193,105 +150,8 @@ def test_root_intrinsics_registry_alone_does_not_activate_runtime(
     assert loader.runtime_active() is False
 
 
-def test_stdlib_intrinsics_registry_alone_does_not_activate_runtime(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    loader = _load_stdlib_intrinsics(
-        "_molt_test_stdlib_intrinsics_registry_runtime_active"
-    )
-    monkeypatch.setattr(
-        builtins,
-        "_molt_intrinsics",
-        {"molt_probe": lambda: "runtime"},
-        raising=False,
-    )
-    assert loader.runtime_active() is False
-
-
-def test_stdlib_intrinsics_uses_builtins_runtime_lookup_helper(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    loader = _load_stdlib_intrinsics("_molt_test_intrinsics_builtins_runtime_helper")
-    runtime_fn = lambda: "runtime"  # noqa: E731
-
-    def _lookup(name: str):  # type: ignore[no-untyped-def]
-        if name == "molt_probe":
-            return runtime_fn
-        return None
-
-    monkeypatch.setattr(builtins, "_molt_intrinsic_lookup", _lookup, raising=False)
-    assert loader.require_intrinsic("molt_probe", None) is runtime_fn
-
-
-def test_stdlib_intrinsics_uses_current_sys_modules_builtins_runtime_helper(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    loader = _load_stdlib_intrinsics("_molt_test_intrinsics_runtime_helper_sys_modules")
-    runtime_fn = lambda: "runtime"  # noqa: E731
-
-    def helper(name: str):  # type: ignore[no-untyped-def]
-        if name == "molt_probe":
-            return runtime_fn
-        return None
-
-    monkeypatch.setitem(
-        sys.modules,
-        "builtins",
-        types.SimpleNamespace(_molt_intrinsic_lookup=helper, _molt_runtime=True),
-    )
-    assert loader.require_intrinsic("molt_probe", None) is runtime_fn
-
-
-def test_stdlib_intrinsics_supports_dict_shaped_runtime_builtins(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    loader = _load_stdlib_intrinsics("_molt_test_intrinsics_runtime_helper_dict")
-    runtime_fn = lambda: "runtime"  # noqa: E731
-
-    def helper(name: str):  # type: ignore[no-untyped-def]
-        if name == "molt_probe":
-            return runtime_fn
-        return None
-
-    monkeypatch.setitem(
-        sys.modules,
-        "builtins",
-        {
-            "_molt_intrinsic_lookup": helper,
-            "_molt_runtime": True,
-        },
-    )
-
-    assert loader.runtime_active() is True
-    assert loader.require_intrinsic("molt_probe", None) is runtime_fn
-
-
-def test_root_intrinsics_supports_dict_shaped_runtime_builtins(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    loader = _load_root_intrinsics("_molt_test_root_intrinsics_runtime_helper_dict")
-    runtime_fn = lambda: "runtime"  # noqa: E731
-
-    def helper(name: str):  # type: ignore[no-untyped-def]
-        if name == "molt_probe":
-            return runtime_fn
-        return None
-
-    monkeypatch.setitem(
-        sys.modules,
-        "builtins",
-        {
-            "_molt_intrinsic_lookup": helper,
-            "_molt_runtime": True,
-        },
-    )
-
-    assert loader.runtime_active() is True
-    assert loader.require_intrinsic("molt_probe", None) is runtime_fn
-
-
 def test_stdlib_intrinsics_reports_runtime_inactive_when_unavailable() -> None:
-    loader = _load_stdlib_intrinsics("_molt_test_intrinsics_missing")
+    loader = _load_root_intrinsics("_molt_test_intrinsics_missing")
     with pytest.raises(RuntimeError, match="runtime inactive"):
         loader.require_intrinsic("molt_not_present", {})
 

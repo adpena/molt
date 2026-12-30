@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 use molt_discovery::TargetMinor;
 use molt_discovery::closed_world::program::{CanonicalProgramSyntax, ProgramSyntax};
@@ -22,18 +23,19 @@ use crate::backend_process::syntax_facts::CapturedSource;
 
 use super::{absolute_path, digest, module_name, module_names, wire};
 
-/// One support source: the file its manifest pins, and the definitions it
-/// lowers. No roots means complete source.
-pub(super) struct SupportSource {
+/// The manifest supplies the file. A sliced module also has a row in
+/// SlicePlan, including when it has no exports of its own.
+struct SupportSource {
     path: PathBuf,
     digest: [u8; 32],
-    roots: Vec<String>,
 }
 
-/// The native artifact policy for one located source.
 pub(super) enum NativeBinding<'a> {
     Ordinary,
-    Support(&'a SupportSource),
+    Support {
+        digest: [u8; 32],
+        roots: &'a [String],
+    },
     Excluded,
 }
 
@@ -41,91 +43,96 @@ pub(super) enum NativeBinding<'a> {
 pub(super) struct NativeSupport {
     source_packages: Vec<ModuleName>,
     sources: BTreeMap<String, SupportSource>,
-    /// Per artifact digest, the support sources a reached provider roots.
-    roots: BTreeMap<[u8; 32], Vec<ModuleName>>,
+    /// All possible support roots, shared by the artifact's exported aliases.
+    candidates: BTreeMap<[u8; 32], Vec<ModuleName>>,
+    slices: Option<Box<SlicePlan>>,
+}
+
+struct SlicePlan {
+    target: TargetMinor,
+    exports: BTreeMap<String, BTreeSet<String>>,
+    resolved: OnceLock<Result<Projection, String>>,
+}
+
+struct Projection {
+    roots: BTreeMap<String, Vec<String>>,
+    /// A file can influence another artifact without being a program module.
+    captures: Arc<[SourceCapture]>,
 }
 
 impl NativeSupport {
-    /// The policy for one revision. `runtime_imports` are the modules native
-    /// code imports by name.
+    /// Validate every declaration eagerly. No source bytes are needed for
+    /// provider queries or a program that never demands a slice.
     pub(super) fn from_input(
         input: &wire::ProgramFilesystemInputs,
-        runtime_imports: &BTreeSet<&str>,
         target: TargetMinor,
     ) -> Result<Self, String> {
-        let source_packages = module_names(&input.native_source_packages)?;
+        let mut policy = Self {
+            source_packages: module_names(&input.native_source_packages)?,
+            ..Default::default()
+        };
+        if input.native_support.is_empty() {
+            return Ok(policy);
+        }
+        let complete: BTreeSet<_> = input
+            .providers
+            .iter()
+            .flat_map(|row| row.runtime_imports.iter().map(String::as_str))
+            .collect();
+        let mut owners: BTreeMap<ModuleName, BTreeSet<[u8; 32]>> = BTreeMap::new();
         let mut exports: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        let mut sources: BTreeMap<String, SupportSource> = BTreeMap::new();
-        let mut owners: BTreeMap<String, BTreeSet<[u8; 32]>> = BTreeMap::new();
         for row in &input.native_support {
-            module_name(&row.module)?;
+            let name = module_name(&row.module)?;
             let artifact = digest(&row.artifact)?;
             let path = absolute_path(&row.path)?;
             let pinned = digest(&row.digest)?;
-            let source = sources
-                .entry(row.module.clone())
-                .or_insert_with(|| SupportSource {
-                    path: path.clone(),
-                    digest: pinned,
-                    roots: Vec::new(),
-                });
+            let source =
+                policy
+                    .sources
+                    .entry(row.module.clone())
+                    .or_insert_with(|| SupportSource {
+                        path: path.clone(),
+                        digest: pinned,
+                    });
             if source.path != path || source.digest != pinned {
                 return Err(format!(
                     "native support source {} has two manifest pins",
                     row.module
                 ));
             }
-            owners
-                .entry(row.module.clone())
-                .or_default()
-                .insert(artifact);
+            owners.entry(name).or_default().insert(artifact);
             exports
                 .entry(row.module.clone())
                 .or_default()
                 .extend(row.exports.iter().cloned());
         }
-        let policy = Self {
-            source_packages,
-            sources,
-            roots: BTreeMap::new(),
-        };
-        let sliced = |name: &str| policy.owned(name) && !runtime_imports.contains(name);
-        let slices = slice_roots(&policy.sources, &exports, &sliced, target);
-        // A sliced source with no reached definition has nothing to lower; a
-        // complete source runs when its artifact is reached only if native
-        // code enters it.
-        let mut roots: BTreeMap<[u8; 32], Vec<ModuleName>> = BTreeMap::new();
-        for (module, artifacts) in &owners {
-            let demanded = if sliced(module) {
-                slices.contains_key(module)
-            } else {
-                runtime_imports.contains(module.as_str())
-                    || exports.get(module).is_some_and(|names| !names.is_empty())
-            };
-            if demanded {
-                for artifact in artifacts {
-                    roots
-                        .entry(*artifact)
-                        .or_default()
-                        .push(module_name(module)?);
+        for (module, artifacts) in owners {
+            let name = module.as_str();
+            let runtime = complete.contains(name);
+            if !policy.owned(name) || runtime {
+                let names = exports
+                    .remove(name)
+                    .expect("each declaration has an export set");
+                if !runtime && names.is_empty() {
+                    continue;
                 }
             }
-        }
-        let Self {
-            source_packages,
-            mut sources,
-            ..
-        } = policy;
-        for (module, names) in slices {
-            if let Some(source) = sources.get_mut(&module) {
-                source.roots = names.into_iter().collect();
+            for artifact in artifacts {
+                policy
+                    .candidates
+                    .entry(artifact)
+                    .or_default()
+                    .push(module.clone());
             }
         }
-        Ok(Self {
-            source_packages,
-            sources,
-            roots,
-        })
+        if !exports.is_empty() {
+            policy.slices = Some(Box::new(SlicePlan {
+                target,
+                exports,
+                resolved: OnceLock::new(),
+            }));
+        }
+        Ok(policy)
     }
 
     fn owned(&self, name: &str) -> bool {
@@ -138,19 +145,71 @@ impl NativeSupport {
         })
     }
 
-    /// Outside a native source package the export selects an artifact
-    /// after discovery. A pinned support source always retains its own name.
+    fn pinned(&self, name: &str) -> bool {
+        self.sources.contains_key(name)
+    }
+
+    /// A pinned source retains its own name even inside a native package.
     pub(super) fn provides_export(&self, name: &ModuleName) -> bool {
-        !self.sources.contains_key(name.as_str()) && self.owned(name.as_str())
+        !self.pinned(name.as_str()) && self.owned(name.as_str())
     }
 
-    /// The support sources a reached artifact roots.
-    pub(super) fn roots(&self, artifact: &[u8; 32]) -> &[ModuleName] {
-        self.roots.get(artifact).map_or(&[], Vec::as_slice)
+    pub(super) fn has_candidates(&self, digest: &[u8; 32]) -> bool {
+        self.candidates.contains_key(digest)
     }
 
-    /// The policy for a located source. A support source must be the file
-    /// its manifest pinned.
+    /// None denotes complete source. Some(empty) is a slice that no export
+    /// needs. A direct Python import still binds it as a full source.
+    fn slice_roots(&self, name: &str) -> Result<Option<&[String]>, String> {
+        let Some(plan) = self
+            .slices
+            .as_ref()
+            .filter(|plan| plan.exports.contains_key(name))
+        else {
+            return Ok(None);
+        };
+        let projection = plan
+            .resolved
+            .get_or_init(|| project(&self.sources, plan))
+            .as_ref()
+            .map_err(Clone::clone)?;
+        Ok(Some(projection.roots.get(name).map_or(&[], Vec::as_slice)))
+    }
+
+    /// Retain only the inputs used to support this answer, never its syntax
+    /// trees or a plan that could be applied to an unrelated selector.
+    pub(super) fn captures(&self) -> Result<Option<Arc<[SourceCapture]>>, String> {
+        match self.slices.as_ref().and_then(|plan| plan.resolved.get()) {
+            Some(Ok(answer)) => Ok(Some(Arc::clone(&answer.captures))),
+            Some(Err(error)) => Err(error.clone()),
+            None => Ok(None),
+        }
+    }
+
+    pub(super) fn require_image_source(&self, name: &str) -> Result<(), String> {
+        if self.pinned(name) {
+            return Err(format!(
+                "image does not support native support source {name}"
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn roots(
+        &self,
+        digest: &[u8; 32],
+    ) -> impl Iterator<Item = Result<&ModuleName, String>> {
+        self.candidates
+            .get(digest)
+            .into_iter()
+            .flatten()
+            .filter_map(|name| match self.slice_roots(name.as_str()) {
+                Ok(Some([])) => None,
+                Ok(_) => Some(Ok(name)),
+                Err(error) => Some(Err(error)),
+            })
+    }
+
     pub(super) fn binding(&self, name: &str, path: &Path) -> Result<NativeBinding<'_>, String> {
         if let Some(source) = self.sources.get(name) {
             if source.path != path {
@@ -160,7 +219,10 @@ impl NativeSupport {
                     source.path.display()
                 ));
             }
-            return Ok(NativeBinding::Support(source));
+            return Ok(NativeBinding::Support {
+                digest: source.digest,
+                roots: self.slice_roots(name)?.unwrap_or_default(),
+            });
         }
         Ok(if self.owned(name) {
             NativeBinding::Excluded
@@ -170,39 +232,26 @@ impl NativeSupport {
     }
 }
 
-impl SupportSource {
-    pub(super) fn digest(&self) -> [u8; 32] {
-        self.digest
-    }
-
-    pub(super) fn roots(&self) -> &[String] {
-        &self.roots
-    }
-}
-
 struct Parsed {
+    capture: SourceCapture,
     syntax: CanonicalProgramSyntax,
     bindings: BTreeSet<Box<str>>,
 }
 
-/// Each sliced support source's roots: its exports, closed over the names
-/// its reached definitions read from the other sliced sources. A source
-/// that cannot be read or parsed keeps its exports; its admission reports
-/// the cause.
-fn slice_roots(
+/// Close all exports together. An export can reach a definition whose
+/// manifest belongs to a different artifact. Never publish a partial answer.
+fn project(
     sources: &BTreeMap<String, SupportSource>,
-    exports: &BTreeMap<String, BTreeSet<String>>,
-    sliced: &impl Fn(&str) -> bool,
-    target: TargetMinor,
-) -> BTreeMap<String, BTreeSet<String>> {
-    let mut roots: BTreeMap<String, BTreeSet<String>> = exports
+    plan: &SlicePlan,
+) -> Result<Projection, String> {
+    let mut roots = plan.exports.clone();
+    let mut trees = BTreeMap::new();
+    let mut pending: BTreeSet<_> = roots
         .iter()
-        .filter(|(module, names)| sliced(module) && !names.is_empty())
-        .map(|(module, names)| (module.clone(), names.clone()))
+        .filter(|(_, names)| !names.is_empty())
+        .map(|(name, _)| name.clone())
         .collect();
-    let mut trees: BTreeMap<String, Option<Parsed>> = BTreeMap::new();
-    let mut pending: Vec<String> = roots.keys().cloned().collect();
-    while let Some(module) = pending.pop() {
+    while let Some(module) = pending.pop_first() {
         let package = if sources[&module].path.ends_with("__init__.py") {
             Some(module.as_str())
         } else {
@@ -212,52 +261,63 @@ fn slice_roots(
             .iter()
             .map(|name| name.as_str().into())
             .collect();
-        let Some(parsed) = parse(&mut trees, sources, &module, target) else {
-            continue;
-        };
-        let Ok(reads) = support_import_reads(parsed.syntax.tree(), &names, package) else {
-            continue;
-        };
+        let parsed = parse(&mut trees, sources, &module, plan.target)?;
+        let reads =
+            support_import_reads(parsed.syntax.tree(), &names, package).map_err(|missing| {
+                format!("native support source {module} does not bind {missing:?}")
+            })?;
         for (source, name) in reads {
-            let source = source.to_string();
-            if !sources.contains_key(&source) || !sliced(&source) {
+            let Some(names) = roots.get_mut(source.as_ref()) else {
                 continue;
-            }
-            let binds = parse(&mut trees, sources, &source, target)
-                .is_some_and(|parsed| parsed.bindings.contains(&name));
-            if binds
-                && roots
-                    .entry(source.clone())
-                    .or_default()
-                    .insert(name.to_string())
+            };
+            if !names.contains(name.as_ref())
+                && parse(&mut trees, sources, &source, plan.target)?
+                    .bindings
+                    .contains(&name)
             {
-                pending.push(source);
+                names.insert(name.into());
+                pending.insert(source.into());
             }
         }
     }
-    roots
+    Ok(Projection {
+        roots: roots
+            .into_iter()
+            .map(|(name, set)| (name, set.into_iter().collect()))
+            .collect(),
+        captures: trees.into_values().map(|parsed| parsed.capture).collect(),
+    })
 }
 
 fn parse<'a>(
-    trees: &'a mut BTreeMap<String, Option<Parsed>>,
+    trees: &'a mut BTreeMap<String, Parsed>,
     sources: &BTreeMap<String, SupportSource>,
     module: &str,
     target: TargetMinor,
-) -> Option<&'a Parsed> {
-    trees
-        .entry(module.to_owned())
-        .or_insert_with(|| {
+) -> Result<&'a Parsed, String> {
+    use std::collections::btree_map::Entry;
+    match trees.entry(module.to_owned()) {
+        Entry::Occupied(entry) => Ok(entry.into_mut()),
+        Entry::Vacant(entry) => {
             let source = &sources[module];
-            let (capture, mut bytes) = SourceCapture::read(&source.path).ok()?;
+            let (capture, mut bytes) = SourceCapture::read(&source.path)
+                .map_err(|error| format!("native support source {module}: {error}"))?;
             if capture.sha256() != &source.digest {
-                return None;
+                return Err(format!(
+                    "native support source {module} differs from its manifest pin"
+                ));
             }
-            let decoded = CapturedSource::decode(&mut bytes, capture.sha256()).ok()?;
+            let decoded = CapturedSource::decode(&mut bytes, capture.sha256())
+                .map_err(|error| format!("native support source {module}: {error:?}"))?;
             let syntax = ProgramSyntax::parse(&decoded.text, target)
-                .ok()?
+                .map_err(|error| format!("native support source {module}: {error:?}"))?
                 .into_canonical();
             let bindings = support_binding_names(syntax.tree());
-            Some(Parsed { syntax, bindings })
-        })
-        .as_ref()
+            Ok(entry.insert(Parsed {
+                capture,
+                syntax,
+                bindings,
+            }))
+        }
+    }
 }

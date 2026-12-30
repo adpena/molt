@@ -3,7 +3,7 @@
 //! Enable with `TIR_DUMP=1` environment variable. This is a diagnostic tool —
 //! correctness and readability matter more than performance.
 
-use super::blocks::{BlockId, Terminator, TirBlock};
+use super::blocks::{Terminator, TirBlock};
 use super::function::{TirFunction, TirModule};
 use super::names::TirNameInterner;
 use super::ops::{Dialect, TirOp};
@@ -35,7 +35,7 @@ pub fn print_function(func: &TirFunction) -> String {
     let mut out = String::new();
 
     // Build param list from entry block arguments.
-    let entry = func.blocks.get(&func.entry_block);
+    let entry = func.get_block(func.entry_block);
     let params = if let Some(entry_block) = entry {
         entry_block
             .args
@@ -57,17 +57,11 @@ pub fn print_function(func: &TirFunction) -> String {
     out.push_str(&format!("func @{}({}) -> {} {{\n", func.name, params, ret));
 
     // Print blocks in a deterministic order: entry first, then by BlockId.
-    let mut block_ids: Vec<BlockId> = func.blocks.keys().copied().collect();
-    block_ids.sort_by_key(|b| {
-        if *b == func.entry_block {
-            u32::MIN
-        } else {
-            b.0
-        }
-    });
-
-    for bid in block_ids {
-        if let Some(block) = func.blocks.get(&bid) {
+    if let Some(block) = entry {
+        out.push_str(&print_block(block, func.names()));
+    }
+    for (id, block) in func.ordered_blocks().iter() {
+        if id != func.entry_block {
             out.push_str(&print_block(block, func.names()));
         }
     }
@@ -462,13 +456,12 @@ mod tests {
     #[test]
     fn printed_ir_distinguishes_preserved_origins() {
         let mut function = make_add_function();
-        let op = &mut function.blocks.get_mut(&function.entry_block).unwrap().ops[0];
+        let op = &mut function.block_mut(function.entry_block).ops[0];
         op.opcode = OpCode::Copy;
         op.operands.truncate(1);
         op.origin = Some(crate::OpKind::Len);
         let length = print_function(&function);
-        function.blocks.get_mut(&function.entry_block).unwrap().ops[0].origin =
-            Some(crate::OpKind::Aiter);
+        function.block_mut(function.entry_block).ops[0].origin = Some(crate::OpKind::Aiter);
         let iteration = print_function(&function);
         assert!(length.contains("origin=len"));
         assert!(iteration.contains("origin=aiter"));
@@ -491,7 +484,7 @@ mod tests {
         let result = ValueId(func.next_value);
         func.next_value += 1;
 
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(TirOp::new(
             OpCode::Add,
             vec![ValueId(0), ValueId(1)],

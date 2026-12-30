@@ -259,6 +259,19 @@ impl<'a> Evaluator<'a> {
         {
             self.publish_member_call(results, node, callee, args, keywords, &published);
         }
+        if let [operand] = published[..] {
+            let operand = operand.result;
+            if callee
+                .identities
+                .intersects(PythonIdentity::BUILTIN_VARS.mask())
+                && self.runtime_namespace(results, key, operand)
+            {
+                fact.result = with_origin(results, fact.result, key);
+            }
+            if copies_operand(callee.identities) {
+                self.copies_contents(results, node, operand);
+            }
+        }
         if callee
             .identities
             .intersects(PythonIdentity::BUILTIN_SUPER.mask())
@@ -335,7 +348,12 @@ impl<'a> Evaluator<'a> {
             }))
             .collect();
         let mut argument_call = None;
-        if !builtin && protocol.is_none() && self.calls.contains_key(&key) {
+        // An attribute getter takes its receiver as an operand, so the
+        // callee's origin does not bound what the operands reach.
+        let getter = self
+            .runtime_values
+            .contains(&(tree.source_key(func), RuntimeValue::Getter));
+        if !builtin && protocol.is_none() && !getter && self.calls.contains_key(&key) {
             let plain = keywords.is_empty()
                 && !args
                     .iter()
@@ -691,19 +709,9 @@ impl<'a> Evaluator<'a> {
     /// incoming write needs its own witness, including arms with no origin.
     fn reaching_writes(&self, value: ValueId, accept: impl Fn(WriteSource) -> bool) -> bool {
         let ssa = self.table.graphs[self.scope.index()].ssa();
-        let mut pending = vec![value];
-        let mut seen = HashSet::new();
         let mut reaches = false;
-        while let Some(value) = pending.pop() {
-            if !seen.insert(value) {
-                continue;
-            }
+        for value in ssa.reaching_definitions(value) {
             match *ssa.value(value) {
-                ValueDef::Phi { operands, .. } => {
-                    pending.extend_from_slice(ssa.phi_operands(operands))
-                }
-                ValueDef::Clobber { prev, .. } => pending.push(prev),
-                ValueDef::Unreachable => {}
                 ValueDef::Write(at) if matches!(*event(self.table,self.scope,at),Event::Write{source,..} if accept(source)) => {
                     reaches = true
                 }

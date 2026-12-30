@@ -41,7 +41,7 @@ def test_gate_module_paths_resolve_to_this_repo() -> None:
     assert Path(GATE.target_python_policy.__file__).resolve() == (
         ROOT / "src/molt/target_python_policy.py"
     )
-    assert GATE.STDLIB_UNION_PY.exists()
+    assert GATE.STDLIB_UNION_JSON.exists()
     assert GATE.GEN_STDLIB_UNION_PY.exists()
 
 
@@ -123,13 +123,13 @@ def test_mutation_builtin_tag_local_copy_caught() -> None:
 
 
 def test_mutation_target_python_baseline_bump_caught() -> None:
-    # #4 bump the stdlib-union baseline tuple only.
+    # #4 bump the stdlib-union version list only.
     _assert_mutation_fails(
         "target-python",
         _Mutation(
-            "STDLIB_UNION_PY",
-            'BASELINE_PYTHON_VERSIONS = ("3.12", "3.13", "3.14", "3.15")',
-            'BASELINE_PYTHON_VERSIONS = ("3.12", "3.13", "3.14", "3.16")',
+            "STDLIB_UNION_JSON",
+            '"3.15"',
+            '"3.16"',
         ),
     )
 
@@ -157,7 +157,7 @@ def test_unicode_facts_gate_distinguishes_same_minor_across_majors(
         ("3.0", "4.0"),
     )
     fixtures = {
-        "STDLIB_UNION_PY": 'BASELINE_PYTHON_VERSIONS = ("3.0", "4.0")\n',
+        "STDLIB_UNION_JSON": '{"versions": ["3.0", "4.0"]}\n',
         "GEN_STDLIB_UNION_PY": "DEFAULT_PYTHONS = SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS\n",
     }
     for attribute, source in fixtures.items():

@@ -287,6 +287,20 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// What a name holds where no write of the unit reaches it.
+    fn unwritten(&self, results: &Results, storage: Storage) -> Resolution {
+        let identities = match (storage, self.policy.entry) {
+            (Storage::Global, UnitEntry::PassedGlobals) => OTHER_IDENTITY | UNBOUND_IDENTITY,
+            _ => UNBOUND_IDENTITY,
+        };
+        Resolution {
+            identities,
+            result: results.unknown,
+            clean: true,
+            star_clean: true,
+        }
+    }
+
     fn evaluate_value(
         &mut self,
         results: &mut Results,
@@ -299,7 +313,10 @@ impl<'a> Evaluator<'a> {
                 match (self.scope == ScopeId::MODULE, var.storage) {
                     (true, Storage::Global)
                         if var.name.catalog() == Some(crate::symbol::sym::DUNDER_NAME)
-                            && let Some(name) = self.policy.imported_as =>
+                            && let UnitEntry::Module {
+                                imported_as: Some(name),
+                                ..
+                            } = self.policy.entry =>
                     {
                         Resolution {
                             identities: PythonIdentity::INERT_VALUE.mask(),
@@ -308,20 +325,12 @@ impl<'a> Evaluator<'a> {
                             star_clean: true,
                         }
                     }
-                    (false, Storage::Global | Storage::Cell(_)) => {
-                        self.entries.get(var).copied().unwrap_or(Resolution {
-                            identities: UNBOUND_IDENTITY,
-                            result: results.unknown,
-                            clean: true,
-                            star_clean: true,
-                        })
-                    }
-                    _ => Resolution {
-                        identities: UNBOUND_IDENTITY,
-                        result: results.unknown,
-                        clean: true,
-                        star_clean: true,
-                    },
+                    (false, Storage::Global | Storage::Cell(_)) => self
+                        .entries
+                        .get(var)
+                        .copied()
+                        .unwrap_or_else(|| self.unwritten(results, var.storage)),
+                    _ => self.unwritten(results, var.storage),
                 }
             }
             ValueDef::Delete(_) => Resolution {
@@ -654,23 +663,22 @@ impl<'a> Evaluator<'a> {
                                 result: with_origin(results, unknown, self.tree.source_key(alias)),
                             };
                         }
+                        if let Some(direct) = CompilerImport::of(self.tree.node(statement)) {
+                            return match direct.callable(name) {
+                                Some(binding) => identities(binding.identity.mask()),
+                                None => Fact {
+                                    effects: NO_EFFECTS,
+                                    identities: PythonIdentity::INERT_VALUE.mask(),
+                                    result: results.scalar(crate::value::Scalar::None, false),
+                                },
+                            };
+                        }
                         let member = match provider {
-                            Some(module) if is_compiler_intrinsics_module(module) => {
-                                match compiler_intrinsic_callable(name) {
-                                    Some(binding) if !*is_lazy => {
-                                        return identities(binding.identity.mask());
-                                    }
-                                    Some(binding) => binding.identity.mask(),
-                                    None if *is_lazy => OTHER_IDENTITY,
-                                    None => {
-                                        return Fact {
-                                            effects: NO_EFFECTS,
-                                            identities: PythonIdentity::INERT_VALUE.mask(),
-                                            result: results
-                                                .scalar(crate::value::Scalar::None, false),
-                                        };
-                                    }
-                                }
+                            // A deferred binding keeps the possible target
+                            // alongside the open result of resolving it.
+                            Some(module) if *is_lazy && is_compiler_intrinsics_module(module) => {
+                                compiler_intrinsic_callable(name)
+                                    .map_or(OTHER_IDENTITY, |binding| binding.identity.mask())
                             }
                             Some(module)
                                 if self.provider_is_canonical(&format!("{module}.{name}")) =>
@@ -847,6 +855,9 @@ impl<'a> Evaluator<'a> {
                         result: unknown,
                     };
                 }
+                for operand in [left.result, right.result] {
+                    self.copies_contents(results, target, operand);
+                }
                 let result = results.binary(left.result, op, right.result);
                 Fact {
                     effects: NO_EFFECTS,
@@ -945,8 +956,14 @@ impl<'a> Evaluator<'a> {
             return unchanged;
         }
         let shaped = Self::shape_arguments(tree, &args, &keywords, &arguments);
-        match builtin_method_call_shape(results, previous.result, &attr, &shaped)
-            .and_then(|shape| shape.receiver_after)
+        match builtin_method_call_shape(
+            results,
+            tree.target.unicode(),
+            previous.result,
+            &attr,
+            &shaped,
+        )
+        .and_then(|shape| shape.receiver_after)
         {
             Some(after) => Resolution {
                 identities: previous.identities,
@@ -1271,7 +1288,10 @@ impl<'a> Evaluator<'a> {
                         global_dirty,
                     )
                 }
-                None => (UNBOUND_IDENTITY, results.unknown),
+                None => {
+                    let unwritten = self.unwritten(results, Storage::Global);
+                    (unwritten.identities, unwritten.result)
+                }
             };
             if identities == UNBOUND_IDENTITY {
                 (identities, result) = fallback;

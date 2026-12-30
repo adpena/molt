@@ -11,6 +11,5 @@ pub(crate) use partition::{
 };
 pub(crate) use stable::stable_native_batches;
 pub(crate) use types::{
-    NativeApplicationArtifactOptions, NativeApplicationArtifactResult, NativeBatchInput,
-    NativeBatchJobSpec, NativeBatchObjectJob,
+    NativeApplicationArtifactOptions, NativeBatchInput, NativeBatchJobSpec, NativeBatchObjectJob,
 };

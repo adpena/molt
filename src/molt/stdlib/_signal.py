@@ -11,7 +11,7 @@ only in ``signal.py``.
 
 from __future__ import annotations
 
-from collections.abc import Iterable as _Iterable
+from _collections_abc import Iterable as _Iterable
 
 from _intrinsics import require_intrinsic as _require_intrinsic
 

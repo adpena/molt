@@ -1030,6 +1030,11 @@ fn managed_generic_dictionary_replaces_only_instance_tier_and_preserves_errors()
             py.core_token(),
             crate::molt_class_new_attached_body(py, descriptor_name.bits()),
         );
+        crate::molt_class_set_base_attached_body(
+            py,
+            descriptor_class.bits(),
+            crate::builtin_classes(py).object,
+        );
         method(
             py,
             descriptor_class.bits(),
@@ -1120,6 +1125,31 @@ extern "C" fn colliding_hash(__context: u64, _receiver: u64) -> u64 {
     }
 }
 
+/// The attribute of the snapshot tests: a lookup compares its dictionary key
+/// once, whatever the hash secret.
+fn snapshot_name(py: &crate::PyToken<'_>) -> Vec<u8> {
+    crate::object::ops::names_with_separate_slots(py).0
+}
+
+extern "C" fn snapshot_hash(__context: u64, _receiver: u64) -> u64 {
+    assert_eq!(
+        __context,
+        crate::state::molt_attached_context(),
+        "Python callback context identity"
+    );
+    let __py = unsafe { crate::PyToken::from_attached_context(__context) };
+
+    {
+        let py = __py;
+        {
+            let name = crate::dynamic_attr_name_bits(py, &snapshot_name(py)).unwrap();
+            let result = crate::molt_hash_builtin_attached_body(py, name);
+            dec_ref_bits(py, name);
+            result
+        }
+    }
+}
+
 extern "C" fn failing_equality(__context: u64, _receiver: u64, _other: u64) -> u64 {
     assert_eq!(
         __context,
@@ -1144,6 +1174,7 @@ fn managed_generic_suppressed_dictionary_attribute_error_continues_to_class() {
         let key_name = crate::dynamic_attr_name_bits(py, b"CollidingAttributeKey").unwrap();
         let key_class = crate::molt_class_new_attached_body(py, key_name);
         dec_ref_bits(py, key_name);
+        crate::molt_class_set_base_attached_body(py, key_class, crate::builtin_classes(py).object);
         method(py, key_class, b"__hash__", colliding_hash as *const (), 1);
         method(py, key_class, b"__eq__", failing_equality as *const (), 2);
         crate::object::class_finish_definition(
@@ -1704,7 +1735,7 @@ extern "C" fn mutating_equality(__context: u64, _receiver: u64, _other: u64) -> 
         let py = __py;
         {
             let [class, receiver, next_class, value] = SNAPSHOT_MUTATION.with(Cell::get);
-            let name = crate::dynamic_attr_name_bits(py, b"shadow").unwrap();
+            let name = crate::dynamic_attr_name_bits(py, &snapshot_name(py)).unwrap();
             crate::molt_set_attr_name_attached_body(py, class, name, value);
             dec_ref_bits(py, name);
             if next_class != 0 {
@@ -1725,7 +1756,7 @@ extern "C" fn mutating_equality(__context: u64, _receiver: u64, _other: u64) -> 
 
 fn mutating_dictionary(py: &crate::PyToken<'_>) -> u64 {
     let class = snapshot_class(py, b"MutatingAttributeKey");
-    method(py, class, b"__hash__", colliding_hash as *const (), 1);
+    method(py, class, b"__hash__", snapshot_hash as *const (), 1);
     method(py, class, b"__eq__", mutating_equality as *const (), 2);
     let key = unsafe { crate::call::bind::call_bind_borrowed(py, class, None, &[], &[], &[]) };
     let dictionary = MoltObject::from_ptr(crate::alloc_dict_with_pairs(
@@ -1749,9 +1780,9 @@ fn managed_generic_dictionary_mutation_retains_initial_class_value_and_miss() {
                 let class = snapshot_class(py, b"SnapshotOwner");
                 let old = crate::dynamic_attr_name_bits(py, b"old").unwrap();
                 let new = crate::dynamic_attr_name_bits(py, b"new").unwrap();
-                let name = crate::dynamic_attr_name_bits(py, b"shadow").unwrap();
+                let name = crate::dynamic_attr_name_bits(py, &snapshot_name(py)).unwrap();
                 if present {
-                    member(py, class, b"shadow", old);
+                    member(py, class, &snapshot_name(py), old);
                 }
                 let receiver = snapshot_receiver(py, class);
                 let dictionary = mutating_dictionary(py);
@@ -1844,7 +1875,7 @@ fn managed_generic_dictionary_mutation_binds_retained_descriptor_to_live_class()
             );
             let descriptor =
                 crate::call::bind::call_bind_borrowed(py, descriptor_class, None, &[], &[], &[]);
-            member(py, class, b"shadow", descriptor);
+            member(py, class, &snapshot_name(py), descriptor);
             dec_ref_bits(py, descriptor);
             let receiver = snapshot_receiver(py, class);
             let dictionary = mutating_dictionary(py);
@@ -1856,7 +1887,7 @@ fn managed_generic_dictionary_mutation_binds_retained_descriptor_to_live_class()
                 )
                 .unwrap();
             }
-            let name = crate::dynamic_attr_name_bits(py, b"shadow").unwrap();
+            let name = crate::dynamic_attr_name_bits(py, &snapshot_name(py)).unwrap();
             SNAPSHOT_MUTATION.with(|context| {
                 context.set([class, receiver, next_class, MoltObject::from_int(99).bits()])
             });

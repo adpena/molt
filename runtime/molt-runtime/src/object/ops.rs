@@ -53,6 +53,8 @@ pub(crate) use ascii_bytes::{
     simd_is_all_ascii_alpha, simd_is_all_ascii_digit, simd_is_all_ascii_printable,
     simd_is_all_ascii_text_whitespace, simd_is_all_ascii_whitespace,
 };
+#[cfg(test)]
+pub(crate) use dict_set_tables::names_with_separate_slots;
 pub(crate) use dict_set_tables::{
     DICT_STRING_BINDING_LIMIT, DetachedDictReferences, DictAllocationFailure, ExactStringLookup,
     checked_set_table_capacity, dict_bind_string_entries, dict_clear_deferred, dict_clear_in_place,
@@ -1507,9 +1509,23 @@ fn unpack_too_many_message(_py: &PyToken<'_>, expected: usize, actual: usize) ->
     }
 }
 
-fn unpack_non_iterable_message(_py: &PyToken<'_>, seq_bits: u64) -> String {
-    let type_name = class_name_for_error(type_of_bits(_py, seq_bits));
-    format!("cannot unpack non-iterable {type_name} object")
+/// A class with an `__iter__` that is absent on the object keeps the text of
+/// `iter`. None when the look at the class raised.
+fn unpack_non_iterable_message(_py: &PyToken<'_>, seq_bits: u64) -> Option<String> {
+    let name = crate::builtins::classes::class_c_message_name(_py, type_of_bits(_py, seq_bits));
+    let iter = crate::NameId::DunderIter;
+    let declared = unsafe { crate::builtins::attr::has_special_method(_py, seq_bits, iter) };
+    Some(if declared.ok()? {
+        format!("'{name}' object is not iterable")
+    } else {
+        format!("cannot unpack non-iterable {name} object")
+    })
+}
+
+fn raise_unpack_non_iterable(py: &PyToken<'_>, seq_bits: u64) {
+    if let Some(message) = unpack_non_iterable_message(py, seq_bits) {
+        raise_exception::<u64>(py, BuiltinExc::TypeError, &message);
+    }
 }
 
 /// Outlined transactional sequence-unpacking authority. It initializes every
@@ -1586,8 +1602,7 @@ pub(crate) unsafe fn unpack_sequence_into(
     let no_value = MoltObject::none().bits();
     let obj = obj_from_bits(seq_bits);
     let Some(ptr) = obj.as_ptr() else {
-        let msg = unpack_non_iterable_message(py, seq_bits);
-        raise_exception::<u64>(py, BuiltinExc::TypeError, &msg);
+        raise_unpack_non_iterable(py, seq_bits);
         return false;
     };
     unsafe {
@@ -1650,8 +1665,7 @@ pub(crate) unsafe fn unpack_sequence_into(
                 if exception_pending(py) {
                     return false;
                 }
-                let msg = unpack_non_iterable_message(py, seq_bits);
-                raise_exception::<u64>(py, BuiltinExc::TypeError, &msg);
+                raise_unpack_non_iterable(py, seq_bits);
                 return false;
             }
             let mut count = 0usize;
@@ -1783,8 +1797,7 @@ unsafe fn unpack_star_into(
 ) -> bool {
     let minimum = before + after;
     let Some(ptr) = obj_from_bits(seq_bits).as_ptr() else {
-        let msg = unpack_non_iterable_message(py, seq_bits);
-        raise_exception::<u64>(py, BuiltinExc::TypeError, &msg);
+        raise_unpack_non_iterable(py, seq_bits);
         return false;
     };
     unsafe {
@@ -1825,8 +1838,7 @@ unsafe fn unpack_star_into(
         let iter_bits = molt_iter_attached_body(py, seq_bits);
         if obj_from_bits(iter_bits).is_none() {
             if !exception_pending(py) {
-                let msg = unpack_non_iterable_message(py, seq_bits);
-                raise_exception::<u64>(py, BuiltinExc::TypeError, &msg);
+                raise_unpack_non_iterable(py, seq_bits);
             }
             return false;
         }
@@ -1997,15 +2009,23 @@ pub(crate) fn protocol_type_name(py: &PyToken<'_>, bits: u64, precision: usize) 
 }
 
 fn truthy_from_special(_py: &PyToken<'_>, obj: MoltObject) -> Result<bool, ()> {
+    use crate::builtins::attr::{DescriptorCallPolicy, SlotMethod, lookup_slot_method};
     unsafe {
+        // `slot_nb_bool` treats the length as optional. A class without
+        // `__bool__` uses its length slot, which requires it.
+        let length_policy;
         {
-            let call_bits = crate::builtins::attr::lookup_special_method(
+            let truth = lookup_slot_method(
                 _py,
                 obj.bits(),
                 crate::NameId::DunderBool,
-            )
-            .into_result()?;
-            if let Some(call_bits) = call_bits {
+                DescriptorCallPolicy::of_slot(crate::NameId::DunderBool),
+            )?;
+            length_policy = match truth {
+                SlotMethod::Undeclared => DescriptorCallPolicy::Required,
+                SlotMethod::Found(_) | SlotMethod::Absent => DescriptorCallPolicy::Optional,
+            };
+            if let SlotMethod::Found(call_bits) = truth {
                 let mut method = Some(molt_runtime_core::OwnedRuntimeValue::from_owned_bits(
                     _py.core_token(),
                     call_bits,
@@ -2057,13 +2077,9 @@ fn truthy_from_special(_py: &PyToken<'_>, obj: MoltObject) -> Result<bool, ()> {
             }
         }
         {
-            let call_bits = crate::builtins::attr::lookup_special_method(
-                _py,
-                obj.bits(),
-                crate::NameId::DunderLen,
-            )
-            .into_result()?;
-            if let Some(call_bits) = call_bits {
+            let length =
+                lookup_slot_method(_py, obj.bits(), crate::NameId::DunderLen, length_policy)?;
+            if let SlotMethod::Found(call_bits) = length {
                 let method = molt_runtime_core::OwnedRuntimeValue::from_owned_bits(
                     _py.core_token(),
                     call_bits,
@@ -2230,14 +2246,6 @@ pub(crate) fn truth_value(_py: &PyToken<'_>, obj: MoltObject) -> Result<bool, ()
     Ok(false)
 }
 
-fn union_type_display_name(_py: &PyToken<'_>) -> &'static str {
-    if runtime_target_minor(_py) >= 14 {
-        "types.Union"
-    } else {
-        "types.UnionType"
-    }
-}
-
 pub(crate) fn type_name(_py: &PyToken<'_>, obj: MoltObject) -> Cow<'static, str> {
     if obj.is_int() {
         return Cow::Borrowed("int");
@@ -2297,7 +2305,10 @@ pub(crate) fn type_name(_py: &PyToken<'_>, obj: MoltObject) -> Cow<'static, str>
                 TYPE_ID_TYPE => Cow::Borrowed("type"),
                 crate::TYPE_ID_LAZY_IMPORT => Cow::Borrowed("lazy_import"),
                 TYPE_ID_GENERIC_ALIAS => Cow::Borrowed("types.GenericAlias"),
-                TYPE_ID_UNION => Cow::Borrowed(union_type_display_name(_py)),
+                TYPE_ID_UNION => Cow::Owned(crate::builtins::classes::class_tp_name_text(
+                    _py,
+                    builtin_classes(_py).union_type,
+                )),
                 TYPE_ID_GENERATOR => Cow::Borrowed("generator"),
                 TYPE_ID_ASYNC_GENERATOR => Cow::Borrowed("async_generator"),
                 TYPE_ID_ENUMERATE => Cow::Borrowed("enumerate"),

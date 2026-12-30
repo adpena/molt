@@ -20,7 +20,13 @@ SRC_ROOT = ROOT / "src"
 
 from tools import check_stdlib_intrinsics as stdlib_audit  # noqa: E402
 from tools.compat import test_policy  # noqa: E402
-from molt.stdlib_intrinsic_policy import stdlib_module_intrinsic_facts  # noqa: E402
+from molt.backend_protocol_generated import ImportInventory  # noqa: E402
+from molt.cli.module_source import PythonSourceSnapshot  # noqa: E402
+from molt.stdlib_intrinsic_policy import (  # noqa: E402
+    complete_stdlib_imports,
+    import_site_unresolved,
+    stdlib_module_intrinsic_facts,
+)
 from molt.compiler_analysis.python_imports import (  # noqa: E402
     normalize_stdlib_module_name,
     UnresolvedStaticImportError,
@@ -51,34 +57,26 @@ def _collect_seed_modules(manifest: Path, known_modules: dict[str, Path]) -> set
     seeds: set[str] = set()
     admitted = 0
     excluded = 0
-    paths = known_modules
+    target = stdlib_audit._DEFAULT_TARGET_PYTHON_VERSION
+    inventories: dict[str, ImportInventory] = {}
     for test_path in _collect_manifest_tests(manifest):
         if test_path.suffix != ".py":
             continue
-        reason = test_policy.parse_metadata(test_path).python_exclusion_reason(
-            sys.version_info[:2]
-        )
+        source = PythonSourceSnapshot.capture(test_path)
+        metadata = test_policy.parse_metadata_bytes(test_path, source.content)
+        reason = metadata.python_exclusion_reason(sys.version_info[:2])
         if reason is not None:
             excluded += 1
             print(f"[SKIP] {test_path} ({reason})")
             continue
         admitted += 1
         evidence = stdlib_module_intrinsic_facts(
-            "__main__",
-            test_path,
-            target_python=stdlib_audit._DEFAULT_TARGET_PYTHON_VERSION,
+            "__main__", test_path, target_python=target, source=source.content
         ).import_evidence
-        from molt.cli.module_import_scanner import _complete_import_scan
-        from molt.cli.module_resolution import _ModuleResolutionCache
-
-        completed = _complete_import_scan(
-            evidence.source_scan,
-            source_path=test_path,
-            resolution_cache=_ModuleResolutionCache(),
-            target_python=stdlib_audit._DEFAULT_TARGET_PYTHON_VERSION,
-            module_graph=paths,
+        completed = complete_stdlib_imports(
+            evidence, known_modules, inventories, target
         )
-        for site in completed.source_sites:
+        for site in completed.sites:
             owner_plan = site.owner_plan
             if (
                 site.request is not None
@@ -95,9 +93,9 @@ def _collect_seed_modules(manifest: Path, known_modules: dict[str, Path]) -> set
                 # This catalog cannot complete a project package's exports.
                 # Its unknown star topology is not a missing stdlib provider.
                 continue
-            if site.unresolved:
+            if import_site_unresolved(site):
                 raise UnresolvedStaticImportError(
-                    f"core-lane source {test_path}:{site.line} requires runtime import custody"
+                    f"core-lane source {test_path}:{site.source.line} requires runtime import custody"
                 )
             for raw_owner in site.owner_plan.modules:
                 owner = normalize_stdlib_module_name(raw_owner) or raw_owner
@@ -108,7 +106,9 @@ def _collect_seed_modules(manifest: Path, known_modules: dict[str, Path]) -> set
                     # fact. Its runtime ImportError may be intentional Python.
                     seeds.add(owner)
             seeds.update(
-                _module_dependencies_from_imports("__main__", paths, site.plan.modules)
+                _module_dependencies_from_imports(
+                    "__main__", known_modules, site.plan.modules
+                )
             )
     print(f"core-lane source admission: admitted={admitted} excluded={excluded}")
     return seeds

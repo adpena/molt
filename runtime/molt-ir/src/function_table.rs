@@ -38,6 +38,13 @@ pub enum FunctionReferenceError {
         kind: crate::OpKind,
         symbol: String,
     },
+    /// A typed reference is invalid in this document.
+    InvalidCallee {
+        function: String,
+        op_index: usize,
+        kind: crate::OpKind,
+        violation: CalleeViolation,
+    },
     /// Two distinct class statements share one id.
     ClassIdCollision(ClassIdCollision),
 }
@@ -65,6 +72,14 @@ impl std::fmt::Display for FunctionReferenceError {
                 f,
                 "{function} op#{op_index}: `{kind}` target `{symbol}` has no admitted function or runtime entry"
             ),
+            Self::InvalidCallee {
+                function,
+                op_index,
+                kind,
+                violation,
+            } => {
+                write!(f, "{function} op#{op_index}: `{kind}` {violation}")
+            }
             Self::ClassIdCollision(collision) => write!(f, "{collision}"),
         }
     }
@@ -87,6 +102,40 @@ impl crate::FunctionReferenceRole {
             Self::Published => Self::None,
             role => role,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CalleeViolation {
+    NotReference,
+    DualTarget,
+    OutsideDocument(FunctionId),
+}
+
+impl std::fmt::Display for CalleeViolation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotReference => f.write_str("cannot carry a callee"),
+            Self::DualTarget => f.write_str("carries both a callee and the symbol `s_value`"),
+            Self::OutsideDocument(id) => write!(f, "names callee {} outside its document", id.0),
+        }
+    }
+}
+
+impl crate::OpIR {
+    /// A resolved target replaces its spelling (I2). Check before either
+    /// trusting an internal transport or projecting a portable body.
+    pub(crate) fn checked_callee(&self) -> Result<Option<FunctionId>, CalleeViolation> {
+        let Some(id) = self.callee else {
+            return Ok(None);
+        };
+        if self.function_reference_role() == crate::FunctionReferenceRole::None {
+            return Err(CalleeViolation::NotReference);
+        }
+        if self.s_value.is_some() {
+            return Err(CalleeViolation::DualTarget);
+        }
+        Ok(Some(id))
     }
 }
 
@@ -320,8 +369,16 @@ pub fn resolve_function_references_in(
     let mut resolved: Vec<(usize, usize, FunctionId)> = Vec::new();
     for (function_index, function) in functions.iter().enumerate() {
         for (op_index, op) in function.ops.iter().enumerate() {
-            if op.callee.is_some() {
-                // Already decoded: an internal transport of a resolved document.
+            let invalid = |violation| FunctionReferenceError::InvalidCallee {
+                function: function.name.clone(),
+                op_index,
+                kind: op.kind,
+                violation,
+            };
+            if let Some(id) = op.checked_callee().map_err(invalid)? {
+                if id.index() >= functions.len() {
+                    return Err(invalid(CalleeViolation::OutsideDocument(id)));
+                }
                 continue;
             }
             if let Some(id) = bind_function_reference(
@@ -588,6 +645,35 @@ mod tests {
             ),
             "{error}"
         );
+    }
+
+    #[test]
+    fn invalid_internal_reference_leaves_wire_calls_unresolved() {
+        for (kind, id, cause) in [
+            (
+                OpKind::RetVoid,
+                FunctionId(0),
+                CalleeViolation::NotReference,
+            ),
+            (
+                OpKind::Call,
+                FunctionId(1),
+                CalleeViolation::OutsideDocument(FunctionId(1)),
+            ),
+        ] {
+            let mut invalid = OpIR::new(kind);
+            invalid.callee = Some(id);
+            let mut functions = vec![function(
+                "entry",
+                vec![named(OpKind::Call, "entry"), invalid],
+            )];
+            assert!(matches!(
+                resolve_function_references(&mut functions),
+                Err(FunctionReferenceError::InvalidCallee { op_index: 1, violation, .. }) if violation == cause
+            ));
+            assert_eq!(functions[0].ops[0].s_value.as_deref(), Some("entry"));
+            assert_eq!(functions[0].ops[0].callee, None);
+        }
     }
 
     #[test]

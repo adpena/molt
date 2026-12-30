@@ -31,6 +31,15 @@ bundle carries the commits the host lacks. The host's object store can already
 hold the controller from a previous run even when its canonical checkout is
 older. Such a run needs no bundle. For an edit, a resident first parent or
 qualified main ancestor provides a closer bundle prerequisite when available.
+On a Linux host the bundle import, both worktree registrations and each
+worktree removal hold one lock on the canonical checkout
+(`under_registry_lock`). `git worktree add` writes a null HEAD into the
+registry before the real one. A sibling that walks every ref in that window
+dies on "bad object" and reports its bundle prerequisites as not connected
+(2026-12-24: a candidate and its base replay prepared `molt-gate` one second
+apart, and the base was refused). The lock ends before the run starts.
+Provision's network fetch stays outside it: a stalled network must not hold
+the registry.
 Staging and
 worktree identities are retained in a local run record before launch. No source,
 toolchain, environment or seal is placed on bat00's exFAT volume. Existing
@@ -292,7 +301,17 @@ run `811a05d7` deferred two Linux x86_64 gates on macOS before farm placement.
 `place_run` ranks only hosts that admit the whole share. The candidate and
 base run on the same farm host. A busy host waits within the admission budget.
 If a selected cell has no eligible executor, precheck reports the missing
-requirement and owner and cannot certify the landing. The current Linux
+requirement and owner and cannot certify the landing. One case differs (owner,
+2026-12-25): `trunk_landing.silent_hosts` finds no machine at the address of
+any host of the cell, in two probes some seconds apart. `land --fast` then runs
+all other gates and names each gate of that cell, with the silent host, as
+unproven in the receipt and the commit. The next postsubmit run after the host
+returns selects the gate again, because last-green has not moved. Nothing
+starts that run by itself, and HF-1130 owns a last-green that moves past a
+deferred gate. A host that refuses, or is busy, slow or failing, is not silent.
+A DNS or network fault of the workstation looks the same as an absent host. A
+forced landing admits no deferral, and a receipt that names one is not reused.
+The current Linux
 portability cells all fit on molt-gate. A farm share requires one host.
 
 The Mac serializes the farm's `SelectedGate` values and their

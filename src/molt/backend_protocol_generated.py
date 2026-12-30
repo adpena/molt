@@ -245,6 +245,15 @@ type SyntaxFactsStoreRead = Literal["hit", "disabled", "absent", "invalid_record
 # Whether a site failed itself, consumed a failed value, or could not be examined.
 type RefusalOrigin = Literal["root", "derived", "not_examined"]
 
+# The operation whose operands are statically known.
+type ImportOperation = Literal["statement", "import_module", "dunder_import"]
+
+# The abstract value of a present module metadata field.
+type ImportMetadataKind = Literal["known", "none", "invalid", "unknown"]
+
+# A missing __all__ differs from an unproved export list.
+type InventoryExportKind = Literal["absent", "known", "unknown", "incomplete"]
+
 # Whether the admitted program can rebind a running function's fast locals through its frame. An unknown program uses may_write.
 type ProgramFrameLocals = Literal["stable", "may_write"]
 
@@ -252,9 +261,7 @@ type ProgramFrameLocals = Literal["stable", "may_write"]
 type ProgramImportHook = Literal["canonical", "observe_frame"]
 
 # How the admitted module enters the program.
-type ProgramInitializerMode = Literal[
-    "script", "script_unless_spawning", "imported", "main", "main_unless_spawning"
-]
+type ProgramInitializerMode = Literal["imported", "main", "main_unless_spawning"]
 
 # The authority for a provider without an admitted source body. The build's target policy fixes runtime_only, policy_excluded and native_artifact before lookup; discovery finds namespace and refused_source.
 type ProgramProviderKind = Literal[
@@ -289,9 +296,9 @@ type ProgramSyntaxAttribute = Literal[
     "print_file_and_line",
 ]
 
-# Why the build admitted a root outside the entry's imports.
-type ProgramSupportRole = Literal[
-    "explicit", "core", "native_runtime", "spawn", "import_machinery"
+# Why the build admitted a root.
+type ProgramRootRole = Literal[
+    "entry", "explicit", "core", "native_runtime", "spawn", "import_machinery"
 ]
 
 # How the import system provides a module.
@@ -310,10 +317,8 @@ type ProgramResolutionRefusalKind = Literal[
     "module_not_found_error",
 ]
 
-# The remaining evidence or runtime protocol required at a lowering site.
-type ProgramLoweringImportRequirement = Literal[
-    "resolve_at_runtime", "execute_runtime_protocol", "read_star_exports"
-]
+# A provider candidate observed by the resolver. An unlisted directory precludes reuse.
+type ProgramLookupKind = Literal["absent", "file", "directory", "unlisted"]
 
 
 class SyntaxFactsSource(
@@ -441,8 +446,6 @@ class ModuleNamesFacts(
     isolate_spawn_line: int | None
     # Undecorated top-level defs whose bodies only bind plainly. Sorted by source key, then name.
     callable_candidates: tuple[CallableCandidate, ...]
-    # Deferred source keys that may admit a complete deferred owner transfer.
-    transfer_owners: tuple[SourceKey, ...]
     publications: ModulePublicationsFacts
 
 
@@ -618,25 +621,7 @@ class SyntaxFactsResponse(
     elapsed_us: int
 
 
-class OwnerScanArgument(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """A finite string supplied to a declaration parameter."""
-
-    slot: int
-    value: str
-
-
-class DeferredOwnerQuery(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """A source key and proved argument values for one executable body."""
-
-    owner: SourceKey
-    arguments: tuple[OwnerScanArgument, ...]
-
-
-class OwnerScanPremise(
+class ImportInventoryPremise(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
     """The local binding inputs shared by a batch from one admitted source."""
@@ -652,227 +637,223 @@ class OwnerScanPremise(
     opaque_activation_sources: tuple[SourceKey, ...] | None
 
 
-class OwnerScansRequest(
+class ImportInventorySource(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """A batch from one source revision. The source descriptor identifies its normalized UTF-8 text."""
+    """One source in a target inventory. Its namespace premise reflects this caller's closed provider graph."""
 
-    # The producer client operation that owns this source revision.
+    source: SyntaxFactsSource
+    module_name: str
+    is_package: bool
+    premise: ImportInventoryPremise | None
+
+
+class IntrinsicInventoryPolicy(
+    msgspec.Struct,
+    frozen=True,
+    kw_only=True,
+    forbid_unknown_fields=True,
+    tag="intrinsics",
+    tag_field="kind",
+):
+    """The active intrinsic loader vocabulary and generated stub marker, sent once per wave."""
+
+    loaders: tuple[str, ...]
+    stub_marker: str
+
+
+class InitializationPolicy(
+    msgspec.Struct,
+    frozen=True,
+    kw_only=True,
+    forbid_unknown_fields=True,
+    tag="initialization",
+    tag_field="kind",
+):
+    """Only the provider cycle audit needs declaration locations in dormant bodies."""
+
+    declarations: bool
+
+
+class ImportInventoryRequest(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One wave of held source revisions in request order."""
+
     operation: int
     target_minor: int
     target_sys_platform: str | None
-    source: SyntaxFactsSource
-    module_name: str | None
-    is_package: bool
-    # Reference spellings used by the source execution resolver.
-    source_execution_names: tuple[str, ...]
-    premise: OwnerScanPremise
-    queries: tuple[DeferredOwnerQuery, ...]
+    query: ImportInventoryQuery
+    sources: tuple[ImportInventorySource, ...]
 
 
-class OwnerKeyword(
+class ImportMetadata(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """A formal parameter accepting a keyword."""
+    """A known metadata string, Python None, invalid value or unresolved value."""
+
+    kind: ImportMetadataKind
+    value: str | None
+
+
+class CapturedImportGlobals(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Metadata captured from the globals argument. A missing field differs from Python None."""
+
+    package: ImportMetadata | None
+    spec_parent: ImportMetadata | None
+    name: ImportMetadata | None
+    has_path: bool
+
+
+class ImportOperands(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Import operands required for a diagnostic and package star completion."""
+
+    kind: ImportOperation
+    name: str
+    level: int
+    fromlist: tuple[str, ...]
+    globals_were_supplied: bool
+    globals_state: CapturedImportGlobals | None
+    package_argument: ImportMetadata | None
+    level_is_invalid: bool
+
+
+class ImportCandidates(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Static resolution and runtime execution are independent. A warning may require execution even for a proven module."""
+
+    modules: tuple[str, ...]
+    errors: tuple[str, ...]
+    requires_runtime: bool
+    requires_runtime_execution: bool
+
+
+class ImportAlias(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The local binding and its name on the imported module."""
+
+    local: str
+    member: str
+
+
+class InventorySite(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """An import site, including deferred scopes. A null request is a runtime-only call."""
+
+    source: SourceKey
+    request: ImportOperands | None
+    plan: ImportCandidates
+    owner_plan: ImportCandidates
+    bindings: tuple[ImportAlias, ...]
+    # Export reads can survive an opaque call. They do not establish bindings.
+    star_owners: tuple[str, ...]
+
+
+class IntrinsicBinding(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A private binding without a visible local read. Location groups targets of the same call."""
 
     name: str
-    key: int
+    intrinsic: str
+    line: int
+    col: int
 
 
-class OwnerDeclaration(
+class DiscardedIntrinsic(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """One declared callable. Integers select keys in the response dictionary."""
+    """An intrinsic requirement in an expression statement."""
 
-    owner: int
-    kind: str
-    positional: tuple[int, ...]
-    vararg: int | None
-    keywords: tuple[OwnerKeyword, ...]
-    kwarg: int | None
-    required: tuple[int, ...]
+    intrinsic: str
+    line: int
 
 
-class OwnerResult(
+class IntrinsicInventory(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """Source origins returned or yielded by a callable."""
+    """Local use before publication and graph decisions. Facade statements must bind to the same revision's sites."""
 
-    owner: int
-    returned: tuple[int, ...]
-    returned_exposed: tuple[int, ...]
-    yielded: tuple[int, ...]
-    yielded_exposed: tuple[int, ...]
-    returns_calls_only: bool
+    used: tuple[str, ...]
+    unread: tuple[IntrinsicBinding, ...]
+    discarded: tuple[DiscardedIntrinsic, ...]
+    policy_gate: bool
+    generated_stub: bool
+    facade: tuple[SourceKey, ...] | None
 
 
-class OwnerAttribute(
+class AbsoluteImport(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """A source member selection."""
+    """Absolute client declaration, including dormant code. Never schedules a provider."""
 
-    owner: int
     name: str
-    receivers: tuple[int, ...]
+    line: int
 
 
-class OwnerElement(
+class ImportInventory(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """The value selected by one Python element protocol."""
+    """The import facts of one source, before completion against the package graph."""
 
-    owner: int
-    protocol: str
-    origins: tuple[int, ...]
-    key: str | None
-
-
-class OwnerCallable(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """A read of a value that may be callable. The identity mask is little-word-first."""
-
-    owner: int
-    identity_words: tuple[int, ...]
-
-
-class OwnerCompletion(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """A source await or yield-from."""
-
-    owner: int
-    origins: tuple[int, ...]
-
-
-class OwnerWrite(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
-    """An attribute write on a source receiver."""
-
-    source: int
-    owner: int | None
-    receivers: tuple[int, ...]
-    names: tuple[str, ...] | None
-
-
-class OwnerLiteralClass(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """Known strings of an activation partition, or null for arbitrary strings."""
-
-    strings: tuple[str, ...] | None
-
-
-class OwnerPartition(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """The literal classes of a declaration’s positional arguments."""
-
-    owner: int
-    classes: tuple[OwnerLiteralClass, ...]
-
-
-class OwnerDemand(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """An observed use of a source value."""
-
-    source: int
-    phase: str
-    argument_count: int | None
-    owner: int | None
-    argument_call: int | None
-
-
-class OwnerExport(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """The source initializer’s export outcome."""
-
-    status: str
+    intrinsics: IntrinsicInventory | None
+    sites: tuple[InventorySite, ...]
+    exports: InventoryExportKind
     names: tuple[str, ...]
     reason: str | None
 
 
-class OwnerCallOperand(
+class StarDemand(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+    """A package export read, separately selected for file custody and initialization."""
+
+    owner: str
+    statement: bool
+    deferred: bool
+
+
+class InitializationImports(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """A positional, keyword or unpacked operand and its source values."""
+    """Package custody. Neither a possible runtime import nor a dormant client mention proves execution."""
 
-    position: int | None
-    keyword: str | None
-    direct: tuple[int, ...]
-    exposed: tuple[int, ...]
-
-
-class OwnerCall(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
-    """A reached call with its argument and result provenance."""
-
-    owner: int
-    callees: tuple[int, ...]
-    intrinsic_result: tuple[int, ...]
-    arguments: tuple[OwnerCallOperand, ...]
-    argument_strings: tuple[str | None, ...]
-    bound_update_keys: tuple[str, ...] | None
-    unbound_update_keys: tuple[str, ...] | None
-    dispatch: str
-    frame: int | None
+    # Initializer dependencies under normal explicit-lazy policy.
+    immediate: tuple[str, ...]
+    # Explicit lazy declarations without an initializer read. Still package their sources.
+    deferred: tuple[str, ...]
+    statements: ImportCandidates
+    stars: tuple[StarDemand, ...]
+    # File candidates only on star demand. Null means unproved exports.
+    star_children: tuple[str, ...] | None
+    # Absent unless requested, empty when no declarations were found.
+    declarations: tuple[AbsoluteImport, ...] | None
 
 
-class OwnerRuntimeCall(
+class ImportInventoryResult(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """A conditional call whose complete import request must be resolved at runtime."""
+    """Only a missing inventory with no refusal requests the exact captured text."""
 
-    identities: tuple[int, ...]
-    site: int
-    returned_modules: tuple[str, ...]
-    returned_sources: tuple[int, ...]
-    returned_exposed: tuple[int, ...]
+    key: str
+    module_name: str
+    inventory: ImportInventory | None
+    initialization: InitializationImports | None
+    refusal: SyntaxRefusal | None
 
 
-class OwnerTransfer(
+class ImportInventoryResponse(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """Complete facts of an admitted deferred body, indexed in its source-key dictionary."""
-
-    declarations: tuple[OwnerDeclaration, ...]
-    result: OwnerResult | None
-    attributes: tuple[OwnerAttribute, ...]
-    elements: tuple[OwnerElement, ...]
-    callables: tuple[OwnerCallable, ...]
-    calls: tuple[OwnerCall, ...]
-    runtime_calls: tuple[OwnerRuntimeCall, ...]
-    completions: tuple[OwnerCompletion, ...]
-    attribute_writes: tuple[OwnerWrite, ...]
-    partitions: tuple[OwnerPartition, ...]
-    demands: tuple[OwnerDemand, ...]
-    exports: OwnerExport
-
-
-class OwnerScanAnswer(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """A null transfer delegates this body to the full source scan. Its source key dictionary is local to this record."""
-
-    keys: tuple[SourceKey, ...]
-    read_opaque: bool
-    transfer: OwnerTransfer | None
-
-
-class OwnerScansResponse(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """One source’s ordered answers. A changed path requests a fresh source snapshot."""
+    """Results for a single batch from one compiler revision."""
 
     producer: str
-    source_key: str
-    source_missing: bool
-    source_parsed: bool
-    initializer_solves: int
-    foreign_slots: tuple[str, ...]
-    # Runtime result identities queried while solving this batch, including reused initializer state.
-    normal_result_reads: tuple[int, ...]
-    answers: tuple[OwnerScanAnswer, ...]
+    results: tuple[ImportInventoryResult, ...]
 
 
 class ProgramApplicationImport(
@@ -927,7 +908,6 @@ class ProgramInitializerContext(
     mode: ProgramInitializerMode
     # This entry must publish its final host callable binding decisions.
     requires_app_bindings: bool
-    package_directory: str | None
     global_layout: tuple[str, ...]
     import_hook: ProgramImportHook
     frame_locals: ProgramFrameLocals
@@ -1172,13 +1152,14 @@ class ProgramRefusedSource(
     codegen_refusal: SyntaxRefusal | None
 
 
-class ProgramSupportRoots(
+class ProgramReachability(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """The admitted source roots of one support role. Closures derive from the lowering plan's dependencies."""
+    """The roots of one role and the nonroots they reach, indexed by the lowering plan's closure_names."""
 
-    role: ProgramSupportRole
-    modules: tuple[str, ...]
+    role: ProgramRootRole
+    roots: tuple[int, ...]
+    reached: tuple[int, ...]
 
 
 class ProgramFilesystemInputs(
@@ -1382,6 +1363,17 @@ class ProgramEntryResolution(
     refusal: ProgramResolutionRefusal | None
 
 
+class ProgramProviderLookup(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """An exact lexical lookup that can change the selected provider. Alias siblings and script ancestors can lie outside the module roots."""
+
+    path: str
+    kind: ProgramLookupKind
+    # The parent listing must match the entry spelling. Initializers use direct metadata.
+    exact: bool
+
+
 class ProgramFilesystemResult(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
@@ -1389,6 +1381,8 @@ class ProgramFilesystemResult(
 
     import_redirects: ProgramImportRedirects
     module_names: tuple[str, ...]
+    # Sorted provider evidence from this validation, empty for unheld results.
+    lookups: tuple[ProgramProviderLookup, ...]
     # One row per slot of `module_names`.
     modules: tuple[ProgramFilesystemModule, ...]
     entries: tuple[ProgramEntryResolution, ...]
@@ -1397,7 +1391,6 @@ class ProgramFilesystemResult(
     rejected_entry: ProgramRefusedSource | None
     # Nonempty when the request must be repeated with these assessments; no graph is held.
     undiagnosed: tuple[ProgramUndiagnosedSource, ...]
-    support: tuple[ProgramSupportRoots, ...]
 
 
 class ProgramCallableSource(
@@ -1446,20 +1439,10 @@ class ProgramRevisionRequest(
     filesystem: ProgramFilesystemInputs | None
 
 
-class ProgramLoweringImport(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """An import obligation of the selected source. Candidate names are provider queries, and do not certify execution or absence."""
-
-    source: SourceKey
-    requirement: ProgramLoweringImportRequirement
-    candidates: tuple[str, ...]
-
-
 class ProgramLoweringModule(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """The source and direct providers of one selected lowering unit, with pending import and admission questions in its context."""
+    """The declarations, source, providers and proven namespace facts needed by a lowering client."""
 
     name: str
     # Lexical declarations of the admitted revision with functions restricted to the selected support view.
@@ -1468,19 +1451,16 @@ class ProgramLoweringModule(
     source: SyntaxFactsSource
     # The selected view can issue a callable or module body.
     can_publish: bool
-    resolver_context: str | None
-    dependencies: tuple[str, ...]
+    # The estimated work of this source job, in source-byte equivalents.
+    cost: int
     # The shared premise closure of the module's component.
-    closure: int | None
-    open_imports: tuple[ProgramLoweringImport, ...]
-    # Unanswered names in this row's source and resolver context.
-    provider_queries: tuple[str, ...]
+    closure: int
     # IdentityMask words: the builtins this module reads that no writer reaches.
     builtins: tuple[int, ...]
     # The builtin names this module reads that a writer reaches, each with its writer.
     builtin_refusals: tuple[ProgramBuiltinRefusal, ...]
-    # Globals the module's own deferred code may rebind; absent when it reflects its own namespace.
-    own_names: tuple[str, ...] | None
+    # Sorted globals writable by deferred code or through the initializer's own mapping. Absent for an unbounded writer.
+    binding_writers: tuple[str, ...] | None
     # The first line whose code reaches the module's own namespace mapping by identity; 0 for none.
     own_namespace_line: int
     # The module-scope `globals().pop(k, d)` statements the program proves reach no mapping (HF-1189): the initializer lowers each to a delete of `k` if bound.
@@ -1525,15 +1505,20 @@ class ProgramLoweringPlan(
     # The names at this plan's wire-local module slots.
     closure_names: tuple[str, ...]
     closures: tuple[ProgramLoweringClosure, ...]
+    reachability: tuple[ProgramReachability, ...]
+    # Direct providers and support roots before native admission, indexed by closure_names.
+    requests: tuple[int, ...]
+    dependency_edges: int
 
 
-class ProgramLoweringResult(
+class ProgramTexts(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """A plan for this source revision, omitted only when the requested selection is already retained by the caller."""
+    """The texts that the build compiled for `eval` and `exec`."""
 
-    revision: int
-    plan: ProgramLoweringPlan | None
+    bodies: tuple[ProgramInitializerBody, ...]
+    # One line for each call: how many texts it has, and why it has no more.
+    report: tuple[str, ...]
 
 
 class ProgramRevisionResponse(
@@ -1545,7 +1530,9 @@ class ProgramRevisionResponse(
     initializers: tuple[ProgramInitializerResult, ...]
     callables: tuple[ProgramCallableResult, ...]
     application_entries: tuple[ProgramInitializerBody, ...] | None
-    lowering: ProgramLoweringResult | None
+    # Present with the application entries.
+    texts: ProgramTexts | None
+    lowering: ProgramLoweringPlan | None
     filesystem: ProgramFilesystemResult | None
 
 
@@ -1778,6 +1765,9 @@ class StoredSourceBody(
     size: int
     digest: str
 
+
+# Select source-local policy evidence or an executable package inventory.
+type ImportInventoryQuery = IntrinsicInventoryPolicy | InitializationPolicy
 
 # Where a compile job's IR comes from: exactly one source.
 type CompileJobSource = LeaseJobSource | ProbeJobSource | PreparedJobSource

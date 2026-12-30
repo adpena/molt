@@ -377,57 +377,11 @@ pub(super) fn utf8_byte_to_char_index_cached(
     utf8_count_prefix_blocked(bytes, prefix_len)
 }
 
-/// Step over one code point at a known WTF-8 boundary in either direction.
-pub(crate) fn wtf8_step(bytes: &[u8], cursor: usize, from_right: bool) -> Option<(usize, u32)> {
-    let start = if from_right {
-        if cursor == 0 {
-            return None;
-        }
-        let mut start = cursor - 1;
-        while start > 0 && bytes[start] & 0xc0 == 0x80 {
-            start -= 1;
-        }
-        start
-    } else {
-        if cursor == bytes.len() {
-            return None;
-        }
-        cursor
-    };
-    let code = if bytes[start].is_ascii() {
-        u32::from(bytes[start])
-    } else {
-        molt_obj_model::text_storage::code_points(&bytes[start..])
-            .next()
-            .unwrap()
-    };
-    let next = if from_right {
-        start
-    } else {
-        start + utf8_char_width(bytes[start])
-    };
-    Some((next, code))
-}
-
-fn utf8_char_width(first: u8) -> usize {
-    if first < 0xC0 {
-        1
-    } else if first < 0xE0 {
-        2
-    } else if first < 0xF0 {
-        3
-    } else if first < 0xF8 {
-        4
-    } else {
-        1
-    }
-}
-
 fn utf8_char_to_byte_index_scan(bytes: &[u8], target: usize) -> usize {
     let mut idx = 0usize;
     let mut count = 0usize;
     while idx < bytes.len() && count < target {
-        let width = utf8_char_width(bytes[idx]);
+        let width = molt_obj_model::text_storage::code_point_width(bytes[idx]);
         idx = idx.saturating_add(width);
         count = count.saturating_add(1);
     }
@@ -467,7 +421,7 @@ pub(crate) fn utf8_char_to_byte_index_cached(
         let mut count = cache.prefix.get(lo).copied().unwrap_or(0) as usize;
         let mut idx = cache.offsets.get(lo).copied().unwrap_or(0);
         while idx < bytes.len() && count < target {
-            let width = utf8_char_width(bytes[idx]);
+            let width = molt_obj_model::text_storage::code_point_width(bytes[idx]);
             idx = idx.saturating_add(width);
             count = count.saturating_add(1);
         }

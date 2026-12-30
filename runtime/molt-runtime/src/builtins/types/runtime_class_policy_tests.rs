@@ -281,7 +281,7 @@ fn cached_types_enforce_native_and_python_namespace_policies() {
                 Some(crate::object::object_payload_size(method)),
             );
         }
-        let module_spec = molt_importlib_module_spec_type_attached_body(py);
+        let module_spec = module_spec::molt_importlib_module_spec_type_attached_body(py);
         let _module_spec = crate::PtrDropGuard::new(
             py,
             obj_from_bits(module_spec)
@@ -290,11 +290,9 @@ fn cached_types_enforce_native_and_python_namespace_policies() {
         );
         let mutable = [
             dynamic_class_attribute_class(py),
-            compiled_loader::compiled_loader_base_class(py),
             compiled_loader::compiled_loader_builtin_class(py),
             compiled_loader::compiled_loader_frozen_class(py),
             compiled_loader::path_finder_class(py),
-            compiled_loader::file_finder_class(py),
             module_spec,
         ];
         for class in mutable {
@@ -500,11 +498,11 @@ fn immutable_heap_evaluator_and_cache_follow_target_annotation_semantics() {
     let _transaction = RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
         let state = runtime_state(py);
-        let saved = *state.sys_version_info.lock().unwrap();
+        let saved = state.sys_version_info.get();
         let mut info = crate::object::ops_sys::runtime_target_python_info(state);
         for minor in [12, 13, 14] {
             info.minor = minor;
-            *state.sys_version_info.lock().unwrap() = Some(info);
+            state.sys_version_info.replace(Some(info));
             ANNOTATION_EVALUATIONS.store(0, AtomicOrdering::Relaxed);
             let slot = AtomicU64::new(0);
             let class = init_cached_runtime_class_configured(
@@ -560,7 +558,7 @@ fn immutable_heap_evaluator_and_cache_follow_target_annotation_semantics() {
             dec_ref_bits(py, annotations);
             clear_atomic_slots(py, &[&slot]);
         }
-        *state.sys_version_info.lock().unwrap() = saved;
+        state.sys_version_info.replace(saved);
     });
 }
 

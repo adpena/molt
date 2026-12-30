@@ -195,10 +195,14 @@ fn import_attempt_reports_a_resolver_miss_without_manufacturing_an_exception() {
         let _resolver = crate::test_support::EmptyImportResolver::new(_py);
         let name = dynamic_attr_name_bits(_py, b"molt_absent_import_outcome_probe").unwrap();
         let outcome = crate::builtins::modules::module_import_attempt(name);
-        assert!(matches!(
-            outcome,
-            Ok(crate::builtins::modules::ModuleImportOutcome::Missing { .. })
-        ));
+        assert!(
+            matches!(
+                outcome,
+                Ok(crate::builtins::modules::ModuleImportOutcome::Missing { .. })
+            ),
+            "{:?}",
+            crate::builtins::exceptions::pending_exception_diagnostic(_py)
+        );
         assert!(!exception_pending(_py));
         dec_ref_bits(_py, name);
     });
@@ -264,33 +268,27 @@ fn clear_extension_metadata_validation_cache() {
 
 #[test]
 fn platform_constant_runtime_state_is_owned_and_clearable() {
-    let _guard = crate::test_support::RuntimeTestTransaction::new();
-    let fixture_execution = crate::concurrency::RuntimeExecutionGuard::enter();
-    let py = fixture_execution.token();
+    crate::test_support::RuntimeTestTransaction::with_explicit_capabilities("", |py| {
+        platform_clear_runtime_state(py, runtime_state(py));
 
-    crate::with_gil_entry_nopanic!(_py, {
-        platform_clear_runtime_state(_py, runtime_state(_py));
-    });
+        let os_name_bits = molt_os_name_attached_body(py);
+        let sys_platform_bits = molt_sys_platform_attached_body(py);
+        let errno_constants_bits = molt_errno_constants_attached_body(py);
+        let socket_constants_bits = molt_socket_constants_attached_body(py);
+        assert!(!obj_from_bits(os_name_bits).is_none());
+        assert!(!obj_from_bits(sys_platform_bits).is_none());
+        assert!(!obj_from_bits(errno_constants_bits).is_none());
+        assert!(!obj_from_bits(socket_constants_bits).is_none());
 
-    let os_name_bits = molt_os_name_attached_body(py);
-    let sys_platform_bits = molt_sys_platform_attached_body(py);
-    let errno_constants_bits = molt_errno_constants_attached_body(py);
-    let socket_constants_bits = molt_socket_constants_attached_body(py);
-    assert!(!obj_from_bits(os_name_bits).is_none());
-    assert!(!obj_from_bits(sys_platform_bits).is_none());
-    assert!(!obj_from_bits(errno_constants_bits).is_none());
-    assert!(!obj_from_bits(socket_constants_bits).is_none());
-
-    crate::with_gil_entry_nopanic!(_py, {
-        dec_ref_bits(_py, os_name_bits);
-        dec_ref_bits(_py, sys_platform_bits);
-        dec_ref_bits(_py, errno_constants_bits);
-        dec_ref_bits(_py, socket_constants_bits);
-        let state = runtime_state(_py);
+        dec_ref_bits(py, os_name_bits);
+        dec_ref_bits(py, sys_platform_bits);
+        dec_ref_bits(py, errno_constants_bits);
+        dec_ref_bits(py, socket_constants_bits);
+        let state = runtime_state(py);
         for slot in state.platform.object_slots() {
             assert_ne!(slot.load(Ordering::Acquire), 0);
         }
-        platform_clear_runtime_state(_py, state);
+        platform_clear_runtime_state(py, state);
         for slot in state.platform.object_slots() {
             assert_eq!(slot.load(Ordering::Acquire), 0);
         }
@@ -299,9 +297,7 @@ fn platform_constant_runtime_state_is_owned_and_clearable() {
 
 #[test]
 fn platform_constant_cache_returns_owned_values() {
-    let _guard = crate::test_support::RuntimeTestTransaction::new();
-
-    crate::with_gil_entry_nopanic!(_py, {
+    crate::test_support::RuntimeTestTransaction::with_explicit_capabilities("", |_py| {
         let state = runtime_state(_py);
         platform_clear_runtime_state(_py, state);
         for make_bits in [
@@ -905,8 +901,6 @@ fn importlib_find_in_path_resolves_package_and_module() {
         pkg.submodule_search_locations,
         Some(vec![pkg_dir.to_string_lossy().into_owned()])
     );
-    assert_eq!(pkg.cached, None);
-    assert!(pkg.has_location);
     assert_eq!(pkg.loader_kind, "source");
 
     let module = importlib_find_in_path("moddemo", &search_paths, false).expect("module spec");
@@ -914,8 +908,6 @@ fn importlib_find_in_path_resolves_package_and_module() {
     let module_origin = module.origin.clone().expect("module origin");
     assert!(module_origin.ends_with("moddemo.py"));
     assert_eq!(module.submodule_search_locations, None);
-    assert_eq!(module.cached, None);
-    assert!(module.has_location);
     assert_eq!(module.loader_kind, "source");
 
     std::fs::remove_dir_all(&tmp).expect("cleanup temp dir");
@@ -947,8 +939,6 @@ fn importlib_find_in_path_resolves_namespace_package() {
     let namespace = importlib_find_in_path("nspkg", &search_paths, false).expect("namespace spec");
     assert!(namespace.is_package);
     assert_eq!(namespace.origin, None);
-    assert_eq!(namespace.cached, None);
-    assert!(!namespace.has_location);
     assert_eq!(namespace.loader_kind, "namespace");
     assert_eq!(
         namespace.submodule_search_locations,
@@ -988,8 +978,6 @@ fn importlib_find_in_path_resolves_extension_module() {
     assert!(module_origin.ends_with("extdemo.so"));
     assert!(!module.is_package);
     assert_eq!(module.submodule_search_locations, None);
-    assert_eq!(module.cached, None);
-    assert!(module.has_location);
     assert_eq!(module.loader_kind, "extension");
 
     std::fs::write(tmp.join("notext.fake.so"), b"").expect("write invalid extension name");
@@ -1106,12 +1094,12 @@ fn extension_spec_boundary_rejects_missing_manifest_sidecar() {
         let module_name = format!("ext_spec_missing_{}", std::process::id());
         let filename = extension_boundary_module_filename(&module_name);
         let extension_path = tmp.join(&filename);
+        let extension_path_text = extension_path.to_string_lossy().into_owned();
         std::fs::write(&extension_path, b"spec-boundary-extension")
             .expect("write extension placeholder");
-        let search_paths = vec![tmp.to_string_lossy().into_owned()];
 
         crate::with_gil_entry_nopanic!(_py, {
-            let out = importlib_resolve_spec_in_paths(_py, &module_name, &search_paths, false);
+            let out = importlib_require_extension_metadata(_py, &module_name, &extension_path_text);
             assert!(
                 out.is_err(),
                 "expected spec boundary failure for missing manifest"
@@ -1139,14 +1127,14 @@ fn extension_spec_boundary_rejects_invalid_manifest_payload() {
         let module_name = format!("ext_spec_invalid_{}", std::process::id());
         let filename = extension_boundary_module_filename(&module_name);
         let extension_path = tmp.join(&filename);
+        let extension_path_text = extension_path.to_string_lossy().into_owned();
         std::fs::write(&extension_path, b"spec-boundary-extension")
             .expect("write extension placeholder");
         std::fs::write(tmp.join("extension_manifest.json"), b"{not-json}\n")
             .expect("write invalid metadata manifest");
-        let search_paths = vec![tmp.to_string_lossy().into_owned()];
 
         crate::with_gil_entry_nopanic!(_py, {
-            let out = importlib_resolve_spec_in_paths(_py, &module_name, &search_paths, false);
+            let out = importlib_require_extension_metadata(_py, &module_name, &extension_path_text);
             assert!(
                 out.is_err(),
                 "expected spec boundary failure for invalid manifest"
@@ -1182,17 +1170,10 @@ fn extension_spec_boundary_accepts_valid_manifest() {
             &filename,
             &extension_sha256,
         );
-        let search_paths = vec![tmp.to_string_lossy().into_owned()];
 
         crate::with_gil_entry_nopanic!(_py, {
-            let payload = importlib_resolve_spec_in_paths(_py, &module_name, &search_paths, false)
-                .expect("spec boundary should pass")
-                .expect("extension spec should resolve");
-            assert_eq!(payload.loader_kind, "extension");
-            assert_eq!(
-                payload.origin.as_deref(),
-                Some(extension_path_text.as_str())
-            );
+            importlib_require_extension_metadata(_py, &module_name, &extension_path_text)
+                .expect("spec boundary should pass");
             assert!(
                 !exception_pending(_py),
                 "unexpected pending exception after valid spec boundary check: {:?}",
@@ -1225,10 +1206,9 @@ fn extension_spec_boundary_rejects_manifest_module_mismatch() {
             &filename,
             &extension_sha256,
         );
-        let search_paths = vec![tmp.to_string_lossy().into_owned()];
 
         crate::with_gil_entry_nopanic!(_py, {
-            let out = importlib_resolve_spec_in_paths(_py, &module_name, &search_paths, false);
+            let out = importlib_require_extension_metadata(_py, &module_name, &extension_path_text);
             assert!(
                 out.is_err(),
                 "expected spec boundary failure for manifest module mismatch"
@@ -1264,24 +1244,17 @@ fn extension_spec_boundary_revalidates_cache_after_artifact_mutation() {
             &filename,
             &extension_sha256,
         );
-        let search_paths = vec![tmp.to_string_lossy().into_owned()];
 
         crate::with_gil_entry_nopanic!(_py, {
-            let payload = importlib_resolve_spec_in_paths(_py, &module_name, &search_paths, false)
-                .expect("first spec boundary pass should succeed")
-                .expect("first extension spec should resolve");
-            assert_eq!(payload.loader_kind, "extension");
-            assert_eq!(
-                payload.origin.as_deref(),
-                Some(extension_path_text.as_str())
-            );
+            importlib_require_extension_metadata(_py, &module_name, &extension_path_text)
+                .expect("first spec boundary pass should succeed");
         });
 
         std::fs::write(&extension_path, b"spec-boundary-extension-v2-changed")
             .expect("mutate extension artifact");
 
         crate::with_gil_entry_nopanic!(_py, {
-            let out = importlib_resolve_spec_in_paths(_py, &module_name, &search_paths, false);
+            let out = importlib_require_extension_metadata(_py, &module_name, &extension_path_text);
             assert!(
                 out.is_err(),
                 "expected spec boundary failure after extension mutation"
@@ -1806,38 +1779,22 @@ fn importlib_spec_resolution_preserves_explicit_paths_over_bootstrap_roots() {
                         sys_bootstrap_state_from_module_file(py, Some(bootstrap_module_file()))
                     });
                     assert!(bootstrap.include_cwd);
-                    let missing =
-                        importlib_resolve_spec_in_paths(_py, "nativepkg._native", &[], true)
-                            .expect("empty explicit paths");
                     assert!(
-                        missing.is_none(),
+                        importlib_find_in_path("nativepkg._native", &[], true).is_none(),
                         "bootstrap roots must not supply a raw path miss"
                     );
-                    let stale = importlib_resolve_spec_in_paths(
-                        _py,
-                        "nativepkg._native",
-                        &stale_search_paths,
-                        true,
-                    )
-                    .expect("explicit stale path")
-                    .expect("stale extension");
+                    let stale =
+                        importlib_find_in_path("nativepkg._native", &stale_search_paths, true)
+                            .expect("stale extension");
                     assert_eq!(stale.origin.as_deref(), Some(stale_ext_text.as_str()));
-                    let payload_result = importlib_resolve_spec_in_paths(
-                        _py,
+                    let staged = importlib_find_in_path(
                         "nativepkg._native",
                         &[staged_pkg.to_string_lossy().into_owned()],
                         true,
-                    );
-                    let payload = match payload_result {
-                        Ok(Some(payload)) => payload,
-                        Ok(None) => panic!("expected staged extension payload"),
-                        Err(_) => panic!(
-                            "find spec payload failed: {:?}",
-                            pending_exception_kind_and_message(_py)
-                        ),
-                    };
-                    assert_eq!(payload.origin.as_deref(), Some(staged_ext_text.as_str()));
-                    assert_eq!(payload.loader_kind, "extension");
+                    )
+                    .expect("staged extension");
+                    assert_eq!(staged.origin.as_deref(), Some(staged_ext_text.as_str()));
+                    assert_eq!(staged.loader_kind, "extension");
                 });
             },
         );
@@ -1867,7 +1824,6 @@ fn importlib_find_in_path_resolves_sourceless_bytecode() {
     let search_paths = vec![tmp.to_string_lossy().into_owned()];
     let module = importlib_find_in_path("bcmod", &search_paths, false).expect("module spec");
     assert_eq!(module.loader_kind, "bytecode");
-    assert_eq!(module.cached, None);
     assert!(
         module
             .origin
@@ -1924,8 +1880,6 @@ fn importlib_find_in_path_resolves_zip_source_module_and_package() {
     let search_paths = vec![archive_text.clone()];
     let module = importlib_find_in_path("zipmod", &search_paths, false).expect("module spec");
     assert_eq!(module.loader_kind, "zip_source");
-    assert_eq!(module.zip_archive, Some(archive_text.clone()));
-    assert_eq!(module.zip_inner_path, Some("zipmod.py".to_string()));
     assert!(
         module
             .origin
@@ -1937,8 +1891,6 @@ fn importlib_find_in_path_resolves_zip_source_module_and_package() {
     let package = importlib_find_in_path("zpkg", &search_paths, false).expect("package spec");
     assert_eq!(package.loader_kind, "zip_source");
     assert!(package.is_package);
-    assert_eq!(package.zip_archive, Some(archive_text.clone()));
-    assert_eq!(package.zip_inner_path, Some("zpkg/__init__.py".to_string()));
     assert_eq!(
         package.submodule_search_locations,
         Some(vec![format!("{archive_text}/zpkg")])
@@ -2595,140 +2547,6 @@ fn loader_identity_failing_property(py: &PyToken<'_>) -> u64 {
 }
 
 #[test]
-fn extension_loader_admission_uses_class_declaration_not_names_or_descriptors() {
-    let _transaction = crate::test_support::RuntimeTestTransaction::new();
-    crate::with_gil_entry_nopanic!(py, {
-        use crate::object::class_storage::{ClassDeclaration, class_declare, class_declares};
-        let spec = extension_spec_bits_for_tests(py, "role_extension", "extension.payload");
-        for name in ["ExtensionFileLoader", "CustomExtensionFileLoaderSuffix"] {
-            let class = loader_identity_class(py, name, builtin_classes(py).object);
-            let property = loader_identity_failing_property(py);
-            loader_identity_class_namespace(py, class, b"__class__", property);
-            dec_ref_bits(py, property);
-            let loader = unsafe { call_callable0(py, class) };
-            loader_identity_setattr(py, spec, b"loader", loader);
-            assert_eq!(
-                importlib_extension_spec_target(py, "role_extension", spec),
-                Ok(None)
-            );
-            assert!(!exception_pending(py), "__class__ must not be evaluated");
-            dec_ref_bits(py, loader);
-            dec_ref_bits(py, class);
-        }
-
-        // There is deliberately no module/class registration. The actual class
-        // and its MRO own the role even when no facade publishes either class.
-        let base = loader_identity_class(py, "Ordinary", builtin_classes(py).object);
-        let child = loader_identity_class(py, "UnrelatedName", base);
-        let loader = unsafe { call_callable0(py, child) };
-        loader_identity_setattr(py, spec, b"loader", loader);
-        assert_eq!(
-            importlib_extension_spec_target(py, "role_extension", spec),
-            Ok(None)
-        );
-        let base_ptr = obj_from_bits(base).as_ptr().unwrap();
-        let before = unsafe { (*header_from_obj_ptr(base_ptr)).ref_count_snapshot() };
-        for _ in 0..2 {
-            unsafe { class_declare(base_ptr, ClassDeclaration::ExtensionLoader) };
-            assert!(!exception_pending(py));
-        }
-        assert_eq!(
-            unsafe { (*header_from_obj_ptr(base_ptr)).ref_count_snapshot() },
-            before
-        );
-        assert!(unsafe { class_declares(base_ptr, ClassDeclaration::ExtensionLoader) });
-        assert!(
-            !unsafe {
-                class_declares(
-                    obj_from_bits(child).as_ptr().unwrap(),
-                    ClassDeclaration::ExtensionLoader,
-                )
-            },
-            "inherited facts must not be copied into descendants"
-        );
-        let new_name = alloc_test_string_bits(py, "Renamed");
-        loader_identity_setattr(py, base, b"__name__", new_name);
-        dec_ref_bits(py, new_name);
-        assert_eq!(
-            importlib_extension_spec_target(py, "role_extension", spec),
-            Ok(Some((
-                "role_extension".to_string(),
-                "extension.payload".to_string()
-            )))
-        );
-        loader_identity_setattr(py, spec, b"origin", MoltObject::none().bits());
-        assert!(importlib_extension_spec_target(py, "role_extension", spec).is_err());
-        assert_pending_exception_contains(
-            py,
-            crate::BuiltinExc::ImportError,
-            &["extension module path must point to a file"],
-        );
-        for bits in [spec, loader, child, base] {
-            dec_ref_bits(py, bits);
-        }
-    });
-}
-
-#[test]
-fn extension_loader_declaration_preserves_nonstandard_artifact_manifest_admission() {
-    crate::test_support::RuntimeTestTransaction::with_trusted_fresh_runtime(|| {
-        clear_extension_metadata_validation_cache();
-        let tmp = extension_boundary_temp_dir("molt_extension_declared_nonstandard");
-        std::fs::create_dir_all(&tmp).expect("create temp dir");
-        let path = tmp.join("extension.payload");
-        std::fs::write(&path, b"declared-loader-artifact").expect("write artifact");
-        let path_text = path.to_string_lossy().into_owned();
-        crate::with_gil_entry_nopanic!(py, {
-            let class = loader_identity_class(py, "Unrelated", builtin_classes(py).object);
-            unsafe {
-                crate::object::class_storage::class_declare(
-                    obj_from_bits(class).as_ptr().unwrap(),
-                    crate::object::class_storage::ClassDeclaration::ExtensionLoader,
-                )
-            };
-            let loader = unsafe { call_callable0(py, class) };
-            let spec = extension_spec_bits_for_tests(py, "role_extension", &path_text);
-            loader_identity_setattr(py, spec, b"loader", loader);
-            assert!(
-                importlib_enforce_extension_spec_object_boundary(py, "role_extension", spec)
-                    .is_err()
-            );
-            assert_pending_exception_contains(
-                py,
-                crate::BuiltinExc::ImportError,
-                &["extension metadata missing"],
-            );
-            write_valid_extension_manifest(
-                &tmp.join("extension_manifest.json"),
-                "role_extension",
-                "extension.payload",
-                &importlib_sha256_file(&path_text).expect("hash extension artifact"),
-            );
-            assert!(
-                importlib_enforce_extension_spec_object_boundary(py, "role_extension", spec)
-                    .is_ok()
-            );
-            assert!(!exception_pending(py));
-            // Same loader identity never grants permission to stale bytes.
-            std::fs::write(&path, b"changed-artifact").expect("mutate artifact");
-            assert!(
-                importlib_enforce_extension_spec_object_boundary(py, "role_extension", spec)
-                    .is_err()
-            );
-            assert_pending_exception_contains(
-                py,
-                crate::BuiltinExc::ImportError,
-                &["extension checksum mismatch"],
-            );
-            for bits in [spec, loader, class] {
-                dec_ref_bits(py, bits);
-            }
-        });
-        std::fs::remove_dir_all(&tmp).expect("cleanup temp dir");
-    });
-}
-
-#[test]
 fn extension_spec_origin_suffix_and_descriptor_errors_remain_independent_of_loader_role() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
@@ -2770,32 +2588,14 @@ fn extension_spec_origin_suffix_and_descriptor_errors_remain_independent_of_load
         }
         let class = loader_identity_class(py, "Spec", builtin_classes(py).object);
         let property = loader_identity_failing_property(py);
-        loader_identity_setattr(py, class, b"loader", property);
+        loader_identity_setattr(py, class, b"origin", property);
         dec_ref_bits(py, property);
         let spec = unsafe { call_callable0(py, class) };
-        let origin = alloc_test_string_bits(py, "extension.payload");
-        loader_identity_setattr(py, spec, b"origin", origin);
-        dec_ref_bits(py, origin);
         assert!(importlib_extension_spec_target(py, "role_extension", spec).is_err());
         assert_pending_exception_contains(
             py,
             crate::BuiltinExc::RuntimeError,
             &["loader identity descriptor called"],
-        );
-        // Only the admitted importlib.machinery body may declare its loaders.
-        let result = molt_importlib_file_loader_types_declare_attached_body(
-            py,
-            MoltObject::none().bits(),
-            MoltObject::none().bits(),
-            MoltObject::none().bits(),
-            MoltObject::none().bits(),
-            MoltObject::none().bits(),
-        );
-        assert!(obj_from_bits(result).is_none());
-        assert_pending_exception_contains(
-            py,
-            crate::BuiltinExc::RuntimeError,
-            &["importlib.machinery"],
         );
         for bits in [spec, class] {
             dec_ref_bits(py, bits);
@@ -2841,55 +2641,6 @@ mod resolver_admission_tests {
             (*crate::header_from_obj_ptr(obj_from_bits(bits).as_ptr().unwrap()))
                 .ref_count_snapshot()
         }
-    }
-
-    #[test]
-    fn catalog_origin_match_uses_physical_paths_and_ignores_unmapped_build_origin() {
-        let artifacts = cargo_test_artifacts::CargoTestArtifacts::new("catalog-origin-match")
-            .expect("own physical source coordinates");
-        let _transaction = crate::test_support::RuntimeTestTransaction::new();
-        let directory = artifacts.path();
-        let source = directory.join("provider").join("msilib.py");
-        let external = directory.join("external").join("msilib.py");
-        let boundary = directory.join("provider-suffix").join("msilib.py");
-        for file in [&source, &external, &boundary] {
-            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-            std::fs::write(file, "marker = 42\n").unwrap();
-        }
-        crate::with_gil_entry_nopanic!(py, {
-            let same = |left: &std::path::Path, right: &std::path::Path| {
-                importlib_catalog_origin_matches(
-                    py,
-                    left.to_str().unwrap(),
-                    right.to_str().unwrap(),
-                )
-                .expect("physical coordinate comparison")
-            };
-            assert!(same(&source, &source));
-            assert!(!same(&external, &source));
-            assert!(
-                !same(&boundary, &source),
-                "a lexical root prefix is not provenance"
-            );
-            assert!(!same(
-                &source,
-                &directory.join("unmapped-compiler-origin.py")
-            ));
-            assert!(!same(&directory.join("missing-candidate.py"), &source));
-            #[cfg(unix)]
-            {
-                let external_alias = directory.join("provider-alias.py");
-                std::os::unix::fs::symlink(&source, &external_alias).unwrap();
-                assert!(
-                    same(&external_alias, &source),
-                    "actual source aliases retain identity"
-                );
-                let misleading_inside = source.parent().unwrap().join("external-alias.py");
-                std::os::unix::fs::symlink(&external, &misleading_inside).unwrap();
-                assert!(!same(&misleading_inside, &source));
-            }
-            assert!(!exception_pending(py));
-        });
     }
 
     #[test]
@@ -3733,7 +3484,8 @@ fn spec_transaction_finalizes_original_and_selects_flag_body_and_completion_erro
             SPEC_PROTOCOL_MODE.store(mode, Ordering::SeqCst);
             SPEC_PROTOCOL_TRUE.store(0, Ordering::SeqCst);
             SPEC_PROTOCOL_FALSE.store(0, Ordering::SeqCst);
-            let spec_base = crate::molt_importlib_module_spec_type_attached_body(py);
+            let spec_base =
+                crate::builtins::types::molt_importlib_module_spec_type_attached_body(py);
             let spec_class = loader_identity_class(py, "FlagProtocolSpec", spec_base);
             let setter = crate::builtins::functions::alloc_runtime_function_obj(
                 py,
@@ -3896,8 +3648,7 @@ fn spec_transaction_finalizes_original_and_selects_flag_body_and_completion_erro
 
 #[test]
 fn import_lock_reentry_failed_release_and_terminal_custody_share_one_owner() {
-    let _transaction = crate::test_support::RuntimeTestTransaction::new();
-    crate::with_gil_entry_nopanic!(py, {
+    crate::test_support::RuntimeTestTransaction::with_explicit_capabilities("", |py| {
         assert_eq!(
             crate::builtins::platform::molt_imp_lock_held_attached_body(py),
             MoltObject::from_bool(false).bits()

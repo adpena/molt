@@ -16,7 +16,7 @@ Landing checks execute the generator and authority inputs captured from the exac
 |---|---:|---:|
 | Hand-maintained path-to-proof authorities | 4 | 1 |
 | CI selection families | 5 | 15 |
-| Hashed executable authority inputs | 1 | 461 |
+| Hashed executable authority inputs | 1 | 459 |
 | Local path rules | 35 | 105 |
 | Unique local commands | 73 | 98 |
 | Handwritten Python classifier rule tables | 5 | 0 |
@@ -50,7 +50,7 @@ GitHub job budgets cover the deterministic command-deadline DAG projection plus 
 | `repository_tests` | pre-push, pr, main | yes | `github-job` | 40 min | 1800 s | 120 s | 480 s | `repository-tests` | none | `repository-tests` needs `classify-changes` | 204 |
 | `repository_dev_tests` | pre-push, pr, main | yes | `github-job` | 30 min | 900 s | 120 s | 780 s | `repository-tests` | none | `repository-dev-tests` needs `classify-changes` | 6 |
 | `wasm` | pre-push, pr, main | yes | `github-job` | 333 min | 14400 s | 180 s | 5400 s | `compiler-build-resource` | none | `wasm-validation` needs `classify-changes` | 56 |
-| `python_static` | pre-push, pr, main | yes | `github-job` | 16 min | 900 s | 60 s | 0 s | `python-static` | none | `python-static` needs `classify-changes` | 10 |
+| `python_static` | pre-push, pr, main | yes | `github-job` | 16 min | 900 s | 60 s | 0 s | `python-static` | none | `python-static` needs `classify-changes` | 15 |
 | `python_unit` | pre-push, pr, main | yes | `github-matrix` | 43 min | 2400 s per cell | 60 s | 120 s | `python-tests` | none | `python-unit` needs `classify-changes` | 11 |
 | `python_unit_collection` | pr, main | yes | `github-matrix` | 24 min | 1320 s per cell | 60 s | 60 s | `python-tests` | none | `python-unit-collection` needs `classify-changes` | 11 |
 | `native_integration` | pre-push, pr, main | yes | `github-job` | 63 min | 3600 s | 180 s | 0 s | `compiler-build-resource` | none | `native-integration` needs `classify-changes` | 41 |
@@ -60,7 +60,7 @@ GitHub job budgets cover the deterministic command-deadline DAG projection plus 
 | `python_security` | pr, main, scheduled | yes | `github-job` | 20 min | 900 s | 60 s | 240 s | `network-audit` | none | `security-hardening` needs `classify-changes` | 4 |
 | `rust_security` | pr, main, scheduled | yes | `github-job` | 21 min | 900 s | 360 s | 0 s | `network-audit` | none | `security-hardening` needs `classify-changes` | 9 |
 | `formal` | pr, main, scheduled | yes | `github-workflow` | 45 min | n/a | n/a | n/a | `formal-tools` | none | `formal-verification` needs `classify-changes` | 12 |
-| `platform_portability` | pr, main | yes | `github-matrix` | 182 min | 10800 s per cell | 120 s | 0 s | `python-tests` | none | `platform-portability` needs `classify-changes` | 158 |
+| `platform_portability` | pr, main | yes | `github-matrix` | 182 min | 10800 s per cell | 120 s | 0 s | `python-tests` | none | `platform-portability` needs `classify-changes` | 159 |
 
 ## Scheduled families
 
@@ -369,17 +369,17 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `frontend-ir-assembly` | 65 | 1 |
 | `build-output-identity` | 6 | 0 |
 | `backend-environment-contract` | 20 | 0 |
-| `stdlib-intrinsic-contracts` | 9 | 1 |
+| `stdlib-intrinsic-contracts` | 19 | 1 |
 | `host-capability-authority` | 10 | 0 |
 | `backend-protocol-schema-authority` | 13 | 2 |
-| `namespace-discovery-consumers` | 6 | 0 |
+| `namespace-discovery-consumers` | 9 | 0 |
 | `source-graph-filesystem-publication` | 4 | 1 |
 | `runtime-profile-schema-authority` | 6 | 0 |
 | `op-kind-registry` | 18 | 1 |
 | `op-field-table` | 4 | 0 |
 | `intrinsic-registry` | 22 | 0 |
-| `source-extension-package-sets` | 44 | 0 |
-| `source-extension-proof-policy` | 58 | 0 |
+| `source-extension-package-sets` | 45 | 0 |
+| `source-extension-proof-policy` | 59 | 0 |
 | `suite-honesty` | 4 | 2 |
 | `ecosystem-compat` | 2 | 1 |
 | `ledger-families` | 4 | 1 |
@@ -459,7 +459,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `native-callable-abi` | 22 | 0 |
 | `native-callable-lowering-projection` | 2 | 1 |
 | `native-launch-abi` | 9 | 1 |
-| `runtime-regex` | 19 | 2 |
+| `runtime-regex` | 22 | 2 |
 | `stringprep-leaf` | 2 | 1 |
 | `cpython-abi-authorities` | 2 | 1 |
 | `pending-call-source-authority` | 16 | 1 |

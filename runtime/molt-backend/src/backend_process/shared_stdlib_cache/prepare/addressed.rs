@@ -18,6 +18,7 @@ use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::call_binding::PythonSignature;
 use molt_ir::content_digest::CompilationCacheKey;
 use molt_ir::function_table::project_document_rows;
+use molt_ir::runtime_callable_abi_generated::CompiledExecutionEntry;
 use molt_ir::stdlib_modules::bind_stdlib_functions;
 use molt_ir::{FunctionId, FunctionSet, FunctionTable, PartitionReleaseObservers};
 use molt_tir::trampolines::CallableMetadata;
@@ -83,12 +84,26 @@ fn application_source_key(program: &ResolvedProgram, id: FunctionId) -> Applicat
     ApplicationSourceKey(key.finish_bytes())
 }
 
+/// Decide from the original declaration. After splitting, even a large
+/// function may have a tiny replacement stub with different dependencies.
+struct SourceCandidate {
+    key: ApplicationSourceKey,
+    oversized: Option<(usize, Option<CompiledExecutionEntry>)>,
+}
+
+impl SourceCandidate {
+    fn admits(&self, facts: &NativeSourceFunction) -> bool {
+        self.oversized
+            .is_none_or(|(limit, entry)| facts.split_refused_for(limit, entry))
+    }
+}
+
 fn source_keys(
     program: &ResolvedProgram,
     application: &[FunctionId],
     limit: usize,
     request: &NativeStdlibCachePrepare<'_>,
-) -> BTreeMap<String, ApplicationSourceKey> {
+) -> BTreeMap<String, SourceCandidate> {
     if request.native_output_kind != crate::backend_process::NativeArtifactKind::Archive
         || request.environment.compilation_diagnostics_requested()
     {
@@ -99,10 +114,14 @@ fn source_keys(
         .copied()
         .filter_map(|id| {
             let header = &program.declarations()[id.index()];
-            (!header.is_extern() && program.operation_count(id) <= limit).then(|| {
+            (!header.is_extern()).then(|| {
                 (
                     header.symbol().to_owned(),
-                    application_source_key(program, id),
+                    SourceCandidate {
+                        key: application_source_key(program, id),
+                        oversized: (program.operation_count(id) > limit)
+                            .then(|| (limit, program.compiled_entry(id))),
+                    },
                 )
             })
         })
@@ -112,7 +131,7 @@ fn source_keys(
 fn publish_application_sources(
     ir: &SimpleIR,
     options: &mut NativeApplicationArtifactOptions<'_>,
-    mut keys: BTreeMap<String, ApplicationSourceKey>,
+    mut keys: BTreeMap<String, SourceCandidate>,
     resident: &DaemonCache,
 ) {
     let (Some(context), Some(facts)) = (&options.module_context, &mut options.source_facts) else {
@@ -127,7 +146,11 @@ fn publish_application_sources(
         .iter()
         .zip(facts)
         .filter_map(|(function, facts)| {
-            let key = keys.remove(&function.name)?;
+            let candidate = keys.remove(&function.name)?;
+            if !candidate.admits(facts) {
+                return None;
+            }
+            let key = candidate.key;
             let abi = context.function_linkage_abi(&function.name)?;
             if facts.contract.is_none() || function.is_extern {
                 return None;
@@ -644,8 +667,8 @@ fn prepare_application<'a>(
     let original_len = program.declarations().len();
     let mut occupied = selection.occupied;
     let mut keys = source_keys(&program, &selection.application, limit, &request);
-    let snapshots = resident
-        .application_sources(keys.values().copied())
+    let mut snapshots = resident
+        .application_sources(keys.values().map(|row| row.key))
         .collect::<BTreeMap<_, _>>();
     let mut originals = BTreeMap::new();
     let mut chunks = Vec::new();
@@ -654,16 +677,16 @@ fn prepare_application<'a>(
     let mut misses = Vec::new();
     for id in selection.application {
         let entry = program.compiled_entry(id);
-        let header = &program.declarations()[id.index()];
-        let hit = keys
-            .get(header.symbol())
-            .and_then(|key| snapshots.get(key))
-            .map(|snapshot| {
-                keys.remove(header.symbol());
-                (header.header(), Arc::clone(snapshot))
-            });
         let body = program.take_body(id).map_err(io::Error::other)?;
-        if let Some((declaration, snapshot)) = hit {
+        let header = &program.declarations()[id.index()];
+        let hit = keys.get(header.symbol()).and_then(|candidate| {
+            snapshots
+                .remove(&candidate.key)
+                .filter(|snapshot| candidate.admits(&snapshot.prepared.facts))
+        });
+        if let Some(snapshot) = hit {
+            keys.remove(header.symbol());
+            let declaration = header.header();
             unopened += 1;
             originals.insert(
                 id,

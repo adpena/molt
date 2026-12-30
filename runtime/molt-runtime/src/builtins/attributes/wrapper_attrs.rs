@@ -211,6 +211,8 @@ pub(crate) struct WrapperMembersPublication<'guard> {
     version_key: u64,
     staged_owners: Vec<PtrDropGuard<'guard>>,
     publications: Vec<(Option<*mut u8>, *mut u8, *mut u8)>,
+    /// The class of `int | str`, with its name and its module on the new target.
+    union_name: Option<(*mut u8, u64, u64)>,
     native_invalidation: molt_cpython_abi::api::typeobj::TypeNamespaceInvalidation,
 }
 
@@ -225,6 +227,10 @@ impl<'guard> WrapperMembersPublication<'guard> {
                 if let Some(class) = class {
                     class_bump_layout_version(class);
                 }
+            }
+            if let Some((class, name, module)) = self.union_name {
+                layout::class_publish_static_name(py, class, name, module);
+                class_bump_layout_version(class);
             }
             runtime_state(py)
                 .attributes
@@ -275,6 +281,7 @@ pub(crate) fn prepare_wrapper_members<'guard>(
                 version_key,
                 staged_owners: Vec::new(),
                 publications: Vec::new(),
+                union_name: None,
                 native_invalidation: typeobj::TypeNamespaceInvalidation::prepare(&[]),
             });
         }
@@ -425,6 +432,28 @@ pub(crate) fn prepare_wrapper_members<'guard>(
             publications.push((Some(class), live, staged));
         }
 
+        let union_class = obj_from_bits(builtins.union_type).as_ptr().unwrap();
+        let (name, module) = crate::builtins::classes::union_type_names(minor);
+        let name_bits = name.owned_bits(py)?;
+        let name_owner = PtrDropGuard::new(py, obj_from_bits(name_bits).as_ptr()?);
+        let mut union_name = None;
+        if crate::NameId::from_bits(py, layout::class_name_bits(union_class)) != Some(name) {
+            // A static class has only a compact C view, whose name cannot
+            // change. The call refuses when C holds one, and changes nothing.
+            if !molt_cpython_abi::bridge::GLOBAL_BRIDGE.update_type_identity_view(
+                builtins.union_type,
+                name_bits,
+                false,
+            ) {
+                crate::cpython_abi_hooks::propagate_native_failure(py, "union class name");
+                return None;
+            }
+            let module_bits = module.owned_bits(py)?;
+            staged_owners.push(PtrDropGuard::new(py, obj_from_bits(module_bits).as_ptr()?));
+            staged_owners.push(name_owner);
+            union_name = Some((union_class, name_bits, module_bits));
+        }
+
         // Hook installation readies static types before the compiled entry can
         // publish its target. Reconcile only changed slot policy, in the same
         // private copies as other versioned namespace members.
@@ -541,6 +570,7 @@ pub(crate) fn prepare_wrapper_members<'guard>(
             version_key,
             staged_owners,
             publications,
+            union_name,
             native_invalidation,
         })
     })();
@@ -999,6 +1029,39 @@ unsafe fn lazy_wrapped_attribute(py: &PyToken<'_>, object: *mut u8, name: u64) -
     }
 }
 
+/// The copy for an exact wrapper without a dictionary and a Python function.
+/// Neither type can be changed, so each lookup would select a declared field of
+/// the function and each store would select the new dictionary. `None` means that
+/// the objects have another form.
+unsafe fn store_function_metadata(py: &PyToken<'_>, object: u64, target: u64) -> Option<bool> {
+    use crate::object::function_metadata::FunctionMetadataField as Field;
+    unsafe {
+        WrapperKind::exact_class(py, type_of_bits(py, object))?;
+        let wrapper = obj_from_bits(object).as_ptr()?;
+        let function = obj_from_bits(target).as_ptr()?;
+        if type_of_bits(py, target) != builtin_classes(py).function
+            || object_type_id(function) != TYPE_ID_FUNCTION
+            || instance_dict_bits(wrapper) != 0
+        {
+            return None;
+        }
+        let mut pairs = [0; 8];
+        for (pair, (name, field)) in pairs.as_chunks_mut::<2>().0.iter_mut().zip([
+            (crate::NameId::DunderModule, Field::Module),
+            (crate::NameId::DunderName, Field::Name),
+            (crate::NameId::DunderQualname, Field::QualName),
+            (crate::NameId::DunderDoc, Field::Doc),
+        ]) {
+            pair[0] = name.bits(py);
+            if pair[0] == 0 {
+                return Some(false);
+            }
+            pair[1] = field.load(function).unwrap_or(MoltObject::none().bits());
+        }
+        Some(crate::object::field_storage::materialize_with_pairs(py, wrapper, &pairs).is_some())
+    }
+}
+
 /// Constructor/reinitializer metadata policy for both function wrappers. Keep
 /// existing dictionary entries not overwritten by the wrapped object's actual
 /// attributes. Every read and write honors Python overrides and owns callbacks.
@@ -1007,6 +1070,11 @@ pub(crate) unsafe fn wrapper_copy_metadata(py: &PyToken<'_>, object: u64, target
     inc_ref_bits(py, object);
     inc_ref_bits(py, target);
     let result = (|| unsafe {
+        if pep649_enabled(py)
+            && let Some(stored) = store_function_metadata(py, object, target)
+        {
+            return stored;
+        }
         let names: &[crate::NameId] = if pep649_enabled(py) {
             &[
                 crate::NameId::DunderModule,

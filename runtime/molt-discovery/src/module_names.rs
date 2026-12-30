@@ -43,8 +43,6 @@ pub struct ModuleNames {
     pub callable_candidates: Vec<(SourceKey, Box<str>)>,
     /// A mixed source may need executable bodies or constant identities.
     pub needs_body_publication: bool,
-    /// Deferred bodies whose spelling may admit a complete binding transfer.
-    pub transfer_owners: Vec<SourceKey>,
     /// Every `from M import n` at any scope, except star imports: the read
     /// relation a provider's private names need from their importers.
     pub imported_names: BTreeSet<ImportedName>,
@@ -144,13 +142,16 @@ pub fn module_names(tree: &Tree, target: TargetMinor) -> Option<ModuleNames> {
 
 pub(crate) fn from_symbols(tree: &Tree, table: &SymbolTable) -> ModuleNames {
     let mut universe: BTreeSet<Box<str>> = BTreeSet::new();
-    universe.extend(table.entry(SymbolTable::TOP).names().map(Box::from));
+    universe.extend(
+        table
+            .symbol_scopes(SymbolTable::TOP)
+            .map(|(name, _)| Box::from(name)),
+    );
     let mut pending: Vec<usize> = table.children(SymbolTable::TOP).to_vec();
     while let Some(child) = pending.pop() {
-        let entry = table.entry(child);
         universe.extend(
-            entry
-                .symbol_scopes()
+            table
+                .symbol_scopes(child)
                 .filter_map(|(name, scope)| {
                     matches!(scope, Some(Scope::GlobalImplicit | Scope::GlobalExplicit))
                         .then_some(name)
@@ -168,7 +169,6 @@ pub(crate) fn from_symbols(tree: &Tree, table: &SymbolTable) -> ModuleNames {
     let mut isolate_spawn_line: Option<u32> = None;
     let mut has_star_import = false;
     let mut needs_body_publication = false;
-    let mut transfer_owners = Vec::new();
     let mut imported_names = BTreeSet::new();
     for node in tree.walk(Tree::ROOT) {
         let callable = matches!(
@@ -184,11 +184,6 @@ pub(crate) fn from_symbols(tree: &Tree, table: &SymbolTable) -> ModuleNames {
                         ..
                     }
             );
-        if (callable || matches!(tree.node(node), Node::GeneratorExp { .. }))
-            && crate::closed_world::program::owner_transfer_kind(tree, node).is_some()
-        {
-            transfer_owners.push(tree.source_key(node));
-        }
         match tree.node(node) {
             Node::ImportFrom {
                 module,
@@ -232,14 +227,13 @@ pub(crate) fn from_symbols(tree: &Tree, table: &SymbolTable) -> ModuleNames {
             _ => {}
         }
     }
-    let top = table.entry(SymbolTable::TOP);
     let namespaces: BTreeSet<&str> = table
         .children(SymbolTable::TOP)
         .iter()
         .map(|&child| table.entry(child).name())
         .collect();
-    let initializer_bindings = top
-        .declarations_with_flags()
+    let initializer_bindings = table
+        .declarations_with_flags(SymbolTable::TOP)
         .filter_map(|(name, flags)| {
             (flags & (DEF_LOCAL | DEF_IMPORT) != 0 || namespaces.contains(name)).then_some(name)
         })
@@ -247,7 +241,6 @@ pub(crate) fn from_symbols(tree: &Tree, table: &SymbolTable) -> ModuleNames {
         .collect();
     ModuleNames {
         needs_body_publication,
-        transfer_owners,
         imported_names,
         universe,
         initializer_bindings,

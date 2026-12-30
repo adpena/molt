@@ -83,7 +83,7 @@ pub(crate) struct DaemonResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) link_prepare: Option<super::super::schema_generated::LinkPrepareResponse>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) owner_scans: Option<super::super::schema_generated::OwnerScansResponse>,
+    pub(crate) import_inventory: Option<super::super::schema_generated::ImportInventoryResponse>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) syntax_facts: Option<super::super::schema_generated::SyntaxFactsResponse>,
 }

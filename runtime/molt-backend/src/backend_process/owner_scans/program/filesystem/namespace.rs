@@ -2,18 +2,20 @@
 //! scan answers through the same policy reads as a changed source input.
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::super::{CallbackWritable, reached_bodies, source_key};
+use super::super::{CallbackWritable, Input, reached_bodies, source_key};
 use super::{
-    AdmittedSource, DiscoveryStage, ModuleId, ModuleName, SettledProgram, SupportRole, wire,
+    DiscoveryStage, ModuleId, ModuleName, ProgramLeafKind, SettledProgram, SourceAdmission,
+    SupportRole, inputs, wire,
 };
+use molt_codegen_abi::{CompletionStep, RuntimeRoot};
 use molt_discovery::SourceKey;
 use molt_discovery::catalog_generated::{
     BUILTINS_MODULE_NAME, CANONICAL_IMPORT_MODULES, DemandPhase,
 };
 use molt_discovery::closed_world::program::{MappingOwner, MappingWrite, ReceiverFacts};
 use molt_discovery::namespace_graph::{
-    GraphWrites, ImportKey, ImportRedirects, ImportWriter, NamespacePremise, PremiseInputs, Writer,
-    canonical_member_writes_of,
+    ForeignWrites, GraphWrites, ImportKey, ImportRedirects, ImportWriter, NamespacePremise,
+    PremiseInputs, Writer, canonical_member_writes_of,
 };
 use molt_discovery::namespace_summary::{StringBound, WriteConstruct, WriteRow, WriteSite};
 use molt_discovery::string_set::SetPremises;
@@ -40,18 +42,25 @@ pub(super) struct ReachedWrites {
 
 impl ReachedWrites {
     /// Only a reached import operation or mutation outside its own
-    /// implementation roots the target import machinery.
-    pub(super) fn needs_machinery(
+    /// implementation, or a reached namespace package, roots the target
+    /// import machinery. The spec of a namespace package holds the
+    /// machinery's own path class.
+    pub(super) fn needs_machinery<'a>(
         &self,
         answer: &SettledProgram,
-        sources: &BTreeMap<String, AdmittedSource>,
+        mut sources: impl Iterator<Item = &'a Input>,
         implementation: &[ModuleName],
     ) -> bool {
         let imports = |module, name| {
             canonical_member_writes_of(module, name)
                 .intersects(PythonMember::BUILTINS_IMPORT.mask())
         };
-        self.mappings.iter().any(|row| {
+        answer.reached_providers().any(|(_, _, provider)| {
+            matches!(
+                provider,
+                SourceAdmission::Leaf(_, ProgramLeafKind::Namespace)
+            )
+        }) || self.mappings.iter().any(|row| {
             matches!(row.target, MappingOwner::Builtins)
                 && match row
                     .key
@@ -64,11 +73,10 @@ impl ReachedWrites {
                         .any(|name| imports(Some(BUILTINS_MODULE_NAME), Some(name))),
                     None => imports(Some(BUILTINS_MODULE_NAME), None),
                 }
-        }) || sources.values().any(|source| {
-            let input = &source.input;
+        }) || sources.any(|input| {
             if implementation
                 .iter()
-                .any(|name| name.as_str() == input.name)
+                .any(|name| name.as_str() == input.name())
             {
                 return false;
             }
@@ -126,7 +134,7 @@ impl ReachedWrites {
 /// A certified import bypasses its handlers, including their type tests.
 /// A wider premise can revoke that certificate on the next solve. Only
 /// dormant writes may be excluded, so a later proof never erases history.
-fn bypassed(input: &super::super::Input, operation: Option<molt_discovery::NodeId>) -> bool {
+fn bypassed(input: &Input, operation: Option<molt_discovery::NodeId>) -> bool {
     let approved = input.callback.successful_imports();
     if approved.is_empty() {
         return false;
@@ -169,9 +177,8 @@ pub(super) fn close(
         // The stage's slots only grow, so they name every module a reached
         // site came from. This call owns the inverse map: one entry per
         // admitted slot, dropped when the call returns.
-        let slots: BTreeMap<ModuleId, &str> = sources
-            .values()
-            .map(|source| (source.input.id, source.input.name.as_str()))
+        let slots: BTreeMap<ModuleId, &str> = inputs(sources, &stage.texts.inputs)
+            .map(|input| (input.id, input.name()))
             .collect();
         for mutation in &reached.mappings {
             let writer = *slots
@@ -211,8 +218,7 @@ pub(super) fn close(
                 writes.add((writer, &mutation.writer), &row, resolve);
             }
         }
-        for source in sources.values() {
-            let input = &source.input;
+        for input in inputs(sources, &stage.texts.inputs) {
             let rows = &input.namespace.foreign_writes;
             if rows.is_empty() {
                 continue;
@@ -274,12 +280,12 @@ pub(super) fn close(
                 if matches!(reach, Reach::Dormant) {
                     continue;
                 }
-                writes.add((&input.name, &input.id), row, resolve);
+                writes.add((input.name(), &input.id), row, resolve);
                 if let Reach::WritableEscape(names) = reach {
                     for name in names.iter() {
                         let shadow = WriteRow {
                             module: if matches!(row.construct, WriteConstruct::OwnModuleEscape) {
-                                Some(input.name.as_str().into())
+                                Some(input.name().into())
                             } else {
                                 row.module.clone()
                             },
@@ -289,9 +295,41 @@ pub(super) fn close(
                             name_premises: None,
                             ..row.clone()
                         };
-                        writes.add((&input.name, &input.id), &shadow, resolve);
+                        writes.add((input.name(), &input.id), &shadow, resolve);
                     }
                 }
+            }
+        }
+    }
+    if let Some(program) = answer {
+        for root in RuntimeRoot::COMPLETED {
+            let Some(writer) = sources
+                .get(root.name())
+                .map(|source| &source.input)
+                .filter(|input| program.demand().modules.contains_key(&input.id))
+            else {
+                continue;
+            };
+            for step in root.completion() {
+                let CompletionStep::Store { name, into } = *step else {
+                    continue;
+                };
+                let row = WriteRow {
+                    module: Some(into.name().into()),
+                    name: Some(name.as_str().into()),
+                    line: 1,
+                    operation: None,
+                    stores_boolean: false,
+                    site: None,
+                    construct: WriteConstruct::Attribute,
+                    source_owner: None,
+                    key_bound: None,
+                    key_source: None,
+                    initialized: Vec::new(),
+                    borrowed_if: Vec::new(),
+                    name_premises: None,
+                };
+                writes.add((writer.name(), &writer.id), &row, resolve);
             }
         }
     }
@@ -375,8 +413,15 @@ pub(super) fn close(
     let mut readers = Vec::new();
     let mut changed = false;
     let mut redirects = writes.redirects().clone();
-    for (name, source) in &mut stage.sources {
-        let input = std::sync::Arc::get_mut(&mut source.input)
+    let held = stage
+        .sources
+        .values_mut()
+        .map(|source| &mut source.input)
+        .chain(stage.texts.inputs.values_mut());
+    for input in held {
+        let name = input.name().to_owned();
+        let name = &name;
+        let input = std::sync::Arc::get_mut(input)
             .ok_or("initializer still holds a filesystem policy during settlement")?;
         let id = input.id;
         let mut premise = writes.premise(
@@ -412,7 +457,7 @@ pub(super) fn close(
             changed = true;
             input.callback = CallbackWritable::from_spelled_premise(
                 &input.source.table().names,
-                input.premise.foreign_writes.as_deref(),
+                input.premise.foreign_writes.names(),
                 None,
                 input.namespace.own_writes.as_deref(),
             )
@@ -459,9 +504,23 @@ pub(super) fn wire_premise(
     receivers: Option<&ReceiverFacts>,
 ) -> wire::ProgramNamespacePremise {
     let writer = |writer: &Option<Writer>| writer.as_ref().map(ToString::to_string);
+    let (foreign_writer, escape_writes) = match &premise.foreign_writes {
+        ForeignWrites::Open(site) => (site.as_ref().map(ToString::to_string), Vec::new()),
+        ForeignWrites::Named { escaped, .. } => (
+            None,
+            escaped
+                .iter()
+                .map(|(name, site)| wire::ProgramNamedWriter {
+                    name: name.to_string(),
+                    writer: site.to_string(),
+                })
+                .collect(),
+        ),
+    };
     wire::ProgramNamespacePremise {
-        foreign_writes: premise.foreign_writes.as_deref().map(wire_names),
-        foreign_writer: writer(&premise.foreign_writer),
+        foreign_writes: premise.foreign_writes.names().map(wire_names),
+        foreign_writer,
+        escape_writes,
         member_writes: premise.member_writes.0.to_vec(),
         entry_member_writes: premise.entry_member_writes.0.to_vec(),
         noncanonical_imports: premise.noncanonical_imports.clone(),
@@ -471,14 +530,6 @@ pub(super) fn wire_premise(
             .map(|keys| keys.iter().map(|&key| source_key(key)).collect()),
         namespace_reflected: premise.namespace_reflected,
         code_rebinding: premise.code_rebinding,
-        escape_writes: premise
-            .escape_writes
-            .iter()
-            .map(|(name, site)| wire::ProgramNamedWriter {
-                name: name.to_string(),
-                writer: site.to_string(),
-            })
-            .collect(),
         instance_class_writer: writer(&premise.instance_class_writer),
         frame_locals_writer: writer(&premise.frame_locals_writer),
         cell_writer: writer(&premise.cell_writer),

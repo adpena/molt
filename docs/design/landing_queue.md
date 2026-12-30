@@ -204,6 +204,16 @@ A queued landing starts the postsubmit runner, and since HF-937 a fast landing
 does too, after its push is confirmed (`molt_dev_queue._start_postsubmit`): main
 took hundreds of fast landings while postsubmit last ran on 2026-11-16.
 
+A custody hold outlives its writer. A publication and `queue status`
+both check whether the hold still blocks work. A farm hold requires a
+cancelled, collected or vanished run and an observed release of the
+collector lease. A guard hold requires a fresh check of sandbox readers.
+Missing farm evidence keeps the hold. Two liveness probes can share a
+read lock. Only an exclusive writer can clear the hold, after checking
+again. If custody clears while a writer is finishing, the writer checks
+for a missed publication after releasing the lock. Closure permits
+another attempt and says nothing about its verdict.
+
 Each postsubmit start also requests the instruction signal for main's head
 (`_request_instruction_signal`, HF-222 F1): a detached, single-flight worker
 counts the tip on the Intel Mac mini and writes its verdict to the
@@ -366,7 +376,8 @@ the comparison undecided.
 The comparator checks recorded passes, including pytest cases and
 differential programs. For direct `cargo test` gates the closed libtest summaries
 and case rows identify passes and failures by command, cell and test path.
-Removing or ignoring a passing case loses that pass. A failed case can
+Removing or ignoring a passing case loses that pass, unless a retired-test
+row proves the removal as described below. A failed case can
 remain red or pass. Timings and Cargo build output do not identify it.
 An incomplete binary or a duplicate path across binaries makes the
 comparison undecided. Target labels on stderr cannot order stdout rows.
@@ -455,12 +466,26 @@ is undecided. Over 491 gates of 2026-12-23 the rule closes 17 % of
 test time: its source is a `skip` mark set at collection by a
 deterministic authority (the slow policy, the flaky policy and the
 property suite's compile policy). With every `skipif` skip
-also closed the share is 64 %. Those conditions name the platform and the
-Python version. They close when a declared cell requirement, resolved
-once by the plugin into a `skip` mark, replaces the condition. The closed
-replay is one case of a wider rule that is not built (HF-1442): the base
-runs only the nodes its collection leaves open and reports the rest as not
-run.
+also closed the share is 64 %. That is an upper bound. Only a fixed
+requirement of a proof cell can replace a platform condition.
+
+Use `@pytest.mark.host(name, reason)` or the same mark on a parameter.
+The [collection plugin](../../src/molt/pytest_capacity_plugin.py) resolves the
+fixed host facts once. A match adds no restriction. A mismatch adds an
+unconditional skip with the original reason. The literal pytest mark
+also keeps isolated edits selectable by the test graph. Non-Windows and POSIX are separate requirements. Retain
+`skipif` for host probes, compound conditions and any stack where changing
+the order of evaluation could change an error or reason. A skip on one
+cell discharges no obligation on another.
+
+The Linux ARM64 comparison for `d4d8bc0788` spent 78.86 of 124.4 base gate
+seconds rerunning all 722 cases of `test_molt_dev.py`. The only open case
+had both a POSIX condition and the fast plan's slow exclusion. Replaying
+the same settled IDs through collection on macOS left zero open instead
+of one, with identical node IDs. This is a decision check. The saving
+requires the base to contain the declarations. HF-1442 remains open for
+running only the unresolved cases of a partial replay, with custody of
+every result and the whole collection.
 
 ARM replay 72e6b0f5 used roughly 17 minutes per build and reached only the
 fifth build before the shared deadline. Base pytest cohorts with at least
@@ -508,6 +533,36 @@ row must already exist on the base and remain unchanged. The deleting
 commit must cite its finding with a Git trailer such as `Retires: HF-1166`.
 Collection establishes absence. A changed file alone, a related test,
 a self-granted ruling or an uncited deletion leaves the obligation open.
+A Rust test of a direct `cargo test` gate leaves by the same row and the same
+citing commit. A libtest identity names no file, so the row's node is the
+source file, then the whole identity:
+`runtime/x/src/a.rs::a::tests::name`. Source and the paired run establish
+absence in place of collection. The paired candidate run reports the identity
+under no status; an ignored case is reported. The gate selects its packages by
+name with `-p`, and the row's file is in one of them, so the same path in
+another crate answers nothing and a gate that names no package retires
+nothing. The row's file holds `fn name` on the base. At the head no file in
+the tree, of any kind and in any package, defines `fn name`, and no Rust file
+the change touched has the name as a word. So a test that a `cfg`, a feature,
+a filter, a move, an `include!` or a macro call kept from running is still a
+loss. A `renamed to` row that keeps the name exempts its own file, which must
+then define the name exactly once, written as plain `fn name`; that file must
+be in a selected package and the new identity must pass. The search is by
+name, on the safe side: any other function of the same name in the tree, or
+any other use of the name in a Rust file the change touched, refuses the
+retirement. It reads text and knows no Rust string, so four rewrites pass it,
+each open on HF-1505: a macro call in an included file that is not Rust; in a
+same-name rename, the original left as a macro call in the row's own file; a
+macro that builds the test's name from parts; and a string that holds `fn /*`
+before the definition, closed by a later string that holds `*/`. The owner's
+row for that exact test is the only control there.
+Inline tests share a file with their code:
+the citing commit deletes the code and its tests together, and no other
+commit of the lane changes that file. The count rule below does not apply to
+Rust: its file is the text before the first `::`, which for a libtest
+identity is a module. A deleted Rust test that is red on the base stays
+undecided. A gate that runs Cargo through a wrapper records no test names,
+so this proof does not see its tests (HF-1505).
 The receipt records the ruling, test path and deleting commit for a red test.
 A renamed or replaced passing case needs no row (owner, 2026-12-23). The
 rule is a count. A test file answers its lost passes when, on the same cell,
@@ -859,11 +914,38 @@ checkout. The same slug and slot locks protect adoption and creation.
 Adoption requires a missing record or a moved branch containing the
 previously recorded commit. An existing live claim in the same checkout
 cannot be replaced. The dispatch still checks ledger ownership.
-The cap reads one ref listing and the
-records of existing `lane/` branches, so no index file is needed. Every
-landing's sweep retires merged `lane/` branches that carry their own
-commits. The `reference-transaction` hook for hand-made branches is not
-built.
+For each start the controller reads one coordination snapshot after
+reconciliation. Owner limits, ledger dispatch and physical slot selection
+use that snapshot. Losing a branch does not release its active claim.
+A second claim on the same ledger row names the other owner. The DAG
+decides whether disjoint work can proceed. Each landing's sweep still
+retires merged `lane/` branches carrying their own commits.
+
+With the managed hooks installed, Git checks new local branches at
+`reference-transaction prepared` while holding the ref locks. Before
+calling Git, the controller exclusively publishes a durable intent in
+`$GIT_COMMON_DIR/molt/lane-start/<slug>.creating` under both locks.
+Only the Git child receives its token. The token, base and full ref
+must match. An initial commit to the unborn HEAD of an empty repository
+needs no lane. A forced update to an existing branch, ref deletion, tags,
+fetches and detached HEADs do not consume claims. The adjacent
+`creation.log` records admission decisions. A prepared ref can still
+abort, so count completed starts from coordination records.
+
+An intent lasts until publication of the owner record or verified removal
+of the failed start's ref. `lane list --json` reports outstanding paths
+in `pending_creations`. A later admission under the slot lock removes a
+duplicate intent whose creation ID, branch, base, slot and owner match
+the published record, even if that record has since closed. An
+interrupted start without that evidence reserves its worker capacity,
+dispatch and slot. Inspect the named claim, ref, checkout and running
+processes before recovery. A malformed intent stops admission. The
+controller never discards an unmatched claim by age. The filename
+`slots.lock` belongs to the pool lock, so `slots` is reserved.
+
+This is a guard for cooperating local Git installations. Detached
+worktrees and alternative hooks paths need separate inventory. The
+`probe/` lifecycle and the creation-rate comparison are outstanding.
 Ledger row: HF-1129 (family R, owner integrator).
 Research notes with sources:
 `logs/agents/flagship-20261206/handoff-20261208/git-custody-research-20261212.md`
@@ -956,14 +1038,18 @@ or hidden ref exists. We land early, so the only unlanded work is work in
 progress. Unlanded work decays: main moves under it, and its signal
 becomes hard to tell from noise.
 
-- **Target.** Zero refs outside `refs/heads`, `refs/remotes`, `refs/tags`
-  and the queue's own `refs/molt/last-green`. Every other ref counts as
-  debt, the stash included. `queue status` reports the count; the count
-  only falls.
-- **No archive namespace.** No tool writes `refs/archive` or any other
-  hidden namespace; `tools/check_ref_namespaces.py` refuses one in tracked
-  tooling. No bundle stands in either: `lane retire` drops an unlanded tip
-  only when upstream holds its content, and refuses any other (HF-769).
+- **Target.** Primary owns only branches, remote tracking refs, tags and
+  the queue's `refs/molt/last-green`. Count other refs as debt, including
+  stashes. A receiving Linux VM also holds [transport tips](linux_vm_apparatus.md)
+  at `refs/molt/linux-vm/<name>`. Each transfer label owns one fast-forward
+  tip for the transfer's lifetime. A refused checkout must remain recoverable.
+  Retire a label against the verified tip when its transfer ends. This
+  keeps unpublished commits visible to the attribution check and creates
+  no guest development branch. Review any old `host/` branch independently.
+- **No archive namespace.** `tools/check_ref_namespaces.py` rejects
+  unowned namespaces in tracked tools. Never use a transfer tip for archival
+  storage. A bundle cannot authorize deletion. `lane retire` requires
+  evidence of integration or an admitted successor (HF-769).
 - **Exit.** LAND, DISTILL (restate the idea on today's main), RECORD (write
   the fact into its design or ledger row) or DROP (nothing unique). The ref
   goes when its exit lands. Measured staleness ranks the order:
@@ -1032,10 +1118,10 @@ Quint model, `formal/quint/molt_change_custody.qnt`, checked by
 #### Limits and creation gate
 
 - **Gate.** The `reference-transaction` hook (Git 2.28 and later) refuses
-  a new `refs/heads/*` ref unless a coordination record names that
-  branch. Git runs the hook for every ref update, once per state, so
+  a new local branch unless the managed creation intent names it,
+  apart from the initial branch of an empty repository. Git runs the hook for every ref update, once per state, so
   each commit and fetch starts it several times. The hook acts only in
-  the `preparing` state, before Git locks refs. It exits at once for
+  the `prepared` state, after Git locks refs. It exits at once for
   every other state, for names outside `refs/heads/`, and for lines with
   a nonzero old id. An all-zero old id means a new ref or a forced
   update (githooks(5)), so the hook reads that one ref to confirm it is

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from molt.input_report import BuildOutputRole
 from molt.process_environment import NameRule, ProcessEnvironmentBuilder
 
 import hashlib
@@ -1064,51 +1063,30 @@ def test_a_recording_receives_each_shared_walk_once_with_captured_tokens(
     time.sleep(0.01)
     sdk = CargoResourceRoot("c/SDKROOT", root)
 
-    class Sink:
-        def __init__(self) -> None:
-            self.files: list[tuple[str, object, object]] = []
+    from unittest.mock import call, patch
 
-        def file(self, path, token, sha256) -> None:
-            self.files.append((os.fspath(path), token, sha256))
+    from molt.build_record import InputLedger
 
-        def directory(self, path, token) -> None:
-            pass
-
-        def probe(self, path, outcome) -> None:
-            pass
-
-        def refuse(self, reason) -> None:
-            pass
-
-        def observe(self, entry) -> None:
-            pass
-
-        def build_output(self, role: BuildOutputRole, selection: object) -> None:
-            raise AssertionError("resource capture must not select a build output")
-
-        def build_products(self, products: object) -> None:
-            raise AssertionError("resource capture must not publish build products")
-
-        def build_stage(self, stage: Path) -> None:
-            raise AssertionError("resource capture must not publish a build stage")
-
-    def record(sink: Sink) -> None:
-        input_report.install_sink(sink, os.fspath(tmp_path / "workers"))
+    include = tmp_path / "include-link"
+    include.symlink_to(other, target_is_directory=True)
+    expected = call(
+        header, input_report.stat_token(header), hashlib.sha256(b"header").hexdigest()
+    )
+    for _ in range(2):
+        ledger = InputLedger(started_ns=time.time_ns())
+        input_report.install_sink(ledger, os.fspath(tmp_path / "workers"))
         try:
-            CargoResourceCustody.capture((sdk,))
-            CargoResourceCustody.capture((sdk, CargoResourceRoot("c/CPATH", other)))
+            with patch.object(ledger, "file", wraps=ledger.file) as report:
+                CargoResourceCustody.capture((sdk,))
+                CargoResourceCustody.capture(
+                    (sdk, CargoResourceRoot("c/CPATH", include))
+                )
         finally:
             input_report.remove_sink()
-
-    first, second = Sink(), Sink()
-    record(first)
-    digest = hashlib.sha256(b"header").hexdigest()
-    token = input_report.stat_token(header)
-    assert first.files.count((os.fspath(header), token, digest)) == 1, first.files
-    record(second)
-    assert second.files.count((os.fspath(header), token, digest)) == 1, (
-        "a new recording receives the reused capture again"
-    )
+        assert report.call_args_list.count(expected) == 1, report.call_args_list
+        assert ledger.probes[os.fspath(include)] == input_report.resolved_probe(include)
+        assert not ledger.build_stages and not ledger.output_selections
+        assert ledger.products is None
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows always walks exactly")

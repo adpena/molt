@@ -7,13 +7,10 @@ use std::cell::RefCell;
 struct State {
     events: Vec<u8>,
     result: u64,
-    left: u64,
-    right: u64,
     left_value: u64,
     right_value: u64,
     mutation: u64,
     raise: bool,
-    raise_getter: bool,
     stop_callable: bool,
 }
 
@@ -137,57 +134,6 @@ extern "C" fn produce(__context: u64) -> u64 {
         }
         inc_ref_bits(py, value);
         value
-    }
-}
-
-fn field_get(py: &PyToken<'_>, object: u64, field: u8) -> u64 {
-    let (value, raise) = STATE.with(|state| {
-        let mut state = state.borrow_mut();
-        let left = object == state.left;
-        state
-            .events
-            .push(if left { 10 + field } else { 20 + field });
-        (
-            if left {
-                state.left_value
-            } else {
-                state.right_value
-            },
-            state.raise_getter,
-        )
-    });
-    if raise {
-        return raise_exception::<_>(py, BuiltinExc::ValueError, "field getter sentinel");
-    }
-    inc_ref_bits(py, value);
-    value
-}
-
-extern "C" fn field_a(__context: u64, object: u64) -> u64 {
-    assert_eq!(
-        __context,
-        crate::state::molt_attached_context(),
-        "Python callback context identity"
-    );
-    let __py = unsafe { crate::PyToken::from_attached_context(__context) };
-
-    {
-        let py = __py;
-        field_get(py, object, 1)
-    }
-}
-
-extern "C" fn field_b(__context: u64, object: u64) -> u64 {
-    assert_eq!(
-        __context,
-        crate::state::molt_attached_context(),
-        "Python callback context identity"
-    );
-    let __py = unsafe { crate::PyToken::from_attached_context(__context) };
-
-    {
-        let py = __py;
-        field_get(py, object, 2)
     }
 }
 
@@ -370,161 +316,5 @@ fn enum_callable_sentinel_and_stdio_do_not_publish_after_equality_error() {
         ] {
             dec_ref_bits(py, bits);
         }
-    });
-}
-
-#[test]
-fn dataclass_equality_matches_versioned_operand_order_and_raw_result_contract() {
-    let _transaction = crate::test_support::RuntimeTestTransaction::new();
-    crate::with_gil_entry_nopanic!(py, {
-        STATE.with(|state| *state.borrow_mut() = State::default());
-        let version = *runtime_state(py).sys_version_info.lock().unwrap();
-        let probe_class = class(py, builtin_classes(py).object);
-        install(py, probe_class, b"__eq__", equal as *const (), 2);
-        let left_value = instance(py, probe_class);
-        let right_value = instance(py, probe_class);
-        let result = MoltObject::from_ptr(alloc_list(py, &[])).bits();
-        let record_class = class(py, builtin_classes(py).object);
-        let field_class = class(py, builtin_classes(py).object);
-        let tag = instance(py, field_class);
-        let tag_name = dynamic_attr_name_bits(py, b"_FIELD").unwrap();
-        attr(py, tag, b"name", tag_name);
-        dec_ref_bits(py, tag_name);
-        let mut field_pairs = Vec::new();
-        let mut owned_fields = Vec::new();
-        for (name, callback, label) in [
-            (
-                b"a".as_slice(),
-                field_a as *const (),
-                "comparison_consumer_field_a",
-            ),
-            (
-                b"b".as_slice(),
-                field_b as *const (),
-                "comparison_consumer_field_b",
-            ),
-        ] {
-            let field = instance(py, field_class);
-            let name_bits = dynamic_attr_name_bits(py, name).unwrap();
-            attr(py, field, b"name", name_bits);
-            attr(py, field, b"_field_type", tag);
-            attr(py, field, b"compare", MoltObject::from_bool(true).bits());
-            field_pairs.extend([name_bits, field]);
-            owned_fields.extend([name_bits, field]);
-            let getter = function(py, label, callback, 1);
-            let property = MoltObject::from_ptr(alloc_property_obj(
-                py,
-                getter,
-                MoltObject::none().bits(),
-                MoltObject::none().bits(),
-            ))
-            .bits();
-            attr(py, record_class, name, property);
-            dec_ref_bits(py, property);
-            dec_ref_bits(py, getter);
-        }
-        let names: Vec<u64> = field_pairs
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&[name, _]| name)
-            .collect();
-        let compare_names = MoltObject::from_ptr(alloc_tuple(py, &names)).bits();
-        let fields = MoltObject::from_ptr(alloc_dict_with_pairs(py, &field_pairs)).bits();
-        attr(py, record_class, b"__dataclass_fields__", fields);
-        // Decoration captured the names before public Field metadata changed.
-        for pair in field_pairs.as_chunks::<2>().0 {
-            attr(py, pair[1], b"compare", MoltObject::from_bool(false).bits());
-        }
-        let cleared = crate::molt_dict_clear_attached_body(py, fields);
-        dec_ref_bits(py, cleared);
-        let left = instance(py, record_class);
-        let right = instance(py, record_class);
-        STATE.with(|state| {
-            let mut state = state.borrow_mut();
-            state.left = left;
-            state.right = right;
-            state.left_value = left_value;
-            state.right_value = right_value;
-            state.result = result;
-        });
-        for minor in [12, 13, 14] {
-            *runtime_state(py).sys_version_info.lock().unwrap() =
-                Some(molt_obj_model::python_version::PythonVersionInfo {
-                    major: 3,
-                    minor,
-                    micro: 0,
-                    releaselevel: molt_obj_model::python_version::PythonReleaseLevel::Final,
-                    serial: 0,
-                });
-            STATE.with(|state| state.borrow_mut().events.clear());
-            let compared = crate::builtins::types::molt_dataclasses_eq_attached_body(
-                py,
-                left,
-                right,
-                compare_names,
-            );
-            assert_eq!(
-                compared,
-                if minor == 12 {
-                    MoltObject::from_bool(false).bits()
-                } else {
-                    result
-                }
-            );
-            let expected: &[u8] = if minor == 12 {
-                &[11, 12, 21, 22, 30]
-            } else {
-                &[11, 21, 30]
-            };
-            assert_eq!(STATE.with(|state| state.borrow().events.clone()), expected);
-            dec_ref_bits(py, compared);
-            STATE.with(|state| {
-                let mut state = state.borrow_mut();
-                state.events.clear();
-                state.raise_getter = true;
-            });
-            expect_value_error(
-                py,
-                crate::builtins::types::molt_dataclasses_eq_attached_body(
-                    py,
-                    left,
-                    right,
-                    compare_names,
-                ),
-            );
-            assert_eq!(STATE.with(|state| state.borrow().events.clone()), [11]);
-            STATE.with(|state| state.borrow_mut().raise_getter = false);
-        }
-        let declined = crate::builtins::types::molt_dataclasses_eq_attached_body(
-            py,
-            left,
-            left_value,
-            compare_names,
-        );
-        assert!(crate::builtins::methods::is_not_implemented_bits(
-            py, declined
-        ));
-        dec_ref_bits(py, declined);
-        *runtime_state(py).sys_version_info.lock().unwrap() = version;
-        for bits in owned_fields {
-            dec_ref_bits(py, bits);
-        }
-        for bits in [
-            right,
-            left,
-            compare_names,
-            fields,
-            tag,
-            field_class,
-            record_class,
-            result,
-            right_value,
-            left_value,
-            probe_class,
-        ] {
-            dec_ref_bits(py, bits);
-        }
-        assert!(!exception_pending(py));
     });
 }

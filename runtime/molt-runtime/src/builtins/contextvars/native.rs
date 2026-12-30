@@ -255,7 +255,18 @@ pub(crate) fn context_class(py: &PyToken<'_>) -> u64 {
         layout::<Context>(ObjectShapeId::Context, true),
         &methods,
         &[],
-        |_, dict| put(py, dict, NameId::DunderHash.owned_bits(py), none()),
+        |class, dict| {
+            use molt_cpython_abi::hooks::NativeProtocolSlot as P;
+            if let Some(class) = obj_from_bits(class).as_ptr() {
+                unsafe {
+                    crate::object::class_storage::class_declare_native_protocols(
+                        class,
+                        &[P::SequenceContains, P::MappingLength, P::MappingSubscript],
+                    );
+                }
+            }
+            put(py, dict, NameId::DunderHash.owned_bits(py), none())
+        },
     )
 }
 pub(crate) fn variable_class(py: &PyToken<'_>) -> u64 {
@@ -587,13 +598,8 @@ pub(crate) fn molt_contextvars_new_attached_body(
     crate::with_attached_entry_nopanic!(_py, py, {
         let declaring = context_class(py);
         if declaring == 0
-            || crate::builtins::type_ops::native_constructor_receiver(
-                py,
-                declaring,
-                Some(class),
-                "Context",
-            )
-            .is_none()
+            || crate::builtins::type_ops::native_constructor_receiver(py, declaring, Some(class))
+                .is_none()
         {
             return none();
         }
@@ -621,13 +627,8 @@ fn unconstructible(
     refusal: Refusal,
 ) -> u64 {
     if declaring == 0
-        || crate::builtins::type_ops::native_constructor_receiver(
-            py,
-            declaring,
-            Some(receiver),
-            label,
-        )
-        .is_none()
+        || crate::builtins::type_ops::native_constructor_receiver(py, declaring, Some(receiver))
+            .is_none()
     {
         return none();
     }
@@ -735,13 +736,8 @@ pub(crate) fn molt_contextvars_var_new_attached_body(
     crate::with_attached_entry_nopanic!(_py, py, {
         let declaring = variable_class(py);
         if declaring == 0
-            || crate::builtins::type_ops::native_constructor_receiver(
-                py,
-                declaring,
-                Some(class),
-                "ContextVar",
-            )
-            .is_none()
+            || crate::builtins::type_ops::native_constructor_receiver(py, declaring, Some(class))
+                .is_none()
         {
             return none();
         }

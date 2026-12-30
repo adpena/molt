@@ -1000,18 +1000,18 @@ fn iter_impl(py: &PyToken<'_>, iter_bits: u64, builtin_only: bool) -> u64 {
                         return MoltObject::from_ptr(iter_ptr).bits();
                     }
                 }
-                if !builtin_only
-                    && let Some(call_bits) = match crate::builtins::attr::lookup_special_method(
-                        _py,
-                        iter_bits,
-                        crate::NameId::DunderIter,
-                    )
-                    .into_result()
-                    {
-                        Ok(value) => value,
+                use crate::builtins::attr::{DescriptorCallPolicy, SlotMethod, lookup_slot_method};
+                let name = crate::NameId::DunderIter;
+                let policy = DescriptorCallPolicy::of_slot(name);
+                let declared = if builtin_only {
+                    SlotMethod::Undeclared
+                } else {
+                    match lookup_slot_method(_py, iter_bits, name, policy) {
+                        Ok(method) => method,
                         Err(()) => return MoltObject::none().bits(),
                     }
-                {
+                };
+                if let SlotMethod::Found(call_bits) = declared {
                     let res = call_callable0(_py, call_bits);
                     dec_ref_bits(_py, call_bits);
                     if exception_pending(_py) {
@@ -1041,10 +1041,10 @@ fn iter_impl(py: &PyToken<'_>, iter_bits: u64, builtin_only: bool) -> u64 {
                     return res;
                 }
                 if !builtin_only
-                    && match crate::builtins::attr::has_special_method(
+                    && match reads_as_sequence(
                         _py,
                         iter_bits,
-                        crate::NameId::DunderGetitem,
+                        matches!(declared, SlotMethod::Absent),
                     ) {
                         Ok(present) => present,
                         Err(()) => return MoltObject::none().bits(),
@@ -1073,6 +1073,42 @@ fn iter_impl(py: &PyToken<'_>, iter_bits: u64, builtin_only: bool) -> u64 {
         }
         MoltObject::none().bits()
     })
+}
+
+/// Whether an object that gave no iterator is read by index. `slot_tp_iter`
+/// takes any `__getitem__` that binds when the class has an `__iter__` that is
+/// absent on the object. A class without `__iter__` needs the sequence slot.
+fn reads_as_sequence(py: &PyToken<'_>, receiver: u64, iter_absent: bool) -> Result<bool, ()> {
+    if iter_absent {
+        let method = unsafe {
+            crate::builtins::attr::lookup_special_method(py, receiver, crate::NameId::DunderGetitem)
+        };
+        return Ok(match method.into_result() {
+            Ok(Some(method)) => {
+                dec_ref_bits(py, method);
+                // `PySeqIter_New` refuses a dict subclass.
+                if crate::object::ops::sequence_check_bits(py, receiver) == 0 {
+                    raise_exception::<()>(
+                        py,
+                        BuiltinExc::SystemError,
+                        "bad argument to internal function",
+                    );
+                    return Err(());
+                }
+                true
+            }
+            Ok(None) => false,
+            Err(()) => {
+                crate::clear_exception(py);
+                false
+            }
+        });
+    }
+    let sequence = crate::object::ops::sequence_check_bits(py, receiver) != 0;
+    if exception_pending(py) {
+        return Err(());
+    }
+    Ok(sequence)
 }
 
 pub(super) fn iter_checked(_py: &PyToken<'_>, iter_bits: u64) -> u64 {
@@ -2527,7 +2563,7 @@ unsafe fn reversed_target_next(
                 if idx == 0 {
                     return Ok(None);
                 }
-                let (next_idx, code) = super::ops_string::wtf8_step(bytes, idx, true)
+                let (next_idx, code) = molt_obj_model::text_storage::step(bytes, idx, true)
                     .expect("nonempty Python string prefix");
                 let out_ptr = super::builders::alloc_character(py, code);
                 if out_ptr.is_null() {
@@ -2682,7 +2718,7 @@ unsafe fn sequence_iterator_next(py: &PyToken<'_>, ptr: *mut u8) -> IterationRes
                 if idx >= bytes.len() {
                     return sequence_iterator_finish(py, ptr);
                 }
-                let (next_idx, code) = super::ops_string::wtf8_step(bytes, idx, false)
+                let (next_idx, code) = molt_obj_model::text_storage::step(bytes, idx, false)
                     .expect("nonempty Python string suffix");
                 // CPython unicodeiter_next consumes the code point before
                 // allocating its one-character result, even on failure.
@@ -2802,7 +2838,9 @@ unsafe fn sequence_iterator_next(py: &PyToken<'_>, ptr: *mut u8) -> IterationRes
                     Ok(SpecialIterationStep::Missing) => {
                         let message = format!(
                             "'{}' object is not subscriptable",
-                            type_name(py, obj_from_bits(target_bits))
+                            crate::builtins::classes::c_message_name(
+                                type_name(py, obj_from_bits(target_bits)).as_bytes()
+                            )
                         );
                         raise_exception::<()>(py, BuiltinExc::TypeError, &message);
                         Err(())

@@ -614,6 +614,7 @@ pub(crate) use crate::async_rt::{
 };
 pub use crate::builtins::abc::*;
 pub use crate::builtins::array_mod::*;
+pub use crate::builtins::ast_nodes::{molt_ast_is_abstract, molt_ast_node_types};
 pub use crate::builtins::atexit::*;
 pub(crate) use crate::builtins::attr::{
     AttributeLookup, attr_error, attr_error_with_message, attr_error_with_obj,
@@ -700,7 +701,6 @@ pub use crate::builtins::json::*;
 #[cfg(all(feature = "stdlib_compression", target_arch = "wasm32"))]
 pub use crate::builtins::lzma::*;
 pub(crate) use crate::builtins::methods::*;
-pub use crate::builtins::module_table::molt_module_initialization_spec;
 pub use crate::builtins::modules::*;
 pub use crate::builtins::namespace_slots::{
     molt_global_slot_base, molt_global_slot_set, molt_static_cells_bind,
@@ -734,7 +734,7 @@ pub use crate::builtins::sqlite3::*;
 pub use crate::builtins::ssl::*;
 pub use crate::builtins::string_ext::*;
 pub(crate) use crate::builtins::strings::{
-    bytes_count_impl, bytes_find_impl, bytes_rfind_impl, bytes_strip_range, replace_bytes_impl,
+    bytes_count_impl, bytes_find_impl, bytes_rfind_impl, bytes_strip_range,
     replace_bytes_impl_limit, replace_string_impl, rsplit_bytes_whitespace_to_list_maxsplit,
     rsplit_string_whitespace_to_list_maxsplit, split_bytes_to_list_maxsplit,
     split_bytes_whitespace_to_list_maxsplit, split_string_bytes_to_list_maxsplit,

@@ -806,27 +806,15 @@ fn validate_representation_fields(op: &OpIR) -> Result<(), String> {
     if op.cold().release_plan.is_some() && op.kind != crate::OpKind::ObjectNewBound {
         return Err(format!("op `{}` cannot carry release_plan", op.kind));
     }
-    // A typed callee belongs only to a function reference and replaces its
-    // spelling (HF-847 slice 1, I2): after decode no op carries both.
-    match (op.function_reference_role(), op.callee) {
-        (crate::FunctionReferenceRole::None, Some(_)) => {
-            return Err(format!("op `{}` cannot carry a callee", op.kind));
-        }
-        (_, Some(_)) if op.s_value.is_some() => {
-            return Err(format!(
-                "op `{}` carries both a callee and the symbol `s_value`",
-                op.kind
-            ));
-        }
-        // A required reference names its function, by callee or by symbol
-        // (HF-874): a call with no target must fail admission, not panic in
-        // a backend's function compiler.
-        (crate::FunctionReferenceRole::Required, None)
-            if op.s_value.as_deref().is_none_or(str::is_empty) =>
-        {
-            return Err(format!("op `{}` names no function to reference", op.kind));
-        }
-        _ => {}
+    // A required reference has either an admitted callee or a symbol (HF-874).
+    if op
+        .checked_callee()
+        .map_err(|why| format!("op `{}` {why}", op.kind))?
+        .is_none()
+        && op.function_reference_role() == crate::FunctionReferenceRole::Required
+        && op.s_value.as_deref().is_none_or(str::is_empty)
+    {
+        return Err(format!("op `{}` names no function to reference", op.kind));
     }
     if op.bce_safe == Some(true) && !BCE_SAFE_KINDS.contains(&op.kind) {
         return Err(format!("op `{}` cannot carry bce_safe", op.kind));

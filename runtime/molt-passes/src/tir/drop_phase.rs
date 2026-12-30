@@ -200,7 +200,7 @@ pub struct FinalizationCache<'a> {
     archive_wire_budget: usize,
     archive_source_rows: usize,
     dump_rewritten_function: Option<String>,
-    archive_bodies: BTreeMap<FunctionId, ArchiveTerminalBody>,
+    pins: ArchiveBodyPins,
 }
 
 /// Symbolic references and storage affinities consumed by application
@@ -242,10 +242,60 @@ struct ArchiveBodyHeader<Name> {
     literal_cells: Vec<Name>,
 }
 
+/// A restored wire stands in for a CFG. A fresh publication can still
+/// fall back to its finalized CFG until native projection takes the rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminalWireOrigin {
+    Restored,
+    Published,
+}
+
+#[derive(Default)]
+struct ArchiveBodyPins {
+    bodies: BTreeMap<FunctionId, ArchiveTerminalBody>,
+    published: Vec<FunctionId>,
+    published_bytes: usize,
+    restored_bytes: usize,
+}
+
+impl ArchiveBodyPins {
+    fn remaining(&self, budget: usize, origin: TerminalWireOrigin) -> usize {
+        let available = budget - self.restored_bytes;
+        match origin {
+            TerminalWireOrigin::Restored => available,
+            TerminalWireOrigin::Published => available - self.published_bytes,
+        }
+    }
+
+    fn retain(&mut self, owner: FunctionId, body: ArchiveTerminalBody, budget: usize) {
+        let charge = body.record.allocation_bytes();
+        assert!(charge <= self.remaining(budget, body.origin));
+        match body.origin {
+            TerminalWireOrigin::Published => {
+                self.published.push(owner);
+                self.published_bytes += charge;
+            }
+            TerminalWireOrigin::Restored => {
+                self.restored_bytes += charge;
+                while self.published_bytes > budget - self.restored_bytes {
+                    let id = self.published.pop().expect("charged publication");
+                    let released = self.bodies.remove(&id).expect("live publication");
+                    self.published_bytes -= released.record.allocation_bytes();
+                }
+            }
+        }
+        assert!(
+            self.bodies.insert(owner, body).is_none(),
+            "duplicate terminal owner"
+        );
+    }
+}
+
 /// A terminal body retained under its admitted call and release answers. The
 /// archive can use its current symbolic dependencies without decoding the CFG.
 #[derive(Debug)]
 pub struct ArchiveTerminalBody {
+    origin: TerminalWireOrigin,
     record: CachedArtifact,
     wire_start: usize,
     operations: usize,
@@ -255,6 +305,17 @@ pub struct ArchiveTerminalBody {
 }
 
 impl ArchiveTerminalBody {
+    pub fn origin(&self) -> TerminalWireOrigin {
+        self.origin
+    }
+
+    fn references_source_rows(&self, rows: usize) -> bool {
+        self.dependencies
+            .references
+            .iter()
+            .all(|id| id.index() < rows)
+    }
+
     pub fn operations(&self) -> usize {
         self.operations
     }
@@ -311,6 +372,7 @@ impl ArchiveTerminalBody {
 
     fn read(
         record: &CachedArtifact,
+        origin: TerminalWireOrigin,
         resolve: impl Fn(&str) -> Option<FunctionId>,
     ) -> Option<(bool, Self)> {
         // CompilationCache verifies the full record's checksum before the header
@@ -318,8 +380,11 @@ impl ArchiveTerminalBody {
         let payload = record.strip_prefix(ARCHIVE_BODY_CACHE_MAGIC)?;
         let (size, payload) = payload.split_first_chunk::<4>()?;
         let (header, wire) = payload.split_at_checked(u32::from_be_bytes(*size) as usize)?;
+        // Pinned leaves can bypass decoding entirely. Refuse a stale inner
+        // format here, while it is still a cache miss and can be recomputed.
+        let payload = wire.strip_prefix(super::serialize::TIR_FUNCTION_CACHE_MAGIC)?;
         let header: ArchiveBodyHeader<&str> = rmp_serde::from_slice(header).ok()?;
-        if header.operations == 0 || header.operations > wire.len() {
+        if header.operations == 0 || header.operations > payload.len() {
             return None;
         }
         let bind = |names: Vec<&str>| {
@@ -339,6 +404,7 @@ impl ArchiveTerminalBody {
         Some((
             header.changed,
             Self {
+                origin,
                 record: record.clone(),
                 wire_start: record.len() - wire.len(),
                 operations: header.operations,
@@ -424,7 +490,7 @@ impl<'a> FinalizationCache<'a> {
             archive_wire_budget,
             archive_source_rows: 0,
             dump_rewritten_function,
-            archive_bodies: BTreeMap::new(),
+            pins: ArchiveBodyPins::default(),
         }
     }
 
@@ -439,11 +505,20 @@ impl<'a> FinalizationCache<'a> {
     }
 
     pub fn take_archive_bodies(&mut self) -> BTreeMap<FunctionId, ArchiveTerminalBody> {
-        std::mem::take(&mut self.archive_bodies)
+        std::mem::take(&mut self.pins).bodies
     }
 
     pub fn set_archive_source_rows(&mut self, rows: usize) {
         self.archive_source_rows = rows;
+    }
+
+    pub(super) fn local_summary(&self, id: FunctionId) -> Option<&LocalFunctionSummary> {
+        self.archive_inputs
+            .as_ref()?
+            .get(&id)?
+            .as_ref()?
+            .summary
+            .as_ref()
     }
 
     pub(in crate::tir) fn take_local_summary(
@@ -471,13 +546,16 @@ impl<'a> FinalizationCache<'a> {
                 .unwrap_or_else(|error| panic!("final TIR input serialization: {error}"))
         };
         if let Some(inputs) = self.archive_inputs.as_ref() {
-            let digest = if let Some(Some(answer)) = inputs.get(&id) {
+            if let Some(Some(answer)) = inputs.get(&id) {
                 debug_assert_eq!(answer.digest, LocalTirAnswer::of_wire(&encode()).digest);
-                answer.digest
+                key.precomputed_digest_field(b"preterminal-body", &answer.digest);
             } else {
-                LocalTirAnswer::of_wire(&encode()).digest
-            };
-            key.precomputed_digest_field(b"preterminal-body", &digest);
+                key.digest_field(b"preterminal-body", |out| {
+                    super::serialize::write_tir_function(func, table, out)
+                        .map_err(|error| error.to_string())
+                })
+                .unwrap_or_else(|error| panic!("final TIR input serialization: {error}"));
+            }
         } else {
             key.field(b"preterminal-body", &encode());
         }
@@ -498,20 +576,18 @@ impl<'a> FinalizationCache<'a> {
         admit_terminal_drops(func);
         let key = self.key(owner, func, table, calls);
         let mut refused_archive_record = false;
+        let may_keep_wire = self
+            .archive_inputs
+            .as_ref()
+            .is_some_and(|inputs| inputs.contains_key(&owner))
+            && calls.has_observed_call_abis()
+            && self.dump_rewritten_function.as_deref() != Some(func.name.as_str());
+        let resolve = |symbol: &str| symbol_ids.get(symbol).copied();
         if let Some(bytes) = self.store.get(&key) {
             let mut archived =
-                ArchiveTerminalBody::read(&bytes, |symbol| symbol_ids.get(symbol).copied());
-            let may_keep_wire = bytes.allocation_bytes() <= self.archive_wire_budget
-                && calls.has_observed_call_abis()
-                && self.dump_rewritten_function.as_deref() != Some(func.name.as_str())
-                && self
-                    .archive_inputs
-                    .as_ref()
-                    .is_some_and(|inputs| inputs.contains_key(&owner));
+                ArchiveTerminalBody::read(&bytes, TerminalWireOrigin::Restored, resolve);
             let restore = |body: &[u8]| {
-                let restored = super::serialize::deserialize_tir_function(body, &|symbol| {
-                    symbol_ids.get(symbol).copied()
-                })?;
+                let restored = super::serialize::deserialize_tir_function(body, &resolve)?;
                 assert_eq!(
                     restored.name, func.name,
                     "final TIR cache function identity"
@@ -531,12 +607,13 @@ impl<'a> FinalizationCache<'a> {
                 Some(restored)
             };
             if may_keep_wire
-                && archived.as_ref().is_some_and(|(_, body)| {
-                    body.dependencies
-                        .references
-                        .iter()
-                        .all(|id| id.index() < self.archive_source_rows)
-                })
+                && bytes.allocation_bytes()
+                    <= self
+                        .pins
+                        .remaining(self.archive_wire_budget, TerminalWireOrigin::Restored)
+                && archived
+                    .as_ref()
+                    .is_some_and(|(_, body)| body.references_source_rows(self.archive_source_rows))
                 && let Some((changed, body)) = archived.take()
             {
                 #[cfg(debug_assertions)]
@@ -551,8 +628,7 @@ impl<'a> FinalizationCache<'a> {
                     debug_assert_eq!(callback_free_leaf(&verified), body.callback_free);
                     debug_assert_eq!(terminal_wire_digest(body.wire()), body.wire_digest());
                 }
-                self.archive_wire_budget -= bytes.allocation_bytes();
-                self.archive_bodies.insert(owner, body);
+                self.pins.retain(owner, body, self.archive_wire_budget);
                 return changed;
             }
             let terminal = if let Some((changed, leaf)) = &archived {
@@ -577,10 +653,10 @@ impl<'a> FinalizationCache<'a> {
             // without owning the other request's record.
             return changed;
         }
-        let wire = super::serialize::serialize_tir_function(func, table)
-            .unwrap_or_else(|error| panic!("final TIR output serialization: {error}"));
         let bytes = if self.archive_inputs.is_some() && super::verify::verify_function(func).is_ok()
         {
+            let wire = super::serialize::serialize_tir_function(func, table)
+                .unwrap_or_else(|error| panic!("final TIR output serialization: {error}"));
             ArchiveTerminalBody::encode(
                 func,
                 changed,
@@ -591,11 +667,27 @@ impl<'a> FinalizationCache<'a> {
         } else {
             let mut bytes = Vec::from(FINAL_TIR_CACHE_MAGIC);
             bytes.push(u8::from(changed));
-            bytes.extend_from_slice(&wire);
+            super::serialize::write_tir_function(func, table, &mut bytes)
+                .unwrap_or_else(|error| panic!("final TIR output serialization: {error}"));
             bytes
         };
-        if let Err(error) = self.store.put(&key, &bytes) {
-            match error {
+        match self.store.put_owned(&key, bytes) {
+            Ok(Some(record))
+                if may_keep_wire
+                    && record.allocation_bytes()
+                        <= self
+                            .pins
+                            .remaining(self.archive_wire_budget, TerminalWireOrigin::Published) =>
+            {
+                if let Some((_, body)) =
+                    ArchiveTerminalBody::read(&record, TerminalWireOrigin::Published, resolve)
+                    && body.references_source_rows(self.archive_source_rows)
+                {
+                    self.pins.retain(owner, body, self.archive_wire_budget);
+                }
+            }
+            Ok(_) => {}
+            Err(error) => match error {
                 super::cache::CompilationCacheWriteError::Integrity(error) => {
                     panic!(
                         "persistent final TIR cache rejected '{}': {error}",
@@ -608,7 +700,7 @@ impl<'a> FinalizationCache<'a> {
                         func.name
                     );
                 }
-            }
+            },
         }
         changed
     }
@@ -1351,7 +1443,7 @@ pub(super) fn finalize_document_observed<'a>(
                 && targets.contains(*id)
                 && cache
                     .as_deref()
-                    .and_then(|cache| cache.archive_bodies.get(id))
+                    .and_then(|cache| cache.pins.bodies.get(id))
                     .map_or_else(|| callback_free_leaf(func), |leaf| leaf.callback_free)
             {
                 leaves.insert(*id);
@@ -1687,12 +1779,15 @@ mod tests {
             &old,
             &TerminalFunctionDependencies::of_body(&caller),
         ));
-        assert!(ArchiveTerminalBody::read(&record, |_| None).is_none());
+        assert!(
+            ArchiveTerminalBody::read(&record, TerminalWireOrigin::Restored, |_| None).is_none()
+        );
 
         let current =
             FunctionTable::from_rows([("inserted", Body), ("caller", Body), ("provider", Body)]);
         let resolve = |symbol: &str| current.ids().find(|&id| current.symbol(id) == symbol);
-        let (_, admitted) = ArchiveTerminalBody::read(&record, resolve).unwrap();
+        let (_, admitted) =
+            ArchiveTerminalBody::read(&record, TerminalWireOrigin::Restored, resolve).unwrap();
         let fresh = super::super::serialize::deserialize_tir_function(&wire, &resolve).unwrap();
         assert_eq!(
             admitted.dependencies().references,
@@ -1707,6 +1802,100 @@ mod tests {
             &TerminalFunctionDependencies::of_body(&fresh)
         );
         assert_eq!(admitted.wire(), wire);
+
+        // A valid current outer header and digest cannot admit an older body.
+        let mut stale = Vec::from(&b"MOLT:TIRFUNC:v50\0"[..]);
+        stale.extend_from_slice(
+            wire.strip_prefix(super::super::serialize::TIR_FUNCTION_CACHE_MAGIC)
+                .unwrap(),
+        );
+        let record = CachedArtifact::from_published_payload(ArchiveTerminalBody::encode(
+            &caller,
+            true,
+            &stale,
+            &old,
+            &TerminalFunctionDependencies::of_body(&caller),
+        ));
+        assert!(
+            ArchiveTerminalBody::read(&record, TerminalWireOrigin::Restored, resolve).is_none()
+        );
+    }
+
+    #[test]
+    fn edits_yield_wire_budget_only_to_restores_that_fit() {
+        use super::super::blocks::Terminator;
+        use super::super::types::TirType;
+        use super::super::values::ValueId;
+        let root = std::env::temp_dir().join(format!("molt-edit-pins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut store =
+            super::super::cache::CompilationCache::open(&Default::default(), root.clone());
+        let leaf = |name: &str| {
+            let mut f = TirFunction::new(
+                name.into(),
+                vec![TirType::DynBox],
+                TirType::DynBox,
+                molt_ir::FunctionReturnAbi::Value,
+            );
+            f.block_mut(f.entry_block).terminator = Terminator::Return {
+                values: vec![ValueId(0)],
+            };
+            f
+        };
+        let mut run = |edited: &str, limit| {
+            let mut module =
+                TirModule::with_own_table("edit", vec![leaf(edited), leaf("stable_longer_name")]);
+            let answers = module
+                .functions
+                .iter()
+                .enumerate()
+                .map(|(index, f)| {
+                    let bytes =
+                        super::super::serialize::serialize_tir_function(f, &module.table).unwrap();
+                    (
+                        FunctionId::from_index(index),
+                        LocalTirAnswer::of_wire(&bytes),
+                    )
+                })
+                .collect();
+            let mut cache = FinalizationCache::with_inputs(
+                &Default::default(),
+                &mut store,
+                "edit",
+                Some(answers),
+            );
+            cache.archive_wire_budget = limit;
+            finalize_module_drops(
+                &Default::default(),
+                &mut module,
+                &TargetInfo::native_release_fast(),
+                None,
+                Some(&mut cache),
+            );
+            (module, cache.take_archive_bodies())
+        };
+        let (first, cold) = run("a", usize::MAX);
+        assert_eq!(cold.len(), 2);
+        let stable = FunctionId(1);
+        let cost = cold[&stable].record.allocation_bytes();
+        assert!(cold[&FunctionId(0)].record.allocation_bytes() < cost);
+        let (edit, pins) = run("b", cost);
+        assert_eq!(pins.len(), 1);
+        assert_eq!(pins[&stable].origin(), TerminalWireOrigin::Restored);
+        assert_eq!(pins[&stable].wire(), cold[&stable].wire());
+        assert_eq!(
+            edit.functions[0].operation_count(),
+            first.functions[0].operation_count()
+        );
+        let (tight, pins) = run("c", cost - 1);
+        assert_eq!(pins.len(), 1);
+        assert_eq!(pins[&FunctionId(0)].origin(), TerminalWireOrigin::Published);
+        assert_eq!(
+            super::super::serialize::serialize_tir_function(&tight.functions[1], &tight.table)
+                .unwrap(),
+            cold[&stable].wire()
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -1832,6 +2021,9 @@ mod tests {
             guarded == Some(false),
         );
         if archive {
+            let cold = cache.take_archive_bodies();
+            assert_eq!(cold.len(), 1);
+            assert_eq!(cold[&FunctionId(1)].origin(), TerminalWireOrigin::Published);
             let warm = finish(source.clone(), Some(&mut cache));
             assert!(
                 !charged(&warm),
@@ -1840,6 +2032,7 @@ mod tests {
             let leaves = cache.take_archive_bodies();
             assert_eq!(leaves.len(), 1);
             let leaf = &leaves[&FunctionId(1)];
+            assert_eq!(leaf.origin(), TerminalWireOrigin::Restored);
             assert_eq!(leaf.operations(), first.functions[1].operation_count());
             assert_eq!(
                 leaf.wire(),
@@ -1864,7 +2057,24 @@ mod tests {
                 super::super::serialize::serialize_tir_function(expected, &fresh.table).unwrap(),
             );
         }
+        if archive {
+            let released = cache.take_archive_bodies();
+            let leaf = &released[&FunctionId(1)];
+            assert_eq!(leaf.origin(), TerminalWireOrigin::Published);
+            assert!(!leaf.callback_free);
+            assert_eq!(
+                leaf.wire(),
+                super::super::serialize::serialize_tir_function(&fresh.functions[1], &fresh.table)
+                    .unwrap()
+            );
+        }
         assert!(!charged(&finish(source, Some(&mut cache))));
+        if archive {
+            let original = cache.take_archive_bodies();
+            let leaf = &original[&FunctionId(1)];
+            assert_eq!(leaf.origin(), TerminalWireOrigin::Restored);
+            assert!(leaf.callback_free);
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
     use crate::tir::function::TirModule;

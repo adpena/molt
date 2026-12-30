@@ -71,6 +71,7 @@ fn finalizer_retires_scoped_storage_before_returning_at_the_heap_depth_bound() {
         let name = MoltObject::from_ptr(crate::alloc_string(py, b"ScopedReleaseFinalizer")).bits();
         let del = MoltObject::from_ptr(crate::alloc_string(py, b"__del__")).bits();
         let class = crate::molt_class_new_attached_body(py, name);
+        crate::molt_class_set_base_attached_body(py, class, crate::builtin_classes(py).object);
         let callback = crate::builtins::functions::alloc_runtime_function_obj(
             py,
             test_fn_ref!(drop_scoped_during_finalizer),

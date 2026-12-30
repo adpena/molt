@@ -617,9 +617,7 @@ def test_benchmark_oracle_fails_closed_for_mismatched_discovery(
         assert calls == [str(uv), str(managed)]
 
 
-@pytest.mark.skipif(
-    os.name == "nt", reason="requires POSIX interpreter symlink semantics"
-)
+@pytest.mark.host("non_windows", "requires POSIX interpreter symlink semantics")
 @pytest.mark.parametrize("adjacent", [False, True])
 def test_benchmark_oracle_rejects_custom_venv_before_startup(
     verifier: PythonIdentityVerifier,
@@ -650,9 +648,7 @@ def test_benchmark_oracle_rejects_custom_venv_before_startup(
         )
 
 
-@pytest.mark.skipif(
-    os.name == "nt", reason="requires POSIX interpreter symlink semantics"
-)
+@pytest.mark.host("non_windows", "requires POSIX interpreter symlink semantics")
 def test_benchmark_oracle_keeps_explicit_alias_patch_and_ignores_python_env(
     verifier: PythonIdentityVerifier,
     tmp_path: Path,
