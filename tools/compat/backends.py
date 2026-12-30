@@ -59,6 +59,8 @@ if TYPE_CHECKING:
 
     from tools.compat.comparison import Outputs
 
+    from tools.compat.admitted_clock import AdmittedClock
+    from tools.memory_guard import DeadlineClockArgument
     from tools.memory_guard_core.process_custody import GuardInfrastructureFailure
 
 from molt.llvm_toolchain import (
@@ -571,10 +573,14 @@ class ItemBudget:
 
     It is plain typed worker data, never an environment variable. Startup ping,
     the selected build and guest execution spend the same remaining time.
+    The worker that runs the item reads the deadline on its admitted clock,
+    which leaves out CPU starvation; a suite deadline stays on wall time.
     """
 
     policy: TimeoutPolicy
     deadline: float | None
+    suite_bound: bool = False
+    clock: AdmittedClock | None = None
 
     @classmethod
     def start(
@@ -592,7 +598,24 @@ class ItemBudget:
             deadline = (
                 suite_deadline if deadline is None else min(deadline, suite_deadline)
             )
-        return cls(policy, deadline)
+        return cls(policy, deadline, suite_bound=suite_deadline is not None)
+
+    def on_admitted_time(self) -> "ItemBudget":
+        """This deadline on the calling process tree's admitted clock."""
+        from tools.compat.admitted_clock import AdmittedClock, starvation_reported
+
+        if self.deadline is None or self.suite_bound or not starvation_reported():
+            return self
+        return replace(self, clock=AdmittedClock(wall=time.monotonic))
+
+    def _now(self) -> float:
+        return time.monotonic() if self.clock is None else self.clock()
+
+    def child_clock(self) -> DeadlineClockArgument:
+        """The guard and batch client keyword that names this budget's clock."""
+        from tools.memory_guard import deadline_clock_argument
+
+        return deadline_clock_argument(self.clock)
 
     def for_backend(self, backend: str, *, build_only: bool = False) -> "ItemBudget":
         """Narrow once to this attempt's existing build/run reservation.
@@ -600,23 +623,24 @@ class ItemBudget:
         Clamp before availability and compilation. Re-entering a direct adapter
         can narrow this deadline but cannot restart or extend it.
         """
-        scoped = self.start(
-            self.policy,
-            (backend,),
-            cpython=False,
-            build_only=build_only,
-            suite_deadline=self.deadline,
+        duration = self.policy.reservation(
+            (backend,), cpython=False, build_only=build_only
         )
-        return self if scoped.deadline == self.deadline else scoped
+        if duration is None:
+            return self
+        deadline = self._now() + duration
+        if self.deadline is not None and self.deadline <= deadline:
+            return self
+        return replace(self, deadline=deadline)
 
     def limit(self, cap: float | None) -> float | None:
         if self.deadline is None:
             return cap
-        remaining = max(0.0, self.deadline - time.monotonic())
+        remaining = max(0.0, self.deadline - self._now())
         return remaining if cap is None else min(cap, remaining)
 
     def expired(self) -> bool:
-        return self.deadline is not None and time.monotonic() >= self.deadline
+        return self.deadline is not None and self._now() >= self.deadline
 
     def probe_timeout(self, cap: float) -> float:
         value = self.limit(cap)
@@ -1012,6 +1036,7 @@ def _guarded_run(
         pipe_output=os.name == "posix",
         text=False,
         timeout=timeout,
+        **budget.child_clock(),
         cancellation_requested=suite_stop_requested,
     )
     return merge_suite_trip_result(

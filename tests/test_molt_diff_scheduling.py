@@ -1251,6 +1251,27 @@ def test_first_native_image_preserves_unbounded_or_overflowing_phase_policy(
     assert policy.phase("native", "run") == run
 
 
+def test_admitted_clock_charges_a_hang_and_not_starvation() -> None:
+    """Load cannot expire an item, and no hung guest can outlive its bound."""
+    from tools.compat.admitted_clock import AdmittedClock
+
+    wall = [100.0]
+    times = {(7, 7): (0.0, 0.0)}
+    clock = AdmittedClock(wall=lambda: wall[0], sample=lambda: dict(times), cpus=4)
+    assert clock() == 100.0
+    # One runnable thread waited 8 of 10 seconds for a CPU.
+    wall[0], times[7, 7] = 110.0, (2.0, 8.0)
+    assert clock() == 102.0
+    # A blocked tree neither runs nor waits for a CPU: the hang is charged.
+    wall[0] = 120.0
+    assert clock() == 112.0
+    # Sixteen spinning threads on four CPUs starve each other. They used
+    # every CPU, so the whole interval is charged.
+    times.update({(8, thread): (2.5, 10.0) for thread in range(16)})
+    wall[0] = 130.0
+    assert clock() == 122.0
+
+
 def test_delayed_worker_spends_dispatch_budget_before_any_case_side_effect(monkeypatch):
     backends = molt_diff.compat_backends
     clock = SimpleNamespace(now=100.0)

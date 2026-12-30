@@ -1715,7 +1715,7 @@ def _diff_worker(
             build_profile=build_profile,
             targets=targets,
             target_python=target_python,
-            item_budget=item_budget,
+            item_budget=item_budget and item_budget.on_admitted_time(),
             tir_reference=_WORKER_TIR,
             compiler_frontend=compiler_frontend,
         )
@@ -1857,7 +1857,7 @@ def _diff_run_single(
             build_profile=build_profile,
             targets=targets,
             target_python=target_python,
-            item_budget=item_budget,
+            item_budget=item_budget and item_budget.on_admitted_time(),
             tir_reference=tir_reference,
             compiler_frontend=compiler_frontend,
         )
@@ -2297,7 +2297,11 @@ def _force_close_diff_process_group(proc: subprocess.Popen[str]) -> None:
 
 
 def _run_subprocess(
-    cmd: list[str], *, env: dict[str, str], timeout: float | None
+    cmd: list[str],
+    *,
+    env: dict[str, str],
+    timeout: float | None,
+    deadline_clock: Callable[[], float] | None = None,
 ) -> compat_backends.BackendResult:
     trip = _memory_guard_trip_outcome(environment=env)
     if trip is not None:
@@ -2319,6 +2323,7 @@ def _run_subprocess(
         cmd,
         cwd=Path(_repo_root()),
         timeout=timeout,
+        **memory_guard.deadline_clock_argument(deadline_clock),
         capture_output=True,
         pipe_output=os.name == "posix",
         text=False,
@@ -2355,6 +2360,7 @@ def _run_with_optional_time(
     env: dict[str, str],
     timeout: float | None,
     time_path: Path | None,
+    deadline_clock: Callable[[], float] | None = None,
 ) -> compat_backends.BackendResult:
     run_cmd = cmd
     if time_path is not None:
@@ -2364,7 +2370,12 @@ def _run_with_optional_time(
                 run_cmd = [time_bin, "-l", "-o", str(time_path), *cmd]
             else:
                 run_cmd = [time_bin, "-v", "-o", str(time_path), *cmd]
-    return _run_subprocess(run_cmd, env=env, timeout=timeout)
+    return _run_subprocess(
+        run_cmd,
+        env=env,
+        timeout=timeout,
+        **memory_guard.deadline_clock_argument(deadline_clock),
+    )
 
 
 def _record_rss_metrics(
@@ -2481,6 +2492,7 @@ def _batch_compile_server_client(
         response = client.request(
             "ping",
             timeout=request_timeout,
+            **budget.child_clock(),
         )
         if not bool(response.get("ok")) or not bool(response.get("pong")):
             raise RuntimeError("batch compile server ping failed")
@@ -2583,7 +2595,11 @@ def _run_batch_compile_build(
         return budget.exhausted_result(build_failed=True)
     try:
         response = client.request(
-            "build", params=params, env_overrides=env, timeout=request_timeout
+            "build",
+            params=params,
+            env_overrides=env,
+            timeout=request_timeout,
+            **budget.child_clock(),
         )
     except Exception as error:
         # Capture the submitted request's outcome before shutdown can change
@@ -2752,6 +2768,7 @@ _molt_diff_execute_script()
         [*python_command, "-S", "-c", bootstrap, file_path],
         env=env,
         timeout=timeout,
+        **budget.child_clock(),
     )
     outcome = compat_backends.BackendResult.from_process(result)
     child_stderr = outcome.child_stderr or ""
@@ -3051,6 +3068,7 @@ def _run_molt_owned(
             env=compat_backends.compiler_environment(execution_context, env),
             timeout=build_timeout,
             time_path=build_time_path,
+            **budget.child_clock(),
         )
         if build_time_path is not None:
             build_metrics = _parse_time_metrics(build_time_path)
@@ -3134,6 +3152,7 @@ def _run_molt_owned(
         env=env,
         timeout=timeout,
         time_path=run_time_path,
+        **budget.child_clock(),
     )
     if run_time_path is not None:
         run_metrics = _parse_time_metrics(run_time_path)
