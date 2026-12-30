@@ -1451,7 +1451,10 @@ mod native_base_tests {
     /// CPython refuses the type without `Py_TPFLAGS_BASETYPE`, with this text.
     #[test]
     fn a_c_type_over_a_runtime_class_is_refused_by_what_its_storage_lacks() {
-        use molt_cpython_abi::abi_types::{PyDict_Type, PyFloat_Type, PyLong_Type};
+        use molt_cpython_abi::abi_types::{
+            PyDict_Type, PyFloat_Type, PyList_Type, PyLong_Type, PySet_Type, PyUnicode_Type,
+        };
+        use molt_cpython_abi::api::sequences;
         use molt_cpython_abi::type_slots as ts;
         let _transaction = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(py, {
@@ -1527,7 +1530,7 @@ mod native_base_tests {
                             base,
                         ),
                         "C type 'native.OverInt' cannot be a base: \
-                         it has no tp_new, and 'int' makes Molt objects",
+                         it has no tp_new of its own, and 'int' makes Molt objects",
                     ),
                     (
                         over(c"native.Final", (&raw mut PyDict_Type).cast(), true, 0),
@@ -1598,6 +1601,41 @@ mod native_base_tests {
                 for bits in [operands, namespace, empty, prepared, bases, name, made] {
                     dec_ref_bits(py, bits);
                 }
+                // A C constructor chains to the slots of a builtin base. Only the
+                // struct of a list is a list. The others are refused.
+                let words =
+                    MoltObject::from_ptr(alloc_tuple(py, &[MoltObject::from_int(1).bits()])).bits();
+                let words = MoltObject::from_ptr(alloc_tuple(py, &[words])).bits();
+                let arguments = GLOBAL_BRIDGE.handle_to_borrowed_pyobj(words);
+                for (root, reason) in [
+                    (&raw mut PyList_Type, None),
+                    (
+                        &raw mut PyDict_Type,
+                        Some("Molt owns the storage of 'dict'"),
+                    ),
+                    (&raw mut PySet_Type, Some("Molt owns the storage of 'set'")),
+                    (&raw mut PyFloat_Type, Some("'float' makes Molt objects")),
+                    (&raw mut PyUnicode_Type, Some("'str' makes Molt objects")),
+                ] {
+                    let class = over(c"native.Chained", root.cast(), false, base);
+                    let made = OwnedPyObject::from_owned((*root).tp_new.unwrap()(
+                        class.as_ptr().cast(),
+                        arguments,
+                        none_given,
+                    ));
+                    if let Some(reason) = reason {
+                        assert!(made.as_ptr().is_null());
+                        crate::cpython_abi_hooks::propagate_native_failure(py, "constructor");
+                        let message = format!("cannot create 'native.Chained' instances: {reason}");
+                        assert_eq!(pending_text(py), message);
+                    } else {
+                        let init = (*root).tp_init.unwrap();
+                        assert_eq!((*made.as_ptr()).ob_type, class.as_ptr().cast());
+                        assert_eq!(init(made.as_ptr(), arguments, none_given), 0);
+                        assert_eq!(sequences::PyList_Size(made.as_ptr()), 1);
+                    }
+                }
+                dec_ref_bits(py, words);
                 // A C scalar type makes its own instances over the C struct.
                 let scalar = over(
                     c"native.OverFloat",

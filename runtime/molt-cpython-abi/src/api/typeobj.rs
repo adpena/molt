@@ -1,9 +1,9 @@
 //! Type object API — PyType_Ready, PyType_GenericAlloc, Py_TYPE checks.
 
 use crate::abi_types::{
-    BfGetBuffer, BfReleaseBuffer, CTypeSpecOffsetMember, MemberFlags, MemberType,
+    BfGetBuffer, BfReleaseBuffer, CTypeSpecOffsetMember, InstanceMaker, MemberFlags, MemberType,
     Py_TPFLAGS_HAVE_GC, Py_TPFLAGS_HEAPTYPE, Py_TPFLAGS_READY, Py_hash_t, Py_ssize_t,
-    PyHeapTypeObject, PyObject, PyType_Spec, PyTypeObject,
+    PyHeapTypeObject, PyObject, PyType_Spec, PyTypeObject, instance_maker,
 };
 use crate::bridge::GLOBAL_BRIDGE;
 use molt_codegen_abi::NameId;
@@ -35,7 +35,8 @@ mod object_construction;
 mod protocol_storage;
 pub use object_construction::object_repr;
 pub(crate) use object_construction::{
-    object_init, object_new, object_richcompare, object_str, type_init, type_new,
+    object_init, object_new, object_richcompare, object_str, runtime_init, runtime_new, type_init,
+    type_new,
 };
 pub use protocol_storage::{ExternalStaticType, StructSequenceTypeProjection, TypeProtocolTables};
 pub(crate) mod native_slot_mutation;
@@ -61,8 +62,8 @@ pub(crate) use slot_wrappers::{
     default_getattribute_wrapper, setter_admitted, setter_type_admitted,
 };
 pub use subtype_layout::{
-    NativeStorage, StorageLimit, SubtypeLayout, TypeStorageProjection, native_storage,
-    storage_limit, subtype_layout, subtype_slot,
+    NativeStorage, StorageLimit, SubtypeLayout, TypeStorageProjection, instance_refusal,
+    native_storage, storage_limit, subtype_layout, subtype_slot,
 };
 pub(crate) use subtype_layout::{managed_dictionary, preheader_size};
 
@@ -869,8 +870,10 @@ pub(crate) unsafe fn ready_type(
         let declares_new = (*tp).tp_new.is_some()
             && (runtime_projection.is_none()
                 || (*tp).tp_base.is_null()
-                || (*tp).tp_new.map(|f| f as *const ())
-                    != (*(*tp).tp_base).tp_new.map(|f| f as *const ()));
+                // A runtime class publishes its own `__new__`.
+                || instance_maker(tp) != InstanceMaker::Runtime
+                    && (*tp).tp_new.map(|f| f as *const ())
+                        != (*(*tp).tp_base).tp_new.map(|f| f as *const ()));
         inheritance::prepare_new(tp, runtime_projection);
         // Only this type's declarations introduce entries in its namespace.
         // METH_COEXIST can replace an operator wrapper; ordinary methods cannot.

@@ -125,9 +125,36 @@ pub enum StorageLimit {
     Exception,
     /// The C struct of the runtime class is a view, not the storage.
     RuntimeStorage,
-    /// The C type has no `tp_new`, and the inherited constructor makes a
-    /// runtime object.
+    /// The C type has no `tp_new` of its own, and the inherited constructor
+    /// makes a runtime object.
     RuntimeConstructor,
+}
+
+impl StorageLimit {
+    /// The reason in the text of a refusal. `root` is the runtime class.
+    pub fn reason(self, root: &str) -> String {
+        match self {
+            Self::Metaclass => format!("it is a metaclass over '{root}'"),
+            Self::Exception => format!("it is an exception over '{root}'"),
+            Self::RuntimeStorage => format!("Molt owns the storage of '{root}'"),
+            Self::RuntimeConstructor => format!("'{root}' makes Molt objects"),
+        }
+    }
+}
+
+/// The text that refuses `root.__new__(tp)` for a C type `tp` over the runtime
+/// class `root`, or for a Python class over that C type.
+///
+/// # Safety
+/// Both are live types that passed `PyType_Ready`.
+pub unsafe fn instance_refusal(tp: *mut PyTypeObject, root: *mut PyTypeObject) -> String {
+    use molt_lang_obj_model::TypeNameForm;
+    unsafe {
+        let limit = storage_limit(tp, root).unwrap_or(StorageLimit::RuntimeConstructor);
+        let root = super::type_name(root, TypeNameForm::TpName200);
+        let name = super::type_name(tp, TypeNameForm::TpName200);
+        format!("cannot create '{name}' instances: {}", limit.reason(&root))
+    }
 }
 
 /// The limit of `tp`, whose nearest runtime ancestor is `root`. None for a C
@@ -151,7 +178,7 @@ pub unsafe fn storage_limit(
             || super::gc_uses_managed_storage(tp)
         {
             Some(StorageLimit::RuntimeStorage)
-        } else if (*tp).tp_new.is_none() && flags & Py_TPFLAGS_DISALLOW_INSTANTIATION == 0 {
+        } else if instance_maker(tp) == InstanceMaker::Runtime {
             Some(StorageLimit::RuntimeConstructor)
         } else {
             None

@@ -12,8 +12,8 @@ use crate::{
     dec_ref_bits, obj_from_bits, object_type_id, raise_exception,
 };
 use molt_cpython_abi::abi_types::{
-    Py_TPFLAGS_BASETYPE, Py_TPFLAGS_MANAGED_DICT, Py_TPFLAGS_TYPE_SUBCLASS, PyBaseObject_Type,
-    PyObject, PyTypeObject,
+    InstanceMaker, Py_TPFLAGS_BASETYPE, Py_TPFLAGS_MANAGED_DICT, Py_TPFLAGS_TYPE_SUBCLASS,
+    PyBaseObject_Type, PyObject, PyTypeObject, instance_maker,
 };
 use molt_cpython_abi::api::refcount::ProtectedPyObject;
 use molt_cpython_abi::api::typeobj::{self, StorageLimit};
@@ -58,15 +58,12 @@ impl BaseRefusal {
             Self::ManagedStorage { base, root, limit } => {
                 let base = class_type_name(py, TypeNameForm::TpName100, base);
                 let root = class_type_name(py, TypeNameForm::TpName100, root);
-                let why = match limit {
-                    StorageLimit::Metaclass => format!("it is a metaclass over '{root}'"),
-                    StorageLimit::Exception => format!("it is an exception over '{root}'"),
-                    StorageLimit::RuntimeStorage => format!("Molt owns the storage of '{root}'"),
-                    StorageLimit::RuntimeConstructor => {
-                        format!("it has no tp_new, and '{root}' makes Molt objects")
-                    }
+                let own = match limit {
+                    StorageLimit::RuntimeConstructor => "it has no tp_new of its own, and ",
+                    _ => "",
                 };
-                format!("C type '{base}' cannot be a base: {why}")
+                let why = limit.reason(&root);
+                format!("C type '{base}' cannot be a base: {own}{why}")
             }
             Self::NativeMetaclass(metaclass) => {
                 let name = class_type_name(py, TypeNameForm::TpName100, metaclass);
@@ -236,15 +233,20 @@ pub(crate) unsafe fn solid_owner(
     }
 }
 
-/// Whether a C type has no `tp_new`. Its subclasses inherit the absence.
+/// Whether a C type has no constructor in C. Its subclasses inherit the absence.
 pub(crate) unsafe fn lacks_constructor(class: *mut u8) -> bool {
-    unsafe { view(class).is_some_and(|view| (*view).tp_new.is_none()) }
+    unsafe { view(class).is_some_and(|view| !makes_own_instances(view)) }
+}
+
+unsafe fn makes_own_instances(view: *mut PyTypeObject) -> bool {
+    unsafe { instance_maker(view) == InstanceMaker::Native }
 }
 
 /// The constructor of a C type: `object`'s, or its own `tp_new`.
 pub(crate) unsafe fn constructor(class: *mut u8) -> Option<ClassConstructor> {
     unsafe {
-        let own = (*view(class)?).tp_new?;
+        let view = view(class).filter(|&view| makes_own_instances(view))?;
+        let own = (*view).tp_new?;
         let object = (&raw const PyBaseObject_Type.tp_new).read();
         Some(
             if object.is_some_and(|new| std::ptr::fn_addr_eq(new, own)) {
@@ -304,6 +306,23 @@ pub(crate) fn is_class(bits: u64) -> bool {
     })
 }
 
+/// Refuse to make an instance of the C type `class` by `root.__new__`: that is
+/// a C struct, and the runtime class `root` makes Molt objects.
+pub(crate) fn refuse_instance(py: &PyToken<'_>, class: u64, root: u64) {
+    unsafe {
+        let view = |class| super::class_layout::real_class_view(class);
+        match (view(class), view(root)) {
+            (Ok(Some(class)), Ok(Some(root))) => {
+                let message = typeobj::instance_refusal(class, root);
+                raise_exception::<()>(py, BuiltinExc::TypeError, &message);
+            }
+            _ => {
+                crate::cpython_abi_hooks::propagate_native_failure(py, "base type");
+            }
+        }
+    }
+}
+
 /// `__qualname__` of a class as one owned reference, read without attribute
 /// lookup.
 pub(crate) unsafe fn qualname(py: &PyToken<'_>, class: *mut u8) -> Result<u64, ()> {
@@ -361,9 +380,9 @@ pub(crate) unsafe fn require_complete_state(
     }
 }
 
-/// Whether a C object has a constructor (`tp_new`).
+/// Whether the type of a C object has a constructor in C.
 pub(crate) unsafe fn has_constructor(object: *mut PyObject) -> bool {
-    unsafe { (*(*object).ob_type).tp_new.is_some() }
+    unsafe { makes_own_instances((*object).ob_type) }
 }
 
 /// The word of the slot at `offset` that `owner` declares, in one C object.

@@ -152,7 +152,84 @@ pub(crate) unsafe extern "C" fn type_new(
     args: *mut PyObject,
     kwds: *mut PyObject,
 ) -> *mut PyObject {
-    unsafe { native_slot_dispatch::call_new_of(&raw mut PyType_Type, metaclass, args, kwds) }
+    unsafe {
+        native_slot_dispatch::call_declared::<{ ts::Py_tp_new.as_abi() }>(
+            &raw mut PyType_Type,
+            metaclass.cast(),
+            args,
+            kwds,
+        )
+    }
+}
+
+/// The `tp_new` of a static type whose instances the runtime makes: the
+/// `__new__` of its runtime class. A C constructor chains to it with its own
+/// type. The instance of that type is a C struct, which the runtime does not
+/// make.
+pub(crate) unsafe fn runtime_new(
+    declaring: *mut PyTypeObject,
+    subtype: NativeSubtype,
+    tp: *mut PyTypeObject,
+    args: *mut PyObject,
+    kwds: *mut PyObject,
+) -> *mut PyObject {
+    unsafe {
+        if !is_runtime_class(declaring) {
+            if !descriptors::pending() {
+                descriptors::type_error(&format!(
+                    "cannot create '{}' instances: Molt has no class that makes them",
+                    type_name(tp, TypeNameForm::TpName200)
+                ));
+            }
+            return ptr::null_mut();
+        }
+        // One C type below `declaring` makes the instance a C struct. That is a
+        // struct of `declaring` only when a C type is the direct subtype: the
+        // instances of a Python subclass are Molt objects.
+        let (mut native, mut extends_struct) = (false, false);
+        let mut current = tp;
+        while !current.is_null() && current != declaring {
+            extends_struct = !is_runtime_class(current);
+            if descriptors::pending() {
+                return ptr::null_mut();
+            }
+            native |= extends_struct;
+            current = (*current).tp_base;
+        }
+        if native {
+            return match (subtype, (*tp).tp_alloc) {
+                (NativeSubtype::Allocates, Some(allocate)) if extends_struct => allocate(tp, 0),
+                _ => descriptors::type_error(&super::instance_refusal(tp, declaring)),
+            };
+        }
+        native_slot_dispatch::call_declared::<{ ts::Py_tp_new.as_abi() }>(
+            declaring,
+            tp.cast(),
+            args,
+            kwds,
+        )
+    }
+}
+
+/// The `tp_init` of a static type whose runtime class has its own `__init__`.
+/// That method refuses a C struct that it cannot fill.
+pub(crate) unsafe fn runtime_init(
+    declaring: *mut PyTypeObject,
+    receiver: *mut PyObject,
+    args: *mut PyObject,
+    kwds: *mut PyObject,
+) -> c_int {
+    unsafe {
+        native_slot_dispatch::init_status(native_slot_dispatch::call_declared::<
+            { ts::Py_tp_init.as_abi() },
+        >(declaring, receiver, args, kwds))
+    }
+}
+
+/// Whether the runtime owns the class behind `tp`: the binding of a static type
+/// or the C view of a managed class. A C type has neither.
+unsafe fn is_runtime_class(tp: *mut PyTypeObject) -> bool {
+    GLOBAL_BRIDGE.observed_handle_for_pyobj(tp.cast()).is_some()
 }
 
 /// The `tp_init` of `type`: it only counts its arguments.

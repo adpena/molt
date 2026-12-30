@@ -25,7 +25,7 @@ pub(crate) fn native_subtype(
     };
     let Some(ptr) = obj_from_bits(class)
         .as_ptr()
-        .filter(|&ptr| unsafe { object_type_id(ptr) == TYPE_ID_TYPE })
+        .filter(|_| crate::object::native_base::is_class(class))
     else {
         let label = class_type_name(py, TypeNameForm::TpName, declaring);
         return raise_exception(
@@ -45,6 +45,10 @@ pub(crate) fn native_subtype(
             BuiltinExc::TypeError,
             &format!("{label}.__new__({name}): {name} is not a subtype of {label}"),
         );
+    }
+    if unsafe { object_type_id(ptr) } != TYPE_ID_TYPE {
+        crate::object::native_base::refuse_instance(py, class, declaring);
+        return None;
     }
     Some((class, ptr))
 }

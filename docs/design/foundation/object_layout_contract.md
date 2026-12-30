@@ -70,9 +70,11 @@ The best base alone decides, as in CPython. In `class X(Mixin, C)`, where `C` ad
 - a metaclass: compiled code reads a class from its runtime record;
 - an exception: the exception state is in the runtime's record;
 - a root whose storage the runtime owns, such as `dict` or a plain Python class: the C struct is a view;
-- a type without `tp_new` over a scalar such as `int`: the inherited constructor makes a Molt object.
+- a type without its own `tp_new` over a scalar such as `int`: the inherited constructor makes a Molt object.
 
 A C type over `float` with its own `tp_new` is a base.
+
+*Who makes the instances.* `static_types!` in `abi_types.rs` states it once for each exposed static type: nobody, a C constructor, or the runtime. A type of the last kind has a `tp_new` of its own that calls the `__new__` of its runtime class. `instance_maker` reads the slot, so a type that inherits or copies the function has the same answer. A C type that chains to that function asks for a C struct. `list` allocates it, because a zeroed `PyListObject` is an empty list to the C API and to the runtime. Every other type refuses with the reason of its `StorageLimit`.
 
 A C metaclass is refused too, as `BaseRefusal::NativeMetaclass`: a base whose metaclass is a C type, or a class statement that names one. CPython gives the class to that metaclass, and its instance is the metaclass's C struct. Molt keeps a class in its own record, for the same reason as the first limit. The refusal comes before the metaclass runs. These gaps are not exclusions.
 

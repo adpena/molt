@@ -3042,7 +3042,7 @@ pub unsafe extern "C" fn PyObject_Call(
 
 /// Classify call ownership from the physical view, not from the semantic
 /// class's slots. The `type_call` entry additionally admits a bound runtime
-/// class shell when there is no C `tp_new`; native C classes with a real
+/// class shell without a constructor in C; native C classes with a real
 /// constructor continue through the metaclass's slot protocol.
 pub(crate) unsafe fn runtime_call_authority(
     callable: *mut PyObject,
@@ -3063,7 +3063,8 @@ pub(crate) unsafe fn runtime_call_authority(
             && !std::ptr::eq(physical, &raw mut crate::abi_types::PyCMethod_Type);
     }
     type_constructor
-        && unsafe { (*callable.cast::<PyTypeObject>()).tp_new }.is_none()
+        && unsafe { crate::abi_types::instance_maker(callable.cast()) }
+            != crate::abi_types::InstanceMaker::Native
         && GLOBAL_BRIDGE.observed_handle_for_pyobj(callable).is_some()
 }
 
