@@ -564,7 +564,7 @@ fn is_internal_frame(code_bits: u64) -> bool {
 /// `stacklevel` frames from the newest. When the newest frame is internal, or
 /// `stacklevel <= 0`, every frame counts; otherwise each step also passes
 /// over internal frames (`next_external_frame`). `None`: the walk ran off the
-/// stack, and the warning belongs to `sys`.
+/// stack, and the warning has the place [`off_stack`].
 fn setup_context_frame<T>(
     mut frames: impl Iterator<Item = T>,
     stacklevel: i64,
@@ -582,6 +582,16 @@ fn setup_context_frame<T>(
         while skip_internal && frame.as_ref().is_some_and(&is_internal) {
             frame = frames.next();
         }
+    }
+}
+
+/// The file name and the line of a warning that no Python frame gives. Its
+/// module is `sys`. CPython changed the pair in 3.13.
+fn off_stack(py: &PyToken<'_>) -> (&'static str, i64) {
+    if crate::object::ops_sys::runtime_target_at_least(py, 3, 13) {
+        ("<sys>", 0)
+    } else {
+        ("sys", 1)
     }
 }
 
@@ -653,7 +663,10 @@ fn warning_location<'a, 'py>(
             let filename = ExceptionValue::pin(py, unsafe { code_filename_bits(code_ptr) });
             (filename, site.line, globals)
         }
-        None => (owned_str(py, "sys")?, 1, sys_globals(py)?),
+        None => {
+            let (filename, lineno) = off_stack(py);
+            (owned_str(py, filename)?, lineno, sys_globals(py)?)
+        }
     };
     let none = || ExceptionValue::adopt(py, MoltObject::none().bits());
     let Some(dict) = dict_storage(py, globals.bits()).ok()? else {
@@ -728,7 +741,7 @@ fn warning_source_line(py: &PyToken<'_>, filename: u64, lineno: u64) -> String {
 /// CPython `_formatwarnmsg_impl`: `"{filename}:{lineno}: {category}:
 /// {message}\n"`, then the stripped source line when it is non-empty. A
 /// `None` line is read through [`warning_source_line`], except for the made-up
-/// file name `sys`. `None`: an exception is pending.
+/// file name of [`off_stack`]. `None`: an exception is pending.
 fn format_warning(
     py: &PyToken<'_>,
     message: u64,
@@ -746,7 +759,7 @@ fn format_warning(
     let mut text = format!("{filename_text}:{lineno_text}: {category}: {message}\n");
     let line = if !obj_from_bits(line).is_none() {
         crate::format_obj_str(py, obj_from_bits(line))
-    } else if string_from_bits(py, filename).as_deref() == Some("sys") {
+    } else if string_from_bits(py, filename).as_deref() == Some(off_stack(py).0) {
         String::new()
     } else {
         warning_source_line(py, filename, lineno)
@@ -1872,10 +1885,18 @@ mod tests {
             );
             drop(location);
 
-            // Off the end of the stack the warning belongs to `sys`, line 1.
+            // Off the end of the stack the warning belongs to `sys`.
             let location = warning_location(py, 3, 0).expect("location");
-            assert_eq!(string_field(py, &location.filename).as_deref(), Some("sys"));
-            assert_eq!(location.lineno, 1);
+            let (filename, lineno) = if crate::object::ops_sys::runtime_target_at_least(py, 3, 13) {
+                ("<sys>", 0)
+            } else {
+                ("sys", 1)
+            };
+            assert_eq!(
+                string_field(py, &location.filename).as_deref(),
+                Some(filename)
+            );
+            assert_eq!(location.lineno, lineno);
             drop(location);
             assert!(!exception_pending(py));
             for _ in 0..4 {
