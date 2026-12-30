@@ -98,3 +98,38 @@ with warnings.catch_warnings(record=True) as records:
     emit_twice()
     emit_twice()
 show(records)
+
+
+class Prefixes(tuple):
+    pass
+
+
+def ask_outside(stacklevel):
+    support.warn_skipping((os.path.dirname(support.__file__),), stacklevel)
+
+
+print("skipped files")
+with warnings.catch_warnings(record=True) as records:
+    warnings.simplefilter("always")
+    support.warn_outside()
+    for level in (0, 1, 2, 3):
+        ask_outside(level)
+    support.warn_nested(Prefixes([support.__file__[:-1]]))
+    # Before 3.14 a whole file name does not skip that file.
+    support.warn_nested((support.__file__,))
+    support.warn_skipping(())
+    support.warn_skipping((), 2)
+    support.warn_skipping(("no such directory",))
+show(records)
+
+print("refused arguments")
+for prefixes in (None, ["a"], "a", ("a", 1), (None,)):
+    try:
+        support.warn_skipping(prefixes)
+    except TypeError as error:
+        print(error)
+for stacklevel in ("a", 1.5, None, 1 << 70):
+    try:
+        warnings.warn("level", stacklevel=stacklevel)
+    except (TypeError, OverflowError) as error:
+        print(type(error).__name__, error)
