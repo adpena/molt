@@ -14806,6 +14806,7 @@ def test_aged_development_work_never_runs_between_two_gates_of_a_try(
     from molt import host_capacity
     from tests.process_guard_common import (
         close_owned_test_process,
+        install_module_view,
         start_owned_test_process,
     )
 
