@@ -249,7 +249,7 @@ pub(crate) fn image_finder_class(py: &PyToken<'_>) -> u64 {
                         let function = crate::builtins::methods::builtin_func_bits_with_signature(
                             py,
                             NativeCallableSpec::declared(
-                                NativeCallableKind::Function,
+                                NativeCallableKind::MethodDescriptor,
                                 class_bits,
                                 name,
                             ),

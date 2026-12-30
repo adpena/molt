@@ -795,8 +795,9 @@ fn sys_bootstrap_state_ignores_virtual_env_site_packages_when_present() {
 
 /// A miss lists the directory once, and again only after a change or after
 /// `invalidate_caches`. The test restores the change time of the directory, so
-/// a finder that lists on each miss fails at `hidden`.
-#[cfg(unix)]
+/// a finder that lists on each miss fails at `hidden`. The call of
+/// `invalidate_caches` is the call of a program: the method binds the finder.
+#[cfg(any(unix, windows))]
 #[test]
 fn image_finder_lists_a_directory_once_per_change() {
     with_env_state(&[("MOLT_CAPABILITY_TIER", "full")], || {
@@ -807,7 +808,21 @@ fn image_finder_lists_a_directory_once_per_change() {
             let _ = std::fs::remove_dir_all(directory);
         });
         let set_changed = |seconds| {
-            std::fs::File::open(&directory)
+            let mut options = std::fs::File::options();
+            #[cfg(unix)]
+            options.read(true);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                use windows_sys::Win32::Storage::FileSystem::{
+                    FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
+                };
+                options
+                    .access_mode(FILE_WRITE_ATTRIBUTES)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+            }
+            options
+                .open(&directory)
                 .and_then(|file| {
                     file.set_modified(
                         std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds),
@@ -828,9 +843,11 @@ fn image_finder_lists_a_directory_once_per_change() {
             let name = crate::NameId::InvalidateCaches.bits(py);
             let invalidate = crate::builtins::attributes::get_attr_name(py, finder, name)
                 .expect("invalidate_caches");
-            unsafe { call_callable0(py, invalidate) };
+            let result = unsafe { call_callable0(py, invalidate) };
+            assert!(!exception_pending(py), "invalidate_caches raised");
+            assert!(obj_from_bits(result).is_none());
             dec_ref_bits(py, invalidate);
-            assert!(!exception_pending(py) && holds("hidden"));
+            assert!(holds("hidden"));
             std::fs::create_dir(directory.join("later")).expect("create package");
             set_changed(2_000);
             assert!(holds("later"));
