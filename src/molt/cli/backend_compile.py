@@ -168,7 +168,8 @@ def _with_worker_memory_budget(env: Mapping[str, str]) -> dict[str, str]:
     ``native_batch/worker/admission.rs``), so a cold build is bounded by
     memory, not by core count. A value a launcher or guard already set wins.
     Delegate the caller's remaining guarded tree slice independently of raw
-    host availability. The backend charges its own live RSS to that slice.
+    host availability, divided by the jobs that share it. The backend charges
+    its own live RSS to that slice.
     The figures are request resources, never cache-key inputs.
     """
     selected = dict(env)
@@ -176,7 +177,9 @@ def _with_worker_memory_budget(env: Mapping[str, str]) -> dict[str, str]:
     if capacity.tree_limit_bytes is not None:
         resident = process_model.current_process_resident_bytes()
         selected["MOLT_BACKEND_TREE_SLICE_BYTES"] = str(
-            max(0, capacity.tree_limit_bytes - resident) if resident is not None else 0
+            max(0, capacity.tree_limit_bytes // capacity.jobs - resident)
+            if resident is not None
+            else 0
         )
     if any(key in selected for key in _MEMORY_AVAILABILITY_KEYS):
         return selected
@@ -1011,7 +1014,9 @@ def _execute_backend_compile(
             if (archive := cache_setup.stdlib_object_path) is not None:
                 archive.parent.mkdir(parents=True, exist_ok=True)
             backend_output.parent.mkdir(parents=True, exist_ok=True)
-            backend_env.setdefault("RAYON_NUM_THREADS", str(host_capacity.cpu_count()))
+            backend_env.setdefault(
+                "RAYON_NUM_THREADS", str(host_capacity.job_cpu_count(backend_env))
+            )
             try:
                 linked = (
                     held_program
@@ -1252,7 +1257,7 @@ def _execute_backend_compile(
                 # does, and worker admission already bounds its workers by
                 # memory: it takes every CPU the daemon would (HF-977).
                 backend_env.setdefault(
-                    "RAYON_NUM_THREADS", str(host_capacity.cpu_count())
+                    "RAYON_NUM_THREADS", str(host_capacity.job_cpu_count(backend_env))
                 )
             cmd = _factgraph.backend_command_prefix(
                 backend_bin=backend_bin,

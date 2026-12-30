@@ -342,10 +342,13 @@ could change it in these ways:
 | A wall-time bound expires while the program waits for a CPU | a failed program | the bound runs on admitted time |
 | Two workers' result rows interleave in the one file | an unreadable row, no verdict | one write per program |
 | A lock wait reaches its bound | a compiler failure | infrastructure, no verdict |
-| The guard stops a tree for memory | a typed resource stop | the grant holds each tree's memory before it starts |
+| The guard stops a tree for memory | a typed resource stop | the grant holds the sum of the declared shares, and each compiler sizes its workers to its part of the memory and the CPUs |
 
 The grant is the budget pool. Its owner is the gate, and it ends with the
-batch. A gate waits for its grant in the existing admission state.
+batch. A gate waits for its grant in the existing admission state. The part of
+one job (`MOLT_HOST_SHARED_JOBS`) sizes its compiler. It is not a kill limit:
+the guard stops the tree at the whole grant, so one job may exceed its part
+while the others leave room.
 
 *Admitted time.* A bound exists to stop a hung program. Linux keeps the
 run-queue delay of each thread in `/proc/<pid>/task/<tid>/schedstat`. The

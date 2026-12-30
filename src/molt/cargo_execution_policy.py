@@ -734,7 +734,7 @@ def memory_bounded_cargo_jobs(
     environ: Mapping[str, str] | None = None,
 ) -> int | None:
     """Size Rust parallelism within the host and the caller's tree allocation."""
-    total, available = host_capacity.memory_capacity(environ).bounded_bytes
+    total, available = host_capacity.memory_capacity(environ).job_bytes
     if total is None and available is None:
         return None
     return host_capacity.worker_count_from_samples(
@@ -742,6 +742,7 @@ def memory_bounded_cargo_jobs(
         headroom_bytes=_CARGO_JOB_MEMORY_HEADROOM,
         total_memory_bytes=total,
         available_memory_bytes=available,
+        cpus=host_capacity.job_cpu_count(environ),
     )
 
 
@@ -750,7 +751,7 @@ def cargo_job_groups_fit(
 ) -> bool:
     """Admit simultaneous Cargo invocations from one live memory snapshot."""
     capacity = host_capacity.memory_capacity(environ)
-    known = tuple(value for value in capacity.bounded_bytes if value is not None)
+    known = tuple(value for value in capacity.job_bytes if value is not None)
     required = len(jobs) * _CARGO_JOB_MEMORY_HEADROOM + sum(jobs) * _BYTES_PER_CARGO_JOB
     return bool(known) and required + host_capacity.headroom_bytes(capacity) <= min(
         known

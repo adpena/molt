@@ -3938,6 +3938,16 @@ _REGISTRY_JSON = r"""{
     {
       "audience": "internal",
       "default": "",
+      "kind": "int",
+      "name": "MOLT_HOST_SHARED_JOBS",
+      "output_neutral": true,
+      "owner": "src/molt/host_capacity.py",
+      "summary": "The number of jobs a harness runs at once inside one memory slice and on one set of CPUs: tests/molt_diff.py sets it for each compiler it starts, from the jobs it admitted. molt.host_capacity divides the bounded memory and the CPU count by it to size frontend workers, Cargo jobs and backend threads. It never lowers a guard's kill limit, which stays MOLT_HOST_MEMORY_SLICE_BYTES. Unset means one job.",
+      "values": []
+    },
+    {
+      "audience": "internal",
+      "default": "",
       "kind": "path",
       "name": "MOLT_HOST_WORK_SLOT_HELD",
       "output_neutral": true,

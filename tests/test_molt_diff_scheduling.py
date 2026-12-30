@@ -401,10 +401,9 @@ def suite(tmp_path, monkeypatch):
         def __init__(self, **kwargs):
             self.max_workers = kwargs["max_workers"]
             assert kwargs["mp_context"] is worker_context
-            assert kwargs["initargs"] in (
-                (state.shared_stop,),
-                (state.shared_stop, True),
-            )
+            stop, _live, judge, jobs = kwargs["initargs"]
+            assert (stop, judge) == (state.shared_stop, None)
+            assert jobs == self.max_workers
             state.executor_kwargs = kwargs
 
         def __enter__(self):
@@ -1070,7 +1069,7 @@ def test_between_commands_signal_defers_exit_until_running_results_drained(
         # commands those workers are running end at once (HF-232).
         kwargs = guarded_suite.executor_kwargs
         assert kwargs["initializer"] is molt_diff._install_worker_state
-        (stop,) = kwargs["initargs"]
+        stop, *_state = kwargs["initargs"]
         assert stop.value == signal.SIGTERM
     assert molt_diff.compat_backends.suite_stop_signal() is None
 

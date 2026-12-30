@@ -70,6 +70,7 @@ from molt.llvm_toolchain import (
 from molt.capability_policy import expand_capabilities, split_capability_tokens
 from molt.compilation_target import TargetKind
 from molt.file_locks import is_lock_wait_timeout
+from molt.host_capacity import SHARED_JOBS_ENV
 from molt.cli.run_tier import (
     JIT_IMAGE_SUFFIX,
     jit_program_started,
@@ -971,6 +972,17 @@ def bind_suite_stop(stop: ctypes.c_int | None) -> None:
     _suite_stop = stop
 
 
+# The jobs of the running suite, from its one admission. The pool initializer
+# hands the count to every worker, and each compiler gets its part.
+_suite_jobs = 1
+
+
+def bind_suite_jobs(jobs: int) -> None:
+    """Bind the jobs that share this process's capacity."""
+    global _suite_jobs
+    _suite_jobs = jobs
+
+
 def suite_stop_signal() -> int | None:
     """The signal that stopped the suite, or ``None`` while it runs."""
     stop = _suite_stop
@@ -1056,13 +1068,17 @@ def compiler_environment(
 ) -> dict[str, str]:
     """``env`` for a compiler child: inside the frontend's image, if it has one.
 
-    Only compiler launches take the projection. Guest runs keep ``env``: the
+    It also names the jobs that share the host, so that the compiler sizes its
+    workers to its part. Only compiler launches take the projection. Guest runs keep ``env``: the
     runtime reads ``PYTHONDONTWRITEBYTECODE`` into ``sys.flags``, and the
     CPython oracle never sees the image either.
     """
+    env = dict(env)
+    if _suite_jobs > 1:
+        env[SHARED_JOBS_ENV] = str(_suite_jobs)
     root = context.compiler_environment_root
     if root is None:
-        return dict(env)
+        return env
     from molt.dx import DxProject
 
     return dict(DxProject(_REPO_ROOT).projected_uv_run_env(env, root=root))

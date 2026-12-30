@@ -1731,12 +1731,17 @@ def _diff_worker(
 
 
 def _install_worker_state(
-    suite_stop: object, live: bool = False, judge: _ShardJudge | None = None
+    suite_stop: object,
+    live: bool = False,
+    judge: _ShardJudge | None = None,
+    jobs: int = 1,
 ) -> None:
-    """Bind stop custody and preserve stdout before item capture redirects it."""
+    """Bind stop custody and the admitted jobs, and preserve stdout before item
+    capture redirects it."""
     global _WORKER_DIAGNOSTIC_STDOUT, _WORKER_TIR
     _WORKER_DIAGNOSTIC_STDOUT = sys.stdout if live else None
     compat_backends.bind_suite_stop(suite_stop)
+    compat_backends.bind_suite_jobs(jobs)
     _install_worker_orphan_guard()
     from multiprocessing.util import Finalize
 
@@ -4950,13 +4955,7 @@ def run_diff(
                     executor_params = {
                         "mp_context": worker_context,
                         "initializer": _install_worker_state,
-                        "initargs": (
-                            (suite_stop, preview_failures, judge)
-                            if judge is not None
-                            else (suite_stop, True)
-                            if preview_failures
-                            else (suite_stop,)
-                        ),
+                        "initargs": (suite_stop, preview_failures, judge, jobs),
                     }
                     try:
                         executor_ctx = concurrent.futures.ProcessPoolExecutor(
