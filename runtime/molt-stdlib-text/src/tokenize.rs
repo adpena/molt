@@ -239,7 +239,11 @@ pub struct Lexer {
     after_blocks: Option<Box<SyntaxFault>>,
     blank_comment: bool,
 
-    brackets: Vec<(u8, i64)>,
+    /// The open brackets.
+    brackets: Vec<u8>,
+    /// The line of the last bracket at each depth, also when it is closed:
+    /// CPython names such a line.
+    bracket_lines: Vec<i64>,
     formatted: Vec<Formatted>,
 
     done: bool,
@@ -286,6 +290,7 @@ impl Lexer {
             after_blocks: None,
             blank_comment: false,
             brackets: Vec::new(),
+            bracket_lines: Vec::new(),
             formatted: Vec::new(),
             done: false,
             last_line: 0,
@@ -1129,9 +1134,9 @@ impl<H: Host> Scan<'_, H> {
             let place = usize::try_from(outer.depth - outer.field)
                 .ok()
                 .and_then(|back| lexer.brackets.len().checked_sub(back))
-                .and_then(|index| lexer.brackets.get(index))
-                .filter(|(_, line)| lexer.rules.names_field_line && *line != lexer.line)
-                .map_or(String::new(), |(_, line)| {
+                .and_then(|index| lexer.bracket_lines.get(index).copied())
+                .filter(|&line| lexer.rules.names_field_line && line != lexer.line)
+                .map_or(String::new(), |line| {
                     format!(" to close '{{' on line {line}")
                 });
             let letter = outer.letter();
@@ -1328,7 +1333,9 @@ impl<H: Host> Scan<'_, H> {
                 if lexer.brackets.len() >= MAX_BRACKETS {
                     return Err(lexer.error("too many nested parentheses"));
                 }
-                lexer.brackets.push((byte, lexer.line));
+                lexer.bracket_lines.truncate(lexer.brackets.len());
+                lexer.bracket_lines.push(lexer.line);
+                lexer.brackets.push(byte);
                 if let Some(string) = lexer.formatted.last_mut() {
                     string.depth += 1;
                 }
@@ -1361,23 +1368,26 @@ impl<H: Host> Scan<'_, H> {
         if lexer.brackets.is_empty() && !lexer.extra {
             return Err(lexer.error(format!("unmatched '{closing}'")));
         }
-        if !brace && in_field && (lexer.rules.fields_close_with_brace || !lexer.extra) {
-            return unmatched(lexer);
-        }
-        if let Some((open, line)) = lexer.brackets.pop()
-            && !lexer.extra
+        if let Some(open) = lexer.brackets.pop()
             && !matches!([open, byte], [b'(', b')'] | [b'[', b']'] | [b'{', b'}'])
         {
-            let opening = char::from(open);
-            let place = if line == lexer.line {
-                String::new()
-            } else {
-                format!(" on line {line}")
-            };
-            return Err(lexer.error(format!(
-                "closing parenthesis '{closing}' does not match opening parenthesis \
-                 '{opening}'{place}"
-            )));
+            let checked = lexer.rules.fields_close_with_brace || !lexer.extra;
+            if open == b'{' && in_field && checked {
+                return unmatched(lexer);
+            }
+            if !lexer.extra {
+                let opening = char::from(open);
+                let line = lexer.bracket_lines[lexer.brackets.len()];
+                let place = if line == lexer.line {
+                    String::new()
+                } else {
+                    format!(" on line {line}")
+                };
+                return Err(lexer.error(format!(
+                    "closing parenthesis '{closing}' does not match opening parenthesis \
+                     '{opening}'{place}"
+                )));
+            }
         }
         if let Some(string) = lexer.formatted.last_mut() {
             string.depth -= 1;

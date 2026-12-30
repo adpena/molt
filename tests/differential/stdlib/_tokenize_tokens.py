@@ -32,7 +32,10 @@ SOURCES = (
     # Fields in a format spec, with doubled braces after them.
     "f'{{{x:{y}}}}'\n", "f'{x:{y}}}}'\n", "t'{{{x:{y}}}}'\n", "t'{x:{y}}}}'\n", "f'{x:{y}{{}}}'\n",
     "f'{x:{y}}} b'\n", "f'{a:b{c:d{e:f{g}}}}'\n", "t'{a:b{c:d{e:f{g}}}}'\n", "f'{a:b{c:{d}}}'\n",
-    # The line of the open field.
+    # A bracket after an inner string that ended inside its own field.
+    "f'''{[f\"{x:\"]]}'''\n", "f'''{[f\"{x:\"})}'''\n", "f'''{f\"{x:\"]}'''\n",
+    # The line of the open field, also when brackets are closed one time too often.
+    "f'''{\n[\nf\"{x:\"]]a\n'''\n", "f'''{\n[\nf\"{x:\"})\n'''\n",
     "f'''{\n(\na'''\n", "f'''{\nf\"{x:\\\n\"\n'''\n", "f'''{\n[f\"\\\n{x:\" \n'''\n",
     # Operators.
     "a**=b//=c>>=d<<=e|=f&=g^=h%=i@=j:=k->l!=n<=o>=p==q\n", "a<>b\n", "... .. . ~a!b $ ? `\n",

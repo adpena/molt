@@ -164,6 +164,42 @@ fn a_brace_after_a_nested_field_closes_the_outer_field() {
 }
 
 #[test]
+fn a_bracket_is_compared_with_the_open_one_before_the_field_is() {
+    // The inner string ends inside its field and leaves a brace open.
+    let source = "f'''{[f\"{x:\"]]}'''\n";
+    for minor in 12..=15 {
+        let mut text = host(source);
+        let mut lexer = Lexer::new((3, minor), true).expect("supported version");
+        let mut ends = Vec::new();
+        let fault = loop {
+            match lexer.next(&mut text) {
+                Ok(Item::Token(token)) => ends.push((token.text.to_owned(), token.end)),
+                Err(Fault::Syntax(fault)) => break *fault,
+                other => panic!("3.{minor}: {other:?}"),
+            }
+        };
+        let closed = [("]".to_owned(), (1, 13)), ("]".to_owned(), (1, 14))];
+        assert_eq!(ends[ends.len() - 2..], closed, "3.{minor}");
+        assert_eq!(fault.message, "f-string: single '}' is not allowed");
+        assert_eq!((fault.line, fault.column), (1, 15));
+    }
+    for (minor, source, message) in [
+        (
+            15,
+            "f'''{[f\"{x:\"})}'''\n",
+            "closing parenthesis ')' does not match opening parenthesis '['",
+        ),
+        (
+            12,
+            "f'''{[f\"{x:\"})}'''\n",
+            "closing parenthesis ')' does not match opening parenthesis '['",
+        ),
+    ] {
+        assert_eq!(fault(minor, source).message, message, "3.{minor}");
+    }
+}
+
+#[test]
 fn versions_differ_where_cpython_differs() {
     let kinds = |minor, source| -> Vec<Kind> {
         tokens(minor, source, false)
@@ -314,6 +350,16 @@ fn faults_carry_the_text_and_place_of_cpython() {
             1,
             "'''",
             Some((4, 1)),
+        ),
+        (
+            15,
+            "f'''{\n[\nf\"{x:\"})\n'''\n",
+            Syntax,
+            "closing parenthesis ')' does not match opening parenthesis '[' on line 2",
+            3,
+            8,
+            "f\"{x:\"})",
+            Some((3, 8)),
         ),
         (
             15,
