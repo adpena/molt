@@ -30,7 +30,7 @@ def _spec_probe(module_name: str) -> dict[str, object]:
         "module": module_name,
         "status": "spec_only",
         "loader": type(spec.loader).__name__ if spec.loader is not None else None,
-        "origin": spec.origin and spec.origin.removeprefix(importlib.__file__.removesuffix("importlib/__init__.py")),
+        "origin": spec.origin,
         "is_package": bool(locations),
     }
 
