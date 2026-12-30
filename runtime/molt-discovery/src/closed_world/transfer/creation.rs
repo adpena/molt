@@ -121,7 +121,7 @@ impl<'a> Evaluator<'a> {
         let (bases, keywords) = (bases.clone(), keywords.clone());
         let object = PythonIdentity::BUILTIN_OBJECT.mask();
         let mut native_root = bases.is_empty();
-        if let [base] = bases.as_slice()
+        if let [base] = bases.as_ref()
             && !matches!(self.tree.node(*base), Node::Starred { .. })
         {
             native_root = self.expression(results, *base).identities == object;
@@ -151,7 +151,7 @@ impl<'a> Evaluator<'a> {
         }
         // The winning metaclass is the explicit one or a base's. Each has
         // the plain preparation, and the readers join over all of them.
-        match keywords.as_slice() {
+        match keywords.as_ref() {
             [] => {}
             &[keyword] => {
                 let Node::Keyword {
@@ -546,11 +546,9 @@ impl<'a> Evaluator<'a> {
             else {
                 return false;
             };
-            let (Node::Name { id, .. }, [], []) = (
-                self.tree.node(*owner),
-                none.as_slice(),
-                no_keywords.as_slice(),
-            ) else {
+            let (Node::Name { id, .. }, [], []) =
+                (self.tree.node(*owner), none.as_ref(), no_keywords.as_ref())
+            else {
                 return false;
             };
             molt_python_identity::builtin_identity(id)
@@ -640,7 +638,7 @@ impl<'a> Evaluator<'a> {
                                 func,
                                 args,
                                 keywords,
-                            }) if args.as_slice() == [node]
+                            }) if args.as_ref() == [node]
                                 && keywords.is_empty()
                                 && self.table.scopes.resolve(*func) == Storage::Global =>
                             {

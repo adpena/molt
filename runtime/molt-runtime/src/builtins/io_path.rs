@@ -43,21 +43,11 @@ enum MetadataInput {
 }
 
 fn metadata_input(py: &PyToken<'_>, bits: u64, allow_fd: bool) -> Result<MetadataInput, u64> {
-    let path_storage = obj_from_bits(bits).as_ptr().is_some_and(|pointer| unsafe {
-        matches!(object_type_id(pointer), TYPE_ID_STRING | TYPE_ID_BYTES)
-    });
-    if allow_fd && !path_storage {
-        if let Some(index) = crate::builtins::numbers::index_from_number_protocol(py, bits) {
-            let _owner = unsafe {
-                molt_runtime_core::OwnedRuntimeValue::from_owned_bits(py.core_token(), index)
-            };
-            let Some(value) = crate::builtins::numbers::index_c_int_from_obj(py, index) else {
-                return Err(MoltObject::none().bits());
-            };
-            return Ok(MetadataInput::Fd(value));
-        }
-        if exception_pending(py) {
-            return Err(MoltObject::none().bits());
+    if allow_fd {
+        match crate::builtins::numbers::descriptor_of_path_argument(py, bits) {
+            Ok(Some(fd)) => return Ok(MetadataInput::Fd(fd)),
+            Ok(None) => {}
+            Err(()) => return Err(MoltObject::none().bits()),
         }
     }
     let path = path_from_bits(py, bits)?;

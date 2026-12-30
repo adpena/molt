@@ -95,7 +95,7 @@ fn handle_versioned_request(
         if req.jobs.is_some()
             || req.link_prepare.is_some()
             || req.program_revision.is_some()
-            || req.owner_scans.is_some()
+            || req.import_inventory.is_some()
             || req.syntax_facts.is_some()
         {
             return refuse("link release requires a separate request".into());
@@ -112,7 +112,7 @@ fn handle_versioned_request(
     if let Some(request) = &req.link_prepare {
         if req.jobs.is_some()
             || req.program_revision.is_some()
-            || req.owner_scans.is_some()
+            || req.import_inventory.is_some()
             || req.syntax_facts.is_some()
         {
             prepared.discard_stdlib_attempt();
@@ -145,12 +145,12 @@ fn handle_versioned_request(
             Err(error) => refuse(error),
         };
     }
-    if let Some(batch) = &req.owner_scans {
-        return match owners.answer(batch) {
+    if let Some(batch) = &req.import_inventory {
+        return match owners.import_inventory(batch) {
             Ok(answer) => {
                 let mut response =
                     daemon_jobs_response(Vec::new(), include_health.then(|| state.health()));
-                response.owner_scans = Some(answer);
+                response.import_inventory = Some(answer);
                 (response, RequestActivity::Work)
             }
             Err(error) => refuse(error),

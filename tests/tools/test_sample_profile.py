@@ -19,6 +19,8 @@ Call graph:
           70 hot_loop  (in bench) + 12  [0x1]
           + 40 molt_get_attr  (in bench) + 4  [0x2]
           + ! 25 _tlv_get_addr  (in libdyld.dylib) + 8  [0x3]
+          + ! : 7 helper  (in bench) + 8  [0x7]
+          + ! : | 7 _tlv_get_addr  (in libdyld.dylib) + 8  [0x8]
           + 20 molt_dec_ref  (in bench) + 4  [0x4]
           30 setup  (in bench) + 4  [0x5]
           + 10 _tlv_get_addr  (in libdyld.dylib) + 8  [0x6]
@@ -60,7 +62,7 @@ def test_call_graph_self_time_subtracts_direct_children_only() -> None:
         for row in sample_profile.self_time_from_frames(frames)
     }
     # hot_loop 70 - (molt_get_attr 40 + molt_dec_ref 20) = 10 self samples;
-    # molt_get_attr 40 - 25 = 15; _tlv_get_addr sums its two leaf frames.
+    # molt_get_attr 40 - 25 = 15; _tlv_get_addr includes its recursive leaf once.
     assert leaders[("hot_loop", "bench")] == 10
     assert leaders[("molt_get_attr", "bench")] == 15
     assert leaders[("_tlv_get_addr", "libdyld.dylib")] == 35
@@ -72,4 +74,5 @@ def test_call_graph_self_time_subtracts_direct_children_only() -> None:
 def test_direct_callers_attribute_each_matching_frame_to_its_parent() -> None:
     frames = sample_profile.call_frames(REPORT)
     callers = sample_profile.direct_callers(frames, "_tlv_get_addr")
-    assert dict(callers) == {"molt_get_attr": 25, "setup": 10}
+    assert callers == {"molt_get_attr": 25, "setup": 10}
+    assert not sample_profile.direct_callers(frames, "start")

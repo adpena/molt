@@ -847,7 +847,7 @@ outputs = [
 # runtime/molt-runtime*/src/intrinsics_generated*/ ; those carry the standard
 # @generated header and are covered by the header-marker orphan scan + this
 # generator's own --check freshness, so they need not all be enumerated here.
-source = "runtime/molt-runtime/src/intrinsics/public_objects.toml + config/pinned_class_receipts/*.json + src/molt/_stdlib_members_generated.py + runtime/molt-runtime-path/src/posix_inventory.toml + tools/public_objects.py + runtime/molt-runtime/src/intrinsics/manifest.pyi + tools/intrinsic_manifest.py + tools/generator_io.py + runtime/molt-runtime/src/intrinsics/categories.toml + runtime/molt-runtime/Cargo.toml + tools/wasm_abi_gen/intrinsic_availability.py + src/molt/_host_capabilities_generated.py + tools/gen_runtime_names.py + runtime/molt-ir/src/tir/runtime_names.toml"
+source = "runtime/runtime_abi.toml + runtime/molt-runtime/src/intrinsics/public_objects.toml + config/pinned_class_receipts/*.json + src/molt/_stdlib_members_generated.py + runtime/molt-runtime-path/src/posix_inventory.toml + tools/public_objects.py + runtime/molt-runtime/src/intrinsics/manifest.pyi + tools/intrinsic_manifest.py + tools/generator_io.py + runtime/molt-runtime/src/intrinsics/categories.toml + runtime/molt-runtime/Cargo.toml + tools/wasm_abi_gen/intrinsic_availability.py + src/molt/_host_capabilities_generated.py + tools/gen_runtime_names.py + runtime/molt-ir/src/tir/runtime_names.toml"
 upstream_generators = ["tools/gen_host_capabilities.py"]
 check_mode = true
 check_command = "tools/gen_intrinsics.py --check"
@@ -986,10 +986,10 @@ tool = "tools/gen_stdlib_module_union.py"
 # The development interpreter is independently pinned by .python-version.
 outputs = [
   "src/molt/_python_release_generated.py",
+  "tools/stdlib_module_union.json",
   "runtime/molt-runtime/src/builtins/platform_importlib_ffi/pyc_magic_generated.rs",
   "include/molt/shared/_molt_pyc_magic.generated.h",
 ]
-output_family = "tools/stdlib_module_union.py and tools/stdlib_module_union_<major>_<minor>.py for the canonical admitted target catalog; pending pins produce no module baseline"
 source = "config/cpython_stdlib_snapshot.json (stdlib, AST, startup, ABI, release-note, token and Include/internal/pycore_magic_number.h source inputs at config/cpython_regrtest_sources.toml revisions; pending source evidence is distinct from admitted target projections) + src/molt/target_python_policy.py + tools/generator_io.py"
 check_mode = true
 toolchains = []

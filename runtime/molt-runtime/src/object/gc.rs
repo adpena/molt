@@ -4253,6 +4253,70 @@ mod tests {
 
     #[test]
     #[cfg(not(feature = "free-threaded"))]
+    fn empty_cell_hides_only_the_missing_marker_from_public_traversal() {
+        use crate::object::builders::{
+            CanonicalSpecialSingleton, canonical_special_singleton_bits,
+        };
+        use crate::object::cells::{alloc_cell, cell_replace_value};
+        use molt_cpython_abi::bridge::GLOBAL_BRIDGE;
+
+        let _transaction = crate::test_support::RuntimeTestTransaction::with_gc_isolation();
+        crate::with_gil_entry_nopanic!(py, {
+            let singleton = |kind| canonical_special_singleton_bits(py, kind);
+            let missing = singleton(CanonicalSpecialSingleton::Missing);
+            let cell = alloc_cell(py, missing);
+            let ordinary = super::super::alloc_object(
+                py,
+                std::mem::size_of::<super::super::MoltHeader>(),
+                TYPE_ID_OBJECT,
+            );
+            assert!(!cell.is_null() && !ordinary.is_null());
+            let cell_bits = MoltObject::from_ptr(cell).bits();
+            let ordinary_bits = MoltObject::from_ptr(ordinary).bits();
+            let args = alloc_tuple(py, &[cell_bits]);
+            assert!(!args.is_null());
+            unsafe {
+                for (bits, visible) in [(missing, false), (ordinary_bits, true)] {
+                    let alias = GLOBAL_BRIDGE.handle_to_borrowed_pyobj(bits);
+                    let edge = NativeGcEdge::NativePointer(std::ptr::NonNull::new(alias).unwrap());
+                    assert_eq!(public_gc_edge_is_visible(edge), visible);
+                }
+                for value in [
+                    missing,
+                    ordinary_bits,
+                    MoltObject::none().bits(),
+                    singleton(CanonicalSpecialSingleton::Ellipsis),
+                    singleton(CanonicalSpecialSingleton::NotImplemented),
+                    missing,
+                ] {
+                    cell_replace_value(py, cell, value);
+                    let mut physical = Vec::new();
+                    super::super::heap_lifecycle::visit_payload_owned_values(
+                        py,
+                        cell,
+                        &mut |bits| physical.push(bits),
+                    );
+                    assert_eq!(physical, [value]);
+                    let referents = get_referents(py, args).unwrap();
+                    super::super::seq_access::with_borrowed(referents, |values| {
+                        if value == missing {
+                            assert!(values.is_empty());
+                        } else {
+                            assert_eq!(values, &[value]);
+                        }
+                    });
+                    dec_ref_bits(py, MoltObject::from_ptr(referents).bits());
+                }
+            }
+            dec_ref_bits(py, MoltObject::from_ptr(args).bits());
+            dec_ref_bits(py, cell_bits);
+            dec_ref_bits(py, ordinary_bits);
+            assert!(!exception_pending(py));
+        });
+    }
+
+    #[test]
+    #[cfg(not(feature = "free-threaded"))]
     fn internal_dict_privacy_survives_tracking_and_retained_iterator_lifetimes() {
         let transaction = crate::test_support::RuntimeTestTransaction::with_gc_isolation();
         crate::with_gil_entry_nopanic!(py, {

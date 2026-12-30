@@ -18,6 +18,7 @@ pub mod effects_generated;
 pub mod facts;
 #[cfg(all(feature = "filesystem", not(target_arch = "wasm32")))]
 pub mod filesystem;
+pub mod flow;
 pub mod lexical;
 mod literal;
 pub mod lower;

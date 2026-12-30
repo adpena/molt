@@ -898,17 +898,17 @@
 - Coverage and shared provider reads span the verified Python sources of all supported releases.
 - E4 requires an unmapped C module to report its exact name in a ModuleNotFoundError in every declaring release. These refusals remain open provider gaps.
 - Global rule: account for every top-level CPython stdlib entry in the 3.12/3.13/3.14/3.15 union baseline.
-- Exception: `molt._stdlib_members_generated.UNPROVIDED` names union members Molt does not provide (no stub); the gate refuses an entry Molt provides or the union omits.
+- For admitted targets, `STDLIB_INDEX[version].missing` records unavailable members. The gate rejects entries Molt provides or the baseline omits.
 - Global rule: required package names must be implemented as packages (not single-file modules).
 - Global rule: do not provide both `name.py` and `name/__init__.py` for the same top-level entry.
-- Baseline source: `tools/stdlib_module_union.py` (regenerate with `python3 tools/gen_stdlib_module_union.py --write`).
+- Baseline source: `tools/stdlib_module_union.json` (regenerate with `python3 tools/gen_stdlib_module_union.py --write`).
 - Enforced by: `python3 tools/check_stdlib_intrinsics.py` (default mode).
 
 ## CPython Submodule Union Gate
 - Global rule: Molt must expose one stdlib submodule/subpackage for every CPython stdlib `.py` module in the 3.12/3.13/3.14/3.15 union baseline.
 - Global rule: required subpackage names must be implemented as packages (`pkg/subpkg/__init__.py`), not single-file modules.
 - Global rule: do not provide both `pkg/name.py` and `pkg/name/__init__.py` for the same submodule entry.
-- Baseline source: `tools/stdlib_module_union.py` (regenerate with `python3 tools/gen_stdlib_module_union.py --write`).
+- Baseline source: `tools/stdlib_module_union.json` (regenerate with `python3 tools/gen_stdlib_module_union.py --write`).
 - Enforced by: `python3 tools/check_stdlib_intrinsics.py` (default mode).
 
 ## Backlog Focus

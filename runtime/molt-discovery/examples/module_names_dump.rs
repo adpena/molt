@@ -29,7 +29,7 @@ fn write_bindings(
         Block::TypeParameters => "type parameters",
     };
     writeln!(out, "B\t{depth}\t{block}\t{}", entry.name())?;
-    let mut names: Vec<_> = entry.symbol_scopes().collect();
+    let mut names: Vec<_> = table.symbol_scopes(id).collect();
     names.sort_unstable_by_key(|(name, _)| *name);
     for (name, row) in names {
         let scope = match row {

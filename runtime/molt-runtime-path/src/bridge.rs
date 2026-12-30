@@ -269,6 +269,8 @@ unsafe extern "C" {
 unsafe extern "C" {
     #[link_name = molt_runtime_core::attached_symbol!("__molt_path_dir_fd")]
     fn __molt_path_dir_fd(__molt_context: u64, bits: u64, out: *mut i32) -> i32;
+    #[link_name = molt_runtime_core::attached_symbol!("__molt_path_descriptor")]
+    fn __molt_path_descriptor(__molt_context: u64, bits: u64, out: *mut i32) -> i32;
     #[link_name = molt_runtime_core::attached_symbol!("__molt_path_index_c_int")]
     fn __molt_path_index_c_int(__molt_context: u64, bits: u64, out: *mut i32) -> i32;
     #[link_name = molt_runtime_core::attached_symbol!("__molt_path_index_i64")]
@@ -285,6 +287,16 @@ pub fn dir_fd_from_obj(py: &CoreGilToken, bits: u64) -> Result<Option<i32>, u64>
         Ok(Some(value))
     } else {
         Err(MoltObject::none().bits())
+    }
+}
+
+/// CPython's `path_t` with `allow_fd`. `Ok(None)` says that `bits` is a path.
+pub fn descriptor_of_path_argument(py: &CoreGilToken, bits: u64) -> Result<Option<i32>, u64> {
+    let mut value = 0;
+    match unsafe { __molt_path_descriptor(py.attached_context(), bits, &mut value) } {
+        1 => Ok(Some(value)),
+        2 => Ok(None),
+        _ => Err(MoltObject::none().bits()),
     }
 }
 

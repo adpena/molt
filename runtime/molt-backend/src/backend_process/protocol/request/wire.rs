@@ -66,12 +66,12 @@ impl DaemonRequest {
                         .map_err(|err| format!("request.link_release: {err}"))
                 })
                 .transpose()?,
-            owner_scans: obj
-                .get("owner_scans")
+            import_inventory: obj
+                .get("import_inventory")
                 .filter(|v| !v.is_null())
                 .map(|value| {
                     serde_json::from_value(value.clone())
-                        .map_err(|err| format!("request.owner_scans: {err}"))
+                        .map_err(|err| format!("request.import_inventory: {err}"))
                 })
                 .transpose()?,
             environment,

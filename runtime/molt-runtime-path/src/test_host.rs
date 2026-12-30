@@ -305,6 +305,13 @@ pub extern "C" fn __molt_path_dir_fd(context: u64, bits: u64, out: *mut i32) -> 
     unexpected("__molt_path_dir_fd")
 }
 
+#[unsafe(export_name = molt_runtime_core::attached_symbol!("__molt_path_descriptor"))]
+pub extern "C" fn __molt_path_descriptor(context: u64, bits: u64, out: *mut i32) -> i32 {
+    assert_fixture_context(context);
+    let _ = (bits, out);
+    unexpected("__molt_path_descriptor")
+}
+
 // Checked C-int coercion can invoke __index__ and publish Python exceptions.
 // It requires the full runtime authority, even for an immediate-looking input.
 #[unsafe(export_name = molt_runtime_core::attached_symbol!("__molt_path_index_c_int"))]

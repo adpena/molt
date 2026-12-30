@@ -1,10 +1,10 @@
+use crate::backend_process::origin::EmittedArtifact;
 use std::io;
 use std::path::Path;
 
 use molt_backend::SimpleIR;
 
-use super::super::{NativeApplicationArtifactOptions, NativeApplicationArtifactResult};
-use crate::backend_process::{io_limits::write_output_path, origin::CodegenOrigin};
+use super::super::NativeApplicationArtifactOptions;
 
 /// One relocatable object: the route of an explicit object output.
 pub(crate) fn compile_native_application_object_to_path(
@@ -12,7 +12,7 @@ pub(crate) fn compile_native_application_object_to_path(
     output_path: &Path,
     mut options: NativeApplicationArtifactOptions<'_>,
     function_count: usize,
-) -> io::Result<NativeApplicationArtifactResult> {
+) -> io::Result<EmittedArtifact> {
     let mut backend = options
         .resources
         .object_compiler(options.environment, options.target_triple);
@@ -26,24 +26,12 @@ pub(crate) fn compile_native_application_object_to_path(
     if let Some(module_context) = options.module_context.take() {
         backend.set_module_context(module_context);
     }
-    let obj_output = backend.compile(ir);
-    write_output_path(output_path, &obj_output.bytes)?;
-    let output = crate::backend_process::input::ContentIdentity::of_bytes(&obj_output.bytes);
+    let (obj_output, standalone_key) = backend.compile_standalone(ir)?;
+    let artifact = EmittedArtifact::write_object(output_path, obj_output, standalone_key)?;
     eprintln!(
         "Successfully compiled to {} ({} functions)",
         output_path.display(),
         function_count
     );
-    Ok(NativeApplicationArtifactResult {
-        function_count,
-        batch_count: 1,
-        codegen: match obj_output.reused_object_key {
-            Some(cache_key) => CodegenOrigin::CachedObject { cache_key },
-            None => CodegenOrigin::in_process(),
-        },
-        output,
-        late_tir: obj_output
-            .late_tir
-            .expect("a whole-application compile reports its late TIR"),
-    })
+    Ok(artifact)
 }

@@ -20,8 +20,7 @@ use super::values::ValueId;
 pub fn function_label_ids(func: &TirFunction) -> BTreeSet<i64> {
     let mut labels: BTreeSet<i64> = func.label_id_map.values().copied().collect();
     labels.extend(
-        func.blocks
-            .values()
+        func.blocks()
             .flat_map(|block| &block.ops)
             .filter_map(TirOp::exception_label),
     );

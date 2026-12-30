@@ -2426,7 +2426,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_urllib_request_open": ("socketserver",),
     "template_reduce": ("string.templatelib",),
 }
-RUNTIME_ROOTS_FINGERPRINT = 0x786b10637ca51f3c
+RUNTIME_ROOTS_FINGERPRINT = 0x5245444ec26218e1
 INTRINSIC_MANIFEST_FINGERPRINT = 0x4f9c259481b40b39
 
 

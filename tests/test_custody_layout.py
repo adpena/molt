@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import tempfile
-import os
 from pathlib import Path
 
 import pytest
@@ -352,20 +351,20 @@ def test_landing_source_refuses_aliases_into_another_source(
         "agent-α-é",
         pytest.param(
             " agent ",
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="Win32 normalizes trailing path spaces"
+            marks=pytest.mark.host(
+                "non_windows", "Win32 normalizes trailing path spaces"
             ),
         ),
         pytest.param(
             "agent\nline",
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="Win32 forbids LF in path components"
+            marks=pytest.mark.host(
+                "non_windows", "Win32 forbids LF in path components"
             ),
         ),
         pytest.param(
             "agent\rline",
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="Win32 forbids CR in path components"
+            marks=pytest.mark.host(
+                "non_windows", "Win32 forbids CR in path components"
             ),
         ),
     ],

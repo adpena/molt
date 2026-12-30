@@ -34,6 +34,7 @@ from typing import (
     Any,
     Collection,
     Iterable,
+    Iterator,
     Literal,
     Mapping,
     Sequence,
@@ -1146,34 +1147,38 @@ class PytestMemoryUnits:
                 maximum = max(maximum, build_floor_gb)
         return maximum or default
 
-    def overlapping_requests(
-        self, targets: Iterable[str]
-    ) -> tuple[tuple[str, ...], ...]:
-        """Keep requested ancestors and descendants in one collection.
-
-        Reuse the memory-ownership trie and typed declaration admission.
-        Work is linear in path/node components, with
-        no collection, filesystem reads or pairwise comparisons at selection.
-        """
-        requests = tuple((target, _pytest_target_parts(target)) for target in targets)
-        selected = _PytestMemoryNode()
-        for target, parts in requests:
-            node = selected
-            for part in parts:
-                child = node.children.get(part)
-                if child is None:
-                    child = node.children[part] = _PytestMemoryNode()
-                node = child
-            node.owned_gb = self.memory_gb((target,))
-        groups: dict[_PytestMemoryNode, list[str]] = {}
-        for target, parts in requests:
-            node = selected
-            for part in parts:
-                node = node.children[part]
-                if node.owned_gb is not None:
-                    groups.setdefault(node, []).append(target)
-                    break
+    @staticmethod
+    def overlapping_requests(targets: Iterable[str]) -> tuple[tuple[str, ...], ...]:
+        """Group literals by their broadest requested ancestor in input order."""
+        requests = tuple(targets)
+        scope = PytestScope(requests)
+        groups: dict[str, list[str]] = {}
+        for target in requests:
+            groups.setdefault(next(scope.covering(target)), []).append(target)
         return tuple(tuple(group) for group in groups.values())
+
+
+class PytestScope:
+    """Literal selector index. Keep parameter IDs opaque, including embedded '::'."""
+
+    def __init__(self, targets: Iterable[str]) -> None:
+        self._exact: dict[tuple[str, ...], str] = {}
+        self._below: dict[tuple[str, ...], list[str]] = {}
+        for target in targets:
+            parts = _pytest_target_parts(target)
+            self._exact[parts] = target
+            for n in range(1, len(parts)):
+                self._below.setdefault(parts[:n], []).append(target)
+
+    def covering(self, target: str) -> Iterator[str]:
+        parts = _pytest_target_parts(target)
+        for n in range(1, len(parts) + 1):
+            if owner := self._exact.get(parts[:n]):
+                yield owner
+
+    def overlapping(self, target: str) -> Iterator[str]:
+        yield from self.covering(target)
+        yield from self._below.get(_pytest_target_parts(target), ())
 
 
 def local_pytest_argv(
@@ -1181,6 +1186,7 @@ def local_pytest_argv(
     select: tuple[str, ...] = (),
     *,
     memory_units: PytestMemoryUnits,
+    build_floor_gb: float = 0,
 ) -> tuple[str, ...]:
     """Format one local pytest cohort with its declared resource envelope.
 
@@ -1190,7 +1196,7 @@ def local_pytest_argv(
     to every target of its run, so each one runs on its own.
     """
     targets = tuple(targets)
-    unit = memory_units.memory_gb(targets)
+    unit = memory_units.memory_gb(targets, build_floor_gb=build_floor_gb)
     return (
         *_LOCAL_PYTEST_PREFIX,
         "-n",

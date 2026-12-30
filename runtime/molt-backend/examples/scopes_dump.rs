@@ -62,12 +62,12 @@ fn frame(out: &mut impl Write, source: &ProgramSource, id: usize) -> io::Result<
         };
         (layout.cellvars, layout.freevars, layout.variables)
     } else {
-        implicit = entry.closure_names();
+        implicit = table.closure_names(id);
         (
             implicit.0.iter().map(AsRef::as_ref).collect(),
             implicit.1.iter().map(AsRef::as_ref).collect(),
-            entry
-                .symbol_scopes()
+            table
+                .symbol_scopes(id)
                 .filter_map(|(name, scope)| (scope == Some(Scope::Local)).then_some(name))
                 .collect(),
         )

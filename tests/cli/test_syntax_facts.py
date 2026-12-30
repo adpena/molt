@@ -13,8 +13,8 @@ producer child per process however many tables a process builds.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING
 
+import msgspec
 import pytest
 
 from molt.backend_protocol_generated import (
@@ -33,10 +33,6 @@ from molt.cli.syntax_facts import (
 from molt.target_python import TargetPythonVersion
 
 pytestmark = pytest.mark.usefixtures("host_syntax_facts")
-
-if TYPE_CHECKING:
-    from molt.cli.owner_scans import ResidentTransfer
-
 
 PY312 = TargetPythonVersion(3, 12, 0)
 PY315 = TargetPythonVersion(3, 15, 0)
@@ -320,146 +316,84 @@ def test_every_table_shares_one_producer_child(tmp_path: Path) -> None:
     assert _live_producer_children() == []
 
 
-def test_resident_call_preserves_runtime_plans_and_file_loader_custody(
+def test_inventory_binds_the_held_revision_and_separates_deferred_imports(
     tmp_path: Path,
 ) -> None:
-    from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
-
     table = _table(None)
-    path = tmp_path / "application.py"
-    premise = PythonNamespacePremise((), 0, 0, (), opaque_activation_sources=())
-
-    def scan(
-        source: str, minor: TargetPythonVersion = PY315
-    ) -> ResidentTransfer | None:
-        path.write_text(source, encoding="utf-8")
-        table.expect(source, minor, path, utf8_file=True, package="")
-        table.flush()
-        (site,) = table.candidate_owners(source, minor)
-        return table.resident_owners.query(
-            table,
-            source,
-            path,
-            minor,
-            "darwin",
-            "application",
-            False,
-            premise,
-            site,
-            (),
-            (),
-        )
-
-    forwarder = "def forward(callable, value):\n    return callable(value)\n"
-    first = scan(forwarder)
-    assert first is not None
-    values = first.requests.source_values
-    (call,) = values.calls
-    assert call.owner[-1] == "Call" and call.arguments[0][0] == 0
-    assert values.functions[0].returned == {call.owner}
-    assert values.call_imports
-    assert all(
-        row.site.plan.requires_runtime_execution and row.site.request is None
-        for row in values.call_imports
-    )
-    # Both independent generations must decline file execution through an alias.
-    uses_loader = "from runpy import run_path as run\ndef forward():\n    return run('plugin.py')\n"
-    assert scan(uses_loader) is None
-    assert scan(uses_loader, PY312) is None
-    restored = scan(forwarder)
-    assert restored is not None and restored.requests == first.requests
-
-
-def test_compact_owner_record_checks_coordinate_and_transfer(tmp_path: Path) -> None:
-    import msgspec
-
-    from molt.backend_protocol_generated import DeferredOwnerQuery, OwnerScanPremise
-    from molt.cli import module_graph_cache as records
-    from molt.cli.owner_scans import encode_owner_record
-    from molt.compiler_analysis.native_support_slice import ModuleBodySelection
-    from molt.compiler_analysis.python_import_scan import SourceImportPurpose
-    from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
-
-    table = _table(None)
-    source = "def forward(callable, value):\n    return callable(value)\n"
-    path = tmp_path / "module.py"
+    path = tmp_path / "entry.py"
+    source = "import eager\ndef f():\n    import deferred\n    __import__(unknown)\n"
     path.write_text(source, encoding="utf-8")
     table.expect(source, PY315, path, utf8_file=True, package="")
     table.flush()
-    (owner,) = table.candidate_owners(source, PY315)
-    premise = PythonNamespacePremise((), 0, 0, (), opaque_activation_sources=())
-    resident = table.resident_owners.query(
-        table,
-        source,
-        path,
+    path.write_text("import replacement\n", encoding="utf-8")
+    batch = (("entry", path, source, None),)
+    (full,) = table.import_inventory(PY315, batch)
+    assert [site.plan.modules for site in full.sites] == [("eager",), ("deferred",), ()]
+    opaque = full.sites[-1]
+    assert opaque.request is None and opaque.plan.requires_runtime_execution
+    assert table.stats.inventory_resent == 0
+    lazy = (
+        "lazy import on_read, dormant\n"
+        "lazy from pkg import left as first, right as second\n"
+        "job = on_read, first\n"
+    )
+    initial, refused, delayed = table.initialization_imports(
         PY315,
-        "darwin",
-        "module",
-        False,
-        premise,
-        owner,
-        (),
-        (),
+        batch
+        + (
+            ("bad", tmp_path / "bad.py", "if :\n", None),
+            ("job", tmp_path / "job.py", lazy, None),
+        ),
+        declarations=True,
     )
-    assert resident is not None
-    lease = records._ImportScanAdmission(
-        text_key(source),
-        len(source.encode()),
-        "producer",
-        "module",
-        False,
-        "module_init",
-        owner,
-        (),
-        ModuleBodySelection.from_requested_roots(()),
-        "darwin",
-        PY315,
-        False,
-        SourceImportPurpose.EXECUTION,
+    assert delayed is not None
+    assert delayed.immediate == ("on_read", "pkg", "pkg.left")
+    assert delayed.deferred == ("dormant", "pkg.right")
+    assert delayed.statements.modules == (
+        "dormant",
+        "on_read",
+        "pkg",
+        "pkg.left",
+        "pkg.right",
     )
-    identity = records._owner_record_identity(lease)
-    row = resident.answer
-    raw = encode_owner_record(identity, row)
-    assert records._decode_import_scan_payload(raw, lease) == resident.requests
-    for other in (
-        lease._replace(target_python=PY312),
-        lease._replace(module_name="other"),
-    ):
-        assert records._decode_import_scan_payload(raw, other) is None
-    assert row.transfer is not None and row.transfer.result is not None
-    bad_result = msgspec.structs.replace(row.transfer.result, owner=len(row.keys))
-    corrupted = msgspec.structs.replace(row.transfer, result=bad_result)
-    assert (
-        records._decode_import_scan_payload(
-            encode_owner_record(
-                identity, msgspec.structs.replace(row, transfer=corrupted)
-            ),
-            lease,
-        )
-        is None
-    )
-    # The wire producer itself declines unrestricted writes and code rebinding.
-    policy = OwnerScanPremise(
-        foreign_writes=None,
-        foreign_universe=None,
-        noncanonical_imports=(),
-        member_writes=(0, 0, 0),
-        entry_member_writes=(0, 0, 0),
-        normal_none_intrinsics=(0, 0, 0, 0),
-        code_rebinding=False,
-        opaque_activation_sources=(),
-    )
-    request = (
-        DeferredOwnerQuery(owner=row.keys[row.transfer.result.owner], arguments=()),
-    )
-    for open_policy in (
-        policy,
-        msgspec.structs.replace(policy, foreign_writes=(), code_rebinding=True),
-    ):
-        reply = table.scan_owners(
-            source, path, PY315, "darwin", "module", False, "", open_policy, request
-        )
-        assert reply.answers[0].transfer is None
+    assert refused is None
+    assert initial is not None and initial.declarations is not None
+    assert [(row.name, row.line) for row in initial.declarations] == [
+        ("eager", 1),
+        ("deferred", 3),
+    ]
+    assert initial.immediate == initial.statements.modules == ("eager",)
+    assert full.intrinsics is not None
+    assert table.stats.inventory_waves == 2
+    (package,) = table.initialization_imports(PY315, batch)
+    assert package == msgspec.structs.replace(initial, declarations=None)
+
+
+def test_inventory_refills_a_replaced_slot_from_held_text_only(tmp_path: Path) -> None:
+    table = _table(None)
+    old, new = "import old\n", "import new\n"
+    path = tmp_path / "entry.py"
+    for text in (old, new):
+        path.write_text(text, encoding="utf-8")
+        table.expect(text, PY315, path, utf8_file=True, package="")
+        table.flush()
+    path.unlink()
+    entries = (("entry", path, old, None), ("entry", path, new, None))
+    rows = table.import_inventory(PY315, entries)
+    assert [row.sites[0].plan.modules for row in rows] == [("old",), ("new",)]
+    assert table.stats.inventory_waves == 2 and table.stats.inventory_resent == 1
+    assert table.stats.inventory_sources == 2
+
+    # Distinct revisions of one slot can also arrive together without a
+    # preceding syntax query. Each row retains its own source during projection.
+    fresh = _table(None)
+    answers = fresh.initialization_imports(PY315, entries + entries[::-1])
+    assert [row.immediate if row else None for row in answers] == [
+        ("old",),
+        ("new",),
+        ("new",),
+        ("old",),
+    ]
 
 
 def test_callable_census_counts_sites_across_owners_and_preserves_region_size() -> None:

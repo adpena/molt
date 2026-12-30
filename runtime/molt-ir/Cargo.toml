@@ -25,6 +25,7 @@ build-inputs = [
 
 [dependencies]
 molt-scalar = { path = "../molt-scalar" }
+indexmap = "2.14.2"
 hashbrown = { version = "0.17", default-features = false, features = ["inline-more"] }
 molt-python-identity = { path = "../molt-python-identity" }
 molt-python-text = { path = "../molt-python-text" }

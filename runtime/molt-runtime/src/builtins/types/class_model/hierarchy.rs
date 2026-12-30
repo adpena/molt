@@ -75,6 +75,17 @@ fn raise_mro_error(py: &PyToken<'_>, classes: &[u64]) {
 pub(crate) const BASES_REASSIGNMENT_ERROR: &str = "cannot assign __bases__ once a class's layout is fixed; \
      Molt compiles layouts and method resolution against the bases given at class creation";
 
+/// CPython's `best_base` text. From 3.15 it names the type of the base.
+fn refuse_base_that_is_no_type(py: &PyToken<'_>, base: u64) {
+    if crate::object::ops_sys::runtime_target_at_least(py, 3, 15) {
+        let name = object_type_name(py, TypeNameForm::FullName, base);
+        let message = format!("bases must be types; got '{name}'");
+        raise_exception::<()>(py, BuiltinExc::TypeError, &message);
+    } else {
+        raise_exception::<()>(py, BuiltinExc::TypeError, "bases must be types");
+    }
+}
+
 /// Validate class-independent base layout facts before dynamic type allocation.
 /// The static base setter consumes this same authority; duplicate-base/MRO
 /// rejection remains a postallocation type-construction phase.
@@ -85,7 +96,7 @@ pub(crate) fn prepare_class_base_layout(
 ) -> Result<Option<BestBase>, ()> {
     for &base in bases {
         let Some(base_ptr) = obj_from_bits(base).as_ptr() else {
-            raise_exception::<()>(_py, BuiltinExc::TypeError, "base must be a type object");
+            refuse_base_that_is_no_type(_py, base);
             return Err(());
         };
         unsafe {
@@ -96,11 +107,7 @@ pub(crate) fn prepare_class_base_layout(
                 let native = match crate::object::class_layout::real_class_view(base) {
                     Ok(Some(native)) => native,
                     Ok(None) => {
-                        raise_exception::<()>(
-                            _py,
-                            BuiltinExc::TypeError,
-                            "base must be a type object",
-                        );
+                        refuse_base_that_is_no_type(_py, base);
                         return Err(());
                     }
                     Err(()) => {

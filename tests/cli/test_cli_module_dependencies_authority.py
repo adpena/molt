@@ -10,14 +10,12 @@ _MODULE_DEPENDENCY_NAMES = (
     "_expand_module_chain",
     "_expand_module_chain_cached",
     "_module_dependencies_from_imports",
-    "_reverse_module_dependencies",
 )
 
 _MODULE_DEPENDENCY_DEFINITIONS = (
     "def _expand_module_chain(",
     "def _expand_module_chain_cached(",
     "def _module_dependencies_from_imports(",
-    "def _reverse_module_dependencies(",
 )
 
 

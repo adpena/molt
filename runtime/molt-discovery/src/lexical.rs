@@ -223,21 +223,7 @@ pub(crate) fn defaults(tree: &Tree, arguments: NodeId) -> Vec<NodeId> {
 ///
 /// Requires: `node` is a definition ([`is_definition`]).
 pub fn regions(tree: &Tree, node: NodeId, annotation_execution: AnnotationExecution) -> Regions {
-    let comprehension = match tree.node(node) {
-        Node::ListComp { elt, generators }
-        | Node::SetComp { elt, generators }
-        | Node::GeneratorExp { elt, generators } => Some((vec![*elt], generators.clone())),
-        Node::DictComp {
-            key,
-            value,
-            generators,
-        } => Some((
-            std::iter::once(*key).chain(*value).collect(),
-            generators.clone(),
-        )),
-        _ => None,
-    };
-    if let Some((tail, generators)) = comprehension {
+    if let Some((generators, tail)) = tree.node(node).comprehension_parts() {
         let mut expressions = Vec::new();
 
         let mut first_iter = None;
@@ -266,14 +252,14 @@ pub fn regions(tree: &Tree, node: NodeId, annotation_execution: AnnotationExecut
             type_parameters: BTreeSet::new(),
         };
     }
-    let type_params: Vec<NodeId> = match tree.node(node) {
+    let type_params: &[NodeId] = match tree.node(node) {
         Node::FunctionDef { type_params, .. }
         | Node::ClassDef { type_params, .. }
-        | Node::TypeAlias { type_params, .. } => type_params.clone(),
-        _ => Vec::new(),
+        | Node::TypeAlias { type_params, .. } => type_params,
+        _ => &[],
     };
-    let type_parameters = type_parameter_names(tree, &type_params);
-    let mut annotations = type_parameter_expressions(tree, &type_params);
+    let type_parameters = type_parameter_names(tree, type_params);
+    let mut annotations = type_parameter_expressions(tree, type_params);
     let mut enclosing = Vec::new();
     match tree.node(node) {
         Node::FunctionDef {
@@ -296,7 +282,7 @@ pub fn regions(tree: &Tree, node: NodeId, annotation_execution: AnnotationExecut
             Regions {
                 enclosing,
                 annotations,
-                body: body.clone(),
+                body: body.to_vec(),
                 kind: RegionKind::Function,
                 parameters: parameter_names(tree, *args),
                 type_parameters,
@@ -337,7 +323,7 @@ pub fn regions(tree: &Tree, node: NodeId, annotation_execution: AnnotationExecut
             Regions {
                 enclosing,
                 annotations,
-                body: body.clone(),
+                body: body.to_vec(),
                 kind: RegionKind::Class,
                 parameters: Vec::new(),
                 type_parameters,

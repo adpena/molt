@@ -858,6 +858,8 @@ def test_cli_run_reuses_and_invalidates_the_build_record(tmp_path: Path) -> None
     time.sleep(DIGEST_RACY_WINDOW_NS / 1e9 + 0.1)
     cold = invoke("late")
     assert "Build record: no record" in cold, cold
+    assert "Build record not written" not in cold, cold
+    (early / "unrelated.py").touch()
     ready = invoke("late")
     assert "Build record: hit" in ready, ready
     before = output.read_bytes()
@@ -869,7 +871,13 @@ def test_cli_run_reuses_and_invalidates_the_build_record(tmp_path: Path) -> None
 
     (early / provider.name).write_text("answer = 'shadow'\n", encoding="utf-8")
     shadowed = invoke("shadow")
-    assert "Build record: listing changed" in shadowed, shadowed
+    assert "Build record: lookup changed" in shadowed, shadowed
+    assert str(early / provider.name) in shadowed, shadowed
+
+    (early / provider.name).rename(early / provider.name.upper())
+    renamed = invoke("edit")
+    assert "Build record: hit" not in renamed, renamed
+    assert "Build record: hit" in invoke("edit")
     assert not output.with_name(f"{output.name}.molt-run-cache.json").exists()
 
 

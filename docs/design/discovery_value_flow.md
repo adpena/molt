@@ -1365,6 +1365,605 @@ bodies; or a module or body that CPython enters is missing.
 - A fact that no consumer reads can be wrong for a long time. The demand set is one. The new solver's set must
   decide what is compiled, or no test can find its faults.
 
+## Work order and import diagnostics (HF-1445)
+
+On 2026-12-26 the branch solver at `fdf31676d7` failed two independent
+checks on arm64 macOS. The installed compiler does not run that solver.
+
+1. In `flow::solve::image::tests::a_relative_name_beside_an_open_name_keeps_its_import`,
+   both orders kept `xml.dom` at the default share and both lost it at
+   `Some(0)`. The fixture names the package and the relative child separately.
+   A completed solve can still omit a required module.
+2. With `VALUE_FLOW_SHARE=0`, the image settings and the same inputs, both
+   orders finished all eight programs below. The exact module names, live
+   (module, body ordinal) pairs and unresolved sites agreed. The **causes**
+   at those sites differed in every pair.
+
+| Program | Cause records only in Oldest | Only in Newest |
+| --- | ---: | ---: |
+| `functools` | 45 | 301 |
+| `json` | 297 | 934 |
+| `re` | 297 | 732 |
+| `dbm` | 0 | 237 |
+| `idlelib.__main__` | 268 | 5,119 |
+| `builtin_sentinel.py` | 235 | 350 |
+| `stdlib_allowlist_calls.py` | 275 | 2,197 |
+| `unittest_mock_protocol.py` | 315 | 4,396 |
+
+The observer used the `value_flow` example's image settings, pinned 3.15.2
+members (4,133 rows) and roots in order (Molt stdlib, then CPython Lib).
+After `finish` and `seal` it compared the full lists with multiplicity.
+A source record names the module, operation and cause. The environment
+has no operation. Counts include live initializers. Repeating `functools`
+reproduced each order's own lists. These are unresolved imports, not
+counts of rejected programs.
+
+All 15,998 differences were at operations already marked `Open`. Of those,
+15,993 were `Native`. The five `Target` differences mapped to three
+3.15.2 calls at `inspect.py:3484`, `sysconfig/__init__.py:361` and
+`traceback.py:1921`. The solver fingerprint drops more specific causes
+at open sites. Applying that rule to the image made all eight comparisons
+agree but broke four of the 16 passing image tests. It hid computed names,
+relative anchors and escaped importers. Reject that rule for publication.
+Preserve the source operation and its import obligations independently of
+the order in which the callee acquires possible values.
+
+**Cost before native effects.** The unmodified `closed-least functools`
+run in Oldest order reached 8.43 GiB at 10.94 s and the 8 GiB guard stopped
+it. This run establishes no lower bound on module count. In a separate experiment, letting
+open values absorb members in the closed arm after the first stage gave
+370 modules but 9,994 versus 10,015 live bodies. Across both closed arms
+and eight programs, all 16 pairs differed on bodies and four differed on
+modules. Discard that change. Keep the 60 s and 8 GiB bounds. An incomplete
+run cannot authorize an image or rank native effects.
+
+On 2026-12-27, replaying the solver from `fdf31676d7` on `12dca22ba9`
+reproduced the lost relative import. The first cut discarded pending
+known names. Sending later names only to the held set also lost the
+original relative-import edge. A diagnostic experiment kept that edge
+for every contribution, linked held values immediately and ran one
+uncut solve. It folded nested entries back to the original key. The
+relative witness passed, but the expected cut in the known-name test
+was absent. With the pinned 3.15.2 sources and 4,133 native member rows
+the 8 GiB process guard stopped the debug `functools` image at 8.30 GiB
+after 27.54 s. Discard the unbounded experiment. Keep both work orders,
+the bound and exact live-body equality as admission conditions.
+
+The older `340041a431` consumer also needs a publication fence. A source
+read error must reach the publisher before any judged row or executable
+is released. Runtime admission must precede publication. Neither branch
+provides a qualified executable.
+
+### Sealed image consumer and differential controls (2026-12-27)
+
+The backend `--image` request solves against the held provider revision.
+It lowers the admitted syntax and binds code slots from the sealed image
+without asking the Python CLI to resolve the program or constructing a
+second filesystem graph. A request publishes one new file. Row output
+is a diagnostic alternative to object emission. There is no intermediate
+row file on the object path. The compiler and runtime use one generated
+intrinsic manifest identity. An unresolved computed import needs a
+source-located refusal, even if the worklist is empty. Dotted module entry
+and provisional external providers still need initialization and
+admission semantics before this path can accept them.
+
+Use the same source under both work orders and compare the observable
+answer including body identities and import witnesses. This is a
+metamorphic check. It cannot detect a shared omission. Pair it with an
+independent CPython execution. The analogous [apython representation
+stress check](https://github.com/jgarzik/apython/blob/main/doc/valuebox.md#testing)
+varies storage while keeping the ordinary program as the oracle.
+
+* On the pinned 3.15.2 library, the diagnostic replay agreed across the
+  two orders on 33 inputs. Of 66 observations, 54 covered the reference
+  imports and 12 lacked providers. The filesystem probe has no authority
+  to invent missing native providers.
+* A native object linked with the runtime executed the entry and its
+  local helper in CPython order, printing `initializing` and then `42`.
+  The request admitted seven modules, 113 functions and 16,575 operations.
+  A second build also imported `__main__` and printed its name before
+  the helper. The solver keys the executing module by that name and
+  retains the search name for provider validation. Reimport by the
+  search name would require a second initialization and is refused.
+  The isolated self-import control admits `__import__(__name__)`. With
+  the full SDK the solver still reports an open target at that call.
+  A source location cannot stand in for an accepted program.
+  The object test does not qualify the installed CLI, LLVM or Wasm.
+* The `functools` diagnostic still reached 418 modules and 12,676 live
+  bodies. Solve took 2.01 s with about 940 MiB peak in the measured
+  allocator. This misses the size, latency and memory budgets. Native
+  member identity does not prove a native's effects. Keep HF-1445 open
+  for the producer and for the independent coverage check.
+
+### Demand at the image boundary
+
+The same filesystem search admits either an executable source or a graph
+input. Both check every applicable digest before reuse, including negative
+and refused providers where a source was captured. A disagreement between
+the SDK and a native support pin is an error. Only graph inputs publish
+declarations, namespace summaries, callbacks and graph revisions at
+admission. A later lowering rule can still request its own branch facts.
+
+The solver builds constraints directly against one name table. An ID
+belongs to one solve. Compare spellings across solves. Both image
+projections check completion, provider identity, bottom values and import
+obligations. Only the full projection expands value sets into read
+answers and indexes writers and bodies. The dynamic namespace consumer
+cannot call those APIs. A future specializer must request those facts.
+
+The internal `--image` request reports `open_import_sites` and
+`native_import_sites` by default. Set `trace_imports` to `true` for
+the full `unlistable` array, including root and site provenance. A site
+can have multiple causes. Missing targets, anchors and exports always
+produce detailed refusals. Neither mode makes an open call pure.
+
+On 2026-12-27, randomized paired local runs on Apple Silicon compared
+`011f7552b7` and this change in `dev-fast` with the pinned 3.15.2 library.
+Each process received the same file request with independent cache roots
+and a fresh destination. The timer covers the backend process through
+output collection. It excludes Cargo, linking and guest execution.
+
+| File | Pairs after warm-up | Median wall before and after | Median reply bytes before and after |
+| --- | ---: | ---: | ---: |
+| Import the running module and a local helper | 8 | 458 and 449 ms | 120,580 and 894 |
+| `__import__(__name__)` | 5 | 27.3 and 19.7 ms | 119,818 and 911 |
+| `import functools` | 3 | 4.48 and 3.10 s | 55,843,698 and 121,292 |
+
+The helper produced one object digest across 19 builds, including the
+trace control. The linked executions printed the running module name,
+the helper's initialization and 42. The small wall difference is
+inconclusive. The second and third rows measure time to refusal.
+For `functools`, both arms saw 419 modules and 649 refusals. All 388,849
+observations matched with tracing enabled. The highest recorded stage
+peak fell from a median 922,816 to 772,080 KiB. Binding still took
+3.03 s of 3.10 s. No change to image precision, flagship qualification
+or guest speed follows from these measurements.
+
+## Call operands and provider demand (HF-981, 2026-12-27)
+
+Construct one ordered argument run for all callees. Fixed-size sequence
+displays expose positions directly. Nested expansions retain their own
+source sites and protocol effects. A dictionary display with literal
+string keys exposes named fields. Repeated keys retain their original
+position and final value, and overwritten value expressions still run.
+For an expansion that can call user code, preserve the iteration or
+mapping protocol even when another argument already binds the requested
+parameter. The solver memoizes each protocol separately from unrelated
+lookups and subscribes every caller to its effects.
+
+A generated provider binding retains its destination and callable
+identity. Acquiring by name can return a runtime entry without invoking
+it. An optional acquisition can return `None` too. Prematurely opening
+a known return value can make it escape and request a module the program
+never calls. For a named argument, an explicit keyword rules out every
+mapping expansion as a second source in a successful call. An immutable
+tuple with a known first slot supplies just that slot. For a dictionary
+of key/value pairs, project the requested field and stores through
+unknown keys. A dictionary with pending stores retains the original
+watcher ids. Its first named expansion activates those stores and the
+initial fields. Later writes go straight to key cells. A packed keyword
+also reaches the aggregate cell used by projected item access.
+
+A keyword pack retains the argument runs that supplied its mappings.
+Join a requested key with each run where an explicit keyword did not
+already supply it. A later call can admit a key excluded at an earlier
+one. The result must be the same whether the call or the field reader
+arrives first. Named parameters consume their keywords. Positional-only
+parameters leave the key in the pack. Writes to the pack itself still
+reach its readers.
+
+A positional pack records possible first values and possible emptiness
+separately. Consume fixed parameters across consecutive operands and
+known-length tuples before selecting the head. A tuple with a spread
+after the first item guarantees a head, but its length is uncertain.
+At an uncertain split retain the aggregate values and use the count
+of definite positions to rule out empty packs. Only a possible empty
+pack admits the next positional argument. A call from unseen code admits
+both an open head and an empty pack. The aggregate remains available for general iteration.
+A projection on an already delivered value uses the solver's catch-up
+queue, so a flat list of spreads takes no recursive stack per spread.
+
+An empty expansion can leave the required parameter unbound. Check all
+remaining candidates after the fixed point before concluding that a
+call cannot return. Mutable sequences and unknown packs can still
+overestimate possible arguments.
+
+When a source initializer runs through an open receiver, its explicit
+container argument keeps the original allocation identity alongside
+uncertainty. A read-only copy loses a store read by the caller after
+construction. A write can also reach an expansion in the initializer
+itself. Preserve both. This remains a context-insensitive analysis, so
+two calls sharing a formal can contribute to the same result. Connecting
+all later stores to every ordinary iteration pulled extra dependencies
+into the 419-module probe. Keep the first-argument and named-argument
+queries distinct from general iteration.
+
+## Sparse object sets and cycle search (HF-981, 2026-12-27)
+
+In an optimized arm64 sample of the SQLGlot pipeline, equality of set
+slices was the largest leaf. A separate counter build counted 32,402,582
+input words to joins. Cycle detection compared 487,859,670 equal word
+pairs on vertices already visited during the same search, 110,380,565
+on previously tried edges and 7,337,280 on self edges. Another 333,686,663
+matched on other equal candidate vertices within searches.
+
+Resolve representatives first. Skip self edges, sinks as sources and
+already searched pairs. An unequal pair can become equal later, so
+record a pair only when the search starts. Within one depth-first
+search no set changes until contraction, which ends that search.
+Visit each target once, including failed comparisons. The next search
+can revisit any of those vertices. Keep one indexed visit generation
+per value and reuse the path storage. Clear all marks before reusing a
+generation on wrap. Preserve edge order, cancellation checks and the
+order of merges down the path.
+
+The set pool stores aligned 32-bit word indices and 64-bit bitsets in
+two columns. They use one row, free list and relocation range. A
+`WordRun` borrows both slices from `Sets::full` or `Sets::delta`.
+A search reads just the index column. Equality compares both slices
+exactly. This removes four padding bytes from each 16-byte pool slot
+on arm64. Delivery buffers still carry pairs so subscribers can mutate
+the pool. A monotone cursor brackets gaps by doubling. Merge existing
+bits in place and move each old span at most once when opening gaps.
+The full and pending runs can have different holes. Only bits new to
+the full run enter the pending one. Neither the split storage nor the
+visit generation changes the members, their order or the facts that
+enter a fixed-point fingerprint.
+
+## First delivery and delayed readers
+
+Before first delivery a value has one sorted run. All of it is pending until the first
+dequeue. Thereafter only fresh members enter a separate pending run.
+Draining the allocation inventory releases its runs. Merging cycles
+preserves both sides' distinct histories. Snapshot the recipients before
+joining an edge, since a merge can relink them. A queued reader can
+survive another merge. Resolve its current representative at delivery
+before deciding whether the receiver is open. Reading the retired row
+incorrectly enumerated keys in the three-value regression.
+
+A registration owns one immutable receiver and rule in insertion order.
+Its index names the subscriber, including after a merge. Every requester
+subscribes to its effects. Only the first request installs the links and
+receives prior facts. The effect origin is scoped to the current watch,
+shared computation or dispatch. The solver accounts for offered words
+and delivered members even when it shares storage. The set test exhausts
+4,096 histories of overlapping and disjoint words on two values.
+
+The diagnostic compares actual native import requests and unresolved
+effects, all known global writers including write-only names, and image
+totals. A modeled native can run before an open value absorbs its input.
+Such visits belong in the work report. For example, only one schedule
+visited `constant.__or__` while solving the file that imported `functools`.
+Changing the production queue to newest first also reversed the reported
+failure for two consecutive `__import__` calls to denied providers. Both
+source orders reproduced it. Keep the original queue and stop at the
+first provider failure. All four refusal controls match the original
+backend. The successful-solve comparison alone missed this defect.
+
+On 2026-12-27, matched Darwin arm64 dev-fast `--image` processes against
+`bd5395f276` used the same pinned CPython 3.15.2 Lib, request bytes per
+mode, runtime and program in each pair. Times include backend startup
+and response. Rust compilation, linking, execution and the extra
+full-trace controls are outside the warm medians. Each arm had its own
+cache and one warm-up. The peak is the median of per-process stage highs.
+
+| File | Pairs | Wall before and after | Peak KiB before and after |
+| --- | ---: | ---: | ---: |
+| Import `functools` | 5 | 3382 and 3105 ms | 771,920 and 747,312 |
+| Corrected `unittest_mock_protocol.py` | 5 | 3586 and 3257 ms | 776,592 and 740,624 |
+| Import the running module and a local helper | 6 | 514 and 497 ms | 71,984 and 71,744 |
+
+The mock input is the HF-1243 candidate from tree `1ce2db795e8a`.
+It awaits the invalid autospec call. It is a calibration input only.
+The separate native differential exited 1 on import of `_sre` through
+`asyncio` before reaching the assertions. The repository fixture and
+its failing gate remain open for the provider work.
+
+The first two rows time refusal. Each gave 649 required refusals and
+zero objects. The trace arms agreed on all 388,849 and 395,095 import
+observations respectively. The two work orders agreed on both programs
+and the relative-import control. The independent CPython observer
+covered `functools` and the relative import. The mock probe still
+lacks providers for `_interpreters`, `_missing_stdlib_info`, `_sre`
+and `grp`, so the combined coverage command exits unsuccessfully.
+
+The helper emitted 16 objects with one digest. Four linked executions
+matched CPython. Its small timing difference is inconclusive.
+Publication took 423 ms of 497 ms. In one warm
+control, 113 machine-code hits left 305 ms in IR passes and 143 ms in
+Cranelift. The archive plan already validates object commitments before
+planning. The next measurement isolates that work on a whole object.
+
+## Standalone object reuse (HF-908)
+
+The Rust image and one-shot native object owners now consume the
+same emission result. A successful emission always returns an artifact
+with its producer and late TIR facts. Only the request chooses whether
+to write an origin file.
+
+1. Resolve the complete application before pruning. Reject duplicate
+   targets on one call, out-of-document IDs and non-reference callees
+   before committing bindings. Projecting a typed call back to a name
+   must also reject a second spelling. Otherwise the projection overwrites
+   it and produces the key of a valid program.
+2. Admit the remaining program, declarations, slots and runtime symbols
+   before lookup. A failed runtime selection stays failed for that
+   request. A new request can admit repaired bytes.
+3. For a complete standalone Cranelift object, bind the loaded compiler,
+   target and semantic settings, callable digest, full ordered profile,
+   registry, slots and ordered resolved function contracts. Use the
+   existing managed backend store. A hit returns the object and its
+   late TIR facts before IR passes. Supervised emission, timing and
+   diagnostic requests still do the work. Archives and LLVM retain
+   their own policies.
+4. The image owner rechecks held sources and publishes exclusively,
+   including after a hit. Rows never claim an object producer.
+
+On 2026-12-27, arm64 macOS, dev-fast, against `ad5ed0a38a`, two
+independent empty stores per arm and program gave cold times from
+1.46 to 1.54 s. The second store then served seven alternating warm
+pairs in fresh processes. Wall time covers `--image` from process
+launch through object publication and exit. It excludes compiler
+build, link and guest execution. Peak memory is the backend process.
+
+| Input | Warm median ms before / after | Warm maximum ms before / after | Publication median ms before / after | Median peak MiB before / after |
+| --- | ---: | ---: | ---: | ---: |
+| Running module and local helper | 450.04 / 126.44 | 451.51 / 128.31 | 382.88 / 58.64 | 69.92 / 36.09 |
+| Local square function called with 7 | 440.42 / 124.60 | 446.48 / 131.64 | 375.03 / 58.04 | 69.03 / 36.03 |
+
+All 18 objects per program had identical bytes. Sixteen links and
+executions matched CPython 3.15.2. Editing the helper changed the object
+and output, reverting restored both, and a corrupted entry forced a
+rebuild. A separate rows-to-object run matched input, output and late
+TIR facts across cold, warm and supervised emission. The uncaptured
+run produced the same bytes. All four linked runs matched CPython.
+
+This saves unchanged object preparation. It still builds the admitted
+document and hashes its functions. The installed native executable
+uses archives. Output-changing application edits, cold build speed,
+Wasm and the installed frontend switch remain unqualified.
+
+### Reuse before body decoding
+
+Proposed extension for HF-908. The [Zerolang study](optimization_evidence_registry.md#zerolang-as-an-independent-reader)
+separates reuse of compiler work from evidence about linked bytes. Its
+[leaf cache](https://github.com/vercel-labs/zerolang/blob/c2748309dd1e8d1a42b8500b46cbcc46ee5aa546/src/verify/leaf-cache.ts#L120) distinguishes local code from
+code that observes its placement or environment. Calls, nonlocal branches,
+RIP-relative reads and address formation can require context. It pins
+**every supplied nonempty read-only region** within bounds and skips reuse
+on overlap with code or excess input. The [lookup](https://github.com/vercel-labs/zerolang/blob/c2748309dd1e8d1a42b8500b46cbcc46ee5aa546/src/verify/index.ts#L475)
+already has decoded instructions, bypasses ABI contexts, contracts and
+waiver windows, and rechecks the regions on a hit. A cached oracle count
+can therefore describe prior work. Instrument actual invocations.
+
+At `a31e2f4c4e`, the native archive's versioned local summary retains
+call positions and opaque effects. The initial graph can reuse the local
+classification after revoking written rows. It resolves targets against
+current body availability, preserving deferred polls and duplicate sites.
+Restoration still decodes optimized TIR and checks positions. A summary
+present during graph construction can also come from this very build.
+Count neither case as a body left unopened.
+
+The [v51 function cache](../../runtime/molt-ir/src/tir/serialize.rs)
+checks the ordered callee symbols against the current document before reading
+the header, value types, operations or local call summary. A missing symbol
+refuses the entry. A match only admits decoding. Check the number of symbols
+and the sum of block lengths against the packed stream, relocate each
+operation into its final block, then verify the function and summary positions.
+Editable JSON keeps the named records. Prepared keys include the format
+version. Terminal keys include the input wire digest, and a pinned archive
+must check the embedded version even when the parent skips decoding.
+
+On 2026-12-29 an arm64 macOS `release-fast` replay used 1,169 distinct
+v50 cache bodies from the local store, with 793,962 operations including
+terminators. The v51 reader and writer preserved the canonical text for
+each body. The control was `7fa54064e4`. Each of four processes in ABBA
+order ran one warmup and five timed passes over resident bytes. Medians
+exclude build, file access, outer cache checksums and application planning.
+
+| Work per pass | v50 | v51 |
+| --- | ---: | ---: |
+| Restore and verify all bodies | 329.05 ms | 309.50 ms |
+| Refuse all 291 callers with an empty symbol table | 141.21 ms | 0.102 ms |
+| Encode all bodies | 115.84 ms | 115.93 ms |
+| Bytes requested from the allocator while restoring | 656,181,717 | 517,240,029 |
+| Bytes requested while refusing | 175,614,195 | 150,319 |
+| Encoded bytes | 53,702,306 | 53,705,736 |
+
+Allocation totals count requests including reallocations in a separate run.
+Measure peak memory independently. The refusal case forces every provider
+to disappear. Its frequency on installed edits is unknown. A successful
+restore still reads and verifies every operation.
+
+The [terminal pass](../../runtime/molt-passes/src/tir/drop_phase.rs) distinguishes
+two ways to retain a native archive body. A **restored** record replaces the
+finalized graph in the parent. A **published** record shares its immutable
+buffer with the archive while the new graph is still available. Publication
+saves the parent's second encoding and dependency walk. It cannot claim a
+cache hit. Both use the current symbol table, frozen linkage and observed call
+ABIs. Keep private clone references, dump requests and refused records on the
+materialized path. The worker still decodes and verifies the object input.
+
+Charge both kinds to the existing wire budget by allocated capacity. A later
+restore that fits can displace fresh buffers while their graphs are live.
+A restore too large to fit even then leaves those buffers alone. A memory-only
+write cannot supply a publication. The [archive edit regression](../../runtime/molt-backend-native/src/native_backend/simple_backend/terminal_partition.rs)
+checks cold, warm, edited and unbound inputs against the worker bytes. Use
+the parent timing line to count each origin separately. Keep installed
+application latency and peak memory as independent acceptance criteria.
+
+The addressed native archive reader can also leave an oversized source
+closed when the original body was indivisible under the current operation
+limit and entry role. Check that proof before rebinding the role. A split
+stub's smaller size cannot establish it. A name collision can disappear
+after an unrelated edit, so it requires replanning. The local TIR miss
+still opens the deferred body. Source admission and optimized TIR decode
+are separate counts.
+
+Molt can decide earlier because it produces the program. At the point the
+compiler consumes a binding, record the resolved member and the exact
+answer used, including absent members, slot or writer assumptions and
+observable effects. Retain the summary with the existing addressed unit.
+Use the same typed answer for specialization, invalidation and explanation.
+Do not rediscover dependencies by scanning machine code or by serializing
+another copy of every function.
+
+1. Admit current sources, provider topology, declarations, callable ABI and
+   producer settings. A broken current input still fails admission.
+2. For an unchanged addressed unit, compare the retained dependencies
+   against current answers before opening the body. A different provider
+   may give the same answer only if identity and initialization order are
+   unobservable under the recorded contract. Keep duplicate support until
+   the last equivalent contribution disappears.
+3. On missing evidence, a changed answer or unknown effects, replan the
+   affected unit and its conservative dependency closure. Propagate further
+   only when observable answers change. Preserve the full existing key
+   until the summary proves every omitted dependency. Never splice bytes
+   into the whole-object entry. Reuse parts only at existing independently
+   emitted boundaries.
+4. Restore code and late facts together. Recheck held inputs before
+   publication. Rebinding a relocated symbol can invalidate linked evidence
+   even when the relocatable object remains reusable.
+
+Falsify with an unrelated sibling edit, a new writer, an absent name becoming
+present, one then both equal providers withdrawn, and recovery. Compare each
+retained result with a fresh build including refusals and observable effects.
+Count bytes actually decoded, functions planned, jobs emitted and peak memory
+alongside end-to-end edit time. Reject a smaller scan count that hides
+equivalent decoding or slower applications. Keep the
+[existing product controls](../spec/areas/perf/0008-benchmarking.md#4-generated-code-quality).
+
+### Binding a complete image in place
+
+When Rust owns the whole document, the function table already contains
+the declarations in order. Collect only the uses needed to resolve them.
+Validate the complete program before applying the bindings in place.
+That skips encoding and hashing bodies for an addressed lookup, copying
+headers and keeping link and callable summaries that no reader needs.
+Retained or shipped bodies still need those identities. Both paths use
+the same resolver for callees, publications, slots and builtin loads.
+
+A symbolic input must carry neither a resolved callee nor a builtin
+identity from a previous registry. The latter can survive withdrawal of
+a builtin even though wire encoding hides the stamp. Check the in-memory
+operation on re-entry. The regression withdraws the proof for `len`.
+
+The image supplies the complete slot count from its owner table. A
+partial request adds only the installs in the compiler's text. The
+resolver checks slots after registry packing and cross-body references
+before runtime symbol admission. This can change which error appears
+first on a multiply invalid request. No failure publishes an object.
+Complete programs reject duplicate owners before pruning. Split
+partitions still coalesce their repeated declarations.
+
+On 2026-12-27, the same arm64 macOS dev-fast protocol against
+`2bbfefff9e` used two empty caches and seven alternating warm pairs
+per input. Assembly adds `program_us` and `open_us` because resolution
+moved between those timers. Publication still hashes the resolved
+contracts for object reuse. The digest writer batches small writes.
+
+| Input | Warm wall median ms before / after | Warm wall maximum ms before / after | Warm assembly median ms before / after | Warm median peak MiB before / after |
+| --- | ---: | ---: | ---: | ---: |
+| Local helper | 126.12 / 106.09 | 131.71 / 108.61 | 28.20 / 10.24 | 36.08 / 35.84 |
+| Local square | 125.62 / 103.11 | 133.13 / 105.25 | 27.98 / 10.27 | 36.02 / 35.73 |
+| Chain of 28 imports | 146.99 / 118.32 | 152.43 / 123.50 | 35.19 / 13.14 | 39.94 / 39.45 |
+| `bench_fib.py` | 127.18 / 104.88 | 128.75 / 105.49 | 28.47 / 10.41 | 36.48 / 36.44 |
+
+Each input produced one object digest across 18 runs. All 24 linked
+runs matched CPython 3.15.2 on status, stdout and stderr. The edit,
+revert, failed runtime admission, exclusive output, corruption recovery
+and rows-to-object checks also passed. Cold samples ranged from 1.53
+to 1.87 s with most time in publication. Qualify installed archives
+and output-changing edits separately.
+
+## Native imports from admitted members
+
+A runtime entry has two names here. The ABI declares a symbol such as
+`molt_object_reduce`. Lookup supplies a method with a defining class,
+such as `object.__reduce__` even when read from a list. Match both at
+solver construction using the generated declarations. A read can bind
+a method. A call or escape activates its roots once. Consume the pending
+requests before loading sources, retaining the identity for later
+operands beside an open value. A provider must establish the member.
+A list row can name the defining class without supplying a separate
+object row. With an open receiver beside the list, dropping that row
+lost the import in the oldest-first run. Both orders now retain it.
+An absent row in a partial inventory cannot prove an attribute missing.
+
+Provider reuse shares an answer. The obligation belongs to the use.
+A caught import can observe absence. An activated runtime import needs
+a source even on a cache hit. A namespace may supply a package parent
+but cannot implement the requested runtime module. The diagnostic
+oracle joins observed operations to ABI declarations independently
+and checks the exact native and root pairs against the sealed image.
+
+On arm64 macOS with 4,133 member rows from CPython 3.15.2, all six
+controls agreed across work orders on providers, live bodies, import
+causes, reads, writers, open natives, roots and totals. The controls
+were a direct call, alias, inherited call, descriptor read, list call
+and an unrelated Python function with the same name. Five passed the
+CPython trace comparison. The list call raises `TypeError` on CPython
+and was used only for order comparison. The read alone reached 419
+modules in this inventory. An unmodelled native can observe published
+globals and invoke the method. This remains a precision failure.
+
+**The product boundary remains open.** With the real SDK, `--image`
+admits builtin functions at startup and lacks the object member rows.
+Both `object().__reduce_ex__(0)[0].__name__` and the unbound alias
+`f = object.__reduce__; f(object())[0].__name__` print
+`_reconstructor` on CPython. With the expressions printed, the linked
+Cranelift guests built six modules and failed on missing `copyreg`.
+A third guest failed on the same import when `print(42)` called a
+replacement `sys.stdout.write` that invoked the saved descriptor.
+A plain replacement writer, a class override, a rebound name, a
+method read followed by printing 42 and a plain print matched CPython.
+Assigning the dependency by spelling or inventing an implicit member
+made unrelated controls reach 419 modules and 649 required refusals,
+including a user override. Both experiments were rejected.
+
+Before the switch, publish positive builtin type and descriptor facts
+from the runtime, separately from inventory completeness. Account for
+rebinding, computed selectors, callback escape and class overrides.
+Require all three linked calls, the read and override controls, an unknown
+selector and provider withdrawal and recovery on native and Wasm.
+Do not reinstate the old graph to supply missing rows.
+
+### Native member evidence and exact operands (2026-12-27)
+
+A builtin publication identifies a value or a callable. A type member
+identifies the receiver, defining class, selector and read behavior.
+Neither producer certifies the absence of other attributes. Conflicting
+read modes on one definition refuse the image before reading sources.
+A result with several possible receiver types visits distinct definitions
+in domain order and keeps the unknown effect for missing alternatives.
+This matters for `set` and `tuple`, whose reduction methods differ.
+The old union kept whichever declaration came last.
+
+The ABI generator reads one inventory for the runtime and compiler.
+The registry fingerprint binds public selector spellings to their entries
+and roots. Rust resolves a symbol on demand and consumes its static root
+slice once per solver identity, marking the entry active before recursion.
+An object made by the previous compiler and linked with the changed runtime
+exited 70 at registry admission before running the program.
+
+Discovery and expression facts share bounded addition and unary scalar
+evaluation. Only exact literal operands can bypass operator dispatch.
+The native `--image` path previously refused
+`__import__('he' + ('lp' + 'er'))` as an unknown target. It now loads
+`helper` and the linked guest prints 42. On arm64 macOS with CPython
+3.15.2, the missing-module handler, signed defaults, bytes, wide integer
+sum, effectful operand and user-defined unary and reflected operators
+also agreed. All six member probes agreed between solver orders. Five
+had CPython trace coverage. The exceptional list call still lacks
+traceback providers.
+
+This leaves HF-1445 open. For `pass`, native and open import observations
+fell from 894 to 892. The two removed native effects were signed defaults
+in the builtins facade. There are still 682 observations in `sys`. With the
+current startup inventory the bound, aliased, replacement-writer and
+computed-selector guests still fail on missing `copyreg`. Explicit
+`copyreg` and `functools` each reach 419 modules and 649 refusals.
+
 ## Sources
 
 I read [1, 3, 4, 5, 7, 8, 10, 17, 18, 24 to 30] as source or manual pages, through a tool that summarizes them. For

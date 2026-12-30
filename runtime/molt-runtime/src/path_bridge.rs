@@ -747,6 +747,24 @@ pub unsafe extern "C" fn __molt_path_dir_fd(__molt_context: u64, bits: u64, out:
     1
 }
 
+/// 1 with the descriptor in `out`, 2 for a path, 0 with an exception pending.
+#[unsafe(export_name = molt_codegen_abi::attached_symbol!("__molt_path_descriptor"))]
+pub unsafe extern "C" fn __molt_path_descriptor(
+    __molt_context: u64,
+    bits: u64,
+    out: *mut i32,
+) -> i32 {
+    let py = unsafe { crate::PyToken::from_attached_context(__molt_context) };
+    match crate::builtins::numbers::descriptor_of_path_argument(py, bits) {
+        Ok(Some(value)) => {
+            unsafe { *out = value };
+            1
+        }
+        Ok(None) => 2,
+        Err(()) => 0,
+    }
+}
+
 #[unsafe(export_name = molt_codegen_abi::attached_symbol!("__molt_path_index_c_int"))]
 pub unsafe extern "C" fn __molt_path_index_c_int(
     __molt_context: u64,

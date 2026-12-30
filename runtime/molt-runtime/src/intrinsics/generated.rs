@@ -18685,4 +18685,4 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     },
 ];
 
-pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x4f9c259481b40b39;
+pub(crate) use molt_codegen_abi::INTRINSIC_MANIFEST_FINGERPRINT;

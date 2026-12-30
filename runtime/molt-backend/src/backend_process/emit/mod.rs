@@ -16,25 +16,17 @@ pub(crate) struct BackendTargetEmitRequest<'a> {
     pub(crate) document: BackendIrDocument,
     pub(crate) output_path: Option<&'a str>,
     pub(crate) target: BackendTarget,
-    pub(crate) capture_origin: bool,
 }
-
-#[cfg(feature = "native-backend")]
-type EmissionResult = Option<crate::backend_process::origin::EmittedArtifact>;
-#[cfg(not(feature = "native-backend"))]
-type EmissionResult = ();
 
 pub(crate) fn emit_backend_target(
     request: BackendTargetEmitRequest<'_>,
     resources: &super::BackendResources,
-) -> io::Result<EmissionResult> {
+) -> io::Result<super::origin::EmittedArtifact> {
     let BackendTargetEmitRequest {
         document,
         output_path,
         target,
-        capture_origin,
     } = request;
-    let _ = capture_origin;
     let output_file = output_path.unwrap_or(target.default_output_path());
     ensure_output_parent_dir(output_file).map_err(|err| {
         io::Error::new(
@@ -53,7 +45,6 @@ pub(crate) fn emit_backend_target(
             options.target_triple.as_deref(),
             options.output_kind,
             resources,
-        )
-        .map(Some),
+        ),
     }
 }

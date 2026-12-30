@@ -1167,10 +1167,10 @@ def test_release_source_python_admits_dependencies_without_site_startup(
     )
     (ambient / "ambient_dependency.py").write_text("value = 0\n", encoding="utf-8")
     (source / "main.py").write_text(
-        "import importlib.util\n"
+        "import importlib.util, runpy\n"
         "from selected_dependency import value\n"
         "assert importlib.util.find_spec('ambient_dependency') is None\n"
-        "print(value)\n",
+        "if __name__ == '__main__': print(runpy.run_path(__file__)['value'])\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(

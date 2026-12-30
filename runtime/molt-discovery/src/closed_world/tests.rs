@@ -17,7 +17,6 @@ use super::premise::ANY_CALLBACK_WITHOUT_STORES;
 use super::program::{ModuleDiscovery, ModuleId, ProgramInputError, SourceAdmission};
 use super::scope::{ScopeId, ScopeTree, Storage};
 use super::ssa::{self, EventRef, Ssa, ValueDef, ValueId};
-use crate::symbol::LocalSymbols;
 use crate::tree::{Node, Tree};
 use crate::{TargetMinor, canonical, lexical, lower, parse_module};
 
@@ -732,9 +731,9 @@ fn assert_ssa_matches_dataflow(source: &str, minor: u8, label: &str) -> usize {
     let tree = tree_of(source, minor);
     let scopes = scopes_of(&tree, minor);
     let mut checked = 0;
+    let mut graphs = cfg::ModuleGraphs::new(&tree, &scopes);
     for index in 0..scopes.scopes.len() {
-        let mut names = LocalSymbols::default();
-        let graph = cfg::build(&tree, &scopes, ScopeId(index as u32), &mut names);
+        let graph = graphs.build(ScopeId(index as u32));
         let form = ssa::build(&tree, &graph);
         ssa::assert_program_order(&graph, &form);
         assert_captured_bindings(&graph, &form, label, index);
@@ -771,8 +770,9 @@ fn reaching_lines(source: &str, scope_name: Option<&str>, name: &str) -> Vec<Vec
             })
             .expect("the named scope"),
     };
-    let mut names = LocalSymbols::default();
-    let graph = cfg::build(&tree, &scopes, scope, &mut names);
+    let mut builder = cfg::ModuleGraphs::new(&tree, &scopes);
+    let graph = builder.build(scope);
+    let mut names = builder.into_names();
     let form = ssa::build(&tree, &graph);
     let wanted = names.intern(name.into());
     let mut out = Vec::new();
@@ -1608,7 +1608,7 @@ fn conditional_absolute_import_captures_literal_globals() {
     use super::transfer::{ModuleEvaluation, UnitEntry, UnitPolicy};
 
     let tree = tree_of(
-        "def owner(receiver):\n    receiver.lookup('empty', {})\n    receiver.lookup('irrelevant', {'key': 1})\n    receiver.lookup('metadata', {'__package__': 'old', '__name__': None, '__spec__': None, '__path__': [], '__package__': 'new'})\n",
+        "def owner(receiver):\n    receiver.lookup('empty', {})\n    receiver.lookup('a.b', {}, None, unknown)\n    receiver.lookup('c.d', **opts)\n    receiver.lookup('e.f', *args, level=0)\n    receiver.lookup('irrelevant', {'key': 1})\n    receiver.lookup('metadata', {'__package__': 'old', '__name__': None, '__spec__': None, '__path__': [], '__package__': 'new'})\n",
         12,
     );
     let table = super::table::module_table(&tree, TargetMinor::from_minor(12).unwrap());
@@ -1645,6 +1645,27 @@ fn conditional_absolute_import_captures_literal_globals() {
         None,
     )
     .expect("an owner scan");
+    let open = scan
+        .call_imports
+        .iter()
+        .find(|row| row.site.owner_plan.modules == ["a.b"] && row.site.plan.requires_runtime)
+        .expect("an unknown fromlist cannot prove an empty fromlist");
+    assert!(open.site.request.is_none() && open.site.plan.requires_runtime_execution);
+    assert_eq!(open.returned_modules, ["a", "a.b"]);
+    for (name, root, expanded_level) in [("c.d", "c", true), ("e.f", "e", false)] {
+        let row = scan
+            .call_imports
+            .iter()
+            .find(|row| {
+                row.identities
+                    .intersects(molt_python_identity::PythonIdentity::BUILTINS_IMPORT.mask())
+                    && row.site.owner_plan.modules == [name]
+            })
+            .unwrap();
+        assert!(row.site.request.is_none() && row.site.plan.requires_runtime);
+        assert_eq!(row.site.owner_plan.requires_runtime, expanded_level);
+        assert_eq!(row.returned_modules, [root, name]);
+    }
     for (name, state) in [
         ("empty", ImportGlobalsState::default()),
         ("irrelevant", ImportGlobalsState::default()),
@@ -1864,6 +1885,14 @@ fn contextual_import_witnesses_keep_runtime_binding() {
         is_package: false,
     };
     for (body, expected) in [
+        (
+            "    if gate:\n        leaf = replacement\n    return importlib.import_module(f'.{leaf}', 'pkg')\n",
+            &["pkg.y"][..],
+        ),
+        (
+            "    if gate:\n        leaf = replacement\n    return __import__(leaf, fromlist=['child'])\n",
+            &["y", "y.child"][..],
+        ),
         (
             "    if gate:\n        leaf = replacement\n    loaded = importlib.import_module(f'x.{leaf}')\n    [leaf for item in replacement]\n    return loaded\n",
             &["x.y"][..],

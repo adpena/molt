@@ -358,6 +358,7 @@ def test_native_object_publication_is_one_admitted_transaction(
     module_graph = {"app": source}
     module_graph_metadata = _build_module_graph_metadata(
         module_graph,
+        frontend_module_costs={"app": 1.0},
         entry_module="app",
         entry_execution_kind="direct_main",
         namespace_portions_by_module={},

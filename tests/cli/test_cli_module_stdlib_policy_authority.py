@@ -25,10 +25,10 @@ _SHARED_STDLIB_INTRINSIC_POLICY_DEFINITIONS = (
     "STATUS_STUB =",
     "def classify_stdlib_module_statuses(",
     "def intrinsic_names_from_source(",
-    "def is_fail_closed_import_policy_gate(",
+    "def intrinsic_facts_from_inventory(",
     "def module_required_intrinsic_names(",
     "def stdlib_module_intrinsic_facts(",
-    "def stdlib_module_static_imports(",
+    "def require_inventory_modules(",
     "def stdlib_module_import_evidence(",
 )
 

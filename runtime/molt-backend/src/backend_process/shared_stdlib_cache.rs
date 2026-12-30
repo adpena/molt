@@ -23,7 +23,7 @@ pub(crate) use prepare::{NativeStdlibCachePrepare, prepare_native_application_ar
 pub(crate) use publish::read_stdlib_cache_partition_manifest;
 #[cfg(any(unix, test))]
 pub(crate) use publish::shared_stdlib_cache_matches;
-pub(crate) use publish::{ExecutableIdentityCache, NativeObjectCache};
+pub(crate) use publish::{Constituent, ExecutableIdentityCache, NativeObjectCache};
 pub(crate) use publish::{
     admit_or_invalidate_shared_stdlib_cache, publish_shared_stdlib_cache_archive,
     resolved_archive_path, validate_required_stdlib_output, with_shared_stdlib_cache_producer_lock,

@@ -7,8 +7,8 @@
 ## Canonical Inputs
 - CPython library reference index:
   - `docs/python_documentation/python-3.12-docs-text/library/index.txt`
-- CPython 3.12/3.13/3.14 union baseline source:
-  - `tools/stdlib_module_union.py`
+- CPython 3.12–3.15 union baseline source:
+  - `tools/stdlib_module_union.json`
 
 ## Canonical Stdlib Surface Files
 - Primary stdlib compatibility matrix:

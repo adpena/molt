@@ -202,3 +202,33 @@ class Through(Watch, metaclass=Meta, name=1, bases=2, dict=3, namespace=4):
 
 
 print(seen[-1])
+
+
+class NoNew(type):
+    __new__ = None
+
+
+class IntNew(type):
+    __new__ = 5
+
+
+class Vanishing(type):
+    def __new__(meta, name, bases, namespace):
+        del Vanishing.__new__
+        return type.__new__(meta, name, bases, namespace)
+
+
+class Mixin:
+    pass
+
+
+class Mixed(Mixin, type):
+    pass
+
+
+show("new is none", lambda: NoNew("C", (), {}))
+show("new is five", lambda: IntNew("C", (), {}))
+show("new deletes itself", lambda: Vanishing("C", (), {}).__name__)
+show("base is an object", lambda: type("C", (object(),), {}))
+show("base is a mixin", lambda: Mixed("C", (Mixin(),), {}))
+show("base is five", lambda: type("C", (5,), {}))

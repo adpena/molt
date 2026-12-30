@@ -776,7 +776,10 @@ fn candidate_sites(
     func: &TirFunction,
     executable: &HashSet<BlockId>,
 ) -> Vec<((BlockId, usize), ValueId)> {
-    func.block_entries()
+    // Planning restarts after the first accepted allocation. Pick that
+    // site in identity order regardless of physical storage or cache restore.
+    let mut sites: Vec<_> = func
+        .block_entries()
         .filter(|(bid, _)| executable.contains(bid))
         .flat_map(|(bid, block)| {
             block
@@ -792,7 +795,9 @@ fn candidate_sites(
                     op.results.first().map(|&object| ((bid, index), object))
                 })
         })
-        .collect()
+        .collect();
+    sites.sort_unstable_by_key(|&(site, _)| site);
+    sites
 }
 
 fn plan(
@@ -1702,7 +1707,7 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
     };
     // Rewrite each edge into a web parameter: drop the object argument and
     // pass the field values (zeros on a `None` edge), then its presence.
-    let block_ids: Vec<BlockId> = func.block_ids().collect();
+    let block_ids = func.ordered_block_ids();
     for bid in &block_ids {
         let mut appended: Vec<TirOp> = Vec::new();
         let mut edits: Vec<(usize, Vec<usize>, Vec<ValueId>)> = Vec::new();
@@ -2070,7 +2075,7 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
 
     // 4. Each edge into a publication parameter passes its object: the
     // object, or `None` where it is still virtual.
-    let block_ids: Vec<BlockId> = func.block_ids().collect();
+    let block_ids = func.ordered_block_ids();
     for pred in block_ids {
         let exit = exits.get(&pred).cloned().unwrap_or_default();
         let mut edge = 0;

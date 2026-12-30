@@ -2342,6 +2342,14 @@ impl ExecutionHost for Invocation<'_, '_> {
                 }
                 return Ok(Effect::Many(results));
             }
+            // A legal miss leaves the iterator untouched (iter_step G5).
+            // The miss edge's IterNextUnboxed owns the item or exhaustion.
+            (OpCode::SequenceIterStep, _, [_]) => {
+                return Ok(Effect::Pair(
+                    Object(MoltObject::none().bits(), Source::Stable),
+                    Object(MoltObject::from_bool(false).bits(), Source::Stable),
+                ));
+            }
             (OpCode::LoadAttr, Some(OpKind::ExceptionFieldGet), [object]) => {
                 let field = bindings::exception_field(op).ok_or("invalid exception member")?;
                 let bits = crate::builtins::exceptions::molt_exception_field_get_attached_body(
@@ -3381,6 +3389,58 @@ fn length_after_alias_append_observes_the_writer() {
     });
 }
 
+#[cfg(unix)]
+fn read_subject(
+    subject: molt_passes::tir::ReplaySubject,
+) -> Result<molt_ir::BackendIrDocument, String> {
+    use molt_backend::module_registry::ApplicationRegistryPacker;
+    use molt_ir::addressed_program::AddressedProgram;
+    use molt_passes::tir::ReplaySubject;
+
+    match subject {
+        ReplaySubject::Document(path) => {
+            let input = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+            let mut decoder = serde_json::Deserializer::from_str(&input);
+            let document = molt_ir::BackendIrDocument::deserialize_with_registry::<
+                ApplicationRegistryPacker,
+                _,
+            >(&mut decoder)
+            .map_err(|e| e.to_string())?;
+            decoder.end().map_err(|e| e.to_string())?;
+            Ok(document)
+        }
+        ReplaySubject::Rows(path) => {
+            let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+            AddressedProgram::from_msgpack_reader_with_registry::<ApplicationRegistryPacker>(
+                &mut file, false,
+            )?
+            .into_complete_document()
+        }
+    }
+}
+
+#[cfg(all(unix, feature = "stdlib_fs_extra"))]
+#[test]
+fn replay_requires_the_declared_format_and_all_bodies() {
+    use molt_ir::addressed_program::{encode_complete_lease, encode_lease};
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let path = file.path();
+    let read = |kind: &str| {
+        read_subject(serde_json::from_value(serde_json::json!({(kind): path})).unwrap())
+    };
+    std::fs::write(path, br#"{"functions":[{"name":"molt_main","params":[],"return_abi":"void","ops":[{"kind":"ret_void"}]}]}"#).unwrap();
+    let document = read("document").unwrap();
+    assert!(read("rows").is_err());
+
+    // A daemon could fill this hole from its store. A judge cannot.
+    std::fs::write(path, encode_lease(&document, |_| false).unwrap()).unwrap();
+    assert!(read("rows").is_err());
+    std::fs::write(path, encode_complete_lease(&document).unwrap()).unwrap();
+    assert!(read("document").is_err());
+    let rows = read("rows").unwrap();
+    assert_eq!(rows.ir.functions[0].name, molt_ir::PROGRAM_ENTRY_SYMBOL);
+}
+
 // HF-204 (95ef454b96). A correct pre-pass pair of lengths cannot rule out
 // an iterator bound cached across a writer. Only the guest's complete trace
 // through the transforming pass distinguishes those cases. The differential
@@ -3390,7 +3450,7 @@ fn length_after_alias_append_observes_the_writer() {
 #[test]
 #[ignore = "tests/molt_diff supplies the backend input and owns both output streams"]
 fn guest_output_survives_optimization() -> Result<(), String> {
-    use molt_passes::tir::{TargetInfo, replay_document};
+    use molt_passes::tir::{ReplaySubject, TargetInfo, replay_document};
     use std::fs::File;
     use std::io::{self, BufRead, Read, Seek, Write};
     use std::os::fd::AsFd;
@@ -3495,14 +3555,14 @@ fn guest_output_survives_optimization() -> Result<(), String> {
         // stdout and stderr. The oracle always precedes the optional guest.
         type ObservationHeader = (i32, usize, usize);
         type Request = (
-            String,
+            ReplaySubject,
             String,
             molt_passes::tir::ReplayInputs,
             ObservationHeader,
             (molt_passes::tir::ReplayScope, std::num::NonZeroU32),
             Option<ObservationHeader>,
         );
-        let (path, pipeline, inputs, (exit, stdout_len, stderr_len), (scope, steps), compiled): Request =
+        let (subject, pipeline, inputs, (exit, stdout_len, stderr_len), (scope, steps), compiled): Request =
             serde_json::from_str(&header).map_err(|e| e.to_string())?;
         let mut expected = vec![
             0;
@@ -3544,15 +3604,9 @@ fn guest_output_survives_optimization() -> Result<(), String> {
             .into_iter()
             .find(|info| info.target.as_str() == pipeline)
             .ok_or("unknown target pipeline")?;
-            let input = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
-            let mut decoder = serde_json::Deserializer::from_str(&input);
-            let mut document = molt_ir::BackendIrDocument::deserialize_with_registry::<
-                molt_backend::module_registry::ApplicationRegistryPacker,
-                _,
-            >(&mut decoder)
-            .map_err(|error| error.to_string())?;
-            decoder.end().map_err(|error| error.to_string())?;
-            drop(input);
+            // Read inside the verdict after both output frames. Bad input
+            // refuses just this row without losing the following request.
+            let mut document = read_subject(subject)?;
             // The backend resolves structured merge operands on their
             // incoming edges before constructing SSA. An uninterpreted Phi
             // cannot be forwarded as a Copy of its first input.

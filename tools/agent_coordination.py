@@ -1638,12 +1638,11 @@ def render_report(record: dict[str, Any]) -> str:
 
 
 def write_json(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(
-        json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    from molt.file_publication import atomic_write_bytes
+
+    atomic_write_bytes(
+        path, (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode()
     )
-    os.replace(tmp, path)
 
 
 def resolve_canonical_artifact_path(repo_root: Path, path: Path) -> Path:

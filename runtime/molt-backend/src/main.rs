@@ -73,6 +73,12 @@ fn main() -> io::Result<()> {
             Ok(())
         }
         BackendCommand::Corpus => run_corpus(&environment),
+        BackendCommand::Image(input) => {
+            // SAFETY: this command creates its sole compiler owner at process entry.
+            let resources =
+                unsafe { BackendResources::at_process_entry(Default::default(), environment) };
+            run_image(resources, input)
+        }
         BackendCommand::Stdio => {
             // SAFETY: this is the command entry and creates its only compiler owner.
             let resources =
@@ -149,16 +155,13 @@ fn compile_ir_document(
         // SAFETY: the standalone command owns this process's only compiler.
         unsafe { BackendResources::at_process_entry(scope, environment) }
     };
-    #[cfg(feature = "native-backend")]
-    let (document, captured_input) = if request.capture_origin.is_some() {
+    let (document, capture) = if let Some(path) = request.capture_origin {
         let (document, input) =
             read_captured_mixed_msgpack(request.ir_file_path, |_| Ok(Vec::new()))?;
-        (document, Some(input))
+        (document, Some((path, input)))
     } else {
         (read_backend_ir_document(request.ir_file_path)?, None)
     };
-    #[cfg(not(feature = "native-backend"))]
-    let document = read_backend_ir_document(request.ir_file_path)?;
     let document = request.target.admit_document(document)?;
 
     if let Some((fact_graph, target_info)) = fact_graph {
@@ -193,20 +196,13 @@ fn compile_ir_document(
         document,
         output_path: request.output_path,
         target: request.target,
-        capture_origin: request.capture_origin.is_some(),
     };
-    #[cfg(feature = "native-backend")]
     let emitted = emit_backend_target(emission, &resources)?;
-    #[cfg(not(feature = "native-backend"))]
-    emit_backend_target(emission)?;
-    #[cfg(feature = "native-backend")]
-    if let Some(path) = request.capture_origin {
-        let emitted =
-            emitted.ok_or_else(|| io::Error::other("backend did not produce requested origin"))?;
+    if let Some((path, input)) = capture {
         let origin = backend_process::origin::EmissionOrigin::new(
             &resources.emission_scope,
             backend_process::origin::ProducerKind::OneShot,
-            captured_input.expect("capture decoded its input"),
+            input,
             emitted,
         );
         let bytes = serde_json::to_vec(&origin).map_err(io::Error::other)?;

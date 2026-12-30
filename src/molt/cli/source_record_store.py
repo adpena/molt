@@ -1,8 +1,6 @@
 """Opaque, process-owned source records and their SQLite lifecycle.
 
-Intrinsic source facts and module lowerings share this WAL database (import
-scans and module analyses are immutable record files, cache frontier step 2;
-step 3 moves lowerings and retires this store). Raw reads
+Intrinsic source facts and module lowerings share this WAL database. Raw reads
 never renew retention: consumers admit the returned bytes, then refresh the
 immutable observation. Its random revision and observed use fence replacement
 and concurrent reuse. Generation is provenance, not a separate retention clock.
@@ -50,8 +48,6 @@ from molt.default_paths import (
 from molt.storage_settings import HOST_STORAGE
 from molt.sqlite_failure import SqliteFailure, classify_sqlite_failure
 
-# Import scans and module analyses are immutable record files
-# (molt.cli.frontend_record_files); the table admits only these two kinds.
 RecordKind = Literal["intrinsic-facts", "module-lowering"]
 SOURCE_RECORD_BATCH_MAX_RECORDS = 256
 SOURCE_RECORD_BATCH_MAX_BYTES = 1 << 20
@@ -60,7 +56,7 @@ SOURCE_RECORD_BATCH_MAX_BYTES = 1 << 20
 # this long, so concurrent builds still see each other's work within seconds.
 _PENDING_MAX_AGE_NS = 2_000_000_000
 # Queued payload bytes one process holds before it drops the largest records. A
-# module lowering can be several MiB; import scans are a few KiB.
+# module lowering can be several MiB.
 _PENDING_BYTES_LIMIT = 64 << 20
 # The WAL file SQLite keeps after a checkpoint resets it.
 _JOURNAL_SIZE_LIMIT_BYTES = 64 << 20
@@ -902,8 +898,8 @@ class SourceRecordStore:
     def _bound_pending_locked(self) -> None:
         """Drop the largest queued records until the queue fits its byte limit.
 
-        A dropped record is a later cache miss, never a wrong answer. Largest
-        first keeps the many small, often reused import scans.
+        A dropped record is a later cache miss. Dropping the largest first
+        retains as many queued records as possible.
         """
         while self._pending_bytes > _PENDING_BYTES_LIMIT and self._pending:
             address = max(

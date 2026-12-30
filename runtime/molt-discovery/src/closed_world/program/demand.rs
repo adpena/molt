@@ -2,8 +2,11 @@
 //! alongside every may-origin: periodic re-evaluation of C3 publications
 //! must never turn a normal-exit candidate into proof of an actual import.
 
+mod registry;
+
 use crate::SourceKind;
 use crate::closed_world::transfer::SourceOrigin;
+use registry::ModuleSelections;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
@@ -15,7 +18,7 @@ use molt_codegen_abi::RuntimeRoot;
 use self::runtime_reach::ImporterReach;
 use self::sites::{Selectors, Site, SiteCall, SiteKey, Sites};
 use super::ProgramSource;
-use super::demand_flow::{Callable, CallableFlow, NamespaceView, Origin, Use, Value};
+use super::demand_flow::{Callable, CallableFlow, Contribution, NamespaceView, Origin, Use, Value};
 use super::publication::InitializerPublication;
 use super::{
     CatalogModules, CatalogReads, LocalScans, ModuleDiscovery, ModuleId, OwnedSourceIdentity,
@@ -178,6 +181,7 @@ struct ImportEffect {
     source: SourceKey,
     identities: molt_python_identity::IdentityMask,
     modules: Box<[String]>,
+    star_owners: Box<[String]>,
     returned_modules: Box<[String]>,
     returned_sources: Box<[SourceKey]>,
 }
@@ -216,6 +220,7 @@ impl DemandInput {
                     source: row.site.source,
                     identities: row.identities,
                     modules: row.site.plan.modules.clone().into_boxed_slice(),
+                    star_owners: row.site.star_owners().unwrap_or_default().into(),
                     returned_modules: row.returned_modules.clone().into_boxed_slice(),
                     returned_sources: row.returned_sources.clone().into_boxed_slice(),
                 })
@@ -619,7 +624,8 @@ struct SourceDemands {
     proven: HashSet<(usize, Callable, Binding)>,
     /// Member selections made on each reached module object. A submodule
     /// reached later binds to them (`collect`).
-    module_selects: HashMap<(ModuleId, Symbol), Vec<Value>>,
+    module_selects: ModuleSelections,
+    registry_demands: BTreeMap<DemandPhase, SourceKey>,
     /// Reached modules whose completion steps the runtime runs, and the
     /// ones the program has not admitted the imports of yet.
     completed: HashSet<RuntimeRoot>,
@@ -876,29 +882,7 @@ impl SourceDemands {
             self.flow
                 .publish(Value::Source(module, class.source), origin);
         }
-        for access in &scan.registry {
-            use crate::closed_world::scan::RegistryAccess;
-            match access {
-                RegistryAccess::Read(name, source) => {
-                    let slot = name.as_deref().map_or(Value::RegistryRead, |name| {
-                        Value::Registry(self.names.intern(name))
-                    });
-                    let read = Use::Forward(Value::Source(module, *source));
-                    self.flow.register(slot, read);
-                    self.flow.register(Value::RegistryWrite, read);
-                }
-                RegistryAccess::Write(name, sources) => {
-                    let slot = name.as_deref().map_or(Value::RegistryWrite, |name| {
-                        Value::Registry(self.names.intern(name))
-                    });
-                    for &source in sources {
-                        self.flow
-                            .register(Value::Source(module, source), Use::Forward(slot));
-                    }
-                    self.flow.register(slot, Use::Forward(Value::RegistryRead));
-                }
-            }
-        }
+        self.observe_registry(module, &scan.registry);
         for &source in &scan.open_members {
             self.flow
                 .register(Value::Source(module, source), Use::OpenMembers);
@@ -1580,10 +1564,8 @@ impl SourceDemands {
         // A submodule that enters after its parent is a delta to every
         // selection already made on the parent object and to its escape.
         for (parent, name, child) in late {
-            if let Some(targets) = self.module_selects.get(&(parent, name)).cloned() {
-                for target in targets {
-                    self.flow.publish(target, members.root(child));
-                }
+            for target in self.module_selects.targets(parent, name) {
+                self.flow.publish(target, members.root(child));
             }
             if self.escaped_modules.contains(&parent) {
                 self.offer_module(members.root(parent), name);
@@ -1630,7 +1612,11 @@ impl SourceDemands {
     }
 
     fn propagate(&mut self, members: &Members<'_, '_>) {
-        while let Some((origin, usage)) = self.flow.next_effect() {
+        while let Some((contribution, usage)) = self.flow.next_effect() {
+            let Contribution::Concrete(origin) = contribution else {
+                self.subscribe_registry(usage);
+                continue;
+            };
             if let Use::OpenMembers = usage {
                 if let Origin::Callable((module, key)) = origin
                     && key.kind == SourceKind::Module
@@ -1652,12 +1638,7 @@ impl SourceDemands {
                         .or_default()
                         .insert(value)
                     {
-                        for &target in self
-                            .module_selects
-                            .get(&(module, name))
-                            .into_iter()
-                            .flatten()
-                        {
+                        for target in self.module_selects.targets(module, name) {
                             self.flow
                                 .register(Value::Source(value.0, value.1), Use::Forward(target));
                         }
@@ -2560,57 +2541,6 @@ impl SourceDemands {
         id
     }
 
-    /// Bind each import alias to what it reads: `import a.b` the module
-    /// `a`, `from m import x` the submodule `m.x` and the member `x` that
-    /// `m`'s namespace selects.
-    fn bind_aliases(&mut self, members: &Members<'_, '_>, fresh: &Batches) {
-        for &provider in fresh.keys() {
-            // No import reaches a text, so no registry row holds it.
-            let Some(name) = members.modules[&provider].identity.module() else {
-                continue;
-            };
-            let name = self.names.intern(name);
-            self.flow
-                .publish(Value::Registry(name), members.root(provider));
-            self.flow
-                .publish(Value::RegistryRead, members.root(provider));
-        }
-        for (index, variant, row) in std::mem::take(&mut self.imports) {
-            let site = self.sites.get(index);
-            let target = Value::Source(site.module, site.owner);
-            let transfer = Arc::clone(&site.variant(variant).imports[row]);
-            for base in &transfer.returned_modules {
-                self.bind_alias(base, target, None);
-            }
-        }
-        for (&id, batch) in fresh {
-            for (scan, _) in batch {
-                for binding in &scan.bindings {
-                    let target = Value::Source(id, binding.alias);
-                    let member = match &binding.member {
-                        ImportedMember::Module | ImportedMember::All => None,
-                        ImportedMember::Name(member) => Some(self.names.intern(member)),
-                    };
-                    for base in &binding.bases {
-                        self.bind_alias(base, target, member);
-                    }
-                }
-            }
-        }
-    }
-
-    fn bind_alias(&mut self, base: &str, target: Value, member: Option<Symbol>) {
-        let name = self.names.intern(base);
-        // A reached registration can supply an import before or after its
-        // static provider arrives. Keep both positive origins.
-        let use_ = match member {
-            Some(field) => Use::Select(self.select(field, target)),
-            None => Use::Forward(target),
-        };
-        self.flow.register(Value::Registry(name), use_);
-        self.flow.register(Value::RegistryWrite, use_);
-    }
-
     /// The members named `name` of one origin flow to the selection's value.
     /// An origin whose member the facts cannot name makes its owner live.
     fn select_member(&mut self, members: &Members<'_, '_>, origin: Callable, select: usize) {
@@ -2621,77 +2551,7 @@ impl SourceDemands {
         } = self.selects[select];
         let (module, source) = origin;
         match source.kind {
-            SourceKind::Module => {
-                for &(owner, key) in self
-                    .module_stores
-                    .get(&module)
-                    .and_then(|m| m.get(&name))
-                    .into_iter()
-                    .flatten()
-                {
-                    self.flow
-                        .register(Value::Source(owner, key), Use::Forward(target));
-                }
-                self.module_selects
-                    .entry((module, name))
-                    .or_default()
-                    .push(target);
-                if let Some(&child) = members.children.get(&(module, name)) {
-                    self.flow.publish(target, members.root(child));
-                }
-                let Some((names, has_star_import)) = members.exit_binding(module) else {
-                    return;
-                };
-                let scan = members.graph[&module].initializer.scan();
-                let binding = self.binding(module, names, name);
-                if let Some(binding) = binding {
-                    for &declaration in &binding.declarations {
-                        self.flow.publish(target, (module, declaration));
-                    }
-                    for reexport in &binding.reexports {
-                        self.flow.register(
-                            Value::Source(module, scan.bindings[reexport.0].alias),
-                            Use::Forward(target),
-                        );
-                    }
-                    for &entry in &binding.entries {
-                        self.flow
-                            .register(Value::Source(module, entry), Use::Forward(target));
-                    }
-                }
-                if binding.is_none_or(|binding| binding.may_be_absent) {
-                    // A star import may bind it; PEP 562 `__getattr__` may
-                    // supply it.
-                    if has_star_import {
-                        for star in scan
-                            .bindings
-                            .iter()
-                            .filter(|binding| binding.member == ImportedMember::All)
-                        {
-                            let select = self.select(name, target);
-                            self.flow
-                                .register(Value::Source(module, star.alias), Use::Select(select));
-                        }
-                    }
-                    if name != sym::DUNDER_GETATTR
-                        && let Some(getattr) = self.binding(module, names, sym::DUNDER_GETATTR)
-                    {
-                        for &declaration in &getattr.declarations {
-                            self.flow.register(
-                                Value::Source(module, declaration),
-                                Use::Demand(OpenDemand {
-                                    module,
-                                    source: declaration,
-                                    phase: DemandPhase::Call,
-                                    argument_count: None,
-                                    enclosing_owner: None,
-                                    argument_call: None,
-                                }),
-                            );
-                        }
-                    }
-                }
-            }
+            SourceKind::Module => self.select_module(members, module, name, target),
             SourceKind::ClassDef => {
                 let Some(class) = self.classes.get(&origin).cloned() else {
                     self.make_live(members, origin);
@@ -3713,7 +3573,13 @@ impl ProgramScanCache {
                 let site = demands.sites.get(index);
                 let importer = site.module;
                 let transfer = &site.variant(variant).imports[row];
-                program.admit_indirect(importer, &transfer.modules);
+                program.admit_indirect(
+                    importer,
+                    &transfer.modules,
+                    &transfer.star_owners,
+                    modules,
+                    &mut |module| self.evaluate(module),
+                );
             }
             let completions = std::mem::take(&mut demands.completions);
             for &(id, root) in &completions {

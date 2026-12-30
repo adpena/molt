@@ -623,11 +623,7 @@ impl<'a> CompilerEvent<'a> {
         }
     }
 
-    pub fn with_function(mut self, func: &TirFunction) -> Self {
-        let mut footprint = molt_ir::tir::footprint::OpFootprint::default();
-        for op in func.blocks().flat_map(|block| &block.ops) {
-            footprint.observe(op);
-        }
+    pub fn with_footprint(mut self, footprint: molt_ir::tir::footprint::OpFootprint) -> Self {
         self.footprint = Some(footprint);
         self
     }

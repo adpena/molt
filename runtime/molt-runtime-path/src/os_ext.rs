@@ -109,8 +109,8 @@ enum PathTarget {
 
 #[cfg(unix)]
 fn path_target(py: &CoreGilToken, bits: u64) -> Result<PathTarget, u64> {
-    if to_i64(obj_from_bits(bits)).is_some() {
-        return c_int_arg(py, bits).map(PathTarget::Fd);
+    if let Some(fd) = descriptor_of_path_argument(py, bits)? {
+        return Ok(PathTarget::Fd(fd));
     }
     let path = require_path(py, bits, "path")?;
     at_path_to_cstring(py, &path).map(PathTarget::Path)
@@ -575,6 +575,12 @@ pub fn molt_os_access_attached_body(
             Some(mode) => mode,
             None => return MoltObject::none().bits(),
         };
+        // The clinic converts `dir_fd` before it reads the two flags.
+        #[cfg(unix)]
+        let dir = match at_resolve_dir_fd(py, dir_fd_bits) {
+            Ok(dir) => dir,
+            Err(error) => return error,
+        };
         let effective = is_truthy(py, obj_from_bits(effective_ids_bits));
         let follow = is_truthy(py, obj_from_bits(follow_symlinks_bits));
         if exception_pending(py) {
@@ -590,10 +596,6 @@ pub fn molt_os_access_attached_body(
         {
             let path = match at_path_to_cstring(py, &path) {
                 Ok(path) => path,
-                Err(error) => return error,
-            };
-            let dir = match at_resolve_dir_fd(py, dir_fd_bits) {
-                Ok(dir) => dir,
                 Err(error) => return error,
             };
             let flags = if effective { libc::AT_EACCESS } else { 0 }
@@ -625,12 +627,9 @@ pub fn molt_os_chmod_attached_body(
         if let Err(error) = require_operation(_py, "os.chmod", AuditArg::None) {
             return error;
         }
-        let follow = is_truthy(_py, obj_from_bits(follow_symlinks_bits));
-        if exception_pending(_py) {
-            return MoltObject::none().bits();
-        }
         #[cfg(unix)]
         {
+            // The clinic converts in the order of the signature.
             let target = match path_target(_py, path_bits) {
                 Ok(target) => target,
                 Err(error) => return error,
@@ -643,6 +642,10 @@ pub fn molt_os_chmod_attached_body(
                 Ok(dir) => dir,
                 Err(error) => return error,
             };
+            let follow = is_truthy(_py, obj_from_bits(follow_symlinks_bits));
+            if exception_pending(_py) {
+                return MoltObject::none().bits();
+            }
             let result = match &target {
                 PathTarget::Fd(fd) => unsafe { libc::fchmod(*fd, mode) },
                 PathTarget::Path(path) => {
@@ -675,6 +678,10 @@ pub fn molt_os_chmod_attached_body(
         {
             if !obj_from_bits(dir_fd_bits).is_none() {
                 return argument_unavailable(_py, None, "dir_fd");
+            }
+            let follow = is_truthy(_py, obj_from_bits(follow_symlinks_bits));
+            if exception_pending(_py) {
+                return MoltObject::none().bits();
             }
             if !follow {
                 return argument_unavailable(_py, Some("chmod"), "follow_symlinks");
@@ -2672,6 +2679,11 @@ pub fn molt_os_utime_at_attached_body(
         }
         #[cfg(unix)]
         {
+            // The clinic converts the path before `dir_fd`.
+            let target = match path_target(_py, path_bits) {
+                Ok(target) => target,
+                Err(error) => return error,
+            };
             let dir_fd = match at_resolve_dir_fd(_py, dir_fd_bits) {
                 Ok(fd) => fd,
                 Err(bits) => return bits,
@@ -2688,11 +2700,11 @@ pub fn molt_os_utime_at_attached_body(
             };
             let follow = is_truthy(_py, obj_from_bits(follow_symlinks_bits));
             let flags = if follow { 0 } else { libc::AT_SYMLINK_NOFOLLOW };
-            let result = match path_target(_py, path_bits) {
-                Ok(PathTarget::Path(path)) => unsafe {
+            let result = match target {
+                PathTarget::Path(path) => unsafe {
                     libc::utimensat(dir_fd, path.as_ptr(), ts.as_ptr(), flags)
                 },
-                Ok(PathTarget::Fd(fd)) => {
+                PathTarget::Fd(fd) => {
                     let conflict = if !obj_from_bits(dir_fd_bits).is_none() {
                         "utime: can't specify dir_fd without matching path"
                     } else if fd > 0 && !follow {
@@ -2705,7 +2717,6 @@ pub fn molt_os_utime_at_attached_body(
                     }
                     unsafe { libc::futimens(fd, ts.as_ptr()) }
                 }
-                Err(error) => return error,
             };
             syscall_none(_py, result, "utime")
         }

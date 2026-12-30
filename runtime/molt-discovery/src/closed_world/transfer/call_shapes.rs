@@ -689,11 +689,7 @@ impl<'a> Evaluator<'a> {
         let name = self
             .acquired_name(results, args, keywords, arguments)
             .ok()?;
-        let key = molt_codegen_abi::runtime_callable_key(name);
-        molt_codegen_abi::RuntimeCallable::ROOTED
-            .iter()
-            .copied()
-            .find(|entry| entry.key() == key)
+        molt_codegen_abi::RuntimeCallable::importing(name)
     }
 
     /// The name that `require_intrinsic(name[, namespace])` receives, or the

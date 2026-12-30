@@ -4,7 +4,7 @@ use super::compile_driver::{NativeCodegenProgram, backend_timing_enabled};
 use super::module_metadata::NativeFinalBody;
 use super::*;
 use crate::tir::drop_phase::{
-    ArchiveTerminalBody, TerminalFunctionDependencies, terminal_wire_digest,
+    ArchiveTerminalBody, TerminalFunctionDependencies, TerminalWireOrigin, terminal_wire_digest,
 };
 use molt_ir::FunctionId;
 use molt_ir::content_digest::{CompilationCacheKey, bytes_to_lower_hex};
@@ -387,11 +387,18 @@ impl SimpleBackend {
             }
         }
         if backend_timing_enabled(&self.environment) {
-            let archived_bodies = functions.archive_body_count();
+            let mut restored = 0;
+            let mut published = 0;
+            for origin in functions.archive_body_origins() {
+                match origin {
+                    TerminalWireOrigin::Restored => restored += 1,
+                    TerminalWireOrigin::Published => published += 1,
+                }
+            }
             eprintln!(
-                "MOLT_BACKEND_TIMING: archive parent analyzed carriers for {} of {} defined bodies; {archived_bodies} terminal wires retained without parent decoding",
+                "MOLT_BACKEND_TIMING: archive parent analyzed carriers for {} of {} defined bodies; {restored} terminal wires restored without parent decoding, {published} forwarded from publication",
                 functions.analyzed_carrier_count(),
-                functions.bodies().count() + archived_bodies,
+                functions.bodies().count() + restored + published,
             );
         }
         let mut definitions = Vec::new();
@@ -628,13 +635,12 @@ mod tests {
                 .bodies
                 .iter()
                 .enumerate()
-                .filter(|(_, body)| {
-                    matches!(
-                        body.as_ref().map(|body| &body.wire),
-                        Some(TerminalWire::Cached(_))
-                    )
+                .filter_map(|(index, body)| match &body.as_ref()?.wire {
+                    TerminalWire::Cached(leaf) => {
+                        Some((archive.externs[index].name.clone(), leaf.origin()))
+                    }
+                    TerminalWire::Encoded(_) => None,
                 })
-                .map(|(index, _)| archive.externs[index].name.clone())
                 .collect::<Vec<_>>();
             let definitions = std::mem::take(&mut archive.definitions);
             let source_wires: Vec<_> = definitions
@@ -657,18 +663,35 @@ mod tests {
             assert_eq!(rmp_serde::to_vec_named(&worker_object).unwrap(), encoded);
             (retained, encoded)
         };
+        use TerminalWireOrigin::{Published, Restored};
         let (retained, cold) = prepare(3, &root, true);
-        assert!(retained.is_empty());
+        let both_published = [
+            ("edited".to_owned(), Published),
+            ("preserved".to_owned(), Published),
+        ];
+        assert_eq!(retained, both_published);
         let (retained, warm) = prepare(3, &root, true);
-        assert_eq!(retained, ["edited", "preserved"]);
+        assert_eq!(
+            retained,
+            [
+                ("edited".to_owned(), Restored),
+                ("preserved".to_owned(), Restored)
+            ]
+        );
         assert_eq!(cold, warm);
         let (retained, unbound) = prepare(3, &root, false);
         assert!(retained.is_empty());
         assert_eq!(cold, unbound);
         let (retained, edited) = prepare(5, &root, true);
-        assert_eq!(retained, ["preserved"]);
+        assert_eq!(
+            retained,
+            [
+                ("edited".to_owned(), Published),
+                ("preserved".to_owned(), Restored)
+            ]
+        );
         let (retained, fresh) = prepare(5, &root.join("fresh"), true);
-        assert!(retained.is_empty());
+        assert_eq!(retained, both_published);
         assert_ne!(cold, edited);
         assert_eq!(edited, fresh);
         let _ = std::fs::remove_dir_all(root);

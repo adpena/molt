@@ -10,8 +10,6 @@ pub(crate) use molt_runtime_platform::path_text::{
     glob_translate_text, path_as_uri_text, path_basename_text, path_dirname_text,
     path_glob_matches, path_isabs_text, path_match_text, path_normpath_raw, path_splitext_text,
 };
-use num_bigint::Sign;
-use num_traits::ToPrimitive;
 #[cfg(not(any(unix, windows)))]
 use std::io::ErrorKind;
 
@@ -542,22 +540,13 @@ pub(crate) fn glob_dir_fd_arg_from_bits(
     if obj_from_bits(dir_fd_bits).is_none() {
         return Ok(GlobDirFdArg::None);
     }
+    // `os.scandir`, `os.open` and `os.lstat` read a descriptor the same way.
+    match crate::builtins::numbers::descriptor_of_path_argument(_py, dir_fd_bits) {
+        Ok(Some(fd)) => return Ok(GlobDirFdArg::Int(i64::from(fd))),
+        Ok(None) => {}
+        Err(()) => return Err(MoltObject::none().bits()),
+    }
     let type_name = object_type_name(_py, TypeNameForm::ShortName200, dir_fd_bits);
-    let err = format!("argument should be integer or None, not {type_name}");
-    if let Some(value) = index_bigint_from_obj(_py, dir_fd_bits, &err) {
-        if let Some(fd) = value.to_i64() {
-            return Ok(GlobDirFdArg::Int(fd));
-        }
-        let msg = if value.sign() == Sign::Minus {
-            "fd is less than minimum"
-        } else {
-            "fd is greater than maximum"
-        };
-        return Err(raise_exception::<_>(_py, BuiltinExc::OverflowError, msg));
-    }
-    if exception_pending(_py) {
-        clear_exception(_py);
-    }
     match path_value_with_flavor_from_bits(_py, dir_fd_bits) {
         Ok((path, flavor)) => {
             #[cfg(windows)]

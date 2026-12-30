@@ -734,7 +734,8 @@ We recommend reading them in this order:
     modules. `tests/tools/test_import_file.py` enforces these rules.
   - tests import tools by name, never by path: the test session refuses a
     `spec_from_file_location` load of a `tools/` file under any other name.
-    Read a generated data file, such as the stdlib union, with `runpy.run_path`.
+    Read the generated stdlib requirements with the typed audit loader in
+    `tools/check_stdlib_intrinsics.py`.
   - legacy debug wrappers remain additive-only while the canonical `molt debug`
     surface absorbs their behavior.
 - **`bench/`**: Benchmark harnesses, friend suites, benchmark-specific helper scripts, and benchmark result artifacts.
@@ -997,7 +998,7 @@ reviewed semantic delta and explicit rejection until admission. The existing
 projection tests distinguish equal minors in different majors; they prove
 identity transport without claiming compatibility with an unknown release.
 The snapshot retains unmodified upstream text under the existing
-[CPython license](../src/molt/stdlib/collections/LICENSE.cpython).
+[CPython license](https://docs.python.org/3/license.html).
 
 Generated token and module-union tables contain semantic data and a stable
 pointer to that snapshot. Exact tags, commits and source hashes stay in the

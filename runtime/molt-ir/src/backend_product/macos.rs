@@ -306,6 +306,7 @@ impl Images {
         Ok(LoadedBackendProduct {
             identity: key.finish_bytes(),
             observation: self,
+            revoked: Default::default(),
         })
     }
 }
@@ -475,11 +476,18 @@ mod tests {
     /// A revocation names what changed: the image list or an image file.
     #[test]
     fn current_names_what_changed() {
-        let mut images = Images::capture().expect("running image custody");
-        assert_eq!(images.current(), Ok(()));
-        images.epoch.push(usize::MAX);
-        assert_eq!(images.current(), Err("the loaded image list changed"));
-        images.epoch.pop();
+        let mut product = Images::capture()
+            .and_then(Images::verify_content)
+            .expect("running image custody");
+        assert!(product.still_current());
+        product.observation.epoch.push(usize::MAX);
+        assert!(!product.still_current());
+        product.observation.epoch.pop();
+        assert_eq!(product.observation.current(), Ok(()));
+        // A transient failure observed by a cache reader must also revoke
+        // later compiler admissions, even after the snapshot matches again.
+        assert_eq!(product.current(), Err("the loaded image list changed"));
+        let images = &mut product.observation;
         let dir = std::env::temp_dir().join(format!("molt-product-now-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         let copy = dir.join("backend");

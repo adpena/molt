@@ -1,29 +1,9 @@
 #!/usr/bin/env python3
-"""Drift harvest + prune: land all worktree/branch signal, then prune the rest.
+"""Classify registered worktrees and retire only superseded checkouts.
 
-The shared repo accumulates worktrees + branches faster than they land. Left
-alone it becomes hundreds of stale worktrees — bad OSS hygiene and a real
-signal-loss risk. This tool makes consolidation SYSTEMATIC and REPEATABLE so it
-can run regularly instead of erupting into a crisis.
-
-Policy (patch-id aware, via ``git cherry`` — a rebased/reworded commit already on
-main counts as landed):
-
-  * SUPERSEDED  — branch has 0 commits not already on origin/main → safe to prune.
-  * FRESH       — a changed file or a commit within
-                  ``--fresh-hours`` (default 24h) → KEEP (active WIP; never prune).
-  * IDLE        — an inactive lane or dirty checkout → report, never prune.
-  * SIGNAL      — branch has unique commits and is not fresh → it is listed for
-                  landing and never pruned. No bundle stands in for landing: only
-                  the owner drops unlanded work (HF-769).
-
-Modes:
-  drift_harvest.py --report                 classify every worktree/branch (no changes)
-  drift_harvest.py --prune [--fresh-hours N]  remove non-fresh SUPERSEDED
-                                            worktrees/branches (keeps SIGNAL + FRESH)
-
-Never touches: the OneDrive shared checkout, the CLI-source worktree, this
-worktree, or locked worktrees.
+Probe live work lazily. Preserve dirty or unlanded work for its owner (HF-769).
+A missing lane or a broken Git link needs recovery. A repository-wide prune
+could discard its index, including registrations lost after classification.
 """
 
 from __future__ import annotations
@@ -79,11 +59,7 @@ _PROTECTED_SUBSTRINGS = ("OneDrive", "recover-mainclean-20260707", "molt-cli")
 
 
 def _contains_path(parent: Path, child: Path) -> bool:
-    try:
-        child.resolve().relative_to(parent.resolve())
-    except ValueError:
-        return False
-    return True
+    return child.resolve().is_relative_to(parent.resolve())
 
 
 def _leave_prune_targets(targets: list[Path], root: Path) -> Path:
@@ -134,14 +110,11 @@ def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
 
 
 class WorktreeState(StrEnum):
-    """What the sweep may do with a registered worktree.
-
-    Only SUPERSEDED is ever pruned. Every
-    other state is kept, each for its own owner.
-    """
+    """Only SUPERSEDED registrations may enter retirement."""
 
     LIVE = "LIVE"  # charged at admission, drift probes still outstanding
-    STALE = "STALE"  # registered, directory gone: `git worktree prune` owns it
+    STALE = "STALE"  # missing non-lane directory
+    BROKEN = "BROKEN"  # Git lost the registration link but files may survive
     MAIN = "MAIN"  # the main checkout
     SANDBOX = "SANDBOX"  # the landing queue's sandbox, on any volume
     SLOT = "SLOT"  # a free lane slot: a warm cache, not live work (HF-491)
@@ -151,7 +124,7 @@ class WorktreeState(StrEnum):
     FRESH = "FRESH"  # a recent commit or dirty path
     IDLE = "IDLE"  # inactive lane or dirty checkout; recall, never prune
     SUPERSEDED = "SUPERSEDED"  # clean, idle, every commit on origin/main
-    SIGNAL = "SIGNAL"  # clean, idle, unlanded commits: bundle before pruning
+    SIGNAL = "SIGNAL"  # clean, idle, unlanded commits: preserve for owner
 
 
 #: Concurrent worktree probes; each is one short Git process.
@@ -218,8 +191,14 @@ def _dirty_paths(path: Path) -> tuple[Path, ...]:
         ],
         cwd=str(path),
         capture_output=True,
-        check=True,
+        check=False,
     )
+    if result.returncode:
+        # A checkout can disappear after enumeration. Abort the sweep with
+        # a path-specific diagnostic at the queue's reconciliation boundary.
+        raise RuntimeError(
+            f"git status failed in {path}: {os.fsdecode(result.stderr).strip()}"
+        )
     records = iter(result.stdout.split(b"\0"))
     paths = []
     for record in records:
@@ -296,9 +275,13 @@ def _capacity(
 ) -> Worktree:
     """Settle every exclusion before probing live work for drift."""
     if not _worktree_exists(wt.path):
+        if (wt.branch or "").startswith(LANE_BRANCH_PREFIX):
+            return Worktree(wt, WorktreeState.BROKEN)
         return Worktree(wt, WorktreeState.STALE)
     if main:
         return Worktree(wt, WorktreeState.MAIN)
+    if wt.prunable:
+        return Worktree(wt, WorktreeState.BROKEN)
     if wt.path.name in sandboxes:
         return Worktree(wt, WorktreeState.SANDBOX)
     return Worktree(wt, WorktreeState.LIVE)
@@ -412,6 +395,12 @@ def gate(
         )
     cutoff = now - max_signal_age_hours * 3600
     for r in rows:
+        if r.state is WorktreeState.BROKEN:
+            violations.append(
+                f"BROKEN: {r.branch or r.registration.head} {r.path} "
+                f"({r.registration.prunable_reason or 'missing checkout'}). Inspect surviving files before retirement."
+            )
+            continue
         if r.last is None or r.last >= cutoff:
             continue
         if r.state is WorktreeState.IDLE:
@@ -436,11 +425,15 @@ def prune(root: Path, rows: list[Worktree]) -> tuple[int, int]:
     targets = [row for row in rows if row.state is WorktreeState.SUPERSEDED]
     cleanup_cwd = _leave_prune_targets([row.path for row in targets], root)
     print(f"cleanup cwd: {cleanup_cwd}")
-    slots_root = _slot_root(_worktrees(root))
+    registrations = _worktrees(root)
+    slots_root = _slot_root(registrations)
+    current = set(registrations)
     removed = 0
     deleted = 0
     for r in targets:
         path = r.path
+        if r.registration not in current or not (path / ".git").is_file():
+            continue
         if _slot_path(r.registration, slots_root):
             released = (
                 _git(["switch", "--quiet", "--detach", "origin/main"], cwd=path)
@@ -470,7 +463,6 @@ def prune(root: Path, rows: list[Worktree]) -> tuple[int, int]:
             flag = "-D" if on_main else "-d"
             if _git(["branch", flag, r.branch], cwd=root).returncode == 0:
                 deleted += 1
-    _git(["worktree", "prune"], cwd=root)
     swept = _sweep_empty_orphan_worktree_dirs(root)
     # Delete any remaining fully-merged branches (not checked out anywhere).
     merged = _git(

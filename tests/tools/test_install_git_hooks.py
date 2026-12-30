@@ -231,6 +231,12 @@ def test_foreign_hook_preserved_and_chained_then_restored(tmp_path, monkeypatch)
     preserved = (hooks / "commit-msg.local").read_text(encoding="utf-8")
     assert "FOREIGN" in preserved
 
+    if sys.platform != "win32":
+        claimed = hooks / "reference-transaction"
+        claimed.chmod(0o644)
+        assert ig.install(check=True, uninstall=False, repo_root=repo) == 1
+        assert ig.install(check=False, uninstall=False, repo_root=repo) == 0
+
     # Refreshes must retain the preserved hook, not replace the chain with a
     # bare attribution hook merely because the installed wrapper has our marker.
     assert ig.install(check=True, uninstall=False, repo_root=repo) == 0

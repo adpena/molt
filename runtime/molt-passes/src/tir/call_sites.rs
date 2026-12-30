@@ -103,7 +103,7 @@ pub(crate) enum CallEvent<'a> {
         site: CallSite,
     },
     /// A callable reference for reachability, not a synchronous call.
-    PollReference(molt_ir::FunctionId),
+    PollReference((BlockId, usize)),
 }
 
 /// Stream call sites and deferred poll references in operation order.
@@ -151,8 +151,8 @@ pub(crate) fn visit_sites(func: &TirFunction, mut stop: impl FnMut(CallEvent<'_>
                 return true;
             }
             if op.opcode == OpCode::AllocTask
-                && let Some(poll) = op.callee
-                && stop(CallEvent::PollReference(poll))
+                && op.callee.is_some()
+                && stop(CallEvent::PollReference(position))
             {
                 return true;
             }

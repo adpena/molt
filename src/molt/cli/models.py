@@ -5,13 +5,7 @@ from molt.compiler_analysis.python_function_kind import ModuleFunctionIndex
 from molt.compilation_target import Target, is_wasm_target
 from molt.compiler_analysis.native_support_slice import ModuleBodySelection
 from molt.compiler_analysis.python_imports import (
-    SourceImportSite,
     ModuleSourceRole,
-    SourceAllExports,
-    _ImportScanRequests,
-    _SourceImportBinding,
-    _SourceValueDemand,
-    _SourceValueSummary,
 )
 
 import ast
@@ -30,7 +24,6 @@ from typing import (
     Final,
     Literal,
     Mapping,
-    NamedTuple,
     Sequence,
     TYPE_CHECKING,
 )
@@ -46,6 +39,7 @@ from molt.backend_environment import CodegenSelection
 from molt.cli.output import CliFailure as _CliFailure
 from molt.cli.rust_cpu_policy import RustCpuPolicy
 from molt.cli.cache_fingerprints import _operation_resolved
+from molt.python_module_names import module_prefixes
 from molt.cli.python_import_topology import PythonImportTopology
 from molt.native_callable_exports import (
     NativeCallableExport as _ExternalNativeCallableExport,
@@ -157,19 +151,6 @@ class _CanonicalPackagePaths(tuple[Path, ...]):
         )
 
 
-class _CompleteImportScan(NamedTuple):
-    source_requests: _ImportScanRequests
-    imports: tuple[str, ...]
-    source_executions: tuple[tuple[str | None, Path], ...]
-    dynamic_relative_import_candidates: tuple[str, ...] = ()
-    requires_runtime_package_anchor: bool = False
-    source_demands: tuple[_SourceValueDemand, ...] = ()
-    source_bindings: tuple[_SourceImportBinding, ...] = ()
-    source_values: _SourceValueSummary = _SourceValueSummary()
-    source_sites: tuple[SourceImportSite, ...] = ()
-    star_exports: tuple[tuple[str, SourceAllExports], ...] = ()
-
-
 @dataclass(frozen=True)
 class PgoProfileSummary:
     version: str
@@ -275,7 +256,7 @@ class _ModuleGraphMetadata:
     module_is_package_by_module: Mapping[str, bool]
     module_execution_kind_by_module: Mapping[str, ModuleExecutionKind]
     module_source_role_by_module: Mapping[str, ModuleSourceRole]
-    frontend_module_costs: Mapping[str, float] | None
+    frontend_module_costs: Mapping[str, float]
 
 
 @dataclass(frozen=True)
@@ -680,11 +661,6 @@ class _ExternalPackageNativeArtifactPlan:
         return frozenset(symbols)
 
     @staticmethod
-    def _module_prefixes(name: str) -> set[str]:
-        parts = name.split(".")
-        return {".".join(parts[:idx]) for idx in range(1, len(parts) + 1)}
-
-    @staticmethod
     def _capsule_module_name(capsule: str) -> str | None:
         parts = tuple(part for part in capsule.split(".") if part)
         if len(parts) < 2:
@@ -759,13 +735,13 @@ class _ExternalPackageNativeArtifactPlan:
         artifact: _ExternalPackageNativeArtifact,
     ) -> tuple[set[str], set[str]]:
         support_init_modules = cls._support_init_module_names(artifact)
-        names = set(cls._module_prefixes(artifact.package))
-        names.update(cls._module_prefixes(artifact.module))
+        names = set(module_prefixes(artifact.package))
+        names.update(module_prefixes(artifact.module))
         names.update(support_init_modules)
         for module_name in cls._artifact_capsule_alias_module_names(artifact):
-            names.update(cls._module_prefixes(module_name))
+            names.update(module_prefixes(module_name))
         for module_name in cls._support_python_module_names(artifact):
-            names.update(cls._module_prefixes(module_name))
+            names.update(module_prefixes(module_name))
         return names, support_init_modules
 
     @staticmethod
@@ -853,7 +829,7 @@ class _ExternalPackageNativeArtifactPlan:
                 names.update(".".join(parts[:idx]) for idx in range(1, len(parts)))
             for export in artifact.callable_exports:
                 if export.provider_module is not None:
-                    names.update(self._module_prefixes(export.provider_module))
+                    names.update(module_prefixes(export.provider_module))
         return frozenset(names)
 
     def native_callable_export_names(self) -> frozenset[str]:
@@ -1020,7 +996,7 @@ class _ExternalPackageNativeArtifactPlan:
                 names.update(".".join(parts[:idx]) for idx in range(1, len(parts)))
                 provider_module = export.provider_module or origin_module
                 if export.binding == "module_attr":
-                    names.update(self._module_prefixes(provider_module))
+                    names.update(module_prefixes(provider_module))
                 if export.binding == "module_attr" and export.module != provider_module:
                     names.add(export.module)
                     module_attr_exports.setdefault(export.module, set()).add(

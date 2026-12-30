@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import stat
 import sys
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
@@ -18,19 +19,21 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, NamedTuple
 
+from molt import input_report
 from molt._python_release_generated import CPYTHON_C_MODULES, CPYTHON_RELEASES
 from molt._stdlib_members_generated import ReleaseIndex
 from molt.backend_protocol_generated import (
     ProgramEntrySelector,
     ProgramFilesystemInputs,
-    ProgramFilesystemResult,
     ProgramFixedProvider,
     ProgramImportRedirects,
     ProgramImportWriter,
     ProgramLoweringPlan,
+    ProgramRootRole,
     ProgramNamespacePremise,
     ProgramNativeSupport,
     ProgramRefusedSource,
+    ProgramRevisionResponse,
     ProgramRoot,
     ProgramRootKind,
     ProgramRootPath,
@@ -43,11 +46,11 @@ from molt.backend_protocol_generated import (
     ProgramSyntaxLocation,
     ProgramSyntaxOverride,
     ProgramUndiagnosedSource,
-    SourceKey,
     StringBound,
     UpstreamStdlib,
 )
-from molt.cli import module_import_scanner as _module_import_scanner
+from molt._intrinsic_symbols import INTRINSIC_RUNTIME_ROOTS
+from molt.cli.module_registry import RUNTIME_BUILTIN_MODULES
 from molt.cli import module_resolution as _module_resolution
 from molt.cli import module_source as _module_source
 from molt.cli import module_stdlib_policy as _module_stdlib_policy
@@ -70,7 +73,8 @@ from molt.cli.models import (
     _ModuleGraphMetadata,
     _ResolvedBuildEntry,
 )
-from molt.cli.owner_scans import identity_words
+from molt.cli.syntax_facts import identity_words, source_key
+from molt.python_module_names import module_prefixes
 from molt.compilation_target import Target, is_wasm_target
 from molt.compiler_analysis.python_binding_facts import ResolvedInitializer
 from molt.compiler_analysis.python_import_redirects import (
@@ -89,6 +93,37 @@ from molt.typed_cache import typed_cache
 if TYPE_CHECKING:
     from molt.cli.syntax_facts import SyntaxFactsTable
     from molt.frontend.lowering.exception_lowering import SyntaxErrorName
+
+
+# The runtime roots the import protocol's Rust body imports (manifest
+# `runtime_roots` of `molt_importlib_import_transaction`, bedrock §13 D6):
+# the meta-path walk warns through `_warnings` as CPython's `_find_spec`
+# does, and the default path hooks load `zipimport` and
+# `_frozen_importlib_external`. The protocol also reads `sys`, a
+# module that every build admits (RUNTIME_BUILTIN_MODULES). A root's package
+# parents come first: the plan is closed under package parents.
+_RUNTIME_IMPORT_SUPPORT_ROOT_MODULES = tuple(
+    dict.fromkeys(
+        ".".join(root.split(".")[:depth])
+        for root in INTRINSIC_RUNTIME_ROOTS["molt_importlib_import_transaction"]
+        if root not in RUNTIME_BUILTIN_MODULES
+        for depth in range(1, root.count(".") + 2)
+    )
+)
+
+
+# Bodies that implement the protocol: their own imports do not make a
+# program need it. The importlib package holds the machinery root.
+_RUNTIME_IMPORT_PROTOCOL_IMPLEMENTATION_MODULES = frozenset(
+    {
+        "builtins",
+        "_intrinsics",
+        *_RUNTIME_IMPORT_SUPPORT_ROOT_MODULES,
+        "importlib",
+        "importlib.abc",
+        "importlib.util",
+    }
+)
 
 
 ENTRY_OVERRIDE_SPAWN = "multiprocessing.spawn"
@@ -132,30 +167,6 @@ def _build_module_lowering_metadata(
     )
 
 
-def _build_frontend_module_costs(
-    module_names: Collection[str],
-    *,
-    module_sources: Mapping[str, str] | None = None,
-    module_source_catalog: _module_source._ModuleSourceCatalog | None = None,
-    module_graph: Mapping[str, Path] | None = None,
-    module_deps: Mapping[str, set[str]],
-) -> dict[str, float]:
-    module_costs: dict[str, float] = {}
-    for module_name in sorted(module_names):
-        source_size = 0
-        if module_source_catalog is not None:
-            source_size = module_source_catalog.source_size(
-                module_name,
-                module_graph.get(module_name) if module_graph is not None else None,
-            )
-        elif module_sources is not None:
-            source_size = len(module_sources.get(module_name, ""))
-        source_cost = max(1.0, float(source_size))
-        dep_cost = float(max(0, len(module_deps.get(module_name, set()))) * 512)
-        module_costs[module_name] = source_cost + dep_cost
-    return module_costs
-
-
 @_source_tree_fingerprint_transaction()
 def _build_module_graph_metadata(
     module_graph: Mapping[str, Path],
@@ -165,9 +176,7 @@ def _build_module_graph_metadata(
     entry_module: str,
     entry_execution_kind: ModuleExecutionKind,
     namespace_portions_by_module: Mapping[str, tuple[str, ...]],
-    module_sources: Mapping[str, str] | None = None,
-    module_source_catalog: _module_source._ModuleSourceCatalog | None = None,
-    module_deps: Mapping[str, set[str]] | None = None,
+    frontend_module_costs: Mapping[str, float],
     namespace_premise_by_module: Mapping[str, PythonNamespacePremise] | None = None,
     demanded_callables_by_module: (
         Mapping[str, frozenset[PythonSourceKey]] | None
@@ -182,17 +191,6 @@ def _build_module_graph_metadata(
         entry_module=entry_module,
         entry_execution_kind=entry_execution_kind,
     )
-    frontend_module_costs = None
-    if module_deps is not None and (
-        module_sources is not None or module_source_catalog is not None
-    ):
-        frontend_module_costs = _build_frontend_module_costs(
-            module_graph,
-            module_sources=module_sources,
-            module_source_catalog=module_source_catalog,
-            module_graph=module_graph,
-            module_deps=module_deps,
-        )
     # This is source-provider provenance, not a module-name classification or
     # a target-runtime filesystem root. Reuse the resolved compile source role
     # everywhere downstream, including cache identities and registry flags.
@@ -227,11 +225,7 @@ def _build_module_graph_metadata(
         module_execution_kind_by_module=MappingProxyType(
             module_execution_kind_by_module
         ),
-        frontend_module_costs=(
-            MappingProxyType(frontend_module_costs)
-            if frontend_module_costs is not None
-            else None
-        ),
+        frontend_module_costs=frontend_module_costs,
     )
 
 
@@ -443,14 +437,12 @@ def _filesystem_inputs(
         core_roots=_module_stdlib_policy._core_stdlib_module_names(),
         spawn_root=None if is_wasm_target(target) else ENTRY_OVERRIDE_SPAWN,
         machinery_roots=(
-            _module_import_scanner._RUNTIME_IMPORT_SUPPORT_ROOT_MODULES
+            _RUNTIME_IMPORT_SUPPORT_ROOT_MODULES
             if runtime_import_machinery is RuntimeImportMachinery.PYTHON
             else ()
         ),
         machinery_implementation=tuple(
-            sorted(
-                _module_import_scanner._RUNTIME_IMPORT_PROTOCOL_IMPLEMENTATION_MODULES
-            )
+            sorted(_RUNTIME_IMPORT_PROTOCOL_IMPLEMENTATION_MODULES)
         ),
         providers=providers,
         native_source_packages=tuple(
@@ -611,7 +603,7 @@ def discover_filesystem(
     target: TargetPythonVersion,
     entry: Path | tuple[str, ...],
     roots: list[tuple[ProgramRootKind, Path]],
-) -> ProgramFilesystemResult | None:
+) -> ProgramRevisionResponse:
     """Resolve an ordered provider probe or entry with explicit search roots."""
     from molt.cli.module_registry import RUNTIME_BUILTIN_MODULES
     from molt.cli.syntax_facts import default_syntax_facts_table
@@ -658,10 +650,9 @@ def discover_filesystem(
         assessments=(),
     )
     table = default_syntax_facts_table()
-    result = table.discover_program(
+    return table.discover_program(
         target, None, request, lambda row: _assess_source(row, target)
     )
-    return result.filesystem
 
 
 def _diagnostic_authority(target_python: TargetPythonVersion) -> tuple[int, ...]:
@@ -701,10 +692,6 @@ def _assess_source(
     )
 
 
-def _source_key(key: SourceKey) -> PythonSourceKey:
-    return (key.line, key.col, key.end_line, key.end_col, key.kind)
-
-
 def _namespace_premise(
     row: ProgramNamespacePremise, normal_none_intrinsics: int
 ) -> PythonNamespacePremise:
@@ -721,23 +708,23 @@ def _namespace_premise(
         opaque_activation_sources=(
             None
             if row.opaque_activation_sources is None
-            else tuple(map(_source_key, row.opaque_activation_sources))
+            else tuple(map(source_key, row.opaque_activation_sources))
         ),
         namespace_reflected=row.namespace_reflected,
         exact_receivers=tuple(
-            (_source_key(pair.function), _source_key(pair.owner))
+            (source_key(pair.function), source_key(pair.owner))
             for pair in row.exact_receivers
         ),
         resolved_initializers=tuple(
             ResolvedInitializer(
-                _source_key(item.initializer),
-                _source_key(item.owner),
-                tuple(map(_source_key, item.sites)),
+                source_key(item.initializer),
+                source_key(item.owner),
+                tuple(map(source_key, item.sites)),
             )
             for item in row.resolved_initializers
         ),
         initializer_refusals=tuple(
-            (_source_key(row.owner), row.reason) for row in row.initializer_refusals
+            (source_key(row.owner), row.reason) for row in row.initializer_refusals
         ),
         code_rebinding=row.code_rebinding,
         escape_writes=tuple((w.name, w.writer) for w in row.escape_writes),
@@ -781,12 +768,13 @@ def _parents(names: Collection[str], known: Collection[str]) -> frozenset[str]:
     return frozenset(
         parent
         for name in names
-        for depth in range(1, name.count(".") + 1)
-        if (parent := name.rsplit(".", depth)[0]) in known
+        for parent in module_prefixes(name)[:-1]
+        if parent in known
     )
 
 
-_ROLE_REASONS = {
+_ROLE_REASONS: dict[ProgramRootRole, ModuleReason] = {
+    "entry": ModuleReason.ENTRY_ROOT,
     "explicit": ModuleReason.EXPLICIT_ROOT,
     "core": ModuleReason.CORE_REQUIRED,
     "native_runtime": ModuleReason.NATIVE_RUNTIME_PYTHON_IMPORT,
@@ -810,7 +798,7 @@ def _prepare_import_plan(
     normal_none_intrinsics: int,
     pinned_c: ReleaseIndex | None,
     syntax_facts: SyntaxFactsTable,
-    module_reasons: dict[str, set[ModuleReason]],
+    module_reasons: dict[str, set[ModuleReason]] | None,
 ) -> _ImportPlan:
     """Hold the program's filesystem revision and project its answer.
 
@@ -851,9 +839,21 @@ def _prepare_import_plan(
             Path(rejected.path)
         )
         raise ValueError(f"Syntax error in {filename}: {error}")
-    if response.lowering is None or response.lowering.plan is None:
+    if response.lowering is None:
         raise ValueError("the compiler omitted the program's lowering plan")
-    plan: ProgramLoweringPlan = response.lowering.plan
+    for lookup in selection.lookups:
+        if lookup.kind == "absent":
+            input_report.report_absent(lookup.path, exact=lookup.exact)
+        elif lookup.kind == "unlisted":
+            input_report.refuse(f"incomplete provider listing: {lookup.path}")
+        else:
+            observed = input_report.report_probe(lookup.path, exact=lookup.exact)
+            expected = stat.S_IFREG if lookup.kind == "file" else stat.S_IFDIR
+            if input_report.active() and (
+                observed is None or not observed[0] or observed[1] != expected
+            ):
+                input_report.refuse(f"provider changed during the build: {lookup.path}")
+    plan: ProgramLoweringPlan = response.lowering
     if (
         len(selection.entries) != 1
         or (entry_slot := selection.entries[0].module) is None
@@ -915,13 +915,10 @@ def _prepare_import_plan(
     reached_native = frozenset(native)
     source_modules = frozenset(module_graph)
     known_modules = source_modules | reached_native | frozenset(namespace_portions)
-    rows = {row.name: row for row in plan.modules}
-    roles = {row.role: frozenset(row.modules) for row in selection.support}
-    # Dispatch roots (C2): every provider an import names, each support role's
-    # roots and the native initializers, closed under known parents.
-    requests = frozenset(
-        name for row in plan.modules for name in row.dependencies
-    ).union(*roles.values())
+    # Only the compiler sees edges. Keep the union before native custody
+    # checks, including providers outside the source schedule.
+    names = plan.closure_names
+    requests = frozenset(names[slot] for slot in plan.requests)
     # Each reached artifact, closed over capsule providers, and the custody
     # facts that hold only for what the program reaches.
     native_artifact_plan, native_errors = native_artifact_catalog.plan(
@@ -945,37 +942,40 @@ def _prepare_import_plan(
         | (source_modules & native_initializers)
         | _parents(native_initializers, source_modules)
     )
-    # Diagnostics: each root's reason, and the closure reason on what it
-    # reaches through the plan's dependencies.
     reached: dict[ModuleReason, set[str]] = {}
-    for reason, roots in [
-        (ModuleReason.ENTRY_ROOT, frozenset({entry_module})),
-        *((_ROLE_REASONS[role], modules) for role, modules in roles.items()),
-    ]:
-        for name in roots:
-            module_reasons.setdefault(name, set()).add(reason)
-        seen = set(roots)
-        work = list(roots)
-        while work:
-            row = rows.get(work.pop())
-            for name in row.dependencies if row is not None else ():
-                if name not in seen:
+    for group in plan.reachability:
+        reason = _ROLE_REASONS[group.role]
+        seen = set()
+        for slots, label in ((group.roots, reason), (group.reached, reason.closure)):
+            for slot in slots:
+                name = names[slot]
+                if module_reasons is not None:
+                    module_reasons.setdefault(name, set()).add(label)
+                if name in source_modules:
                     seen.add(name)
-                    work.append(name)
-                    module_reasons.setdefault(name, set()).add(reason.closure)
-        reached[reason] = seen & source_modules
+        reached[reason] = seen
     parents = _parents(source_modules, source_modules) - frozenset().union(
         *reached.values()
     )
-    for name in parents:
-        module_reasons.setdefault(name, set()).add(ModuleReason.PACKAGE_PARENT)
+    if module_reasons is not None:
+        for name in parents:
+            module_reasons.setdefault(name, set()).add(ModuleReason.PACKAGE_PARENT)
     image_scope = resolved_build_entry.image_scope
     assert image_scope is not None
     image_scope = image_scope.with_root_modules(
         [entry_module, *(name for name in include_modules if name in module_graph)]
     )
+    costs = {row.name: float(row.cost) for row in plan.modules}
+    if (
+        len(costs) != len(plan.modules)
+        or costs.keys() != source_modules - syntax_error_modules.keys()
+    ):
+        raise ValueError(
+            "compiler source jobs do not match the admitted source providers"
+        )
     metadata = _build_module_graph_metadata(
         module_graph,
+        frontend_module_costs=MappingProxyType(costs),
         stdlib_root=stdlib_root,
         upstream_root=_upstream_lib(target_python).lib,
         entry_module=entry_module,
@@ -983,8 +983,8 @@ def _prepare_import_plan(
         namespace_portions_by_module=namespace_portions,
         namespace_premise_by_module=premises,
         demanded_callables_by_module={
-            name: frozenset(map(_source_key, row.demanded_callables))
-            for name, row in rows.items()
+            row.name: frozenset(map(source_key, row.demanded_callables))
+            for row in plan.modules
         },
     )
     package_flags = dict(metadata.module_is_package_by_module)
@@ -1000,7 +1000,7 @@ def _prepare_import_plan(
         syntax_error_modules=MappingProxyType(syntax_error_modules),
         lowering_plan=plan,
         runtime_import_dispatch_roots=runtime_import_dispatch_roots,
-        spawn_enabled=bool(roles.get("spawn")),
+        spawn_enabled=bool(reached.get(ModuleReason.SPAWN_ROOT)),
         namespace_portions_by_module=MappingProxyType(namespace_portions),
         known_modules=known_modules,
         direct_call_modules=source_modules,
@@ -1021,8 +1021,8 @@ def _prepare_import_plan(
         import_redirects=_import_redirects(selection.import_redirects),
         native_support_function_roots_by_module=MappingProxyType(
             {
-                name: tuple(row.source.support_roots)
-                for name, row in rows.items()
+                row.name: tuple(row.source.support_roots)
+                for row in plan.modules
                 if row.source.support_roots
             }
         ),

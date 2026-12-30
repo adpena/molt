@@ -3024,11 +3024,11 @@ def development_artifact_env(
 
 
 def ensure_repo_src_pythonpath(repo_root: Path, env: MutableMapping[str, str]) -> None:
-    src = repo_root.resolve() / "src"
+    """Select this checkout first, preserving all other inherited entries."""
+    src = str(repo_root.resolve() / "src")
     existing = env.get("PYTHONPATH", "")
-    parts = [part for part in existing.split(os.pathsep) if part]
-    if str(src) not in parts:
-        env["PYTHONPATH"] = str(src) if not existing else f"{src}{os.pathsep}{existing}"
+    parts = existing.split(os.pathsep) if existing else ()
+    env["PYTHONPATH"] = os.pathsep.join([src, *(part for part in parts if part != src)])
 
 
 def bind_repo_src_pythonpath(repo_root: Path, env: MutableMapping[str, str]) -> None:

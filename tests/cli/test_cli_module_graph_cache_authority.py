@@ -1,14 +1,17 @@
 from __future__ import annotations
 
-import inspect
-import json
+import hashlib
+from contextlib import closing
 import sqlite3
+from pathlib import Path
 
+import msgspec
 import pytest
 
 import molt.cli as cli
 from molt.cli import module_graph
 from molt.cli import module_graph_cache
+from molt.stdlib_intrinsic_policy import StdlibModuleIntrinsicFacts
 
 pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
@@ -19,29 +22,10 @@ _MODULE_GRAPH_CACHE_NAMES = (
     "_write_persisted_import_scan",
 )
 
-_MODULE_GRAPH_CACHE_DEFINITIONS = (
-    "_IMPORT_SCAN_CACHE_SCHEMA_VERSION =",
-    "def _import_scan_cache_key(",
-    "def _read_persisted_import_scan_record(",
-    "def _write_persisted_import_scan(",
-)
-
-
-def test_cli_module_graph_cache_authority_is_single_home() -> None:
-    for name in _MODULE_GRAPH_CACHE_NAMES:
-        assert hasattr(module_graph_cache, name)
-        assert not hasattr(module_graph, name)
-        assert not hasattr(cli, name)
-
-    module_graph_source = inspect.getsource(module_graph)
-    cli_source = inspect.getsource(cli)
-    for marker in _MODULE_GRAPH_CACHE_DEFINITIONS:
-        assert marker not in module_graph_source
-        assert marker not in cli_source
-
 
 def test_persisted_whole_graph_authority_is_removed() -> None:
     for name in (
+        *_MODULE_GRAPH_CACHE_NAMES,
         "_MODULE_GRAPH_CACHE_SCHEMA_VERSION",
         "_PersistedModuleGraphState",
         "_PersistedImportScan",
@@ -55,94 +39,91 @@ def test_persisted_whole_graph_authority_is_removed() -> None:
             assert not hasattr(owner, name)
 
 
-@pytest.mark.parametrize("kind", ["import-scan", "intrinsic-facts"])
 @pytest.mark.parametrize(
-    ("payload", "expected"),
+    "payload",
     [
-        (b'{"value":"\\u00e9","numbers":[1,2]}', {"value": "é", "numbers": [1, 2]}),
-        (b"{}", {}),
-        (b"[1,2]", None),
-        (b'"scalar"', None),
-        (b"null", None),
-        (b"{", None),
-        (b"\xff", None),
-        (b"[" * 2000 + b"]" * 2000, None),
+        msgspec.msgpack.encode({"value": "é", "numbers": [1, 2]}),
+        msgspec.msgpack.encode({}),
+        msgspec.msgpack.encode([1, 2]),
+        msgspec.msgpack.encode("scalar"),
+        msgspec.msgpack.encode(None),
+        b"\x81",
+        b"\xc1",
+        b"\x91" * 2000 + b"\xc0",
+        None,
+        ("record", "source_key", "f" * 64),
+        ("facts", "reason", None),
+        ("facts", "names", ["unexpected"]),
+        ("facts", "intrinsics", None),
+        ("intrinsics", "facade", []),
+        ("source", "line", -1),
+        ("source", "col", -1),
+        ("source", "end_line", -1),
+        ("source", "end_col", -1),
+        ("request", "level", -1),
+        ("plan", "errors", ["not-an-import-error"]),
+        ("owner_plan", "modules", ["other"]),
     ],
 )
-def test_source_record_json_admission_belongs_to_graph_cache(
-    tmp_path, monkeypatch, kind, payload, expected
+def test_inventory_rejects_untyped_and_malformed_records(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    payload: bytes | tuple[str, str, object] | None,
 ) -> None:
-    from molt.cli.frontend_record_files import FrontendRecordFiles
-    from molt.cli.source_record_store import SourceRecordStore
-
-    key, absent = "a" * 24, "b" * 24
-    monkeypatch.setattr(
-        module_graph_cache, "_frontend_semantic_tooling_fingerprint", lambda: "g"
-    )
-    if kind == "import-scan":
-        # Import scans are immutable record files (cache frontier step 2).
-        files = FrontendRecordFiles(tmp_path)
-        monkeypatch.setattr(module_graph_cache, "frontend_record_files", lambda: files)
-        assert files.put(kind, key, payload)
-        # Opaque storage retains even malformed/non-object JSON unchanged.
-        observed = files.get(kind, key, max_bytes=10000)
-        assert observed is not None and observed.payload == payload
-        scan_record = module_graph_cache._read_import_scan_record(key)
-        candidate = None if scan_record is None else scan_record.payload
-        missing = module_graph_cache._read_import_scan_record(absent)
-    else:
-        store = SourceRecordStore(tmp_path)
-        monkeypatch.setattr(module_graph_cache, "shared_source_records", lambda: store)
-        assert store.put(kind, key, payload, generation="g")
-        observation = store.get(kind, key, generation="g", max_bytes=10000)
-        assert observation is not None and observation.payload == payload
-        record = module_graph_cache._read_intrinsic_facts_record(key)
-        candidate = None if record is None else record.payload
-        missing = module_graph_cache._read_intrinsic_facts_record(absent)
-    assert candidate is not None
-    assert module_graph_cache._decode_source_record_json(candidate) == expected
-    assert missing is None
-
-
-def test_json_record_producers_preserve_compact_python_text(
-    tmp_path, monkeypatch
-) -> None:
-    from molt.cli.frontend_record_files import FrontendRecordFiles
     from molt.cli.source_record_store import SourceRecordStore
     from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
 
     store = SourceRecordStore(tmp_path)
-    files = FrontendRecordFiles(tmp_path)
     monkeypatch.setattr(module_graph_cache, "shared_source_records", lambda: store)
-    monkeypatch.setattr(module_graph_cache, "frontend_record_files", lambda: files)
     monkeypatch.setattr(
         module_graph_cache, "_frontend_semantic_tooling_fingerprint", lambda: "g"
     )
-    source = tmp_path / "café.py"
-    monkeypatch.setattr(
-        module_graph_cache, "_import_scan_tooling_fingerprint", lambda: "scan-g"
-    )
-    source.write_bytes(b"raise ImportError\n")
-    # This actual producer publishes both its source import scan and its facts.
-    module_graph_cache._stdlib_intrinsic_source_facts(
-        "café", source, target_python=_DEFAULT_TARGET_PYTHON_VERSION
-    )
-    with sqlite3.connect(store.path) as connection:
-        rows = connection.execute(
-            "SELECT kind, typeof(payload), payload FROM records ORDER BY kind"
+    source = tmp_path / "owner.py"
+    source.write_text("import café\n", encoding="utf-8")
+    counts = {}
+
+    def read() -> StdlibModuleIntrinsicFacts:
+        return module_graph_cache._stdlib_intrinsic_source_facts(
+            "owner",
+            source,
+            target_python=_DEFAULT_TARGET_PYTHON_VERSION,
+            operation_counts=counts,
+        )
+
+    first = read()
+    store.save_pending(final=True)
+    with closing(sqlite3.connect(store.path)) as connection:
+        [(key, stored)] = connection.execute(
+            "SELECT key,payload FROM records WHERE kind='intrinsic-facts'"
         ).fetchall()
-    assert [(row[0], row[1]) for row in rows] == [("intrinsic-facts", "blob")]
-    # The scan is a record file (cache frontier step 2), read from disk.
-    (scan_digest,) = FrontendRecordFiles(tmp_path).addresses().values()
-    scan = files.blob_path(scan_digest).read_bytes()
-    for kind, payload in [("import-scan", scan), *((r[0], r[2]) for r in rows)]:
-        assert "café".encode("utf-8") in payload
-        assert b'": ' not in payload
-        decoded = json.loads(payload)
-        assert isinstance(decoded, dict)
-        if kind == "import-scan":
-            assert decoded["module_name"] == "café"
-            assert decoded["compiler_fingerprint"] == "scan-g"
-        else:
-            assert set(decoded) == {"identity", "facts"}
-            assert decoded["identity"]["compiler_fingerprint"] == "g"
+    assert isinstance(stored, bytes)
+    size = hashlib.sha256().digest_size
+    body = stored[size:]
+    assert hashlib.sha256(body).digest() == stored[:size]
+    record = msgspec.msgpack.decode(body)
+    assert record["source_key"] == key
+    if payload is None:
+        # A valid, same-width module edit must fail before typed decoding.
+        payload = stored[:size] + body.replace("café".encode(), b"canes")
+        assert payload != stored
+    else:
+        if isinstance(payload, tuple):
+            # Re-seal a structurally valid record with contradictory evidence.
+            section, field, value = payload
+            facts = record["facts"]
+            (site,) = facts["sites"]
+            row = {
+                "record": record,
+                "facts": facts,
+                "intrinsics": facts["intrinsics"],
+                **site,
+            }[section]
+            assert field in row and row[field] != value
+            row[field] = value
+            payload = msgspec.msgpack.encode(record)
+        payload = hashlib.sha256(payload).digest() + payload
+    assert store.put("intrinsic-facts", key, payload, generation="g")
+    assert read() == first
+    assert counts["intrinsic_source_rejected"] == 1
+    assert read() == first
+    assert counts["intrinsic_source_hits"] == 1
