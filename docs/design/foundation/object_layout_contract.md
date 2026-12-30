@@ -49,7 +49,7 @@ The 24 B baseline's Linux x86-64 LLVM release stdout matched pinned CPython 3.15
 | Items of a variable-size base | `tp_itemsize` each | the base type |
 | Declared `__slots__`, one pointer each | 8 B per name on a 64-bit target | the class, as `tp_members` |
 
-The space before the head belongs to `Py_TPFLAGS_MANAGED_DICT`, as in CPython. A C type can set that flag too, and a class over it uses the same word. No struct field can reach the word: a C subtype adds its fields after `tp_basicsize`. Molt's C allocator reserves the space, and `PyObject_GC_Del` reads the type to step back over it. So a type with the flag needs `Py_TPFLAGS_HAVE_GC`, and `PyType_Ready` refuses it without that. CPython reserves 16 B also for a weak-reference list. Molt does not, because weak references take no word. The class sets `Py_TPFLAGS_MANAGED_WEAKREF` and the runtime registry keeps the list.
+The space before the head belongs to `Py_TPFLAGS_MANAGED_DICT`, as in CPython. A C type can set that flag too, and a class over it uses the same word. No struct field can reach the word: a C subtype adds its fields after `tp_basicsize`. Molt's C allocator reserves the space, and `PyObject_GC_Del` reads the type to step back over it. So a type with the flag needs `Py_TPFLAGS_HAVE_GC`, and `PyType_Ready` refuses it without that. CPython 3.15.2 refuses it too, and 3.12.16 does not. CPython reserves 16 B also for a weak-reference list. Molt does not, because weak references take no word. The class sets `Py_TPFLAGS_MANAGED_WEAKREF` and the runtime registry keeps the list.
 
 The live `PyTypeObject` of the base gives the size, the item size and the slot policy. One function, `subtype_layout` in `molt-cpython-abi`, computes the tail. The sealed class rows and the C view read its result; `subtype_traverse`, `subtype_clear` and `subtype_dealloc` read the C view. `PyType_GenericAlloc` makes the instance and `PyObject_GC_Del` frees it, as `type_new_alloc` in CPython 3.12.16 and 3.15.2 orders for every Python class: the class does not inherit the base's `tp_alloc` and `tp_free`. The base's `tp_new` and `tp_dealloc` do run.
 
@@ -59,7 +59,7 @@ The best base alone decides, as in CPython. In `class X(Mixin, C)`, where `C` ad
 
 *Type of an instance.* The wrapper has no class word. `type_of_bits` answers from the C object for it, and it is the one function that answers. An object with a class word pays nothing: the wrapper is found only on the path where that word is zero.
 
-*Facts.* The compiler does not own this layout. The class name, the MRO and each method target stay proven as for every sealed class. Field sites, slot sites and the allocation do not: the instance carries no Molt class word, so the layout guard misses and the site takes the general path. The runtime profile counts each such site and allocation as `layout_lost_native_storage`. Attributes that the compiler inferred for such a class live in `__dict__`. A change of a C type invalidates the runtime lookups of every class below it.
+*Facts.* The compiler does not own this layout. The class name, the MRO and each method target stay proven as for every sealed class. Field sites, slot sites and the allocation do not: the instance carries no Molt class word, so the layout guard misses and the site takes the general path. No diagnostic names that class or site yet: HF-1457 keeps the gap. Attributes that the compiler inferred for such a class live in `__dict__`. A change of a C type invalidates the runtime lookups of every class below it.
 
 *Free threading.* The class, its C view and the weak-reference registry stay under the runtime lock, as for every C object today. A concurrent build needs a critical section on the C object around the tail words. The layout does not change.
 
@@ -72,7 +72,9 @@ The best base alone decides, as in CPython. In `class X(Mixin, C)`, where `C` ad
 - a root whose storage the runtime owns, such as `dict` or a plain Python class: the C struct is a view;
 - a type without `tp_new` over a scalar such as `int`: the inherited constructor makes a Molt object.
 
-A C type over `float` with its own `tp_new` is a base. This is not an exclusion.
+A C type over `float` with its own `tp_new` is a base.
+
+A C metaclass is refused too, as `BaseRefusal::NativeMetaclass`: a base whose metaclass is a C type, or a class statement that names one. CPython gives the class to that metaclass, and its instance is the metaclass's C struct. Molt keeps a class in its own record, for the same reason as the first limit. The refusal comes before the metaclass runs. These gaps are not exclusions.
 
 **Compiled-unit entry ABI.** A Molt library callable from C, Rust or Molt needs versioned, typed entry signatures, calling convention, execution context, value transport, ownership transfer, error/unwind and initialization rules. Admit the caller and callee identities before sharing values or direct field access. Direct boxed values require the same layout, target, concurrency and runtime/heap identity. An opaque public boundary can keep internal layouts private while preserving the published calling and ownership contract.
 
