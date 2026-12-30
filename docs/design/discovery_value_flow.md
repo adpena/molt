@@ -2401,6 +2401,97 @@ nothing. The earlier 336 comparisons
 and these observations retained their prior results and diagnostics.
 Proving which mutable value reaches a read remains open.
 
+### Ranked insertion in sparse sets (HF-1445)
+
+A gap is a missing word index in a sorted offer. Save its rank in the
+old run and its position in the offer during the membership probe.
+Use those positions only with that same offer. A pending row has a
+separate probe over the fresh bits. A zero word and a match may both
+disappear between probes. Empty rows need no ranks. The solver reuses
+one flat vector of pairs of 32-bit offsets.
+
+With h gaps, gap i lands at rank[i] + i, counting from zero. The old
+words form h + 1 spans separated by the ranks. Equal ranks leave an
+empty span. On growth, scatter directly to the new allocation. This
+removes the reverse search and the second copy of the shifted suffix.
+
+Within one allocation, moving the start left by k leaves span k in
+place and shifts each span j by j − k. With f free positions before
+the row and t after, the feasible stationary spans have indices from
+max(0, h − t) through min(f, h). Choose the longest, breaking ties
+toward the smaller index. Move leftward spans in ascending order and
+rightward spans in reverse. Fill the gaps last.
+
+A purely local choice can be quadratic even if all insertions come
+just before one final key. When the best feasible span is shorter
+than span zero, spend all remaining front space at once. Even the
+last span moves left when f exceeds h. No front space remains until
+a new allocation. This bounds the extra cost over shifting the suffix
+to one full move per private allocation. Repeated inserts near the
+front can still cost quadratic time.
+
+Start each new run near the middle of its allocation. One bit in the
+packed row reports whether there is room before the live keys. If
+so, the last unused index there stores the distance back to the
+physical base. Ownership counts and free lists use that base. The
+logical start can cross a block boundary. Readers still take the two
+contiguous slices directly. A shared row stays immutable until a
+writer detaches. Write the new boundary only after moving old spans.
+
+#### Cost of the alternatives
+
+Record the solver's top-level set mutations and replay each trace in
+all six orders of the three implementations. Check each external join
+result, the offered word count and every final full and pending run.
+These dev-fast medians in milliseconds include trace reads. They
+exclude the solver producing the offers and its intervening reads.
+
+| Driver and order | Reverse search | Ranks, fixed start | Ranks, movable start |
+| --- | ---: | ---: | ---: |
+| functools Oldest | 267.5 | 240.6 | 238.5 |
+| functools Newest | 381.8 | 318.7 | 326.2 |
+| SQLGlot Oldest | 487.3 | 423.8 | 434.4 |
+| SQLGlot Newest | 832.2 | 622.6 | 601.7 |
+
+The fixed start won two traces. Choose the movable start for the
+lower movement on all four traces and the lower cost on the largest
+one. SQLGlot Newest moved 53,313,080 word positions, down from
+105,699,657 with reverse search. On the same unfinished Flask prefix
+as above, shifts fell from 291,553,980 to 188,677,900 positions.
+Including growth and copies, movement fell from 333,749,781 to
+230,873,701 positions. The pool still used 99,002,952 slots. Rank
+scratch added 8,192 bytes. Neither solver completed Flask.
+
+For the same allocation and detach decisions, a fixed start with
+direct growth would move 327,301,309 positions on the Flask prefix.
+To bound what placement alone can save, let every in-place insertion
+keep its largest span still, ignoring available space and the effect
+on the next insertion. This optimistic bound is 221,559,647 moves.
+The online rule captured 91.2% of the difference from the fixed start.
+Eliminating much more movement would require changing which words
+are delivered or how a run is represented.
+
+The uninstrumented dev-fast discovery comparison rotated launch
+order across three executables, then ran fresh pairs of the original
+and selected executable. Both rounds used identical binary hashes for
+those two builds. Each driver has six comparisons from the first
+round and four from the second, evenly split across both schedules.
+Take the median of the within-comparison wall time changes.
+
+| Driver | Faster runs | Median change | Observed range |
+| --- | ---: | ---: | ---: |
+| functools | 7 of 10 | −1.29% | −22.15% to +9.49% |
+| SQLGlot | 9 of 10 | −4.50% | −30.11% to +18.61% |
+
+In the four fresh pairs alone, the median of the absolute times
+rose from 3.174 to 3.250 s on functools and fell from 4.989 to
+4.928 s on SQLGlot. Timing was noisy. The peak during binding
+increased by 4,096 bytes in every comparison. Both orders preserved
+the module lists, solver work, whole-image and per-module hashes.
+The 412 provider comparisons retained their earlier outcomes,
+including the missing providers. These discovery measurements leave
+product compilation time and the frontend switch open.
+
 ## Call operands and provider demand (HF-981, 2026-12-27)
 
 Construct one ordered argument run for all callees. Fixed-size sequence

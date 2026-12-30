@@ -41,7 +41,7 @@ struct Row {
     // One-based so Pending::First needs no separate tag word.
     start: NonZeroU32,
     // A u32 object universe has at most 2^26 distinct word indices.
-    // Two high bits can name the physical class independently of length.
+    // Two bits name the class. One indicates a boundary tag at start - 1.
     packed: u32,
 }
 
@@ -69,7 +69,8 @@ impl Row {
         (self.start.get() - 1) as usize
     }
 
-    const LEN_MASK: u32 = u32::MAX >> 2;
+    const FRONT: u32 = 1 << 29;
+    const LEN_MASK: u32 = Self::FRONT - 1;
 
     fn len(self) -> usize {
         (self.packed & Self::LEN_MASK) as usize
@@ -94,10 +95,8 @@ impl Row {
         Self::span(self.len().next_power_of_two(), self.class())
     }
 
-    /// Each wide allocation occupies at least one block. Two starts in
-    /// the same block cannot both belong to live wide allocations.
-    fn owner_slot(self) -> Option<usize> {
-        (self.len() > BLOCK / 2).then_some(self.offset() / BLOCK)
+    fn wide(self) -> bool {
+        self.len() > BLOCK / 2
     }
 }
 
@@ -162,8 +161,16 @@ fn reserve_columns<A, B>(left: &mut Vec<A>, right: &mut Vec<B>, end: usize) {
     }
 }
 
+/// Insertion rank in the old run and index in this offer.
+#[derive(Clone, Copy)]
+struct Gap {
+    rank: u32,
+    source: u32,
+}
+
 #[derive(Default)]
 struct Pool {
+    gaps: Vec<Gap>,
     extra_owners: Vec<u32>,
     indices: Vec<u32>,
     bits: Vec<u64>,
@@ -195,15 +202,42 @@ impl Pool {
     }
 
     fn duplicate(&mut self, row: Row) -> Row {
-        let mut copy = Row::default();
-        self.reserve(&mut copy, row.len());
+        let copy = self.allocate(row.len(), 0);
         let start = row.offset();
         self.relocate(start..start + row.len(), copy.offset());
         copy
     }
 
+    /// Keep logical reads independent of where unused capacity sits.
+    /// The last spare index before the live run holds the distance
+    /// back to the physical allocation. No extra slot is allocated.
+    fn base(&self, row: Row) -> usize {
+        let start = row.offset();
+        if row.packed & Row::FRONT != 0 {
+            start - self.indices[start - 1] as usize
+        } else {
+            start
+        }
+    }
+
+    fn place(&mut self, base: usize, start: usize, length: usize, class: usize) -> Row {
+        let mut row = Row::allocated(start as u32, length, class);
+        debug_assert!(base <= start && start + length <= base + row.capacity());
+        if start != base {
+            self.indices[start - 1] = (start - base) as u32;
+            row.packed |= Row::FRONT;
+        }
+        row
+    }
+
+    /// Each wide allocation occupies at least one block. Only physical
+    /// bases, not moving logical starts, uniquely identify their blocks.
+    fn owner_slot(&self, row: Row) -> Option<usize> {
+        row.wide().then(|| self.base(row) / BLOCK)
+    }
+
     fn retain(&mut self, row: Row) -> Row {
-        let Some(slot) = row.owner_slot() else {
+        let Some(slot) = self.owner_slot(row) else {
             return self.duplicate(row);
         };
         if slot >= self.extra_owners.len() {
@@ -215,14 +249,14 @@ impl Pool {
     }
 
     fn extra(&self, row: Row) -> u32 {
-        row.owner_slot()
+        self.owner_slot(row)
             .and_then(|slot| self.extra_owners.get(slot))
             .copied()
             .unwrap_or(0)
     }
 
     fn admits(&self, row: Row, words: usize) -> bool {
-        row.len() <= words || row.owner_slot().is_none() || self.extra(row) > 0
+        row.len() <= words || !row.wide() || self.extra(row) > 0
     }
 
     /// A short offer may split an existing group. Never use it to
@@ -234,14 +268,14 @@ impl Pool {
         if before.len() != current.len() {
             return false;
         }
-        if before.len() > words && before.owner_slot().is_some() {
+        if before.len() > words && before.wide() {
             return before.start == current.start && self.extra(before) >= 2;
         }
         before.start == current.start || self.run(before) == self.run(current)
     }
 
     fn release(&mut self, row: Row) {
-        if let Some(slot) = row.owner_slot()
+        if let Some(slot) = self.owner_slot(row)
             && let Some(n) = self.extra_owners.get_mut(slot)
             && *n != 0
         {
@@ -250,23 +284,20 @@ impl Pool {
         }
         if row.len() != 0 {
             let band = row.len().next_power_of_two().trailing_zeros() as usize;
-            self.free[band][row.class()].push(row.start.get() - 1);
+            let base = self.base(row);
+            self.free[band][row.class()].push(base as u32);
         }
     }
 
-    /// Keep the physical class on in-place growth. On a move, allow a
-    /// tighter fit when new positions pay for copying the old ones.
-    /// Reuse the closest span that meets the chosen growth target.
-    fn reserve(&mut self, row: &mut Row, length: usize) {
+    /// A batch at least as large as the old row pays for a tighter fit.
+    fn allocate(&mut self, length: usize, previous: usize) -> Row {
         assert!(length <= Row::LEN_MASK as usize, "set row length overflow");
-        debug_assert!(length >= row.len());
-        if length <= row.capacity() {
-            row.packed = (row.packed & !Row::LEN_MASK) | length as u32;
-            return;
+        if length == 0 {
+            return Row::default();
         }
         let upper = length.next_power_of_two();
         let band = upper.trailing_zeros() as usize;
-        let preferred = if length - row.len() >= row.len() {
+        let preferred = if length - previous >= previous {
             (upper - length) / Row::quantum(upper)
         } else {
             0
@@ -275,10 +306,8 @@ impl Pool {
             .rev()
             .find_map(|c| self.free[band][c].pop().map(|start| (c, start)))
             .unwrap_or_else(|| (preferred, self.append(Row::span(upper, preferred))));
-        let old = row.offset();
-        self.relocate(old..old + row.len(), start as usize);
-        self.release(*row);
-        *row = Row::allocated(start, length, class);
+        let front = (Row::span(upper, class) - length) / 2;
+        self.place(start as usize, start as usize + front, length, class)
     }
 
     /// Merge an ordered batch into a run. Only a set with readers
@@ -312,9 +341,10 @@ impl Pool {
         let known = &self.indices[start..end];
         let data = &mut self.bits[start..end];
         let mut at = 0;
+        self.gaps.clear();
         let mut absent = 0;
         let mut growth = Growth::Unchanged;
-        for &(high, bits) in offered {
+        for (source, &(high, bits)) in offered.iter().enumerate() {
             if bits == 0 {
                 continue;
             }
@@ -329,6 +359,12 @@ impl Pool {
                 *old |= bits;
                 news
             } else {
+                if !known.is_empty() {
+                    self.gaps.push(Gap {
+                        rank: at as u32,
+                        source: u32::try_from(source).expect("set offer index overflow"),
+                    });
+                }
                 absent += 1;
                 bits
             };
@@ -346,50 +382,108 @@ impl Pool {
             }
         }
         if absent != 0 {
-            let added = fresh.map_or(offered, |out| out.as_slice());
-            *row = self.extend(*row, added, absent);
+            *row = if known.is_empty() {
+                self.initial(offered, absent)
+            } else {
+                self.insert(*row, offered)
+            };
         }
         growth
     }
 
-    /// The probe has already ORed every matching word. Insert only the
-    /// missing positions. Each old span moves once, back to front.
-    fn extend(&mut self, mut row: Row, added: &[Chunk], mut holes: usize) -> Row {
-        let length = row.len();
-        self.reserve(&mut row, length + holes);
-        let start = row.offset();
-        // Before first delivery we insert directly from the offered
-        // batch. Zero words occupy no slot, just as in the probe.
-        let additions = added.iter().copied().filter(|&(_, bits)| bits != 0);
-        if length == 0 {
-            for (index, (high, bits)) in additions.enumerate() {
-                self.indices[start + index] = high;
-                self.bits[start + index] = bits;
-            }
-            return row;
-        }
-        let (mut from, mut end) = (length, length);
-        for (high, bits) in additions.rev() {
-            while from > 0 && self.indices[start + from - 1] > high {
-                from -= 1;
-            }
-            if from > 0 && self.indices[start + from - 1] == high {
-                from -= 1;
-                continue;
-            }
-            if from < end {
-                self.relocate(start + from..start + end, start + from + holes);
-            }
-            end = from;
-            holes -= 1;
-            self.indices[start + from + holes] = high;
-            self.bits[start + from + holes] = bits;
-            if holes == 0 {
-                break;
+    fn initial(&mut self, offered: &[Chunk], length: usize) -> Row {
+        let row = self.allocate(length, 0);
+        let mut at = row.offset();
+        for &(high, bits) in offered {
+            if bits != 0 {
+                self.indices[at] = high;
+                self.bits[at] = bits;
+                at += 1;
             }
         }
-        debug_assert_eq!(holes, 0);
+        debug_assert_eq!(at, row.offset() + length);
         row
+    }
+
+    /// The gaps partition the old row into spans. Gap i will occupy
+    /// rank[i] + i. Span i precedes gap i and shifts by i positions
+    /// relative to the new start. Equal ranks give empty spans.
+    fn span(&self, i: usize, length: usize) -> std::ops::Range<usize> {
+        let from = if i == 0 {
+            0
+        } else {
+            self.gaps[i - 1].rank as usize
+        };
+        let end = self.gaps.get(i).map_or(length, |gap| gap.rank as usize);
+        from..end
+    }
+
+    /// Spending k slots on the left leaves exactly span k in place.
+    /// Prefer the longest feasible span. If even that would move more
+    /// than a one-sided insertion, return to the base once. This bounds
+    /// the penalty to one row per allocation even for repeated appends.
+    fn spend_front(&self, length: usize, front: usize, tail: usize) -> usize {
+        let holes = self.gaps.len();
+        let first = holes.saturating_sub(tail);
+        let last = holes.min(front);
+        let mut best = first;
+        let mut fixed = self.span(first, length).len();
+        for i in first + 1..=last {
+            let size = self.span(i, length).len();
+            if size > fixed {
+                best = i;
+                fixed = size;
+            }
+        }
+        if fixed < self.gaps[0].rank as usize {
+            front
+        } else {
+            best
+        }
+    }
+
+    fn move_span(&mut self, row: Row, start: usize, i: usize) {
+        let span = self.span(i, row.len());
+        if !span.is_empty() {
+            let old = row.offset();
+            self.relocate(old + span.start..old + span.end, start + span.start + i);
+        }
+    }
+
+    fn insert(&mut self, row: Row, offered: &[Chunk]) -> Row {
+        let holes = self.gaps.len();
+        let length = row.len() + holes;
+        let next = if length > row.capacity() {
+            // Scatter directly to a disjoint allocation, including
+            // the prefix. Each old word is copied exactly once.
+            let next = self.allocate(length, row.len());
+            for i in 0..=holes {
+                self.move_span(row, next.offset(), i);
+            }
+            self.release(row);
+            next
+        } else {
+            let base = self.base(row);
+            let front = row.offset() - base;
+            let tail = row.capacity() - row.len() - front;
+            let k = self.spend_front(row.len(), front, tail);
+            let start = row.offset() - k;
+            // Left movers consume their sources in ascending order,
+            // right movers in reverse. A return to base can move even
+            // the final span left (k > holes).
+            for i in 0..k.min(holes + 1) {
+                self.move_span(row, start, i);
+            }
+            for i in (k + 1..=holes).rev() {
+                self.move_span(row, start, i);
+            }
+            self.place(base, start, length, row.class())
+        };
+        for (i, gap) in self.gaps.iter().enumerate() {
+            let at = next.offset() + gap.rank as usize + i;
+            (self.indices[at], self.bits[at]) = offered[gap.source as usize];
+        }
+        next
     }
 
     fn bytes(&self) -> usize {
@@ -398,6 +492,7 @@ impl Pool {
             + self.free.iter().flatten().map(Vec::capacity).sum::<usize>())
             * size_of::<u32>()
             + self.bits.capacity() * size_of::<u64>()
+            + self.gaps.capacity() * size_of::<Gap>()
     }
 }
 
@@ -522,7 +617,7 @@ impl Sets {
         let full = self.full[id];
         let pending = self.delta[id];
         let words = added.len();
-        if words == 0 || (words <= BLOCK / 2 && full.owner_slot().is_none()) {
+        if words == 0 || (words <= BLOCK / 2 && !full.wide()) {
             return self.apply(id, added);
         }
         if full.len() > words
@@ -622,7 +717,7 @@ impl Sets {
         subtract(self.delta(keep).iter(), theirs.iter().copied(), &mut rest);
         subtract(rest.iter().copied(), ours.iter().copied(), &mut news);
         self.clear(gone);
-        let pending = self.pool.extend(Row::default(), &news, news.len());
+        let pending = self.pool.initial(&news, news.len());
         self.reset_pending(keep, Pending::Since(pending));
         (of_gone, of_keep)
     }
@@ -927,6 +1022,115 @@ mod tests {
     }
 
     #[test]
+    fn ranked_inserts_preserve_every_small_union_and_delta() {
+        // Include equal ranks, matches before and after gaps, zero words
+        // and offers that overlap both old and new bits of one word.
+        let mut pool = Pool::default();
+        let mut fresh = Vec::new();
+        for before in 0..128u32 {
+            let old: Vec<_> = (0..7)
+                .filter(|k| before & (1 << k) != 0)
+                .map(|k| (k, 2))
+                .collect();
+            for after in 0..128u32 {
+                let mut row = pool.initial(&old, old.len());
+                let mut offered = Vec::new();
+                let mut union = Vec::new();
+                let mut delta = Vec::new();
+                for k in 0..7 {
+                    let prior = if before & (1 << k) == 0 { 0 } else { 2 };
+                    let bits = if after & (1 << k) == 0 { 0 } else { 3 };
+                    offered.push((k, bits));
+                    if bits | prior != 0 {
+                        union.push((k, bits | prior));
+                    }
+                    if bits & !prior != 0 {
+                        delta.push((k, bits & !prior));
+                    }
+                }
+                fresh.clear();
+                pool.absorb(&mut row, &offered, Some(&mut fresh));
+                assert_eq!(pool.run(row).to_vec(), union);
+                assert_eq!(fresh, delta);
+                pool.release(row);
+            }
+        }
+    }
+
+    #[test]
+    fn ownership_follows_the_base_across_blocks_and_split_deliveries() {
+        let mut sets = Sets::default();
+        sets.grow(6);
+        // Pack three short allocations immediately before a pair of
+        // wide ones. Both logical starts cross an ownership block.
+        for (id, width) in [8, 4, 2].into_iter().enumerate() {
+            sets.join(id as u32, &run(1, width, 1));
+        }
+        let batch = run(1, BLOCK / 2 + 1, 2);
+        let mut sent = Vec::new();
+        for id in 3..6 {
+            sets.take_delta(id, &mut sent);
+            sets.join(id, &batch);
+        }
+        let Pending::Since(pending) = sets.delta[3] else {
+            panic!()
+        };
+        for row in [sets.full[3], pending] {
+            assert_eq!(sets.pool.base(row) % BLOCK, BLOCK - 2);
+            assert_ne!(sets.pool.owner_slot(row), Some(row.offset() / BLOCK));
+            assert_eq!(sets.pool.extra(row), 3);
+        }
+        sets.take_delta(3, &mut sent);
+        assert_eq!(sent, batch);
+        let change = [(0, 0), (1, 2), (3, 4), (20, 1)];
+        assert_eq!(sets.join(4, &change), Growth::Members);
+        sets.evict_transition();
+        assert_eq!(sets.drain_partition(3), (batch.clone(), vec![]));
+        let mut changed = batch.clone();
+        changed[2].1 |= 4;
+        changed.push((20, 1));
+        assert_eq!(sets.drain_partition(4), (vec![], changed));
+        assert_eq!(sets.drain_partition(5), (vec![], batch));
+        assert_reclaimed(sets);
+    }
+
+    #[test]
+    fn repeated_end_insertions_pay_for_at_most_one_return_per_allocation() {
+        for (descending, keep_last) in [(false, false), (false, true), (true, false)] {
+            let mut pool = Pool::default();
+            let mut row = Row::default();
+            if keep_last {
+                pool.absorb(&mut row, &[(u32::MAX >> 6, 1)], None);
+            }
+            let mut returned = false;
+            for i in 0..4096 {
+                let key = if descending { 4096 - i } else { i };
+                let old = row;
+                let base = pool.base(old);
+                pool.absorb(&mut row, &[(key, 2)], None);
+                if pool.base(row) != base || old.len() == 0 {
+                    returned = false;
+                } else if old.offset() != row.offset() {
+                    // A prepend can leave every old word in place.
+                    // At the other end a shift must retire all front slack.
+                    if descending {
+                        assert_eq!(old.offset(), row.offset() + 1);
+                    } else {
+                        assert!(!returned);
+                        assert_eq!(row.offset(), base);
+                        returned = true;
+                    }
+                }
+                assert_eq!(row.len(), old.len() + 1);
+                assert_eq!(
+                    pool.run(row).indices[if descending { 0 } else { i as usize }],
+                    key
+                );
+            }
+        }
+    }
+
+    #[test]
     fn unaligned_wide_runs_never_count_their_short_neighbors() {
         let mut sets = Sets::default();
         sets.grow(6);
@@ -935,7 +1139,7 @@ mod tests {
         sets.join(0, &short);
         sets.join(1, &wide);
         sets.join(2, &wide);
-        assert_eq!(sets.full[1].offset(), BLOCK / 2);
+        assert_eq!(sets.pool.base(sets.full[1]), BLOCK / 2);
         assert_eq!(sets.full[1].start, sets.full[2].start);
         assert_eq!(sets.drain(0), short);
         assert_eq!(sets.join(1, &wide), Growth::Unchanged);
@@ -1070,8 +1274,7 @@ mod tests {
             for class in 0..=(upper - upper / 2 - 1) / quantum {
                 let mut pool = Pool::default();
                 let cap = upper - quantum * class;
-                let mut source = Row::default();
-                pool.reserve(&mut source, cap);
+                let source = pool.allocate(cap, 0);
                 assert_eq!(source.capacity(), cap);
                 assert_eq!(source.len(), cap);
                 pool.release(source);
@@ -1079,15 +1282,14 @@ mod tests {
                 // Ask for the smallest row in the band. Its class
                 // must reflect the actual span taken from the free list.
                 let need = upper / 2 + 1;
-                let mut reused = Row::default();
-                pool.reserve(&mut reused, need);
-                assert_eq!(reused.start, source.start);
+                let mut reused = pool.initial(&run(1, need, 1), need);
+                assert_eq!(pool.base(reused), pool.base(source));
                 assert_eq!(reused.capacity(), cap);
                 let copy = pool.duplicate(reused);
                 assert_eq!(copy.capacity(), need.div_ceil(quantum) * quantum);
                 assert_eq!(copy.len(), need);
-                pool.reserve(&mut reused, cap);
-                assert_eq!(reused.start, source.start);
+                pool.absorb(&mut reused, &run(need as u32 + 1, cap - need, 1), None);
+                assert_eq!(pool.base(reused), pool.base(source));
                 assert_eq!(reused.class(), class);
                 assert_eq!(reused.len(), cap);
                 pool.release(reused);
@@ -1099,7 +1301,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "set row length overflow")]
     fn packed_length_is_checked_before_allocating() {
-        Pool::default().reserve(&mut Row::default(), Row::LEN_MASK as usize + 1);
+        Pool::default().allocate(Row::LEN_MASK as usize + 1, 0);
     }
 
     #[test]

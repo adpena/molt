@@ -82,9 +82,11 @@ owns the current work and evidence.
   [Indexed global writes](docs/design/discovery_value_flow.md#indexed-global-writes-hf-1445)
   now share one source per name. [Sharing repeated set deliveries](docs/design/discovery_value_flow.md#sharing-repeated-set-deliveries-hf-1445)
   reduced set capacity from 2.49 GB to 1.70 GB at matched work on
-  Flask. Finish that solve within budget. Account for the remaining
-  insertion shifts and higher newest-first peaks on the sealed
-  drivers before attributing a product speedup.
+  Flask. [Ranked insertion](docs/design/discovery_value_flow.md#ranked-insertion-in-sparse-sets-hf-1445)
+  then cut word movement by 31% on the same unfinished prefix.
+  Trace which offers force repeated movement of the same words.
+  Finish Flask within budget and check product time and peak memory
+  on both schedules before switching frontends.
   Check [direct and retained binding](docs/design/discovery_value_flow.md#binding-a-complete-image-in-place)
   against the same facts after a provider changes, disappears or returns.
   Keep [Rust initializer ownership and whole-image admission](docs/design/rust_compiler_pipeline.md#rust-initializer-ownership-and-image-admission-hf-981-hf-1487-2026-12-27)
