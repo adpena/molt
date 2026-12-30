@@ -5,6 +5,7 @@
 use super::*;
 use crate::BuiltinExc;
 use crate::runtime_flags::{self, RuntimeFlag};
+use molt_obj_model::argument_diagnostics::ArgumentDiagnostics;
 
 /// A Python frame's declared parameter layout (CPython `co_varnames`):
 /// positional parameters, keyword-only parameters, `*args`, then `**kwargs`.
@@ -615,6 +616,27 @@ unsafe fn raise_missing_arguments(
     )
 }
 
+/// The name in the refusals of a native function's argument parser: the
+/// function's `__name__`, or the function that receives its keywords.
+unsafe fn native_parser_name(py: &PyToken<'_>, function: *mut u8) -> String {
+    let forwarded =
+        match unsafe { crate::builtins::functions::CallableIdentity::of_function(function) } {
+            crate::builtins::functions::CallableIdentity::Runtime(key) => {
+                crate::builtins::functions::builtin_keyword_parser(key)
+            }
+            _ => None,
+        };
+    if let Some(name) = forwarded {
+        return name.to_owned();
+    }
+    let name = unsafe {
+        crate::object::function_metadata::FunctionMetadataField::Name
+            .load(function)
+            .unwrap_or_else(|| function_name_bits(py, function))
+    };
+    string_obj_to_owned(obj_from_bits(name)).unwrap_or_else(|| "function".to_string())
+}
+
 /// Bind using the same metadata, defaults, keyword matching and owner ordering
 /// as ordinary invocation. This operation does not run the function body.
 unsafe fn bind_python_frame<'a, 'py>(
@@ -713,17 +735,25 @@ unsafe fn bind_python_frame<'a, 'py>(
                     "invalid fixed positional builtin metadata",
                 ));
             }
-            // Expansion and argument evaluation already completed. Native
-            // positional-only callables reject keywords before arity checks.
-            if args.keyword_count() != 0 {
-                let name = string_obj_to_owned(obj_from_bits(function_name_bits(_py, func_ptr)))
-                    .unwrap_or_else(|| "function".to_string());
-                return Err(raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    &format!("{name}() takes no keyword arguments"),
-                ));
-            }
+        }
+        let native = args.keyword_count() != 0
+            && crate::builtins::functions::native_callable::NativeCallableKind::from_class(
+                _py,
+                object_class_bits(func_ptr),
+            )
+            .is_some();
+        // Expansion and argument evaluation already completed. A native
+        // function without a keyword parameter refuses keywords before it
+        // looks at the number of arguments.
+        if native
+            && posonly == arg_names.len()
+            && !has_varkw
+            && kwonly_names
+                .iter()
+                .all(|&name| obj_from_bits(name).is_none())
+        {
+            crate::builtins::functions::native_callable::refuse_native_keywords(_py, func_ptr);
+            return Err(MoltObject::none().bits());
         }
 
         let layout = FrameSlotLayout {
@@ -822,6 +852,17 @@ unsafe fn bind_python_frame<'a, 'py>(
             }
             if let Some(slot) = matched {
                 if binding.slots[slot].is_some() {
+                    if native && slot < supplied {
+                        let name = crate::format_obj_str(_py, obj_from_bits(arg_names[slot]));
+                        return Err(raise_exception::<_>(
+                            _py,
+                            BuiltinExc::TypeError,
+                            &ArgumentDiagnostics {
+                                function: Some(&native_parser_name(_py, func_ptr)),
+                            }
+                            .given_twice(&name, slot + 1),
+                        ));
+                    }
                     let function = function_name_bits(_py, func_ptr);
                     let function = string_obj_to_owned(obj_from_bits(function))
                         .unwrap_or_else(|| "function".to_string());
@@ -855,6 +896,24 @@ unsafe fn bind_python_frame<'a, 'py>(
                 if admission == Admission::Move {
                     dec_ref_bits(_py, binding.arguments.take_keyword(index));
                 }
+            } else if native {
+                let parameters: Vec<u64> = arg_names
+                    .iter()
+                    .skip(posonly)
+                    .chain(kwonly_names)
+                    .copied()
+                    .filter(|&name| !obj_from_bits(name).is_none())
+                    .collect();
+                let function = native_parser_name(_py, func_ptr);
+                let _: Option<()> = crate::builtins::native_arguments::unexpected_keyword(
+                    _py,
+                    ArgumentDiagnostics {
+                        function: Some(&function),
+                    },
+                    std::iter::once(name),
+                    &parameters,
+                );
+                return Err(MoltObject::none().bits());
             } else {
                 let mut conflicts = Vec::new();
                 for &parameter in arg_names.iter().take(posonly) {
@@ -925,18 +984,6 @@ unsafe fn bind_python_frame<'a, 'py>(
                 let name = crate::format_obj_str(_py, obj_from_bits(name));
                 if exception_pending(_py) {
                     return Err(MoltObject::none().bits());
-                }
-                // To 3.12 the argument parser of C functions has its own text.
-                let native =
-                    crate::builtins::functions::native_callable::NativeCallableKind::from_class(
-                        _py,
-                        type_of_bits(_py, MoltObject::from_ptr(func_ptr).bits()),
-                    )
-                    .is_some();
-                if native && !crate::object::ops_sys::runtime_target_at_least(_py, 3, 13) {
-                    let message =
-                        format!("'{name}' is an invalid keyword argument for {function}()");
-                    return Err(raise_exception::<_>(_py, BuiltinExc::TypeError, &message));
                 }
                 let message = match suggestion {
                     Some(suggestion) => format!(

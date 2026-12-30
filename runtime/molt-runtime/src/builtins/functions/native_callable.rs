@@ -729,6 +729,20 @@ pub(crate) unsafe fn fixed_builtin_convention(
     }
 }
 
+/// Refuse every keyword of a native function whose parameters have none.
+///
+/// # Safety
+/// `pointer` is a live native function under the GIL.
+pub(crate) unsafe fn refuse_native_keywords(py: &PyToken<'_>, pointer: *mut u8) {
+    if let Ok(name) = unsafe { native_function_error_name(py, pointer) } {
+        crate::builtins::exceptions::raise_exception_bytes::<()>(
+            py,
+            BuiltinExc::TypeError,
+            &molt_obj_model::argument_diagnostics::ArgumentDiagnostics::no_keywords(&name),
+        );
+    }
+}
+
 /// CPython's _PyObject_FunctionStr module prefix belongs to diagnostic display,
 /// independently of __qualname__ and the executable convention. Read the native
 /// metadata owner and preserve Python string bytes through the exception writer.

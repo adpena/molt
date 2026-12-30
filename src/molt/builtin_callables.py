@@ -59,6 +59,8 @@ class BuiltinFuncSpec:
     # Set when every positional parameter is positional-only before 3.13.
     text_signature_312: str | None = None
     added_keyword: AddedKeyword | None = None
+    # The function that parses the keywords, if this one passes them on.
+    keyword_parser: str | None = None
 
     @property
     def module(self) -> str:
@@ -188,6 +190,7 @@ _BUILTIN_FUNC_SIGNATURES: tuple[BuiltinFuncSpec, ...] = (
         kwonly_params=("key", "reverse"),
         kw_defaults=(ast.Constant(None), ast.Constant(False)),
         text_signature="($module, iterable, /, *, key=None, reverse=False)",
+        keyword_parser="sort",
     ),
     # CPython: dir([object]) uses the caller's locals() when called with no args.
     # Lower as a single-arg runtime call with an explicit MOLT_MISSING sentinel

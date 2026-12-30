@@ -437,6 +437,15 @@ fn absent_keyword(
         .filter(|added| crate::object::ops_sys::runtime_target_minor(py) < added.since_minor)
 }
 
+/// The function that receives the keywords of the builtin at `key`, when the
+/// builtin does not parse them itself. Only a refusal reads it.
+pub(crate) fn builtin_keyword_parser(key: RuntimeCallableKey) -> Option<&'static str> {
+    runtime_callables::PYTHON_BUILTIN_FUNCTIONS
+        .iter()
+        .find(|info| info.callable.key() == key.get())?
+        .keyword_parser
+}
+
 fn init_python_builtin_function_metadata(
     _py: &crate::PyToken<'_>,
     func_bits: u64,
