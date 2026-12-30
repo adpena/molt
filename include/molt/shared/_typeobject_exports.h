@@ -31,11 +31,12 @@ extern int PyUnstable_Type_AssignVersionTag(PyTypeObject *type);
 
 /* The dictionary of a Py_TPFLAGS_MANAGED_DICT instance. CPython 3.13 made the
  * two names public. */
+#if PY_VERSION_HEX < 0x030d0000
 extern void _PyObject_ClearManagedDict(PyObject *op);
 extern int _PyObject_VisitManagedDict(PyObject *op, visitproc visit, void *arg);
-#if PY_VERSION_HEX >= 0x030d0000
-#define PyObject_ClearManagedDict(op) _PyObject_ClearManagedDict(op)
-#define PyObject_VisitManagedDict(op, visit, arg) _PyObject_VisitManagedDict((op), (visit), (arg))
+#else
+extern void PyObject_ClearManagedDict(PyObject *op);
+extern int PyObject_VisitManagedDict(PyObject *op, visitproc visit, void *arg);
 #endif
 
 /* Host loading resolves this same ABI image. This is transport only; missing
@@ -61,8 +62,13 @@ extern int _PyObject_VisitManagedDict(PyObject *op, visitproc visit, void *arg);
 #define PyType_Watch ((int (*)(int, PyObject *))_molt_host_abi_symbol("PyType_Watch"))
 #define PyType_Unwatch ((int (*)(int, PyObject *))_molt_host_abi_symbol("PyType_Unwatch"))
 #define PyUnstable_Type_AssignVersionTag ((int (*)(PyTypeObject *))_molt_host_abi_symbol("PyUnstable_Type_AssignVersionTag"))
+#if PY_VERSION_HEX < 0x030d0000
 #define _PyObject_ClearManagedDict ((void (*)(PyObject *))_molt_host_abi_symbol("_PyObject_ClearManagedDict"))
 #define _PyObject_VisitManagedDict ((int (*)(PyObject *, visitproc, void *))_molt_host_abi_symbol("_PyObject_VisitManagedDict"))
+#else
+#define PyObject_ClearManagedDict ((void (*)(PyObject *))_molt_host_abi_symbol("PyObject_ClearManagedDict"))
+#define PyObject_VisitManagedDict ((int (*)(PyObject *, visitproc, void *))_molt_host_abi_symbol("PyObject_VisitManagedDict"))
+#endif
 #endif
 
 #endif /* MOLT_TYPEOBJECT_EXPORTS_H */

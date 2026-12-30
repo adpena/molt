@@ -173,6 +173,22 @@ pub(super) fn calculate_metaclass(py: &PyToken<'_>, metaclass: u64, bases: &[u64
     Some(winner)
 }
 
+/// Refuse a class whose metaclass is a C type, before that type runs. The text
+/// of CPython for a base that it refuses comes first.
+pub(super) fn refuse_native_metaclass(
+    py: &PyToken<'_>,
+    metaclass: u64,
+    bases: &[u64],
+) -> Result<(), ()> {
+    use crate::object::native_base::{BaseRefusal, is_native_metaclass};
+    if !unsafe { is_native_metaclass(metaclass) } {
+        return Ok(());
+    }
+    class_model::prepare_class_base_layout(py, bases, None)?;
+    BaseRefusal::NativeMetaclass(metaclass).raise(py);
+    Err(())
+}
+
 /// `type.__new__` takes real bases only. A value that stands for other bases
 /// goes through `types.new_class` or a class statement first.
 pub(super) fn refuse_unresolved_bases(py: &PyToken<'_>, bases: &[u64]) -> Result<(), ()> {
@@ -826,6 +842,13 @@ fn finish_prepared_class(
             return MoltObject::none().bits();
         }
     }
+    let bases = obj_from_bits(resolved_bases)
+        .as_ptr()
+        .and_then(|bases| unsafe { with_immutable_tuple_slice(bases, |bases| bases.to_vec()) })
+        .unwrap_or_default();
+    if refuse_native_metaclass(py, state.metaclass_bits, &bases).is_err() {
+        return MoltObject::none().bits();
+    }
     call_with_kwargs(
         py,
         state.metaclass_bits,
@@ -1406,18 +1429,22 @@ mod native_base_tests {
         unsafe {
             let class = define(py, bases, None);
             assert!(obj_from_bits(class).is_none());
-            assert!(
-                crate::cpython_abi_hooks::transfer_pending_cpython_exception()
-                    || exception_pending(py)
-            );
-            let error = crate::molt_exception_last_pending_attached_body(py);
-            crate::clear_exception(py);
-            let text = crate::molt_str_from_obj_attached_body(py, error);
-            let message = crate::string_obj_to_owned(obj_from_bits(text)).unwrap();
-            dec_ref_bits(py, text);
-            dec_ref_bits(py, error);
-            message
+            pending_text(py)
         }
+    }
+
+    /// The text of the pending exception, which this clears.
+    fn pending_text(py: &PyToken<'_>) -> String {
+        assert!(
+            crate::cpython_abi_hooks::transfer_pending_cpython_exception() || exception_pending(py)
+        );
+        let error = crate::molt_exception_last_pending_attached_body(py);
+        crate::clear_exception(py);
+        let text = crate::molt_str_from_obj_attached_body(py, error);
+        let message = crate::string_obj_to_owned(obj_from_bits(text)).unwrap();
+        dec_ref_bits(py, text);
+        dec_ref_bits(py, error);
+        message
     }
 
     /// Each class of base that Molt refuses and CPython accepts, by its reason.
@@ -1509,6 +1536,41 @@ mod native_base_tests {
                 ] {
                     let bits = GLOBAL_BRIDGE.molt_value_for_pyobj(class.as_ptr()).unwrap();
                     assert_eq!(refusal(py, &[bits]), message);
+                    dec_ref_bits(py, bits);
+                }
+                // A C metaclass, through `type(...)` and through the statement.
+                let meta = over(c"native.Meta", (&raw mut PyType_Type).cast(), false, base);
+                let mut end = PyType_Slot {
+                    slot: ts::TypeSlotCode::END,
+                    pfunc: std::ptr::null_mut(),
+                };
+                let mut spec = PyType_Spec {
+                    name: c"native.WithMeta".as_ptr(),
+                    basicsize: 0,
+                    itemsize: 0,
+                    flags: (Py_TPFLAGS_DEFAULT | base) as u32,
+                    slots: &mut end,
+                };
+                let made = OwnedPyObject::from_owned(typeobj::PyType_FromMetaclass(
+                    meta.as_ptr().cast(),
+                    std::ptr::null_mut(),
+                    &mut spec,
+                    std::ptr::null_mut(),
+                ));
+                assert!(!made.as_ptr().is_null());
+                let made = GLOBAL_BRIDGE.molt_value_for_pyobj(made.as_ptr()).unwrap();
+                let message = "C type 'native.Meta' cannot be the metaclass of a Python class: \
+                               Molt owns the storage of a class";
+                assert_eq!(refusal(py, &[made]), message);
+                let name = dynamic_attr_name_bits(py, b"Child").unwrap();
+                let bases = MoltObject::from_ptr(alloc_tuple(py, &[made])).bits();
+                let none = MoltObject::none().bits();
+                let prepared = molt_class_prepare_statement_attached_body(py, name, bases, none);
+                assert!(!exception_pending(py));
+                let class = molt_class_finish_statement_attached_body(py, name, bases, prepared);
+                assert!(obj_from_bits(class).is_none());
+                assert_eq!(pending_text(py), message);
+                for bits in [prepared, bases, name, made] {
                     dec_ref_bits(py, bits);
                 }
                 // A C scalar type makes its own instances over the C struct.

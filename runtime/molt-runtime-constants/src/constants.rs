@@ -53,8 +53,6 @@ pub static GUARD_DICT_SHAPE_LAYOUT_FAIL_NON_TYPE_CLASS_COUNT: AtomicU64 = Atomic
 pub static GUARD_DICT_SHAPE_LAYOUT_FAIL_EXPECTED_VERSION_INVALID_COUNT: AtomicU64 =
     AtomicU64::new(0);
 pub static GUARD_DICT_SHAPE_LAYOUT_FAIL_VERSION_MISMATCH_COUNT: AtomicU64 = AtomicU64::new(0);
-/// Compiled sites and allocations that met a class whose instances are C objects.
-pub static LAYOUT_LOST_NATIVE_STORAGE_COUNT: AtomicU64 = AtomicU64::new(0);
 
 // Byte-level allocation tracking counters.
 pub static ALLOC_BYTES_TOTAL: AtomicU64 = AtomicU64::new(0);

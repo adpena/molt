@@ -628,7 +628,6 @@ unsafe fn guard_layout_match(
             }
         };
         if !super::object_has_class_shape(obj_ptr) {
-            super::native_base::note_lost_layout(_py, obj_ptr);
             profile_hit(_py, &LAYOUT_GUARD_FAIL);
             profile_hit(_py, &GUARD_DICT_SHAPE_LAYOUT_FAIL_NON_OBJECT_COUNT);
             return false;

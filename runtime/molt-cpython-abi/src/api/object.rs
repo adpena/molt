@@ -998,6 +998,22 @@ pub unsafe extern "C" fn _PyObject_GetDictPtr(o: *mut PyObject) -> *mut *mut PyO
     unsafe { (o.cast::<u8>()).offset(offset) }.cast::<*mut PyObject>()
 }
 
+/// The public name from CPython 3.13.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyObject_ClearManagedDict(o: *mut PyObject) {
+    unsafe { _PyObject_ClearManagedDict(o) }
+}
+
+/// The public name from CPython 3.13.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyObject_VisitManagedDict(
+    o: *mut PyObject,
+    visit: Option<crate::abi_types::PyGcVisitProc>,
+    arg: *mut c_void,
+) -> c_int {
+    unsafe { _PyObject_VisitManagedDict(o, visit, arg) }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _PyObject_ClearManagedDict(o: *mut PyObject) {
     if o.is_null() {

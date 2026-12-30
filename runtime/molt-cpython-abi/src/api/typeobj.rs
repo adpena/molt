@@ -33,9 +33,8 @@ pub unsafe fn buffer_export_memoryview(object: *mut PyObject) -> *mut PyObject {
 
 mod object_construction;
 mod protocol_storage;
-pub(crate) use object_construction::{
-    object_init, object_new, object_repr, object_richcompare, object_str,
-};
+pub use object_construction::object_repr;
+pub(crate) use object_construction::{object_init, object_new, object_richcompare, object_str};
 pub use protocol_storage::{ExternalStaticType, StructSequenceTypeProjection, TypeProtocolTables};
 pub(crate) mod native_slot_mutation;
 mod root_metadata;
@@ -4642,18 +4641,12 @@ fn decode_c_text(mut bytes: &[u8], cut: bool) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-/// CPython `type_repr` (Objects/typeobject.c). Unlike `%T`, it shows the module
+/// The name of a type in CPython's `type_repr` and `object_repr`
+/// (Objects/typeobject.c), as one new `str`. Unlike `%T`, it shows the module
 /// `__main__`. A static type, or one of `builtins`, shows its `tp_name`.
-///
-/// # Safety
-/// `op` must be a live type object.
-pub unsafe extern "C" fn type_repr(op: *mut PyObject) -> *mut PyObject {
+unsafe fn repr_type_name(tp: *mut PyTypeObject) -> *mut PyObject {
     use crate::api::{errors, mapping, refcount::OwnedPyObject, strings};
-    let tp = op.cast::<PyTypeObject>();
     unsafe {
-        if (*tp).tp_name.is_null() {
-            return errors::PyUnicode_FromFormat(c"<class at %p>".as_ptr(), tp);
-        }
         if (*tp).tp_flags & Py_TPFLAGS_HEAPTYPE != 0 {
             let name = OwnedPyObject::from_owned(PyType_GetQualName(tp));
             if name.as_ptr().is_null() {
@@ -4678,13 +4671,32 @@ pub unsafe extern "C" fn type_repr(op: *mut PyObject) -> *mut PyObject {
                     != Some(NameId::Builtins.as_c_str().to_bytes())
             {
                 return errors::PyUnicode_FromFormat(
-                    c"<class '%U.%U'>".as_ptr(),
+                    c"%U.%U".as_ptr(),
                     module.as_ptr(),
                     name.as_ptr(),
                 );
             }
         }
-        errors::PyUnicode_FromFormat(c"<class '%s'>".as_ptr(), (*tp).tp_name)
+        errors::PyUnicode_FromFormat(c"%s".as_ptr(), (*tp).tp_name)
+    }
+}
+
+/// CPython `type_repr` (Objects/typeobject.c).
+///
+/// # Safety
+/// `op` must be a live type object.
+pub unsafe extern "C" fn type_repr(op: *mut PyObject) -> *mut PyObject {
+    use crate::api::{errors, refcount::OwnedPyObject};
+    let tp = op.cast::<PyTypeObject>();
+    unsafe {
+        if (*tp).tp_name.is_null() {
+            return errors::PyUnicode_FromFormat(c"<class at %p>".as_ptr(), tp);
+        }
+        let name = OwnedPyObject::from_owned(repr_type_name(tp));
+        if name.as_ptr().is_null() {
+            return ptr::null_mut();
+        }
+        errors::PyUnicode_FromFormat(c"<class '%U'>".as_ptr(), name.as_ptr())
     }
 }
 

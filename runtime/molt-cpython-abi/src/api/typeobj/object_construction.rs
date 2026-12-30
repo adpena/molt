@@ -145,17 +145,22 @@ pub(crate) unsafe extern "C" fn object_new(
     }
 }
 
-pub(crate) unsafe extern "C" fn object_repr(receiver: *mut PyObject) -> *mut PyObject {
+/// CPython `object_repr` (Objects/typeobject.c).
+///
+/// # Safety
+/// `receiver` must be a live object.
+pub unsafe extern "C" fn object_repr(receiver: *mut PyObject) -> *mut PyObject {
     unsafe {
-        let name = object_type_name(receiver, TypeNameForm::TpName);
-        let rendered = format!("<{name} object at {receiver:p}>");
-        match std::ffi::CString::new(rendered) {
-            Ok(text) => strings::PyUnicode_FromString(text.as_ptr()),
-            Err(_) => {
-                descriptors::system_error(c"object type name contains NUL");
-                ptr::null_mut()
-            }
+        let name =
+            OwnedPyObject::from_owned(repr_type_name(crate::bridge::semantic_type(receiver)));
+        if name.as_ptr().is_null() {
+            return ptr::null_mut();
         }
+        crate::api::errors::PyUnicode_FromFormat(
+            c"<%U object at %p>".as_ptr(),
+            name.as_ptr(),
+            receiver,
+        )
     }
 }
 

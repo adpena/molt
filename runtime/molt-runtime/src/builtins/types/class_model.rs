@@ -419,7 +419,9 @@ pub(crate) fn molt_type_new_attached_body(
             return raise_exception::<_>(_py, BuiltinExc::TypeError, "type.__new__ expects type");
         };
         unsafe {
-            if object_type_id(cls_ptr) != TYPE_ID_TYPE {
+            if object_type_id(cls_ptr) != TYPE_ID_TYPE
+                && !crate::object::native_base::is_native_metaclass(cls_bits)
+            {
                 return raise_exception::<_>(
                     _py,
                     BuiltinExc::TypeError,
@@ -444,8 +446,10 @@ pub(crate) fn molt_type_new_attached_body(
         let winner_ptr = obj_from_bits(winner_bits).as_ptr().expect("a metaclass");
         let _winner_owner = crate::PtrDropGuard::new(_py, winner_ptr);
         let mut cls_bits = cls_bits;
-        // The layout check below refuses a base with foreign class storage.
-        if winner_bits != cls_bits && unsafe { object_type_id(winner_ptr) } == TYPE_ID_TYPE {
+        if class_construction::refuse_native_metaclass(_py, winner_bits, &bases_vec).is_err() {
+            return MoltObject::none().bits();
+        }
+        if winner_bits != cls_bits {
             let operands = [name_bits, bases_bits, namespace_bits];
             match unsafe {
                 crate::call::bind::call_overridden_type_new(_py, winner_ptr, &operands, kwargs_bits)

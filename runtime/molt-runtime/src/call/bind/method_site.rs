@@ -362,7 +362,6 @@ unsafe fn select(
                 info
             })?;
         let Some(info) = resolved else {
-            crate::object::native_base::note_lost_layout(py, recv_ptr);
             return Ok(Selection::Generic);
         };
         let special = record.lookup().type_only();
