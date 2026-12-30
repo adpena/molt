@@ -368,12 +368,19 @@ the program would build the same product inside the same bound.
 
 *One run at one job (owner, 2026-12-30).* No clock of the harness can see a
 bound inside a program. So a mismatch at more than one job is not yet a
-verdict. A mismatch means that CPython and Molt both finished and their results
-differ. After the parallel jobs end, the same harness runs that program again,
+verdict. A mismatch means that CPython and Molt both ended by themselves and
+their text or exit status differs. After the parallel jobs end, the same harness runs that program again,
 once, at one job inside the same lease. "One job" counts the jobs of this gate
 only. Nothing else gets a second run: not a pass, a timeout (HF-1600), a memory
 stop, an infrastructure stop, a failed build, two backends that disagree, a
 pinned outcome that did not hold, or a program that already ran at one job.
+
+A crash gets no second run either. A crash is a Molt program that a signal, an
+abort or a fatal fault ended, when CPython did not end that way. The return
+code decides that, never the text. Load does not crash a correct program. A
+crash at five jobs that passes at one job is a race or a use after free, and it
+must stay red. An exception that only Molt raises ends with exit 1. That is a
+mismatch, and it gets the second run.
 
 Only a second `pass` or `fail` replaces the first result. A second run that
 ends as a timeout, a memory stop or an infrastructure stop compared nothing,
@@ -381,6 +388,10 @@ so the first `fail` stands.
 
 `MOLT_DIFF_RERUN_WITHIN_S` is the switch and the bound. The presubmit
 differential gate sets it to its own deadline, or to `inf` where it has none.
+The deadline includes the try's: a farm run receives the seconds of run that
+its try has left (`try_run_seconds_left`), and its host counts them down from
+the admission. A wait for the host does not spend them. Zero means that no
+second run fits.
 Unset, no program runs again and the row reader hides nothing. The honesty
 calibration, the nightly shards and the postsubmit corpus never set it. A
 second run starts only if its whole reservation fits before the deadline, on
