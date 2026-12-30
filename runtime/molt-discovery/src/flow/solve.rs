@@ -238,8 +238,8 @@ enum Kind {
     Native,
     /// The function that finds a runtime entry by name.
     Finder,
-    /// Cells that a mapping of the runtime names: the module registry, the
-    /// locals of frame `a`, or the globals or locals of any frame.
+    /// Cells named by a mapping. The registry and frame namespaces have
+    /// no owner in `b`. Keyword defaults belong to function `b` in frame `a`.
     Names,
     /// `super()`. `a`: the value of the class cell, `b`: of the first
     /// parameter.
@@ -360,6 +360,10 @@ enum Constraint {
         dst: u32,
         from: u32,
     },
+    /// Positional expansion can also request a size hint.
+    Spread {
+        dst: u32,
+    },
     Next {
         dst: u32,
         from: u32,
@@ -376,6 +380,12 @@ enum Constraint {
     Initializer {
         arguments: Run,
         from: u32,
+    },
+    /// The first value of a previously missing default resumes this call.
+    Rebind(Invocation),
+    /// Positional defaults align to the right of the positional slots.
+    Defaults {
+        function: u32,
     },
     Call {
         arguments: Run,
@@ -610,6 +620,11 @@ enum Derived {
     ReturnOperand(u32, u32),
     /// The objects that a function is bound to. It has one `self` for all.
     Receivers(u32),
+    /// Replacement code can produce an arbitrary result, even for a
+    /// call rejected by the original signature.
+    CodeResult(u32),
+    /// Values supplied by assignments to defaults, keyed by formal slot.
+    Default(u32),
     /// What seen code stores to a name of an object that unseen code holds.
     Store(u32),
     /// The classes of an instance or a module.
@@ -874,6 +889,7 @@ words! {
     prepare = "__prepare__", init_subclass = "__init_subclass__", set_name = "__set_name__",
     mro = "mro", mro_entries = "__mro_entries__", delattr = "__delattr__", value = "value", metaclass = "metaclass",
     format = molt_codegen_abi::NameId::DunderFormat.as_str(),
+    length_hint = molt_codegen_abi::NameId::DunderLengthHint.as_str(),
     repr = molt_codegen_abi::NameId::DunderRepr.as_str(),
     str_ = molt_codegen_abi::NameId::DunderStr.as_str(),
     string = Scalar::Str(PythonString::new()).type_name(),
@@ -1081,9 +1097,11 @@ impl Constraint {
             | C::First { dst, .. }
             | C::Resume { dst, .. }
             | C::Iterate { dst, .. }
+            | C::Spread { dst }
             | C::Next { dst, .. }
             | C::Await { dst, .. }
             | C::Slot { dst, .. }
+            | C::Rebind(Invocation { dst, .. })
             | C::Call { dst, .. }
             | C::Super { dst, .. }
             | C::SuperOf { dst, .. }
@@ -1118,6 +1136,7 @@ impl Constraint {
             | C::DeleteKey { .. }
             | C::ImportArgument { .. }
             | C::Initializer { .. }
+            | C::Defaults { .. }
             | C::Test { .. }
             | C::Order { .. }
             | C::Below { .. }
@@ -1173,10 +1192,13 @@ impl Constraint {
             | C::Resume { .. }
             | C::Unpack { .. }
             | C::Iterate { .. }
+            | C::Spread { .. }
             | C::Next { .. }
             | C::Slot { .. }
             | C::ImportArgument { .. }
             | C::Initializer { .. }
+            | C::Rebind(_)
+            | C::Defaults { .. }
             | C::Call { .. }
             | C::Left { .. }
             | C::Reflected { .. }

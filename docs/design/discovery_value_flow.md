@@ -2917,6 +2917,24 @@ mapping protocol even when another argument already binds the requested
 parameter. The solver memoizes each protocol separately from unrelated
 lookups and subscribes every caller to its effects.
 
+Check a source call before connecting its arguments, return value,
+imports or body. Index explicit keywords by name once and read the
+formal slots and their defaults in declaration order. The receiver
+occupies the first positional slot. The first positional slot filled
+by keyword bounds every successful positional expansion. A mapping
+can still supply named parameters beyond that bound. The final check
+uses the same rules and can also prove a spread empty after convergence.
+
+Argument evaluation and expansion protocols survive a binding error.
+When a required slot is empty, wait for its first replacement default
+and resume binding there. Positional defaults align from the right.
+Keyword-only defaults select their own key. Reading the original default
+dictionary exposes the same slots to writes through aliases. A projected return receives
+a default only if no actual definitely supplies that slot.
+Replacement code can leave the import target unknown.
+The caller must retain that unresolved dependency. A separate caller
+or escaped reference can still enter the same function.
+
 A generated provider binding retains its destination and callable
 identity. Acquiring by name can return a runtime entry without invoking
 it. An optional acquisition can return `None` too. Prematurely opening

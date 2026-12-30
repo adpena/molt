@@ -27,7 +27,10 @@ impl Given {
 pub(super) enum Raise {
     /// Only a type has definitions.
     NoType,
-    NoArgument,
+    /// The operands cannot bind to the callable's signature.
+    Arguments,
+    /// A required formal whose default could still be assigned.
+    Missing(u32),
     NoText,
     InvalidAnchor,
     /// `super(C, x)` refuses an `x` that is no instance of `C`.
@@ -163,7 +166,7 @@ impl Solver<'_> {
             .any(|i| self.nothing(row.value + row.extent.elements[i]))
     }
 
-    fn nothing(&self, value: u32) -> bool {
+    pub(super) fn nothing(&self, value: u32) -> bool {
         self.sets.is_empty(self.root(value))
     }
 
@@ -237,33 +240,38 @@ impl Solver<'_> {
             })
     }
 
-    fn missing_required(&self, callee: u32, site: CallSite<'_>) -> bool {
+    fn rejects_arguments(&self, callee: u32, site: CallSite<'_>) -> bool {
         if self.finder(callee).is_some() {
             let name = self.names.find(molt_codegen_abi::NameId::Name.as_str());
             return self.missing_argument(site, Some(0), Keyword::Named(name));
         }
-        let (function, receiver) = match self.kind[callee as usize] {
-            Kind::Function => (self.a[callee as usize], 0),
-            Kind::Bound => (self.a[self.a[callee as usize] as usize], 1),
+        let (object, receiver) = match self.kind[callee as usize] {
+            Kind::Function => (callee, false),
+            Kind::Bound => (self.a[callee as usize], true),
             _ => return false,
         };
-        let (_, extent, local) = self.function(function);
-        let f = &extent.functions[local];
-        f.parameters
-            .iter()
-            .enumerate()
-            .any(|(at, &(name, parameter))| {
-                let positional = at < f.positional as usize;
-                if positional && at < receiver || f.defaults.iter().any(|&(p, _)| p == parameter) {
-                    return false;
-                }
-                let keyword = if at >= f.positional_only as usize {
-                    Keyword::Named(Some(name))
-                } else {
-                    Keyword::PositionalOnly
-                };
-                self.missing_argument(site, positional.then(|| at - receiver), keyword)
-            })
+        let function = self.a[object as usize];
+        if self
+            .derived
+            .get(&Derived::CodeResult(object))
+            .is_some_and(|&changed| !self.nothing(changed))
+        {
+            return false;
+        }
+        let (module, extent, local) = self.function(function);
+        let base = self.modules[module as usize].value;
+        super::calls::bind(
+            &extent.functions[local],
+            receiver,
+            |slot| self.has_default(base + slot),
+            &site.module.extent.arguments[site.arguments.range()],
+            |position, name| {
+                let keyword =
+                    name.map_or(Keyword::PositionalOnly, |name| Keyword::Named(Some(name)));
+                self.missing_argument(site, position, keyword)
+            },
+        )
+        .is_err()
     }
 
     /// The operation has its operands and gives nothing: it raises for each
@@ -534,7 +542,7 @@ impl Solver<'_> {
 
     /// Binding fails at this call or no statement of the callee returns.
     fn no_return(&self, callee: u32, depth: u8, site: Option<CallSite<'_>>) -> bool {
-        if site.is_some_and(|site| self.missing_required(callee, site)) {
+        if site.is_some_and(|site| self.rejects_arguments(callee, site)) {
             return true;
         }
         let function = match self.kind[callee as usize] {
