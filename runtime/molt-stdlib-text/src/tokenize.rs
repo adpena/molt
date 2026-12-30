@@ -1175,12 +1175,7 @@ impl<H: Host> Scan<'_, H> {
 
         let byte = self.next()?;
         if byte == Some(b'{') && self.peek()? != Some(b'{') {
-            self.open_field(byte);
-            if self.lexer.formatted[index].field >= MAX_FIELDS {
-                return Err(self
-                    .lexer
-                    .error(format!("{letter}-string: expressions nested too deeply")));
-            }
+            self.open_field(byte)?;
             return self.regular();
         }
         self.lexer.back(byte);
@@ -1225,7 +1220,7 @@ impl<H: Host> Scan<'_, H> {
             match byte {
                 Some(b'{') => {
                     if spec || self.peek()? != Some(b'{') {
-                        self.open_field(byte);
+                        self.open_field(byte)?;
                         return Ok(self.lexer.give(middle));
                     }
                     return self.doubled_brace(middle);
@@ -1265,11 +1260,17 @@ impl<H: Host> Scan<'_, H> {
         Ok(self.lexer.give(middle))
     }
     /// The text ends before the brace of a field.
-    fn open_field(&mut self, brace: Option<u8>) {
+    fn open_field(&mut self, brace: Option<u8>) -> Step<H, ()> {
         self.close_text(brace);
         if let Some(string) = self.lexer.formatted.last_mut() {
             string.field += 1;
+            if string.field >= MAX_FIELDS {
+                let letter = string.letter();
+                let message = format!("{letter}-string: expressions nested too deeply");
+                return Err(self.lexer.error(message));
+            }
         }
+        Ok(())
     }
     fn close_text(&mut self, byte: Option<u8>) {
         self.lexer.back(byte);

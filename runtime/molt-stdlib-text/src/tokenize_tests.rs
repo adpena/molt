@@ -280,6 +280,16 @@ fn faults_carry_the_text_and_place_of_cpython() {
             Some((1, 3)),
         ),
         (
+            12,
+            "f'{a:b{c:d{e:f{g}}}}'\n",
+            Syntax,
+            "f-string: expressions nested too deeply",
+            1,
+            14,
+            "f'{a:b{c:d{e:f{g}}}}'",
+            Some((1, 14)),
+        ),
+        (
             15,
             "a\0\n",
             Syntax,
