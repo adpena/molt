@@ -541,7 +541,16 @@ a shared page once per process. The kernel charges it once.
 |---|---|
 | All free memory (a `guard` host) | No good run stops. No second job enters. |
 | The declared share | 79 passing commands were over their share. The largest ratio was 14 (14.4 GiB against 1 GiB), the largest peak 51.2 GiB against 8 GiB. The guard's sum says that each would stop. |
-| The larger of the share and the job's part of the CPUs (a `cgroup` host) | A lone job that takes all CPUs keeps the whole host. A job with 6 of the 12 CPUs of `molt-linux` gets half its budget, about 37 GiB. 3 of 1,423 passing commands there peaked above 37 GiB. |
+| The larger of the share and the job's part of the CPUs (a `cgroup` host) | A job with 6 of the 12 CPUs of `molt-linux` gets half its budget, about 37 GiB, also when it is alone. 3 of 1,423 passing commands there peaked above 37 GiB. |
+
+Only a direct plan cell can ask for all CPUs there, and alone it keeps the whole
+host. Each batch of a landing executor (`precheck`, `exec` and `measurement`
+runs of selected gates) asks for half of the CPUs at most
+(`farm_worker_limit`), also with `-n 12` or a Cargo tree. Its limit is thus the
+larger of its declared share and about 37 GiB. The recorded peak of an earlier
+passing run raises that share. A gate that needs more and has no such record
+stops, and its replay stops too: a replay never asks for more than the grant
+before it.
 
 The grant is `max(share, budget * cpus / host cpus)`, capped by what
 the held grants leave. It adds no constant. Leased CPUs never sum past the
