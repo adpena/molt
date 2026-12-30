@@ -2479,7 +2479,7 @@ _REGISTRY_JSON = r"""{
       "kind": "bool",
       "name": "MOLT_DEBUG_FILE_CLOSE",
       "output_neutral": false,
-      "owner": "runtime/molt-runtime/src/builtins/io/handle.rs",
+      "owner": "runtime/molt-runtime/src/builtins/io/lifecycle.rs",
       "summary": "Set to 1 to print a 'molt file_handle_close' line on stderr with pointer, closefd, owns_fd, and backend state each time a file handle closes; default off.",
       "values": []
     },
