@@ -519,6 +519,8 @@ impl ModuleRegistry {
 
     /// The directories from which the build took the top-level modules of the
     /// program, the one of the script first and then in the order of the rows.
+    /// The entry adds only that first directory: `-m a` runs `a/__main__.py`,
+    /// and the directory `a` is not on the path.
     pub(crate) fn program_directories(&self) -> Vec<&'static str> {
         let place = |id: u32| {
             let name = self.name_of(id);
@@ -557,6 +559,7 @@ impl ModuleRegistry {
                 .filter(|&id| {
                     let row = self.row(id);
                     !row.module_flags.contains(RegistryFlag::StdlibProvider)
+                        && !self.is_program_entry(id)
                         && !self.name_of(id).contains('.')
                         && (row.kind == RegistryKind::NamespaceParent || self.runs_a_file(id))
                 })
