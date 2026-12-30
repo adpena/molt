@@ -58,8 +58,10 @@ fn configure_compiled_loader_methods(py: &PyToken<'_>, class_bits: u64, dict_ptr
             RuntimeMethodSignature::new(&[b"self", b"fullname"], false, false),
         ),
     ];
+    // 3.15 removed `load_module`, the last row.
+    let kept = methods.len() - usize::from(crate::object::ops_sys::runtime_target_minor(py) >= 15);
     loader_class_module(py, dict_ptr, crate::NameId::ImportlibMachinery)
-        && configure_runtime_class_methods(py, class_bits, dict_ptr, &methods)
+        && configure_runtime_class_methods(py, class_bits, dict_ptr, &methods[..kept])
 }
 
 /// CPython's two importers are never instantiated: their loader methods are
@@ -820,7 +822,30 @@ fn exec_row(py: &PyToken<'_>, name: &str, module: u64) -> u64 {
     execute_body_in(py, name, name, module)
 }
 
-/// `_load_module_shim(loader, fullname)` with the spec that the loader makes.
+/// The first statement of `_load_module_shim`, to 3.14. False: a filter made
+/// the warning an error.
+fn warn_load_module(py: &PyToken<'_>) -> bool {
+    let site = crate::builtins::warnings_ext::PinnedWarnSite {
+        root: molt_runtime_core::RuntimeRoot::PrivateFrozenImportlib,
+        module: "importlib._bootstrap",
+        filename: "<frozen importlib._bootstrap>",
+        lineno: if crate::object::ops_sys::runtime_target_minor(py) < 14 {
+            530
+        } else {
+            533
+        },
+    };
+    crate::builtins::warnings_ext::emit_pinned_warning(
+        py,
+        &site,
+        BuiltinExc::DeprecationWarning,
+        "the load_module() method is deprecated and slated for removal in Python 3.15; \
+         use exec_module() instead",
+    )
+}
+
+/// The rest of `_load_module_shim(loader, fullname)`, with the spec that the
+/// loader makes.
 fn load_module_with(py: &PyToken<'_>, loader: u64, fullname: u64, spec: u64) -> u64 {
     let result = crate::builtins::platform::molt_importlib_load_module_from_spec_attached_body(
         py, loader, fullname, spec,
@@ -838,6 +863,9 @@ pub(crate) fn molt_importlib_importer_load_module_attached_body(
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
         let none = MoltObject::none().bits();
+        if !warn_load_module(py) {
+            return none;
+        }
         match super::module_spec::alloc_module_spec(py, fullname_bits, class_bits, none, none) {
             Some(spec) => load_module_with(py, class_bits, fullname_bits, spec),
             None => none,
@@ -887,6 +915,9 @@ pub(crate) fn molt_importlib_compiled_loader_load_module_attached_body(
                 none,
                 none,
             );
+        }
+        if !warn_load_module(py) {
+            return none;
         }
         let spec = compiled_module_spec(py, fullname_bits, name, metadata);
         if exception_pending(py) {

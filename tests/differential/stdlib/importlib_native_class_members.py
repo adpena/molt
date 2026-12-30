@@ -11,6 +11,7 @@ import importlib.machinery as machinery
 import os
 import sys
 import types
+import warnings
 
 ModuleSpec = machinery.ModuleSpec
 BuiltinImporter = machinery.BuiltinImporter
@@ -86,6 +87,24 @@ except ImportError as error:
 created = BuiltinImporter.create_module(found)
 print(type(created) is types.ModuleType, created.__name__)
 print(BuiltinImporter.exec_module(created))
+
+# `load_module` warns from `importlib._bootstrap` before it makes the spec.
+if sys.version_info < (3, 15):
+    for importer, name in ((BuiltinImporter, "time"), (FrozenImporter, "absent")):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            try:
+                print(importer.load_module(name).__name__)
+            except ImportError as error:
+                print(error)
+        for item in caught:
+            print(item.category.__name__, item.message, item.filename, item.lineno)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("error", module=r"importlib\._bootstrap$")
+            try:
+                importer.load_module(name)
+            except DeprecationWarning as error:
+                print("raised", error)
 
 # A file loader is its class and its namespace.
 loader = SourceFileLoader("a.b", "/x/b.py")
