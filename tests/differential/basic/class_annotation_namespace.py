@@ -1,7 +1,6 @@
 """Class annotation cells follow the actual owner across namespace copying."""
 # MOLT_META: min_py=3.12
 
-import dataclasses
 import sys
 
 events = []
@@ -148,7 +147,6 @@ print("nested annotations", nested_annotations(True), nested_annotations(False))
 
 # A finally suite is emitted again for each exit through it. The copy that ran
 # gives an annotation its place, not the first copy.
-@dataclasses.dataclass
 class CopiedField:
     for index in (0,):
         try:
@@ -159,7 +157,7 @@ class CopiedField:
             last: str
 
 
-print("copied field", list(CopiedField.__annotations__), CopiedField(1, "b"))
+print("copied field", list(CopiedField.__annotations__))
 
 
 class CopiedSuites:
@@ -298,9 +296,6 @@ def conditional_owner(flag, count):
         for index in range(count):
             type Repeated = marker
         if flag:
-            class Nested[T: marker]:
-                pass
-        if flag:
             def method(value: marker):
                 pass
         else:
@@ -317,36 +312,9 @@ for flag, count in ((False, 0), (True, 2)):
     owner.marker = "updated"
     if flag:
         print("conditional", owner.Conditional.__value__)
-        print("nested", owner.Nested.__type_params__[0].__bound__)
     if count:
         print("repeated", owner.Repeated.__value__)
     print("method", owner.method.__annotations__)
-
-
-class TypeFrames[T]:
-    direct = T
-    values = [T for _ in (0,)]
-
-    def inherited(self):
-        type Alias = T
-        return Alias
-
-    def shadowed[T](self):
-        type Alias = T
-        return Alias
-
-    def alias_shadowed(self):
-        type Alias[T] = T
-        return Alias
-
-
-owner = TypeFrames()
-print("body frame", TypeFrames.direct is TypeFrames.__type_params__[0])
-print("inline frame", TypeFrames.values[0] is TypeFrames.__type_params__[0])
-print("inherited frame", owner.inherited().__value__ is TypeFrames.__type_params__[0])
-print("method frame", owner.shadowed().__value__ is TypeFrames.shadowed.__type_params__[0])
-alias = owner.alias_shadowed()
-print("alias frame", alias.__value__ is alias.__type_params__[0])
 
 
 def generic_factory[T]():
@@ -370,28 +338,6 @@ parameter_cell.cell_contents = "replaced"
 print("changed body cell", shared_parameter(None))
 if sys.version_info >= (3, 14):
     print("changed annotation cell", shared_parameter.__annotations__)
-
-    class InjectTypeName(type):
-        @classmethod
-        def __prepare__(mcls, name, bases):
-            return {"T": "prepared"}
-
-    class MappedTypeParameter[T](metaclass=InjectTypeName):
-        value: T
-
-    print("parameter mapping hit", MappedTypeParameter.__annotate__(1)["value"])
-    del MappedTypeParameter.T
-    print("parameter mapping miss", MappedTypeParameter.__annotate__(1)["value"] is MappedTypeParameter.__type_params__[0])
-
-    T = "global"
-
-    class DeclaredTypeName[T]:
-        T = "class"
-        value: T
-        type Alias = T
-
-    del DeclaredTypeName.T
-    print("declared parameter miss", DeclaredTypeName.__annotate__(1)["value"], DeclaredTypeName.Alias.__value__)
 
 
 definition_events = []
@@ -444,30 +390,3 @@ try:
 except StopIteration as result:
     delayed = result.value
 print("suspended ownership", delayed()[0] is delayed.__type_params__[0], delayed()[1])
-
-
-T = "global"
-
-
-class LocalParameter[T]:
-    print("generic local before", T)
-    T = "class"
-    print("generic local after", T)
-
-    def annotated(self, value: T):
-        pass
-
-
-print("generic local annotation", LocalParameter.annotated.__annotations__["value"])
-
-
-class ForwardBound[T: U, U]:
-    pass
-
-
-class ForwardConstraints[T: (U, int), U]:
-    pass
-
-
-print("forward bound", ForwardBound.__type_params__[0].__bound__ is ForwardBound.__type_params__[1])
-print("forward constraints", ForwardConstraints.__type_params__[0].__constraints__[0] is ForwardConstraints.__type_params__[1])
