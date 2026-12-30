@@ -71,11 +71,17 @@ pub unsafe extern "C" fn molt_memoryview_count(__context: u64, bits: u64, val_bi
 }
 #[unsafe(export_name = "molt_memoryview_index__molt_context_a320e36140524824")]
 #[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_memoryview_index(__context: u64, bits: u64, val_bits: u64) -> u64 {
+pub unsafe extern "C" fn molt_memoryview_index(
+    __context: u64,
+    bits: u64,
+    val_bits: u64,
+    start_bits: u64,
+    stop_bits: u64,
+) -> u64 {
     molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_memoryview_index);
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_memoryview_index_attached_body(_py, bits, val_bits)
+    molt_memoryview_index_attached_body(_py, bits, val_bits, start_bits, stop_bits)
 }
 #[unsafe(export_name = "molt_memoryview_hex__molt_context_a320e36140524824")]
 #[allow(clippy::missing_safety_doc)]

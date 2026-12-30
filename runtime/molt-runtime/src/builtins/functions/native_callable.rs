@@ -4,6 +4,8 @@ use crate::BuiltinExc;
 use crate::object::function_metadata::CallableMetadata;
 use crate::object::object_replace_class_edge;
 use crate::*;
+use molt_cpython_abi::api::cfunction::CFunctionConvention;
+use molt_obj_model::argument_diagnostics::ArgumentDiagnostics;
 use std::sync::atomic::AtomicU64;
 
 use crate::object::function_metadata::FunctionMetadataField as Field;
@@ -654,7 +656,11 @@ pub(crate) unsafe fn configure_native_callable(
         let updates = [
             (
                 Field::Owner,
-                spec.owner.filter(|_| spec.kind.is_descriptor()),
+                // A static method is a plain builtin function. Its declaring
+                // class still selects its pinned argument count.
+                spec.owner.filter(|_| {
+                    spec.kind.is_descriptor() || spec.kind == NativeCallableKind::Function
+                }),
             ),
             (Field::Name, name.as_ref().map(|(bits, _)| *bits)),
             (Field::QualName, qualified.as_ref().map(|(bits, _)| *bits)),
@@ -728,43 +734,6 @@ pub(crate) enum NativeDescriptorContext {
     Call,
 }
 
-/// CPython's texts for a slot wrapper that takes a fixed number of arguments.
-/// `None` for another kind of callable. Call admission has checked the receiver.
-///
-/// `check_num_args` counts for a slot of no or one argument, and it gives no
-/// name. `PyArg_UnpackTuple` counts for a slot of two. It has the name from
-/// 3.14, and an empty name before that.
-pub(crate) unsafe fn slot_wrapper_argument_error(
-    py: &PyToken<'_>,
-    pointer: *mut u8,
-    expected: usize,
-    given: usize,
-    has_keywords: bool,
-) -> Option<Vec<u8>> {
-    if NativeCallableKind::from_class(py, unsafe { object_class_bits(pointer) })
-        != Some(NativeCallableKind::WrapperDescriptor)
-    {
-        return None;
-    }
-    if has_keywords {
-        let mut message = b"wrapper ".to_vec();
-        message.extend_from_slice(&unsafe { native_callable_name(pointer) }?);
-        message.extend_from_slice(b"() takes no keyword arguments");
-        return Some(message);
-    }
-    let plural = if expected == 1 { "" } else { "s" };
-    let mut message = Vec::new();
-    if expected == 2 {
-        if crate::object::ops_sys::runtime_target_at_least(py, 3, 14) {
-            message.extend_from_slice(&unsafe { native_callable_name(pointer) }?);
-        }
-        message.push(b' ');
-    }
-    message
-        .extend_from_slice(format!("expected {expected} argument{plural}, got {given}").as_bytes());
-    Some(message)
-}
-
 /// Public native identity is a typed field, not the qualified binder label.
 unsafe fn native_callable_name(pointer: *mut u8) -> Option<Vec<u8>> {
     unsafe {
@@ -789,10 +758,7 @@ pub(crate) fn fixed_bind_kind(
 
 /// The explicit convention is stored with the callable, never recovered from
 /// its name, arity, or code address. Existing promotions leave this field alone.
-pub(crate) unsafe fn fixed_builtin_convention(
-    pointer: *mut u8,
-) -> Option<molt_cpython_abi::api::cfunction::CFunctionConvention> {
-    use molt_cpython_abi::api::cfunction::CFunctionConvention;
+pub(crate) unsafe fn fixed_builtin_convention(pointer: *mut u8) -> Option<CFunctionConvention> {
     match unsafe { Field::BindKind.load(pointer) }.and_then(|bits| obj_from_bits(bits).as_int()) {
         Some(BIND_KIND_FIXED_NOARGS) => Some(CFunctionConvention::NoArgs),
         Some(BIND_KIND_FIXED_ONE_OBJECT) => Some(CFunctionConvention::OneObject),
@@ -817,26 +783,6 @@ pub(crate) unsafe fn constructor_parser_name(py: &PyToken<'_>, pointer: *mut u8)
             .filter(|&owner| object_type_id(owner) == TYPE_ID_TYPE)?;
         string_obj_to_owned(obj_from_bits(crate::class_name_bits(owner)))
     }
-}
-
-/// Refuse every keyword of a native function whose parameters have none.
-///
-/// # Safety
-/// `pointer` is a live native function under the GIL.
-pub(crate) unsafe fn refuse_native_keywords(py: &PyToken<'_>, pointer: *mut u8) {
-    use molt_obj_model::argument_diagnostics::ArgumentDiagnostics;
-    let message = unsafe {
-        if let Some(class) = constructor_parser_name(py, pointer) {
-            ArgumentDiagnostics::no_keywords(class.as_bytes())
-        } else if let Some(message) = slot_wrapper_argument_error(py, pointer, 0, 0, true) {
-            message
-        } else if let Ok(name) = native_function_error_name(py, pointer) {
-            ArgumentDiagnostics::no_keywords(&name)
-        } else {
-            return;
-        }
-    };
-    crate::builtins::exceptions::raise_exception_bytes::<()>(py, BuiltinExc::TypeError, &message);
 }
 
 /// CPython's _PyObject_FunctionStr module prefix belongs to diagnostic display,
@@ -1292,91 +1238,231 @@ pub(crate) unsafe fn admit_native_call(
     }
 }
 
-/// A native method descriptor without a signature and without defaults uses
-/// CPython's METH_NOARGS contract when its only ABI slot is the receiver, and
-/// METH_O when it has one more. Call admission has already validated the
-/// receiver. Preserve boundness separately: a bound subtype reports its own
-/// qualified name, while an explicit descriptor reports its declaring owner.
-/// Only errors read names or allocate; success borrows the existing ABI slots.
-pub(crate) unsafe fn admit_native_fixed_method(
+/// `owner.name` as the C parser spells it: a bound call reports its receiver
+/// when that is a class and the type of its receiver otherwise
+/// (`meth_get__qualname__`), an explicit descriptor its declaring class. A class
+/// method descriptor binds before it calls, so it always reports its receiver.
+unsafe fn native_method_error_name(
     py: &PyToken<'_>,
     function: *mut u8,
     receiver_origin: crate::call::bind::ReceiverOrigin,
-    positional: &[u64],
-    keyword_count: usize,
-) -> Option<bool> {
+    receiver: Option<u64>,
+) -> Result<Vec<u8>, ()> {
     unsafe {
-        use molt_cpython_abi::api::cfunction::CFunctionConvention;
-        let slots = function_arity_usize(function)?;
-        let convention =
-            CFunctionConvention::from_fixed_positional_count(slots.checked_sub(1)? as u64)?;
-        if NativeCallableKind::from_class(py, object_class_bits(function))
-            != Some(NativeCallableKind::MethodDescriptor)
-        {
-            return None;
-        }
-        if keyword_count == 0 && positional.len() == slots {
-            return Some(true);
-        }
-        // A default fills an absent slot, so the generic binder decides.
-        if slots == 2 && crate::call::bind::positional_default_count(py, function) != Some(0) {
-            return None;
-        }
-        let owner = match receiver_origin {
-            crate::call::bind::ReceiverOrigin::Explicit
-            | crate::call::bind::ReceiverOrigin::TypeCall => NativeDescriptorReceiver::borrowed(
+        let bound = receiver_origin == crate::call::bind::ReceiverOrigin::Bound
+            || NativeCallableKind::from_class(py, object_class_bits(function))
+                == Some(NativeCallableKind::ClassMethodDescriptor);
+        let owner = match bound {
+            false => NativeDescriptorReceiver::borrowed(
                 Field::Owner
                     .load(function)
                     .unwrap_or(MoltObject::none().bits()),
             ),
-            crate::call::bind::ReceiverOrigin::Bound => {
-                let Some(&receiver) = positional.first() else {
+            true => {
+                let Some(receiver) = receiver else {
                     raise_exception::<()>(
                         py,
                         BuiltinExc::SystemError,
                         "bound native call has no receiver",
                     );
-                    return Some(false);
+                    return Err(());
                 };
-                let class = match crate::object::class_layout::real_type_bits(py, receiver) {
-                    Ok(class) => class,
-                    Err(()) => {
-                        crate::cpython_abi_hooks::propagate_native_failure(
-                            py,
-                            "native receiver type",
-                        );
-                        return Some(false);
-                    }
-                };
-                NativeDescriptorReceiver::owned_type(py, class)
+                if obj_from_bits(receiver)
+                    .as_ptr()
+                    .is_some_and(|pointer| object_type_id(pointer) == TYPE_ID_TYPE)
+                {
+                    NativeDescriptorReceiver::borrowed(receiver)
+                } else {
+                    let class = match crate::object::class_layout::real_type_bits(py, receiver) {
+                        Ok(class) => class,
+                        Err(()) => {
+                            crate::cpython_abi_hooks::propagate_native_failure(
+                                py,
+                                "native receiver type",
+                            );
+                            return Err(());
+                        }
+                    };
+                    NativeDescriptorReceiver::owned_type(py, class)
+                }
             }
         };
         let mut message = match owner_qualname_bytes(py, owner.bits()) {
             Ok(name) => name,
-            Err(()) => return Some(false),
+            Err(()) => return Err(()),
         };
         let Some(name) = native_callable_name(function) else {
             raise_exception::<()>(py, BuiltinExc::SystemError, "native descriptor has no name");
-            return Some(false);
+            return Err(());
         };
         message.push(b'.');
         message.extend_from_slice(&name);
-        let Some(error) =
-            convention.argument_error(positional.len().saturating_sub(1), keyword_count)
-        else {
+        Ok(message)
+    }
+}
+
+/// Whether the C parser of `function` names it through its receiver.
+fn names_receiver(kind: Option<NativeCallableKind>) -> bool {
+    matches!(
+        kind,
+        Some(NativeCallableKind::MethodDescriptor | NativeCallableKind::ClassMethodDescriptor)
+    )
+}
+
+/// CPython's refusal of every keyword of a native callable that takes none.
+/// `receiver` is the first positional argument. False: the callable is not
+/// native.
+#[cold]
+pub(crate) unsafe fn raise_native_keywords(
+    py: &PyToken<'_>,
+    function: *mut u8,
+    receiver_origin: crate::call::bind::ReceiverOrigin,
+    receiver: Option<u64>,
+) -> bool {
+    use crate::builtins::functions::BuiltinBindingPolicy;
+    unsafe {
+        let kind = NativeCallableKind::from_class(py, object_class_bits(function));
+        if kind.is_none() {
+            return false;
+        }
+        // `cfunction_call` (METH_VARARGS) names the bare function; the
+        // vectorcall entries name the qualified one.
+        let bare = Field::BindKind
+            .load(function)
+            .and_then(|bits| obj_from_bits(bits).as_int())
+            .and_then(BuiltinBindingPolicy::from_abi)
+            == Some(BuiltinBindingPolicy::UnpackTuple);
+        let name = if let Some(class) = constructor_parser_name(py, function) {
+            Ok(class.into_bytes())
+        } else if kind == Some(NativeCallableKind::WrapperDescriptor) {
+            Ok([
+                b"wrapper ".to_vec(),
+                native_callable_name(function).unwrap_or_default(),
+            ]
+            .concat())
+        } else if names_receiver(kind) {
+            native_method_error_name(py, function, receiver_origin, receiver)
+        } else if bare && let Some(name) = native_callable_name(function) {
+            Ok(name)
+        } else {
+            native_function_error_name(py, function)
+        };
+        if let Ok(name) = name {
+            crate::builtins::exceptions::raise_exception_bytes::<()>(
+                py,
+                BuiltinExc::TypeError,
+                &ArgumentDiagnostics::no_keywords(&name),
+            );
+        }
+        true
+    }
+}
+
+/// Raise the pinned C parser's error for a number of arguments that the binder
+/// has refused, so a successful call never reads the captured parser.
+/// `positional` starts with the receiver, except for a static method, which has
+/// none. False: no captured parser refuses this count, and the caller raises
+/// its own error.
+#[cold]
+pub(crate) unsafe fn raise_native_argument_count(
+    py: &PyToken<'_>,
+    function: *mut u8,
+    receiver_origin: crate::call::bind::ReceiverOrigin,
+    positional: &[u64],
+) -> bool {
+    use crate::intrinsics::public_objects_generated::{MethodArguments, method_arguments};
+    unsafe {
+        let kind = NativeCallableKind::from_class(py, object_class_bits(function));
+        // A default fills an absent slot, so the shape alone gives no count.
+        let fixed_slots = function_arity_usize(function)
+            .filter(|_| crate::call::bind::positional_default_count(py, function) == Some(0));
+        if kind == Some(NativeCallableKind::WrapperDescriptor) {
+            let (Some(slots), Some(name)) = (
+                fixed_slots.and_then(|slots| slots.checked_sub(1)),
+                native_callable_name(function),
+            ) else {
+                return false;
+            };
             raise_exception::<()>(
                 py,
-                BuiltinExc::SystemError,
-                "native method call admitted no receiver",
+                BuiltinExc::TypeError,
+                &crate::builtins::types::wrappers::slot_wrapper_count_error(
+                    py,
+                    &String::from_utf8_lossy(&name),
+                    slots,
+                    slots,
+                    positional.len().saturating_sub(1),
+                ),
             );
-            return Some(false);
+            return true;
+        }
+        let (receiver, supplied) = if names_receiver(kind) {
+            match positional.split_first() {
+                Some((&receiver, supplied)) => (Some(receiver), supplied),
+                None => return false,
+            }
+        } else if kind == Some(NativeCallableKind::Function) {
+            (None, positional)
+        } else {
+            return false;
         };
-        crate::builtins::exceptions::raise_exception_bytes::<()>(
-            py,
-            BuiltinExc::TypeError,
-            &error.message(&message),
-        );
-        Some(false)
+        let given = supplied.len();
+        let name = Field::Name
+            .load(function)
+            .and_then(|bits| crate::NameId::from_bits(py, bits));
+        let accepted = Field::Owner
+            .load(function)
+            .zip(name)
+            .and_then(|(owner, name)| {
+                method_arguments(
+                    builtin_classes(py),
+                    owner,
+                    name,
+                    crate::object::ops_sys::runtime_target_minor(py),
+                )
+            });
+        let refused = match (accepted, name) {
+            (Some(MethodArguments::Range(minimum, maximum)), Some(name)) => {
+                if (minimum..=maximum).contains(&given) {
+                    return false;
+                }
+                let message = ArgumentDiagnostics {
+                    function: Some(name.as_str()),
+                }
+                .positional_range(minimum, maximum, given);
+                raise_exception::<()>(py, BuiltinExc::TypeError, &message);
+                return true;
+            }
+            (Some(MethodArguments::OneObject), _) => CFunctionConvention::OneObject,
+            (Some(MethodArguments::NoArguments), _) => CFunctionConvention::NoArgs,
+            (Some(MethodArguments::Other), _) => return false,
+            // Without a captured parser, a method whose only native slot is the
+            // receiver has CPython's METH_NOARGS contract, and one with a
+            // second required slot has METH_O.
+            _ => {
+                let Some(convention) = receiver
+                    .and(fixed_slots)
+                    .and_then(|slots| slots.checked_sub(1))
+                    .and_then(|slots| {
+                        CFunctionConvention::from_fixed_positional_count(slots as u64)
+                    })
+                else {
+                    return false;
+                };
+                convention
+            }
+        };
+        let Some(error) = refused.argument_error(given, 0) else {
+            return false;
+        };
+        if let Ok(name) = native_method_error_name(py, function, receiver_origin, receiver) {
+            crate::builtins::exceptions::raise_exception_bytes::<()>(
+                py,
+                BuiltinExc::TypeError,
+                &error.message(&name),
+            );
+        }
+        true
     }
 }
 

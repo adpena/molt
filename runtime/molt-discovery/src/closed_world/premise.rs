@@ -20,9 +20,8 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::catalog_generated::FEATURE_DEPENDENT_NONE_INTRINSICS;
 use crate::symbol::{LocalSymbol, LocalSymbols};
-use molt_python_identity::{IdentityMask, MemberMask};
+use molt_python_identity::MemberMask;
 
 /// A store through a module's own mapping: the mapping's expression and the
 /// names, `None` for a computed one.
@@ -337,17 +336,12 @@ enum CallbackQuestion {
 pub(super) struct PolicyReads {
     // A settled answer and the evaluator it resumes share immutable reads.
     namespace: Arc<[(CallbackQuestion, bool)]>,
-    normal_results: IdentityMask,
     /// The canonical members whose validity the evaluation asked about.
     /// Only these bits of the graph's member writes reach its answer.
     members: MemberMask,
 }
 
 impl PolicyReads {
-    pub(super) fn normal_results(&self) -> IdentityMask {
-        self.normal_results
-    }
-
     pub(super) fn member_reads(&self) -> MemberMask {
         self.members
     }
@@ -385,7 +379,6 @@ impl PolicyReads {
 struct PendingReads {
     parameter_read: bool,
     namespace: HashMap<CallbackQuestion, bool>,
-    normal_results: IdentityMask,
     members: MemberMask,
 }
 
@@ -400,7 +393,6 @@ impl PolicyReadLog {
     pub(super) fn extend(&self, reads: PolicyReads) {
         let mut retained = self.0.borrow_mut();
         retained.namespace.extend(reads.namespace.iter().copied());
-        retained.normal_results |= reads.normal_results;
         retained.members |= reads.members;
     }
 
@@ -408,7 +400,6 @@ impl PolicyReadLog {
         let pending = self.0.into_inner();
         PolicyReads {
             namespace: pending.namespace.into_iter().collect(),
-            normal_results: pending.normal_results,
             members: pending.members,
         }
     }
@@ -515,18 +506,6 @@ impl<'a> PolicyReader<'a> {
     /// the module's own computed writes.
     pub(super) fn foreign_unrestricted(self) -> bool {
         self.read(CallbackQuestion::ForeignUnrestricted)
-    }
-
-    pub(super) fn normal_none(self, exact_callee: IdentityMask, supplied: IdentityMask) -> bool {
-        // A runtime selection can change only the catalog's feature-dependent
-        // intrinsic results. Remember the negative answers as well as positives.
-        if !FEATURE_DEPENDENT_NONE_INTRINSICS.intersects(exact_callee) {
-            return false;
-        }
-        if let Some(log) = self.reads {
-            log.0.borrow_mut().normal_results |= exact_callee;
-        }
-        supplied.intersects(exact_callee)
     }
 
     /// Record the canonical members a validity question names. The

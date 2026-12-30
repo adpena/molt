@@ -697,7 +697,6 @@ _EXTRA_PREFIX_MODULES: list[tuple[str, str]] = [
     ("molt_opcode_", "opcode"),
     ("molt_site_", "site"),
     ("molt_gettext_", "gettext"),
-    ("molt_codeop_", "codeop"),
     ("molt_compileall_", "compileall"),
     ("molt_py_compile_", "py_compile"),
     ("molt_runpy_", "runpy"),
@@ -2168,6 +2167,8 @@ def _is_direct_call_public_object(identity: PublicObjectIdentity) -> bool:
 
 
 def _render_public_constructors(objects) -> str:
+    from tools.cpython_census.call_conventions import CallConvention
+
     import struct
 
     def default(value: str) -> str:
@@ -2203,6 +2204,14 @@ def _render_public_constructors(objects) -> str:
         "    pub defaults: &'static [super::generated::IntrinsicDefaultValue],\n",
         "    pub kwonly: &'static [&'static str],\n",
         "    pub kwdefaults: &'static [super::generated::IntrinsicDefaultValue],\n}\n",
+        "#[derive(Clone, Copy, Debug, Eq, PartialEq)]\npub(crate) enum CallConvention {\n",
+        *(
+            f"    {convention.name.title().replace('_', '')},\n"
+            for convention in CallConvention
+            if convention
+            not in (CallConvention.OWN_TEXT, CallConvention.KEYWORDS_VARIADIC)
+        ),
+        "}\n",
         "#[derive(Clone, Copy)]\npub(crate) struct PublicConstructorSpec {\n",
         "    pub callback: crate::builtins::functions::RuntimeCallableRef,\n",
         "    pub signature: PublicSignatureSpec,\n}\n",
@@ -2244,7 +2253,95 @@ def _render_public_constructors(objects) -> str:
                 lines.append(
                     f"            Self::{public_object_id(runtime)}{guard} => Some({signature(value)}),\n"
                 )
-    lines.append("            _ => None,\n        }\n    }\n}\n")
+    lines.append("            _ => None,\n        }\n    }\n")
+    lines.extend(_render_call_conventions())
+    lines.append("}\n")
+    lines.append(_render_method_arguments())
+    return "".join(lines)
+
+
+def _render_call_conventions() -> list[str]:
+    """The parser that pinned CPython runs for each public C function."""
+    from tools.cpython_census.call_conventions import CallConvention, load_conventions
+
+    minors: dict[tuple[str, CallConvention], list[str]] = {}
+    for runtime, releases in load_conventions().items():
+        for release, convention in sorted(releases.items()):
+            if convention not in (
+                CallConvention.OWN_TEXT,
+                CallConvention.KEYWORDS_VARIADIC,
+            ):
+                minors.setdefault((runtime, convention), []).append(
+                    release.partition(".")[2]
+                )
+    return [
+        "    /// None: a C function that writes its own error text or takes `*args`\n",
+        "    /// with keywords, or a release without a captured C source between two\n",
+        "    /// that differ.\n",
+        "    pub(crate) const fn call_convention(self, python_minor: i64) -> Option<CallConvention> {\n",
+        "        match (self, python_minor) {\n",
+        *(
+            f"            (Self::{public_object_id(runtime)}, {' | '.join(releases)}) => "
+            f"Some(CallConvention::{convention.name.title().replace('_', '')}),\n"
+            for (runtime, convention), releases in sorted(minors.items())
+        ),
+        "            _ => None,\n        }\n    }\n",
+    ]
+
+
+def _render_method_arguments() -> str:
+    """The argument count of each builtin method that a C parser checks."""
+    from tools.cpython_census.call_conventions import (
+        CallConvention,
+        CallShape,
+        load_method_shapes,
+    )
+    from tools.gen_runtime_names import load_names
+
+    def count(shape: CallShape) -> str:
+        match shape.convention:
+            case CallConvention.NO_ARGUMENTS:
+                return "NoArguments"
+            case CallConvention.ONE_OBJECT:
+                return "OneObject"
+            case CallConvention.POSITIONAL | CallConvention.UNPACK_TUPLE:
+                return f"Range({shape.minimum}, {shape.maximum})"
+        return "Other"
+
+    # A runtime method is declared by its NameId, so another name has no caller.
+    name_ids = {spelling: identity for identity, spelling in load_names().items()}
+    lines = [
+        "/// The arguments a pinned C method accepts, without its receiver.\n",
+        "#[derive(Clone, Copy, Debug, Eq, PartialEq)]\n",
+        "pub(crate) enum MethodArguments {\n",
+        "    NoArguments,\n    OneObject,\n    Range(usize, usize),\n",
+        "    /// The C method takes keywords or any count, or writes its own error text.\n",
+        "    Other,\n}\n",
+        "/// None: no captured C source gives the parser of this method in this release.\n",
+        "pub(crate) fn method_arguments(\n",
+        "    classes: &crate::builtins::classes::BuiltinClasses,\n",
+        "    owner: u64,\n    name: crate::NameId,\n    python_minor: i64,\n",
+        ") -> Option<MethodArguments> {\n    use crate::NameId as N;\n",
+        "    use MethodArguments::*;\n",
+    ]
+    for field, methods in sorted(load_method_shapes().items()):
+        arms: dict[tuple[str, str], list[str]] = {}
+        for name, releases in methods.items():
+            for release, shape in sorted(releases.items()):
+                if name in name_ids:
+                    arms.setdefault((name_ids[name], count(shape)), []).append(
+                        release.partition(".")[2]
+                    )
+        if not arms:
+            continue
+        lines.append(f"    if owner == classes.{field} {{\n")
+        lines.append("        return Some(match (name, python_minor) {\n")
+        lines.extend(
+            f"            (N::{name}, {' | '.join(minors)}) => {value},\n"
+            for (name, value), minors in sorted(arms.items())
+        )
+        lines.append("            _ => return None,\n        });\n    }\n")
+    lines.append("    None\n}\n")
     return "".join(lines)
 
 

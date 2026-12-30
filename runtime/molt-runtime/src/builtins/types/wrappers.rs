@@ -74,6 +74,27 @@ impl<const N: usize> Drop for WrapperInputs<'_, '_, N> {
     }
 }
 
+/// The count error of a slot wrapper (Objects/typeobject.c). A slot of no or
+/// one argument checks it with `check_num_args`, which names nothing. The
+/// others use `PyArg_UnpackTuple`, which names the method from 3.14 on.
+pub(crate) fn slot_wrapper_count_error(
+    py: &PyToken<'_>,
+    method: &str,
+    minimum: usize,
+    maximum: usize,
+    given: usize,
+) -> String {
+    if maximum <= 1 {
+        let plural = if maximum == 1 { "" } else { "s" };
+        return format!("expected {maximum} argument{plural}, got {given}");
+    }
+    let named = crate::object::ops_sys::runtime_target_at_least(py, 3, 14);
+    molt_obj_model::argument_diagnostics::ArgumentDiagnostics {
+        function: Some(if named { method } else { "" }),
+    }
+    .positional_range(minimum, maximum, given)
+}
+
 fn wrapper_receiver(
     py: &PyToken<'_>,
     kind: WrapperKind,
@@ -206,7 +227,10 @@ fn wrapper_initialize(
         return raise_exception::<_>(
             py,
             BuiltinExc::TypeError,
-            &format!("{} expected 1 argument, got {}", kind.name(), args.len()),
+            &molt_obj_model::argument_diagnostics::ArgumentDiagnostics {
+                function: Some(kind.name()),
+            }
+            .positional_range(1, 1, args.len()),
         );
     }
     let target = args[0];
@@ -670,28 +694,8 @@ fn wrapper_method(
                 "__set_name__() takes 2 positional arguments but {} were given",
                 args.len()
             )
-        } else if min != max {
-            let name = if crate::object::ops_sys::runtime_target_at_least(py, 3, 14) {
-                method
-            } else {
-                ""
-            };
-            let (bound, count) = if args.len() < min {
-                ("least", min)
-            } else {
-                ("most", max)
-            };
-            format!(
-                "{name} expected at {bound} {count} argument{}, got {}",
-                if count == 1 { "" } else { "s" },
-                args.len()
-            )
         } else {
-            format!(
-                "expected {min} argument{}, got {}",
-                if min == 1 { "" } else { "s" },
-                args.len()
-            )
+            slot_wrapper_count_error(py, method, min, max, args.len())
         };
         return raise_exception::<_>(py, BuiltinExc::TypeError, &message);
     }

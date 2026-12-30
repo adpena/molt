@@ -1,0 +1,26 @@
+{
+ "schema": "molt.pinned-call-conventions.v1",
+ "module": "builtins.range",
+ "releases": {
+  "3.12": {
+   "revision": "2c2462afc5d978d31f3d073001fc202d269917ff",
+   "blobs": {"Objects/rangeobject.c": "beb86b9623bdbc8db8bbc1855da72c2b0d2fbccc"},
+   "functions": {
+    "__reduce__": [{"convention": "own_text"}],
+    "__reversed__": [{"convention": "no_arguments"}],
+    "count": [{"convention": "one_object"}],
+    "index": [{"convention": "one_object"}]
+   }
+  },
+  "3.15": {
+   "revision": "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
+   "blobs": {"Objects/clinic/rangeobject.c.h": "d9142eddde4b176d6915031204850aaa680758c2", "Objects/rangeobject.c": "55b7f108730728dafb5c304e41dc18ee7a788e9f"},
+   "functions": {
+    "__reduce__": [{"convention": "no_arguments"}],
+    "__reversed__": [{"convention": "no_arguments"}],
+    "count": [{"convention": "one_object"}],
+    "index": [{"convention": "one_object"}]
+   }
+  }
+ }
+}

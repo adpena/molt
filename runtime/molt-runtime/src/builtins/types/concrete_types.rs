@@ -837,7 +837,8 @@ pub(crate) extern "C" fn method_new(__context: u64, args: u64, kwargs: u64) -> u
             return raise_exception(py, BuiltinExc::TypeError, text);
         }
         let &[function, receiver] = call.values() else {
-            let text = format!("method expected 2 arguments, got {}", call.values().len());
+            let text = molt_obj_model::argument_diagnostics::ArgumentDiagnostics::named("method")
+                .positional_range(2, 2, call.values().len());
             return raise_exception(py, BuiltinExc::TypeError, &text);
         };
         explicit_method(py, function, receiver)
@@ -1045,7 +1046,10 @@ pub(crate) fn molt_types_mappingproxy_get_attached_body(
             return raise_exception::<_>(
                 _py,
                 BuiltinExc::TypeError,
-                "mappingproxy.get() takes 1 or 2 arguments",
+                &molt_obj_model::argument_diagnostics::ArgumentDiagnostics {
+                    function: Some("get"),
+                }
+                .positional_range(1, 2, args_len),
             );
         }
         if let Some(kwargs_ptr) = obj_from_bits(kwargs_bits).as_ptr() {
@@ -1477,7 +1481,9 @@ pub(crate) fn molt_types_simplenamespace_init_attached_body(
         if arguments.len() > 1 {
             let mut text = crate::builtins::classes::class_short_name(type_of_bits(py, self_bits));
             text.extend(
-                format!(" expected at most 1 argument, got {}", arguments.len()).into_bytes(),
+                molt_obj_model::argument_diagnostics::ArgumentDiagnostics::named("")
+                    .positional_range(0, 1, arguments.len())
+                    .into_bytes(),
             );
             return crate::builtins::exceptions::raise_exception_bytes(
                 py,

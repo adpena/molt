@@ -150,10 +150,10 @@ pub(crate) extern "C" fn tuplegetter_new(context: u64, owner: u64, args: u64, kw
             return raise_exception(
                 py,
                 BuiltinExc::TypeError,
-                &format!(
-                    "_tuplegetter expected 2 arguments, got {}",
-                    call.values().len()
-                ),
+                &molt_obj_model::argument_diagnostics::ArgumentDiagnostics {
+                    function: Some("_tuplegetter"),
+                }
+                .positional_range(2, 2, call.values().len()),
             );
         };
         let index = crate::builtins::numbers::index_ssize_from_obj(py, index);
@@ -194,29 +194,19 @@ pub(crate) extern "C" fn tuplegetter_get(context: u64, args: u64, kwargs: u64) -
                 "wrapper __get__() takes no keyword arguments",
             );
         }
-        // CPython 3.14 names the method here (Objects/typeobject.c wrap_descr_get).
-        let method = if crate::object::ops_sys::runtime_target_minor(py) >= 14 {
-            "__get__"
-        } else {
-            ""
-        };
         let (instance, owner) = match call.values() {
             [instance] => (*instance, none()),
             [instance, owner] => (*instance, *owner),
-            [] => {
-                return raise_exception(
-                    py,
-                    BuiltinExc::TypeError,
-                    &format!("{method} expected at least 1 argument, got 0"),
-                );
-            }
             values => {
                 return raise_exception(
                     py,
                     BuiltinExc::TypeError,
-                    &format!(
-                        "{method} expected at most 2 arguments, got {}",
-                        values.len()
+                    &crate::builtins::types::wrappers::slot_wrapper_count_error(
+                        py,
+                        "__get__",
+                        1,
+                        2,
+                        values.len(),
                     ),
                 );
             }

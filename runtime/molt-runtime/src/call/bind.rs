@@ -14,8 +14,8 @@ use crate::call::{
     StaticmethodCallTarget, lookup_call_attr, require_call_attr, resolve_staticmethod_call_target,
 };
 use crate::{
-    ALLOC_BYTES_CALLARGS, BIND_KIND_CAPI_METHOD, BIND_KIND_TYPE_NEW_INIT, CALL_BIND_IC_HIT_COUNT,
-    CALL_BIND_IC_MISS_COUNT, HEADER_FLAG_FUNC_REQUIRES_BINDER,
+    ALLOC_BYTES_CALLARGS, BIND_KIND_CAPI_METHOD, BIND_KIND_PACKED_BUILTIN, BIND_KIND_TYPE_NEW_INIT,
+    CALL_BIND_IC_HIT_COUNT, CALL_BIND_IC_MISS_COUNT, HEADER_FLAG_FUNC_REQUIRES_BINDER,
     INVOKE_FFI_BRIDGE_CAPABILITY_DENIED_COUNT, MoltHeader, MoltObject, PtrDropGuard, PyToken,
     TYPE_ID_BOUND_METHOD, TYPE_ID_CALLARGS, TYPE_ID_DICT, TYPE_ID_FOREIGN, TYPE_ID_FUNCTION,
     TYPE_ID_GENERIC_ALIAS, TYPE_ID_STRING, TYPE_ID_TUPLE, TYPE_ID_TYPE, TYPE_ID_WEAKREF,
@@ -642,7 +642,6 @@ pub(crate) unsafe fn admits_runtime_candidate(
             && !crate::cpython_abi_hooks::is_cext_callable(ptr)
             && [
                 FunctionMetadataField::SelfValue,
-                FunctionMetadataField::Owner,
                 FunctionMetadataField::ArgumentNames,
                 FunctionMetadataField::BindKind,
             ]

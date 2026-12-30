@@ -1108,7 +1108,7 @@ def test_relocation_root_feature_closure_reports_one_cargo_compile(
         "stdlib_profile": "full",
         "required_link_features": frozenset(
             {
-                "stdlib_ast",
+                "stdlib_dbm",
                 "stdlib_crypto",
                 "stdlib_http",
                 "stdlib_math",
@@ -1148,7 +1148,7 @@ def test_relocation_root_feature_closure_reports_one_cargo_compile(
         "final",
         {
             "add",
-            "ast_parse",
+            "dbm_dumb_open",
             "hash_builtin",
             "ctypes_sizeof",
             "math_sqrt",
@@ -1476,7 +1476,7 @@ def test_final_required_export_abi_closes_the_cargo_feature_plan() -> None:
         # Actual field names imported from module ``molt_runtime`` by the app.
         # The runtime export authority canonicalizes them to ``molt_*`` symbols
         # before the generated symbol-to-feature projection.
-        "ast_parse",
+        "dbm_dumb_open",
         "ctypes_sizeof",
         "math_sqrt",
         "re_compile",
@@ -1504,7 +1504,7 @@ def test_final_required_export_abi_closes_the_cargo_feature_plan() -> None:
         },
     )
 
-    expected = {"stdlib_ast", "stdlib_http", "stdlib_math", "stdlib_regex"}
+    expected = {"stdlib_dbm", "stdlib_http", "stdlib_math", "stdlib_regex"}
     assert expected <= set(shared.wasm_cargo_features)
     assert shared.wasm_cargo_features == reloc.wasm_cargo_features
     assert expected <= set(shared.fingerprint_features)

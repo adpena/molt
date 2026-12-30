@@ -630,8 +630,6 @@ class ImportInventoryPremise(
     noncanonical_imports: tuple[str, ...]
     member_writes: tuple[int, ...]
     entry_member_writes: tuple[int, ...]
-    # Canonical identity-mask words for exact intrinsic callees whose normal return is None in the selected runtime.
-    normal_none_intrinsics: tuple[int, ...]
     code_rebinding: bool
     opaque_activation_sources: tuple[SourceKey, ...] | None
 
@@ -1181,8 +1179,6 @@ class ProgramFilesystemInputs(
     core_roots: tuple[str, ...]
     spawn_root: str | None
     providers: tuple[ProgramFixedProvider, ...]
-    # Target runtime identity words. The program owns its initial namespace facts.
-    normal_none_intrinsics: tuple[int, ...]
     canonical_imports: bool
     diagnostic_authority: tuple[int, ...]
     # The import machinery's modules, admitted when reached code may invoke the import protocol or write import state. Empty when the target's registry serves every import.

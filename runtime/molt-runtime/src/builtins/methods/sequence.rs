@@ -871,11 +871,12 @@ crate::builtins::methods::native_method_table!(bytearray_method_bits, publish_by
             _py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).bytearray, crate::NameId::DunderRmod).with_text_signature("($self, value, /)"),
             fn_ref!(bytearray_rmod_slot), 2,
         )),
-        crate::NameId::DunderReduceEx => Some(builtin_func_bits(
+        crate::NameId::DunderReduceEx => Some(builtin_func_bits_with_defaults_tuple(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).bytearray, crate::NameId::DunderReduceEx),
             fn_ref!(molt_bytearray_reduce_ex),
             2,
+            &[MoltObject::from_int(0).bits()],
         )),
         crate::NameId::DunderReduce => Some(builtin_func_bits(
             _py,

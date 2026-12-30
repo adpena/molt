@@ -2660,7 +2660,6 @@ pub fn intrinsic_callable_identity(name: &str) -> Option<PythonIdentity> {
     Some(match name {
         "molt_getframe" => PythonIdentity::INTRINSIC_GETFRAME,
         "molt_sys_platform" => PythonIdentity::INTRINSIC_SYS_PLATFORM,
-        "molt_importlib_zip_archive_path" => PythonIdentity::INTRINSIC_IMPORTLIB_ZIP_ARCHIVE_PATH,
         "molt_dataclasses_init_globals" => PythonIdentity::INTRINSIC_DATACLASSES_INIT_GLOBALS,
         "molt_namespace_entry_get" => PythonIdentity::INTRINSIC_NAMESPACE_ENTRY_GET,
         "molt_abc_init" => PythonIdentity::INTRINSIC_ABC_INIT,
@@ -2699,15 +2698,8 @@ pub fn intrinsic_callable_identity(name: &str) -> Option<PythonIdentity> {
 pub const ALL_INTRINSIC_CALLABLE_IDENTITIES: IdentityMask = Bits([
     0x1ffe000020000000,
     0x000000000000c000,
-    0xa000000000000000,
+    0x2000000000000000,
     0x0000000003914aab,
-]);
-
-pub const FEATURE_DEPENDENT_NONE_INTRINSICS: IdentityMask = Bits([
-    0x0000000000000000,
-    0x0000000000000000,
-    0x8000000000000000,
-    0x0000000000000000,
 ]);
 
 pub const INTRINSIC_ACQUISITION_IDENTITIES: IdentityMask = Bits([
@@ -2853,7 +2845,7 @@ pub const USER_CALLABLE_IDENTITIES: IdentityMask = Bits([
 pub const SOURCE_CALLABLE_IDENTITIES: IdentityMask = Bits([
     0x1ffe200022000042,
     0x00104130c000c000,
-    0xa000000000000000,
+    0x2000000000000000,
     0x0000000003b3ffff,
 ]);
 

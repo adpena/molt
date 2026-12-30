@@ -259,7 +259,6 @@ class PythonIdentity(IntFlag):
     BUILTIN_ZERODIVISIONERROR = 1 << 187
     BUILTIN_BUILD_CLASS = 1 << 188
     INTRINSIC_NAMESPACE_ENTRY_GET = 1 << 189
-    INTRINSIC_IMPORTLIB_ZIP_ARCHIVE_PATH = 1 << 191
     INTRINSIC_GETFRAME = 1 << 192
     INTRINSIC_ITERTOOLS_BATCHED_TYPE = 1 << 193
     ITERTOOLS_BATCHED = 1 << 194
@@ -679,7 +678,6 @@ SOURCE_CALLABLE_IDENTITIES: Final[IdentityMask] = (
     int(PythonIdentity.BUILTIN_REVERSED) |
     int(PythonIdentity.BUILTIN_ZIP) |
     int(PythonIdentity.INTRINSIC_NAMESPACE_ENTRY_GET) |
-    int(PythonIdentity.INTRINSIC_IMPORTLIB_ZIP_ARCHIVE_PATH) |
     int(PythonIdentity.INTRINSIC_GETFRAME) |
     int(PythonIdentity.INTRINSIC_ITERTOOLS_BATCHED_TYPE) |
     int(PythonIdentity.ITERTOOLS_BATCHED) |
@@ -710,7 +708,6 @@ INTRINSIC_CALLABLE_IDENTITIES: Final[Mapping[str, PythonIdentity]] = MappingProx
     {
         'molt_getframe': PythonIdentity.INTRINSIC_GETFRAME,
         'molt_sys_platform': PythonIdentity.INTRINSIC_SYS_PLATFORM,
-        'molt_importlib_zip_archive_path': PythonIdentity.INTRINSIC_IMPORTLIB_ZIP_ARCHIVE_PATH,
         'molt_dataclasses_init_globals': PythonIdentity.INTRINSIC_DATACLASSES_INIT_GLOBALS,
         'molt_namespace_entry_get': PythonIdentity.INTRINSIC_NAMESPACE_ENTRY_GET,
         'molt_abc_init': PythonIdentity.INTRINSIC_ABC_INIT,
@@ -813,12 +810,6 @@ INTRINSIC_TARGET_PROPERTIES: Final[Mapping[IdentityMask, PythonTargetProperty]] 
     }
 )
 
-INTRINSIC_NONE_WITHOUT_FEATURE: Final[Mapping[IdentityMask, str]] = MappingProxyType(
-    {
-        int(PythonIdentity.INTRINSIC_IMPORTLIB_ZIP_ARCHIVE_PATH): 'stdlib_archive',
-    }
-)
-
 INTRINSIC_ATTRIBUTE_READS: Final[Mapping[IdentityMask, tuple[int, str]]] = MappingProxyType(
     {
         int(PythonIdentity.INTRINSIC_DATACLASSES_INIT_GLOBALS): (0, '__dict__'),
@@ -897,7 +888,6 @@ INTRINSIC_RUNTIME_IMPORT_MIN_ARGUMENT_MASKS: Final[tuple[IdentityMask, ...]] = (
 ALL_INTRINSIC_CALLABLE_IDENTITIES: Final[IdentityMask] = (
     int(PythonIdentity.INTRINSIC_GETFRAME) |
     int(PythonIdentity.INTRINSIC_SYS_PLATFORM) |
-    int(PythonIdentity.INTRINSIC_IMPORTLIB_ZIP_ARCHIVE_PATH) |
     int(PythonIdentity.INTRINSIC_DATACLASSES_INIT_GLOBALS) |
     int(PythonIdentity.INTRINSIC_NAMESPACE_ENTRY_GET) |
     int(PythonIdentity.INTRINSIC_ABC_INIT) |

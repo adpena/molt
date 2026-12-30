@@ -1,0 +1,22 @@
+{
+ "schema": "molt.pinned-call-conventions.v1",
+ "module": "builtins.weakref.ProxyType",
+ "releases": {
+  "3.12": {
+   "revision": "2c2462afc5d978d31f3d073001fc202d269917ff",
+   "blobs": {"Objects/weakrefobject.c": "aee79fc1410b29a1e697fa31ac813df9df854e53"},
+   "functions": {
+    "__bytes__": [{"convention": "no_arguments"}],
+    "__reversed__": [{"convention": "no_arguments"}]
+   }
+  },
+  "3.15": {
+   "revision": "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
+   "blobs": {"Objects/weakrefobject.c": "3e2c6c1c195ac14b17ea8216e4b41f55400f66c2"},
+   "functions": {
+    "__bytes__": [{"convention": "no_arguments"}],
+    "__reversed__": [{"convention": "no_arguments"}]
+   }
+  }
+ }
+}

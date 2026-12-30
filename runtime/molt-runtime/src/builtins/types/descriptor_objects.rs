@@ -229,7 +229,8 @@ impl<'a, 'py> SuperFields<'a, 'py> {
             _ => raise_exception(
                 py,
                 BuiltinExc::TypeError,
-                &format!("super() expected at most 2 arguments, got {}", args.len()),
+                &molt_obj_model::argument_diagnostics::ArgumentDiagnostics::named("super()")
+                    .positional_range(0, 2, args.len()),
             ),
         }
     }

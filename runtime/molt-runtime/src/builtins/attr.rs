@@ -435,6 +435,32 @@ pub(crate) fn attr_error_with_message_obj(
     res
 }
 
+/// A required read failed with an error that Python code raised. Record the
+/// object and the name on an AttributeError that has neither of them.
+pub(crate) fn complete_read_error(py: &PyToken<'_>, object: u64, name: u64) {
+    use molt_obj_model::ExceptionTypedField::{AttributeErrorName, AttributeErrorObject};
+    let Some(error) = exception_last_bits_noinc(py) else {
+        return;
+    };
+    let Some(ptr) = obj_from_bits(error).as_ptr() else {
+        return;
+    };
+    let unset = |field| unsafe {
+        crate::builtins::exceptions::exception_typed_field_raw_bits(ptr, field)
+            .is_some_and(crate::builtins::exceptions::exception_field_is_missing)
+    };
+    if exception_is_attribute_error(py, error)
+        && unsafe { crate::object_type_id(ptr) } == crate::TYPE_ID_EXCEPTION
+        && unset(AttributeErrorName)
+        && unset(AttributeErrorObject)
+    {
+        let fields = [(AttributeErrorName, name), (AttributeErrorObject, object)];
+        if let Err(message) = exception_typed_fields_replace_internal(py, error, &fields) {
+            raise_exception::<u64>(py, BuiltinExc::SystemError, message);
+        }
+    }
+}
+
 fn set_attribute_error_members(
     _py: &PyToken<'_>,
     exc_bits: u64,
@@ -569,21 +595,39 @@ pub(crate) fn clear_attribute_error_if_pending(_py: &PyToken<'_>) -> bool {
     false
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ModuleLookupPolicy {
+#[derive(Clone, Copy)]
+enum ModuleLookupPolicy<'a> {
     Default,
-    Required,
+    Normal(AttributeLookupMode<'a>),
+}
+
+impl ModuleLookupPolicy<'_> {
+    /// The answer of an import that this lookup ran. Its failure is never a
+    /// missing attribute, whatever its class is.
+    fn imported(self, result: Result<Option<u64>, ()>) -> Result<Option<u64>, ()> {
+        if let (Self::Normal(AttributeLookupMode::Optional(import_failed)), Err(())) =
+            (self, &result)
+        {
+            import_failed.set(true);
+        }
+        result
+    }
 }
 
 unsafe fn module_attr_lookup_impl(
     py: &PyToken<'_>,
     object: *mut u8,
     name: u64,
-    policy: ModuleLookupPolicy,
+    policy: ModuleLookupPolicy<'_>,
 ) -> Result<Option<u64>, ()> {
     unsafe {
         if let Some(value) = object_attr_lookup_raw(py, object, name).into_result()? {
-            return super::deferred::read_binding(py, module_dict_bits(object), name, value);
+            return policy.imported(super::deferred::read_binding(
+                py,
+                module_dict_bits(object),
+                name,
+                value,
+            ));
         }
         let Some(dictionary) = obj_from_bits(module_dict_bits(object)).as_ptr() else {
             return Ok(None);
@@ -679,28 +723,37 @@ unsafe fn module_attr_lookup_impl(
             inc_ref_bits(py, value);
             return Ok(Some(value));
         }
-        if let Some(child) = super::module_table::lazy_import_policy(py).child_on_miss(
-            py,
-            module_dict_bits(object),
-            name,
-        )? {
-            return Ok(Some(child));
-        }
-        if policy == ModuleLookupPolicy::Default {
+        let ModuleLookupPolicy::Normal(mode) = policy else {
             return Ok(None);
-        }
+        };
         let getattr = crate::NameId::DunderGetattr.bits(py);
         if getattr == 0 {
             return Err(());
         }
-        if !crate::object::ops_compare::string_storage_equal(name, getattr)
-            && let Some(method) = dict_get_in_place(py, dictionary, getattr)?
-        {
-            inc_ref_bits(py, method);
-            let result = call_callable1(py, method, name);
-            let failed = exception_pending(py);
-            dec_ref_bits(py, method);
-            if failed {
+        let method = if crate::object::ops_compare::string_storage_equal(name, getattr) {
+            None
+        } else {
+            dict_get_in_place(py, dictionary, getattr)?
+        }
+        .map(|method| super::exceptions::ExceptionValue::pin(py, method));
+        let read = match (mode, &method) {
+            (AttributeLookupMode::Value | AttributeLookupMode::Method(_), None) => {
+                super::deferred::ChildRead::Import
+            }
+            _ => super::deferred::ChildRead::Probe,
+        };
+        let child = super::module_table::lazy_import_policy(py).child_on_miss(
+            py,
+            module_dict_bits(object),
+            name,
+            read,
+        );
+        if let Some(child) = policy.imported(child)? {
+            return Ok(Some(child));
+        }
+        if let Some(method) = method {
+            let result = call_callable1(py, method.bits(), name);
+            if exception_pending(py) {
                 dec_ref_bits(py, result);
                 return Err(());
             }
@@ -714,13 +767,14 @@ pub(crate) unsafe fn module_attr_lookup(
     _py: &PyToken<'_>,
     ptr: *mut u8,
     attr_bits: u64,
+    mode: AttributeLookupMode<'_>,
 ) -> AttributeLookup {
     unsafe {
         AttributeLookup::from_result(module_attr_lookup_impl(
             _py,
             ptr,
             attr_bits,
-            ModuleLookupPolicy::Required,
+            ModuleLookupPolicy::Normal(mode),
         ))
     }
 }
@@ -1615,14 +1669,17 @@ pub(crate) unsafe fn descriptor_is_data(py: &PyToken<'_>, value: u64) -> Result<
 /// storage and dictionary availability never select whether user hooks run.
 /// Implicit type protocols use lookup_special_method instead.
 pub(crate) fn lookup_attribute(py: &PyToken<'_>, object: u64, name: u64) -> AttributeLookup {
+    let import_failed = std::cell::Cell::new(false);
     let result = crate::builtins::attributes::lookup_attribute_with_mode(
         py,
         object,
         name,
-        AttributeLookupMode::Value,
+        AttributeLookupMode::Optional(&import_failed),
     );
     match result {
-        AttributeLookup::Error if clear_attribute_error_if_pending(py) => AttributeLookup::Missing,
+        AttributeLookup::Error if !import_failed.get() && clear_attribute_error_if_pending(py) => {
+            AttributeLookup::Missing
+        }
         result => result,
     }
 }
@@ -1665,6 +1722,9 @@ unsafe fn function_descriptor_receiver<'guard>(
 pub(crate) enum AttributeLookupMode<'a> {
     Value,
     Method(&'a std::cell::Cell<Option<u64>>),
+    /// The caller accepts a miss, and takes an AttributeError as one. The cell
+    /// tells it that the import of a child failed, which is never a miss.
+    Optional(&'a std::cell::Cell<bool>),
 }
 
 /// Functions that method-form attribute lookup can return with a separate

@@ -717,16 +717,6 @@ fn bind_constructor<'a>(
     let mut values = call.values();
     if kind == TypeVar {
         values = &values[..values.len().min(positional)];
-    } else if values.len() > positional
-        && values.len() + call.keyword_view().names().len() <= names.len()
-    {
-        return type_error(
-            py,
-            &molt_obj_model::argument_diagnostics::ArgumentDiagnostics {
-                function: Some(label),
-            }
-            .positional_count("exactly", positional, values.len()),
-        );
     }
     let slots = vec![None; names.len()];
     let values = bind_named_slots(
@@ -735,6 +725,7 @@ fn bind_constructor<'a>(
         values,
         call.keyword_view(),
         &bits,
+        positional,
         positional,
         slots,
     )?;
@@ -937,6 +928,7 @@ fn construct(py: &PyToken<'_>, args: u64, kwargs: u64) -> Option<u64> {
                 call.values(),
                 call.keyword_view(),
                 &[NameId::Origin.bits(py)],
+                1,
                 1,
                 [None],
             )?;

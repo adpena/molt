@@ -6,7 +6,6 @@ pub(super) use molt_runtime_platform::importlib_support::{
     importlib_metadata_header_values, importlib_metadata_normalize_name,
     importlib_metadata_parse_csv_row, importlib_metadata_parse_entry_points,
     importlib_metadata_parse_headers, importlib_package_root_from_origin, split_zip_archive_path,
-    zip_entry_join,
 };
 use sha2::Sha256;
 use std::time::UNIX_EPOCH;
@@ -15,21 +14,6 @@ pub(super) struct SourceLoaderResolution {
     pub(super) is_package: bool,
     pub(super) module_package: String,
     pub(super) package_root: Option<String>,
-}
-
-pub(super) struct ImportlibZipSourceExecPayload {
-    pub(super) source: Vec<u8>,
-    pub(super) is_package: bool,
-    pub(super) module_package: String,
-    pub(super) package_root: Option<String>,
-    pub(super) origin: String,
-}
-
-pub(super) struct ImportlibPathResolution {
-    pub(super) origin: Option<String>,
-    pub(super) is_package: bool,
-    pub(super) submodule_search_locations: Option<Vec<String>>,
-    pub(super) loader_kind: String,
 }
 
 pub(super) struct ImportlibSpecFromFileLocationPayload {
@@ -201,91 +185,6 @@ pub(super) fn zip_archive_has_prefix(path: &str, prefix: &str) -> bool {
     false
 }
 
-#[derive(Default)]
-#[cfg(feature = "stdlib_archive")]
-pub(super) struct ZipArchiveIndex {
-    pub(super) entries: HashSet<String>,
-    pub(super) prefixes: HashSet<String>,
-}
-
-#[cfg(feature = "stdlib_archive")]
-pub(super) fn zip_archive_build_index(path: &str) -> Option<ZipArchiveIndex> {
-    let mut archive = zip_archive_open(path).ok()?;
-    let mut entries: HashSet<String> = HashSet::new();
-    let mut prefixes: HashSet<String> = HashSet::new();
-    for idx in 0..archive.len() {
-        let Ok(file) = archive.by_index(idx) else {
-            continue;
-        };
-        let Ok(name) = file.name() else {
-            continue;
-        };
-        let mut name = name.replace('\\', "/");
-        if name.is_empty() {
-            continue;
-        }
-        let is_dir_entry = name.ends_with('/');
-        name = name.trim_matches('/').to_string();
-        if name.is_empty() {
-            continue;
-        }
-        entries.insert(name.clone());
-        if is_dir_entry {
-            prefixes.insert(name.clone());
-        }
-        let mut cursor = name.as_str();
-        while let Some((parent, _)) = cursor.rsplit_once('/') {
-            if parent.is_empty() {
-                break;
-            }
-            prefixes.insert(parent.to_string());
-            cursor = parent;
-        }
-    }
-    Some(ZipArchiveIndex { entries, prefixes })
-}
-
-#[cfg(feature = "stdlib_archive")]
-pub(super) fn zip_archive_index_cached<'a>(
-    cache: &'a mut HashMap<String, Option<ZipArchiveIndex>>,
-    path: &str,
-) -> Option<&'a ZipArchiveIndex> {
-    cache
-        .entry(path.to_string())
-        .or_insert_with(|| zip_archive_build_index(path))
-        .as_ref()
-}
-
-#[cfg(feature = "stdlib_archive")]
-pub(super) fn zip_archive_entry_exists_cached(
-    cache: &mut HashMap<String, Option<ZipArchiveIndex>>,
-    path: &str,
-    entry: &str,
-) -> bool {
-    let normalized = entry.replace('\\', "/").trim_matches('/').to_string();
-    if normalized.is_empty() {
-        return false;
-    }
-    zip_archive_index_cached(cache, path)
-        .map(|index| index.entries.contains(&normalized))
-        .unwrap_or(false)
-}
-
-#[cfg(feature = "stdlib_archive")]
-pub(super) fn zip_archive_has_prefix_cached(
-    cache: &mut HashMap<String, Option<ZipArchiveIndex>>,
-    path: &str,
-    prefix: &str,
-) -> bool {
-    let normalized = prefix.replace('\\', "/").trim_matches('/').to_string();
-    if normalized.is_empty() {
-        return false;
-    }
-    zip_archive_index_cached(cache, path)
-        .map(|index| index.prefixes.contains(&normalized))
-        .unwrap_or(false)
-}
-
 #[cfg(feature = "stdlib_archive")]
 pub(super) fn zip_archive_read_entry(path: &str, entry: &str) -> Result<Vec<u8>, std::io::Error> {
     let mut archive = zip_archive_open(path)?;
@@ -295,32 +194,6 @@ pub(super) fn zip_archive_read_entry(path: &str, entry: &str) -> Result<Vec<u8>,
     let mut bytes: Vec<u8> = Vec::new();
     file.read_to_end(&mut bytes)?;
     Ok(bytes)
-}
-
-#[cfg(feature = "stdlib_archive")]
-pub(super) fn importlib_zip_source_exec_payload(
-    module_name: &str,
-    archive_path: &str,
-    inner_path: &str,
-    spec_is_package: bool,
-) -> Result<ImportlibZipSourceExecPayload, std::io::Error> {
-    let source_bytes = zip_archive_read_entry(archive_path, inner_path)?;
-    let source =
-        match crate::object::ops::decode_bytes_text("utf-8", "surrogateescape", &source_bytes) {
-            Ok((text, _encoding)) => text,
-            Err(_) => String::from_utf8_lossy(&source_bytes)
-                .into_owned()
-                .into_bytes(),
-        };
-    let origin = format!("{archive_path}/{inner_path}");
-    let resolution = source_loader_resolution(module_name, &origin, spec_is_package);
-    Ok(ImportlibZipSourceExecPayload {
-        source,
-        is_package: resolution.is_package,
-        module_package: resolution.module_package,
-        package_root: resolution.package_root,
-        origin,
-    })
 }
 
 // --- Stubs when stdlib_archive is disabled ---
@@ -336,50 +209,7 @@ pub(super) fn zip_archive_has_prefix(_path: &str, _prefix: &str) -> bool {
 }
 
 #[cfg(not(feature = "stdlib_archive"))]
-#[derive(Default)]
-pub(super) struct ZipArchiveIndex;
-
-#[cfg(not(feature = "stdlib_archive"))]
-pub(super) fn zip_archive_index_cached<'a>(
-    cache: &'a mut HashMap<String, Option<ZipArchiveIndex>>,
-    path: &str,
-) -> Option<&'a ZipArchiveIndex> {
-    cache.entry(path.to_string()).or_insert(None).as_ref()
-}
-
-#[cfg(not(feature = "stdlib_archive"))]
-pub(super) fn zip_archive_entry_exists_cached(
-    _cache: &mut HashMap<String, Option<ZipArchiveIndex>>,
-    _path: &str,
-    _entry: &str,
-) -> bool {
-    false
-}
-
-#[cfg(not(feature = "stdlib_archive"))]
-pub(super) fn zip_archive_has_prefix_cached(
-    _cache: &mut HashMap<String, Option<ZipArchiveIndex>>,
-    _path: &str,
-    _prefix: &str,
-) -> bool {
-    false
-}
-
-#[cfg(not(feature = "stdlib_archive"))]
 pub(super) fn zip_archive_read_entry(_path: &str, _entry: &str) -> Result<Vec<u8>, std::io::Error> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "zip archive support requires the stdlib_archive feature",
-    ))
-}
-
-#[cfg(not(feature = "stdlib_archive"))]
-pub(super) fn importlib_zip_source_exec_payload(
-    _module_name: &str,
-    _archive_path: &str,
-    _inner_path: &str,
-    _spec_is_package: bool,
-) -> Result<ImportlibZipSourceExecPayload, std::io::Error> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "zip archive support requires the stdlib_archive feature",
@@ -410,212 +240,6 @@ pub(super) fn importlib_cache_from_source(
     let head = head.trim_end_matches(|ch| ch == sep || (sep == '\\' && ch == '/'));
     let cache_dir = path_join_text(head.to_string(), "__pycache__", sep);
     path_join_text(cache_dir, &filename, sep)
-}
-
-pub(super) fn importlib_is_extension_filename(name: &str, module_name: &str) -> bool {
-    if !name.starts_with(module_name) {
-        return false;
-    }
-    let remainder = &name[module_name.len()..];
-    if !remainder.starts_with('.') {
-        return false;
-    }
-    if matches!(remainder, ".so" | ".pyd" | ".dll" | ".dylib") {
-        return true;
-    }
-    (remainder.starts_with(".cpython-") && remainder.ends_with(".so"))
-        || (remainder.starts_with(".abi") && remainder.ends_with(".so"))
-        || (remainder.starts_with(".cp") && remainder.ends_with(".pyd"))
-}
-
-pub(super) fn importlib_find_extension_module(base_dir: &str, module_name: &str) -> Option<String> {
-    let dir = if base_dir.is_empty() { "." } else { base_dir };
-    let read_dir = std::fs::read_dir(dir).ok()?;
-    for entry in read_dir.flatten() {
-        let file_name = entry.file_name().to_string_lossy().into_owned();
-        if !importlib_is_extension_filename(&file_name, module_name) {
-            continue;
-        }
-        let file_type = entry.file_type().ok()?;
-        if !file_type.is_file() {
-            continue;
-        }
-        return Some(entry.path().to_string_lossy().into_owned());
-    }
-    None
-}
-
-pub(super) fn importlib_find_in_path(
-    fullname: &str,
-    search_paths: &[String],
-    package_context: bool,
-) -> Option<ImportlibPathResolution> {
-    let sep = bootstrap_path_sep();
-    let parts_all: Vec<&str> = fullname.split('.').collect();
-    let parts: Vec<&str> = if package_context && parts_all.len() > 1 {
-        vec![parts_all[parts_all.len() - 1]]
-    } else {
-        parts_all
-    };
-    if parts.is_empty() {
-        return None;
-    }
-    let mut current_paths = search_paths.to_vec();
-    let mut zip_index_cache: HashMap<String, Option<ZipArchiveIndex>> = HashMap::new();
-    for (idx, part) in parts.iter().enumerate() {
-        let is_last = idx + 1 == parts.len();
-        let mut found_pkg = false;
-        let mut next_paths: Vec<String> = Vec::new();
-        let mut namespace_paths: Vec<String> = Vec::new();
-        let mut namespace_seen: HashSet<String> = HashSet::new();
-        for base in &current_paths {
-            if let Some((zip_archive, zip_prefix)) = split_zip_archive_path(base)
-                && zip_archive_index_cached(&mut zip_index_cache, &zip_archive).is_some()
-            {
-                let pkg_rel = zip_entry_join(&zip_prefix, part);
-                let init_entry = format!("{pkg_rel}/__init__.py");
-                if zip_archive_entry_exists_cached(&mut zip_index_cache, &zip_archive, &init_entry)
-                {
-                    if is_last {
-                        return Some(ImportlibPathResolution {
-                            origin: Some(format!("{zip_archive}/{init_entry}")),
-                            is_package: true,
-                            submodule_search_locations: Some(vec![format!(
-                                "{zip_archive}/{pkg_rel}"
-                            )]),
-                            loader_kind: "zip_source".to_string(),
-                        });
-                    }
-                    next_paths = vec![format!("{zip_archive}/{pkg_rel}")];
-                    found_pkg = true;
-                    break;
-                }
-                if zip_archive_has_prefix_cached(&mut zip_index_cache, &zip_archive, &pkg_rel) {
-                    append_unique_path_hashed(
-                        &mut namespace_paths,
-                        &mut namespace_seen,
-                        &format!("{zip_archive}/{pkg_rel}"),
-                    );
-                }
-                if is_last {
-                    let mod_entry = zip_entry_join(&zip_prefix, &format!("{part}.py"));
-                    if zip_archive_entry_exists_cached(
-                        &mut zip_index_cache,
-                        &zip_archive,
-                        &mod_entry,
-                    ) {
-                        return Some(ImportlibPathResolution {
-                            origin: Some(format!("{zip_archive}/{mod_entry}")),
-                            is_package: false,
-                            submodule_search_locations: None,
-                            loader_kind: "zip_source".to_string(),
-                        });
-                    }
-                }
-                continue;
-            }
-            let root = if base.is_empty() {
-                ".".to_string()
-            } else {
-                base.clone()
-            };
-            let pkg_dir = path_join_text(root.clone(), part, sep);
-            let init_file = path_join_text(pkg_dir.clone(), "__init__.py", sep);
-            if std::fs::metadata(&init_file)
-                .map(|metadata| metadata.is_file())
-                .unwrap_or(false)
-            {
-                if is_last {
-                    return Some(ImportlibPathResolution {
-                        origin: Some(init_file.clone()),
-                        is_package: true,
-                        submodule_search_locations: Some(vec![pkg_dir]),
-                        // Source specs derive cached paths lazily from the
-                        // current policy on their first property read.
-                        loader_kind: "source".to_string(),
-                    });
-                }
-                next_paths = vec![pkg_dir];
-                found_pkg = true;
-                break;
-            }
-            let init_pyc = path_join_text(pkg_dir.clone(), "__init__.pyc", sep);
-            if std::fs::metadata(&init_pyc)
-                .map(|metadata| metadata.is_file())
-                .unwrap_or(false)
-            {
-                if is_last {
-                    return Some(ImportlibPathResolution {
-                        origin: Some(init_pyc),
-                        is_package: true,
-                        submodule_search_locations: Some(vec![pkg_dir]),
-                        loader_kind: "bytecode".to_string(),
-                    });
-                }
-                next_paths = vec![pkg_dir];
-                found_pkg = true;
-                break;
-            }
-            if std::fs::metadata(&pkg_dir)
-                .map(|metadata| metadata.is_dir())
-                .unwrap_or(false)
-            {
-                append_unique_path_hashed(&mut namespace_paths, &mut namespace_seen, &pkg_dir);
-            }
-            if is_last {
-                let mod_file = path_join_text(root.clone(), &format!("{part}.py"), sep);
-                if std::fs::metadata(&mod_file)
-                    .map(|metadata| metadata.is_file())
-                    .unwrap_or(false)
-                {
-                    return Some(ImportlibPathResolution {
-                        origin: Some(mod_file.clone()),
-                        is_package: false,
-                        submodule_search_locations: None,
-                        loader_kind: "source".to_string(),
-                    });
-                }
-                if let Some(ext_file) = importlib_find_extension_module(base, part) {
-                    return Some(ImportlibPathResolution {
-                        origin: Some(ext_file),
-                        is_package: false,
-                        submodule_search_locations: None,
-                        loader_kind: "extension".to_string(),
-                    });
-                }
-                let bytecode_file = path_join_text(root, &format!("{part}.pyc"), sep);
-                if std::fs::metadata(&bytecode_file)
-                    .map(|metadata| metadata.is_file())
-                    .unwrap_or(false)
-                {
-                    return Some(ImportlibPathResolution {
-                        origin: Some(bytecode_file),
-                        is_package: false,
-                        submodule_search_locations: None,
-                        loader_kind: "bytecode".to_string(),
-                    });
-                }
-            }
-        }
-        if found_pkg {
-            current_paths = next_paths;
-            continue;
-        }
-        if !namespace_paths.is_empty() {
-            if is_last {
-                return Some(ImportlibPathResolution {
-                    origin: None,
-                    is_package: true,
-                    submodule_search_locations: Some(namespace_paths),
-                    loader_kind: "namespace".to_string(),
-                });
-            }
-            current_paths = namespace_paths;
-            continue;
-        }
-        return None;
-    }
-    None
 }
 
 pub(super) fn importlib_search_paths(
@@ -661,65 +285,6 @@ pub(super) fn importlib_bootstrap_payload(
         include_cwd: state.include_cwd,
         stdlib_root: state.stdlib_root,
     }
-}
-
-pub(super) fn importlib_namespace_paths(
-    _py: &PyToken<'_>,
-    package: &str,
-    search_paths: &[String],
-    module_file: Option<String>,
-) -> Vec<String> {
-    if package.is_empty() {
-        return Vec::new();
-    }
-    let sep = bootstrap_path_sep();
-    let mut resolved = importlib_search_paths(_py, search_paths, module_file.clone());
-    if !resolved.iter().any(|entry| entry.is_empty()) {
-        resolved.push(String::new());
-    }
-    let mut resolved_seen: HashSet<String> = resolved.iter().cloned().collect();
-    let state = sys_bootstrap_state_from_module_file(_py, module_file);
-    if !state.pwd.is_empty() {
-        append_unique_path_hashed(&mut resolved, &mut resolved_seen, &state.pwd);
-    }
-    let mut matches: Vec<String> = Vec::new();
-    let mut matches_seen: HashSet<String> = HashSet::new();
-    let mut zip_index_cache: HashMap<String, Option<ZipArchiveIndex>> = HashMap::new();
-    let parts: Vec<&str> = package.split('.').filter(|part| !part.is_empty()).collect();
-    if parts.is_empty() {
-        return matches;
-    }
-    for base in resolved {
-        if let Some((archive_path, zip_prefix)) = split_zip_archive_path(&base)
-            && zip_archive_index_cached(&mut zip_index_cache, &archive_path).is_some()
-        {
-            let mut rel = zip_prefix;
-            for part in &parts {
-                rel = zip_entry_join(&rel, part);
-            }
-            if zip_archive_has_prefix_cached(&mut zip_index_cache, &archive_path, &rel) {
-                append_unique_path_hashed(
-                    &mut matches,
-                    &mut matches_seen,
-                    &format!("{archive_path}/{rel}"),
-                );
-            }
-            continue;
-        }
-        let path = if base.is_empty() {
-            ".".to_string()
-        } else {
-            base
-        };
-        let path = path_join_many_text(path, &parts, sep);
-        if std::fs::metadata(&path)
-            .map(|metadata| metadata.is_dir())
-            .unwrap_or(false)
-        {
-            append_unique_path_hashed(&mut matches, &mut matches_seen, &path);
-        }
-    }
-    matches
 }
 
 pub(super) fn importlib_metadata_dist_paths(
@@ -976,20 +541,6 @@ pub(super) fn importlib_spec_from_file_location_payload(
         is_package,
         package_root,
     }
-}
-
-pub(super) fn importlib_best_effort_str(_py: &PyToken<'_>, value_bits: u64) -> String {
-    let text_bits = unsafe { call_callable1(_py, builtin_classes(_py).str, value_bits) };
-    if exception_pending(_py) {
-        clear_exception(_py);
-        return String::from("<object>");
-    }
-    let out =
-        string_obj_to_owned(obj_from_bits(text_bits)).unwrap_or_else(|| String::from("<object>"));
-    if !obj_from_bits(text_bits).is_none() {
-        dec_ref_bits(_py, text_bits);
-    }
-    out
 }
 
 pub(super) fn raise_importlib_io_error(_py: &PyToken<'_>, err: std::io::Error) -> u64 {

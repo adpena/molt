@@ -132,7 +132,8 @@ pub(crate) struct NativeBatchObjectJob {
 }
 
 impl NativeBatchObjectJob {
-    /// The worker reads this same envelope from stdin and preserved replay files.
+    /// The worker reads this same envelope from its parent's stream
+    /// (`stream_native_batch_job`) and from preserved replay files.
     pub(crate) fn encode(&self) -> io::Result<Vec<u8>> {
         rmp_serde::to_vec_named(self).map_err(io::Error::other)
     }

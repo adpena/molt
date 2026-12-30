@@ -752,11 +752,12 @@ crate::builtins::methods::native_method_table!(list_method_bits, publish_list_me
             fn_ref!(molt_list_count),
             2,
         )),
-        crate::NameId::Index => Some(builtin_func_bits(
+        crate::NameId::Index => Some(builtin_func_bits_with_defaults_tuple(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).list, crate::NameId::Index).with_text_signature("($self, value, start=0, stop=sys.maxsize, /)"),
             fn_ref!(molt_list_index_range),
             4,
+            &[crate::builtins::methods::missing_bits(_py), crate::builtins::methods::missing_bits(_py)],
         )),
         crate::NameId::Sort => Some(builtin_func_bits(
             _py,
@@ -924,11 +925,12 @@ crate::builtins::methods::native_method_table!(tuple_method_bits, publish_tuple_
                 fn_ref!(molt_tuple_count),
                 2,
             )),
-        crate::NameId::Index => Some(builtin_func_bits(
+        crate::NameId::Index => Some(builtin_func_bits_with_defaults_tuple(
                 _py,
             NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).tuple, crate::NameId::Index).with_text_signature("($self, value, start=0, stop=sys.maxsize, /)"),
                 fn_ref!(molt_tuple_index_range),
                 4,
+            &[crate::builtins::methods::missing_bits(_py), crate::builtins::methods::missing_bits(_py)],
             )),
             // Subclasses resolve these inherited slots through normal special
             // lookup. The builtin slot entries consume physical tuple storage;

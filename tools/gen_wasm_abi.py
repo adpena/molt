@@ -1397,8 +1397,8 @@ def render_class_signatures_runtime(signatures: list) -> str:
         "}\n\n"
     )
     lines.append(
-        "/// CPython's arity error for a cataloged class: `<name> expected at\n"
-        "/// least <min> argument[s], got <n>` or `at most <max> ...`.\n"
+        "/// CPython's arity error for a cataloged class: `range` and\n"
+        "/// `slice` count with `PyArg_UnpackTuple`.\n"
         "fn class_signature_error(py: &PyToken<'_>, signature: ClassSignatureId, count: usize) -> u64 {\n"
         "    let (name, min, max) = match signature {\n"
     )
@@ -1408,9 +1408,8 @@ def render_class_signatures_runtime(signatures: list) -> str:
         )
     lines.append(
         "    };\n"
-        '    let (bound, limit) = if count < min { ("least", min) } else { ("most", max) };\n'
-        '    let plural = if limit == 1 { "" } else { "s" };\n'
-        '    let message = format!("{name} expected at {bound} {limit} argument{plural}, got {count}");\n'
+        "    let message = molt_obj_model::argument_diagnostics::ArgumentDiagnostics::named(name)\n"
+        "        .positional_range(min, max, count);\n"
         "    raise_exception::<_>(py, BuiltinExc::TypeError, &message)\n"
         "}\n"
     )
@@ -1437,17 +1436,6 @@ def _python_builtin_global_callables(data: dict) -> list[dict]:
             spec.bind_kind, BuiltinBindingPolicy
         ):
             raise ValueError(f"builtin {python_name!r} has unknown binding policy")
-        if spec.bind_kind == BuiltinBindingPolicy.POSITIONAL_RANGE and (
-            spec.pos_or_kw_params
-            or spec.vararg
-            or spec.varkw
-            or spec.kwonly_params
-            or spec.kw_defaults
-            or len(spec.defaults) > len(spec.params)
-        ):
-            raise ValueError(
-                f"builtin {python_name!r} has invalid fixed positional metadata"
-            )
         if spec.bind_kind == BuiltinBindingPolicy.CLINIC_NAMED and (
             spec.vararg
             or spec.varkw
@@ -1522,7 +1510,6 @@ def _python_builtin_global_callables(data: dict) -> list[dict]:
                     for name, expr in zip(spec.kwonly_params, spec.kw_defaults)
                     if expr is not None
                 ],
-                "bind_kind": spec.bind_kind,
                 "runtime_cfg": import_entry.get("runtime_cfg"),
             }
         )
@@ -1796,7 +1783,6 @@ def render_runtime_callables_rs(data: dict) -> str:
             "    pub(crate) varkw: Option<&'static str>,\n",
             "    pub(crate) defaults: &'static [GeneratedBuiltinDefaultValue],\n",
             "    pub(crate) kw_defaults: &'static [(&'static str, GeneratedBuiltinDefaultValue)],\n",
-            "    pub(crate) bind_kind: Option<BuiltinBindingPolicy>,\n",
             "}\n\n",
             "#[rustfmt::skip]\n",
             "pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[\n",
@@ -1828,15 +1814,6 @@ def render_runtime_callables_rs(data: dict) -> str:
                 f"            varkw: {_rust_optional_str(entry['varkw'])},\n",
                 f"            defaults: {_rust_builtin_default_slice(entry['defaults'])},\n",
                 f"            kw_defaults: {_rust_builtin_kw_default_slice(entry['kw_defaults'])},\n",
-                "            bind_kind: "
-                + (
-                    "None"
-                    if entry["bind_kind"] is None
-                    else "Some(BuiltinBindingPolicy::"
-                    + entry["bind_kind"].name.title().replace("_", "")
-                    + ")"
-                )
-                + ",\n",
                 "        },\n",
             ]
         )

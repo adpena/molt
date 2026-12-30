@@ -375,7 +375,10 @@ pub(crate) extern "C" fn frame_locals_proxy_new(__context: u64, args: u64, kwarg
         }
         let &[frame] = call.values() else {
             let given = call.values().len();
-            let message = format!("FrameLocalsProxy expected 1 argument, got {given}");
+            let message = molt_obj_model::argument_diagnostics::ArgumentDiagnostics::named(
+                "FrameLocalsProxy",
+            )
+            .positional_range(1, 1, given);
             return raise_exception(py, BuiltinExc::TypeError, &message);
         };
         let slot = obj_from_bits(frame)
@@ -907,12 +910,8 @@ pub(crate) fn molt_frame_locals_proxy_pop_attached_body(
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
         let arity = |given| {
-            let (bound, plural) = if given == 0 {
-                ("least 1", "")
-            } else {
-                ("most 2", "s")
-            };
-            format!("pop expected at {bound} argument{plural}, got {given}")
+            molt_obj_model::argument_diagnostics::ArgumentDiagnostics::named("pop")
+                .positional_range(1, 2, given)
         };
         let Some((key, default)) = positional_args(py, "pop", args_bits, kwargs_bits, arity) else {
             return MoltObject::none().bits();

@@ -299,7 +299,7 @@ pub(crate) unsafe fn attr_lookup_ptr_with_mode(
                 mode,
                 |mode| match default {
                     class_lookup::DefaultGetattribute::Module => {
-                        module_attr_lookup(_py, obj_ptr, attr_bits)
+                        module_attr_lookup(_py, obj_ptr, attr_bits, mode)
                     }
                     class_lookup::DefaultGetattribute::GenericAlias => {
                         alias_attrs::alias_attr_lookup(_py, obj_ptr, attr_bits, mode)
@@ -1179,8 +1179,16 @@ pub(crate) unsafe fn molt_get_attr_generic_attached_body(
                 return MoltObject::none().bits();
             };
             let found = attr_lookup_ptr(_py, obj_ptr, attr_bits);
-            if let AttributeLookup::Missing = found {
-                raise_attribute_miss(_py, MoltObject::from_ptr(obj_ptr).bits(), attr_bits);
+            match found {
+                AttributeLookup::Found(_) => {}
+                AttributeLookup::Missing => {
+                    raise_attribute_miss(_py, MoltObject::from_ptr(obj_ptr).bits(), attr_bits);
+                }
+                AttributeLookup::Error => crate::builtins::attr::complete_read_error(
+                    _py,
+                    MoltObject::from_ptr(obj_ptr).bits(),
+                    attr_bits,
+                ),
             }
             dec_ref_bits(_py, attr_bits);
             match found {
@@ -1507,7 +1515,10 @@ pub(crate) fn get_attr_name_with_mode(
 ) -> Result<u64, ()> {
     match lookup_attribute_with_mode(_py, obj_bits, name_bits, mode) {
         AttributeLookup::Found(value) => Ok(value),
-        AttributeLookup::Error => Err(()),
+        AttributeLookup::Error => {
+            crate::builtins::attr::complete_read_error(_py, obj_bits, name_bits);
+            Err(())
+        }
         AttributeLookup::Missing => {
             unsafe { raise_attribute_miss(_py, obj_bits, name_bits) };
             Err(())

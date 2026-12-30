@@ -37,7 +37,15 @@ pub(crate) fn molt_module_getattribute_attached_body(
         {
             return crate::builtins::attr::raise_attr_name_type_error(py, name);
         }
-        match unsafe { crate::builtins::attr::module_attr_lookup(py, ptr, name).into_result() } {
+        match unsafe {
+            crate::builtins::attr::module_attr_lookup(
+                py,
+                ptr,
+                name,
+                crate::builtins::attr::AttributeLookupMode::Value,
+            )
+            .into_result()
+        } {
             Ok(Some(value)) => return value,
             Ok(None) => {}
             Err(()) => return MoltObject::none().bits(),

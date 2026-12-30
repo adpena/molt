@@ -1,5 +1,5 @@
 use crate::BuiltinExc;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,10 +18,10 @@ pub(crate) use molt_runtime_platform::env_support::{
     sys_platform_str,
 };
 pub(crate) use molt_runtime_platform::importlib_support::{
-    append_unique_path, append_unique_path_hashed, split_nonempty_paths,
+    append_unique_path_hashed, split_nonempty_paths,
 };
 use molt_runtime_platform::path_text::{
-    path_basename_text, path_dirname_text, path_join_many_text, path_join_text, path_normpath_text,
+    path_basename_text, path_dirname_text, path_join_text, path_normpath_text,
 };
 use molt_runtime_platform::uuid_support::{
     uuid_node, uuid_v1_bytes, uuid_v3_bytes, uuid_v4_bytes, uuid_v5_bytes,
@@ -810,26 +810,6 @@ pub(crate) fn getattr_optional_bits(
     crate::lookup_attribute(_py, target_bits, name_bits)
         .into_result()
         .map_err(|()| MoltObject::none().bits())
-}
-
-fn importlib_module_spec_is_package_bits(_py: &PyToken<'_>, module_bits: u64) -> Result<bool, u64> {
-    let spec_name = crate::NameId::DunderSpec.bits(_py);
-    let Some(spec_bits) = getattr_optional_bits(_py, module_bits, spec_name)? else {
-        return Ok(false);
-    };
-    let submodule_search_locations_name = crate::NameId::SubmoduleSearchLocations.bits(_py);
-    let locations_bits = getattr_optional_bits(_py, spec_bits, submodule_search_locations_name)?;
-    if !obj_from_bits(spec_bits).is_none() {
-        dec_ref_bits(_py, spec_bits);
-    }
-    let Some(locations_bits) = locations_bits else {
-        return Ok(false);
-    };
-    let is_package = !obj_from_bits(locations_bits).is_none();
-    if !obj_from_bits(locations_bits).is_none() {
-        dec_ref_bits(_py, locations_bits);
-    }
-    Ok(is_package)
 }
 
 fn traceback_exception_suppress_context_bits(
@@ -2478,10 +2458,6 @@ fn string_sequence_arg_from_bits(
 #[path = "platform_importlib_support.rs"]
 mod importlib_support;
 use importlib_support::*;
-
-#[path = "platform_importlib_resources/mod.rs"]
-mod importlib_resources;
-pub use importlib_resources::*;
 
 #[path = "platform_importlib_ffi.rs"]
 mod importlib_ffi;

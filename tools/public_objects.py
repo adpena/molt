@@ -199,6 +199,17 @@ def public_object_id(runtime: str) -> str:
     return "".join(word.title() for word in runtime.removeprefix("molt_").split("_"))
 
 
+def load_builtin_type_names(path: Path = DECLARATIONS) -> dict[str, str]:
+    """Runtime class field to the `tp_name` of its pinned C type."""
+    with path.open("rb") as source:
+        names = tomllib.load(source)["builtin_type"]
+    if len(set(names.values())) != len(names) or not all(
+        field.isidentifier() and isinstance(name, str) for field, name in names.items()
+    ):
+        raise ValueError("builtin_type maps each class field to one C type name")
+    return names
+
+
 DIFFERENTIALS = Path(__file__).resolve().parents[1] / "tests/differential"
 
 
@@ -234,8 +245,10 @@ def _pinned_class(runtime: str, row: dict[str, object]) -> PinnedClass | None:
 def load_public_objects(path: Path = DECLARATIONS) -> dict[str, PublicObjectIdentity]:
     with path.open("rb") as source:
         document = tomllib.load(source)
-    if set(document) != {"object"}:
-        raise ValueError("public objects declaration requires one object table")
+    if set(document) != {"object", "builtin_type"}:
+        raise ValueError(
+            "public objects declaration requires the object and builtin_type tables"
+        )
     identities = {}
     bindings = set()
     for runtime, row in document["object"].items():

@@ -285,21 +285,24 @@ pub(super) unsafe fn function_binding_shape(
         let fixed_builtin =
             crate::builtins::functions::native_callable::fixed_builtin_convention(func_ptr)
                 .is_some();
-        let mut full_binder = builtin_args::builtin_call_binding(py, func_ptr).is_some();
-        for name in [
+        let bind_kind = obj_from_bits(function_binding_meta(
+            py,
+            func_ptr,
             FunctionBindingField::BindKind,
+        ));
+        let policy = bind_kind.as_int().and_then(BuiltinBindingPolicy::from_abi);
+        // An exact positional call needs no keyword parser, and every other
+        // call reaches the binder.
+        let mut full_binder = policy != Some(BuiltinBindingPolicy::KeywordParser)
+            && builtin_args::builtin_call_binding(py, func_ptr).is_some();
+        full_binder |= !bind_kind.is_none()
+            && !fixed_builtin
+            && policy.is_none_or(BuiltinBindingPolicy::requires_custom_binding);
+        for name in [
             FunctionBindingField::Varargs,
             FunctionBindingField::VarKeywords,
         ] {
-            if name != FunctionBindingField::BindKind || !fixed_builtin {
-                let value = obj_from_bits(function_binding_meta(py, func_ptr, name));
-                full_binder |= !value.is_none()
-                    && (name != FunctionBindingField::BindKind
-                        || value
-                            .as_int()
-                            .and_then(BuiltinBindingPolicy::from_abi)
-                            .is_none_or(BuiltinBindingPolicy::requires_custom_binding));
-            }
+            full_binder |= !obj_from_bits(function_binding_meta(py, func_ptr, name)).is_none();
         }
         let kwonly = obj_from_bits(function_binding_meta(
             py,
@@ -397,8 +400,15 @@ pub(crate) unsafe fn function_raw_positional_call_needs_binding(
             return false;
         }
         // Wrong Python arity belongs to frame binding even without defaults.
-        // Native callables without a Python signature keep their own admission.
+        // So does the wrong count of a native method: the binder still knows
+        // whether the call supplied the receiver. Another native callable
+        // without a Python signature keeps its own admission.
         crate::builtins::functions::native_callable::fixed_builtin_convention(func_ptr).is_some()
+            || crate::builtins::functions::native_callable::NativeCallableKind::from_class(
+                _py,
+                object_class_bits(func_ptr),
+            )
+            .is_some_and(|kind| kind.is_descriptor())
             || positional_default_count(_py, func_ptr) != Some(0)
             || !obj_from_bits(function_binding_meta(
                 _py,
@@ -491,34 +501,19 @@ pub(super) unsafe fn call_function_with_arguments(
             Err(err) => return err,
         };
         if let Some(binding) = builtin_args::builtin_call_binding(_py, func_ptr) {
-            return binding.call(_py, func_bits, func_ptr, &view);
+            return binding.call(_py, func_bits, func_ptr, receiver_origin, &view);
         }
 
         let arg_names = match python_argument_names(_py, func_ptr) {
             Ok(Some(names)) => names,
             Ok(None) => {
-                // A fixed method descriptor takes its receiver and at most one
-                // argument.
-                // C-extension, specialized and Python named binders already had
-                // their opportunity; no argument packing is needed here.
-                if let Some(admitted) =
-                    crate::builtins::functions::native_callable::admit_native_fixed_method(
-                        _py,
-                        func_ptr,
-                        receiver_origin,
-                        view.pos,
-                        view.kw_names.len(),
-                    )
-                {
-                    return if admitted {
-                        call_function_obj_bound_vec(_py, func_bits, view.pos)
-                    } else {
-                        MoltObject::none().bits()
-                    };
-                }
-                if let Some(bound_args) =
-                    builtin_args::bind_positional_builtin_call(_py, func_bits, func_ptr, &view)
-                {
+                if let Some(bound_args) = builtin_args::bind_positional_builtin_call(
+                    _py,
+                    func_bits,
+                    func_ptr,
+                    receiver_origin,
+                    &view,
+                ) {
                     return call_function_obj_bound_vec(_py, func_bits, bound_args.as_ref());
                 }
                 if exception_pending(_py) {
@@ -688,9 +683,10 @@ unsafe fn clinic_refusal(
             keywords.push(name);
             values.push(value);
         }
-        let slots = vec![None; names.len()];
+        let count = names.len();
+        let slots = vec![None; count];
         let keywords = NativeKeywords::vector(&keywords, &values);
-        let bound = bind_named_slots(py, &label, given, keywords, &names, required, slots);
+        let bound = bind_named_slots(py, &label, given, keywords, &names, required, count, slots);
         drop(bound);
         exception_pending(py).then(|| MoltObject::none().bits())
     }
@@ -773,20 +769,28 @@ unsafe fn bind_python_frame<'a, 'py>(
             );
         }
 
-        let positional_range = obj_from_bits(function_binding_meta(
+        let policy = obj_from_bits(function_binding_meta(
             _py,
             func_ptr,
             FunctionBindingField::BindKind,
         ))
         .as_int()
-        .and_then(BuiltinBindingPolicy::from_abi)
-            == Some(BuiltinBindingPolicy::PositionalRange);
-        if positional_range
+        .and_then(BuiltinBindingPolicy::from_abi);
+        let positional_range = matches!(
+            policy,
+            Some(
+                BuiltinBindingPolicy::PositionalRange
+                    | BuiltinBindingPolicy::ParseStack
+                    | BuiltinBindingPolicy::UnpackTuple
+            )
+        );
+        if (positional_range || policy == Some(BuiltinBindingPolicy::Variadic))
             && (posonly != arg_names.len()
                 || !kwonly_names.is_empty()
-                || has_vararg
+                || has_vararg == positional_range
                 || has_varkw
-                || function_arity_usize(func_ptr) != Some(arg_names.len()))
+                || function_arity_usize(func_ptr)
+                    != Some(arg_names.len() + usize::from(has_vararg)))
         {
             return Err(raise_exception::<_>(
                 _py,
@@ -803,14 +807,13 @@ unsafe fn bind_python_frame<'a, 'py>(
         // Expansion and argument evaluation already completed. A native
         // function without a keyword parameter refuses keywords before it
         // looks at the number of arguments.
-        if native
-            && posonly == arg_names.len()
-            && !has_varkw
-            && kwonly_names
-                .iter()
-                .all(|&name| obj_from_bits(name).is_none())
-        {
-            crate::builtins::functions::native_callable::refuse_native_keywords(_py, func_ptr);
+        if native && posonly == arg_names.len() && !has_varkw && kwonly_names.is_empty() {
+            crate::builtins::functions::native_callable::raise_native_keywords(
+                _py,
+                func_ptr,
+                args.receiver_origin,
+                args.positional().first().copied(),
+            );
             return Err(MoltObject::none().bits());
         }
 
@@ -884,8 +887,6 @@ unsafe fn bind_python_frame<'a, 'py>(
                     .iter()
                     .copied()
                     .enumerate()
-                    // None marks a keyword that the target version lacks.
-                    .filter(|&(_, name)| !obj_from_bits(name).is_none())
                     .map(|(i, name)| (layout.keyword_only_slot(i), name)),
             );
             let mut matched = parameters
@@ -970,7 +971,6 @@ unsafe fn bind_python_frame<'a, 'py>(
                     .skip(posonly)
                     .chain(kwonly_names)
                     .copied()
-                    .filter(|&name| !obj_from_bits(name).is_none())
                     .collect();
                 let function = native_parser_name(_py, func_ptr);
                 let _: Option<()> = crate::builtins::native_arguments::unexpected_keyword(
@@ -1106,21 +1106,15 @@ unsafe fn bind_python_frame<'a, 'py>(
             if supplied < required || supplied > total_pos {
                 let name = string_obj_to_owned(obj_from_bits(function_name_bits(_py, func_ptr)))
                     .unwrap_or_else(|| "function".to_string());
-                let (qualifier, expected) = if required == total_pos {
-                    ("", total_pos)
-                } else if supplied < required {
-                    ("at least ", required)
-                } else {
-                    ("at most ", total_pos)
+                let diagnostics = molt_obj_model::argument_diagnostics::ArgumentDiagnostics {
+                    function: Some(&name),
                 };
-                let plural = if expected == 1 { "" } else { "s" };
-                return Err(raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    &format!(
-                        "{name} expected {qualifier}{expected} argument{plural}, got {supplied}"
-                    ),
-                ));
+                let message = if policy == Some(BuiltinBindingPolicy::ParseStack) {
+                    diagnostics.argument_count(required, total_pos, supplied)
+                } else {
+                    diagnostics.positional_range(required, total_pos, supplied)
+                };
+                return Err(raise_exception::<_>(_py, BuiltinExc::TypeError, &message));
             }
         }
         if supplied > total_pos && !has_vararg {

@@ -2131,16 +2131,28 @@ pub(crate) fn module_cache_publish(
                         return MoltObject::none().bits();
                     };
                     let argv_name = ExceptionValue::adopt(_py, argv_name);
-                    let exe_val =
-                        match module_attr_lookup(_py, sys_ptr, exe_name.bits()).into_result() {
-                            Ok(value) => value.map(|bits| ExceptionValue::adopt(_py, bits)),
-                            Err(()) => return MoltObject::none().bits(),
-                        };
-                    let argv_val =
-                        match module_attr_lookup(_py, sys_ptr, argv_name.bits()).into_result() {
-                            Ok(value) => value.map(|bits| ExceptionValue::adopt(_py, bits)),
-                            Err(()) => return MoltObject::none().bits(),
-                        };
+                    let exe_val = match module_attr_lookup(
+                        _py,
+                        sys_ptr,
+                        exe_name.bits(),
+                        crate::builtins::attr::AttributeLookupMode::Value,
+                    )
+                    .into_result()
+                    {
+                        Ok(value) => value.map(|bits| ExceptionValue::adopt(_py, bits)),
+                        Err(()) => return MoltObject::none().bits(),
+                    };
+                    let argv_val = match module_attr_lookup(
+                        _py,
+                        sys_ptr,
+                        argv_name.bits(),
+                        crate::builtins::attr::AttributeLookupMode::Value,
+                    )
+                    .into_result()
+                    {
+                        Ok(value) => value.map(|bits| ExceptionValue::adopt(_py, bits)),
+                        Err(()) => return MoltObject::none().bits(),
+                    };
                     drop(exe_name);
                     drop(argv_name);
                     let exe_desc = exe_val
@@ -2343,7 +2355,10 @@ pub(crate) fn molt_module_get_attr_attached_body(
                     .into_result()
                 {
                     Ok(value) => value,
-                    Err(()) => return MoltObject::none().bits(),
+                    Err(()) => {
+                        crate::builtins::attr::complete_read_error(_py, module_bits, attr_bits);
+                        return MoltObject::none().bits();
+                    }
                 };
             if let Some(val) = found {
                 if let Some((module_name, attr_name)) = traced_module_attr(module_ptr, attr_bits) {

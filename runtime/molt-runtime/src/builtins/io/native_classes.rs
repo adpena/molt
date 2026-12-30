@@ -357,11 +357,13 @@ pub(crate) extern "C" fn rw_pair_init(context: u64, args: u64, kwargs: u64) -> u
         let values = arguments.values();
         let given = values.len();
         let (&[reader, writer] | &[reader, writer, _]) = values else {
-            let bound = if given < 2 { "at least 2" } else { "at most 3" };
             return raise_exception(
                 py,
                 BuiltinExc::TypeError,
-                &format!("{label} expected {bound} arguments, got {given}"),
+                &molt_obj_model::argument_diagnostics::ArgumentDiagnostics {
+                    function: Some(label),
+                }
+                .positional_range(2, 3, given),
             );
         };
         let size = match values.get(2) {

@@ -76,3 +76,43 @@ print("asked", dynamic.asked)
 dynamic.asked.clear()
 show("lazy dynamic", lambda: dynamic_nope)
 print("asked", dynamic.asked)
+
+# A lazy import that names the child itself. Only a plain read raises the
+# import's error: an optional read and a from-import see a missing attribute.
+import lazy_import_missing_name_pkg as package
+
+lazy import colorsys.child as stdlib_child
+lazy import lazy_import_missing_name_pkg.child as package_child
+lazy import lazy_import_missing_name_pkg.broken as broken_child
+
+
+def from_stdlib():
+    from colorsys import child
+
+    return child
+
+
+def from_package():
+    from lazy_import_missing_name_pkg import child
+
+    return child
+
+
+for label, owner in (("child stdlib", colorsys), ("child package", package)):
+    print(label, hasattr(owner, "child"), getattr(owner, "child", "default"))
+    show(label, lambda: owner.child)
+    show(label, lambda: getattr(owner, "child"))
+    print(label, hasattr(owner, "child"))
+show("child from stdlib", from_stdlib)
+show("child from package", from_package)
+# The child exists and its own import fails: no read hides that error.
+show("broken hasattr", lambda: hasattr(package, "broken"))
+show("broken default", lambda: getattr(package, "broken", "default"))
+show("broken read", lambda: package.broken)
+
+# A module `__getattr__` answers before the import of an absent child raises.
+lazy import lazy_import_missing_name_pkg.dynamic.child as dynamic_child
+dynamic.asked.clear()
+print("dynamic", hasattr(dynamic, "child"), getattr(dynamic, "child", "default"))
+show("dynamic read", lambda: dynamic.child)
+print("asked", dynamic.asked)

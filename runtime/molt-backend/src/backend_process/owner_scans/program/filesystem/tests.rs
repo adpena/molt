@@ -46,7 +46,6 @@ fn unsealed(name: &str) -> SourceBinding {
             context: Some(name.into()),
             canonical_imports: true,
             native_class_preparation: false,
-            normal_none_intrinsics: molt_python_identity::Bits::EMPTY,
         },
     }
 }

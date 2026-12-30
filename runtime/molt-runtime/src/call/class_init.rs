@@ -666,7 +666,8 @@ pub(crate) unsafe fn call_builtin_type_if_needed(
                 if args.len() == 1 {
                     return Some(crate::molt_bool_builtin_attached_body(_py, args[0]));
                 }
-                let msg = format!("bool expected at most 1 argument, got {}", args.len());
+                let msg = molt_obj_model::argument_diagnostics::ArgumentDiagnostics::named("bool")
+                    .positional_range(0, 1, args.len());
                 return Some(raise_exception::<_>(_py, BuiltinExc::TypeError, &msg));
             }
             return Some(call_class_init_with_args(_py, call_ptr, args));

@@ -628,8 +628,6 @@ pub(crate) use crate::async_rt::{
 };
 pub use crate::builtins::abc::*;
 pub use crate::builtins::array_mod::*;
-#[cfg(feature = "stdlib_ast")]
-pub use crate::builtins::ast::*;
 pub use crate::builtins::ast_nodes::{molt_ast_is_abstract, molt_ast_node_types};
 pub use crate::builtins::atexit::*;
 pub(crate) use crate::builtins::attr::{

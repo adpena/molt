@@ -305,7 +305,6 @@ def test_micro_runtime_features_share_native_and_wasm_ladder() -> None:
     assert set(features) == set(native_features)
     assert "stdlib_tk" not in features
     assert "stdlib_net" not in features
-    assert "stdlib_ast" not in features
     assert "stdlib_unicode_names" not in features
     assert "stdlib_logging_ext" in features
     assert "stdlib_serial" not in features

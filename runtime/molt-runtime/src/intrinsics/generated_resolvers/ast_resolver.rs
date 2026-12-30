@@ -3,30 +3,8 @@
 #[cold]
 pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
     match symbol {
-        #[cfg(feature = "stdlib_ast")]
-        "molt_ast_parse" => Some(crate::molt_ast_parse as *const ()),
-        #[cfg(feature = "stdlib_ast")]
-        "molt_ast_walk" => Some(crate::molt_ast_walk as *const ()),
-        #[cfg(feature = "stdlib_ast")]
-        "molt_ast_get_docstring" => Some(crate::molt_ast_get_docstring as *const ()),
-        #[cfg(feature = "stdlib_ast")]
-        "molt_ast_iter_fields" => Some(crate::molt_ast_iter_fields as *const ()),
-        #[cfg(feature = "stdlib_ast")]
-        "molt_ast_iter_child_nodes" => Some(crate::molt_ast_iter_child_nodes as *const ()),
         "molt_ast_node_types" => Some(crate::molt_ast_node_types as *const ()),
         "molt_ast_is_abstract" => Some(crate::molt_ast_is_abstract as *const ()),
         _ => None,
     }
 }
-
-#[cfg(not(feature = "stdlib_ast"))]
-const _: () = {
-    use super::declared_absent::*;
-    #[allow(unused_imports)]
-    use crate::*;
-    let _ = molt_ast_parse;
-    let _ = molt_ast_walk;
-    let _ = molt_ast_get_docstring;
-    let _ = molt_ast_iter_fields;
-    let _ = molt_ast_iter_child_nodes;
-};

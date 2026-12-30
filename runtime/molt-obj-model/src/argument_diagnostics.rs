@@ -92,7 +92,22 @@ fn plural(count: usize) -> &'static str {
     if count == 1 { "" } else { "s" }
 }
 
-impl ArgumentDiagnostics<'_> {
+/// The bound that `given` breaks. No word: one count is allowed.
+fn broken_bound(required: usize, limit: usize, given: usize) -> (Option<&'static str>, usize) {
+    match given < required {
+        _ if required == limit => (None, limit),
+        true => (Some("at least"), required),
+        false => (Some("at most"), limit),
+    }
+}
+
+impl<'a> ArgumentDiagnostics<'a> {
+    pub fn named(function: &'a str) -> Self {
+        Self {
+            function: Some(function),
+        }
+    }
+
     fn subject(&self, unnamed: &str) -> String {
         match self.function {
             Some(function) => format!("{function}()"),
@@ -100,13 +115,29 @@ impl ArgumentDiagnostics<'_> {
         }
     }
 
+    /// A count check without a format, `_PyArg_CheckPositional` and
+    /// `PyArg_UnpackTuple`. It names the bare function.
+    pub fn positional_range(&self, required: usize, limit: usize, given: usize) -> String {
+        let (bound, count) = broken_bound(required, limit, given);
+        let bound = match bound {
+            Some(bound) => format!("{bound} "),
+            None => String::new(),
+        };
+        let plural = plural(count);
+        match self.function {
+            Some(function) => {
+                format!("{function} expected {bound}{count} argument{plural}, got {given}")
+            }
+            None => format!(
+                "unpacked tuple should have {bound}{count} element{plural}, but has {given}"
+            ),
+        }
+    }
+
     /// A tuple parse without keywords.
     pub fn argument_count(&self, required: usize, limit: usize, given: usize) -> String {
-        let (bound, count) = match given < required {
-            _ if required == limit => ("exactly", limit),
-            true => ("at least", required),
-            false => ("at most", limit),
-        };
+        let (bound, count) = broken_bound(required, limit, given);
+        let bound = bound.unwrap_or("exactly");
         let subject = self.subject("function");
         format!(
             "{subject} takes {bound} {count} argument{} ({given} given)",

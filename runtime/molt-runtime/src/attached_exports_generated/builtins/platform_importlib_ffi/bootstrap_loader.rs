@@ -99,28 +99,6 @@ pub unsafe extern "C" fn molt_importlib_extension_loader_payload(
         spec_is_package_bits,
     )
 }
-#[unsafe(export_name = "molt_importlib_zip_source_exec_payload__molt_context_a320e36140524824")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_importlib_zip_source_exec_payload(
-    __context: u64,
-    module_name_bits: u64,
-    archive_path_bits: u64,
-    inner_path_bits: u64,
-    spec_is_package_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_importlib_zip_source_exec_payload,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_importlib_zip_source_exec_payload_attached_body(
-        _py,
-        module_name_bits,
-        archive_path_bits,
-        inner_path_bits,
-        spec_is_package_bits,
-    )
-}
 #[unsafe(export_name = "molt_importlib_extension_loader_create_module__molt_context_a320e36140524824")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_importlib_extension_loader_create_module(
@@ -262,30 +240,6 @@ pub unsafe extern "C" fn molt_traceback_exception_suppress_context(
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_traceback_exception_suppress_context_attached_body(_py, value_bits)
-}
-#[unsafe(export_name = "molt_importlib_zip_archive_path__molt_context_a320e36140524824")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_importlib_zip_archive_path(__context: u64, path_bits: u64) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_importlib_zip_archive_path,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_importlib_zip_archive_path_attached_body(_py, path_bits)
-}
-#[unsafe(export_name = "molt_importlib_zip_read_entry__molt_context_a320e36140524824")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_importlib_zip_read_entry(
-    __context: u64,
-    archive_path_bits: u64,
-    inner_path_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_importlib_zip_read_entry,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_importlib_zip_read_entry_attached_body(_py, archive_path_bits, inner_path_bits)
 }
 #[unsafe(export_name = "molt_importlib_read_file__molt_context_a320e36140524824")]
 #[allow(clippy::missing_safety_doc)]

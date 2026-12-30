@@ -104,6 +104,15 @@ fn compile_native_batch_object_job(
     Ok(ContentIdentity::of_bytes(&output.bytes))
 }
 
+/// Stream `job` to a worker: its length, then its bytes. The stream stays open
+/// after them, because its end tells the worker that its parent is gone.
+#[cfg_attr(test, allow(dead_code))]
+pub(super) fn stream_native_batch_job(mut stream: impl io::Write, job: &[u8]) -> io::Result<()> {
+    stream.write_all(&(job.len() as u64).to_le_bytes())?;
+    stream.write_all(job)?;
+    stream.flush()
+}
+
 /// `--native-batch-job-file JOB`: JOB names a preserved replay file, or `-` for
 /// the job its parent streams on stdin.
 pub(crate) fn compile_native_batch_object_job_file(
@@ -111,25 +120,31 @@ pub(crate) fn compile_native_batch_object_job_file(
     output_path: &Path,
     resources: &crate::backend_process::BackendResources,
 ) -> io::Result<NativeWorkerOrigin> {
-    if job_path == Path::new("-") {
-        decode_compile_native_worker(
-            io::stdin().lock(),
-            output_path,
-            resources,
-            &resources.emission_scope,
-        )
+    let (job, input) = if job_path == Path::new("-") {
+        let decoded = {
+            use io::Read as _;
+            let mut stream = io::stdin().lock();
+            let mut length = [0; 8];
+            stream.read_exact(&mut length)?;
+            decode_native_worker_job(stream.take(u64::from_le_bytes(length)))?
+        };
+        crate::backend_process::client::end_with_parent()?;
+        decoded
     } else {
-        let file = molt_artifact_publish::open_regular_artifact(job_path)?;
-        decode_compile_native_worker(file, output_path, resources, &resources.emission_scope)
-    }
+        decode_native_worker_job(molt_artifact_publish::open_regular_artifact(job_path)?)?
+    };
+    compile_native_worker_job(
+        job,
+        input,
+        output_path,
+        resources,
+        &resources.emission_scope,
+    )
 }
 
-fn decode_compile_native_worker(
+fn decode_native_worker_job(
     reader: impl io::Read,
-    output_path: &Path,
-    resources: &crate::backend_process::BackendResources,
-    scope: &crate::backend_process::origin::EmissionScope,
-) -> io::Result<NativeWorkerOrigin> {
+) -> io::Result<(NativeBatchObjectJob, ContentIdentity)> {
     let mut reader = ContentReader::new(reader);
     // Decode owns the EOF check. Rejected suffixes never produce an origin.
     let job = NativeBatchObjectJob::decode(&mut reader).map_err(|err| {
@@ -138,7 +153,16 @@ fn decode_compile_native_worker(
             format!("invalid native batch object job: {err}"),
         )
     })?;
-    let input = reader.identity();
+    Ok((job, reader.identity()))
+}
+
+fn compile_native_worker_job(
+    job: NativeBatchObjectJob,
+    input: ContentIdentity,
+    output_path: &Path,
+    resources: &crate::backend_process::BackendResources,
+    scope: &crate::backend_process::origin::EmissionScope,
+) -> io::Result<NativeWorkerOrigin> {
     let output = compile_native_batch_object_job(job, output_path, resources)?;
     Ok(NativeWorkerOrigin {
         schema: "molt.native-worker-origin.v2".into(),
@@ -158,5 +182,6 @@ pub(crate) fn compile_native_batch_object_job_bytes(
 ) -> io::Result<NativeWorkerOrigin> {
     let mut resources = crate::backend_process::BackendResources::default();
     resources.environment = environment;
-    decode_compile_native_worker(job, output_path, &resources, scope)
+    let (job, input) = decode_native_worker_job(job)?;
+    compile_native_worker_job(job, input, output_path, &resources, scope)
 }

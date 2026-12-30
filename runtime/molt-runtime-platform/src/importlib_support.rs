@@ -2,16 +2,6 @@
 
 use std::collections::HashSet;
 
-pub fn append_unique_path(paths: &mut Vec<String>, entry: &str) {
-    if entry.is_empty() {
-        return;
-    }
-    if paths.iter().any(|existing| existing == entry) {
-        return;
-    }
-    paths.push(entry.to_string());
-}
-
 pub fn append_unique_path_hashed(paths: &mut Vec<String>, seen: &mut HashSet<String>, entry: &str) {
     if entry.is_empty() {
         return;
@@ -65,14 +55,6 @@ pub fn split_zip_archive_path(path: &str) -> Option<(String, String)> {
         .trim_matches('/')
         .to_string();
     Some((archive, remainder))
-}
-
-pub fn zip_entry_join(prefix: &str, rel: &str) -> String {
-    if prefix.is_empty() {
-        rel.to_string()
-    } else {
-        format!("{prefix}/{rel}")
-    }
 }
 
 pub fn importlib_metadata_normalize_name(name: &str) -> String {
@@ -279,13 +261,6 @@ mod tests {
 
     #[test]
     fn path_list_helpers_skip_empty_and_deduplicate() {
-        let mut paths = Vec::new();
-        append_unique_path(&mut paths, "");
-        append_unique_path(&mut paths, "alpha");
-        append_unique_path(&mut paths, "alpha");
-        append_unique_path(&mut paths, "beta");
-        assert_eq!(paths, vec![String::from("alpha"), String::from("beta")]);
-
         let mut hashed = Vec::new();
         let mut seen = HashSet::new();
         append_unique_path_hashed(&mut hashed, &mut seen, "alpha");

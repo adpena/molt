@@ -233,10 +233,10 @@ impl<'a, 'py> NativeArguments<'a, 'py> {
             return raise_exception(
                 py,
                 BuiltinExc::TypeError,
-                &format!(
-                    "{label} expected at most 1 argument, got {}",
-                    self.values().len(),
-                ),
+                &ArgumentDiagnostics {
+                    function: Some(label),
+                }
+                .positional_range(0, 1, self.values().len()),
             );
         }
         Some(
@@ -267,6 +267,7 @@ pub(crate) fn bind_named<'guard, const N: usize>(
         keywords,
         &parameters,
         required,
+        N,
         [None; N],
     )
 }
@@ -353,10 +354,11 @@ pub(crate) fn bind_named_slots<'guard, T: AsRef<[Option<u64>]> + AsMut<[Option<u
     keywords: NativeKeywords<'_>,
     names: &[u64],
     required: usize,
+    max_positional: usize,
     slots: T,
 ) -> Option<NamedBinding<'guard, T>> {
     let count = names.len();
-    if slots.as_ref().len() != count || required > count {
+    if slots.as_ref().len() != count || required > count || max_positional > count {
         return raise_exception(
             py,
             BuiltinExc::SystemError,
@@ -374,6 +376,19 @@ pub(crate) fn bind_named_slots<'guard, T: AsRef<[Option<u64>]> + AsMut<[Option<u
             &diagnostics.too_many(count, values.len(), given),
         );
     }
+    // Keyword-only parameters follow the first `max_positional`.
+    if values.len() > max_positional {
+        let limit = if max_positional > 0 && required < max_positional {
+            "at most"
+        } else {
+            "exactly"
+        };
+        return raise_exception(
+            py,
+            BuiltinExc::TypeError,
+            &diagnostics.positional_count(limit, max_positional, values.len()),
+        );
+    }
     // A required positional-only parameter (empty name) that no positional
     // argument fills: `_PyArg_UnpackKeywords` reports the positional count.
     let mut required_positional = 0;
@@ -388,7 +403,7 @@ pub(crate) fn bind_named_slots<'guard, T: AsRef<[Option<u64>]> + AsMut<[Option<u
             py,
             BuiltinExc::TypeError,
             &diagnostics.positional_count(
-                if required_positional < count {
+                if required_positional < max_positional {
                     "at least"
                 } else {
                     "exactly"
