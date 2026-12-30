@@ -728,10 +728,11 @@ def test_each_split_gate_requires_its_own_replay_host(
 def test_a_base_replay_carries_what_its_candidate_settled(tmp_path: Path) -> None:
     """Land71's base replayed 936 tests its candidate had passed: 245 s of 569 s.
 
-    The replay carries the nodes the candidate settled and its collection
-    decides from them whether it has to run. These are the nodes that must
-    not settle, and the proof that a settled list changes no run.
+    The replay carries the nodes the candidate settled, and its collection
+    decides from them which nodes run. These are the nodes that must not settle.
     """
+    from dataclasses import replace
+
     from tools import landing_verdicts as verdicts
     from tools.molt_dev_policy import FailureKind, SelectedGate
 
@@ -762,17 +763,29 @@ def test_a_base_replay_carries_what_its_candidate_settled(tmp_path: Path) -> Non
     green = units("green", [], [a, b, red], (skipped,))
     settled = verdicts.settled_nodes(green, gate, red={red})
     assert settled == {a, b}
-    # The base must collect exactly what the candidate reported, skips and
-    # red tests too. A file the change adds does not exist on the base.
+    # The base compares its collection with all that the candidate reported,
+    # skips and red tests too. A file the change adds does not exist on the base.
     known = verdicts.reported_nodes(green, gate)
     assert known == {a, b, red, skipped}
     assert not verdicts.reported_nodes(green, gate, added={"tests/test_x.py"})
-    # A failed gate needs the base's own failures, observed in a whole run.
-    assert not verdicts.settled_nodes(units("failing", [(b, None)], [a]), gate)
+    # A failed test stays open on the base. The passes beside it settle, and
+    # the report names it: one that the base does not collect hides nothing.
+    failing = units("failing", [(b, None)], [a])
+    assert verdicts.settled_nodes(failing, gate) == {a}
+    assert verdicts.reported_nodes(failing, gate) == {a, b}
+    # A failure that names no test leaves the whole gate to the base.
+    (stopped,) = failing
+    unnamed = replace(
+        stopped,
+        failures=frozenset(
+            replace(failure, kind=FailureKind.GATE) for failure in stopped.failures
+        ),
+    )
+    assert not verdicts.settled_nodes([unnamed], gate)
 
     (part,) = verdicts._base_parts(gate, tmp_path, 4, settled=settled, known=known)
     (whole,) = verdicts._base_parts(gate, tmp_path, 4)
-    # The lists travel with the replay and are no part of what it runs.
+    # The lists travel with the replay and are no part of its identity.
     restored = SelectedGate.from_record(part.record())
     assert restored.settled == (a, b) and restored.known == tuple(sorted(known))
     assert part == whole and part.record() != whole.record()
@@ -791,7 +804,7 @@ def test_a_base_replay_carries_what_its_candidate_settled(tmp_path: Path) -> Non
     # It reports the nodes it collected as not run.
     closed = tmp_path / "closed"
     closed.mkdir()
-    verdicts.record_settled(part, closed, 3, commit)
+    verdicts.record_settled(part, closed, 3, commit, part.known)
     (unit,) = verdicts.recorded_units(closed, commit)
     assert unit.gate == part and not unit.failures and not unit.passed_tests
     assert unit.skipped_tests == known
@@ -801,11 +814,11 @@ def test_a_base_replay_carries_what_its_candidate_settled(tmp_path: Path) -> Non
 def test_a_replay_that_carries_a_settled_list_still_refuses_a_lost_pass(
     pushed: tuple[Path, Path, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The settled list decides whether a base runs, never what its run proves.
+    """The settled list decides what a base runs, never what its run proves.
 
-    A base that ran and passed a test the candidate did not pass must still
-    stop the landing. A base that closed without a run records no failure
-    and no pass, and admits what a base with the same passes admits.
+    A base that passed a test the candidate did not pass, or only skipped,
+    must still stop the landing. A base that closed without a run records no
+    failure and no pass, and admits what a base with the same passes admits.
     """
     from tools import landing_verdicts as verdicts
     from tools.molt_dev import Git
@@ -827,10 +840,14 @@ def test_a_replay_that_carries_a_settled_list_still_refuses_a_lost_pass(
         lambda *_, missing_passes, **__: asked.append(missing_passes) or {},
     )
 
-    def compare(name: str, base_passed: list[str] | None) -> verdicts.Decision:
+    def compare(
+        name: str, base_passed: list[str] | None, skipped: tuple[str, ...] = ()
+    ) -> verdicts.Decision:
         after = tmp_path / name / "after"
         after.mkdir(parents=True)
-        verdicts._write_unit(gate, after, "gate-001", head, FailureKind.TEST, [], [a])
+        verdicts._write_unit(
+            gate, after, "gate-001", head, FailureKind.TEST, [], [a], skipped=skipped
+        )
         reported = list(verdicts.recorded_units(after, head))
         settled = verdicts.settled_nodes(reported, gate)
         (part,) = verdicts._base_parts(
@@ -840,14 +857,21 @@ def test_a_replay_that_carries_a_settled_list_still_refuses_a_lost_pass(
             settled=settled,
             known=verdicts.reported_nodes(reported, gate),
         )
-        assert part.settled == (a,) and part.known == (a,)
+        assert part.settled == (a,) and part.known == (a, *skipped)
         before = tmp_path / name / "before"
         before.mkdir()
         if base_passed is None:
-            verdicts.record_settled(part, before, 1, base)
+            verdicts.record_settled(part, before, 1, base, part.settled)
         else:
             verdicts._write_unit(
-                part, before, "gate-001", base, FailureKind.TEST, [], base_passed
+                part,
+                before,
+                "gate-001",
+                base,
+                FailureKind.TEST,
+                [],
+                base_passed,
+                skipped=sorted({a} - set(base_passed)),
             )
         prior = PrecheckResult(
             (part,),
@@ -878,6 +902,10 @@ def test_a_replay_that_carries_a_settled_list_still_refuses_a_lost_pass(
     assert not any(asked)
     lost = compare("lost", [a, b])
     assert lost.outcome is verdicts.Outcome.UNDECIDED and b in lost.detail
+    assert asked[-1] == {b}
+    # The change turned the pass into a skip, and the base ran that test alone.
+    hidden = compare("hidden", [b], (b,))
+    assert hidden.outcome is verdicts.Outcome.UNDECIDED and b in hidden.detail
     assert asked[-1] == {b}
 
 
@@ -1087,7 +1115,7 @@ def test_a_closed_base_answers_no_lost_pass_of_another_gate(
         gate(kept), repo, 1, settled=frozenset({kept}), known=frozenset({kept})
     )
     (tmp_path / "closed").mkdir()
-    verdicts.record_settled(part, tmp_path / "closed", 1, base)
+    verdicts.record_settled(part, tmp_path / "closed", 1, base, part.known)
     (closed,) = verdicts.recorded_units(tmp_path / "closed", base)
     assert closed.skipped_tests == {kept}
     assert not answers(closed)

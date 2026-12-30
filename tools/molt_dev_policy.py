@@ -224,12 +224,12 @@ class SelectedGate:
     # Only paired replays carry a grant. It is part of their cache key.
     pytest_grant: PytestGrant | None = None
     # Only a base replay carries these: the nodes its candidate gate passed,
-    # sorted. They decide whether the replay has to run, never what it runs,
-    # so they are no part of the gate's identity (landing_verdicts.settled_nodes).
+    # sorted. The base runs the nodes they leave open. They name what one
+    # candidate proved, so they are no part of the gate's identity
+    # (landing_verdicts.settled_nodes).
     settled: tuple[str, ...] = field(default=(), compare=False)
     # With them: every node that candidate gate reported, in files the base
-    # holds, sorted. A base that collects another set runs
-    # (landing_verdicts.reported_nodes).
+    # holds, sorted (landing_verdicts.reported_nodes).
     known: tuple[str, ...] = field(default=(), compare=False)
 
     def __post_init__(self) -> None:
