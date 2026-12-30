@@ -482,10 +482,40 @@ record can go stale.
 The receipt's `attempt` block records the number, the lease and each lost race
 with its base, new main and stage.
 
+**A try reads main without a shared write.** Git refuses the second of two
+fetches that move one remote-tracking ref. On 2026-12-30, 40 of 40 paired
+fetches in a scratch repository lost one side. So a try, its publication check
+and the pinned controller's launch call `Git.fetch_commit`. The remote names
+the commit, and a fetch with no destination brings its objects. It writes no
+ref and no `FETCH_HEAD`. `Git.fetch` still moves the shared ref for the queue
+and the lane commands. It holds `tracking-ref.lock` for that one Git command.
+A push also updates the ref. If that update fails, the push still succeeds.
+
+A lock-free try writes this state in the shared repository:
+
+| State | Owner and why two tries cannot collide | Ends when |
+| --- | --- | --- |
+| Git objects | Git. An object's name is its content. | Git's own collection finds them unreachable. |
+| The lane's branch, index and `HEAD` | The landing that holds the checkout lease. | The lane retires. |
+| Base worktree `...-base-N` and its record | The comparison that holds the slot's lock. | The comparison ends. The next holder of the slot retires an abandoned one. |
+| `landing-receipts/<tree>.<base>*.json` | Each write holds `landing-receipts.lock`. A publication holds it from its receipt's write until its push ends, so a landing of an equal tree cannot replace the receipt before the hook reads it. | 30 days, by the next receipt's writer. |
+| `gate-results/` | Atomic files under the gate's key. Two writers of one key each store a pass. The base slot checks its logs' digests, so a mixed write is a miss. | Not built for passes: HF-1310. A base slot is replaced in place. |
+| `landing-queue/results/` | One new file for each stop, never replaced. | 30 days, by the queue runner. |
+| `controllers/`, `checkout-provisioning/` | Published by rename, or under the input's own lock. | Their own retirement, which a user's shared lock refuses. |
+
+The evidence root is outside Git. Each farm run and each gate log has its own
+directory. Each precheck's executor record has its own name, because two
+landings can replay one base at once and the executor reads its record back.
+`disk_guard.py` retires them.
+
 **What it gains.** In the seven days to 2026-12-30, fast tries on record ran
 37.3 h. Failed tries took 15.5 h of it and pushed tries 19.6 h. Another landing
 no longer waits behind a try that lands nothing. Behind a try that lands, it
 gains nothing.
+
+**A second try can wait for the farm.** Two tries can need one worker. The
+second then waits in the farm queue under the rule above, for at most 10,800 s.
+That wait does not spend its run budget, and it holds no integration lock.
 
 **What stays open.** A landing carries its finished gates to a new main only
 when that main needs no comparison. `needs_comparison` is true for each main
@@ -493,6 +523,15 @@ that is not itself last green, so the winner of a race always leaves the loser
 a full comparison, on a green main too. To carry the gates that the move
 cannot affect onto a main without a verdict would change admission. The owner
 has not decided it.
+
+A carry is a proof only if the gate's key (`gate_result_cache`) is equal on
+both merged trees and that key names every input the gate reads.
+Root-tree keys (static and unknown gates) are complete for the tree, but any move changes them.
+Pytest and changed-crate keys are narrower. They are not proofs yet: a child
+process can read an undeclared file, and nothing refuses it (HF-1310).
+Today's carry judges by shared test files and Cargo reach. It compares no keys.
+A red main also needs the new main's own result for each failed gate. An equal
+key on both mains could carry that result too. Otherwise the base runs again.
 
 The owner alone may authorize one fundamental compiler fix after an ordinary
 comparison meets the stated refusal condition. Use `land --fast --owner-approval HF-ID`
