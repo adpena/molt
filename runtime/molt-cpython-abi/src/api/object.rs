@@ -3063,7 +3063,7 @@ pub(crate) unsafe fn runtime_call_authority(
             && !std::ptr::eq(physical, &raw mut crate::abi_types::PyCMethod_Type);
     }
     type_constructor
-        && unsafe { crate::abi_types::call_maker(callable.cast()) }
+        && unsafe { crate::abi_types::instance_maker(callable.cast()) }
             != crate::abi_types::InstanceMaker::Native
         && GLOBAL_BRIDGE.observed_handle_for_pyobj(callable).is_some()
 }

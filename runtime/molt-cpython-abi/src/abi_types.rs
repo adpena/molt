@@ -1659,7 +1659,6 @@ pub(crate) unsafe fn initialize_static_type_storage() {
             if let Some((new, _)) = slots.new {
                 (*tp).tp_new = Some(new);
             }
-            record_instance_maker(tp);
             if slots.init.is_some() {
                 (*tp).tp_init = slots.init;
             }
@@ -1841,7 +1840,8 @@ static_types! {
     Py_GenericAliasType: Runtime(Refuses);
 }
 
-/// Who makes the instances of `tp`, from its live `tp_new`.
+/// Who makes the instances of `tp`, from its live `tp_new`. A class call from C
+/// asks this once: one pass over the rows of `static_types!`, without a lock.
 ///
 /// # Safety
 /// `tp` is a live type.
@@ -1859,35 +1859,6 @@ pub unsafe fn instance_maker(tp: *mut PyTypeObject) -> InstanceMaker {
             subtype,
         }),
         None => InstanceMaker::Native,
-    }
-}
-
-/// Record in the type whether its `tp_new` is an adapter, for `call_maker`.
-/// The record is `tp_versions_used`. CPython counts version tags there. Molt
-/// does not limit the tags of a type, so the word is free.
-///
-/// # Safety
-/// `tp` is a live type that no other thread reads yet.
-pub(crate) unsafe fn record_instance_maker(tp: *mut PyTypeObject) {
-    unsafe {
-        (*tp).tp_versions_used = u16::from(matches!(instance_maker(tp), InstanceMaker::Runtime(_)));
-    }
-}
-
-/// `instance_maker` for a class call. A type with a constructor in C pays one
-/// field read. C code can write `tp_new` after `PyType_Ready`, so the slot
-/// confirms a set record. An adapter written that late has a clear record. The
-/// call then runs the adapter, which itself reaches the runtime class.
-///
-/// # Safety
-/// `tp` is a live type.
-pub(crate) unsafe fn call_maker(tp: *mut PyTypeObject) -> InstanceMaker {
-    unsafe {
-        if (*tp).tp_new.is_some() && (*tp).tp_versions_used == 0 {
-            InstanceMaker::Native
-        } else {
-            instance_maker(tp)
-        }
     }
 }
 
