@@ -1331,7 +1331,7 @@ def test_compiler_runtime_partition_preserves_disjoint_test_and_tool_ownership()
         "async_rt::sockets::wait::tests::",
         "async_rt::sockets_net::tests::",
         "builtins::io::tests::physical_write_blocking_errno_preserves_target_public_domain",
-        "builtins::io::tests::text_tell_adopts_real_file_seek_error_without_treating_bad_fd_as_pipe",
+        "builtins::io::tests::tell_adopts_real_file_seek_error_without_treating_bad_fd_as_pipe",
         "builtins::io::tests::append_seek_failure_preserves_caller_fd_but_retires_opener_fd_and_accepts_pipe",
         "wasm_abi::",
         "async_rt::channels::",
