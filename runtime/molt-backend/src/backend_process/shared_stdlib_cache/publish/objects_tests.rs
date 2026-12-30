@@ -469,6 +469,78 @@ fn constituent_key_binds_actual_emitter_and_presence_gated_pass_inputs() {
     }
 }
 
+/// The production authority of a WASM request linked against `runtime`.
+fn admitted_cache(runtime: &str) -> NativeObjectCache {
+    let manifest = serde_json::json!({
+        "schema": "stdlib-manifest-v2-archive",
+        "artifact_kind": "archive",
+        "cache_key": "program",
+        "cache_variant": format!("profile=dev;wasm_runtime={runtime}"),
+        "compiler_fingerprint": "compiler-a",
+        "target_triple": null,
+    })
+    .to_string();
+    NativeObjectCache::for_archive(
+        &Default::default(),
+        &Default::default(),
+        &std::env::temp_dir().join("stdlib.a"),
+        Some("program"),
+        Some(&manifest),
+        None,
+    )
+    .unwrap()
+    .expect("a request with a manifest reuses objects")
+}
+
+#[test]
+fn a_changed_runtime_with_equal_entries_keeps_every_object_key() {
+    let (first, second) = (admitted_cache("pair-a"), admitted_cache("pair-b"));
+    let job = job();
+    assert_eq!(
+        first.input_key(&job).unwrap(),
+        second.input_key(&job).unwrap()
+    );
+    assert_eq!(
+        first.application_plan_key(&"plan").unwrap(),
+        second.application_plan_key(&"plan").unwrap()
+    );
+}
+
+#[test]
+fn a_changed_runtime_entry_set_changes_the_object_key() {
+    use molt_ir::backend_environment::{BackendEnv, NativeCodegenEnvironment};
+    let cache = admitted_cache("pair-a");
+    let key = |entries: &str| {
+        let mut job = job();
+        let digest = bytes_to_lower_hex(&Sha256::digest(entries));
+        job.codegen_environment = NativeCodegenEnvironment::from_lookup(|setting| {
+            Ok(
+                (setting == BackendEnv::MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256)
+                    .then(|| digest.clone()),
+            )
+        })
+        .unwrap();
+        cache.input_key(&job).unwrap()
+    };
+    assert_ne!(key("molt_add\nmolt_sub\n"), key("molt_add\n"));
+}
+
+#[test]
+fn another_executing_compiler_changes_the_object_key() {
+    let mut cache = admitted_cache("pair-a");
+    let job = job();
+    let key = cache.input_key(&job).unwrap();
+    let mut authority: serde_json::Value = serde_json::from_str(&cache.authority.manifest).unwrap();
+    let fields = authority.as_object_mut().unwrap();
+    let compiler = ["executing_backend_product", "executing_backend_sha256"]
+        .into_iter()
+        .find(|field| fields.contains_key(*field))
+        .expect("the authority names the executing compiler");
+    fields.insert(compiler.into(), serde_json::json!("another compiler"));
+    cache.authority = ObjectAuthority::from_manifest(&authority).unwrap();
+    assert_ne!(key, cache.input_key(&job).unwrap());
+}
+
 #[test]
 fn identical_constituent_publication_retains_original_worker_and_scope() {
     let cache = cache();

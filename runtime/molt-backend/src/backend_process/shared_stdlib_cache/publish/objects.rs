@@ -245,9 +245,14 @@ impl NativeObjectCache {
         }
         // The request manifest still owns its provenance and full program
         // scope at link admission. Constituent inputs bind the complete job
-        // and the verified code executing it. Unknown manifest fields remain
-        // part of the contract.
+        // and the verified code executing it. The job already carries what the
+        // cache variant names of its input: the codegen settings and the
+        // digest of the admitted runtime entries. The rest of the variant,
+        // such as the bytes of the runtime a WASM program links, never
+        // reaches a worker. Unknown manifest fields remain part of the
+        // contract.
         fields.remove("cache_key");
+        fields.remove("cache_variant");
         let executable = std::env::current_exe()?;
         let product = match resources.product.loaded() {
             Ok(product) => product,

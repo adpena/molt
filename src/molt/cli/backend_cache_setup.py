@@ -202,9 +202,8 @@ def _cached_stdlib_cache_key_material(
             pass
     # Small declarative metadata is projected from the live authority every
     # time; only the expensive complete-IR key computation is memoized. The
-    # backend keys each archive constituent by this manifest without its
-    # cache_key, so the manifest carries the object variant, never the
-    # program's.
+    # backend keys each archive constituent by its closed job and the executing
+    # compiler, so neither the cache_key nor the variant reaches an object key.
     manifest = _shared_stdlib_manifest(
         cache_key=cache_key,
         cache_variant=stdlib_object_variant,
@@ -268,8 +267,9 @@ def _build_cache_variant(
     exact `molt_*` symbol authority; a stale app object emitted against a
     different set can either miss required callables or reference absent ones.
 
-    ``runtime_wasm_codegen_digest`` binds every WASM cache tier to the physical
-    runtime pair whose memory and table addresses code generation consumed.
+    ``runtime_wasm_codegen_digest`` binds every whole-program WASM cache tier to
+    the physical runtime pair its link consumes. An object imports the runtime
+    by name, so the backend leaves this variant out of its object keys.
     It hashes both admitted members by role, not their publication receipt.
     Byte-identical republication can reuse app code only after fresh admission.
     Runtime source exclusion from the compiler fingerprint is not permission
@@ -490,9 +490,9 @@ def _prepare_backend_cache_setup(
         )
 
     # Whole-program artifacts bind the program context the backend reads (the
-    # entry module and the stdlib module set). Shared stdlib objects bind only
-    # what one self-contained object job reads, so an added import cannot
-    # invalidate the machine code of every unchanged stdlib unit.
+    # entry module and the stdlib module set). The archive manifest records the
+    # variant without that context. No object key binds either variant: the
+    # backend keys an object by its closed job and the executing compiler.
     cache_variant = variant(
         _backend_codegen_env_digest(is_wasm=is_wasm, env=backend_environment)
     )

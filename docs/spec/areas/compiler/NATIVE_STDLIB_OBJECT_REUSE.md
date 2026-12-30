@@ -53,16 +53,25 @@ There is no additional opcode classifier or guessed companion-symbol rule.
 
 The object input digest binds the complete named MessagePack job (including
 ordered FunctionIR, extern declarations, literal bits, profile and target) and
-the canonical versioned FunctionIR contract. It also binds every field of the
-admitted shared-stdlib compiler manifest except its whole-program `cache_key`.
-In particular the complete cache variant, exact profile, backend selection,
-runtime callable semantics and canonical codegen environment remain exact. The
+the canonical versioned FunctionIR contract. The job carries the native-worker
+settings (`NativeCodegenEnvironment`): backend selection, code generation
+controls and the SHA-256 of the admitted runtime entries. The digest also binds
+every field of the admitted shared-stdlib compiler manifest except two that name
+the whole program: `cache_key` and `cache_variant`. The
 compiler is named by the code that executes the job, not by how it was built
-(see "Executing compiler identity"). The manifest carries the object variant: the build configuration
-with the codegen environment projected to the native-worker roles a job reads
-(`native_object_environment_inputs`). The program context (entry module and
+(see "Executing compiler identity").
+
+The runtime's bytes are not an input. An object imports runtime entries by name
+through relocations. The compiler contains the layouts, constants and entry
+signatures that an object uses, so the executing compiler identity binds them.
+The admitted entry set is the one fact a job reads about the selected runtime.
+A runtime edit that keeps this set and the compiler therefore keeps every
+object, on the native and WASM routes. The program link still binds the exact
+runtime: `cache_variant` stays in every whole-program key.
+
+The program context (entry module and
 stdlib module set) only selects the functions of each job and never reaches the
-worker, so it stays out of the manifest; whole-program keys and the archive key
+worker, so it stays out of the object digest; whole-program keys and the archive key
 bind it. An import that leaves a constituent's closed job unchanged therefore
 keeps that object. Adding another retained body from the same source can change
 the batch and require recompilation, even when its existing bodies did not
