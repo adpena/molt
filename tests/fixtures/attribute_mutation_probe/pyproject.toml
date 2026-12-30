@@ -1,0 +1,27 @@
+[project]
+name = "attribute-mutation-probe"
+version = "0.0.0"
+requires-python = ">=3.12"
+
+[tool.molt.extension]
+module = "attribute_mutation_probe._native"
+sources = ["src/attribute_mutation_probe.c"]
+abi_tier = "cpython-abi"
+capabilities = []
+effects = ["write"]
+determinism = "deterministic"
+python_exports = [
+    "attribute_mutation_probe._native.Final",
+    "attribute_mutation_probe._native.Joined",
+    "attribute_mutation_probe._native.Meta",
+    "attribute_mutation_probe._native.Number",
+    "attribute_mutation_probe._native.Plain",
+    "attribute_mutation_probe._native.Probe",
+    "attribute_mutation_probe._native.Scaled",
+    "attribute_mutation_probe._native.Vector",
+    "attribute_mutation_probe._native.WithMeta",
+    "attribute_mutation_probe._native.field_intact",
+    "attribute_mutation_probe._native.fill_field",
+    "attribute_mutation_probe._native.managed_type",
+    "attribute_mutation_probe._native.widen",
+]

@@ -3262,6 +3262,23 @@ argv = ["python3", "tools/venv_exec.py", "python3", "-m", "pytest", "-q", "-k", 
 pytest = ["tests/test_finally_pending_observer_parity.py"]
 toolchains = ["python", "uv", "rustc", "cargo", "clang", "llvm-config", "ld.lld", "lld-link"]
 
+# The C-type subclass program has its own extension, so it has its own runtime
+# build and its own row. "native" in its `-k` would select the observer too.
+[[command]]
+id = "wasm.test.c-type-subclass-parity.native"
+cargo_native_units = { target = ["c", "c++"] }
+family = "wasm"
+cell = "linux-x86_64-py312-wasm-dev"
+tiers = ["pr", "main"]
+resource_class = "compiler-build-resource"
+timeout_budget = "integration"
+timeout_env = ["MOLT_CARGO_TIMEOUT", "MOLT_WASM_TEST_TIMEOUT_SEC"]
+cache_domain = "pytest"
+dependencies = ["wasm.build.native-backend"]
+argv = ["python3", "tools/venv_exec.py", "python3", "-m", "pytest", "-q", "-k", "subclass_of_c_type"]
+pytest = ["tests/test_finally_pending_observer_parity.py"]
+toolchains = ["python", "uv", "rustc", "cargo", "clang", "llvm-config", "ld.lld", "lld-link"]
+
 [[command]]
 id = "wasm.test.finally-pending-observer-parity.wasm"
 family = "wasm"

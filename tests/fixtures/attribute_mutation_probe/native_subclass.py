@@ -8,7 +8,7 @@ import pickle
 import weakref
 from collections.abc import Callable
 
-import attribute_mutation_probe as probe
+import attribute_mutation_probe._native as probe
 
 
 def outcome(action: Callable[[], object]) -> object:
@@ -187,13 +187,16 @@ for kind in (
     probe.managed_type(),
     type("Child", (probe.managed_type(),), {}),
 ):
-    grows = kind.__basicsize__ - kind.__base__.__basicsize__
-    print("layout", kind.__name__, grows, kind.__dictoffset__)
     wide = probe.widen(kind)()
     probe.fill_field(wide)
-    print("layout", getattr(wide, "__dict__", {}) == {}, probe.field_intact(wide))
+    print("layout", kind.__name__, getattr(wide, "__dict__", {}) == {})
+    print("layout", probe.field_intact(wide))
     wide.name = [1]
     print("layout", wide.name, probe.field_intact(wide))
+replaced = Open()
+replaced.old = 1
+replaced.__dict__ = {"new": 2}
+print("layout", replaced.new, hasattr(replaced, "old"), vars(replaced))
 
 
 # A variable-size base that the collector tracks.
@@ -203,10 +206,9 @@ class Vector(probe.Vector):
 
 vector = Vector(1, "two", [3])
 vector.own = vector
-print("vector", len(vector), list(vector), Vector.__itemsize__, Vector.__dictoffset__)
+print("vector", len(vector), list(vector), vector.own is vector)
 print("vector", outcome(lambda: vector.__reduce_ex__(2)))
 print("vector", outcome(lambda: type("Bad", (probe.Vector,), {"__slots__": ("x",)})))
-reference = weakref.ref(vector) if Vector.__weakrefoffset__ else None
 cycle = Vector([])
 cycle[0].append(cycle)
 ended = []
@@ -237,3 +239,60 @@ changed.__class__ = Other
 print("class", type(changed) is Other, changed.kept, isinstance(changed, Open))
 print("class", outcome(lambda: setattr(changed, "__class__", Default)))
 print("class", outcome(lambda: setattr(changed, "__class__", 1)))
+
+
+# The default text of an object names its type, and so do the errors.
+def text(value: object) -> tuple[str, bool]:
+    default = object.__repr__(value)
+    return default.partition(" at ")[0], repr(value) == default
+
+
+managed = probe.managed_type()
+print("name", text(probe.Plain()), text(Open()), text(managed()))
+managed.__module__ = "elsewhere"
+managed.__qualname__ = "Outer.Managed"
+print("name", text(managed()), managed)
+for value in (probe.Plain(), Open(), managed()):
+    kind = type(value)
+    print("name", kind.__name__, kind.__qualname__, kind.__module__)
+    print("name", outcome(lambda: len(value)), outcome(lambda: value + 1))
+
+
+# A class of these bases is right, or it is refused. It never exists with the
+# metaclass `type`.
+def right_metaclass(make: Callable[[], object]) -> bool:
+    try:
+        return type(make()) is probe.Meta
+    except TypeError:
+        return True
+
+
+def statement() -> object:
+    class Statement(probe.WithMeta):
+        pass
+
+    return Statement
+
+
+def keyword() -> object:
+    class Keyword(metaclass=probe.Meta):
+        pass
+
+    return Keyword
+
+
+print("metaclass", type(probe.WithMeta) is probe.Meta)
+print("metaclass", right_metaclass(lambda: type("Called", (probe.WithMeta,), {})))
+print("metaclass", right_metaclass(statement), right_metaclass(keyword))
+
+
+# A type without Py_TPFLAGS_BASETYPE is refused with this text, whatever its
+# storage. A C type over float that makes its own instances is a base.
+class Scaled(probe.Scaled):
+    pass
+
+
+print("base", outcome(lambda: type("Bad", (probe.Final,), {})))
+scaled = Scaled(1.5)
+scaled.own = 2
+print("base", type(scaled) is Scaled, isinstance(scaled, float), vars(scaled))

@@ -47,7 +47,7 @@ static PyMemberDef probe_members[] = {
 
 static PyTypeObject Probe_Type = {
     PyVarObject_HEAD_INIT(NULL, 0)
-    .tp_name = "attribute_mutation_probe.Probe",
+    .tp_name = "attribute_mutation_probe._native.Probe",
     .tp_basicsize = sizeof(Probe),
     .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
     .tp_new = probe_new,
@@ -96,7 +96,7 @@ static PyObject *slot_type(PyObject *module, PyObject *unused) {
         {Py_tp_getattro, PyObject_GenericGetAttr},
         {0, NULL}
     };
-    PyType_Spec spec = {"attribute_mutation_probe.NativeSlots", sizeof(PyObject), 0,
+    PyType_Spec spec = {"attribute_mutation_probe._native.NativeSlots", sizeof(PyObject), 0,
                         Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE, slots};
     return PyType_FromSpec(&spec);
 }
@@ -105,7 +105,7 @@ static PyObject *slot_type(PyObject *module, PyObject *unused) {
  * rule of a Python class over a C type reads. */
 static PyTypeObject Plain_Type = {
     PyVarObject_HEAD_INIT(NULL, 0)
-    .tp_name = "attribute_mutation_probe.Plain",
+    .tp_name = "attribute_mutation_probe._native.Plain",
     .tp_basicsize = sizeof(PyObject),
     .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
     .tp_new = PyType_GenericNew,
@@ -120,7 +120,7 @@ static PyNumberMethods number_methods = {.nb_add = number_add};
 
 static PyTypeObject Number_Type = {
     PyVarObject_HEAD_INIT(NULL, 0)
-    .tp_name = "attribute_mutation_probe.Number",
+    .tp_name = "attribute_mutation_probe._native.Number",
     .tp_basicsize = sizeof(PyObject),
     .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
     .tp_new = PyType_GenericNew,
@@ -142,7 +142,7 @@ static PySequenceMethods joined_methods = {
 
 static PyTypeObject Joined_Type = {
     PyVarObject_HEAD_INIT(NULL, 0)
-    .tp_name = "attribute_mutation_probe.Joined",
+    .tp_name = "attribute_mutation_probe._native.Joined",
     .tp_basicsize = sizeof(PyObject),
     .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
     .tp_new = PyType_GenericNew,
@@ -197,7 +197,7 @@ static PySequenceMethods vector_methods = {
 
 static PyTypeObject Vector_Type = {
     PyVarObject_HEAD_INIT(NULL, 0)
-    .tp_name = "attribute_mutation_probe.Vector",
+    .tp_name = "attribute_mutation_probe._native.Vector",
     .tp_basicsize = offsetof(Vector, items),
     .tp_itemsize = sizeof(PyObject *),
     .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
@@ -206,6 +206,45 @@ static PyTypeObject Vector_Type = {
     .tp_traverse = (traverseproc)vector_traverse,
     .tp_clear = (inquiry)vector_clear,
     .tp_as_sequence = &vector_methods,
+};
+
+/* A C metaclass and a base that it made. */
+static PyTypeObject Meta_Type = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "attribute_mutation_probe._native.Meta",
+    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+};
+
+static PyTypeObject WithMeta_Type = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "attribute_mutation_probe._native.WithMeta",
+    .tp_basicsize = sizeof(PyObject),
+    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_new = PyType_GenericNew,
+};
+
+/* A subtype of dict that allows no subclass. */
+static PyTypeObject Final_Type = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "attribute_mutation_probe._native.Final",
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+};
+
+/* A subtype of float that makes its own instances. */
+static PyObject *scaled_new(PyTypeObject *type, PyObject *args, PyObject *kwargs) {
+    double value;
+    if (!PyArg_ParseTuple(args, "d", &value)) return NULL;
+    PyFloatObject *self = (PyFloatObject *)type->tp_alloc(type, 0);
+    if (self) self->ob_fval = value;
+    return (PyObject *)self;
+}
+
+static PyTypeObject Scaled_Type = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "attribute_mutation_probe._native.Scaled",
+    .tp_basicsize = sizeof(PyFloatObject),
+    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_new = scaled_new,
 };
 
 /* A heap type whose instances keep `__dict__` before the head. */
@@ -243,7 +282,7 @@ static PyObject *managed_type(PyObject *module, PyObject *unused) {
         {Py_tp_dealloc, managed_dealloc},
         {0, NULL}
     };
-    PyType_Spec spec = {"attribute_mutation_probe.Managed", sizeof(PyObject), 0,
+    PyType_Spec spec = {"attribute_mutation_probe._native.Managed", sizeof(PyObject), 0,
                         Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC |
                             Py_TPFLAGS_MANAGED_DICT,
                         slots};
@@ -258,7 +297,7 @@ static PyObject *widen(PyObject *module, PyObject *base) {
     }
     PyType_Slot slots[] = {{0, NULL}};
     Py_ssize_t size = ((PyTypeObject *)base)->tp_basicsize + (Py_ssize_t)sizeof(void *);
-    PyType_Spec spec = {"attribute_mutation_probe.Wide", (int)size, 0,
+    PyType_Spec spec = {"attribute_mutation_probe._native.Wide", (int)size, 0,
                         Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE, slots};
     return PyType_FromSpecWithBases(&spec, base);
 }
@@ -358,15 +397,21 @@ static PyMethodDef methods[] = {
 };
 
 static struct PyModuleDef definition = {
-    PyModuleDef_HEAD_INIT, "attribute_mutation_probe", NULL, -1, methods
+    PyModuleDef_HEAD_INIT, "_native", NULL, -1, methods
 };
 
-PyMODINIT_FUNC PyInit_attribute_mutation_probe(void) {
+PyMODINIT_FUNC PyInit__native(void) {
     if (PyType_Ready(&Probe_Type) < 0) return NULL;
+    Meta_Type.tp_base = &PyType_Type;
+    Final_Type.tp_base = &PyDict_Type;
+    Scaled_Type.tp_base = &PyFloat_Type;
+    if (PyType_Ready(&Meta_Type) < 0) return NULL;
+    Py_SET_TYPE(&WithMeta_Type, &Meta_Type);
     PyObject *module = PyModule_Create(&definition);
     if (!module) return NULL;
     PyTypeObject *types[] = {&Probe_Type, &Plain_Type, &Number_Type, &Joined_Type,
-                             &Vector_Type};
+                             &Vector_Type, &Meta_Type, &WithMeta_Type, &Final_Type,
+                             &Scaled_Type};
     for (size_t index = 0; index < sizeof(types) / sizeof(types[0]); index++) {
         if (PyModule_AddType(module, types[index]) < 0) {
             Py_DECREF(module);
