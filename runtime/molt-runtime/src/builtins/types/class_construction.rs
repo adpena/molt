@@ -1420,8 +1420,9 @@ mod native_base_tests {
         }
     }
 
-    /// CPython 3.12.16 and 3.15.2 give each answer below for the same types, but
-    /// for the sizes of a class with `__dict__`: they keep it before the head.
+    /// CPython 3.12 to 3.15 agree for a class over `_random.Random` on the slot
+    /// bytes, the cleared weak reference and the conflict text. They differ on
+    /// the dictionary: they keep it before the head, so it adds no size.
     #[test]
     fn a_class_over_a_c_type_adds_slots_a_dictionary_and_weak_references() {
         let _transaction = crate::test_support::RuntimeTestTransaction::new();
