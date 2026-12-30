@@ -17,7 +17,7 @@
 # operation, ...) are still hand-written on both sides; HF-994 migrates them
 # here. A compile job is already a schema type (`CompileJobRequest`).
 
-version = 66
+version = 67
 
 [[enum]]
 name = "OpenNamespaceWrite"
