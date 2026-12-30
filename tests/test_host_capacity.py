@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import BinaryIO
 
@@ -737,6 +738,80 @@ def test_elastic_host_work_uses_the_available_fraction() -> None:
         cpus=6, memory_bytes=12 * _GIB_BYTES, available_bytes=4 * _GIB_BYTES
     )
     assert _share(host_capacity.admit(limited, flexible, held)) == (2, 4 * _GIB_BYTES)
+
+
+_KERNEL = replace(_BUDGET, enforcement=host_capacity.MemoryEnforcement.CGROUP)
+
+
+def test_kernel_held_grants_never_sum_past_the_budget() -> None:
+    """Each job's limit was all free memory, so two jobs could commit it twice."""
+    work = host_capacity.HostWorkClass
+    first = host_capacity.admit(_KERNEL, _demand(9), (), work=work.TRY_RUN)
+    assert isinstance(first, host_capacity.Lease)
+    # Half the CPUs hold half the memory, above the declared share.
+    assert first.limit_bytes == 50 * _GIB_BYTES
+    held = replace(first, cgroup="/lease-1")
+    second = host_capacity.admit(_KERNEL, _demand(9), (held,))
+    assert isinstance(second, host_capacity.Lease)
+    assert second.limit_bytes == 50 * _GIB_BYTES
+    both = (held, replace(second, cgroup="/lease-2"))
+    assert _KERNEL.free_memory(both) == 0
+    # The live sample still counts the unused part of a grant as free.
+    live = replace(_KERNEL, available_bytes=70 * _GIB_BYTES)
+    assert live.free_memory((held,)) == 20 * _GIB_BYTES
+    # A share above its part of the CPUs is the grant. The rest is too small.
+    wide = host_capacity.admit(_KERNEL, _demand(9, 9), ())
+    assert isinstance(wide, host_capacity.Lease)
+    assert wide.limit_bytes == 81 * _GIB_BYTES
+    wide = replace(wide, cgroup="/lease-3")
+    for peer in (wide, host_capacity.Lease(1, _GIB_BYTES, None, "older controller")):
+        assert isinstance(
+            host_capacity.admit(_KERNEL, _demand(1, 20), (peer,)),
+            host_capacity.Refusal,
+        )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="flock semantics per open description")
+def test_development_work_enters_beside_a_try_only_if_a_waiting_try_still_fits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A try and development work never shared a host, whatever its size."""
+    from molt.host_capacity import HostWorkClass, TryPlaceHold
+
+    monkeypatch.setattr(host_capacity.HostBudget, "observe", lambda: _BUDGET)
+    lock = tmp_path / "development.lock"
+    running = host_capacity.Lease(
+        9, 50 * _GIB_BYTES, 50 * _GIB_BYTES, "try", HostWorkClass.TRY_RUN
+    )
+    running = replace(running, cgroup=str(tmp_path / "lease"), arrival_ns=10)
+
+    def refusal() -> str | None:
+        with host_capacity.development_window(
+            tmp_path, HostWorkClass.DEVELOPMENT, 20 * _GIB_BYTES, _KERNEL.enforcement
+        ) as verdict:
+            return verdict
+
+    queue = lock.with_suffix(".queue")
+    grant = host_capacity._publish_grant(lock, running)
+    place = TryPlaceHold(tmp_path, 10, 90 * _GIB_BYTES)
+    tickets = []
+    try:
+        # The live try's own place keeps nothing beside its lease.
+        place.take()
+        assert refusal() is None
+        waits = host_capacity._claim(HostWorkClass.TRY_RUN, _demand(9, 5))
+        tickets.append(host_capacity._take_ticket(queue, 0, claim=waits))
+        assert "1 waiting tries" in (refusal() or "")
+        # The try passes older work that leaves it that room, or both wait.
+        older = host_capacity._claim(HostWorkClass.DEVELOPMENT, _demand(1))
+        tickets.append(host_capacity._take_ticket(queue, 0, arrival_ns=1, claim=older))
+        passes = host_capacity.try_passes(_KERNEL.enforcement, HostWorkClass.TRY_RUN)
+        assert host_capacity.preceding_ticket(queue, tickets[0][0]) == tickets[1][0]
+        assert host_capacity.preceding_ticket(queue, tickets[0][0], passes) is None
+    finally:
+        place.close()
+        for held in (*tickets, grant):
+            host_capacity._drop_ticket(*held)
 
 
 def test_live_memory_cannot_grant_even_one_worker_when_its_bytes_do_not_fit() -> None:

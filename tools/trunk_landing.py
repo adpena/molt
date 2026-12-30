@@ -32,6 +32,7 @@ from tools.import_file import bind_repository_imports  # noqa: E402
 
 bind_repository_imports(__file__)
 
+from molt.host_capacity import MemoryEnforcement  # noqa: E402
 from tools.cross_run import (  # noqa: E402
     ExecutionIdentity,
     SSH_CONNECT_TIMEOUT_S,
@@ -137,6 +138,7 @@ class FarmState:
     leases: tuple[Lease, ...] = ()
     used_bytes: int = 0
     integration_holder: str | None = None
+    enforcement: MemoryEnforcement = MemoryEnforcement.GUARD
 
     def budget(self) -> HostBudget:
         from molt.host_capacity import HostBudget, reserve_bytes
@@ -146,6 +148,7 @@ class FarmState:
             self.cpus,
             max(0, self.memory_bytes - reserve),
             max(0, self.available_bytes - reserve),
+            self.enforcement,
         )
 
     def fits_comparison(self, minimum: int) -> bool:
@@ -174,17 +177,9 @@ def farm_state(host: Host) -> FarmState:
     """One bounded round trip. Probe only the inventory locks and live tickets."""
     from tools import cross_run, trunk_loop
 
-    from molt.custody_layout import SCRATCH_DIRNAME
-    from molt.host_capacity import (
-        HOST_WORK_DIRNAME,
-        LANDING_LOCK,
-        Lease,
-        development_grants,
-    )
+    from molt.host_capacity import LANDING_LOCK, Lease, development_grants
 
-    if not host.custody_root:
-        raise ValueError(f"{host.name}: no farm custody root")
-    work = Path(host.custody_root) / SCRATCH_DIRNAME / HOST_WORK_DIRNAME
+    work = trunk_loop.farm_work_dir(host)
     grants = development_grants(work)
     locks = trunk_loop.worker_slot_locks(host)
     script = (
@@ -244,7 +239,16 @@ for f in "$grants"/*.grant; do
   (
     flock -n 9 && exit 0
     row=$(cat "${f%.grant}.json") || exit 1
-    echo "lease $row"
+    # molt.lease_cgroup.used_bytes, for a grant that the kernel holds.
+    group=$(printf %s "$row" | sed -n 's/.*"cgroup": "\\([^"]*\\)".*/\\1/p')
+    used=0
+    if test -n "$group"; then
+      used=$(cat "$group/memory.current" "$group/memory.stat" 2>/dev/null | awk '
+        NR == 1 {used = $1}
+        $1 == "inactive_file" || $1 == "active_file" || $1 == "slab_reclaimable" {used -= $2}
+        END {if (used < 0) used = 0; printf "%.0f", used}')
+    fi
+    echo "lease $used $row"
   ) 9<"$f" || test ! -e "$f"
 done
 """
@@ -259,9 +263,10 @@ done
     held = [row.split() for row in activity if row.startswith("busy ")]
     busy = tuple(int(row[1]) for row in held)
     leases = tuple(
-        Lease.from_grant(json.loads(row[6:]))
-        for row in activity
-        if row.startswith("lease ")
+        Lease.from_grant(json.loads(grant), int(used))
+        for _, used, grant in (
+            row.split(" ", 2) for row in activity if row.startswith("lease ")
+        )
     )
     integration = next(
         (
@@ -298,6 +303,7 @@ done
         leases,
         used,
         integration,
+        host.memory_enforcement,
     )
 
 
@@ -330,9 +336,11 @@ def placement_score(
         else None
     )
     # A service owns its workspace before the first gate publishes a lease.
-    # Do not pin a pair to a host whose other slot already excludes it.
+    # Do not pin a pair to a host whose other slot already excludes it. A
+    # kernel-held grant excludes no class.
     pressure = isinstance(grant, Refusal) or (
         not purpose.integration
+        and state.enforcement is MemoryEnforcement.GUARD
         and any(
             purpose.work_class.conflicts_with(peer.work_class if peer else None)
             for peer in state.holders
@@ -350,10 +358,11 @@ def placement_score(
     cpu_share = (cpu_load + 1000 * cpus) // state.cpus
     memory_share = 0
     if grant is not None and not isinstance(grant, Refusal):
-        assert grant.limit_bytes is not None and budget.memory_bytes
+        free = budget.free_memory(state.leases)
+        assert free is not None and budget.memory_bytes
         memory_share = (
             1000
-            * (budget.memory_bytes - grant.limit_bytes + grant.memory_bytes)
+            * (budget.memory_bytes - free + grant.memory_bytes)
             // budget.memory_bytes
         )
     return (
@@ -1496,6 +1505,7 @@ def execute(
     from tools.trunk_loop import TerminalStatus
     from molt.dx import RunContext, bind_repo_src_pythonpath
     from molt.host_capacity import HostWorkClass, QueuePlace
+    from molt.lease_cgroup import WorkerCgroup
 
     request = record["landing"]
     repo = Path(record["checkout"])
@@ -1652,6 +1662,9 @@ def execute(
                 integration=purpose.integration,
                 work_class=purpose.work_class,
                 place=place,
+                worker_cgroup=WorkerCgroup.current()
+                if trunk_loop.record_enforcement(record) is MemoryEnforcement.CGROUP
+                else None,
             )
             if place is not None:
                 runtime = replace(

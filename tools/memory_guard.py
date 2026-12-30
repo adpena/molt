@@ -205,6 +205,7 @@ from molt.windows_process_snapshot import (  # noqa: E402
     windows_process_handle_rss_kb as windows_process_handle_rss_kb,
     windows_process_handle_started_at_ns as windows_process_handle_started_at_ns,
 )
+from molt.lease_cgroup import GateCgroup  # noqa: E402
 from molt.process_spawn import (  # noqa: E402
     ProcessGroupKwargs,
     ProcessSpawnKwargs,
@@ -861,18 +862,23 @@ def _guarded_launch(
     env: Mapping[str, str] | None,
     *,
     child_rlimit_kb: int | None,
+    memory_cgroup: GateCgroup | None = None,
 ) -> GuardedLaunch:
     # Normalize a relative path-bearing executable against the parent cwd before
     # direct spawn path (POSIX rlimit, POSIX no-rlimit, or Windows Job custody)
     # so none of them mis-resolve it against the child's `cwd=`.
     command = _resolve_relative_executable(command)
     apply_limit = child_rss_limit_preexec(child_rlimit_kb)
-    if apply_limit is None:
+    if apply_limit is None and memory_cgroup is None:
         return GuardedLaunch(command=list(command), env=env)
     started_read_fd, started_write_fd = os.pipe()
 
     def apply_posix_limits() -> None:
-        apply_limit()
+        if memory_cgroup is not None:
+            # Before exec, so every descendant is inside.
+            memory_cgroup.enter()
+        if apply_limit is not None:
+            apply_limit()
         _write_child_started_fd(started_write_fd)
 
     return GuardedLaunch(
@@ -1110,8 +1116,12 @@ def run_guarded(
     cancellation_requested: Callable[[], bool] | None = None,
     closure_progress: Callable[[str], None] | None = None,
     no_output_timeout: float | None = None,
+    memory_cgroup: GateCgroup | None = None,
 ) -> GuardResult:
     """Run ``command`` under the guard's memory, deadline and closure custody.
+
+    The child runs inside ``memory_cgroup``, if any. A tree that the kernel
+    stopped there ends as the guard's own memory stop does.
 
     ``no_output_timeout`` ends a command whose captured stdout and stderr
     stop growing for that long, as CI runners end a silent job (CircleCI's
@@ -1405,6 +1415,7 @@ def run_guarded(
             else command,
             ProcessEnvironment(child_env),
             child_rlimit_kb=child_rlimit_kb,
+            memory_cgroup=memory_cgroup,
         )
         if dump_python_timeout:
             import resource
@@ -2704,6 +2715,22 @@ def run_guarded(
             if child_exit_usage.max_rss_kb > current_limits.max_process_rss_kb:
                 violation = rusage_peak
                 limit_at_violation = current_limits
+        if (
+            memory_cgroup is not None
+            and child_exited
+            and violation is None
+            and (stopped_bytes := memory_cgroup.memory_stop()) is not None
+        ):
+            violation = RssViolation(
+                pid=proc.pid,
+                rss_kb=stopped_bytes // 1024,
+                command="process tree stopped by the kernel at its lease's grant",
+                scope="process_tree",
+            )
+            limit_at_violation = last_limits
+            violation_trees = peak_trees
+            if peak_total is None or violation.rss_kb > peak_total.rss_kb:
+                peak_total = violation
 
         def captured_stream(
             capture: TextIO | BinaryIO | None, path: str | Path | None

@@ -34,6 +34,7 @@ from tools.driver_errors import EXIT_USAGE, CandidateFailure, DriverError  # noq
 
 if TYPE_CHECKING:
     from tools.cross_run import ExecutionIdentity
+    from molt.lease_cgroup import GateCgroup
     from tools.memory_guard_core.memory_limits import MemoryLease
     from tools.molt_dev import Git
     from tools.test_dependency_graph import (
@@ -446,6 +447,8 @@ class GateEnvironment:
     # The launch's place in its block's memory budget (`BlockMemoryLedger`):
     # its guard's kill limit, set by the executor for one gate launch.
     memory_lease: MemoryLease | None = field(default=None, compare=False)
+    # Where the kernel holds the launch to its lease's grant.
+    memory_cgroup: GateCgroup | None = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
         if self.python_root is None and self.managed:

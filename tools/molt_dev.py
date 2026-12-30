@@ -785,6 +785,7 @@ def run_captured_gate(
         label=f"gate {argv_head(cmd.split() if isinstance(cmd, str) else cmd)}",
         timeout=timeout,
         memory_lease=context.memory_lease,
+        memory_cgroup=context.memory_cgroup,
     )
     return GateOutcome(result)
 

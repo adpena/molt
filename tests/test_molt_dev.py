@@ -14947,12 +14947,12 @@ def test_a_failed_handover_keeps_the_result_of_the_finished_gate(
     taken: list[int] = []
 
     def full_disk(
-        queue: Path, rank: int, *, arrival_ns: int | None = None, cost_seconds: int = 0
+        queue: Path, rank: int, *, arrival_ns: int | None = None, claim: bytes = b""
     ) -> tuple[Path, BinaryIO]:
         taken.append(rank)
         if len(taken) > 1:
             raise OSError(errno.ENOSPC, "no space left on device")
-        return take(queue, rank, arrival_ns=arrival_ns, cost_seconds=cost_seconds)
+        return take(queue, rank, arrival_ns=arrival_ns, claim=claim)
 
     monkeypatch.delenv(host_capacity.HOST_WORK_HELD_ENV, raising=False)
     monkeypatch.setattr(host_capacity, "_take_ticket", full_disk)

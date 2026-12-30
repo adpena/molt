@@ -138,6 +138,27 @@ def adaptive_memory_budget(
     if available_gb is None:
         available_gb = _gb_from_bytes(capacity.available_bytes)
     accounted_rss_gb = max(0, accounted_rss_kb) / (1024 * 1024)
+    if capacity.kernel_held and (physical_gb, available_gb) == (
+        _gb_from_bytes(capacity.total_bytes),
+        _gb_from_bytes(capacity.available_bytes),
+    ):
+        # The kernel holds this tree to its lease's grant, and every other job
+        # to its own. The host's live memory limits nothing here.
+        limit = capacity.bounded_bytes[0]
+        assert limit is not None
+        total_gb = _below_hard_memory_cap(limit / 1024**3, DEFAULT_HARD_MAX_RSS_GB)
+        return AdaptiveMemoryBudget(
+            max_process_rss_gb=total_gb,
+            max_total_rss_gb=total_gb,
+            max_global_rss_gb=_below_hard_memory_cap(
+                DEFAULT_HARD_MAX_GLOBAL_RSS_GB, DEFAULT_HARD_MAX_GLOBAL_RSS_GB
+            ),
+            reserve_gb=0.0,
+            physical_gb=physical_gb,
+            available_gb=available_gb,
+            source="kernel-held grant",
+            accounted_rss_gb=accounted_rss_gb,
+        )
     if available_gb is not None and accounted_rss_gb > 0:
         available_gb += accounted_rss_gb
     if physical_gb is not None and available_gb is not None:

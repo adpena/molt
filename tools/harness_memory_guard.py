@@ -51,6 +51,7 @@ from molt.dx import (  # noqa: E402
 )
 from molt.cargo_execution_policy import cargo_subprocess_environment  # noqa: E402
 from molt.guard_scope import require_guard_stem  # noqa: E402
+from molt.lease_cgroup import GateCgroup  # noqa: E402
 from molt.memory_guard_paths import harness_guard_artifact_dir  # noqa: E402
 from molt.llvm_linker_roles import lexical_executable_path  # noqa: E402
 from molt import process_model as _process_model  # noqa: E402
@@ -1246,9 +1247,11 @@ def guarded_completed_process(
     running_summary_environ: Mapping[str, str] | None = None,
     sampling_scope: str = "global",
     memory_lease: memory_guard.MemoryLease | None = None,
+    memory_cgroup: GateCgroup | None = None,
 ) -> GuardedCompletedProcess:
     """``memory_lease`` replaces the limits from ``env``: the kill limit is the
-    lease's block budget, fixed, and its ledger decides a block overrun."""
+    lease's block budget, fixed, and its ledger decides a block overrun. The
+    child runs inside ``memory_cgroup``, where the kernel holds that limit."""
     requested_argv = tuple(command)
     command, env, no_output_timeout = _bound_git_transfer(
         command, cwd=cwd, env=env, capture_output=capture_output
@@ -1351,6 +1354,7 @@ def guarded_completed_process(
             running_summary_environ=running_summary_environ,
             running_summary_max_global_rss_kb=resolved_limits.max_global_rss_kb,
             no_output_timeout=no_output_timeout,
+            **({} if memory_cgroup is None else {"memory_cgroup": memory_cgroup}),
         )
     stderr: str | bytes = guarded.stderr or ("" if text else b"")
     incident_at = _utc_timestamp()

@@ -84,6 +84,7 @@ if TYPE_CHECKING:
         Lease,
         QueuePlace,
     )
+    from molt.lease_cgroup import LeaseCgroup, WorkerCgroup
     from tools.disk_guard import ReclaimResult
     from tools.proof_plan import ProofCommand, ToolchainPolicy
 
@@ -569,6 +570,10 @@ class GateRuntime:
     cancel_reason: CancelReason | None = None
     deferred: tuple[Deferred, ...] = ()
     host_lease: Lease | None = None
+    # Where the kernel holds this run's gates to ``host_lease``, and the farm
+    # worker's own cgroup, which each lease is made in.
+    lease_cgroup: LeaseCgroup | None = None
+    worker_cgroup: WorkerCgroup | None = None
     work_class: HostWorkClass | None = None
     observations: Mapping[SelectedGate, GateObservation] = field(default_factory=dict)
     try_run: TryRunClock | None = None
@@ -739,6 +744,9 @@ def _run_gate_workspace(
     from molt.default_paths import run_workspace
     from molt.dx import SCRATCH_STORAGE_ENV
 
+    if runtime.lease_cgroup is not None:
+        # Each launch gets a new leaf: the kernel's record of a stop is its own.
+        environment = replace(environment, memory_cgroup=runtime.lease_cgroup.gate())
     owner = run_workspace(environment.environment)
     if owner is None:
         return runtime.run_captured_gate(
@@ -2053,6 +2061,7 @@ def _run_heavy_batches(
             ),
             on_wait=lambda holder: runtime.report_phase(TryPhase.WAITING, holder),
             place=place,
+            custody=runtime.worker_cgroup,
         ) as admission:
             runtime.report_phase(TryPhase.RUNNING, "")
             if try_run is not None and admission.waited_seconds >= 1:
@@ -2061,7 +2070,9 @@ def _run_heavy_batches(
                     f"{admission.waited_seconds:.0f} s"
                 )
             admitted = replace(
-                runtime, host_lease=admission.lease or runtime.host_lease
+                runtime,
+                host_lease=admission.lease or runtime.host_lease,
+                lease_cgroup=admission.cgroup or runtime.lease_cgroup,
             )
             check_wait()
             remaining = batch
@@ -3274,8 +3285,9 @@ def _run_executor_block(
     from molt import host_capacity
 
     # The lease's share admits and sizes the block's gates; its limit, the
-    # memory free when it was admitted, is each gate's kill limit, fixed for
-    # the lease (memory_limits.BlockMemoryLedger). An integration block holds
+    # grant, is each gate's kill limit, fixed for the lease. The block ledger
+    # (memory_limits.BlockMemoryLedger) picks the gate to stop. On a farm host
+    # with cgroups the kernel holds the grant too. An integration block holds
     # the whole class: this one sample is its admission.
     if lease is None:
         memory_budget = limit = proof_executor.execution_memory_budget(os.environ)

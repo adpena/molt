@@ -184,15 +184,15 @@ dies. Development work then takes its turn. The place has three parts:
 | Between | What keeps the place |
 | --- | --- |
 | Two batches of one arm | `host_capacity.QueuePlace`. The next batch queues with the first one's arrival time, before the preceding batch releases its grant. The arm's executor owns this part. |
-| Two arms on a Linux farm host | The landing holds a session there (`FarmHold`). It shares the lock of a live precheck service. Worker admission refuses development work under that lock and admits another try. |
+| Two arms on a Linux farm host | The landing holds a session there (`FarmHold`). On a host whose kernel holds each grant it holds the try's place: development work enters if the try's smallest demand still fits ([Kernel-held grants](host_capacity.md#kernel-held-grants-slice-5)). On a `guard` host it shares the lock of a live precheck service, and worker admission refuses development work under that lock. Both admit another try. |
 | Two arms on this host | The candidate's last batch reserves the replay's ticket. That replay runs before a farm host's. If no replay runs here, the ticket ends first. |
 
 Every run of a try records the arrival time of its first run, so the replay
 is ahead of all work that came later. The farm session starts when an arm is
 admitted. It ends while the next arm is queued, because the head of the queue
-must be able to run. Work that arrived a head start earlier than the try is
-that head. It goes first, also between the arms, and the try records that time
-as wait. A second try can run beside the first, but it passes no head: behind
+must be able to run. On a `guard` host, work that arrived a head start earlier
+than the try is that head. It goes first, also between the arms, and the try
+records that time as wait. On a `cgroup` host the try passes it. A second try can run beside the first, but it passes no head: behind
 an older development run it waits for the first try and then for that run.
 
 The place has the bound its try has: what is left of the run budget and of the
@@ -203,7 +203,8 @@ lock. A farm run goes on alone. The controller sent the seconds that were
 left, and the executor stops its gates there with
 `CancelReason.PLACE_BOUND`: an infrastructure receipt, no verdict. Before, only
 the service limit of 12 hours ended a fail-fast run. Until the end a waiter
-prints that it waits for `live service under trunk-worker.precheck.lock`. Then
+on a `guard` host prints that it waits for `live service under
+trunk-worker.precheck.lock`. On a `cgroup` host it names the waiting tries. Then
 it is admitted in queue order.
 
 An older controller's landing still has a place for one arm at most. If the

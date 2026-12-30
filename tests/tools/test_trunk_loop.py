@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 import zipfile
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -724,7 +725,8 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     assert not trunk_loop.FarmDemand(
         CargoTargetAccess.NONE, reclaim_bytes=0
     ).needs_admission(product)
-    admission = trunk_loop.WorkerAdmission(tmp_path / "work", 1, 1)
+    guard = host_capacity.MemoryEnforcement.GUARD
+    admission = trunk_loop.WorkerAdmission(tmp_path / "work", 1, 1, guard)
     landing, landing_handle = host_capacity._take_ticket(queue, 0, arrival_ns=40)
     for numbered in (True, False):
         with pytest.raises(FileLockTimeout, match="earlier ticket"):
@@ -1671,6 +1673,50 @@ def test_a_try_spends_its_budget_only_after_the_host_admits_it(
     ]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX farm host")
+def test_development_work_leaves_the_last_slot_to_a_living_try(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Work that holds every slot and waits for a try's room would stop both:
+    the try waits for a slot."""
+    from molt import host_capacity
+    from molt.file_locks import FileLockTimeout, _release_file_lock
+
+    kernel = host_capacity.MemoryEnforcement.CGROUP
+    budget = host_capacity.HostBudget(4, 4 << 30)
+    monkeypatch.setattr(host_capacity.HostBudget, "observe", lambda: budget)
+    monkeypatch.setattr(trunk_loop, "WORKER_SLOT_WAIT_S", 0)
+    admission = trunk_loop.WorkerAdmission(tmp_path / "work", 1, 1, kernel)
+    place = host_capacity.TryPlaceHold(admission.work_dir, 10, 1)
+
+    def slot(
+        purpose: cross_run.FarmPurpose, keep_room: Callable[[], None] | None = None
+    ) -> trunk_loop.WorkerSlot:
+        return trunk_loop._acquire_worker_slot(
+            tmp_path,
+            (tmp_path / "slot-0.lock",),
+            numbered=True,
+            purpose=purpose,
+            arrival_ns=20,
+            admission=admission,
+            keep_room=keep_room,
+        )
+
+    # A try with no free slot takes no room either.
+    product = slot(cross_run.FarmPurpose.EXEC)
+    with pytest.raises(FileLockTimeout):
+        slot(cross_run.FarmPurpose.PRECHECK, place.take)
+    assert not host_capacity.tries_live(admission.work_dir)
+    _release_file_lock(product.lock)
+    place.take()
+    try:
+        with pytest.raises(FileLockTimeout, match="kept for a try"):
+            slot(cross_run.FarmPurpose.EXEC)
+        _release_file_lock(slot(cross_run.FarmPurpose.PRECHECK).lock)
+    finally:
+        place.close()
+
+
 def test_a_serial_base_replay_keeps_its_trys_place_on_the_farm_host(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1679,7 +1725,9 @@ def test_a_serial_base_replay_keeps_its_trys_place_on_the_farm_host(
     events: list[str] = []
 
     class Hold:
-        def __init__(self, transport: SimpleNamespace, seconds: float) -> None:
+        def __init__(
+            self, transport: SimpleNamespace, seconds: float, _record: dict
+        ) -> None:
             assert 0 < seconds <= 5400 + trunk_loop.WORKER_SLOT_WAIT_S
             events.append(f"hold {transport.host.name}")
 
