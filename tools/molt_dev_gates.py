@@ -1437,6 +1437,8 @@ def gate_cost_key(argv: Sequence[str]) -> str:
 
 @dataclass(frozen=True, slots=True)
 class GateObservation:
+    # The most one independent job held: the whole tree's peak, except for a
+    # differential, whose history divides it by the jobs that shared it.
     peak_bytes: int
     cpus: int | None
     build_growth_bytes: int | None = None
@@ -1510,6 +1512,11 @@ def recorded_gate_history(
             peak = record.get("peak_rss_bytes")
             if type(peak) is not int or peak <= 0:
                 continue
+            # A later run may have fewer jobs, so the floor is one job's part.
+            # Every other command, and an older receipt, has one tree.
+            jobs = record.get("differential_jobs")
+            if type(jobs) is int and jobs > 1:
+                peak = math.ceil(peak / jobs)
             try:
                 profile = record.get("backend_cargo_profile")
                 profile = (
@@ -3441,6 +3448,10 @@ def _run_executor_block(
                 streams[0] if streams else None,
                 workers=worker_share,
             )
+            if command.gate.differential:
+                record["differential_jobs"] = int(
+                    environment.environment["MOLT_DIFF_MAX_JOBS"]
+                )
             if (
                 cargo_jobs is not None
                 and command.gate.cargo_target_access is not CargoTargetAccess.NONE

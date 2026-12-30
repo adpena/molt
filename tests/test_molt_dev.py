@@ -5802,6 +5802,38 @@ def test_a_cheap_failing_gate_runs_first_and_stops_the_expensive_ones(
         tmp_path.glob("stops.*.heavy.json")
     ).resources
     assert [key.rsplit("/", 1)[-1] for key, _ in demands] == ["grew.py"]
+
+    # The total of a five-job differential is no floor for one job: the gate
+    # must still shrink on a host with less free memory.
+    from tools.molt_dev_policy import LandingMode, changed_differential_gate
+
+    several = changed_differential_gate(
+        [f"tests/differential/basic/p{n}.py" for n in range(5)],
+        LandingMode.PRESUBMIT,
+    )
+    (tmp_path / "shared.gates.heavy.json").write_text(
+        json.dumps(
+            {
+                "commands": [
+                    {
+                        "argv": list(several.argv),
+                        "status": "success",
+                        "differential_jobs": 5,
+                        "peak_rss_bytes": 45 << 30,
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    (shared,) = molt_dev_gates.recorded_gate_history(
+        tmp_path.glob("shared.*.heavy.json")
+    ).resources.values()
+    assert shared.peak_bytes == 9 << 30
+    demand = molt_dev_gates._gate_work_demand(
+        several, tmp_path, 5, shared, starvation_read=True
+    )
+    assert demand.memory_for(1) == molt_dev_gates.NATIVE_SHARD_BYTES
     declared = list(enumerate((crate_tests, clippy, consumer, op_kinds), start=1))
     assert [
         g
