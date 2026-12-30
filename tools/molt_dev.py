@@ -1245,7 +1245,7 @@ def _write_queue_receipt(
     admission: Mapping[str, object] | None = None,
 ) -> dict:
     """Record proven gates. Only a completed selection authorizes publication."""
-    from tools.molt_dev_gates import display
+    from tools.molt_dev_gates import display, programs_passed_at_one_job
 
     common_dir = _git_common_directory(repo)
     if common_dir is None:
@@ -1256,8 +1256,9 @@ def _write_queue_receipt(
             phase="static" if gate.static else "batch",
             command=display(gate.command),
             seconds=elapsed.get(display(gate.command)),
-            log=logs.get(display(gate.command)),
+            log=(log := logs.get(display(gate.command))),
             backend_profile=gate.backend_profile,
+            passed_at_one_job=programs_passed_at_one_job(gate, log) if log else None,
         )
         for gate in gates
     ] + [dict(record) for record in carried]

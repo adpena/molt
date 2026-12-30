@@ -349,7 +349,7 @@ def _receipt_for(
     forced: dict[str, object] | None = None,
     attempt: Attempt | None = None,
 ) -> dict:
-    from tools.molt_dev_gates import display
+    from tools.molt_dev_gates import display, programs_passed_at_one_job
 
     if not failures and not all(item.unanswered for item in precheck.deferred):
         raise DriverError("cannot certify a landing with unplaced gates")
@@ -362,6 +362,7 @@ def _receipt_for(
             seconds=seconds.get(display(gate.command)),
             log=run.log(gate),
             backend_profile=gate.backend_profile,
+            passed_at_one_job=programs_passed_at_one_job(gate, run.log(gate)),
         )
         for run in precheck.runs
         for gate in run.gates
