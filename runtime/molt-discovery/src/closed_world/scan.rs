@@ -2319,7 +2319,7 @@ fn call_import_transfers(
         }];
     };
     // Relative requests require the caller's import-state transfer.
-    if bound.candidate_level(evaluation) != Some(CandidateLevel::Known(0)) {
+    if bound.candidate_level(evaluation) != Some(0) {
         return Vec::new();
     }
     // Level zero never consults package metadata. Even a live globals
@@ -3189,17 +3189,10 @@ impl Projector<'_, '_, '_> {
             _ => None,
         };
         let dunder = callable.behavior == ImportBehavior::Dunder;
-        // An unproven level can be zero, so the absolute files stay possible.
-        let (level, level_known) = match bound.candidate_level(self.evaluation)? {
-            CandidateLevel::Known(level) => (level, true),
-            CandidateLevel::Unproven => (0, false),
-        };
+        let level = bound.candidate_level(self.evaluation)?;
         let members = bound.fromlist(self.evaluation);
-        let complete = level_known
-            && !files_only
-            && !bound.requires_runtime_binding
-            && name.is_some()
-            && members.complete;
+        let complete =
+            !files_only && !bound.requires_runtime_binding && name.is_some() && members.complete;
         let globals = bound.role(ImportArgumentRole::Globals);
         let package = bound.role(ImportArgumentRole::Package);
         let mut request = ImportRequest {
@@ -3304,7 +3297,6 @@ impl Projector<'_, '_, '_> {
         // A dynamic fromlist admits both return shapes independently of
         // file retention. An uncertain name never publishes a binding.
         if let Some(name) = name
-            && level_known
             && level == 0
             && !name.is_empty()
             && !name.starts_with('.')
@@ -3342,13 +3334,6 @@ enum ImportOperand {
     Expanded,
 }
 
-/// The `level` of one import call.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CandidateLevel {
-    Known(u32),
-    Unproven,
-}
-
 /// A call's operands bound to their import roles.
 pub(crate) struct BoundImportCall {
     roles: Vec<(ImportArgumentRole, NodeId)>,
@@ -3382,18 +3367,15 @@ impl BoundImportCall {
     }
 
     /// An empty expansion witnesses the default level, but never proves it.
-    /// `None` is a level that every import refuses.
-    fn candidate_level(&self, evaluation: &mut ModuleEvaluation<'_>) -> Option<CandidateLevel> {
-        let level = match self.operand(ImportArgumentRole::Level) {
-            ImportOperand::Omitted | ImportOperand::Expanded => 0,
-            ImportOperand::Explicit(node) => match evaluation.value(node) {
-                None => return Some(CandidateLevel::Unproven),
-                Some(Scalar::Int(level)) => u32::try_from(level.as_i64()?).ok()?,
-                Some(Scalar::Bool(level)) => u32::from(level),
-                Some(_) => return None,
+    fn candidate_level(&self, evaluation: &mut ModuleEvaluation<'_>) -> Option<u32> {
+        match self.operand(ImportArgumentRole::Level) {
+            ImportOperand::Omitted | ImportOperand::Expanded => Some(0),
+            ImportOperand::Explicit(node) => match evaluation.value(node)? {
+                Scalar::Int(level) => u32::try_from(level.as_i64()?).ok(),
+                Scalar::Bool(level) => Some(u32::from(level)),
+                _ => None,
             },
-        };
-        Some(CandidateLevel::Known(level))
+        }
     }
 
     pub(crate) fn role(&self, role: ImportArgumentRole) -> Option<NodeId> {
