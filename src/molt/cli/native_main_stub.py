@@ -4,7 +4,11 @@ import json
 from pathlib import Path
 from typing import Sequence
 
-from molt._wasm_abi_generated import RUNTIME_EXECUTION_ABIS, compiled_execution_symbol
+from molt._wasm_abi_generated import (
+    MODULE_SOURCE_DIGESTS_SYMBOL,
+    RUNTIME_EXECUTION_ABIS,
+    compiled_execution_symbol,
+)
 from molt.capability_manifest import ResolvedRuntimePolicy
 from molt.cli.native_launch_abi_generated import NATIVE_LAUNCH_C_DECLARATIONS
 from molt.cli.native_launch_plan import NativeLaunchPlan
@@ -48,48 +52,28 @@ static void molt_set_capability_policy() {{
     )
 
 
-def _c_string_literal(text: str) -> str:
-    """The exact WTF-8 bytes of ``text``, Molt's string encoding, as a C string
-    literal; JSON escapes are not C (a non-BMP `\\u` pair is invalid C)."""
-    parts = []
-    for byte in text.encode("utf-8", "surrogatepass"):
-        if byte in b'"\\':
-            parts.append("\\" + chr(byte))
-        elif 0x20 <= byte < 0x7F and byte != ord("?"):  # `??x` could be a trigraph
-            parts.append(chr(byte))
-        else:
-            parts.append(f"\\{byte:03o}")
-    return '"' + "".join(parts) + '"'
-
-
-def _compiled_sources_snippets(compiled_source_paths: Sequence[str]) -> tuple[str, str]:
-    """Register the program's own source files with the runtime: tracebacks may
-    show their lines without the `fs.read` capability. The set is fixed before
-    the runtime starts, and no Python-reachable call can extend it."""
-    if not compiled_source_paths:
-        return "", "    molt_register_compiled_sources(NULL, 0);\n"
-    literals = ",\n    ".join(_c_string_literal(path) for path in compiled_source_paths)
-    snippet = (
-        f"static const char* const molt_compiled_sources[] = {{\n    {literals}\n}};\n"
+def _source_digests_snippet(source_digests: bytes) -> str:
+    """The digests of the program's source files as a C data object. They stay in
+    this stub, which is a link input of its own: another comment text gives other
+    digests, and it compiles no application code again."""
+    rows = "".join(
+        f"\n    {', '.join(map(str, source_digests[start : start + 16]))},"
+        for start in range(0, len(source_digests), 16)
     )
-    call = (
-        "    molt_register_compiled_sources(molt_compiled_sources, "
-        f"{len(compiled_source_paths)}ULL);\n"
-    )
-    return snippet, call
+    return f"static const unsigned char {MODULE_SOURCE_DIGESTS_SYMBOL}[] = {{{rows}\n}};\n"
 
 
 def _render_native_main_stub(
     *,
     resolved_capability_policy: ResolvedRuntimePolicy,
-    compiled_source_paths: Sequence[str] = (),
+    source_digests: bytes,
     runtime_module_roots: Sequence[Path] = (),
     image_generation_witnesses: Sequence[str] = (),
 ) -> str:
     """Render the program's ``NativeLaunchPlan`` as an AOT executable's C main."""
     plan = NativeLaunchPlan.for_program(
         resolved_capability_policy=resolved_capability_policy,
-        compiled_source_paths=compiled_source_paths,
+        source_digests=source_digests,
         runtime_module_roots=runtime_module_roots,
     )
     runtime_module_roots_literals = tuple(
@@ -216,14 +200,14 @@ extern unsigned long long molt_app_resolve_callable(const char* name, unsigned l
  * emits the registry (module identity, MODULE_INIT_TABLE function pointers,
  * sorted name table) into the application object as one relocated data
  * symbol, and its ready block: one writable zeroed word per row that the
- * runtime sets to a done module (bedrock section 13, IC2). Both MUST be
- * installed before molt_runtime_init() so module identity resolution and
+ * runtime sets to a done module (bedrock section 13, IC2). The source digests
+ * below belong to the same registry. All three MUST be installed before molt_runtime_init() so module identity resolution and
  * molt_module_ensure are in place before any import runs. */
 extern const unsigned char molt_module_registry_blob[];
 extern unsigned long long molt_module_ready[];
 /* MOLT_CAPABILITY_POLICY_SNIPPET */
 /* MOLT_RUNTIME_MODULE_ROOTS_SNIPPET */
-/* MOLT_COMPILED_SOURCES_SNIPPET */
+/* MOLT_SOURCE_DIGESTS_SNIPPET */
 
 /* The runtime reports an exception left pending by the entry (CPython's
  * PyErr_Print) and chooses the status; its exit runs teardown and exits. */
@@ -236,9 +220,9 @@ static int molt_finish() {
 int wmain(int argc, wchar_t** argv) {
     /* MOLT_CAPABILITY_POLICY_CALL */
     /* MOLT_RUNTIME_MODULE_ROOTS_CALL */
-    /* MOLT_COMPILED_SOURCES_CALL */
     molt_set_app_callable_resolver((unsigned long long)(void*)molt_app_resolve_callable);
-    molt_module_registry_install(molt_module_registry_blob, molt_module_ready);
+    molt_module_registry_install(
+        molt_module_registry_blob, molt_module_ready, molt_module_source_digests);
     molt_runtime_init();
     molt_runtime_ensure_gil();
     unsigned long long context = molt_attached_context();
@@ -252,9 +236,9 @@ int wmain(int argc, wchar_t** argv) {
 int main(int argc, char** argv) {
     /* MOLT_CAPABILITY_POLICY_CALL */
     /* MOLT_RUNTIME_MODULE_ROOTS_CALL */
-    /* MOLT_COMPILED_SOURCES_CALL */
     molt_set_app_callable_resolver((unsigned long long)(void*)molt_app_resolve_callable);
-    molt_module_registry_install(molt_module_registry_blob, molt_module_ready);
+    molt_module_registry_install(
+        molt_module_registry_blob, molt_module_ready, molt_module_source_digests);
     molt_runtime_init();
     molt_runtime_ensure_gil();
     molt_set_argv(argc, (const char**)argv);
@@ -288,14 +272,9 @@ int main(int argc, char** argv) {
     main_c_content = main_c_content.replace(
         "/* MOLT_RUNTIME_MODULE_ROOTS_CALL */", module_roots_call
     )
-    compiled_sources_snippet, compiled_sources_call = _compiled_sources_snippets(
-        plan.compiled_source_paths
-    )
     main_c_content = main_c_content.replace(
-        "/* MOLT_COMPILED_SOURCES_SNIPPET */", compiled_sources_snippet
-    )
-    main_c_content = main_c_content.replace(
-        "/* MOLT_COMPILED_SOURCES_CALL */", compiled_sources_call
+        "/* MOLT_SOURCE_DIGESTS_SNIPPET */",
+        _source_digests_snippet(plan.source_digests),
     )
     if image_generation_witnesses:
         start = "int main(int argc, char** argv) {\n"

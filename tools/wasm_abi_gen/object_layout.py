@@ -3514,6 +3514,7 @@ def _module_registry_policy(data: dict) -> dict:
         len(policy["magic"]) != 8
         or not policy["magic"].isalnum()
         or not policy["magic"].isascii()
+        or not re.fullmatch(r"molt_[a-z0-9_]+", policy["source_digests_symbol"])
         or not 0 < policy["schema"] <= 0xFFFFFFFF
         or not 0 <= policy["absent_module"] <= 0xFFFFFFFF
         or not 0 <= policy["absent_root"] <= 0xFF
@@ -3556,8 +3557,29 @@ def render_python_registry_policy(data: dict) -> str:
             ),
             f"MODULE_FLAG_KNOWN_MASK = {(1 << len(flags)) - 1:#04x}",
             "",
+            "# The data object of the program's source digests: its symbol, its header",
+            "# (registry digest prefix, count) and one row per module (row id, SHA-256).",
+            f"MODULE_SOURCE_DIGESTS_SYMBOL = {policy['source_digests_symbol']!r}",
+            f"MODULE_SOURCE_DIGESTS_HEADER = Struct({_struct_format(data, 'source_digests')!r})",
+            f"MODULE_SOURCE_DIGEST_ROW = Struct({_struct_format(data, 'source_digest')!r})",
+            "",
         ]
     )
+
+
+# One wire field: its width, its Rust type, and its ``struct`` format.
+_REGISTRY_FIELDS = {
+    "u8": (1, "u8", "B"),
+    "u32": (4, "u32", "I"),
+    "u64": (8, "u64", "Q"),
+    "digest": (16, "[u8; 16]", "16s"),
+    "sha256": (32, "[u8; 32]", "32s"),
+}
+
+
+def _struct_format(data: dict, record: str) -> str:
+    fields = data["module_registry_records"][record]
+    return "<" + "".join(_REGISTRY_FIELDS[kind][2] for _, kind in fields)
 
 
 def _rust_byte_enum(name: str, tags: dict[str, int]) -> list[str]:
@@ -3591,6 +3613,8 @@ def render_rust_registry_policy(data: dict) -> str:
         [
             f"pub const MODULE_REGISTRY_SCHEMA_VERSION: u32 = {policy['schema']};",
             f'pub const MODULE_REGISTRY_MAGIC: u64 = u64::from_le_bytes(*b"{policy["magic"]}");',
+            "/// The data symbol of the program's source digests in a linked WASM program.",
+            f'pub const MODULE_SOURCE_DIGESTS_SYMBOL: &str = "{policy["source_digests_symbol"]}";',
             f"pub const NO_MODULE_ID: u32 = {policy['absent_module']:#x};",
             f"pub const NO_RUNTIME_ROOT: u8 = {policy['absent_root']:#04x};",
             "",
@@ -3663,9 +3687,17 @@ def _rust_module_ready_word(storage: str) -> list[str]:
 
 def render_rust_registry_records(data: dict) -> str:
     records = data["module_registry_records"]
-    if set(records) != {"header", "row", "displacement", "slot", "name_length"}:
+    if set(records) != {
+        "header",
+        "row",
+        "displacement",
+        "slot",
+        "name_length",
+        "source_digests",
+        "source_digest",
+    }:
         raise WasmAbiManifestError("invalid module registry record families")
-    widths = {"u8": 1, "u32": 4, "u64": 8, "digest": 16}
+    widths = {kind: width for kind, (width, _, _) in _REGISTRY_FIELDS.items()}
     lines = [
         "/// The linked initializer's word before target-specific pointer admission.",
         "#[derive(Clone, Copy, Debug, Eq, PartialEq)]",
@@ -3700,7 +3732,7 @@ def render_rust_registry_records(data: dict) -> str:
                 "#[derive(Clone, Copy, Debug, Eq, PartialEq)]",
                 f"pub struct {name} {{",
                 *(
-                    f"    pub {field}: {'[u8; 16]' if kind == 'digest' else kind},"
+                    f"    pub {field}: {_REGISTRY_FIELDS[kind][1]},"
                     for field, kind, _, _ in offsets
                 ),
                 "}",
@@ -3751,7 +3783,7 @@ def render_rust_registry_records(data: dict) -> str:
         )
         for field, kind, start, end in offsets:
             encoded = f'bytes[{start}..{end}].try_into().expect("fixed wire field")'
-            if kind != "digest":
+            if kind not in ("digest", "sha256"):
                 encoded = f"{kind}::from_le_bytes({encoded})"
             lines.append(f"            {field}: {encoded},")
         lines.extend(
@@ -3764,7 +3796,9 @@ def render_rust_registry_records(data: dict) -> str:
             ]
         )
         for field, kind, start, end in offsets:
-            value = f"self.{field}" + ("" if kind == "digest" else ".to_le_bytes()")
+            value = f"self.{field}" + (
+                "" if kind in ("digest", "sha256") else ".to_le_bytes()"
+            )
             lines.append(f"        bytes[{start}..{end}].copy_from_slice(&{value});")
         lines.extend(["        bytes", "    }", "}", ""])
     return "\n".join(lines)

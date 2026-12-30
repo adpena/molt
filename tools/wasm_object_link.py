@@ -231,6 +231,7 @@ def standard_object_link_command(
     *,
     wasm_ld: str,
     app_object: Path,
+    source_digests: Path,
     stdlib_archive: Path | None,
     runtime: Path,
     allowlist: Path,
@@ -256,6 +257,7 @@ def standard_object_link_command(
         "-o",
         str(output),
         str(app_object),
+        str(source_digests),
         # Every stdlib member belongs to the program: the module registry
         # reaches each member's initializer.
         *(
@@ -272,6 +274,7 @@ def link_standard_object(
     *,
     wasm_ld: str,
     app_object: Path,
+    source_digests: Path,
     stdlib_archive: Path | None,
     runtime: Path,
     allowlist: Path,
@@ -295,6 +298,7 @@ def link_standard_object(
     command = standard_object_link_command(
         wasm_ld=wasm_ld,
         app_object=app_object,
+        source_digests=source_digests,
         stdlib_archive=stdlib_archive,
         runtime=runtime,
         allowlist=allowlist,
@@ -385,6 +389,7 @@ def side_module_link_command(
     *,
     wasm_ld: str,
     app_object: Path,
+    source_digests: Path,
     stdlib_archive: Path | None,
     sdk_archives: Sequence[Path],
     output: Path,
@@ -411,6 +416,7 @@ def side_module_link_command(
         "-o",
         str(output),
         str(app_object),
+        str(source_digests),
         *(
             ("--whole-archive", str(stdlib_archive), "--no-whole-archive")
             if stdlib_archive is not None
@@ -444,6 +450,7 @@ def link_side_module(
     *,
     wasm_ld: str,
     app_object: Path,
+    source_digests: Path,
     stdlib_archive: Path | None,
     app: Path,
     app_export_contract: Path,
@@ -464,6 +471,7 @@ def link_side_module(
     command = side_module_link_command(
         wasm_ld=wasm_ld,
         app_object=app_object,
+        source_digests=source_digests,
         stdlib_archive=stdlib_archive,
         sdk_archives=sdk_archives,
         output=staged,

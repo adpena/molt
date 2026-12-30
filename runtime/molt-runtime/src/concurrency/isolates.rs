@@ -452,7 +452,11 @@ fn log_thread_exception(_py: &PyToken<'_>) {
     if !obj_from_bits(exc_bits).is_none() {
         let exc_ptr = ptr_from_bits(exc_bits);
         if !exc_ptr.is_null() {
-            let formatted = format_exception_with_traceback(_py, exc_ptr);
+            let formatted = format_exception_with_traceback(
+                _py,
+                exc_ptr,
+                &mut crate::object::ops_sys::PrintedSources::default(),
+            );
             eprintln!("molt thread exception: {formatted}");
         }
     }
@@ -2001,7 +2005,13 @@ mod bootstrap_failure_tests {
             );
         let message = obj_from_bits(bits)
             .as_ptr()
-            .map(|ptr| format_exception_with_traceback(_py, ptr))
+            .map(|ptr| {
+                format_exception_with_traceback(
+                    _py,
+                    ptr,
+                    &mut crate::object::ops_sys::PrintedSources::default(),
+                )
+            })
             .unwrap_or_default();
         if !obj_from_bits(bits).is_none() {
             dec_ref_bits(_py, bits);

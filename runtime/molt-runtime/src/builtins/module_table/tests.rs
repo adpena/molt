@@ -10,11 +10,16 @@ type BlobRow = (String, u64, Option<u32>, Option<u32>, u8, u8);
 /// Divergence from the real writer fails `ModuleRegistry::parse`.
 pub(super) struct BlobBuilder {
     rows: Vec<BlobRow>,
+    /// The one row that reports a source file, and its path.
+    source: Option<(u32, String)>,
 }
 
 impl BlobBuilder {
     pub(super) fn new() -> Self {
-        Self { rows: Vec::new() }
+        Self {
+            rows: Vec::new(),
+            source: None,
+        }
     }
 
     pub(super) fn row(
@@ -39,6 +44,12 @@ impl BlobBuilder {
                     RegistryFlag::HasBody.mask()
                 },
         ));
+        self
+    }
+
+    /// The last row reports `path`.
+    fn source(&mut self, path: &str) -> &mut Self {
+        self.source = Some((self.rows.len() as u32 - 1, path.to_string()));
         self
     }
 
@@ -68,7 +79,8 @@ impl BlobBuilder {
         blob.extend_from_slice(&(self.rows.len() as u32).to_le_bytes());
         blob.extend_from_slice(&[0x47u8; 16]); // digest: synthetic
         blob.extend_from_slice(&(names.len() as u64).to_le_bytes());
-        blob.extend_from_slice(&0u64.to_le_bytes());
+        let origins = self.source.as_ref().map_or("", |(_, path)| path);
+        blob.extend_from_slice(&(origins.len() as u64).to_le_bytes());
         blob.extend_from_slice(&0u64.to_le_bytes());
         blob.extend_from_slice(&0u64.to_le_bytes());
         blob.extend_from_slice(&molt_runtime_core::RUNTIME_ROOTS_FINGERPRINT.to_le_bytes());
@@ -77,8 +89,8 @@ impl BlobBuilder {
         blob.extend_from_slice(&(disps.len() as u32).to_le_bytes());
         blob.extend_from_slice(&0u32.to_le_bytes());
         assert_eq!(blob.len(), RegistryWireHeader::BYTES);
-        for ((name, init_ptr, parent, alias, kind, flags), (off, len)) in
-            self.rows.iter().zip(&spans)
+        for (id, ((name, init_ptr, parent, alias, kind, flags), (off, len))) in
+            self.rows.iter().zip(&spans).enumerate()
         {
             blob.extend_from_slice(&off.to_le_bytes());
             blob.extend_from_slice(&len.to_le_bytes());
@@ -97,7 +109,11 @@ impl BlobBuilder {
             );
             blob.push(0);
             blob.extend_from_slice(&0u32.to_le_bytes());
-            blob.extend_from_slice(&0u32.to_le_bytes());
+            let origin = match &self.source {
+                Some((row, path)) if *row as usize == id => path.len() as u32,
+                _ => 0,
+            };
+            blob.extend_from_slice(&origin.to_le_bytes());
             blob.extend_from_slice(&0u32.to_le_bytes());
             blob.extend_from_slice(&0u32.to_le_bytes());
             blob.extend_from_slice(&0u32.to_le_bytes());
@@ -112,7 +128,21 @@ impl BlobBuilder {
             blob.extend_from_slice(&slot.to_le_bytes());
         }
         blob.extend_from_slice(&names);
+        blob.extend_from_slice(origins.as_bytes());
         blob
+    }
+
+    /// The digest object beside the image: `text` is what the build compiled
+    /// from the file of the source row.
+    fn source_digests(&self, text: &[u8]) -> Vec<u8> {
+        use sha2::{Digest, Sha256};
+        let mut object = [0x47u8; 16].to_vec();
+        object.extend_from_slice(&u32::from(self.source.is_some()).to_le_bytes());
+        if let Some((row, _)) = self.source {
+            object.extend_from_slice(&row.to_le_bytes());
+            object.extend_from_slice(&Sha256::digest(text));
+        }
+        object
     }
 }
 
@@ -1570,6 +1600,19 @@ extern "C" fn init_test_io(__context: u64) -> u64 {
     0
 }
 
+/// The text that the test build compiled from `test_source_path()`. No file is
+/// there until a test writes one.
+pub(crate) const TEST_SOURCE: &[u8] = b"def f():\n    fail()\n";
+
+pub(crate) fn test_source_path() -> &'static str {
+    static PATH: OnceLock<String> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let name = format!("molt-test-source-{}.py", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        path.into_os_string().into_string().expect("a UTF-8 path")
+    })
+}
+
 /// Install the synthetic registry exactly once per test process.  Rows
 /// are pre-sorted; ids are their positions.
 pub(crate) fn install_test_registry() {
@@ -1641,6 +1684,7 @@ pub(crate) fn install_test_registry() {
                 RegistryKind::Source.code(),
                 0,
             )
+            .source(test_source_path())
             .row(
                 "g4_src",
                 init_g4_src as *const () as usize as u64,
@@ -1715,7 +1759,11 @@ pub(crate) fn install_test_registry() {
             );
         let blob: &'static [u8] = Box::leak(builder.build().into_boxed_slice());
         assert_eq!(
-            molt_module_registry_install(blob.as_ptr(), test_ready_block(blob)),
+            molt_module_registry_install(
+                blob.as_ptr(),
+                test_ready_block(blob),
+                Box::leak(builder.source_digests(TEST_SOURCE).into_boxed_slice()).as_ptr(),
+            ),
             0
         );
     });
@@ -2983,7 +3031,13 @@ fn pending_exception_text(_py: &PyToken<'_>, expected_kind: crate::BuiltinExc) -
     );
     let text = obj_from_bits(exc_bits)
         .as_ptr()
-        .map(|ptr| crate::format_exception_with_traceback(_py, ptr))
+        .map(|ptr| {
+            crate::format_exception_with_traceback(
+                _py,
+                ptr,
+                &mut crate::object::ops_sys::PrintedSources::default(),
+            )
+        })
         .unwrap_or_default();
     dec_ref_bits(_py, exc_bits);
     let _ = crate::molt_exception_clear_attached_body(_py);
@@ -3055,7 +3109,11 @@ fn builtin_bootstrap_publication_precedes_recursive_python_and_preserves_deletio
             "builtins first publication: {}",
             crate::exception_last_bits_noinc(py)
                 .and_then(|bits| obj_from_bits(bits).as_ptr())
-                .map(|ptr| crate::format_exception_with_traceback(py, ptr))
+                .map(|ptr| crate::format_exception_with_traceback(
+                    py,
+                    ptr,
+                    &mut crate::object::ops_sys::PrintedSources::default()
+                ))
                 .unwrap_or_default()
         );
         if !is_none_bits(result) {

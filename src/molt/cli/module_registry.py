@@ -11,11 +11,12 @@ import hashlib
 import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import NamedTuple, TypedDict
+from typing import TYPE_CHECKING, NamedTuple, TypedDict
 
 from molt._python_release_generated import CPYTHON_C_MODULES
 from molt.cli.models import ModuleSourceRole
 from molt.target_python import TargetPythonVersion
+from molt.wasm_artifact import wasm_data_object
 from molt._intrinsic_symbols import (
     INTRINSIC_MANIFEST_FINGERPRINT,
     RUNTIME_ROOTS,
@@ -31,9 +32,16 @@ from molt._wasm_abi_generated import (
     MODULE_FLAG_STDLIB_PROVIDER,
     MODULE_KIND_CODES,
     MODULE_REGISTRY_SCHEMA_VERSION,
+    MODULE_SOURCE_DIGESTS_HEADER,
+    MODULE_SOURCE_DIGESTS_SYMBOL,
+    MODULE_SOURCE_DIGEST_ROW,
     NO_MODULE_ID,
     ModuleRegistryKind,
 )
+
+if TYPE_CHECKING:
+    from molt.capability_manifest import ResolvedRuntimePolicy
+    from molt.cli.module_source import _ModuleSourceCatalog
 
 MODULE_REGISTRY_BLOB_SYMBOL = "molt_module_registry_blob"
 MODULE_READY_SYMBOL = "molt_module_ready"
@@ -281,6 +289,24 @@ class ModuleRegistry:
             or terminal.import_path_probe_observable
         )
 
+    def source_digests(self, file_digests: Mapping[str, bytes]) -> bytes:
+        """The data object of the program's source digests: one row for each
+        module whose origin is a captured source file.
+
+        ``file_digests`` gives the SHA-256 of each captured file by path. A
+        module of the toolchain reports a fixed virtual path, never its file
+        (``molt.logical_source_paths``), so it has no row here.
+        """
+        rows = [
+            MODULE_SOURCE_DIGEST_ROW.pack(row.id, file_digests[row.origin])
+            for row in self.rows
+            if row.origin in file_digests
+        ]
+        header = MODULE_SOURCE_DIGESTS_HEADER.pack(
+            bytes.fromhex(self.digest)[:16], len(rows)
+        )
+        return header + b"".join(rows)
+
     def init_symbols(self) -> tuple[str, ...]:
         return tuple(sorted({row.init_symbol for row in self.rows if row.init_symbol}))
 
@@ -503,6 +529,24 @@ def build_module_registry(
         rows=tuple(rows),
         _id_by_name=id_by_name,
     )
+
+
+def program_source_digests(
+    registry: ModuleRegistry,
+    sources: _ModuleSourceCatalog,
+    policy: ResolvedRuntimePolicy,
+) -> bytes:
+    """The source digests that the program carries. A denial of ``fs.read``
+    empties them: the runtime sees grants only, so without a digest it shows no
+    source line that the grant does not cover."""
+    return registry.source_digests(
+        {} if policy.denies_source_lines else sources.program_file_digests()
+    )
+
+
+def wasm_source_digests_object(source_digests: bytes) -> bytes:
+    """The digests as a wasm32 link input of their own."""
+    return wasm_data_object(MODULE_SOURCE_DIGESTS_SYMBOL, source_digests)
 
 
 def compiled_module_kind(

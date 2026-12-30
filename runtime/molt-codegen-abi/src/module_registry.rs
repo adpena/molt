@@ -5,9 +5,10 @@
 //! image, never from a second list of Python names.
 
 pub use crate::{
-    MODULE_REGISTRY_MAGIC, MODULE_REGISTRY_SCHEMA_VERSION, NO_MODULE_ID, NO_RUNTIME_ROOT,
-    RegistryFlag, RegistryFlags, RegistryInitializerWord, RegistryKind, RegistryWireDisplacement,
-    RegistryWireHeader, RegistryWireNameLength, RegistryWireRow, RegistryWireSlot,
+    MODULE_REGISTRY_MAGIC, MODULE_REGISTRY_SCHEMA_VERSION, MODULE_SOURCE_DIGESTS_SYMBOL,
+    NO_MODULE_ID, NO_RUNTIME_ROOT, RegistryFlag, RegistryFlags, RegistryInitializerWord,
+    RegistryKind, RegistryWireDisplacement, RegistryWireHeader, RegistryWireNameLength,
+    RegistryWireRow, RegistryWireSlot, RegistryWireSourceDigest, RegistryWireSourceDigests,
 };
 use core::fmt;
 use core::ops::Range;
@@ -378,6 +379,106 @@ impl<'a> GlobalNames<'a> {
             .enumerate()
             .find_map(|(index, entry)| (entry == name.as_bytes()).then_some(index))?;
         u32::try_from(position).ok()
+    }
+}
+
+/// The SHA-256 of each program source file that the build compiled, by registry
+/// row. It is a data object of its own beside the registry image, so an edit
+/// that changes no code compiles nothing again.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RegistrySourceDigests<'a> {
+    rows: &'a [[u8; RegistryWireSourceDigest::BYTES]],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceDigestsError {
+    /// The object belongs to another registry image.
+    Registry,
+    SizeOverflow,
+    ImageLength {
+        expected: usize,
+        actual: usize,
+    },
+    /// A pair names a row that the registry does not have.
+    UnknownRow(u32),
+}
+
+impl fmt::Display for SourceDigestsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Registry => f.write_str(
+                "module source digests belong to another module registry (artifact mixing?)",
+            ),
+            Self::SizeOverflow => {
+                f.write_str("module source digests exceed the target address space")
+            }
+            Self::ImageLength { expected, actual } => write!(
+                f,
+                "module source digests have {actual} bytes, expected {expected}"
+            ),
+            Self::UnknownRow(id) => {
+                write!(
+                    f,
+                    "module source digest names row {id}, which is out of range"
+                )
+            }
+        }
+    }
+}
+
+impl<'a> RegistrySourceDigests<'a> {
+    /// The whole object's size, from its header alone.
+    pub fn image_size(
+        header: &[u8; RegistryWireSourceDigests::BYTES],
+        registry: &[u8; 16],
+    ) -> Result<usize, SourceDigestsError> {
+        let header = RegistryWireSourceDigests::decode(header);
+        if header.registry != *registry {
+            return Err(SourceDigestsError::Registry);
+        }
+        usize::try_from(header.count)
+            .ok()
+            .and_then(|count| count.checked_mul(RegistryWireSourceDigest::BYTES))
+            .and_then(|rows| rows.checked_add(RegistryWireSourceDigests::BYTES))
+            .filter(|size| isize::try_from(*size).is_ok())
+            .ok_or(SourceDigestsError::SizeOverflow)
+    }
+
+    pub fn parse(
+        image: &'a [u8],
+        registry: &[u8; 16],
+        rows: u32,
+    ) -> Result<Self, SourceDigestsError> {
+        let (header, pairs) = image
+            .split_first_chunk()
+            .ok_or(SourceDigestsError::ImageLength {
+                expected: RegistryWireSourceDigests::BYTES,
+                actual: image.len(),
+            })?;
+        let expected = Self::image_size(header, registry)?;
+        if image.len() != expected {
+            return Err(SourceDigestsError::ImageLength {
+                expected,
+                actual: image.len(),
+            });
+        }
+        let digests = Self {
+            rows: pairs.as_chunks().0,
+        };
+        for (row, _) in digests.iter() {
+            if row >= rows {
+                return Err(SourceDigestsError::UnknownRow(row));
+            }
+        }
+        Ok(digests)
+    }
+
+    /// Each registry row that has a program source file, with its SHA-256.
+    pub fn iter(self) -> impl Iterator<Item = (u32, [u8; 32])> + 'a {
+        self.rows.iter().map(|row| {
+            let row = RegistryWireSourceDigest::decode(row);
+            (row.row, row.sha256)
+        })
     }
 }
 

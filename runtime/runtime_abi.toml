@@ -49,6 +49,7 @@ static_type = [
   { params = ["i64"], results = ["f64"] },
   { params = ["i64", "i64", "i64", "i64"], results = [] },
   { params = ["i64", "i64", "i64", "ptr"], results = ["i64"] },
+  { params = ["ptr", "ptr", "ptr"], results = ["i64"] },
 ]
 
 non_runtime_callable_intrinsic = [
@@ -1434,10 +1435,17 @@ row = [
 displacement = [["first", "u32"], ["second", "u32"]]
 slot = [["row", "u32"]]
 name_length = [["length", "u32"]]
+# The digests of the program's source files: a data object of its own, because
+# an edit that changes no code must compile nothing again. The header names the
+# registry by its digest prefix. Each row pairs a registry row with the SHA-256
+# of the bytes that the build compiled.
+source_digests = [["registry", "digest"], ["count", "u32"]]
+source_digest = [["row", "u32"], ["sha256", "sha256"]]
 
 [module_registry_policy]
 schema = 8
 magic = "MOLTMOD8"
+source_digests_symbol = "molt_module_source_digests"
 absent_module = 4294967295
 absent_root = 255
 kinds = { source = 0, extension = 1, alias = 2, namespace_parent = 3, runtime_builtin = 4 }
@@ -1768,7 +1776,7 @@ object_tag = 0x41
 type_tag = 0x54
 
 [generated_object_identity]
-fingerprint = "500a70407ef55921"
+fingerprint = "7e98835a0c8359fe"
 
 [namespace_storage]
 bindings = ["slots", "cells", "ready"]
@@ -2626,9 +2634,9 @@ callable_arity = 2
 
 [[import]]
 name = "module_registry_install"
-# (registry blob, ready block): bedrock §13 D2, IC2.
+# (registry blob, ready block, source digests): bedrock §13 D2, IC2.
 return_contract = "raw_bits"
-type = 21
+type = 34
 runtime_name = "molt_module_registry_install"
 
 # The compiled source unit owns a tuple of its immutable objects. Module
@@ -10821,7 +10829,6 @@ boundary_entries = [
   "molt_pyarg_format_out_count",
   "molt_pyarg_parse_tuple_inner",
   "molt_pyarg_parse_tuple_keywords_inner",
-  "molt_register_compiled_sources",
   "molt_run_program_entry",
   "molt_runtime_ensure_gil",
   "molt_runtime_execution_enter",

@@ -3470,8 +3470,58 @@ impl RegistryWireNameLength {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RegistryWireSourceDigests {
+    pub registry: [u8; 16],
+    pub count: u32,
+}
+impl RegistryWireSourceDigests {
+    pub const BYTES: usize = 20;
+
+    #[inline]
+    pub fn decode(bytes: &[u8; Self::BYTES]) -> Self {
+        Self {
+            registry: bytes[0..16].try_into().expect("fixed wire field"),
+            count: u32::from_le_bytes(bytes[16..20].try_into().expect("fixed wire field")),
+        }
+    }
+
+    pub fn encode(self) -> [u8; Self::BYTES] {
+        let mut bytes = [0; Self::BYTES];
+        bytes[0..16].copy_from_slice(&self.registry);
+        bytes[16..20].copy_from_slice(&self.count.to_le_bytes());
+        bytes
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RegistryWireSourceDigest {
+    pub row: u32,
+    pub sha256: [u8; 32],
+}
+impl RegistryWireSourceDigest {
+    pub const BYTES: usize = 36;
+
+    #[inline]
+    pub fn decode(bytes: &[u8; Self::BYTES]) -> Self {
+        Self {
+            row: u32::from_le_bytes(bytes[0..4].try_into().expect("fixed wire field")),
+            sha256: bytes[4..36].try_into().expect("fixed wire field"),
+        }
+    }
+
+    pub fn encode(self) -> [u8; Self::BYTES] {
+        let mut bytes = [0; Self::BYTES];
+        bytes[0..4].copy_from_slice(&self.row.to_le_bytes());
+        bytes[4..36].copy_from_slice(&self.sha256);
+        bytes
+    }
+}
+
 pub const MODULE_REGISTRY_SCHEMA_VERSION: u32 = 8;
 pub const MODULE_REGISTRY_MAGIC: u64 = u64::from_le_bytes(*b"MOLTMOD8");
+/// The data symbol of the program's source digests in a linked WASM program.
+pub const MODULE_SOURCE_DIGESTS_SYMBOL: &str = "molt_module_source_digests";
 pub const NO_MODULE_ID: u32 = 0xffffffff;
 pub const NO_RUNTIME_ROOT: u8 = 0xff;
 
@@ -7844,12 +7894,12 @@ const _: () = {
     );
 };
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x500a70407ef55921;
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x7e98835a0c8359fe;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_500a70407ef55921_", $mode)
+        concat!("molt_generated_object_abi_7e98835a0c8359fe_", $mode)
     };
 }

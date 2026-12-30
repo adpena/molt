@@ -165,6 +165,7 @@ def _prepare_native_link(
     *,
     output_artifact: Path,
     resolved_capability_policy: ResolvedRuntimePolicy,
+    source_digests: bytes,
     artifacts_root: Path,
     json_output: bool,
     output_binary: Path | None,
@@ -184,7 +185,6 @@ def _prepare_native_link(
     native_artifact_plan: _ExternalPackageNativeArtifactPlan = (
         _EMPTY_EXTERNAL_PACKAGE_NATIVE_ARTIFACT_PLAN
     ),
-    compiled_source_paths: tuple[str, ...] = (),
     bolt_requested: bool = False,
     capture_link_inputs: bool = False,
     emission_origin: BackendEmissionOrigin | None = None,
@@ -252,7 +252,7 @@ def _prepare_native_link(
     )
     main_c_content = _render_native_main_stub(
         resolved_capability_policy=resolved_capability_policy,
-        compiled_source_paths=compiled_source_paths,
+        source_digests=source_digests,
         image_generation_witnesses=tuple(map(image_generation_witness, shared_images)),
         runtime_module_roots=tuple(
             dict.fromkeys(

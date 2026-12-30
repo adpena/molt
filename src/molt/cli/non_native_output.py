@@ -56,6 +56,7 @@ from molt._wasm_abi_generated import (
 )
 from molt.cli import wasm_link_inputs, wasm_toolchain
 from molt.cli.app_export_contract import app_export_symbol_map, load_app_export_contract
+from molt.cli.module_registry import wasm_source_digests_object
 from molt.browser_asset_closure import (
     BROWSER_WASM_ENTRY_ASSETS,
     browser_asset_manifest_keys,
@@ -78,6 +79,7 @@ from molt.cli.wasm_deployment import (
 from molt.link_outputs import validate_link_output_paths, wasm_link_output_paths
 from molt.cli.atomic_io import (
     _atomic_copy_file,
+    _atomic_write_bytes,
     _atomic_write_json,
     _remove_file_or_tree,
 )
@@ -881,6 +883,7 @@ def _prepare_non_native_build_result(
     profile: BuildProfile = "dev",
     warnings: list[str] | None = None,
     native_artifact_plan: _ExternalPackageNativeArtifactPlan | None = None,
+    source_digests: bytes,
     artifacts_root: Path | None = None,
     stage_timings_ms: dict[str, float] | None = None,
     phase_starts: dict[str, float] | None = None,
@@ -1200,6 +1203,14 @@ def _prepare_non_native_build_result(
                 return None, _fail(str(exc), json_output, command="build")
             if resolved_linked_output is not None:
                 resolved_linked_output.parent.mkdir(parents=True, exist_ok=True)
+            # The digests are a link input beside the application object, so
+            # another comment text relinks and compiles nothing again.
+            source_digests_object = (
+                artifacts_root or output_wasm.parent
+            ) / "module_source_digests.o"
+            _atomic_write_bytes(
+                source_digests_object, wasm_source_digests_object(source_digests)
+            )
             tool = molt_root / "tools" / "wasm_link.py"
             # Provenance authorizes these exact runtime members at execution;
             # it does not change the link when their admitted bytes are equal.
@@ -1212,6 +1223,8 @@ def _prepare_non_native_build_result(
                 str(runtime_reloc_wasm),
                 "--input",
                 str(application_observation.identity.path),
+                "--source-digests",
+                str(source_digests_object),
                 "--wasm-facts-scanner",
                 str(wasm_facts_scanner),
             ]
@@ -1268,6 +1281,7 @@ def _prepare_non_native_build_result(
                     observed_link_inputs[str(observation.identity.path)] = observation
                 for path in (
                     app_export_contract_path,
+                    source_digests_object,
                     wasm_facts_scanner,
                     link_allowlist,
                     *external_native_fingerprint_inputs,
@@ -1439,6 +1453,7 @@ def _prepare_non_native_build_result(
                     internal_inputs = {
                         application_observation.identity.path,
                         app_export_contract_path.resolve(),
+                        source_digests_object.resolve(),
                     }
                     # The backend's stdlib archive is derived from the same
                     # recorded compiler and program inputs as the app object.
@@ -1467,6 +1482,7 @@ def _prepare_non_native_build_result(
                     *package_payload_inputs,
                     *((Path(host_binary),) if host_binary is not None else ()),
                     app_export_contract_path,
+                    source_digests_object,
                 ],
                 link_cmd=link_args,
                 observed_inputs=observed_link_inputs,

@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 use crate::builtins::exceptions::ExceptionValue;
 use crate::object::list_storage::ListStorage;
+use crate::object::ops_sys::PrintedSources;
 use crate::*;
 
 // ─── warnings state (CPython `WarningsState`) ────────────────────────────────
@@ -711,17 +712,21 @@ fn strip_python_whitespace(text: &str) -> &str {
     text.trim_matches(|c: char| c.is_whitespace() || ('\x1c'..='\x1f').contains(&c))
 }
 
-/// The source text of `filename:lineno`, read through the compiled-source
-/// reader the tracebacks use. Empty when unavailable.
-fn warning_source_line(py: &PyToken<'_>, filename: u64, lineno: u64) -> String {
+/// The source text of `filename:lineno`, read as the tracebacks read it. Empty
+/// when unavailable.
+fn warning_source_line(
+    py: &PyToken<'_>,
+    filename: u64,
+    lineno: u64,
+    sources: &mut PrintedSources,
+) -> String {
     let (Some(filename), Some(lineno)) = (
         string_from_bits(py, filename),
         to_i64(obj_from_bits(lineno)),
     ) else {
         return String::new();
     };
-    let line =
-        crate::object::ops_sys::traceback_source_line_native(py, filename.as_bytes(), lineno);
+    let line = sources.line(py, filename.as_bytes(), lineno);
     String::from_utf8_lossy(&line).into_owned()
 }
 
@@ -736,6 +741,7 @@ fn format_warning(
     filename: u64,
     lineno: u64,
     line: u64,
+    sources: &mut PrintedSources,
 ) -> Option<String> {
     let message = crate::format_obj_str(py, obj_from_bits(message));
     let location = [filename, lineno].map(|bits| crate::format_obj_str(py, obj_from_bits(bits)));
@@ -749,7 +755,7 @@ fn format_warning(
     } else if string_from_bits(py, filename).as_deref() == Some("sys") {
         String::new()
     } else {
-        warning_source_line(py, filename, lineno)
+        warning_source_line(py, filename, lineno, sources)
     };
     if exception_pending(py) {
         return None;
@@ -815,17 +821,19 @@ fn display_category_name(py: &PyToken<'_>, category: u64) -> String {
 fn show_warning(py: &PyToken<'_>, filename: u64, lineno: u64, text: u64, category: u64) {
     let category = display_category_name(py, category);
     let none = MoltObject::none().bits();
-    if let Some(formatted) = format_warning(py, text, &category, filename, lineno, none) {
-        write_sys_stderr(py, &formatted);
+    let sources = &mut PrintedSources::default();
+    if let Some(formatted) = format_warning(py, text, &category, filename, lineno, none, sources) {
+        write_sys_stderr(py, &formatted, sources);
     }
     if exception_pending(py) {
         clear_exception(py);
     }
 }
 
-/// Write `text` with `sys.stderr.write`. A missing `sys.stderr` loses the
-/// warning, as CPython reports.
-fn write_sys_stderr(py: &PyToken<'_>, text: &str) {
+/// Write `text` with `sys.stderr.write`, behind the notice of its sources. A
+/// missing `sys.stderr` loses the warning, as CPython reports, and None prints
+/// nothing.
+fn write_sys_stderr(py: &PyToken<'_>, text: &str, sources: &PrintedSources) {
     let stream = crate::builtins::modules::interpreter_sys_module(py)
         .and_then(|sys| warnings_attr_of(py, sys, crate::NameId::Stderr));
     let Some(stream) = stream else {
@@ -834,7 +842,11 @@ fn write_sys_stderr(py: &PyToken<'_>, text: &str) {
         }
         return;
     };
-    let Some(text) = owned_str(py, text) else {
+    if obj_from_bits(stream.bits()).is_none() {
+        return;
+    }
+    let notice = sources.notice(py).unwrap_or_default();
+    let Some(text) = owned_str(py, &(notice + text)) else {
         return;
     };
     drop(call_method1(
@@ -1243,6 +1255,7 @@ pub(crate) fn molt_warnings_formatwarning_attached_body(
             filename_bits,
             lineno_bits,
             line_bits,
+            &mut PrintedSources::default(),
         ) {
             Some(text) => alloc_string_result(_py, &text),
             None => MoltObject::none().bits(),

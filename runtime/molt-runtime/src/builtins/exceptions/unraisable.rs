@@ -5,6 +5,7 @@ use super::raised_state::{
 };
 use super::*;
 use crate::RuntimeName;
+use crate::object::ops_sys::PrintedSources;
 use crate::{
     call_callable1, molt_is_callable_attached_body, molt_sys_stderr_attached_body,
     object_class_bits,
@@ -619,18 +620,8 @@ fn try_hook(
     dec_ref_bits(_py, args_bits);
     if let Some(bits) = hook_exc_bits {
         let hook_text = context_repr(_py, hook_bits);
-        let formatted = obj_from_bits(bits)
-            .as_ptr()
-            .map(|ptr| format_exception_with_traceback(_py, ptr))
-            .unwrap_or_default();
-        if let Some(line) =
-            try_join_text(&["Exception ignored in sys.unraisablehook: ", &hook_text])
-        {
-            write_stderr_line(_py, &line);
-        }
-        if !formatted.is_empty() {
-            write_stderr_line(_py, &formatted);
-        }
+        let heading = try_join_text(&["Exception ignored in sys.unraisablehook: ", &hook_text]);
+        write_unraisable_report(_py, heading, bits);
         dec_ref_bits(_py, bits);
         dec_ref_bits(_py, hook_bits);
         HookOutcome::Raised
@@ -702,19 +693,34 @@ fn report_unraisable_exception(
         HookOutcome::Unavailable => {}
     }
     let context_text = context_repr(_py, context_bits);
-    let formatted = obj_from_bits(exc_bits)
-        .as_ptr()
-        .map(|ptr| format_exception_with_traceback(_py, ptr))
-        .unwrap_or_default();
-    if let Some(prefix) = default_unraisable_prefix(
+    let heading = default_unraisable_prefix(
         obj_from_bits(context_bits).is_none(),
         &context_text,
         err_msg,
-    ) {
-        write_stderr_line(_py, &prefix);
+    );
+    write_unraisable_report(_py, heading, exc_bits);
+}
+
+/// The heading of a report and its traceback, each in a write of its own. The
+/// notice of a changed program file stands in front of the first. A `sys.stderr`
+/// of None prints nothing.
+fn write_unraisable_report(_py: &PyToken<'_>, heading: Option<String>, exc_bits: u64) {
+    if let Some(stream) = sys_attr(_py, crate::NameId::Stderr) {
+        if obj_from_bits(stream).is_none() {
+            return;
+        }
+        dec_ref_bits(_py, stream);
     }
-    if !formatted.is_empty() {
-        write_stderr_line(_py, &formatted);
+    let mut sources = PrintedSources::default();
+    let formatted = obj_from_bits(exc_bits)
+        .as_ptr()
+        .map(|ptr| format_exception_with_traceback(_py, ptr, &mut sources))
+        .unwrap_or_default();
+    let mut notice = sources.notice(_py);
+    for text in heading.into_iter().chain([formatted]) {
+        if !text.is_empty() {
+            write_stderr_line(_py, &(notice.take().unwrap_or_default() + &text));
+        }
     }
 }
 

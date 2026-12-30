@@ -146,6 +146,15 @@ impl<'ctx> LlvmBackend<'ctx> {
             let ready = module
                 .get_global(molt_ir::MODULE_READY_SYMBOL)
                 .expect("LLVM WASM entry needs the module ready block");
+            // The host defines it at the final link: the digests of the source
+            // files are no part of the compiled program.
+            let sources = module.add_global(
+                ctx.i8_type(),
+                None,
+                molt_codegen_abi::MODULE_SOURCE_DIGESTS_SYMBOL,
+            );
+            sources.set_linkage(Linkage::External);
+            sources.set_constant(true);
             let registry_install =
                 self.runtime_imports
                     .get(ctx, module, RuntimeFn::ModuleRegistryInstall);
@@ -155,6 +164,7 @@ impl<'ctx> LlvmBackend<'ctx> {
                     &[
                         blob.as_pointer_value().into(),
                         ready.as_pointer_value().into(),
+                        sources.as_pointer_value().into(),
                     ],
                     "",
                 )

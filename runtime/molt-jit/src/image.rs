@@ -157,7 +157,7 @@ mod tests {
         bytes
     }
 
-    const HEADER: &str = r#"{"runtime_image":"/r.dylib","runtime_generation":"molt_native_image_generation_test","shared_stdlib":{"stdlib_image":"/stdlib.dylib","stdlib_generation":"stdlib_test","program_data":"/app.dylib","program_data_generation":"app_test"},"backend_environment":{},"compiler_diagnostics":"on_failure","tir_cache_root":"/cache","launch":{"environment":{},"runtime_module_roots":[],"compiled_source_paths":[]}}"#;
+    const HEADER: &str = r#"{"runtime_image":"/r.dylib","runtime_generation":"molt_native_image_generation_test","shared_stdlib":{"stdlib_image":"/stdlib.dylib","stdlib_generation":"stdlib_test","program_data":"/app.dylib","program_data_generation":"app_test"},"backend_environment":{},"compiler_diagnostics":"on_failure","tir_cache_root":"/cache","launch":{"environment":{},"runtime_module_roots":[],"source_digests":""}}"#;
 
     #[test]
     fn an_image_splits_into_its_header_and_its_program() {

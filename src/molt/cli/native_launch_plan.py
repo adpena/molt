@@ -28,15 +28,15 @@ class NativeLaunchPlan:
     environment: Mapping[str, str]
     # External native artifact roots, prepended to MOLT_MODULE_ROOTS.
     runtime_module_roots: tuple[str, ...]
-    # The program's own source files, for tracebacks without `fs.read`.
-    compiled_source_paths: tuple[str, ...]
+    # The module registry's source digests (`module_registry.source_digests`).
+    source_digests: bytes
 
     @classmethod
     def for_program(
         cls,
         *,
         resolved_capability_policy: ResolvedRuntimePolicy,
-        compiled_source_paths: Sequence[str] = (),
+        source_digests: bytes,
         runtime_module_roots: Sequence[Path] = (),
     ) -> NativeLaunchPlan:
         environment = {
@@ -48,7 +48,7 @@ class NativeLaunchPlan:
             runtime_module_roots=tuple(
                 str(path.resolve()) for path in dict.fromkeys(runtime_module_roots)
             ),
-            compiled_source_paths=tuple(compiled_source_paths),
+            source_digests=source_digests,
         )
 
     def image_header_payload(self) -> dict[str, Any]:
@@ -56,5 +56,5 @@ class NativeLaunchPlan:
         return {
             "environment": dict(self.environment),
             "runtime_module_roots": list(self.runtime_module_roots),
-            "compiled_source_paths": list(self.compiled_source_paths),
+            "source_digests": self.source_digests.hex(),
         }
