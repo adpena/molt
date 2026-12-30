@@ -2961,8 +2961,11 @@ impl<'t> Emitter<'t> {
             return Err(BodyRefusal::BindingStorage);
         };
         let name = name.as_ref();
-        let key = self.binding(id)?;
         let pos = self.tree.position(id);
+        if molt_discovery::lexical::is_debug_constant(name) {
+            return Ok(self.literal(&Constant::True, pos));
+        }
+        let key = self.binding(id)?;
         let scopes = self.source.lexical_scopes();
         let storage = scopes.resolve(id);
         let operation = NameOperation::lower(scopes.symbols().resolve(id), Ctx::Load);

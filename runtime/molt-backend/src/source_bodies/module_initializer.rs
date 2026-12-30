@@ -1368,6 +1368,18 @@ mod tests {
     }
 
     #[test]
+    fn debug_name_loads_the_constant_and_no_namespace() {
+        let text = "a = __debug__\nb = [__debug__ for x in data]\nclass C:\n    c = __debug__\n";
+        let init = script(text).unwrap();
+        let ops = &init.function.ops;
+        assert!(!ops.iter().any(|op| {
+            op.kind == OpKind::ConstStr && op.s_value.as_deref() == Some("__debug__")
+        }));
+        let constants = |op: &&OpIR| op.kind == OpKind::ConstBool && op.value == Some(1);
+        assert!(ops.iter().filter(constants).count() >= 3);
+    }
+
+    #[test]
     fn module_docstring_precedes_spelled_names_and_deduplicates_explicit_write() {
         for minor in [12, 15] {
             let target = TargetMinor::from_minor(minor).unwrap();

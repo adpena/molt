@@ -891,7 +891,9 @@ impl Emitter<'_> {
                     Folded::Other
                 }
             }),
-            Node::Name { id, .. } => (id.as_ref() == "__debug__").then_some(Folded::Integer),
+            Node::Name { id, .. } => {
+                molt_discovery::lexical::is_debug_constant(id).then_some(Folded::Integer)
+            }
             Node::Tuple { elts, .. } => {
                 // One element that stays an expression decides the tuple.
                 let folds: Vec<_> = elts.iter().map(|&elt| self.folded(elt)).collect();
