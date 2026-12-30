@@ -80,3 +80,44 @@ for finder in finders:
         finally:
             sys.modules[name] = saved
     sys.meta_path.insert(at, finder)
+
+# An import runs a member that the program replaced, in a class or an instance.
+name = package.__name__ + ".plain"
+entry = sys.path_importer_cache[package.__path__[0]]
+log = []
+
+
+def logged(label, original):
+    def call(*args):
+        log.append(label)
+        return original(*args)
+
+    return call
+
+
+def reimport():
+    log.clear()
+    saved = sys.modules.pop(name)
+    __import__(name)
+    print(log, sys.modules[name] is not saved, sys.modules[name].value)
+    sys.modules[name] = saved
+
+
+for owner, member in (
+    (machinery.BuiltinImporter, "find_spec"),
+    (machinery.FrozenImporter, "find_spec"),
+    (machinery.PathFinder, "find_spec"),
+    (machinery.PathFinder, "_get_spec"),
+    (entry, "find_spec"),
+    (machinery.SourceFileLoader, "create_module"),
+    (machinery.SourceFileLoader, "exec_module"),
+):
+    replacement = logged(member, getattr(owner, member))
+    own = vars(owner).get(member)
+    setattr(owner, member, staticmethod(replacement) if own else replacement)
+    reimport()
+    if own:
+        setattr(owner, member, own)
+    else:
+        delattr(owner, member)
+reimport()

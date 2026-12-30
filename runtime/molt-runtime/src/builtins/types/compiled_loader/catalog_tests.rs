@@ -35,3 +35,47 @@ fn compiled_finder_binds_defaults_on_class_instance_and_subclass() {
         }
     });
 }
+
+/// CPython compiles the file. A compiled program gives one refusal, whatever
+/// the path names, so it must not open the file.
+#[test]
+fn get_code_refuses_alike_for_every_file() {
+    let _transaction = crate::test_support::RuntimeTestTransaction::new();
+    let source = std::env::temp_dir().join(format!("molt_get_code_{}.py", std::process::id()));
+    std::fs::write(&source, b"value = 1\n").expect("source file");
+    let existing = source.to_string_lossy().into_owned();
+    crate::with_gil_entry_nopanic!(py, {
+        let name = dynamic_attr_name_bits(py, b"unseen").expect("module name");
+        for file in [
+            existing.as_str(),
+            "/no/such/unseen.py",
+            "/no/such/unseen.pyc",
+        ] {
+            let path = dynamic_attr_name_bits(py, file.as_bytes()).expect("path");
+            let loader = source_file_loader(py, name, path).expect("loader");
+            let key = crate::NameId::GetCode.bits(py);
+            let get_code = crate::builtins::attributes::get_attr_name(py, loader.bits(), key)
+                .expect("get_code");
+            unsafe { call_callable1(py, get_code, name) };
+            let raised = crate::molt_exception_last_pending_attached_body(py);
+            crate::molt_exception_clear_attached_body(py);
+            assert_eq!(
+                class_name_for_error(type_of_bits(py, raised)),
+                "ImportError"
+            );
+            assert_eq!(
+                crate::builtins::exceptions::format_exception_message(
+                    py,
+                    obj_from_bits(raised).as_ptr().expect("exception")
+                ),
+                "a compiled program has no code object for module 'unseen'",
+                "{file}"
+            );
+            for bits in [raised, get_code, path] {
+                dec_ref_bits(py, bits);
+            }
+        }
+        dec_ref_bits(py, name);
+    });
+    std::fs::remove_file(source).expect("remove the source file");
+}
