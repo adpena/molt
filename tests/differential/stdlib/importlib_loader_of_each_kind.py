@@ -63,6 +63,16 @@ describe("program", find(package.__name__, sys.path))
 describe("plain directory", find("importlib_path_identity_ns", [here]))
 print(sys.path[0] == here, stdlib in sys.path, "" in sys.path)
 
+# No finder knows the program entry, and an import does not start it again.
+describe("entry", find("__main__"))
+describe("entry on a path", find("__main__", [here]))
+entry = sys.modules.pop("__main__")
+try:
+    import __main__
+except ModuleNotFoundError as error:
+    print(error, error.name)
+sys.modules["__main__"] = entry
+
 names = {info.name: info.ispkg for info in pkgutil.iter_modules()}
 print(names[package.__name__], names["json"], "importlib_path_identity_ns" in names)
 

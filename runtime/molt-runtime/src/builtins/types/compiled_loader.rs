@@ -416,13 +416,19 @@ pub(crate) fn molt_importlib_compiled_loader_find_spec_attached_body(
 
 /// What `PathFinder` finds for a module that the build compiled from a file, a
 /// namespace package or a linked extension (owned). A built-in module is not on
-/// a path.
+/// a path, and neither is the program entry: `__main__` is not the name of its
+/// file.
 pub(crate) fn path_catalog_spec(
     py: &PyToken<'_>,
     fullname_bits: u64,
     name: &str,
 ) -> Result<Option<u64>, u64> {
-    let Some(row) = catalog_row(py, name).filter(|row| !row.is_builtin) else {
+    let is_entry = crate::builtins::module_table::module_registry().is_some_and(|registry| {
+        registry
+            .id_of(name)
+            .is_some_and(|id| registry.is_program_entry(id))
+    });
+    let Some(row) = catalog_row(py, name).filter(|row| !row.is_builtin && !is_entry) else {
         return Ok(None);
     };
     if let Some(portions) = row.namespace_portions {

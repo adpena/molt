@@ -3168,6 +3168,19 @@ pub(crate) fn module_ensure_with_cache(
     result
 }
 
+fn raise_no_module(py: &PyToken<'_>, name: &str) -> u64 {
+    let Some(key) = crate::dynamic_attr_name_bits(py, name.as_bytes()) else {
+        return none_bits();
+    };
+    let error = crate::builtins::exceptions::raise_module_not_found(
+        py,
+        format!("No module named '{name}'").as_bytes(),
+        key,
+    );
+    dec_ref_bits(py, key);
+    error
+}
+
 fn module_ensure_inner(
     _py: &PyToken<'_>,
     registry: &'static ModuleRegistry,
@@ -3227,6 +3240,11 @@ fn module_ensure_inner(
             }
             crate::builtins::modules::PublicModuleCache::Missing => {
                 let state = table.initialization().states[idx].load(Ordering::Acquire);
+                // The program starts its entry once. No finder knows it, so an
+                // import after its entry of `sys.modules` is gone finds nothing.
+                if registry.is_program_entry(id) && state != ModuleLifecycleState::Uninit {
+                    return raise_no_module(_py, registry.name_of(id));
+                }
                 if !parent_ready && state != ModuleLifecycleState::Initializing {
                     if !ensure_parent_ready(_py, &row) {
                         return none_bits();
@@ -3731,16 +3749,7 @@ fn run_init_transaction_body(
         // (spec/runtime-roots imports) keeps its dynamic-path semantics; the
         // admission channel is the runtime import dispatch set (invariant I11).
         unwind(_py);
-        let Some(key) = crate::dynamic_attr_name_bits(_py, name.as_bytes()) else {
-            return none_bits();
-        };
-        let error = crate::builtins::exceptions::raise_module_not_found(
-            _py,
-            format!("No module named '{name}'").as_bytes(),
-            key,
-        );
-        dec_ref_bits(_py, key);
-        return error;
+        return raise_no_module(_py, name);
     }
 
     if row.kind == RegistryKind::Extension {
