@@ -165,7 +165,8 @@ def test_public_signature_rejects_ambiguous_or_unrepresentable_binding(
 ) -> None:
     path = tmp_path / "public.toml"
     path.write_text(
-        """[object.molt_probe]
+        """[builtin_type]
+[object.molt_probe]
 kind = "builtin_function_or_method"
 name = "probe"
 qualname = "probe"
@@ -288,7 +289,7 @@ def test_public_intrinsic_name_facts_validate_type_and_grammar(
 
     declaration = tmp_path / "public.toml"
     declaration.write_text(
-        '[object.molt_test]\nkind = "builtin_function_or_method"\n'
+        '[builtin_type]\n[object.molt_test]\nkind = "builtin_function_or_method"\n'
         f"name = {json.dumps(name, ensure_ascii=False)}\n"
         'qualname = "test"\nmodule = "test"\nbindings = ["test.test"]\n',
         encoding="utf-8",
