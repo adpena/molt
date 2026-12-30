@@ -1479,7 +1479,11 @@ def execute(
     reservation: BatchReservation | None = None,
 ) -> int:
     from tools import molt_dev as drv, trunk_loop
-    from tools.molt_dev_gates import admit_selected_output_capacity, run_selected_gates
+    from tools.molt_dev_gates import (
+        GateHandoverFailed,
+        admit_selected_output_capacity,
+        run_selected_gates,
+    )
     from tools.proof_command_argv import staged_pytest_timing_directory
     from tools.trunk_loop import TerminalStatus
     from molt.dx import RunContext, bind_repo_src_pythonpath
@@ -1663,6 +1667,17 @@ def execute(
                 ordinal
                 for ordinal, gate in enumerate(gates)
                 if gate in reused or (runtime is not None and gate in runtime.passed)
+            ],
+        )
+    except GateHandoverFailed as exc:
+        # An infrastructure stop. The gates that finished keep their results.
+        result.update(
+            error=str(exc),
+            failed=exc.failed.shown if exc.failed else (),
+            passed=[
+                ordinal
+                for ordinal, gate in enumerate(gates)
+                if gate in reused or gate in exc.passed
             ],
         )
     except Exception as exc:

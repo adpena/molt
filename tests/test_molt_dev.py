@@ -48,6 +48,7 @@ from molt.python_interpreter import readonly_bytecode_arguments
 from molt.python_environment_identity import PYTHON_IDENTITY_PROBE_TIMEOUT_S
 
 import argparse
+import errno
 import json
 import tarfile
 import hashlib
@@ -63,7 +64,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from types import ModuleType
-from typing import Literal, cast
+from typing import BinaryIO, Literal, cast
 from tests.process_guard_common import (
     HUNG_CHILD_SOURCE,
     install_module_os_view,
@@ -14880,6 +14881,65 @@ def test_aged_development_work_never_runs_between_two_gates_of_a_try(
     finally:
         for child in children:
             close_owned_test_process(child)
+
+
+@pytest.mark.usefixtures("ample_host_memory")
+def test_a_failed_handover_keeps_the_result_of_the_finished_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next gate's ticket needs a file. A full disk replaced the finished
+    gate's result with an ``OSError``, even after the last gate."""
+    from dataclasses import replace
+
+    from molt import host_capacity
+
+    gates = [SelectedGate(("cargo", name), ("cargo",)) for name in ("check", "test")]
+    take = host_capacity._take_ticket
+    taken: list[int] = []
+
+    def full_disk(
+        queue: Path, rank: int, *, arrival_ns: int | None = None, cost_seconds: int = 0
+    ) -> tuple[Path, BinaryIO]:
+        taken.append(rank)
+        if len(taken) > 1:
+            raise OSError(errno.ENOSPC, "no space left on device")
+        return take(queue, rank, arrival_ns=arrival_ns, cost_seconds=cost_seconds)
+
+    monkeypatch.delenv(host_capacity.HOST_WORK_HELD_ENV, raising=False)
+    monkeypatch.setattr(host_capacity, "_take_ticket", full_disk)
+
+    def runtime(name: str, returncode: int) -> molt_dev_gates.GateRuntime:
+        def run(*_args: object, **_kwargs: object) -> molt_dev_gates.GateOutcome:
+            return _gate_outcome(returncode, "", "")
+
+        return replace(
+            _heavy_runtime(molt_dev_gates, tmp_path / name, gates, run),
+            work_class=host_capacity.HostWorkClass.TRY_RUN,
+            integration=False,
+            retry_failures=False,
+            observations={gates[1]: molt_dev_gates.GateObservation(20 << 30, None)},
+        )
+
+    # No gate follows the last one, so nothing is reserved after it.
+    alone = runtime("alone", 0)
+    molt_dev_gates.run_selected_gates(gates[:1], alone, [], host_limit=lambda: 1)
+    assert alone.passed == gates[:1] and len(taken) == 1
+
+    for returncode in (0, 7):
+        taken.clear()
+        pair = runtime(f"pair-{returncode}", returncode)
+        with pytest.raises(molt_dev_gates.GateHandoverFailed) as stopped:
+            molt_dev_gates.run_selected_gates(
+                gates, pair, [], host_limit=lambda: 1, keep_going=True
+            )
+        assert len(taken) == 2
+        finished, failed = stopped.value.passed, stopped.value.failed
+        if returncode == 0:
+            assert len(finished) == 1 and failed is None
+        else:
+            assert finished == () and failed is not None and len(failed.shown) == 1
+        assert not list((tmp_path / "host-work").rglob("*.ticket"))
+        assert not list((tmp_path / "host-work").rglob("*.grant"))
 
 
 def test_red_fast_try_run_releases_unadmitted_cargo_at_deadline(

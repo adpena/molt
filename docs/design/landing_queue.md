@@ -187,6 +187,12 @@ behind one gate, so it was older than the new ticket's two-minute head start.
 It held the host for 12 minutes, and the landing charged them to the try's run
 budget. Postsubmit and worker proofs keep no place: they yield between batches.
 
+A gate's result is final when the gate ends. The batch then reserves the next
+ticket, inside its grant and only when a batch follows. If that fails, for
+example on a full disk, the run stops as `GateHandoverFailed`. It is an
+infrastructure stop, and its receipt lists the finished gates' passes and
+failures.
+
 No new arrival can pass an older job after its priority window. A running
 job keeps its grant. The numbered lock budgets concurrent
 builds. The [host capacity transition table](host_capacity.md#farm-placement-and-admission)

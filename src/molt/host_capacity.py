@@ -966,6 +966,7 @@ class QueuePlace:
     """
 
     _arrival_ns: int | None = field(init=False, default=None)
+    _joined: tuple[Path, int] | None = field(init=False, default=None)
     _reserved: tuple[Path, BinaryIO] | None = field(init=False, default=None)
 
     def take(self, queue: Path, rank: int) -> tuple[Path, BinaryIO]:
@@ -973,13 +974,20 @@ class QueuePlace:
         reserved, self._reserved = self._reserved, None
         if reserved is not None:
             return reserved
+        self._joined = queue, rank
         if self._arrival_ns is None:
             self._arrival_ns = time.time_ns()
         return _take_ticket(queue, rank, arrival_ns=self._arrival_ns)
 
-    def reserve(self, queue: Path, rank: int) -> None:
-        """Queue for the next part while the current grant is still live."""
-        self._reserved = self.take(queue, rank)
+    def reserve(self) -> None:
+        """Queue for the next part while the current grant is still live.
+
+        The job calls this inside its slot, after the part's result is final
+        and only when a part follows. An ``OSError`` is the handover's own. A
+        job that runs inside another job's grant has no queue and no ticket.
+        """
+        if self._reserved is None and self._joined is not None:
+            self._reserved = self.take(*self._joined)
 
     def close(self) -> None:
         reserved, self._reserved = self._reserved, None
@@ -1305,7 +1313,8 @@ def host_work_slot(
     without one waits until no share is live and holds the class alone.
     A caller with a deadline may raise from ``check_wait`` to leave the queue.
     ``on_wait`` receives the holder's identity each time ``say`` reports it.
-    A job that takes several shares in turn passes the same ``place`` to each.
+    A job that takes several shares in turn passes the same ``place`` to each,
+    and reserves the next one inside the body (``QueuePlace.reserve``).
     """
     if place is not None and demand is None:
         raise ValueError("a queue place needs a declared demand")
@@ -1358,13 +1367,9 @@ def host_work_slot(
         _HELD_SLOTS.discard(slot)
         if share is not None:
             path, handle = share
-            try:
-                if place is not None:
-                    place.reserve(heavy.with_suffix(".queue"), work.queue_rank)
-            finally:
-                handle.close()
-                path.unlink(missing_ok=True)
-                path.with_suffix(".json").unlink(missing_ok=True)
+            handle.close()
+            path.unlink(missing_ok=True)
+            path.with_suffix(".json").unlink(missing_ok=True)
         for lock, handle in reversed(held):
             _release(lock, handle)
 

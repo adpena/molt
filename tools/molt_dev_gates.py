@@ -52,7 +52,13 @@ import time
 from typing import TYPE_CHECKING, Any, Literal, Protocol, assert_never
 
 from tools import harness_memory_guard, proof_executor, proof_receipts
-from tools.driver_errors import CandidateFailure, DriverError, GateFailure  # noqa: E402
+from tools.driver_errors import (  # noqa: E402
+    CandidateFailure,
+    DriverError,
+    GateFailure,
+    GateStopped,
+    StopReason,
+)
 from tools.molt_dev_common import _say, _warn  # noqa: E402
 from tools.molt_dev_try_run import (
     ReportPhase,
@@ -135,6 +141,26 @@ class GateDeadline(DriverError):
 
 class GateAdmissionDeadline(DriverError):
     """The host-work slot stayed occupied until the diagnostic deadline."""
+
+
+class GateHandoverFailed(GateStopped):
+    """The run could not queue for its next gate. The gates before it ended
+    first, so their results are final: ``passed`` and ``failed`` carry them."""
+
+    def __init__(
+        self,
+        cause: OSError,
+        passed: Sequence[SelectedGate],
+        failed: Sequence[CandidateFailure],
+    ) -> None:
+        self.passed = tuple(passed)
+        self.failed = _collected_failure(failed) if failed else None
+        super().__init__(
+            f"no queue place for the next gate: {cause}; "
+            f"{len(self.passed)} finished gate(s) passed"
+            + (f", {self.failed}" if self.failed else ""),
+            reason=StopReason.INCOMPLETE,
+        )
 
 
 class GateMemoryPressure(DriverError):
@@ -2124,6 +2150,11 @@ def _run_heavy_batches(
                         if gate not in runtime.passed
                         and display(gate.command) not in failed
                     ]
+            if place is not None and pending:
+                try:
+                    place.reserve()
+                except OSError as exc:
+                    raise GateHandoverFailed(exc, runtime.passed, failures) from exc
 
 
 def _postsubmit_budget() -> HostBudget:
