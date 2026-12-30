@@ -1597,7 +1597,9 @@ mod tests {
         crate::with_gil_entry_nopanic!(py, {
             let classes = builtin_classes(py);
             // Independent declarations from CPython's methodobject.c,
-            // descrobject.c and funcobject.c, stable in 3.12 through 3.14.
+            // descrobject.c and funcobject.c. funcobject.c moved `__doc__`
+            // and `__module__` from its members to its getsets in 3.14.
+            let documented = !crate::object::ops_sys::runtime_target_at_least(py, 3, 14);
             let native_function = [
                 ("__name__", false),
                 ("__qualname__", false),
@@ -1624,10 +1626,14 @@ mod tests {
             let function = [
                 ("__name__", false),
                 ("__qualname__", false),
-                ("__doc__", true),
-                ("__module__", true),
+                ("__doc__", documented),
+                ("__module__", documented),
                 ("__defaults__", false),
                 ("__kwdefaults__", false),
+                ("__closure__", true),
+                ("__globals__", true),
+                ("__builtins__", true),
+                ("__code__", false),
             ];
             let declarations: &[(u64, &[(&str, bool)])] = &[
                 (classes.builtin_function_or_method, &native_function),
