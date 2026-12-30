@@ -241,11 +241,11 @@ def _build_cache_variant(
     ``stdlib_profile`` MUST be the concrete runtime artifact tier selected from
     the user-facing intent before cache setup. It is part of the variant because
     each concrete tier compiles the molt-runtime hub with different Cargo
-    features. Two builds whose reachable stdlib IR happens to be identical would
-    otherwise collide on the same shared stdlib archive (and main artifact),
-    so a smaller-tier build could silently reuse a larger-tier object and vice
-    versa - a stale cache hit that yields the wrong runtime surface or a
-    duplicate/missing-symbol link.
+    features. Two builds with identical IR would otherwise share one program
+    archive key and one main artifact, which must follow the runtime they link.
+    Below the program, sharing is correct: tiers with equal jobs and equal
+    admitted runtime entries share objects and the content-addressed archive,
+    because the bytes are equal.
 
     ``backend_binary_identity`` MUST be part of the variant: it is the stable
     content identity of the backend binary that will compile these

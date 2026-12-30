@@ -1,7 +1,8 @@
 //! Native object generations shared by application and stdlib archives. The input identity
-//! binds the exact self-contained job, admitted compiler/environment manifest,
-//! executing backend bytes and effective ISA. One atomic envelope owns both
-//! output digest and object bytes; there is no mixed object/sidecar generation.
+//! binds the exact self-contained job, which carries its codegen settings, the
+//! program-independent manifest fields, the executing compiler and the effective
+//! code generation. One atomic envelope owns both output digest and object bytes;
+//! there is no mixed object/sidecar generation.
 
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use std::fs::File;
