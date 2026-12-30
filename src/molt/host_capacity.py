@@ -1360,7 +1360,7 @@ def _kept_for(tries: Sequence[WaitingTry]) -> str:
     since = ", ".join(
         f"{time.strftime('%H:%M:%S', time.localtime(waiting.arrival_ns / 1e9))} "
         f"({waiting.demand.cpus} CPUs)"
-        for waiting in sorted(tries)
+        for waiting in sorted(tries, key=lambda waiting: waiting.arrival_ns)
     )
     return f" and {len(tries)} waiting tries, here since {since}"
 

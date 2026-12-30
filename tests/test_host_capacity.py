@@ -842,6 +842,14 @@ def test_development_work_enters_beside_a_try_only_if_a_waiting_try_still_fits(
         waits = host_capacity._claim(HostWorkClass.TRY_RUN, _demand(9, 5))
         tickets.append(host_capacity._take_ticket(queue, 0, claim=waits))
         assert "1 waiting tries" in (refusal() or "")
+        # The two arms of a try have one arrival time.
+        for _arm in range(2):
+            tickets.append(
+                host_capacity._take_ticket(queue, 0, arrival_ns=20, claim=waits)
+            )
+        assert "3 waiting tries" in (refusal() or "")
+        for _arm in range(2):
+            host_capacity._drop_ticket(*tickets.pop())
         # The try passes older work that leaves it that room, or both wait.
         older = host_capacity._claim(HostWorkClass.DEVELOPMENT, _demand(1))
         tickets.append(host_capacity._take_ticket(queue, 0, arrival_ns=1, claim=older))
