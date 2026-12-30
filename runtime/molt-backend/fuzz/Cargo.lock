@@ -1071,6 +1071,7 @@ dependencies = [
  "ruff_text_size",
  "ruff_unicode_names2",
  "salsa",
+ "sha2 0.11.1",
  "ty_module_resolver",
  "ty_vendored",
 ]

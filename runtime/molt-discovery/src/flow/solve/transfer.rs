@@ -62,7 +62,7 @@ impl Solver<'_> {
                 .entry(object)
                 .or_insert(FieldDemand::Deferred(NONE))
             {
-                FieldDemand::Observed => self.store_field(object, key, src),
+                FieldDemand::Observed { .. } => self.store_field(object, key, src),
                 FieldDemand::Deferred(head) => {
                     let at = u32::try_from(self.links.len()).expect("link id overflow");
                     self.links.push((id, *head));
@@ -73,10 +73,16 @@ impl Solver<'_> {
     }
 
     fn observe_fields(&mut self, object: u32, module: usize, initial: Run) {
-        let pending = match self.fields.insert(object, FieldDemand::Observed) {
-            Some(FieldDemand::Observed) => return,
-            Some(FieldDemand::Deferred(head)) => head,
-            None => NONE,
+        let demand = self
+            .fields
+            .entry(object)
+            .or_insert(FieldDemand::Deferred(NONE));
+        let FieldDemand::Deferred(pending) = *demand else {
+            return;
+        };
+        *demand = FieldDemand::Observed {
+            readers: NONE,
+            added: 0,
         };
         let offset = self.modules[module].value;
         for at in initial.range().step_by(2) {
@@ -92,7 +98,13 @@ impl Solver<'_> {
             let Constraint::SetItem { key, src, .. } = self.constraints[id as usize].1 else {
                 unreachable!("only item stores can defer a dictionary field");
             };
+            // The store still owns evaluation of its key, irrespective
+            // of whether a keyword read preceded or followed the write.
+            let outer = self.origin.replace(effects::Origin::Watch(id));
+            let cause = std::mem::replace(&mut self.now, self.constraint_cause[id as usize]);
             self.store_field(object, key, src);
+            self.now = cause;
+            self.origin = outer;
             at = next;
         }
     }
@@ -496,25 +508,26 @@ impl Solver<'_> {
                     slot.0.into()
                 }
             },
-            Constraint::Keyword { name, dst } => {
+            Constraint::Keyword { keys, dst } => {
                 if let Some((module, site @ (Site::Pairs(..) | Site::Kwargs(..)))) =
                     self.display(object)
                 {
-                    self.observe_fields(object, module, site.initial().unwrap_or_default());
-                    let field = self.cell(object, name);
-                    // Explicitly bound parameters consume their keywords.
-                    // Later writes to the pack itself still reach its cell.
-                    if let Site::Kwargs(_, local) = site
-                        && !self.modules[module].extent.functions[local as usize]
-                            .named_parameters()
-                            .iter()
-                            .any(|&(key, _)| key == name)
-                    {
-                        let sources = self.forwarded_sources(object, name);
-                        self.watch(sources, Constraint::Keyword { name, dst: field });
-                    }
+                    // Literal key evaluation is shared by all observers,
+                    // even when only the first one activates the fields.
                     let unmatched = self.derive(Derived::UnknownEntry(object)).0;
-                    self.edge(field, dst, LOAD);
+                    self.shared(unmatched, |this| {
+                        this.observe_fields(object, module, site.initial().unwrap_or_default());
+                    });
+                    match site {
+                        Site::Kwargs(_, local) => {
+                            let extent = self.modules[module].extent.clone();
+                            self.project_pack(object, &extent.functions[local as usize], keys, dst);
+                        }
+                        _ => self.project_fields(object, id, keys, dst),
+                    }
+                    if self.stored(object) {
+                        self.open(unmatched);
+                    }
                     self.edge(unmatched, dst, LOAD).into()
                 } else if kind == Kind::Container {
                     let all = self.members_of(object);
@@ -524,30 +537,30 @@ impl Solver<'_> {
                     self.watch(value, Constraint::Contents { dst }).into()
                 }
             }
-            Constraint::Resume { rest, dst, pack } => {
-                self.first_argument(rest, dst, pack, 0);
+            Constraint::Resume { rest, dst, head } => {
+                self.first_argument(rest, dst, head, 0);
                 Given::to(dst).into()
             }
             Constraint::First {
                 rest,
                 dst,
-                pack,
+                head,
                 skip,
             } => {
                 let site = self.display(object);
                 if skip == 0
                     && let Some((_, Site::Args(_))) = site
                 {
-                    let head = self.derive(Derived::PackHead(object)).0;
-                    if rest.length != 0 || pack != NONE {
+                    let first = self.derive(Derived::PackHead(object)).0;
+                    if rest.length != 0 || matches!(head, Head::Pack(_)) {
                         let empty = self.derive(Derived::EmptyPack(object)).0;
-                        self.watch(empty, Constraint::Resume { rest, dst, pack });
+                        self.watch(empty, Constraint::Resume { rest, dst, head });
                     }
-                    self.edge(head, dst, LOAD).into()
+                    self.edge(first, dst, LOAD).into()
                 } else if let Some((_, Site::Tuple(_, initial))) = site
                     && skip >= initial.length
                 {
-                    self.first_argument(rest, dst, pack, skip - initial.length);
+                    self.first_argument(rest, dst, head, skip - initial.length);
                     Given::to(dst).into()
                 } else if let Some((module, Site::Tuple(_, initial) | Site::TupleHead(_, initial))) =
                     site
@@ -560,6 +573,9 @@ impl Solver<'_> {
                     // An unknown length can straddle the fixed parameters.
                     // Its aggregate bounds the head. Definite positions in
                     // the suffix can still rule out an empty surplus.
+                    let Head::Pack(pack) = head else {
+                        unreachable!("only a surplus pack skips fixed positions");
+                    };
                     let aggregate = self.cell(pack, self.words.rest);
                     let head = u32::from(matches!(site, Some((_, Site::TupleHead(..)))));
                     let tail = self.arguments[rest.range()]
@@ -571,7 +587,7 @@ impl Solver<'_> {
                     }
                     self.edge(aggregate, dst, LOAD).into()
                 } else {
-                    self.first_argument(rest, dst, pack, 0);
+                    self.first_argument(rest, dst, head, 0);
                     if kind == Kind::Container {
                         let source = self.cell(object, self.words.rest);
                         self.edge(source, dst, LOAD).into()

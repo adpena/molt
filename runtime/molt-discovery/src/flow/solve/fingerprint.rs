@@ -255,10 +255,12 @@ impl Keys<'_, '_> {
             D::Sliced(key, dst) => (19, self.value(key), self.value(dst), 0),
             D::Spread(value) => (27, self.value(value), 0, 0),
             D::UnknownEntry(object) => (29, self.object(object), 0, 0),
-            D::Forwarded(object, name) => (30, self.object(object), mix(&self.text(name)), 0),
             D::PackHead(object) => (31, self.object(object), 0, 0),
             D::EmptyPack(object) => (32, self.object(object), 0, 0),
-            D::FirstArgument(arguments) => {
+            D::FirstArgument(arguments, _)
+            | D::FirstPositional(arguments)
+            | D::KeywordRest(arguments)
+            | D::PositionalTail(arguments) => {
                 let mut hash = DefaultHasher::new();
                 for index in arguments.range() {
                     let (pass, value) = self.solver.arguments[index];
@@ -268,8 +270,15 @@ impl Keys<'_, '_> {
                     }
                     self.value(value).hash(&mut hash);
                 }
-                (33, hash.finish(), 0, 0)
+                let inputs = hash.finish();
+                match row {
+                    D::FirstArgument(_, name) => (33, inputs, mix(&self.text(name)), 0),
+                    D::FirstPositional(_) => (42, inputs, 0, 0),
+                    D::KeywordRest(_) => (43, inputs, 0, 0),
+                    _ => (41, inputs, 0, 0),
+                }
             }
+            D::KeywordRange(first, last) => (44, self.value(first), self.value(last), 0),
             D::Keywords(value) => (28, self.value(value), 0, 0),
             D::Entry(value) => (20, self.value(value), 0, 0),
             D::Iterator(object) => (21, self.object(object), 0, 0),

@@ -8,6 +8,7 @@ mod cells;
 mod effects;
 pub mod fingerprint;
 mod imports;
+mod keywords;
 mod lookup;
 mod regions;
 mod report;
@@ -289,6 +290,27 @@ enum FormatUse {
     Projection,
 }
 
+/// The first parameter can also take a named operand. A pack starts
+/// after the fixed parameters and records the possibility of no surplus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Head {
+    PositionalOnly,
+    Named(u32),
+    Pack(u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Keywords {
+    One(u32),
+    /// All fields are read by the same call.
+    Arguments(Run),
+    /// Each destination is itself an independently readable pack field.
+    Forwarded {
+        call: u32,
+        projection: u32,
+    },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Constraint {
     Format {
@@ -337,20 +359,20 @@ enum Constraint {
     },
     /// Individual arguments supplied by a spread.
     Keyword {
-        name: u32,
+        keys: Keywords,
         dst: u32,
     },
     First {
         skip: u32,
         rest: Run,
         dst: u32,
-        pack: u32,
+        head: Head,
     },
     /// Resume the remaining arguments if a preceding pack can be empty.
     Resume {
         rest: Run,
         dst: u32,
-        pack: u32,
+        head: Head,
     },
     Unpack {
         plan: extent::Unpack,
@@ -663,10 +685,15 @@ enum Derived {
     Keywords(u32),
     /// Values assigned to keys with no concrete spelling.
     UnknownEntry(u32),
-    /// Source mappings contributing to a keyword pack.
-    Forwarded(u32, u32),
-    /// First argument of one acquisition, before interpreting its name.
-    FirstArgument(Run),
+    /// The values that can supply any non-explicit keyword of this call.
+    KeywordRest(Run),
+    /// A canonical interval of a pack's ordered field projections.
+    KeywordRange(u32, u32),
+    /// Ordered first parameter of one run, keyed by allowed keyword.
+    FirstArgument(Run, u32),
+    FirstPositional(Run),
+    /// Positional values after expansion begins, before choosing a callee.
+    PositionalTail(Run),
     /// Head values and the existence of an empty alternative for *args.
     PackHead(u32),
     EmptyPack(u32),
@@ -722,7 +749,11 @@ type Link = (u32, u32);
 /// watcher ids, then publish to the key cells for all subsequent stores.
 enum FieldDemand {
     Deferred(u32),
-    Observed,
+    /// Readers waiting for newly materialized names, via the link column.
+    Observed {
+        readers: u32,
+        added: u32,
+    },
 }
 
 struct Module {
@@ -957,10 +988,8 @@ pub struct Solver<'a> {
     /// records the shape and range of the initial operands.
     displays: IntMap<u32, u32>,
     fields: IntMap<u32, FieldDemand>,
-    /// Mapping calls by destination pack. Keep argument runs so that a
-    /// keyword supplied directly excludes that key only on its own call.
-    forwarding: IntMap<u32, u32>,
-    forwarded_runs: Vec<(Run, u32)>,
+    /// Mapping operands and observed names by destination pack.
+    forwarding: keywords::Forwarding,
     called: IntMap<Invocation, u32>,
     effects: effects::Effects,
     derived: IntMap<Derived, u32>,
@@ -1327,8 +1356,7 @@ impl<'a> Solver<'a> {
             star_targets: cells::Registrations::default(),
             displays: IntMap::default(),
             fields: IntMap::default(),
-            forwarding: IntMap::default(),
-            forwarded_runs: Vec::new(),
+            forwarding: keywords::Forwarding::default(),
             called: IntMap::default(),
             effects: effects::Effects::default(),
             derived: IntMap::default(),

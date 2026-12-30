@@ -108,7 +108,7 @@ pub struct WordRun<'a> {
     bits: &'a [u64],
 }
 
-impl WordRun<'_> {
+impl<'a> WordRun<'a> {
     pub fn len(&self) -> usize {
         self.indices.len()
     }
@@ -125,12 +125,18 @@ impl WordRun<'_> {
         self.iter().next()
     }
 
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = Chunk> + '_ {
+    pub fn iter(self) -> impl ExactSizeIterator<Item = Chunk> + 'a {
         self.indices.iter().copied().zip(self.bits.iter().copied())
     }
 
+    /// Visit set bits in object order, without materializing a member list.
+    pub fn objects(self) -> impl Iterator<Item = u32> + 'a {
+        self.iter().flat_map(word_members)
+    }
+
     pub fn members(&self, out: &mut Vec<u32>) {
-        enumerate(self.iter(), out);
+        out.clear();
+        out.extend(self.objects());
     }
 
     pub fn to_vec(&self) -> Vec<Chunk> {
@@ -781,17 +787,19 @@ fn subtract(
 }
 
 pub fn members(chunks: &[Chunk], out: &mut Vec<u32>) {
-    enumerate(chunks.iter().copied(), out);
+    out.clear();
+    out.extend(chunks.iter().copied().flat_map(word_members));
 }
 
-fn enumerate(chunks: impl Iterator<Item = Chunk>, out: &mut Vec<u32>) {
-    out.clear();
-    for (high, mut bits) in chunks {
-        while bits != 0 {
-            out.push(high << 6 | bits.trailing_zeros());
-            bits &= bits - 1;
+fn word_members((high, mut bits): Chunk) -> impl Iterator<Item = u32> {
+    std::iter::from_fn(move || {
+        if bits == 0 {
+            return None;
         }
-    }
+        let object = high << 6 | bits.trailing_zeros();
+        bits &= bits - 1;
+        Some(object)
+    })
 }
 
 // Exhaust all four histories (unseen and seen on each side) over words
