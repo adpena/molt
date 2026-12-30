@@ -305,10 +305,10 @@ GNU make's jobserver, which its sub-makes inherit through the environment.
 
 ## Host budget (2026-12-11, HF-1116)
 
-Status: slices 1 (0bf47507d1) and 3 (93d36e6513) landed; slice 2 and the
-memory and CPU parts of the type (`src/molt/host_capacity.py`) are on
-`host-budget-20261211`. The type's disk part waits for its first producer
-(slice 6).
+Status: slices 1 (0bf47507d1), 2 (8f38a198ff) and 3 (93d36e6513) landed. The
+type's disk part waits for its first producer (slice 6). Slice 5 is designed
+([Kernel-held grants](#kernel-held-grants-slice-5)) and waits for the owner's
+decision on the size of a grant.
 
 ### Problem, measured
 
@@ -493,7 +493,7 @@ copy of the memory reserve):
    the share admits and sizes, the block grant is the kill limit, an overrun
    is a `share_overrun` record, the block ledger stops the gate furthest over
    its share.
-2. **Its unmigrated paths** (`host-budget-20261211`): the CI executor
+2. **Its unmigrated paths** (landed, 8f38a198ff): the CI executor
    (`proof_plan.py`) and the consumer gate export their grant, not the share,
    as the tree limit, and the repository sentinel takes a lease's limit.
    Nested guards pass on the limit they enforce, so they need no change, and
@@ -503,11 +503,104 @@ copy of the memory reserve):
 4. **Its second commit** (about 250 lines): one `admit_build_capacity`; the
    requirement-6 budget, with kache's cap and recover point derived and
    recover above the floor by the headroom; profiles from one TOML table.
-5. **CPU slots and Cargo jobs from the lease** (about 300 lines).
+5. **CPU slots, Cargo jobs and `memory.max` from the lease**
+   ([Kernel-held grants](#kernel-held-grants-slice-5)).
 6. **Disk demand per build** (about 200 lines): a build's declared output
    bytes are its demand; the per-launch floor becomes a reservation.
 7. **Delete the build-slot locks and the two unbounded waits** (about 150
    lines removed).
+
+### Kernel-held grants (slice 5)
+
+Not built. It replaces the rule that a try and development work never share a
+host.
+
+**The open decision: how large is a grant?** Admission can sum grants only if
+a grant is less than the whole host. Today a grant is all the memory free at
+admission. A lone job then leaves nothing, and a second job waits as it does
+now. So this slice must change a kill limit. The owner decides which.
+
+I read the farm receipts of 25 to 30 December 2026: 2,366 Linux commands with
+a peak, 2,101 of them passed. The peak is the guard's sum of RSS, which counts
+a shared page once per process. The kernel charges it once.
+
+| Grant | Effect |
+|---|---|
+| All free memory (today) | No good run stops. No second job enters. |
+| The declared share | 79 passing commands were over their share. The largest ratio was 14 (14.4 GiB against 1 GiB), the largest peak 51.2 GiB against 8 GiB. The guard's sum says that each would stop. |
+| The larger of the share and the job's part of the CPUs (proposed) | A lone job that takes all CPUs keeps the whole host. A job with 6 of the 12 CPUs of `molt-linux` gets half its budget, about 37 GiB. 3 of 1,423 passing commands there peaked above 37 GiB. |
+
+The proposed grant is `max(share, budget * cpus / host cpus)`, capped by what
+the held grants leave. It adds no constant. Leased CPUs never sum past the
+host, so the proportional parts never do. A share above its part shrinks the
+next job or makes it wait. 46 of the 79 commands are differentials, and 41 of
+those declared one 8 GiB Cargo tree. Their declaration is wrong, and
+`share_overrun` already names it.
+
+**What a lease owns.** One cgroup, from admission to release. The worker's unit
+starts with `Delegate=memory`. The worker moves itself to the leaf `worker` and
+makes one child cgroup per lease, because one unit holds many leases in turn
+and a limit on the unit would also stop the worker. Each gate gets a leaf
+inside the lease's cgroup, and its launcher enters the leaf before `exec`, so
+every descendant is inside. The lease writes `memory.max` once, before its
+first gate. Release writes `cgroup.kill` and removes the directory. If the
+worker dies, `KillMode=control-group` ends the unit and systemd removes the
+tree. The grant file and the cgroup have the same end.
+
+**What the kernel does at the limit.** It first reclaims clean page cache,
+which `memory.current` counts. It stops a job only when anonymous and shared
+memory do not fit. `memory.oom.group=1` on the gate's leaf makes it stop that
+gate whole. The other gates of the block and the other jobs run on. The unit
+needs `OOMPolicy=continue`, or systemd stops the whole unit for one gate.
+The worker reads `oom_kill` in the leaf's `memory.events` and `memory.peak`,
+and reports the memory stop that the guard reports today. The existing single
+replay with the recorded peak then applies. No new status exists.
+
+**What the slice does not set.**
+
+- `memory.high`. It slows a job instead of stopping it. A slow build then
+  looks like a timeout.
+- `cpu.max` and `AllowedCPUs`. The lease sizes pytest workers and Cargo jobs.
+  The kernel's equal shares divide the CPUs when a job starts too many threads.
+
+`memory.swap.max=0` is needed with `memory.max`: with swap, a job over its
+grant swaps and slows its neighbours. `molt-gate` declares 4 GiB of swap. This
+is a second limit for the owner's decision.
+
+**Admission.** `admit` subtracts the grants of the held leases, not their
+shares. The published grant record gains `limit_bytes`. The live sample alone
+cannot see a held grant that is not used yet, so admission also subtracts, for
+each held lease, its grant less its cgroup's `memory.current`. Memory that no
+job owns is then counted too.
+
+**Order.** A try's demand comes first. A development job that is ahead in the
+queue enters only if the smallest demand of each waiting try still fits beside
+it. Each ticket therefore carries its class and smallest demand. A development
+job behind a try waits, as today: there is no backfill.
+
+**What goes.** `HostWorkClass.conflicts_with` has readers in `admit`, the
+worker slot, `FarmDemand.needs_admission` and `placement_score`. All follow the
+new rule together. `FarmHold` stops holding the precheck lock and instead holds
+the try's place, or the try would still keep development work out. The guard's
+live global read (collision 6) goes for a tree inside a lease's cgroup.
+`BlockMemoryLedger` stays: it reads only its own trees and picks the gate that
+is furthest over its share.
+
+**Platforms.** The inventory states `memory_enforcement = "cgroup"` or
+`"guard"` for each host. Worker preflight checks it once and refuses a host
+that differs. Nothing falls back while a job runs. A `guard` host keeps today's
+class rule and live read. macOS and Windows are `guard`. `molt-linux` has the
+memory controller delegated to the user manager (observed 2026-12-30).
+`molt-gate` starts the same user service under systemd in WSL2, but the
+repository does not record its delegated controllers. It stays `guard` until
+one read of `cgroup.controllers` there shows `memory`.
+
+Sources: the kernel's
+[cgroup v2 guide](https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html)
+and systemd's
+[resource control](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html).
+I recalled both and did not read them again. The first farm run must confirm
+`OOMPolicy=continue` with a delegated child on the guest's systemd.
 
 ### Open, not measured, and decided against
 
