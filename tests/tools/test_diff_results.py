@@ -12,6 +12,9 @@ from tools.compat import diff_results
 from tools.compat.item_outcome import FirstRun
 
 
+ABORT = {"signal": 6, "name": "SIGABRT", "conventional_shell_status": False}
+
+
 def _test(path: str, resolved: str, **extra: object) -> dict[str, object]:
     return {
         "record_type": "test",
@@ -53,6 +56,13 @@ def test_outcomes_name_why_each_test_did_not_pass() -> None:
         _test("fork.py", "fail", tag="cross_backend_divergence"),
         _test("pin.py", "fail", tag="pinned_outcome_mismatch"),
         _test("absent.py", "uncalibrated"),
+        # Load does not crash a correct program, so a crash never runs again.
+        _backend("crash.py", exit_signal=ABORT),
+        _test("crash.py", "fail"),
+        _backend("both.py", exit_signal=ABORT),
+        _test("both.py", "fail", cpython_exit_signal=ABORT),
+        _backend("traceback.py", returncode=1, exit_signal=None),
+        _test("traceback.py", "fail"),
         _test("skip.py", "skip", exclusion_reason="platform"),
     ]
     got = {
@@ -73,6 +83,9 @@ def test_outcomes_name_why_each_test_did_not_pass() -> None:
         "fork.py": ("failed", "cross_backend_divergence", ""),
         "pin.py": ("failed", "pinned_outcome_mismatch", ""),
         "absent.py": ("errors", "unavailable", ""),
+        "crash.py": ("failed", "crash", ""),
+        "both.py": ("failed", "mismatch", ""),
+        "traceback.py": ("failed", "mismatch", ""),
         "skip.py": ("skipped", "platform", ""),
     }
 

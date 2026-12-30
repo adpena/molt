@@ -58,8 +58,8 @@ def load_rows(path: Path) -> tuple[Mapping[str, Any], ...]:
 # The presubmit differential gate sets this to its own deadline in seconds.
 # Only then does a mismatched program run once more, at one job.
 RERUN_ENV = "MOLT_DIFF_RERUN_WITHIN_S"
-# CPython and Molt both finished, and their results differ. Nothing else has
-# this reason, so nothing else runs again.
+# CPython and Molt both ended by themselves, and their results differ. Nothing
+# else has this reason, so nothing else runs again.
 MISMATCH = "mismatch"
 
 
@@ -96,6 +96,14 @@ def failure_reason(test: Mapping[str, Any], backends: list[Mapping[str, Any]]) -
     if isinstance(tag, str):
         # Two backends that disagree, or a pinned outcome that did not hold.
         return tag
+    if any(
+        row.get("exit_signal") is not None
+        and row["exit_signal"] != test.get("cpython_exit_signal")
+        for row in backends
+    ):
+        # Load does not crash a correct program. One that crashes at some jobs
+        # only has a race, and a run at one job would hide it.
+        return "crash"
     return MISMATCH if test.get("resolved_status") == "fail" else "unavailable"
 
 

@@ -118,8 +118,9 @@ def _rerun_within() -> float | None:
     if not raw:
         return None
     within = float(raw)
-    if not within > 0:
-        raise ValueError(f"{diff_results.RERUN_ENV} must be positive: {raw}")
+    # Zero is a try that has ended: no run fits.
+    if not within >= 0:
+        raise ValueError(f"{diff_results.RERUN_ENV} must not be negative: {raw}")
     return within
 
 
@@ -4007,6 +4008,17 @@ def _emit_backend_fail(
         print(f"  Molt diagnostics (combined stderr): {outcome.stderr!r}")
 
 
+def _exit_signal(result: compat_backends.BackendResult) -> dict[str, object] | None:
+    """The signal, abort or fatal fault that ended the program, or None for an
+    exit of its own. The host that ran the program reads its return code."""
+    returncode = (
+        result.returncode
+        if result.child_returncode is None
+        else result.child_returncode
+    )
+    return memory_guard.exit_signal_payload(returncode)
+
+
 def _record_backend_result(
     record: dict[str, object],
     file_path: str,
@@ -4029,6 +4041,7 @@ def _record_backend_result(
         facts = {
             "returncode": outcome.returncode,
             "child_returncode": outcome.child_returncode,
+            "exit_signal": _exit_signal(outcome),
             "infrastructure_failure": memory_guard.infrastructure_failure_payload(
                 outcome.infrastructure_failure
             ),
@@ -4045,6 +4058,7 @@ def _record_backend_result(
         facts = {
             "returncode": None,
             "child_returncode": None,
+            "exit_signal": None,
             "infrastructure_failure": None,
             "build_failed": False,
             "timed_out": False,
@@ -4284,6 +4298,7 @@ def diff_test(
         )
         record["cpython_returncode"] = cp_ret
         record["cpython_child_returncode"] = cpython.child_returncode
+        record["cpython_exit_signal"] = _exit_signal(cpython)
         record["cpython_resource_failure"] = cpython.resource_failure
         record["cpython_rss_limit_exceeded"] = cpython.rss_limit_exceeded
         record["cpython_guard_signal"] = cpython.guard_signal

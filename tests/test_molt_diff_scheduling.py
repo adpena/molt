@@ -525,7 +525,7 @@ def test_parallel_success_replenishes_bounded_workers(suite, tmp_path):
         (("uncalibrated", "infrastructure"), math.inf, "fail"),
         # No second run without the gate's switch, or past the gate's deadline.
         (None, None, "fail"),
-        (None, 1.0, "fail"),
+        (None, 0.0, "fail"),
     ),
 )
 def test_a_mismatch_at_more_jobs_is_decided_by_one_run_at_one_job(
@@ -538,7 +538,7 @@ def test_a_mismatch_at_more_jobs_is_decided_by_one_run_at_one_job(
 ) -> None:
     """Load can change a text. A mismatch that also occurs at one job must fail."""
     monkeypatch.setenv("MOLT_DIFF_TIMEOUT", "240")
-    reasons = ["mismatch", "timeout", "build", None, None]
+    reasons = ["mismatch", "timeout", "build", "crash", None]
     ran = []
 
     def completions(
@@ -577,8 +577,8 @@ def test_a_mismatch_at_more_jobs_is_decided_by_one_run_at_one_job(
         failures_output=tmp_path / "failures.txt",
         rerun_within_s=within,
     )
-    # One run, of the mismatch only: a timeout and a failed build are verdicts.
-    mismatched, *verdicts = (str(path) for path in suite.files[:3])
+    # One run, of the mismatch only: each other failure is a verdict.
+    mismatched, *verdicts = (str(path) for path in suite.files[:4])
     first = FirstRun("fail", "mismatch", 2)
     assert ran == ([] if second is None else [(mismatched, first)])
     assert summary["failed_files"] == (
