@@ -77,9 +77,6 @@ impl<'t> Emitter<'t> {
         if !self.declaration_binding_valid(enclosing, binding_storage) {
             return Err(BodyRefusal::BindingStorage);
         }
-        if layout.class_cells.conditional_annotations {
-            return Err(BodyRefusal::ConditionalAnnotations);
-        }
         // A runtime class has its bases and its type already.
         if pinned.is_some()
             && !(bases.is_empty()
@@ -276,9 +273,14 @@ impl<'t> Emitter<'t> {
             .class_cells
             .namespace
             .then(|| self.runtime_call(RuntimeFn::CellNew, [namespace.clone()], Some(position)));
+        let annotation_cell = layout.class_cells.conditional_annotations.then(|| {
+            let executed = self.emit_value(OpKind::SetNew, [], Some(position));
+            self.runtime_call(RuntimeFn::CellNew, [executed], Some(position))
+        });
         for (key, cell) in [
             (layout.frame.class_object, &class_cell),
             (layout.frame.class_mapping, &namespace_cell),
+            (layout.frame.conditional_annotations, &annotation_cell),
         ] {
             if let Some(cell) = cell {
                 let key = key.ok_or_else(|| {
@@ -300,6 +302,12 @@ impl<'t> Emitter<'t> {
             scope,
             mapping: namespace.clone(),
             inherited,
+            conditional_annotations: layout.frame.conditional_annotations,
+            recorded_annotations: layout
+                .deferred_annotations
+                .iter()
+                .filter_map(|(&annotation, deferred)| Some((annotation, deferred.ordinal?)))
+                .collect(),
         });
         // A refused suite must not leak its lexical owner to the next statement.
         let suite = (|| -> Lowered<()> {

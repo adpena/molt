@@ -105,6 +105,53 @@ if sys.version_info < (3, 14):
     print("dead annotations", Dead.before, Dead.__annotations__)
 
 
+def mixed_annotations(first, second):
+    class Mixed:
+        plain: int
+        if first:
+            early: str
+        after: bytes
+        for _ in range(2):
+            if second:
+                late: float
+        try:
+            tried: list
+            if first:
+                raise ValueError
+            missed: set
+        except ValueError:
+            handled: dict
+
+    return Mixed.__annotations__
+
+
+# Only an annotation inside a compound statement has an execution record.
+for first, second in ((True, True), (True, False), (False, True), (False, False)):
+    print("mixed annotations", first, second, mixed_annotations(first, second))
+
+
+def nested_annotations(flag):
+    class Outer:
+        if flag:
+            outer: int
+
+        class Inner:
+            if not flag:
+                inner: str
+
+    return Outer.__annotations__, Outer.Inner.__annotations__
+
+
+print("nested annotations", nested_annotations(True), nested_annotations(False))
+
+
+class OwnClass:
+    type Own = __class__
+
+
+print("own class", OwnClass.Own.__value__ is OwnClass)
+
+
 class Bounds:
     marker = int
     type Alias[T: marker] = T

@@ -358,6 +358,8 @@ pub(crate) struct BindingWrites {
     pub module: HashMap<NodeId, Vec<LocalSymbol>>,
     pub globals: BTreeSet<LocalSymbol>,
     pub annotations: HashMap<NodeId, usize>,
+    /// The annotations whose execution the scope records.
+    recorded_annotations: HashSet<NodeId>,
     pub(crate) names: LocalSymbols,
     sites: Vec<Option<(usize, LocalSymbol, Evaluation)>>,
     aliases: HashMap<NodeId, usize>,
@@ -369,6 +371,10 @@ impl BindingWrites {
         self.names
             .find(name)
             .is_some_and(|id| self.globals.contains(&id))
+    }
+
+    pub(crate) fn records_annotation(&self, annotation: NodeId) -> bool {
+        self.recorded_annotations.contains(&annotation)
     }
 
     pub(crate) fn global_names(&self) -> impl Iterator<Item = Box<str>> + '_ {
@@ -480,6 +486,7 @@ pub struct FrameBindings {
     pub class_object: Option<BindingId>,
     pub type_tuple: Option<BindingId>,
     pub class_mapping: Option<BindingId>,
+    pub conditional_annotations: Option<BindingId>,
     pub format: Option<BindingId>,
 }
 
@@ -757,6 +764,7 @@ impl SymbolTable {
                 Some(BindingId(self.entry(block).access(symbol)?.owner?, symbol))
             }),
             class_mapping: key(CLASS_MAPPING_CELL),
+            conditional_annotations: key(CONDITIONAL_ANNOTATIONS),
             format: key(TYPE_FORMAT),
         })
     }
@@ -2193,9 +2201,12 @@ impl<'a> Builder<'a> {
         let conditional = (self.entries[cur].block == Block::Class
             && self.entries[cur].in_conditional_block)
             || self.entries[cur].block == Block::Module;
-        if conditional && !self.entries[cur].has_conditional_annotations {
-            self.entries[cur].has_conditional_annotations = true;
-            self.add_def(CONDITIONAL_ANNOTATIONS, USE, line)?;
+        if conditional {
+            self.writes.recorded_annotations.insert(annotation);
+            if !self.entries[cur].has_conditional_annotations {
+                self.entries[cur].has_conditional_annotations = true;
+                self.add_def(CONDITIONAL_ANNOTATIONS, USE, line)?;
+            }
         }
         match self.entries[cur].annotation_block {
             None => {

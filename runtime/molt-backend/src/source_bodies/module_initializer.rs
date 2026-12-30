@@ -891,7 +891,7 @@ impl<'t> Emitter<'t> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use molt_discovery::TargetMinor;
+    use molt_discovery::{SourceKind, TargetMinor};
     use molt_ir::addressed_program::AddressedProgram;
     use molt_ir::code_slots::CodeSlotBindings;
     use molt_ir::ir::{BackendIrDocument, SimpleIR};
@@ -1982,24 +1982,24 @@ mod tests {
         use super::super::RefusalOrigin;
         let text = "class C:\n    if a:\n        x: int\n    def m(self):\n        class D:\n            if b:\n                y: int\n";
         let source = ProgramSource::parse(text, TargetMinor::from_minor(15).unwrap()).unwrap();
-        let error = script(text).err().unwrap();
-        assert_eq!(error.reason, BodyRefusal::ConditionalAnnotations);
-        assert_eq!(error.source.kind, molt_discovery::SourceKind::ClassDef);
+        let error = missing_symbols(&source, &[SourceKind::ClassDef]);
+        assert_eq!(error.reason, BodyRefusal::MissingSymbol);
+        assert_eq!(error.source.kind, SourceKind::ClassDef);
         assert_eq!(error.source.line, 1);
         assert!(error.remaining.iter().any(|site| {
             matches!(site.origin, RefusalOrigin::NotExamined(root, n) if n > 1 && root == site.node && source.tree().line(root)==1)
         }), "{error:?}");
     }
 
-    // Withhold only lambda reservations so each lambda is an independent
-    // lowering failure even when every expression form is supported.
-    fn missing_lambda_symbols(source: &ProgramSource) -> ModuleInitializerRefusal {
+    // Withhold the reservations of some kinds, so each such definition is an
+    // independent lowering failure even when every form is supported.
+    fn missing_symbols(source: &ProgramSource, kinds: &[SourceKind]) -> ModuleInitializerRefusal {
         let reserved = super::super::reserve_code_symbols(source, "py.__main__.").unwrap();
         let symbols = reserved
             .iter()
-            .filter(|(site, _)| {
-                !matches!(site, CodeSite::Definition(key) if key.kind == molt_discovery::SourceKind::Lambda)
-            })
+            .filter(
+                |(site, _)| !matches!(site, CodeSite::Definition(key) if kinds.contains(&key.kind)),
+            )
             .map(|(site, symbol)| (*site, symbol.as_str()))
             .collect();
         script_with(source, &symbols).err().unwrap()
@@ -2007,28 +2007,24 @@ mod tests {
 
     #[test]
     fn declaration_and_default_keep_independent_causes() {
-        use super::super::RefusalOrigin;
-        let text =
-            "def f(a=(x := lambda: 1)):\n    class C:\n        if flag:\n            z: int\n";
+        let text = "def f(a=(x := lambda: 1)):\n    class C:\n        z = 1\n";
         let source = ProgramSource::parse(text, TargetMinor::from_minor(15).unwrap()).unwrap();
-        let error = missing_lambda_symbols(&source);
-        let roots = std::iter::once(error.reason)
+        let error = missing_symbols(&source, &[SourceKind::Lambda, SourceKind::ClassDef]);
+        assert_eq!(error.reason, BodyRefusal::MissingSymbol);
+        let roots = std::iter::once(error.source.kind)
             .chain(
                 error
                     .remaining
                     .iter()
-                    .filter(|s| s.origin == RefusalOrigin::Root)
-                    .map(|s| s.cause),
+                    .filter(|site| site.origin == super::super::RefusalOrigin::Root)
+                    .inspect(|site| assert_eq!(site.cause, BodyRefusal::MissingSymbol))
+                    .map(|site| source.tree().source_key(site.node).kind),
             )
             .collect::<Vec<_>>();
         assert!(
-            roots.contains(&BodyRefusal::ConditionalAnnotations),
-            "{error:?}"
-        );
-        assert!(
-            roots
+            [SourceKind::Lambda, SourceKind::ClassDef]
                 .iter()
-                .any(|cause| matches!(cause, BodyRefusal::MissingSymbol)),
+                .all(|kind| roots.contains(kind)),
             "{error:?}"
         );
     }
@@ -2037,7 +2033,7 @@ mod tests {
     fn independent_sibling_expressions_keep_both_roots() {
         let text = "f((a := lambda: 1), (b := lambda: 2))\n";
         let source = ProgramSource::parse(text, TargetMinor::from_minor(15).unwrap()).unwrap();
-        let error = missing_lambda_symbols(&source);
+        let error = missing_symbols(&source, &[SourceKind::Lambda]);
         assert!(matches!(error.reason, BodyRefusal::MissingSymbol));
         let roots = error
             .remaining
@@ -2067,7 +2063,7 @@ mod tests {
             ("(x := lambda: 1)\ndef read():\n    return x\n", &[3]),
         ] {
             let source = ProgramSource::parse(text, TargetMinor::from_minor(15).unwrap()).unwrap();
-            let error = missing_lambda_symbols(&source);
+            let error = missing_symbols(&source, &[SourceKind::Lambda]);
             assert!(
                 matches!(error.reason, BodyRefusal::MissingSymbol),
                 "{text} {error:?}"

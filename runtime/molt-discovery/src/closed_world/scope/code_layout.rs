@@ -8,6 +8,15 @@ use crate::lexical::AnnotationExecution;
 use crate::symtable::ClassCells;
 use crate::{Node, NodeId, TargetMinor, Tree};
 
+/// One entry of a namespace's deferred `__annotate__` mapping.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeferredAnnotation<'a> {
+    pub name: &'a str,
+    /// What the statement records when it runs. A module records every
+    /// annotation, a class only those inside a compound statement.
+    pub ordinal: Option<usize>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct CodeNameLayout<'a> {
     pub frame: crate::symtable::FrameBindings,
@@ -19,9 +28,9 @@ pub struct CodeNameLayout<'a> {
     pub class_cells: ClassCells,
     pub setup_annotations: bool,
     pub shared_annotation_state: bool,
-    /// Expression identity keeps repeated bindings distinct. The index is
-    /// the source ordinal, including annotations in never-taken branches.
-    pub deferred_annotations: IndexMap<NodeId, &'a str>,
+    /// Expression identity keeps repeated bindings distinct. The order is
+    /// the source order, including annotations in never-taken branches.
+    pub deferred_annotations: IndexMap<NodeId, DeferredAnnotation<'a>>,
 }
 
 impl ScopeTree {
@@ -60,6 +69,7 @@ impl ScopeTree {
             variables: parameters.iter().map(Box::as_ref).collect(),
             names: IndexSet::new(),
             namespace_annotations: false,
+            recorded_annotations: 0,
             deferred_annotations: IndexMap::new(),
         };
         if scope.kind == ScopeKind::Comprehension {
@@ -167,7 +177,8 @@ struct Layout<'a> {
     variables: IndexSet<&'a str>,
     names: IndexSet<&'a str>,
     namespace_annotations: bool,
-    deferred_annotations: IndexMap<NodeId, &'a str>,
+    recorded_annotations: usize,
+    deferred_annotations: IndexMap<NodeId, DeferredAnnotation<'a>>,
 }
 
 impl<'a> Layout<'a> {
@@ -286,7 +297,17 @@ impl<'a> Layout<'a> {
                     }
                     if *simple && let Node::Name { id: name, .. } = tree.node(*target) {
                         if scopes.annotation_execution == AnnotationExecution::Deferred {
-                            self.deferred_annotations.insert(*annotation, name);
+                            let recorded = scopes.symbols.writes.records_annotation(*annotation);
+                            let next = &mut self.recorded_annotations;
+                            self.deferred_annotations
+                                .entry(*annotation)
+                                .or_insert_with(|| DeferredAnnotation {
+                                    name,
+                                    ordinal: recorded.then(|| {
+                                        *next += 1;
+                                        *next - 1
+                                    }),
+                                });
                         } else {
                             self.names.insert("__annotations__");
                         }
