@@ -963,6 +963,7 @@ fn compile_mode(
     raise_exception(py, BuiltinExc::ValueError, refusal)
 }
 
+#[allow(clippy::too_many_arguments, reason = "compiler/runtime call ABI")]
 pub(crate) fn molt_compile_builtin_attached_body(
     _py: &crate::PyToken<'_>,
     source_bits: u64,

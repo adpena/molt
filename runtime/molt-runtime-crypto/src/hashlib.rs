@@ -495,6 +495,38 @@ struct Blake2Options {
     last_node: bool,
 }
 
+/// One BLAKE2 function: its name, its name in the texts of 3.14, the most bytes
+/// of each parameter, and the largest node offset.
+struct Blake2Variant {
+    name: &'static str,
+    title: &'static str,
+    digest: usize,
+    key: usize,
+    salt: usize,
+    person: usize,
+    node_offset: u64,
+}
+
+const BLAKE2B: Blake2Variant = Blake2Variant {
+    name: "blake2b",
+    title: "Blake2b",
+    digest: 64,
+    key: 64,
+    salt: 16,
+    person: 16,
+    node_offset: u64::MAX,
+};
+
+const BLAKE2S: Blake2Variant = Blake2Variant {
+    name: "blake2s",
+    title: "Blake2s",
+    digest: 32,
+    key: 32,
+    salt: 8,
+    person: 8,
+    node_offset: 0xffff_ffff_ffff,
+};
+
 /// An error text that 3.15 changed.
 fn text_315<'a>(py: &PyToken, before: &'a str, since: &'a str) -> &'a str {
     if rt_target_at_least(py, 3, 15) {
@@ -518,13 +550,11 @@ pub(crate) fn unsupported_digest(py: &PyToken, class: u64, name: &str) -> u64 {
 fn parse_blake2_options<'py>(
     py: &'py PyToken,
     values: &[Option<OwnedRuntimeValue<'py>>],
-    max_digest: usize,
-    max_key: usize,
-    max_salt: usize,
-    max_person: usize,
+    variant: &Blake2Variant,
     inputs: &mut [Option<ByteInput<'py>>; 3],
     string: Option<&StringKeyword<'_>>,
 ) -> Result<Blake2Options, u64> {
+    let max_digest = variant.digest;
     let integer = |index: usize, default| match &values[index] {
         Some(value) => c_int_from_bits(py, value.bits()),
         None => Ok(default),
@@ -535,11 +565,7 @@ fn parse_blake2_options<'py>(
             inputs[index] = Some(clinic_input(
                 py,
                 value.bits(),
-                if max_digest == 64 {
-                    "blake2b"
-                } else {
-                    "blake2s"
-                },
+                variant.name,
                 ["key", "salt", "person"][index],
             )?);
         }
@@ -576,11 +602,7 @@ fn parse_blake2_options<'py>(
     };
     let modern = rt_target_at_least(py, 3, 15);
     if digest_size < 1 || digest_size as usize > max_digest {
-        let (name, title) = if max_digest == 64 {
-            ("blake2b", "Blake2b")
-        } else {
-            ("blake2s", "Blake2s")
-        };
+        let Blake2Variant { name, title, .. } = variant;
         let message = if modern {
             format!(
                 "digest_size for {name} must be between 1 and {max_digest} bytes, got {digest_size}"
@@ -618,14 +640,14 @@ fn parse_blake2_options<'py>(
         let message = format!("{quote}{name}{quote} is too large");
         raise_exception::<u64>(py, BuiltinExc::OverflowError, &message)
     };
-    check_length(1, "salt", max_salt)?;
-    check_length(2, "person", max_person)?;
+    check_length(1, "salt", variant.salt)?;
+    check_length(2, "person", variant.person)?;
     check_range("fanout", fanout, 0, 255)?;
     check_range("depth", depth, 1, 255)?;
     if leaf_size > u32::MAX as u64 {
         return Err(too_large("leaf_size"));
     }
-    if max_digest == 32 && node_offset > 0xffff_ffff_ffff {
+    if node_offset > variant.node_offset {
         return Err(too_large("node_offset"));
     }
     check_range("node_depth", node_depth, 0, 255)?;
@@ -638,7 +660,7 @@ fn parse_blake2_options<'py>(
         ));
     }
     check_range("inner_size", inner_size, 0, max_digest as i32)?;
-    check_length(0, "key", max_key)?;
+    check_length(0, "key", variant.key)?;
     Ok(Blake2Options {
         digest_size: digest_size as usize,
         key: bytes(0).to_vec(),
@@ -779,7 +801,7 @@ pub(crate) fn build_hash_handle<'py>(
             is_xof: true,
         }),
         "blake2b" => {
-            let opts = parse_blake2_options(_py, values, 64, 64, 16, 16, inputs, string)?;
+            let opts = parse_blake2_options(_py, values, &BLAKE2B, inputs, string)?;
             let mut params = Blake2bParams::new();
             params.hash_length(opts.digest_size);
             if !opts.key.is_empty() {
@@ -807,7 +829,7 @@ pub(crate) fn build_hash_handle<'py>(
             })
         }
         "blake2s" => {
-            let opts = parse_blake2_options(_py, values, 32, 32, 8, 8, inputs, string)?;
+            let opts = parse_blake2_options(_py, values, &BLAKE2S, inputs, string)?;
             let mut params = Blake2sParams::new();
             params.hash_length(opts.digest_size);
             if !opts.key.is_empty() {

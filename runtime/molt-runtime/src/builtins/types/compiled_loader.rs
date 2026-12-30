@@ -195,50 +195,59 @@ pub(crate) fn path_finder_class(py: &PyToken<'_>) -> u64 {
     )
 }
 
+/// A method of the image finder.
+struct ImageFinderMethod<'a> {
+    name: crate::NameId,
+    body: crate::builtins::functions::RuntimeCallableRef,
+    arguments: &'a [&'a [u8]],
+    defaults: &'a [u64],
+    /// The first minor version of Python 3 that has it.
+    since: i64,
+}
+
 /// The path-entry finder of a directory that holds compiled modules. CPython
 /// has no such class. It is not a `FileFinder`: `pkgutil` would then list the
 /// disk. The bodies are in `platform_importlib_ffi/image_finder.rs`.
 pub(crate) fn image_finder_class(py: &PyToken<'_>) -> u64 {
     let none = MoltObject::none().bits();
     let optional = [none];
-    // Name, body, parameters, defaults and the first version that has it.
-    let methods: [(crate::NameId, _, &[&[u8]], &[u64], i64); 5] = [
-        (
-            crate::NameId::FindSpec,
-            fn_ref!(molt_importlib_image_finder_find_spec),
-            &[b"self", b"fullname", b"target"],
-            &optional,
-            12,
-        ),
-        (
-            crate::NameId::IterModules,
-            fn_ref!(molt_importlib_image_finder_iter_modules),
-            &[b"self", b"prefix"],
-            &optional,
-            12,
-        ),
-        (
-            crate::NameId::InvalidateCaches,
-            fn_ref!(molt_importlib_image_finder_invalidate_caches),
-            &[b"self"],
-            &[],
-            12,
-        ),
+    let methods: [ImageFinderMethod; 5] = [
+        ImageFinderMethod {
+            name: crate::NameId::FindSpec,
+            body: fn_ref!(molt_importlib_image_finder_find_spec),
+            arguments: &[b"self", b"fullname", b"target"],
+            defaults: &optional,
+            since: 12,
+        },
+        ImageFinderMethod {
+            name: crate::NameId::IterModules,
+            body: fn_ref!(molt_importlib_image_finder_iter_modules),
+            arguments: &[b"self", b"prefix"],
+            defaults: &optional,
+            since: 12,
+        },
+        ImageFinderMethod {
+            name: crate::NameId::InvalidateCaches,
+            body: fn_ref!(molt_importlib_image_finder_invalidate_caches),
+            arguments: &[b"self"],
+            defaults: &[],
+            since: 12,
+        },
         // PathFinder.discover is new in 3.15.
-        (
-            crate::NameId::Discover,
-            fn_ref!(molt_importlib_image_finder_discover),
-            &[b"self", b"parent"],
-            &optional,
-            15,
-        ),
-        (
-            crate::NameId::PrivateFindChildren,
-            fn_ref!(molt_importlib_image_finder_find_children),
-            &[b"self"],
-            &[],
-            15,
-        ),
+        ImageFinderMethod {
+            name: crate::NameId::Discover,
+            body: fn_ref!(molt_importlib_image_finder_discover),
+            arguments: &[b"self", b"parent"],
+            defaults: &optional,
+            since: 15,
+        },
+        ImageFinderMethod {
+            name: crate::NameId::PrivateFindChildren,
+            body: fn_ref!(molt_importlib_image_finder_find_children),
+            arguments: &[b"self"],
+            defaults: &[],
+            since: 15,
+        },
     ];
     let minor = crate::object::ops_sys::runtime_target_minor(py);
     init_cached_runtime_class_configured(
@@ -250,24 +259,24 @@ pub(crate) fn image_finder_class(py: &PyToken<'_>) -> u64 {
             loader_class_module(py, dict_ptr, crate::NameId::ImportlibMachinery)
                 && methods
                     .into_iter()
-                    .filter(|&(.., since)| minor >= since)
-                    .all(|(name, callable, arguments, defaults, _)| {
+                    .filter(|method| minor >= method.since)
+                    .all(|method| {
                         let function = crate::builtins::methods::builtin_func_bits_with_signature(
                             py,
                             NativeCallableSpec::declared(
                                 NativeCallableKind::MethodDescriptor,
                                 class_bits,
-                                name,
+                                method.name,
                             ),
-                            callable,
-                            arguments.len() as u64,
-                            defaults,
+                            method.body,
+                            method.arguments.len() as u64,
+                            method.defaults,
                             0,
-                            arguments,
+                            method.arguments,
                             false,
                             false,
                         );
-                        set_class_method(py, dict_ptr, name, function)
+                        set_class_method(py, dict_ptr, method.name, function)
                     })
         },
     )

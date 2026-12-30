@@ -780,19 +780,18 @@ unsafe fn bind_python_frame<'a, 'py>(
         .as_int()
         .and_then(BuiltinBindingPolicy::from_abi)
             == Some(BuiltinBindingPolicy::PositionalRange);
-        if positional_range {
-            if posonly != arg_names.len()
+        if positional_range
+            && (posonly != arg_names.len()
                 || !kwonly_names.is_empty()
                 || has_vararg
                 || has_varkw
-                || function_arity_usize(func_ptr) != Some(arg_names.len())
-            {
-                return Err(raise_exception::<_>(
-                    _py,
-                    BuiltinExc::SystemError,
-                    "invalid fixed positional builtin metadata",
-                ));
-            }
+                || function_arity_usize(func_ptr) != Some(arg_names.len()))
+        {
+            return Err(raise_exception::<_>(
+                _py,
+                BuiltinExc::SystemError,
+                "invalid fixed positional builtin metadata",
+            ));
         }
         let native = args.keyword_count() != 0
             && crate::builtins::functions::native_callable::NativeCallableKind::from_class(
