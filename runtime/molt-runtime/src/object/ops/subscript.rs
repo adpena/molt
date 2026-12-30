@@ -26,9 +26,7 @@ pub(crate) fn value_supports_mp_subscript(_py: &PyToken<'_>, obj_bits: u64) -> R
         };
         return Ok(status != 0);
     }
-    unsafe {
-        crate::builtins::attr::has_special_method(_py, obj_bits, crate::NameId::DunderGetitem)
-    }
+    crate::object::sequence_index::has_mapping_subscript(_py, obj_bits)
 }
 
 pub(crate) fn molt_index_attached_body(
@@ -1350,7 +1348,11 @@ fn store_index_impl(obj_bits: u64, key_bits: u64, val_bits: u64, builtin_only: b
                             obj_bits
                         };
                     }
-                    return unsupported_item_mutation(_py, obj_bits, false);
+                    return unsupported_item_mutation(
+                        _py,
+                        obj_bits,
+                        "does not support item assignment",
+                    );
                 }
                 if object_type_id(ptr) == TYPE_ID_DICT {
                     if !dict_set_in_place(_py, ptr, key_bits, val_bits) {
@@ -1901,7 +1903,7 @@ fn store_index_impl(obj_bits: u64, key_bits: u64, val_bits: u64, builtin_only: b
                 }
             }
         }
-        unsupported_item_mutation(_py, obj_bits, false)
+        unsupported_item_mutation(_py, obj_bits, "does not support item assignment")
     })
 }
 
@@ -1959,7 +1961,7 @@ fn del_index_impl(obj_bits: u64, key_bits: u64, builtin_only: bool) -> u64 {
                             obj_bits
                         };
                     }
-                    return unsupported_item_mutation(_py, obj_bits, true);
+                    return unsupported_item_deletion(_py, obj_bits, key_bits);
                 }
                 if object_type_id(ptr) == TYPE_ID_LIST_BOOL
                     || object_type_id(ptr) == TYPE_ID_LIST_INT
@@ -1967,34 +1969,6 @@ fn del_index_impl(obj_bits: u64, key_bits: u64, builtin_only: bool) -> u64 {
                     crate::object::ops_list::promote_specialized_list_to_list(_py, ptr);
                 }
                 let type_id = object_type_id(ptr);
-                // CPython: `del t[i]` / `del t[i:j]` raise TypeError for every
-                // immutable / non-subscript-deletable builtin. Previously these
-                // fell through to the silent `none` no-op below (no error) — the
-                // deletion twin of the #52 store-index silent-miscompile. Wording
-                // asymmetry CPython applies uniformly, version-stable on
-                // 3.12/3.13/3.14: index deletion (sq_ass_item slot) says
-                // "doesn't support item deletion"; slice deletion (the
-                // subscript-del path) says "does not support item deletion".
-                let immutable_del_type_name = match type_id {
-                    TYPE_ID_TUPLE => Some("tuple"),
-                    TYPE_ID_RANGE => Some("range"),
-                    TYPE_ID_STRING => Some("str"),
-                    TYPE_ID_BYTES => Some("bytes"),
-                    TYPE_ID_SET => Some("set"),
-                    TYPE_ID_FROZENSET => Some("frozenset"),
-                    _ => None,
-                };
-                if let Some(type_name) = immutable_del_type_name {
-                    let is_slice = key
-                        .as_ptr()
-                        .is_some_and(|p| object_type_id(p) == TYPE_ID_SLICE);
-                    let msg = if is_slice {
-                        format!("'{type_name}' object does not support item deletion")
-                    } else {
-                        format!("'{type_name}' object doesn't support item deletion")
-                    };
-                    return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-                }
                 if type_id == TYPE_ID_LIST {
                     if let Some(slice_ptr) = key.as_ptr()
                         && object_type_id(slice_ptr) == TYPE_ID_SLICE
@@ -2160,20 +2134,36 @@ fn del_index_impl(obj_bits: u64, key_bits: u64, builtin_only: bool) -> u64 {
                 }
             }
         }
-        unsupported_item_mutation(_py, obj_bits, true)
+        unsupported_item_deletion(_py, obj_bits, key_bits)
     })
 }
 
-fn unsupported_item_mutation(py: &PyToken<'_>, object: u64, delete: bool) -> u64 {
+/// `PyObject_DelItem` of an object whose class cannot delete. A class with a
+/// sequence table reads an index first, and `PySequence_DelItem` has its own
+/// text.
+fn unsupported_item_deletion(py: &PyToken<'_>, object: u64, key: u64) -> u64 {
+    let none = MoltObject::none().bits();
+    if exception_pending(py) || !crate::object::sequence_index::has_sequence_table(py, object) {
+        return unsupported_item_mutation(py, object, "does not support item deletion");
+    }
+    match unsafe { crate::builtins::attr::has_special_method(py, key, crate::NameId::DunderIndex) }
+    {
+        Err(()) => none,
+        Ok(false) => unsupported_item_mutation(py, object, "does not support item deletion"),
+        Ok(true) if sequence_index_i64(py, key, "").is_none() => none,
+        Ok(true) => unsupported_item_mutation(py, object, "doesn't support item deletion"),
+    }
+}
+
+fn unsupported_item_mutation(py: &PyToken<'_>, object: u64, refusal: &str) -> u64 {
     if exception_pending(py) {
         return MoltObject::none().bits();
     }
-    let operation = if delete { "deletion" } else { "assignment" };
     raise_exception::<_>(
         py,
         BuiltinExc::TypeError,
         &format!(
-            "'{}' object does not support item {operation}",
+            "'{}' object {refusal}",
             object_type_name(py, TypeNameForm::TpName200, object)
         ),
     )
