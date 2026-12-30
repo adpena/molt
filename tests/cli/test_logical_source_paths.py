@@ -4,13 +4,15 @@ A file of the compiler's own ``molt`` package reports its place in that package
 below ``/__molt__``; a program module reports the absolute file it was compiled
 from, as CPython does (``molt.logical_source_paths``). Each test checks one
 projection of that one fact: the module graph's logical paths, the lowered IR,
-the module registry origins and the traceback source registry. The native
+the module registry origins and the source digests. The native
 object proof is tests/cli/test_checkout_independent_objects.py.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
+import struct
 from pathlib import Path
 
 import pytest
@@ -203,21 +205,15 @@ def test_module_registry_origins_are_the_reported_paths(
     }
     assert str(first) not in json.dumps(registry.registry_json_payload())
 
-
-def test_traceback_source_registry_lists_only_reported_files(
-    monkeypatch: pytest.MonkeyPatch, checkouts: tuple[Path, Path, Path]
-) -> None:
-    first, _second, program = checkouts
-    graph = _graph(first, program)
-    logical = _logical_paths(monkeypatch, first, program)
+    # A stdlib frame never names its checkout file, so only the program's file
+    # has a digest: one row for each module that reports it.
     catalog = _ModuleSourceCatalog(
-        {
-            name: _ModuleSourceLease.path_backed(graph[name])
-            for name in ("app", "json", "os", "prog")
-        }
+        {name: _ModuleSourceLease.path_backed(graph[name]) for name in order}
     )
-    # A frame names its module's logical path; a stdlib frame never names its
-    # checkout file, so registering that file would only embed the checkout.
-    assert catalog.source_paths(logical.values()) == tuple(
-        sorted((str(program), str(first / "tests" / "prog.py")))
+    digests = registry.source_digests(catalog.program_file_digests())
+    digest = hashlib.sha256(program.read_bytes()).digest()
+    assert digests[16:] == struct.pack("<I", 2) + b"".join(
+        struct.pack("<I", row.id) + digest
+        for row in registry.rows
+        if row.origin == str(program)
     )
