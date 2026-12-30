@@ -54,6 +54,7 @@ from tools.wasm_abi_gen.object_layout import (  # noqa: E402
     render_rust_buffer2d_layout,
     render_python_builtin_type_tags,
     render_python_generator_control,
+    render_python_object_identity,
     render_python_registry_policy,
     render_rust_builtin_type_tags,
     render_rust_type_parameter_kinds,
@@ -2571,6 +2572,7 @@ def render_outputs(data: dict) -> dict[Path, str]:
         + render_python_builtin_type_tags(data)
         + render_python_generator_control(data)
         + render_python_registry_policy(data)
+        + render_python_object_identity(data)
     )
     outputs[OUT_JS_ABI] = render_js_abi(data)
     outputs[OUT_JS_EXECUTION_ABI] = render_js_execution_abi(data, boxing)

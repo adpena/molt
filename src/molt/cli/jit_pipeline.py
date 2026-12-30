@@ -264,6 +264,7 @@ def _run_jit_pipeline(
                 program_artifact=share,
                 program_kind=NativeArtifactKind.OBJECT,
                 runtime_image=runtime_image,
+                runtime_lib=binding.runtime_lib,
                 target=native_target,
                 sysroot_path=prepared_build_roots.sysroot_path,
                 profile=profile,

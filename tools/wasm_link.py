@@ -197,11 +197,13 @@ def _link_admitted_standard_object(
                     freestanding=args.freestanding,
                 )
             if status == 0 and split_output_dir is not None:
+                assert deploy_runtime is not None
                 status = link_side_module(
                     wasm_ld=str(entrypoint),
                     app_object=app_object,
                     source_digests=args.source_digests,
                     stdlib_archive=args.stdlib_archive,
+                    runtime=deploy_runtime.path,
                     app=outputs["app"],
                     app_export_contract=args.app_export_contract,
                     native_link_requirements=native.requirements,

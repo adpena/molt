@@ -378,26 +378,30 @@ def render_rust_traceback_payload(data: dict) -> str:
     )
 
 
-def render_rust_object_identity(data: dict) -> str:
+def _object_link_symbol_prefix(data: dict) -> str:
     identity = data["generated_object_identity"]
-    if not isinstance(identity, dict) or identity.keys() != {"fingerprint"}:
+    if not isinstance(identity, dict) or identity.keys() != {"link_symbol_prefix"}:
         raise WasmAbiManifestError(
-            "expected only generated_object_identity.fingerprint"
+            "expected only generated_object_identity.link_symbol_prefix"
         )
-    fingerprint = identity["fingerprint"]
-    if not isinstance(fingerprint, str) or not re.fullmatch(
-        r"[a-f0-9]{16}", fingerprint
-    ):
+    prefix = identity["link_symbol_prefix"]
+    if not isinstance(prefix, str) or not re.fullmatch(r"[a-z][a-z_]*_", prefix):
         raise WasmAbiManifestError("invalid generated_object_identity")
+    return prefix
+
+
+def render_rust_object_identity(data: dict) -> str:
     return (
-        f"pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x{fingerprint};\n\n"
-        "/// Name the link witness shared by compiled code and its runtime.\n"
-        "#[macro_export]\n"
-        "macro_rules! generated_object_abi_link_symbol {\n"
-        "    ($mode:literal) => {\n"
-        f'        concat!("molt_generated_object_abi_{fingerprint}_", $mode)\n'
-        "    };\n"
-        "}\n"
+        "/// The start of each link witness shared by compiled code and its runtime.\n"
+        "pub const GENERATED_OBJECT_ABI_SYMBOL_PREFIX: &str = "
+        f'"{_object_link_symbol_prefix(data)}";\n'
+    )
+
+
+def render_python_object_identity(data: dict) -> str:
+    return (
+        "\nGENERATED_OBJECT_ABI_SYMBOL_PREFIX: str = "
+        f'"{_object_link_symbol_prefix(data)}"\n'
     )
 
 

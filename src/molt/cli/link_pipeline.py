@@ -13,6 +13,7 @@ from molt.cli.link_input_observation import (
 )
 from molt.toolchain_identity import stable_regular_file_content_identity
 from molt.cli.native_link_plan import NativeLinkerKind, image_generation_witness
+from molt.cli.native_symbol_inspection import generated_object_abi_mismatch
 from molt.native_target import NativeObjectFormat
 
 import contextlib
@@ -222,6 +223,7 @@ def _prepare_native_link(
                 program_artifact=output_obj,
                 program_kind=NativeArtifactKind.ARCHIVE,
                 runtime_image=runtime_image,
+                runtime_lib=runtime_codegen_binding.runtime_lib,
                 target=target,
                 sysroot_path=sysroot_path,
                 profile=profile,
@@ -683,6 +685,16 @@ def _prepare_native_link(
         finally:
             archive_use.close()
         if link_process.returncode != 0:
+            try:
+                mismatch = generated_object_abi_mismatch(
+                    f"{link_process.stdout or ''}\n{link_process.stderr or ''}",
+                    resolved_runtime_lib,
+                    target_triple=target.triple,
+                )
+            except OSError as exc:
+                mismatch = f"Cannot read the runtime's symbols: {exc}"
+            if mismatch is not None:
+                link_process.stderr = f"{link_process.stderr or ''}\n{mismatch}\n"
             with contextlib.suppress(OSError):
                 link_output.unlink()
             if link_selection_candidate is not None:
