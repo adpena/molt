@@ -67,7 +67,7 @@ if TYPE_CHECKING:
         DiskCapacityReceipt,
     )
     from molt.file_locks import _FileLockHandle
-    from molt.host_capacity import MemoryEnforcement
+    from molt.host_capacity import Demand, MemoryEnforcement
     from molt.lease_cgroup import GateCgroup, WorkerCgroup
     from tools import cross_run
     from tools.proof_plan import CargoTargetAccess
@@ -131,7 +131,7 @@ class FarmHold:
     """One try's hold on a Linux farm host, beside the runs of its arms.
 
     On a host whose kernel holds each grant, a session there holds the try's
-    place: development work enters beside it only if the try's least demand
+    place: development work enters beside it only if the try's full demand
     still fits. On another host it shares the lock that a live precheck
     service holds: worker admission then refuses all development work. Both
     admit another try. The session ends when its input closes: by ``close``, or
@@ -196,11 +196,20 @@ def placed_minimum(record: dict, host: str) -> int:
     return placement.get("candidates", {}).get(host, {}).get("minimum_memory", 0)
 
 
+def placed_batch(record: dict, host: str) -> Demand:
+    """The widest batch that placement projected for a run."""
+    from molt.host_capacity import Demand
+
+    placement = record.get("placement") or {}
+    widest = placement.get("candidates", {}).get(host, {}).get("widest_batch")
+    return Demand(1, 1) if widest is None else Demand.from_record(widest)
+
+
 def _try_place_script(host: cross_run.Host, record: dict, bounded: str) -> str:
     """``host_capacity.TryPlaceHold`` from a shell, while ``bounded`` runs."""
     from molt.host_capacity import try_place, try_places
 
-    name, claim = try_place(arrival_ns(record), placed_minimum(record, host.name))
+    name, claim = try_place(arrival_ns(record), placed_batch(record, host.name))
     places = try_places(farm_work_dir(host))
     directory, joining, place = (
         shlex.quote(path.as_posix())
@@ -5176,7 +5185,7 @@ def worker(record_path: Path) -> int:
                 place = host_capacity.TryPlaceHold(
                     worker_admission.work_dir,
                     arrival_ns(record),
-                    worker_admission.minimum_memory,
+                    placed_batch(record, host.name),
                 )
                 holds.callback(place.close)
                 keep_room = place.take

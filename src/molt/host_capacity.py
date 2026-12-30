@@ -756,9 +756,24 @@ class Demand:
         return max(cpus * self.bytes_per_cpu, self.memory_floor_bytes)
 
     def record(self) -> dict[str, int]:
-        """The smallest form of this demand, as a queue on disk states it."""
-        least = self.cpus if self.minimum_cpus is None else self.minimum_cpus
-        return {"workers": least, "memory_bytes": self.memory_for(least)}
+        """The full demand, as a queue on disk and a farm placement state it.
+
+        It drops ``minimum_cpus``: the room kept for a waiting try is the size
+        it asked for, never the size it could shrink to.
+        """
+        return {
+            "cpus": self.cpus,
+            "bytes_per_cpu": self.bytes_per_cpu,
+            "memory_floor_bytes": self.memory_floor_bytes,
+        }
+
+    @classmethod
+    def from_record(cls, record: Mapping[str, int]) -> Demand:
+        return cls(
+            record["cpus"],
+            record["bytes_per_cpu"],
+            memory_floor_bytes=record["memory_floor_bytes"],
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -879,6 +894,13 @@ class HostBudget:
         part = max(share, self.memory_bytes * cpus // self.cpus)
         return part if free is None else min(part, free)
 
+    def most_cpus(self, demand: Demand) -> int:
+        """The CPUs of ``demand`` on this host with nothing else on it."""
+        most = min(demand.cpus, self.cpus)
+        if self.memory_bytes is None:
+            return most
+        return max(1, min(most, self.memory_bytes // demand.bytes_per_cpu))
+
     @classmethod
     def observe(cls) -> HostBudget:
         capacity = memory_capacity()
@@ -902,16 +924,18 @@ def admit(
 ) -> Lease | Refusal:
     """A lease for ``demand`` beside the ``held`` leases, or why it waits.
 
-    ``reserved`` is what waiting tries need at least: it must still fit.
+    ``reserved`` is what waiting tries asked for: it must still fit. On a
+    ``CGROUP`` host a try beside other work gets all that it asked for, or it
+    waits. Its lease holds for a whole batch, so a try that took what other
+    work left ran the batch at that size. Alone, or beside another try, it
+    starts smaller, as any job does.
 
     The class caps a demand: a job asking for more CPUs or memory than the
     class holds gets the class. A demand whose minimum the class can never
     hold raises at once rather than wait without end.
     """
     unit = demand.bytes_per_cpu
-    top = min(demand.cpus, budget.cpus)
-    if budget.memory_bytes is not None:
-        top = max(1, min(top, budget.memory_bytes // unit))
+    top = budget.most_cpus(demand)
     floor = top if demand.minimum_cpus is None else demand.minimum_cpus
     if floor > top or (
         budget.memory_bytes is not None
@@ -924,17 +948,24 @@ def admit(
     free_cpus = budget.cpus - sum(lease.cpus for lease in held)
     free_memory = budget.free_memory(held)
     for waiting in reserved:
-        least = min(waiting.cpus, budget.cpus)
-        free_cpus -= least
+        most = budget.most_cpus(waiting)
+        free_cpus -= most
         if free_memory is not None:
-            share = waiting.memory_for(least)
-            free_memory -= budget.grant(least, share, None) or share
+            share = waiting.memory_for(most)
+            free_memory -= budget.grant(most, share, None) or share
+    least_memory = demand.memory_floor_bytes
+    if (
+        budget.enforcement is MemoryEnforcement.CGROUP
+        and work is HostWorkClass.TRY_RUN
+        and any(peer.work is not HostWorkClass.TRY_RUN for peer in held)
+    ):
+        floor = top
+        share = demand.memory_for(top)
+        least_memory = budget.grant(top, share, None) or share
     cpus = min(top, free_cpus)
     if free_memory is not None:
         cpus = min(cpus, free_memory // unit)
-    if cpus < floor or (
-        free_memory is not None and free_memory < demand.memory_floor_bytes
-    ):
+    if cpus < floor or (free_memory is not None and free_memory < least_memory):
         return Refusal(demand, free_cpus, free_memory, tuple(held))
     if budget.enforcement is MemoryEnforcement.GUARD and any(
         work.conflicts_with(peer.work) for peer in held
@@ -1010,7 +1041,7 @@ def _holders(lock: Path) -> str:
 
 
 def _claim(work: HostWorkClass, demand: Demand) -> bytes:
-    """What a waiting job states beside its place: its class and least demand."""
+    """What a waiting job states beside its place: its class and full demand."""
     import json
 
     return json.dumps({"work": work, **demand.record()}).encode("utf-8")
@@ -1028,8 +1059,7 @@ def _read_claim(path: Path) -> tuple[HostWorkClass, Demand] | None:
     if not raw:
         return None
     record = json.loads(raw)
-    cpus, memory = record["workers"], record["memory_bytes"]
-    return HostWorkClass(record["work"]), Demand(cpus, 1, memory_floor_bytes=memory)
+    return HostWorkClass(record["work"]), Demand.from_record(record)
 
 
 def _take_ticket(
@@ -1210,12 +1240,12 @@ def try_places(state_dir: Path) -> Path:
     return state_dir / "development.places"
 
 
-def try_place(arrival_ns: int, minimum_memory: int) -> tuple[str, bytes]:
+def try_place(arrival_ns: int, demand: Demand) -> tuple[str, bytes]:
     """The file that keeps room for one try: its name without a suffix, and
     its content. Its owner writes it as ``.joining``, locks it and renames it
     to ``.place``. The lock ends with the owner."""
     name = f"{arrival_ns:020d}-{os.getpid()}-{secrets.token_hex(4)}"
-    return name, _claim(HostWorkClass.TRY_RUN, Demand(1, max(1, minimum_memory)))
+    return name, _claim(HostWorkClass.TRY_RUN, demand)
 
 
 @dataclass(slots=True)
@@ -1224,7 +1254,7 @@ class TryPlaceHold:
 
     state_dir: Path
     arrival_ns: int
-    minimum_memory: int
+    demand: Demand
     _held: tuple[Path, BinaryIO] | None = field(init=False, default=None)
 
     def take(self) -> None:
@@ -1232,7 +1262,7 @@ class TryPlaceHold:
             return
         places = try_places(self.state_dir)
         places.mkdir(parents=True, exist_ok=True)
-        name, claim = try_place(self.arrival_ns, self.minimum_memory)
+        name, claim = try_place(self.arrival_ns, self.demand)
         self._held = _publish_locked(places / f"{name}.place", claim)
 
     def close(self) -> None:
@@ -1266,7 +1296,7 @@ def tries_live(state_dir: Path) -> bool:
 
 
 def _waiting_tries(lock: Path, grants: Sequence[Lease]) -> list[Demand]:
-    """The least demand of each try that lives here and holds no lease.
+    """The full demand of each try that lives here and holds no lease.
 
     A ticket states what its next part needs. A place covers the rest of the
     try: before its first part, between its parts and between its runs.

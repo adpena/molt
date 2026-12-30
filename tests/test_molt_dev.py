@@ -15429,6 +15429,7 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from molt.host_capacity import Demand
     from tools import trunk_landing
     from tools.cross_run import ExecutionIdentity, FarmPurpose, HostOS
     from tools.molt_dev_policy import SelectedGate
@@ -15586,6 +15587,7 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
         memory=0,
         cpus=1,
         comparison=False,
+        widest=Demand(1, 1),
     )
     assert score[4] == 0
 

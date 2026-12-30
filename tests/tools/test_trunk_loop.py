@@ -1687,7 +1687,9 @@ def test_development_work_leaves_the_last_slot_to_a_living_try(
     monkeypatch.setattr(host_capacity.HostBudget, "observe", lambda: budget)
     monkeypatch.setattr(trunk_loop, "WORKER_SLOT_WAIT_S", 0)
     admission = trunk_loop.WorkerAdmission(tmp_path / "work", 1, 1, kernel)
-    place = host_capacity.TryPlaceHold(admission.work_dir, 10, 1)
+    place = host_capacity.TryPlaceHold(
+        admission.work_dir, 10, host_capacity.Demand(1, 1)
+    )
 
     def slot(
         purpose: cross_run.FarmPurpose, keep_room: Callable[[], None] | None = None

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import sys
@@ -771,6 +772,33 @@ def test_kernel_held_grants_never_sum_past_the_budget() -> None:
         )
 
 
+def test_a_try_beside_development_work_gets_all_it_asked_for_or_waits() -> None:
+    """A try took the CPUs that development work left, and ran a whole batch at
+    that size on its own time."""
+    work = host_capacity.HostWorkClass
+    kernel = host_capacity.HostBudget(
+        12, 72 * _GIB_BYTES, enforcement=host_capacity.MemoryEnforcement.CGROUP
+    )
+    elastic = host_capacity.Demand(6, _GIB_BYTES, minimum_cpus=1)
+
+    def held(cpus: int, by: host_capacity.HostWorkClass) -> host_capacity.Lease:
+        limit = cpus * 6 * _GIB_BYTES
+        return host_capacity.Lease(cpus, _GIB_BYTES, limit, "peer", by, "/lease")
+
+    tried = functools.partial(host_capacity.admit, kernel, elastic, work=work.TRY_RUN)
+    beside = tried([held(6, work.DEVELOPMENT)])
+    assert _share(beside) == (6, 6 * _GIB_BYTES)
+    assert isinstance(tried([held(7, work.DEVELOPMENT)]), host_capacity.Refusal)
+    # Another try left less than it asked for: it takes that.
+    assert _share(tried([held(7, work.TRY_RUN)])) == (5, 5 * _GIB_BYTES)
+    # Its waiting ticket keeps the same room, not its smallest size.
+    claim = host_capacity.Demand.from_record(elastic.record())
+    late = host_capacity.admit(
+        kernel, elastic, [held(4, work.DEVELOPMENT)], reserved=[claim]
+    )
+    assert _share(late) == (2, 2 * _GIB_BYTES)
+
+
 @pytest.mark.skipif(os.name == "nt", reason="flock semantics per open description")
 def test_development_work_enters_beside_a_try_only_if_a_waiting_try_still_fits(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -793,7 +821,7 @@ def test_development_work_enters_beside_a_try_only_if_a_waiting_try_still_fits(
 
     queue = lock.with_suffix(".queue")
     grant = host_capacity._publish_grant(lock, running)
-    place = TryPlaceHold(tmp_path, 10, 90 * _GIB_BYTES)
+    place = TryPlaceHold(tmp_path, 10, _demand(1, 90))
     tickets = []
     try:
         # The live try's own place keeps nothing beside its lease.

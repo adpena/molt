@@ -67,7 +67,7 @@ from tools.trunk_loop import RunLimit as RunLimit  # noqa: E402
 
 if TYPE_CHECKING:
     from molt.disk_capacity import BatchReservation
-    from molt.host_capacity import HostBudget, Lease
+    from molt.host_capacity import Demand, HostBudget, Lease
     from tools.molt_dev_gates import GateRuntime
 
 SCHEMA = "molt.remote-landing.v2"
@@ -318,10 +318,11 @@ def placement_score(
     memory: int,
     cpus: int,
     comparison: bool,
+    widest: Demand,
 ) -> tuple[int, ...]:
     """Prefer a host that can overlap both arms of a ``comparison``, then
     immediate admission, then less contention. Name breaks ties."""
-    from molt.host_capacity import Demand, Refusal, admit
+    from molt.host_capacity import Demand, HostWorkClass, Refusal, admit
 
     occupied = len(state.busy_slots) if numbered else 0
     queued = state.queued if numbered else 0
@@ -330,10 +331,16 @@ def placement_score(
     short = int(state.free_bytes < floor)
     budget = state.budget()
     # The largest minimum is the phase every viable host must admit.
+    # Where the kernel holds each grant, a try beside other work gets its
+    # whole demand or waits, so its widest batch decides.
+    phase = (
+        widest
+        if state.enforcement is MemoryEnforcement.CGROUP
+        and purpose.work_class is HostWorkClass.TRY_RUN
+        else Demand(1, max(1, memory))
+    )
     grant = (
-        admit(budget, Demand(1, memory), state.leases, work=purpose.work_class)
-        if memory
-        else None
+        admit(budget, phase, state.leases, work=purpose.work_class) if memory else None
     )
     # A service owns its workspace before the first gate publishes a lease.
     # Do not pin a pair to a host whose other slot already excludes it. A
@@ -565,7 +572,11 @@ def place_run(
         minimum_headroom_bytes,
         scratch_budget_bytes,
     )
-    from tools.molt_dev_gates import _gate_work_demand
+    from tools.molt_dev_gates import (
+        _gate_work_demand,
+        farm_worker_limit,
+        widest_batch,
+    )
     from molt.dx import artifact_root
     from tools.proof_plan import CargoTargetAccess
     from tools.trunk_loop import (
@@ -697,6 +708,14 @@ def place_run(
             ]
             memory = max((w.memory_for(1) for w in work), default=0)
             cpus = max((w.cpus for w in work), default=1)
+            limit = farm_worker_limit(state.cpus)
+            widest = widest_batch(
+                [
+                    _gate_work_demand(g, repo, limit, seen)
+                    for g, seen in zip(gates, observed, strict=True)
+                ],
+                limit,
+            )
             try:
                 score = placement_score(
                     host,
@@ -708,6 +727,7 @@ def place_run(
                     memory=memory,
                     cpus=cpus,
                     comparison=comparison,
+                    widest=widest,
                 )
             except ValueError as exc:
                 facts[host.name] = dict(asdict(state), refused=str(exc))
@@ -718,6 +738,7 @@ def place_run(
                 asdict(state),
                 backing_margin=backing,
                 minimum_memory=memory,
+                widest_batch=widest.record(),
                 parallel_comparison=(
                     purpose is FarmPurpose.PRECHECK
                     and host.max_workers - len(state.busy_slots) >= 2

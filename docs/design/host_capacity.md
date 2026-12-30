@@ -590,20 +590,29 @@ grant without a cgroup on a `cgroup` host comes from an older controller or a
 run by hand. Nothing holds that job, so it counts as the whole budget.
 
 **Order.** A try's demand comes first. A development job that is ahead in the
-queue enters only if the smallest demand of each waiting try still fits beside
-it. Each ticket therefore carries its class and smallest demand. A development
+queue enters only if the full demand of each waiting try still fits beside
+it. Each ticket therefore carries its class and full demand. A development
 job behind a try waits, as today: there is no backfill.
+
+Beside development work a try gets its full demand or it waits. A lease holds
+for a whole batch, and the try's run budget pays for the batch. If a try took
+what development work left, 1 free CPU could size a batch that asked for 6. The
+wait is bounded: no development work enters while the try waits, and each lease
+that is held ends. Alone, or beside another try, a try still starts smaller.
 
 A try has times with neither a ticket nor a lease: before its first batch and
 between its runs. A locked file in `development.places` keeps its room then.
-The try's worker writes it, and `FarmHold` writes it between two runs. A place
+The try's worker writes it, and `FarmHold` writes it between two runs. It is
+there before the executor forms its batches, so it states the bound of every
+batch (`widest_batch`), which placement computes. A place
 counts only while its try has no ticket and no lease.
 
 Two rules stop a try and other work from waiting for each other. A try passes
 tickets of work that leaves it room (`try_passes`). And a try takes its place
 only while a worker slot is free, and other work never takes the last free slot
 from a living try. Otherwise work in every slot could wait for the room of a
-try that waits for a slot.
+try that waits for a slot. The full reservation does not replace the slot rule.
+It keeps CPUs and memory, not slots, and it makes work in a slot wait more often.
 
 **What goes on a `cgroup` host.** The class rule goes from `admit`, the worker
 slot and `placement_score`. `FarmDemand.needs_admission` keeps it: it only asks

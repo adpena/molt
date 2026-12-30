@@ -1025,6 +1025,28 @@ def cell_work_demand(command: ProofCommand, repo: Path, worker_limit: int) -> De
     )
 
 
+def farm_worker_limit(cpus: int) -> int:
+    """The most CPUs that one batch asks for on a farm host with ``cpus``."""
+    return max(1, cpus // 2)
+
+
+def widest_batch(demands: Sequence[Demand], worker_limit: int) -> Demand:
+    """A demand that covers every batch the executor can make of ``demands``.
+
+    A try's place exists before its executor forms the batches
+    (``_heavy_gate_batches``), so it states their bound.
+    """
+    from molt.host_capacity import Demand
+
+    return Demand(
+        max(1, min(worker_limit, sum(demand.cpus for demand in demands))),
+        max((demand.bytes_per_cpu for demand in demands), default=1),
+        memory_floor_bytes=max(
+            (demand.memory_floor_bytes for demand in demands), default=0
+        ),
+    )
+
+
 def _gate_work_demand(
     gate: SelectedGate,
     repo: Path,
@@ -1329,7 +1351,7 @@ def _heavy_gate_batches(
 
     from molt.host_capacity import Demand, cpu_count
 
-    worker_limit = host_limit() if runtime.try_run else max(1, cpu_count() // 2)
+    worker_limit = host_limit() if runtime.try_run else farm_worker_limit(cpu_count())
     demands = (
         (
             ordinal,

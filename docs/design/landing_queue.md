@@ -184,7 +184,7 @@ dies. Development work then takes its turn. The place has three parts:
 | Between | What keeps the place |
 | --- | --- |
 | Two batches of one arm | `host_capacity.QueuePlace`. The next batch queues with the first one's arrival time, before the preceding batch releases its grant. The arm's executor owns this part. |
-| Two arms on a Linux farm host | The landing holds a session there (`FarmHold`). On a host whose kernel holds each grant it holds the try's place: development work enters if the try's smallest demand still fits ([Kernel-held grants](host_capacity.md#kernel-held-grants-slice-5)). On a `guard` host it shares the lock of a live precheck service, and worker admission refuses development work under that lock. Both admit another try. |
+| Two arms on a Linux farm host | The landing holds a session there (`FarmHold`). On a host whose kernel holds each grant it holds the try's place: development work enters if the try's full demand still fits ([Kernel-held grants](host_capacity.md#kernel-held-grants-slice-5)). On a `guard` host it shares the lock of a live precheck service, and worker admission refuses development work under that lock. Both admit another try. |
 | Two arms on this host | The candidate's last batch reserves the replay's ticket. That replay runs before a farm host's. If no replay runs here, the ticket ends first. |
 
 Every run of a try records the arrival time of its first run, so the replay
