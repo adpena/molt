@@ -382,6 +382,19 @@ crash at five jobs that passes at one job is a race or a use after free, and it
 must stay red. An exception that only Molt raises ends with exit 1. That is a
 mismatch, and it gets the second run.
 
+The return code cannot show three crashes. Each can end with a plain exit 1,
+so each counts as a mismatch and gets the second run:
+
+- A Rust panic in the runtime. The gate builds the guest runtime with the
+  `dev-fast` Cargo profile, which unwinds. The entry macro
+  (`with_gil_entry_body!`) then turns the panic into a Python exception. The
+  shipped runtime (`release-output`) aborts instead.
+- A WASM trap that the host reports as exit 1.
+- A crash in a child process of the program.
+
+If such a program passes at one job, the gate passes. The receipt still names
+the program.
+
 Only a second `pass` or `fail` replaces the first result. A second run that
 ends as a timeout, a memory stop or an infrastructure stop compared nothing,
 so the first `fail` stands.
