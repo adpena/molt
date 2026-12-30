@@ -624,10 +624,10 @@ pub(super) unsafe fn initialize(
     }
     // One existing Vec owns buffered bytes in both raw dispatches. Callback
     // views borrow only while the local pending-buffer owner is alive.
-    let mut buffer = Vec::new();
-    if buffer.try_reserve_exact(size as usize).is_err() {
-        return super::buffer::no_memory(py);
-    }
+    let buffer = match new_buffer(py, size) {
+        Ok(buffer) => buffer,
+        Err(error) => return error,
+    };
     let (closefd, owns_fd) = if callback {
         (false, false)
     } else {
@@ -669,6 +669,16 @@ pub(super) unsafe fn initialize(
     MoltObject::none().bits()
 }
 
+/// `_buffered_init`: the memory of a new buffer. A size that no process can
+/// have fails here, before the stream is usable.
+fn new_buffer(py: &PyToken<'_>, size: i64) -> Result<Vec<u8>, u64> {
+    let mut buffer = Vec::new();
+    match usize::try_from(size).map(|size| buffer.try_reserve_exact(size)) {
+        Ok(Ok(())) => Ok(buffer),
+        _ => Err(super::buffer::no_memory(py)),
+    }
+}
+
 /// `BufferedRandom.__init__`: one physical stream that reads, writes and seeks.
 pub(super) unsafe fn initialize_random(
     py: &PyToken<'_>,
@@ -702,10 +712,12 @@ pub(super) unsafe fn initialize_random(
             "buffer size must be strictly positive",
         ));
     }
+    let buffer = new_buffer(py, size)?;
     unsafe {
         let source = open_source(py, pointer, raw)?;
         super::handle::bind_physical_stream(py, pointer, source, raw, size)?;
         let handle = &mut *file_handle_ptr(pointer);
+        handle.read_buf = buffer;
         handle.buffered_starts += 1;
         guard(handle);
         first_raw_tell(py, pointer, raw);
