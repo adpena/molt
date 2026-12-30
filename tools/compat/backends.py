@@ -67,6 +67,7 @@ from molt.llvm_toolchain import (
 )
 from molt.capability_policy import expand_capabilities, split_capability_tokens
 from molt.compilation_target import TargetKind
+from molt.file_locks import is_lock_wait_timeout
 from molt.cli.run_tier import (
     JIT_IMAGE_SUFFIX,
     jit_program_started,
@@ -423,8 +424,24 @@ class BackendResult:
         diagnostics = "\n".join(
             part for part in (self.stdout or "", self.stderr) if part
         )
+        infrastructure_failure = self.infrastructure_failure
+        if (
+            infrastructure_failure is None
+            and not self.timed_out
+            and is_lock_wait_timeout(child_stderr or "")
+        ):
+            from tools.memory_guard_core.process_custody import (
+                GuardInfrastructureFailure,
+            )
+
+            # Another build held a lock past the wait's bound. The compiler
+            # gave no answer about this program (HF-388).
+            infrastructure_failure = GuardInfrastructureFailure(
+                "build_lock_wait", ("the build lock wait expired",)
+            )
         return replace(
             self,
+            infrastructure_failure=infrastructure_failure,
             stdout=None,
             child_stderr=child_stderr,
             stderr=diagnostics or fallback,

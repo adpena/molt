@@ -120,7 +120,10 @@ class GuardSamplingTelemetry:
 
 
 GuardInfrastructurePhase: TypeAlias = Literal[
-    "temporary_artifact_custody", "rss_trip_evidence", "output_capture"
+    "temporary_artifact_custody",
+    "rss_trip_evidence",
+    "output_capture",
+    "build_lock_wait",
 ]
 _INFRASTRUCTURE_FAILURE_PHASES = frozenset(get_args(GuardInfrastructurePhase))
 

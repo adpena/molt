@@ -1882,6 +1882,19 @@ def test_shared_fixture_failure_cannot_supply_an_oracle(
     assert not contexts
 
 
+def test_an_expired_build_lock_wait_is_no_verdict(
+    fake_test_file: Path, install_fake_registry: _InstallOracle
+) -> None:
+    from molt.file_locks import lock_wait_timeout_message
+
+    message = lock_wait_timeout_message(300.0, "the store lock x", knob=None)
+    blocked = _outcome("", rc=2, stderr=f"molt: {message}").as_build_failure(
+        detail="", fallback=""
+    )
+    install_fake_registry({"native": blocked}, _outcome("ok\n"))
+    assert _diff(fake_test_file)["resolved_status"] == "uncalibrated"
+
+
 def test_runtime_syntax_error_is_not_a_matching_build_rejection(
     fake_test_file: Path, install_fake_registry: _InstallOracle
 ) -> None:
