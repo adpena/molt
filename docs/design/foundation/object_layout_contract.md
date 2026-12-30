@@ -72,7 +72,7 @@ The best base alone decides, as in CPython. In `class X(Mixin, C)`, where `C` ad
 - a root whose storage the runtime owns, such as `dict` or a plain Python class: the C struct is a view;
 - a type without its own `tp_new` over a scalar such as `int`: the inherited constructor makes a Molt object.
 
-A C type over `float` with its own `tp_new` is a base.
+A C type over `float` with its own `tp_new` is a base. So is a C type over `list` without one: the function that it inherits makes the C struct. `makes_c_instances` gives that answer to the layout and to the class model, from the same function that `tp_new` acts on.
 
 *Who makes the instances.* `static_types!` in `abi_types.rs` states it once for each exposed static type: nobody, a C constructor, or the runtime. A type of the last kind has a `tp_new` of its own that calls the `__new__` of its runtime class. `instance_maker` reads the slot, so a type that inherits or copies the function has the same answer. A C type that chains to that function asks for a C struct. `list` allocates it, because a zeroed `PyListObject` is an empty list to the C API and to the runtime. Every other type refuses with the reason of its `StorageLimit`.
 
