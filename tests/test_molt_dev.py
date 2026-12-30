@@ -11822,6 +11822,56 @@ def _landed_receipt(drv: ModuleType, work: Path) -> dict:
     return receipt
 
 
+def test_two_landing_tries_read_a_moved_main_at_once(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Git refuses the second of two fetches that move one tracking ref. Two
+    tries start their fetch together while a third holds that ref; both go on."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    origin, work = origin_and_clone
+    tracking = _git(work, "rev-parse", "refs/remotes/origin/main").stdout.strip()
+    checkouts = [work.parent / name for name in ("try-a", "try-b")]
+    for checkout in checkouts:
+        _git(work, "worktree", "add", "-q", "--detach", str(checkout))
+    moved = _publish_empty_landing(origin)
+    ref = drv._git_common_directory(work) / "refs" / "remotes" / "origin" / "main"
+    ref.parent.mkdir(parents=True, exist_ok=True)
+    held = ref.with_name("main.lock")
+    held.touch()
+    together = threading.Barrier(2, timeout=60)
+    run = drv.Git._run
+
+    def start_together(
+        self: molt_dev.Git,
+        args: list[str],
+        *,
+        check: bool = True,
+        input_text: str | None = None,
+        timeout: float | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        if args[0] == "fetch":
+            together.wait()
+        return run(self, args, check=check, input_text=input_text, timeout=timeout)
+
+    monkeypatch.setattr(drv.Git, "_run", start_together)
+
+    def read_main(checkout: Path) -> str:
+        return drv.Git(checkout).fetch_commit("origin", "main")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(pool.map(read_main, checkouts)) == [moved, moved]
+    held.unlink()
+    for checkout in checkouts:
+        _git(checkout, "cat-file", "-e", f"{moved}^{{commit}}")
+    assert (
+        _git(work, "rev-parse", "refs/remotes/origin/main").stdout.strip() == tracking
+    )
+
+
 def test_land_fast_lands_during_another_landings_try_which_records_the_lost_race(
     drv: ModuleType,
     origin_and_clone: tuple[Path, Path],
@@ -19859,8 +19909,6 @@ def test_land_fast_keeps_the_main_checkout_a_mirror_of_main(tmp_path, state):
     lane = tmp_path / "lane"
     _git(main, "worktree", "add", "-q", "-b", "lane/x", str(lane))
     published = _commit_file(lane, "a.txt", "2\n", "landed")
-    # The lane's landing is what origin/main now names.
-    _git(main, "update-ref", "refs/remotes/origin/main", published)
     if state == "dirty":
         (main / "a.txt").write_text("local edit\n", encoding="utf-8")
     elif state == "other-branch":
@@ -19870,7 +19918,7 @@ def test_land_fast_keeps_the_main_checkout_a_mirror_of_main(tmp_path, state):
     elif state == "ahead":
         base = _commit_file(main, "b.txt", "local\n", "local commit")
 
-    follow_main(drv.Git(lane), remote="origin", branch="main")
+    follow_main(drv.Git(lane), published, remote="origin", branch="main")
 
     head = _git(main, "rev-parse", "HEAD").stdout.strip()
     assert head == (published if state in {"clean", "detached"} else base)
@@ -20226,8 +20274,7 @@ def test_fast_submit_checks_the_remote_base_while_integration_gates_hold_the_loc
     _init_repo(tmp_path)
     base = _commit_file(tmp_path, "README", "base\n", "base")
     moved = _commit_file(tmp_path, "README", "new\n", "main advanced")
-    _git(tmp_path, "update-ref", "refs/remotes/origin/main", moved)
-    monkeypatch.setattr(molt_dev.Git, "fetch", lambda *_args: None)
+    monkeypatch.setattr(molt_dev.Git, "fetch_commit", lambda *_args: moved)
     handle = molt_dev._try_acquire_file_lock(molt_dev._integration_lock_path(tmp_path))
     assert handle is not None
 
@@ -20334,21 +20381,20 @@ def test_fast_submit_confirms_landing_when_main_advances_after_push(
     later = _git(
         tmp_path, "commit-tree", tree, "-p", landing, "-m", "next landing"
     ).stdout.strip()
-    tracking = "refs/remotes/origin/main"
-    _git(tmp_path, "update-ref", tracking, base)
+    remote = [base]
     run_git = git._run
 
     def push_then_advance(
         args: list[str], **kwargs: object
     ) -> subprocess.CompletedProcess[str]:
         if args[0] == "push":
-            _git(tmp_path, "update-ref", tracking, later)
+            remote.append(later)
             return subprocess.CompletedProcess(args, 0, "", "")
         return run_git(args, **kwargs)
 
     monkeypatch.setattr(git, "_run", push_then_advance)
-    monkeypatch.setattr(git, "fetch", lambda *_args: None)
-    monkeypatch.setattr(git, "remote_head", lambda *_args: later)
+    monkeypatch.setattr(git, "fetch_commit", lambda *_args: remote[-1])
+    monkeypatch.setattr(git, "remote_head", lambda *_args: remote[-1])
     assert (
         _publish(
             git,

@@ -541,8 +541,7 @@ def split_carried(
 
 def _moved_main(git: Git, remote: str, branch: str, base: str) -> str | None:
     """The remote's main, fetched, when it is no longer ``base``."""
-    git.fetch(remote, branch)
-    current = git.rev_parse(f"{remote}/{branch}")
+    current = git.fetch_commit(remote, branch)
     if current == base:
         return None
     _warn(f"{remote}/{branch} moved {git.short(base)} -> {git.short(current)}")
@@ -611,8 +610,7 @@ def _publish(
         )
     observed = git.remote_head(remote, branch)
     if observed is not None and observed != base:
-        git.fetch(remote, branch)
-        current = git.rev_parse(f"{remote}/{branch}")
+        current = git.fetch_commit(remote, branch)
         if git.is_ancestor(landing, current):
             _ok(f"confirmed: {remote}/{branch} contains {git.short(landing)}")
             return landing
@@ -775,10 +773,7 @@ def _land_fast(
             f" (integration lock: {attempt.lease})"
         )
         progress.stage = FastStage.MERGE
-        git.fetch(args.remote, args.branch)
-        base = drv.require_git_object_id(
-            git.rev_parse(f"{args.remote}/{args.branch}"), label="landing base"
-        )
+        base = git.fetch_commit(args.remote, args.branch)
         if attempt.number == 1:
             from tools.molt_dev_queue import _warn_donors
 
@@ -1096,7 +1091,7 @@ def _land_fast(
             if isinstance(landed, LostRace):
                 return landed
             _ok(f"landed in {time.monotonic() - started:.0f} s")
-            follow_main(git, remote=args.remote, branch=args.branch)
+            follow_main(git, landed, remote=args.remote, branch=args.branch)
             _start_postsubmit(git, args)
             checkout.close()  # Retirement may delete this checkout.
             _retire_landed(repo, lane, args, tip=landed)

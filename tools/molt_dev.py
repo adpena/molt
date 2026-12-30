@@ -198,6 +198,7 @@ from molt.custody_layout import (  # noqa: E402
     git_directories,
     landing_checkout_lock,
     landing_tries_lock,
+    tracking_ref_lock,
 )
 from molt.file_locks import (  # noqa: E402
     _acquire_file_lock,
@@ -467,9 +468,48 @@ class Git:
         (rev-parse origin/main, ancestor confirmation) depends on. This is
         load-bearing for hazard 2: confirming a push requires an up-to-date
         view of the remote tip.
+
+        Every checkout shares that ref, and Git refuses the second of two
+        fetches that move it from one value, so this command alone holds the
+        tracking-ref lock. A landing try takes `fetch_commit` instead.
         """
+        common = _git_common_directory(self.repo)
+        if common is None:
+            raise DriverError(f"cannot resolve the Git common directory: {self.repo}")
         refspec = f"+{branch}:refs/remotes/{remote}/{branch}"
-        self._run(["fetch", "--quiet", remote, refspec])
+        handle = _acquire_file_lock(
+            tracking_ref_lock(common), timeout_s=None, timeout_message=""
+        )
+        try:
+            self._run(["fetch", "--quiet", remote, refspec])
+        finally:
+            _release_file_lock(handle)
+
+    def fetch_commit(self, remote: str, branch: str) -> str:
+        """The commit `branch` has on `remote`, with its objects here.
+
+        It writes objects only: no ref, no FETCH_HEAD, no maintenance. So any
+        number of landings can call it at once. The remote names the commit
+        before the fetch, and main only moves forward, so the fetch brings it.
+        """
+        tip = self.remote_head(remote, branch)
+        self._run(
+            [
+                "fetch",
+                "--quiet",
+                "--refmap=",
+                "--no-tags",
+                "--no-write-fetch-head",
+                "--no-auto-maintenance",
+                remote,
+                f"refs/heads/{branch}",
+            ]
+        )
+        if tip is None:
+            raise DriverError(f"{remote} did not name the commit of {branch}")
+        return require_git_object_id(
+            self.rev_parse(f"{tip}^{{commit}}"), label=f"{remote}/{branch}"
+        )
 
     def status_porcelain(self) -> list[tuple[str, str]]:
         """Parse `git status --porcelain=v1 -z` into (xy, path) tuples.
