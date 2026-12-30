@@ -7,7 +7,9 @@ The command writes a landing receipt, then pushes one landing commit whose text 
 receipt generates, with ``--force-with-lease=refs/heads/main:<base>``. A main
 that moved is merged; the static gates and the try-run gates the move can
 affect run again, and the receipt carries the rest from the earlier base.
-See docs/design/landing_queue.md, section 9.
+Landings try in parallel and publish one at a time; the last attempt holds
+the integration lock throughout. See docs/design/landing_queue.md, "Parallel
+tries" and section 9.
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from datetime import UTC, datetime
 from enum import StrEnum
 from functools import partial
@@ -53,8 +55,8 @@ if TYPE_CHECKING:
     from tools.molt_dev_policy import SelectedGate
     from tools.molt_dev_precheck import PrecheckResult
 
-# A move of main between test and publication costs one more full test; three
-# attempts bound a run while another actor keeps publishing.
+# A move of main between test and publication costs one more full test. The
+# last attempt holds the integration lock, so no local landing can move it.
 MAX_ATTEMPTS = 3
 MAIN_REF = "refs/heads/main"
 
@@ -92,6 +94,63 @@ class _Progress:
         return EXIT_FAIL
 
 
+class TryLease(StrEnum):
+    """What an attempt holds the integration lock for."""
+
+    PUBLICATION = "publication"
+    WHOLE_TRY = "whole-try"
+
+
+@dataclass(frozen=True, slots=True)
+class LostRace:
+    """Main moved from the tested ``base`` to ``main`` before this attempt
+    published. ``receipt`` is its finished try's, if the try finished."""
+
+    base: str
+    main: str
+    stage: FastStage
+    receipt: dict | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Attempt:
+    """One try of a landing, after the races it lost."""
+
+    number: int
+    lease: TryLease
+    lost: tuple[LostRace, ...] = ()
+
+    @classmethod
+    def after(cls, lost: Sequence[LostRace], *, one_base: bool) -> Attempt:
+        """``one_base``: the landing's proof names its base, so a lost race
+        would void it."""
+        number = len(lost) + 1
+        whole = one_base or number == MAX_ATTEMPTS
+        return cls(
+            number,
+            TryLease.WHOLE_TRY if whole else TryLease.PUBLICATION,
+            tuple(lost),
+        )
+
+    @property
+    def tested(self) -> dict | None:
+        """The last finished try. A later attempt reruns only the try-run
+        gates that main's move since its base can affect."""
+        return next(
+            (race.receipt for race in reversed(self.lost) if race.receipt), None
+        )
+
+    def record(self) -> dict[str, object]:
+        return {
+            "number": self.number,
+            "lease": self.lease.value,
+            "lost": [
+                {"base": race.base, "main": race.main, "stage": race.stage.value}
+                for race in self.lost
+            ],
+        }
+
+
 def cmd_land_fast(args: argparse.Namespace) -> int:
     """Land, and record a landing's stop in the queue's results: one row with
     its time, stage and reason class. A report or a test run records nothing."""
@@ -109,12 +168,12 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
             raise DriverError(
                 "land --fast needs --subject: the landing commit's first line"
             )
-        with (
-            _driver().integration_lease(Path(args.repo).resolve(), wait=True)
-            if landing
-            else nullcontext()
-        ):
-            code = _land_fast(args, progress, subject)
+        repo = Path(args.repo).resolve()
+        with ExitStack() as tries, ExitStack() as checkout:
+            if not args.dry_run:
+                checkout.enter_context(_driver().landing_checkout_lease(repo))
+                tries.enter_context(_driver().landing_try_lease(repo))
+            code = _land_fast(args, progress, subject, checkout, landing=landing)
     except DriverError as exc:
         if landing:
             reason = (
@@ -273,6 +332,7 @@ def _receipt_for(
     failures: Sequence[str] = (),
     red: dict[str, object] | None = None,
     forced: dict[str, object] | None = None,
+    attempt: Attempt | None = None,
 ) -> dict:
     from tools.molt_dev_gates import display
 
@@ -324,6 +384,7 @@ def _receipt_for(
         ),
         failures=failures,
         admission=precheck.clock.record(),
+        attempt=attempt.record() if attempt else None,
         red=red,
         forced={**forced, "not_compared": outside} if forced else None,
     )
@@ -478,6 +539,16 @@ def split_carried(
     return run, carried
 
 
+def _moved_main(git: Git, remote: str, branch: str, base: str) -> str | None:
+    """The remote's main, fetched, when it is no longer ``base``."""
+    git.fetch(remote, branch)
+    current = git.rev_parse(f"{remote}/{branch}")
+    if current == base:
+        return None
+    _warn(f"{remote}/{branch} moved {git.short(base)} -> {git.short(current)}")
+    return current
+
+
 def _publish(
     git,
     *,
@@ -489,19 +560,16 @@ def _publish(
     receipt: dict,
     subject: str,
     common_dir: Path,
-) -> str | None:
+) -> str | LostRace:
     """Publish this exact candidate against the tested base using Git's lease.
 
     The repository lease serializes local writers. Git checks the remote
     base again because another repository can still advance it.
-    Return the published commit, or None if the lease moved.
+    Return the published commit, or the lost race if main moved.
     """
     _driver()._assert_integration_source(git, head)
-    git.fetch(remote, branch)
-    current = git.rev_parse(f"{remote}/{branch}")
-    if current != base:
-        _warn(f"{remote}/{branch} moved {git.short(base)} -> {git.short(current)}")
-        return None
+    if (moved := _moved_main(git, remote, branch, base)) is not None:
+        return LostRace(base, moved, FastStage.PUBLISH, receipt)
     if head != receipt["tested_commit"] and head in receipt["commits"]:
         landing = head  # an earlier run's unpublished landing commit
     else:
@@ -567,7 +635,7 @@ def _publish(
     if git.head_sha() == landing:
         git._run(["reset", "--quiet", "--keep", head])
     _warn(f"main moved to {observed[:12]} during the push")
-    return None
+    return LostRace(base, observed, FastStage.PUBLISH, receipt)
 
 
 def _base_differentials(
@@ -626,7 +694,16 @@ def _differential_regressions(
     return keyed_results.regressions(prior, candidate)
 
 
-def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> int:
+def _land_fast(
+    args: argparse.Namespace,
+    progress: _Progress,
+    subject: str,
+    checkout: ExitStack,
+    *,
+    landing: bool,
+) -> int:
+    """Attempt the landing until it publishes, stops or has lost its last
+    race. ``checkout`` holds the checkout's lease; retirement ends it."""
     drv = _driver()
     from tools.molt_dev_controller import integration_controller
     from tools.molt_dev_lanes import validate_lane_handoff
@@ -688,17 +765,21 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                 host_first_launch_check(host_os),
                 Path(sys.executable).resolve(),
             )
-    # The last complete receipt of this run: a later attempt reruns only the
-    # try-run gates main's move since its base can affect.
-    prior: dict | None = None
-    for attempt in range(1, MAX_ATTEMPTS + 1):
-        _step(f"land --fast attempt {attempt} of {MAX_ATTEMPTS} [{controller}]")
+
+    def try_once(attempt: Attempt) -> int | LostRace:
+        """One attempt on the main it reads: the landing's exit code, or the
+        race it lost."""
+        prior = attempt.tested
+        _step(
+            f"land --fast attempt {attempt.number} of {MAX_ATTEMPTS} [{controller}]"
+            f" (integration lock: {attempt.lease})"
+        )
         progress.stage = FastStage.MERGE
         git.fetch(args.remote, args.branch)
         base = drv.require_git_object_id(
             git.rev_parse(f"{args.remote}/{args.branch}"), label="landing base"
         )
-        if attempt == 1:
+        if attempt.number == 1:
             from tools.molt_dev_queue import _warn_donors
 
             _warn_donors(git, git.head_sha(), base)
@@ -799,10 +880,10 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                 ]
                 | None = None,
                 request: PrecheckMode,
-            ) -> PrecheckResult | None:
+            ) -> PrecheckResult | LostRace:
                 """The precheck of ``head``, stopped at once when main moves
-                (the push would refuse it): None, and the next attempt tests
-                the new merge."""
+                (the push would refuse it); the next attempt tests the new
+                merge."""
                 watch = (
                     nullcontext(threading.Event())
                     if args.no_push
@@ -826,27 +907,27 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                             approved_tests=approval.tests if approval else (),
                         )
                 except GateCancellation as exc:
-                    if (
-                        exc.reason is not CancelReason.UPSTREAM_ADVANCED
-                        or exc.unresolved
-                    ):
-                        raise
-                    moved = git.remote_head(args.remote, args.branch) or "unknown"
-                    _warn(
-                        f"{args.remote}/{args.branch} moved {git.short(base)} -> "
-                        f"{moved[:12]} during the gates; they stopped, and the next "
-                        "attempt tests the new merge"
-                    )
-                    return None
+                    return lost_during_try(exc)
+
+            def lost_during_try(stopped: GateCancellation | None = None) -> LostRace:
+                """The race a stopped try lost. A stop for another reason, or
+                one with open custody, stays an error."""
+                if stopped is not None and (
+                    stopped.reason is not CancelReason.UPSTREAM_ADVANCED
+                    or stopped.unresolved
+                ):
+                    raise stopped
+                moved = _moved_main(git, args.remote, args.branch, base)
+                _warn("the try stopped with main's move")
+                return LostRace(base, moved or base, progress.stage)
 
             progress.stage = FastStage.PRECHECK
             precheck = gates_on_base(
                 request=mode,
                 carry_prior=carry_proven if mode is PrecheckMode.LAND else None,
             )
-            if precheck is None:
-                head = git.head_sha()
-                continue
+            if isinstance(precheck, LostRace):
+                return precheck
             if mode is PrecheckMode.DIAGNOSE:
                 # A report, never a landing: no receipt, no push.
                 table, failed = keep_going_report(precheck)
@@ -867,6 +948,7 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                     controller=controller,
                     started_at=started_at,
                     failures=(detail,),
+                    attempt=attempt,
                 )
                 if verdict.exhausted_budget:
                     record["comparison_refusal"] = landing_receipt.ApprovalReason.BUDGET
@@ -897,38 +979,46 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
             decision = Decision(Outcome.LANDED)
             red = None
             if mode is PrecheckMode.REPAIR:
-                with (
-                    nullcontext(threading.Event())
-                    if args.no_push
-                    else drv._watch_landing_base(
-                        lambda: git.remote_head(args.remote, args.branch, timeout=5.0),
-                        base,
-                    )
-                ) as advanced:
-                    decision = compare_selection(
-                        git,
-                        programs=programs,
-                        base=base,
-                        head=head,
-                        session_id=session_id,
-                        toolchain_root=precheck.toolchain_root,
-                        gates=gates,
-                        approval=approval,
-                        failed=failed_gates,
-                        outputs=(
-                            (run.output_dir, run.farm_host) for run in precheck.runs
-                        ),
-                        parallel_base=precheck.parallel_base,
-                        unanswered=tuple(
-                            item.command
-                            for item in precheck.deferred
-                            if item.unanswered
-                        ),
-                        incomplete=bool(failed_gates)
-                        and not all(item.unanswered for item in precheck.deferred),
-                        advanced=advanced.is_set,
-                        clock=precheck.clock,
-                    )
+                try:
+                    with (
+                        nullcontext(threading.Event())
+                        if args.no_push
+                        else drv._watch_landing_base(
+                            lambda: git.remote_head(
+                                args.remote, args.branch, timeout=5.0
+                            ),
+                            base,
+                        )
+                    ) as advanced:
+                        decision = compare_selection(
+                            git,
+                            programs=programs,
+                            base=base,
+                            head=head,
+                            session_id=session_id,
+                            toolchain_root=precheck.toolchain_root,
+                            gates=gates,
+                            approval=approval,
+                            failed=failed_gates,
+                            outputs=(
+                                (run.output_dir, run.farm_host) for run in precheck.runs
+                            ),
+                            parallel_base=precheck.parallel_base,
+                            unanswered=tuple(
+                                item.command
+                                for item in precheck.deferred
+                                if item.unanswered
+                            ),
+                            incomplete=bool(failed_gates)
+                            and not all(item.unanswered for item in precheck.deferred),
+                            advanced=advanced.is_set,
+                            clock=precheck.clock,
+                        )
+                except GateCancellation as exc:
+                    return lost_during_try(exc)
+                if advanced.is_set() and decision.outcome is Outcome.UNDECIDED:
+                    # The base replay ended with main's move, not with a verdict.
+                    return lost_during_try()
                 red = decision.red
             if approval and not decision.forced:
                 return progress.stop(
@@ -976,10 +1066,10 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                 red=red,
                 forced=decision.forced,
                 started_at=started_at,
+                attempt=attempt,
             )
             path = landing_receipt.write_receipt(common_dir, receipt)
             _ok(f"receipt {path}")
-        prior = receipt
         if args.no_push:
             _ok(
                 f"tested {git.short(head)} on {git.short(base)} in "
@@ -987,27 +1077,52 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
             )
             return EXIT_OK
         progress.stage = FastStage.PUBLISH
-        landed = _publish(
-            git,
-            remote=args.remote,
-            branch=args.branch,
-            base=base,
-            head=head,
-            tree=tree,
-            receipt=receipt,
-            subject=subject,
-            common_dir=common_dir,
-        )
-        if landed is not None:
+        whole_try = attempt.lease is TryLease.WHOLE_TRY
+        if not whole_try and (
+            moved := _moved_main(git, args.remote, args.branch, base)
+        ):
+            # Already lost: do not wait behind the lock's holder to learn it.
+            return LostRace(base, moved, FastStage.PUBLISH, receipt)
+        with nullcontext() if whole_try else drv.integration_lease(repo, wait=True):
+            landed = _publish(
+                git,
+                remote=args.remote,
+                branch=args.branch,
+                base=base,
+                head=head,
+                tree=tree,
+                receipt=receipt,
+                subject=subject,
+                common_dir=common_dir,
+            )
+            if isinstance(landed, LostRace):
+                return landed
             _ok(f"landed in {time.monotonic() - started:.0f} s")
             follow_main(git, remote=args.remote, branch=args.branch)
             _start_postsubmit(git, args)
+            checkout.close()  # Retirement may delete this checkout.
             _retire_landed(repo, lane, args, tip=landed)
             return EXIT_OK
-        head = git.head_sha()
+
+    lost: list[LostRace] = []
+    while len(lost) < MAX_ATTEMPTS:
+        attempt = Attempt.after(
+            lost, one_base=getattr(args, "owner_approval", None) is not None
+        )
+        with (
+            drv.integration_lease(repo, wait=True)
+            if landing and attempt.lease is TryLease.WHOLE_TRY
+            else nullcontext()
+        ):
+            ended = try_once(attempt)
+        if not isinstance(ended, LostRace):
+            return ended
+        lost.append(ended)
     return progress.stop(
         StopReason.MAIN_MOVED,
-        f"main moved during each of {MAX_ATTEMPTS} attempts; nothing was published",
+        f"main moved during each of {MAX_ATTEMPTS} attempts; the last held the "
+        "integration lock, so a push from outside this repository moved it; "
+        "nothing was published",
     )
 
 

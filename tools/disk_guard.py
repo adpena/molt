@@ -128,6 +128,7 @@ from molt.custody_layout import (  # noqa: E402
     custody_root,
     disk_scratch_roots_of,
     git_directories,
+    landing_tries_lock,
     storage_rule,
     Regenerable,
 )
@@ -2106,7 +2107,7 @@ def _collect_retired_roots(
             continue
 
         def kept(
-            *, state_lock_owned: bool = False, integration_lock_owned: bool = False
+            *, state_lock_owned: bool = False, tries_lock_owned: bool = False
         ) -> str | None:
             protected = _protected_paths(scope_roots, env)
             owner = (
@@ -2161,8 +2162,8 @@ def _collect_retired_roots(
                 )
                 or (
                     retirement.reason == "integration-receipt"
-                    and not integration_lock_owned
-                    and region_locked(Path(retirement.owner) / "molt-integrate.lock")
+                    and not tries_lock_owned
+                    and region_locked(landing_tries_lock(Path(retirement.owner)))
                 )
             )
             return "lock-or-protection" if held else None
@@ -2187,7 +2188,7 @@ def _collect_retired_roots(
             ):
                 if retirement.reason == "integration-receipt":
                     handle = _try_acquire_file_lock(
-                        Path(retirement.owner) / "molt-integrate.lock"
+                        landing_tries_lock(Path(retirement.owner))
                     )
                     if handle is None:
                         result.skipped.append(
@@ -2220,8 +2221,7 @@ def _collect_retired_roots(
                     or read_soft_retirement(record, owning_root) != retirement
                     else kept(
                         state_lock_owned=True,
-                        integration_lock_owned=retirement.reason
-                        == "integration-receipt",
+                        tries_lock_owned=retirement.reason == "integration-receipt",
                     )
                 )
                 if reason is not None:
@@ -2414,7 +2414,7 @@ def _collect_evidence(
         directories = git_directories(root)
         assert directories is not None
         common = directories[1]
-        if region_locked(common / "molt-integrate.lock"):
+        if region_locked(landing_tries_lock(common)):
             continue
         for container in (
             common / "molt-integrate" / "receipts",
@@ -2459,7 +2459,7 @@ def _collect_evidence(
         if apply:
             from molt.file_locks import _try_acquire_file_lock, _release_file_lock
 
-            handle = _try_acquire_file_lock(common / "molt-integrate.lock")
+            handle = _try_acquire_file_lock(landing_tries_lock(common))
             if handle is None:
                 result.skipped.append(
                     {"path": str(receipt), "reason": "integration-in-use"}

@@ -669,6 +669,18 @@ def git_directories(repo_root: Path) -> tuple[Path, Path] | None:
     return git_dir, common
 
 
+def landing_tries_lock(common_dir: Path) -> Path:
+    """Held shared by every live landing try, exclusively by whatever moves
+    gate evidence (docs/design/landing_queue.md, "Parallel tries")."""
+    return common_dir / "molt" / "landing-tries.lock"
+
+
+def landing_checkout_lock(git_dir: Path) -> Path:
+    """Held exclusively by the one landing that works in this checkout. It
+    lives in the worktree's own admin directory and leaves with it."""
+    return git_dir / "molt-landing.lock"
+
+
 @cache
 def checkout_family_state_root(repo_root: Path) -> Path | None:
     """Existing repository control records, shared by all linked worktrees.

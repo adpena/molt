@@ -38,6 +38,7 @@ from molt.custody_layout import (
     Regenerable,
     StorageClass,
     git_directories,
+    landing_tries_lock,
     storage_classes,
     storage_rule,
     PackageEnvironmentKind,
@@ -1098,6 +1099,7 @@ def migration_plan(
     now = time.time()
     runner = common / "molt" / "landing-queue" / "runner.lock"
     integration = common / "molt-integrate.lock"
+    tries = landing_tries_lock(common)
 
     def add(
         kind: StorageClass,
@@ -1170,8 +1172,8 @@ def migration_plan(
             storage_path(primary, "integration-receipts", environment)
             / "replaced-sandbox",
             "retire-worktree",
-            "archive stale detached checkout and release Git registration under runner/integration locks",
-            (runner, integration),
+            "archive stale detached checkout and release Git registration under runner/integration/try locks",
+            (runner, integration, tries),
         )
     controllers = storage_path(
         primary, "replaced-controllers", environment, common_dir=common
@@ -1214,7 +1216,7 @@ def migration_plan(
         storage_path(primary, "integration-receipts", environment),
         "compact",
         "durable receipt archive",
-        (integration,),
+        (tries,),
     )
     checkouts = registered_worktree_roots(primary) or (primary,)
     records = [record for checkout in checkouts for record in load_records(checkout)]

@@ -6678,7 +6678,7 @@ def test_idle_receipts_and_gate_logs_retire_together_in_daily_gc(tmp_path):
     assert (receipts / "recent.gates.d/run/gate-001.stderr.log").is_file()
 
 
-def test_gate_receipts_stay_while_the_integration_lock_is_held(tmp_path):
+def test_gate_receipts_stay_under_a_live_try_that_holds_no_integration_lock(tmp_path):
     from tools import disk_guard
     from tests.test_dx_run_context import _git
     from molt.checkout_state import INTEGRATION_EVIDENCE_IDLE_S
@@ -6693,13 +6693,14 @@ def test_gate_receipts_stay_while_the_integration_lock_is_held(tmp_path):
     receipt.write_text("{}", encoding="utf-8")
     now = time.time()
     os.utime(receipt, (now - INTEGRATION_EVIDENCE_IDLE_S - 60,) * 2)
-    lock = _try_acquire_file_lock(main / ".git/molt-integrate.lock")
-    assert lock is not None
-    try:
+    with molt_dev.landing_try_lease(main):
+        publisher = _try_acquire_file_lock(main / ".git/molt-integrate.lock")
+        assert publisher is not None, "a try must not hold the integration lock"
+        _release_file_lock(publisher)
         result = disk_guard.gc(root=tmp_path, env={}, now_fn=lambda: now, log=False)
         assert receipt.is_file() and not result.retirements
-    finally:
-        _release_file_lock(lock)
+    result = disk_guard.gc(root=tmp_path, env={}, now_fn=lambda: now, log=False)
+    assert not receipt.exists() and str(receipt) in result.retirements
 
 
 def test_the_keepalive_label_names_only_the_gate_commands_first_words(drv, monkeypatch):
@@ -11775,6 +11776,188 @@ def test_land_fast_stops_its_gates_when_main_moves_and_tests_the_new_merge(
     moved = _git(mover, "rev-parse", "HEAD").stdout.strip()
     landed = _remote_main(work)
     assert _git(work, "merge-base", "--is-ancestor", moved, landed).returncode == 0
+
+
+def _publish_empty_landing(origin: Path) -> str:
+    """Publish an empty commit to main, as another landing would."""
+    base = _git(origin, "rev-parse", "refs/heads/main").stdout.strip()
+    moved = _git(
+        origin,
+        "-c",
+        "user.name=Mover",
+        "-c",
+        "user.email=mover@example.test",
+        "commit-tree",
+        f"{base}^{{tree}}",
+        "-p",
+        base,
+        "-m",
+        f"concurrent landing after {base}",
+    ).stdout.strip()
+    _git(origin, "update-ref", "refs/heads/main", moved, base)
+    return moved
+
+
+def _integration_lock_free(drv: ModuleType, work: Path) -> bool:
+    handle = drv._try_acquire_file_lock(drv._integration_lock_path(work))
+    if handle is None:
+        return False
+    drv._release_file_lock(handle)
+    return True
+
+
+def _landed_receipt(drv: ModuleType, work: Path) -> dict:
+    """The receipt of main's tip, for the tree it holds and the main it left."""
+    from tools import landing_receipt
+
+    landed = _remote_main(work)
+    receipt = landing_receipt.read_receipt(
+        drv._git_common_directory(work),
+        tree=_git(work, "rev-parse", f"{landed}^{{tree}}").stdout.strip(),
+        base=_git(work, "rev-parse", f"{landed}^^2").stdout.strip(),
+    )
+    assert receipt is not None and landed in receipt["commits"]
+    return receipt
+
+
+def test_land_fast_lands_during_another_landings_try_which_records_the_lost_race(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two tries run at once. The first to publish wins; the other merges the
+    main it lost to, tries again and lands on it."""
+    from tools import molt_dev_land_fast as land_fast
+
+    _, work = origin_and_clone
+    counter = tmp_path / "gate-runs.txt"
+    _publish_policy(
+        work,
+        _try_run_policy(counter, try_gate=f"echo try >> {shlex.quote(str(counter))}"),
+    )
+    base = _remote_main(work)
+    slow, quick = work.parent / "lane-slow", work.parent / "lane-quick"
+    _lane(work, "slow", {"slow.py": "slow = 1\n"})
+    _lane(work, "quick", {"quick.py": "quick = 1\n"})
+    receipt_for = land_fast._receipt_for
+    winners: list[str] = []
+
+    def land_the_other_lane_first(*args, **kwargs):
+        if not winners:
+            winners.append("")  # The nested landing writes a receipt too.
+            assert _integration_lock_free(drv, work)
+            with pytest.raises(DriverError, match="another landing works in"):
+                _land_fast(drv, slow, "--subject", "Land the same checkout twice")
+            assert _land_fast(drv, quick, "--subject", "Land quick") == EXIT_OK
+            winners[0] = _remote_main(work)
+        return receipt_for(*args, **kwargs)
+
+    monkeypatch.setattr(land_fast, "_receipt_for", land_the_other_lane_first)
+    assert _land_fast(drv, slow, "--subject", "Land slow") == EXIT_OK
+
+    assert {"slow.py", "quick.py"} <= _origin_tree(work)
+    receipt = _landed_receipt(drv, work)
+    assert receipt["base"] == winners[0] != base
+    assert receipt["attempt"] == {
+        "number": 2,
+        "lease": "publication",
+        "lost": [{"base": base, "main": winners[0], "stage": "publish"}],
+    }
+
+
+def test_land_fast_holds_the_integration_lock_through_its_third_try(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tools import molt_dev_land_fast as land_fast
+
+    origin, work = origin_and_clone
+    counter = tmp_path / "gate-runs.txt"
+    _publish_policy(
+        work,
+        _try_run_policy(counter, try_gate=f"echo try >> {shlex.quote(str(counter))}"),
+    )
+    mains = [_remote_main(work)]
+    lane = work.parent / "lane-loser"
+    _lane(work, "loser", {"a.py": "a = 1\n"})
+    receipt_for = land_fast._receipt_for
+    free: list[bool] = []
+
+    def lose_while_the_lock_is_free(*args, **kwargs):
+        free.append(_integration_lock_free(drv, work))
+        if free[-1]:
+            mains.append(_publish_empty_landing(origin))
+        return receipt_for(*args, **kwargs)
+
+    monkeypatch.setattr(land_fast, "_receipt_for", lose_while_the_lock_is_free)
+    assert _land_fast(drv, lane, "--subject", "Land the loser") == EXIT_OK
+
+    assert free == [True, True, False]
+    receipt = _landed_receipt(drv, work)
+    assert receipt["base"] == mains[2]
+    assert receipt["attempt"] == {
+        "number": 3,
+        "lease": "whole-try",
+        "lost": [
+            {"base": mains[0], "main": mains[1], "stage": "publish"},
+            {"base": mains[1], "main": mains[2], "stage": "publish"},
+        ],
+    }
+
+
+def test_land_fast_compares_again_when_main_moves_during_the_base_replay(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On a red main a comparison cut short by a move is a lost race, not a
+    refusal; the landing compares against the base it lands on."""
+    from tools import landing_verdicts
+
+    origin, work = origin_and_clone
+    counter = tmp_path / "gate-runs.txt"
+    _publish_policy(
+        work,
+        _try_run_policy(counter, try_gate="test -f a.py || (echo missing && exit 1)"),
+    )
+    base = _remote_main(work)
+    lane = work.parent / "lane-red-race"
+    _lane(work, "red-race", {"a.py": "a = 1\n"})
+    _record_red_gate(work, SelectedGate("echo repair", ("lane-tool",)))
+    watched = drv._watch_landing_base
+    monkeypatch.setattr(
+        drv,
+        "_watch_landing_base",
+        lambda probe, expected: watched(probe, expected, interval=0.05),
+    )
+    compare = landing_verdicts.compare_selection
+    moved: list[str] = []
+
+    def move_during_the_first(git, **kwargs):
+        if moved:
+            return compare(git, **kwargs)
+        moved.append(_publish_empty_landing(origin))
+        deadline = time.monotonic() + 30
+        while not kwargs["advanced"]():
+            assert time.monotonic() < deadline, "the watch missed main's move"
+            time.sleep(0.01)
+        return landing_verdicts.Decision(
+            landing_verdicts.Outcome.UNDECIDED, "base changed during comparison"
+        )
+
+    monkeypatch.setattr(landing_verdicts, "compare_selection", move_during_the_first)
+    assert _land_fast(drv, lane, "--subject", "Land on a red main") == EXIT_OK
+
+    receipt = _landed_receipt(drv, work)
+    assert receipt["status"] == "passed-on-red"
+    assert receipt["base"] == receipt["red"]["verdict_commit"] == moved[0]
+    assert receipt["attempt"]["lost"] == [
+        {"base": base, "main": moved[0], "stage": "precheck"}
+    ]
 
 
 def _moving_try_gate(
@@ -20032,7 +20215,7 @@ def test_named_node_collections_overlap_before_test_execution(
 def test_fast_submit_checks_the_remote_base_while_integration_gates_hold_the_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from tools.molt_dev_land_fast import _publish
+    from tools.molt_dev_land_fast import FastStage, LostRace, _publish
 
     _init_repo(tmp_path)
     base = _commit_file(tmp_path, "README", "base\n", "base")
@@ -20048,20 +20231,17 @@ def test_fast_submit_checks_the_remote_base_while_integration_gates_hold_the_loc
     monkeypatch.setattr(molt_dev, "_acquire_file_lock", would_wait)
     git = molt_dev.Git(tmp_path)
     try:
-        assert (
-            _publish(
-                git,
-                remote="origin",
-                branch="main",
-                base=base,
-                head=moved,
-                tree=git.rev_parse("HEAD^{tree}"),
-                receipt={},
-                subject="land",
-                common_dir=tmp_path / ".git",
-            )
-            is None
-        )
+        assert _publish(
+            git,
+            remote="origin",
+            branch="main",
+            base=base,
+            head=moved,
+            tree=git.rev_parse("HEAD^{tree}"),
+            receipt={},
+            subject="land",
+            common_dir=tmp_path / ".git",
+        ) == LostRace(base, moved, FastStage.PUBLISH, {})
     finally:
         molt_dev._release_file_lock(handle)
 

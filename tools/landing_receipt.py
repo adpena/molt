@@ -411,6 +411,7 @@ def build_receipt(
     red: Mapping[str, object] | None = None,
     forced: Mapping[str, object] | None = None,
     admission: Mapping[str, object] | None = None,
+    attempt: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     """``deferred_to_postsubmit`` lists selected commands outside fast precheck.
     Postsubmit selects independently. Its own result establishes coverage.
@@ -418,7 +419,8 @@ def build_receipt(
     passed nothing here, and postsubmit runs them. ``deferred`` names each
     selected gate this host cannot prove as ``deferred: <cell>: <command>``;
     a deferral is not a failure. ``red`` is the passed-on-red record.
-    ``admission`` is the try's wait and run (``TryRunClock.record``)."""
+    ``admission`` is the try's wait and run (``TryRunClock.record``).
+    ``attempt`` is the landing's attempt and the races it lost before."""
     if mode not in {"fast", "queue"}:
         raise ValueError(f"unknown landing mode {mode!r}")
     if status is ReceiptStatus.INTERRUPTED and mode != "queue":
@@ -444,6 +446,8 @@ def build_receipt(
     }
     if admission is not None:
         receipt["admission"] = dict(admission)
+    if attempt is not None:
+        receipt["attempt"] = dict(attempt)
     if status is ReceiptStatus.FAILED:
         receipt["failures"] = list(failures)
     if (status is ReceiptStatus.PASSED_ON_RED) != (red is not None):

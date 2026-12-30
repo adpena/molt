@@ -139,7 +139,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -194,6 +194,11 @@ from tools.git_identity import (  # noqa: E402
     require_git_object_id,
 )
 from tools.git_identity import immutable_git_environment  # noqa: E402
+from molt.custody_layout import (  # noqa: E402
+    git_directories,
+    landing_checkout_lock,
+    landing_tries_lock,
+)
 from molt.file_locks import (  # noqa: E402
     _acquire_file_lock,
     _release_file_lock,
@@ -1381,8 +1386,42 @@ def gate_environment(
 
 
 @contextmanager
+def landing_try_lease(repo: Path) -> Generator[None]:
+    """Mark a live landing try. Tries share the lease; whatever moves gate
+    evidence takes the same lock exclusively, so it refuses under a try."""
+    common = _git_common_directory(repo)
+    if common is None:
+        raise DriverError("cannot resolve the Git common directory for a landing")
+    handle = _acquire_file_lock(
+        landing_tries_lock(common), timeout_s=None, timeout_message="", shared=True
+    )
+    try:
+        yield
+    finally:
+        _release_file_lock(handle)
+
+
+@contextmanager
+def landing_checkout_lease(repo: Path) -> Generator[None]:
+    """One landing works in a checkout: it merges, repairs and commits there."""
+    directories = git_directories(repo)
+    if directories is None:
+        raise DriverError(f"a landing needs a Git checkout: {repo}")
+    handle = _try_acquire_file_lock(landing_checkout_lock(directories[0]))
+    if handle is None:
+        raise DriverError(
+            f"another landing works in {repo}; nothing ran. Wait for it to finish."
+        )
+    try:
+        yield
+    finally:
+        _release_file_lock(handle)
+
+
+@contextmanager
 def integration_lease(repo: Path, *, wait: bool) -> Iterator[float]:
-    """Hold the same main writer lease from base selection through publication."""
+    """Hold the one main writer lease. Every publication runs under it. The
+    queue and a fast landing's last attempt hold it from base selection on."""
     lock_path = _integration_lock_path(repo)
     acquisition_started = time.monotonic()
     if wait:
@@ -1415,7 +1454,10 @@ def cmd_integrate(args: argparse.Namespace) -> int:
         if args.dry_run:
             returncode = _integrate_exclusive(args, progress=progress)
             return returncode
-        with integration_lease(repo, wait=args.wait_for_lock) as elapsed:
+        with (
+            integration_lease(repo, wait=args.wait_for_lock) as elapsed,
+            landing_try_lease(repo),
+        ):
             progress.emit(
                 "integration_lock_acquired",
                 acquisition_seconds=elapsed,
