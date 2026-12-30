@@ -1280,67 +1280,132 @@ fn source_fault_discards_assembly_and_keeps_later_diagnostics() {
         if module == "broken" && message == "source fault" && other == "later"));
 }
 
-/// Only a file with the pinned digest can bind a runtime class, so this test
-/// gives the binding itself. The runtime class supplies `native`.
 #[cfg(test)]
-#[test]
-fn an_image_leaves_the_native_member_of_a_pinned_class_to_the_runtime() {
+mod tests {
+    use super::*;
+    use molt_discovery::flow::solve::{Loaded, SourceId};
     use molt_discovery::pinned_class::MemberSource;
     use molt_discovery::{Node, Tree};
-    let source = ProgramSource::parse(
-        "class Finder:\n    def native(self): return 1\n    def pinned(self): return 2\n",
-        TargetMinor::Py315,
-    )
-    .unwrap();
-    let tree = source.tree();
-    let Node::Module { body } = tree.node(Tree::ROOT) else {
-        unreachable!()
-    };
-    let Node::ClassDef { body: members, .. } = tree.node(body[0]) else {
-        unreachable!()
-    };
-    let class = PinnedClass {
-        class: molt_codegen_abi::RuntimeCallable::molt_importlib_path_finder_type,
-        members: vec![
-            (members[0], MemberSource::Native),
-            (members[1], MemberSource::Pinned),
-        ],
-    };
-    let target = Target {
-        store: "",
-        minor: TargetMinor::Py315,
-        sys_platform: None,
-        version_micro: 2,
-        version_release: "final",
-        version_serial: 0,
-    };
-    let bodies = |pinned_classes: &[(NodeId, PinnedClass)]| {
-        let unit = Unit {
-            name: "finders",
-            found: "finders",
-            source: &source,
-            capture: None,
-            support_roots: &[],
-            stdlib: true,
-            builtin: false,
-            filename: "finders.py",
-            is_package: false,
-            pinned_classes,
-            start: None,
+    use std::sync::Arc;
+
+    /// A search with one file, `app`.
+    struct App {
+        source: Arc<ProgramSource>,
+        pinned_classes: Vec<(NodeId, PinnedClass)>,
+    }
+
+    impl Sources for App {
+        fn load(&mut self, name: &str, _: Use) -> Load {
+            if name != "app" {
+                return Load::Absent;
+            }
+            Load::Source(Loaded {
+                source: Arc::clone(&self.source),
+                is_package: false,
+                id: SourceId(0),
+            })
+        }
+    }
+
+    impl ImageSearch for App {
+        fn provider(&self, name: &str) -> Option<ImageProvider<'_>> {
+            (name == "app").then_some(ImageProvider::Source {
+                id: SourceId(0),
+                name: "app",
+                filename: Path::new("app.py"),
+                capture: None,
+                support_roots: &[],
+                is_package: false,
+                stdlib: false,
+                pinned_classes: &self.pinned_classes,
+            })
+        }
+
+        fn unchanged(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    /// Solve, plan and lower, as a build does.
+    fn lowered(app: &mut App, start: Start) -> Lowered {
+        let mut sources = ExecutionSources {
+            search: app,
+            entry: "app",
         };
-        let Ok((_, functions)) = lower(&unit, &target) else {
-            panic!("the class has a lowering")
+        let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
+        solver.solve(&[MAIN.to_owned()]);
+        let image = solver
+            .seal_providers(ImportSites::Required)
+            .expect("the program has an image");
+        let plan = plan(&image, &*app, "app", start, &[], Vec::new());
+        let target = Target {
+            store: "",
+            minor: TargetMinor::Py315,
+            sys_platform: None,
+            version_micro: 2,
+            version_release: "final",
+            version_serial: 0,
         };
-        functions
-            .into_iter()
-            .map(|function| function.name)
-            .filter(|name| name.contains("native") || name.contains("pinned"))
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(bodies(&[]).len(), 2);
-    let bound = bodies(&[(body[0], class)]);
-    assert!(
-        matches!(bound.as_slice(), [name] if name.contains("pinned")),
-        "{bound:?}"
-    );
+        lower_modules(plan, &target, &mut 0, &BackendResources::default())
+            .unwrap_or_else(|_| panic!("the program has a lowering"))
+    }
+
+    fn app(text: &str) -> App {
+        App {
+            source: Arc::new(ProgramSource::parse(text, TargetMinor::Py315).unwrap()),
+            pinned_classes: Vec::new(),
+        }
+    }
+
+    /// Only a file with the pinned digest can bind a runtime class, so the
+    /// search of this test gives the binding. The runtime class supplies
+    /// `native`.
+    #[test]
+    fn an_image_leaves_the_native_member_of_a_pinned_class_to_the_runtime() {
+        let mut app =
+            app("class Finder:\n    def native(self): return 1\n    def pinned(self): return 2\n");
+        let bodies = |app: &mut App| {
+            lowered(app, Start::Script)
+                .bodies
+                .into_iter()
+                .map(|function| function.name)
+                .filter(|name| name.contains("native") || name.contains("pinned"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(bodies(&mut app).len(), 2);
+        let tree = app.source.tree();
+        let Node::Module { body } = tree.node(Tree::ROOT) else {
+            unreachable!()
+        };
+        let Node::ClassDef { body: members, .. } = tree.node(body[0]) else {
+            unreachable!()
+        };
+        let class = PinnedClass {
+            class: molt_codegen_abi::RuntimeCallable::molt_importlib_path_finder_type,
+            members: vec![
+                (members[0], MemberSource::Native),
+                (members[1], MemberSource::Pinned),
+            ],
+        };
+        app.pinned_classes = vec![(body[0], class)];
+        let bound = bodies(&mut app);
+        assert!(
+            matches!(bound.as_slice(), [name] if name.contains("pinned")),
+            "{bound:?}"
+        );
+    }
+
+    /// The runtime takes the spec of `__main__` from the row that its
+    /// `alias_target` names.
+    #[test]
+    fn the_main_row_of_a_module_entry_names_the_row_of_its_spec() {
+        for (start, expected) in [(Start::Script, None), (Start::Module, Some("app"))] {
+            let rows = catalogue(lowered(&mut app("x = 1\n"), start).rows).catalog_rows;
+            let main = rows.iter().find(|row| row.name == MAIN).expect("main row");
+            let target = main
+                .alias_target
+                .map(|index| rows[index as usize].name.as_str());
+            assert_eq!(target, expected);
+        }
+    }
 }
