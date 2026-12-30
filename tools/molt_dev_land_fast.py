@@ -591,19 +591,19 @@ def _publish(
                 f"the lane is back at {git.short(head)}:\n"
                 f"{committed.stdout.strip()}\n{committed.stderr.strip()}"
             )
-        landing_receipt.add_commit(common_dir, tree=tree, base=base, commit=landing)
     _step(
         f"push {git.short(landing)} to {remote}/{branch} with the lease on {git.short(base)}"
     )
-    pushed = git._run(
-        [
-            "push",
-            f"--force-with-lease={MAIN_REF}:{base}",
-            remote,
-            f"{landing}:{MAIN_REF}",
-        ],
-        check=False,
-    )
+    with landing_receipt.publication(common_dir, receipt, commit=landing):
+        pushed = git._run(
+            [
+                "push",
+                f"--force-with-lease={MAIN_REF}:{base}",
+                remote,
+                f"{landing}:{MAIN_REF}",
+            ],
+            check=False,
+        )
     if pushed.returncode != 0:
         _warn(
             f"git push exited {pushed.returncode}; reading the remote instead "
@@ -829,9 +829,7 @@ def _land_fast(
         if receipt is not None and receipt["deferred"]:
             # Its silent host may answer now. A gate that then fails must not
             # leave an admission that a push by hand still finds.
-            landing_receipt.receipt_path(common_dir, tree=tree, base=base).unlink(
-                missing_ok=True
-            )
+            landing_receipt.withdraw(common_dir, tree=tree, base=base)
             receipt = None
         if (
             receipt is not None

@@ -187,14 +187,43 @@ def test_a_commit_the_receipt_does_not_list_is_refused(pushed) -> None:
     result = _git(repo, "push", "origin", "HEAD:refs/heads/main", check=False)
     assert result.returncode != 0
     assert "does not list this commit" in result.stderr
-    lr.add_commit(
-        repo / ".git",
-        tree=_out(repo, "rev-parse", "HEAD^{tree}"),
-        base=base,
-        commit=_out(repo, "rev-parse", "HEAD"),
+    receipt = lr.read_receipt(
+        repo / ".git", tree=_out(repo, "rev-parse", "HEAD^{tree}"), base=base
     )
-    _git(repo, "push", "-q", "origin", "HEAD:refs/heads/main")
+    assert receipt is not None
+    with lr.publication(repo / ".git", receipt, commit=_out(repo, "rev-parse", "HEAD")):
+        _git(repo, "push", "-q", "origin", "HEAD:refs/heads/main")
     assert _remote_main(remote) == _out(repo, "rev-parse", "HEAD")
+
+
+def test_a_landing_of_the_same_tree_waits_for_a_publication_to_end(
+    pushed: tuple[Path, Path, str],
+) -> None:
+    """Equal trees on one base share a receipt path. Another landing's write
+    between the publisher's receipt and its push made the hook refuse it."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    repo, _, base = pushed
+    common = repo / ".git"
+    published = _out(repo, "rev-parse", "HEAD")
+    tree = _out(repo, "rev-parse", "HEAD^{tree}")
+    other = _out(repo, "commit-tree", tree, "-p", base, "-m", "the same tree")
+    path = _receipt(repo, base=base, commit=other)
+    receipt = json.loads(path.read_bytes())
+    update = [f"HEAD {published} refs/heads/main {base}"]
+    assert lr.push_refusals(update, cwd=repo)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        with lr.publication(common, receipt, commit=published):
+            writes = [
+                pool.submit(_receipt, repo, base=base, commit=other),
+                pool.submit(lr.withdraw, common, tree=tree, base=base),
+            ]
+            with pytest.raises(TimeoutError):
+                writes[0].result(timeout=0.5)
+            assert not writes[1].done()
+            assert not lr.push_refusals(update, cwd=repo)
+        for write in writes:
+            write.result(timeout=60)
 
 
 def test_other_refs_and_tags_pass_and_a_mixed_push_is_refused(pushed) -> None:
@@ -575,15 +604,16 @@ def test_compiler_approval_is_one_exact_change_with_a_closed_pair(
     lr.write_receipt(common, receipt)
     _git(repo, "commit", "--allow-empty", "-qm", "landing")
     published = _out(repo, "rev-parse", "HEAD")
-    lr.add_commit(common, tree=tree, base=base, commit=published)
+    with lr.publication(common, receipt, commit=published):
+        pass
     update = [f"HEAD {published} refs/heads/main {base}"]
     assert not lr.push_refusals(update, cwd=repo)
     edited = json.loads(path.read_bytes())
     edited["forced"]["source"] = initial
     path.write_text(json.dumps(edited), encoding="utf-8")
     assert lr.push_refusals(update, cwd=repo)
-    lr.write_receipt(common, receipt)
-    lr.add_commit(common, tree=tree, base=base, commit=published)
+    with lr.publication(common, receipt, commit=published):
+        pass
     lr.receipt_path(common, tree=tree, base=base).with_suffix(
         ".refusal.json"
     ).write_text(

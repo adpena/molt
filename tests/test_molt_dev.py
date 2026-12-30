@@ -20357,7 +20357,13 @@ def test_fast_submit_confirms_landing_when_main_advances_after_push(
             base=base,
             head=landing,
             tree=tree,
-            receipt={"tested_commit": base, "commits": [landing]},
+            receipt={
+                "status": "passed",
+                "base": base,
+                "tree": tree,
+                "tested_commit": base,
+                "commits": [landing],
+            },
             subject="land",
             common_dir=tmp_path / ".git",
         )

@@ -675,6 +675,18 @@ def landing_tries_lock(common_dir: Path) -> Path:
     return common_dir / "molt" / "landing-tries.lock"
 
 
+def landing_receipts_lock(common_dir: Path) -> Path:
+    """Held for one write of the landing receipt store, or by a publication
+    from its receipt's write to the end of its push."""
+    return common_dir / "molt" / "landing-receipts.lock"
+
+
+def tracking_ref_lock(common_dir: Path) -> Path:
+    """Held for one Git command: the driver's fetch into the shared
+    remote-tracking ref (``molt_dev.Git.fetch``)."""
+    return common_dir / "molt" / "tracking-ref.lock"
+
+
 def landing_checkout_lock(git_dir: Path) -> Path:
     """Held exclusively by the one landing that works in this checkout. It
     lives in the worktree's own admin directory and leaves with it."""

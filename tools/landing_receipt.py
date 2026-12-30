@@ -32,7 +32,8 @@ import tempfile
 import textwrap
 import time
 import tomllib
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Generator, Iterable, Mapping, Sequence
+from contextlib import contextmanager
 from typing import Any, TypeGuard
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
@@ -494,7 +495,27 @@ def retire_old(common_dir: Path, *, now: float | None = None) -> None:
             continue
 
 
+@contextmanager
+def _store_lease(common_dir: Path) -> Generator[None]:
+    """One writer at a time in the store that every landing try shares."""
+    from molt.custody_layout import landing_receipts_lock
+    from molt.file_locks import _acquire_file_lock, _release_file_lock
+
+    handle = _acquire_file_lock(
+        landing_receipts_lock(common_dir), timeout_s=None, timeout_message=""
+    )
+    try:
+        yield
+    finally:
+        _release_file_lock(handle)
+
+
 def write_receipt(common_dir: Path, receipt: Mapping[str, object]) -> Path:
+    with _store_lease(common_dir):
+        return _write_receipt(common_dir, receipt)
+
+
+def _write_receipt(common_dir: Path, receipt: Mapping[str, object]) -> Path:
     if reason := _forced_refusal(receipt):
         raise ValueError(reason)
     status = receipt.get("status")
@@ -595,16 +616,33 @@ def _read_receipt(path: Path, statuses: frozenset[ReceiptStatus]) -> dict | None
     return payload
 
 
-def add_commit(common_dir: Path, *, tree: str, base: str, commit: str) -> Path:
-    """List a commit whose tree is the tested tree (the landing commit)."""
-    receipt = read_receipt(common_dir, tree=tree, base=base)
-    if receipt is None:
-        raise ValueError(f"no landing receipt for tree {tree} on base {base}")
-    if commit not in receipt["commits"]:
-        receipt["commits"] = [*receipt["commits"], commit]
-    path = receipt_path(common_dir, tree=tree, base=base)
-    _atomic_write(path, receipt)
-    return path
+def withdraw(common_dir: Path, *, tree: str, base: str) -> None:
+    """End this tree's admission on this base before its gates run again."""
+    with _store_lease(common_dir):
+        receipt_path(common_dir, tree=tree, base=base).unlink(missing_ok=True)
+
+
+@contextmanager
+def publication(
+    common_dir: Path, receipt: Mapping[str, Any], *, commit: str
+) -> Generator[None]:
+    """Admit ``commit``, whose tree is the tested tree, while its push runs.
+
+    Two landings of equal trees on one base share a receipt path. The
+    publisher writes the receipt it holds, and the lease keeps any other
+    landing's write out until the pre-push hook has read it.
+    """
+    if receipt.get("status") not in ADMITTING:
+        raise ValueError("only an admitting receipt can publish")
+    path = receipt_path(
+        common_dir, tree=str(receipt["tree"]), base=str(receipt["base"])
+    )
+    commits = [*receipt["commits"]]
+    if commit not in commits:
+        commits.append(commit)
+    with _store_lease(common_dir):
+        _atomic_write(path, {**receipt, "commits": commits})
+        yield
 
 
 def _wrap(text: str) -> list[str]:

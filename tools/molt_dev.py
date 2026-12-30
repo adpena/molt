@@ -1210,7 +1210,7 @@ def _write_queue_receipt(
     status: landing_receipt.ReceiptStatus = landing_receipt.ReceiptStatus.PASSED,
     failures: Sequence[str] = (),
     red: dict[str, object] | None = None,
-) -> str:
+) -> dict:
     """Record proven gates. Only a completed selection authorizes publication."""
     from tools.molt_dev_gates import display
 
@@ -1243,7 +1243,7 @@ def _write_queue_receipt(
         failures=failures,
     )
     _ok(f"landing receipt {landing_receipt.write_receipt(common_dir, receipt)}")
-    return tree
+    return receipt
 
 
 @dataclass
@@ -1902,7 +1902,7 @@ def _integrate_exclusive(
                 if exc.reason is not CancelReason.UPSTREAM_ADVANCED or exc.unresolved:
                     raise
                 _assert_integration_source(git, selected_commit)
-                tested_tree = _write_queue_receipt(
+                interrupted = _write_queue_receipt(
                     repo,
                     git,
                     base=upstream_before,
@@ -1916,7 +1916,7 @@ def _integrate_exclusive(
                 )
                 raise PublicationRace(
                     f"{upstream_ref} advanced during gates for {git.short(selected_commit)}",
-                    tested_tree=tested_tree,
+                    tested_tree=str(interrupted["tree"]),
                 ) from exc
             if keep_going:
                 unproved.extend(
@@ -1927,7 +1927,7 @@ def _integrate_exclusive(
                 )
     if gate_seconds:
         _say(gate_time_summary(gate_seconds))
-    tested_tree = None
+    receipt: dict | None = None
     if not dry:
         _assert_integration_source(git, selected_commit)
         stop_reason = StopReason.INCOMPLETE
@@ -1963,7 +1963,7 @@ def _integrate_exclusive(
             elif decision.red is not None:
                 red = decision.red
                 failures.clear()
-        tested_tree = _write_queue_receipt(
+        receipt = _write_queue_receipt(
             repo,
             git,
             base=upstream_before,
@@ -2010,9 +2010,14 @@ def _integrate_exclusive(
             "Run `molt_dev.py verify-push` after pushing externally."
         )
         return EXIT_OK
-    push = git._run(
-        ["push", remote, f"{head_to_push}:refs/heads/{branch}"], check=False
-    )
+    common_dir = _git_common_directory(repo)
+    if receipt is None or common_dir is None:
+        raise DriverError("a push needs this run's landing receipt")
+    tested_tree = str(receipt["tree"])
+    with landing_receipt.publication(common_dir, receipt, commit=head_to_push):
+        push = git._run(
+            ["push", remote, f"{head_to_push}:refs/heads/{branch}"], check=False
+        )
     if push.returncode != 0:
         # Do NOT trust the exit code as final — but a non-zero exit with no
         # landed tip is a real failure; the confirm step below is authoritative.
