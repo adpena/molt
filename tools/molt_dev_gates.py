@@ -146,6 +146,11 @@ class GateAdmissionDeadline(DriverError):
     """The host-work slot stayed occupied until the diagnostic deadline."""
 
 
+class GatesNotRun(DriverError):
+    """Every gate that ran passed, and the class can never hold the others
+    (``GateRuntime.not_run``). It is neither a pass nor a candidate failure."""
+
+
 class GateHandoverFailed(GateStopped):
     """The run could not queue for its next gate. The gates before it ended
     first, so their results are final: ``passed`` and ``failed`` carry them."""
@@ -644,6 +649,8 @@ class GateRuntime:
     exit_codes: dict[str, int | None] = field(default_factory=dict)
     # Clean candidate failures collected so far in keep_going mode.
     failed: list[CandidateFailure] = field(default_factory=list)
+    # Postsubmit only: the gates that the run's class can never hold.
+    not_run: list[Deferred] = field(default_factory=list)
     # Where passes are recorded and reused by key (tools/gate_result_cache.py);
     # None runs every gate and records nothing.
     result_cache: Path | None = None
@@ -1789,8 +1796,9 @@ def run_selected_gates(
                 stop.reason.value if isinstance(stop, GateCancellation) else str(stop)
             )
             need = Prerequisite(PrerequisiteKind.EXECUTION_CELL, reason)
+            not_run = {item.command: item for item in runtime.not_run}
             pending = [
-                Deferred(gate, (need,), None)
+                not_run.get(gate) or Deferred(gate, (need,), None)
                 for gate in gates
                 if gate not in runtime.passed and display(gate.command) not in failed
             ]
@@ -2043,14 +2051,18 @@ def _run_selected_phases(
                 )
         raise
     _check_cancellation(runtime)
+    not_run = [item.diagnostic() for item in runtime.not_run]
+    unproven = [*deadlines, *not_run]
     if failures:
         failure = _collected_failure(failures)
-        if deadlines:
-            failure.args = ("\n".join([str(failure), *deadlines]),)
+        if unproven:
+            failure.args = ("\n".join([str(failure), *unproven]),)
             failure.incomplete = True
         raise failure
     if deadlines:
-        raise GateDeadline("\n".join(deadlines))
+        raise GateDeadline("\n".join(unproven))
+    if not_run:
+        raise GatesNotRun("\n".join([f"{len(not_run)} gate(s) not run:", *not_run]))
 
 
 def _batch_work_class(runtime: GateRuntime) -> HostWorkClass:
@@ -2084,12 +2096,46 @@ def _run_heavy_batches(
     postsubmit = runtime.mode is LandingMode.POSTSUBMIT and try_run is None
     from collections import deque
 
+    batches = list(_heavy_gate_batches(heavy, runtime, host_limit))
+    observe_budget = (
+        _postsubmit_budget if postsubmit else host_capacity.HostBudget.observe
+    )
+    # Totals only: a later sample of live memory cannot change this answer.
+    budget = (
+        None
+        if host_capacity.holds_slot(host_capacity.host_work_dir(runtime.repo))
+        or not (initial_replays or any(demand for _batch, demand in batches))
+        else observe_budget()
+    )
+
+    def fits(
+        batch: list[tuple[int, SelectedGate]], demand: host_capacity.Demand | None
+    ) -> bool:
+        """Whether the class can hold the batch at all. Its gates share one
+        floor, so all of them fit or none does."""
+        if budget is None or demand is None:
+            return True
+        refusal = budget.never_fits(demand)
+        if refusal is None:
+            return True
+        # Later gates read the prebuild's backend, so they cannot run without it.
+        if not postsubmit or any(gate.command == prebuild for _, gate in batch):
+            shown = "; ".join(display(gate.command) for _, gate in batch)
+            raise GateStopped(f"{refusal}: {shown}") from refusal
+        need = Prerequisite(
+            PrerequisiteKind.HOST_CLASS,
+            str(refusal),
+            floor_bytes=refusal.floor_bytes,
+            class_bytes=refusal.class_bytes,
+        )
+        for _, gate in batch:
+            runtime.not_run.append(Deferred(gate, (need,), None))
+            runtime.say(runtime.not_run[-1].diagnostic())
+        return False
+
     pending: deque[
         tuple[list[tuple[int, SelectedGate]], host_capacity.Demand | None, int | None]
-    ] = deque(
-        (batch, demand, None)
-        for batch, demand in _heavy_gate_batches(heavy, runtime, host_limit)
-    )
+    ] = deque((batch, demand, None) for batch, demand in batches if fits(batch, demand))
 
     def replay(
         ordinal: int, gate: SelectedGate, peak: int, lease: Lease | None
@@ -2104,7 +2150,9 @@ def _run_heavy_batches(
         if lease is not None and lease.limit_bytes is not None:
             target = GateObservation(peak, None).budget_bytes
             required = max(required, min(target, lease.limit_bytes))
-        pending.appendleft(([(ordinal, gate)], host_capacity.Demand(1, required), peak))
+        demand = host_capacity.Demand(1, required)
+        if fits([(ordinal, gate)], demand):
+            pending.appendleft(([(ordinal, gate)], demand, peak))
 
     for ordinal, gate, peak in reversed(initial_replays):
         replay(ordinal, gate, peak, runtime.host_lease)
@@ -2139,7 +2187,7 @@ def _run_heavy_batches(
             say=runtime.say,
             clock=try_run.clock if try_run else time.monotonic,
             demand=demand,
-            observe_budget=_postsubmit_budget if postsubmit else None,
+            observe_budget=observe_budget,
             check_wait=(
                 check_wait
                 if postsubmit or deadline is not None or try_run is not None

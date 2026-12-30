@@ -875,6 +875,19 @@ class Refusal:
     held: tuple[Lease, ...]
 
 
+class NeverFits(ValueError):
+    """The least size of a demand is more than its class holds: no wait helps."""
+
+    def __init__(self, floor_cpus: int, floor_bytes: int, budget: HostBudget) -> None:
+        self.floor_bytes = floor_bytes
+        self.class_bytes = budget.memory_bytes
+        super().__init__(
+            f"the host cannot ever admit this job: it needs at least {floor_cpus} "
+            f"CPUs and {floor_bytes} bytes; its class holds {budget.cpus} CPUs and "
+            f"{budget.memory_bytes} bytes"
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class HostWorkAdmission:
     """What admission cost (the seconds spent waiting) and, for a job that
@@ -943,6 +956,18 @@ class HostBudget:
             return most
         return max(1, min(most, self.memory_bytes // demand.bytes_per_cpu))
 
+    def never_fits(self, demand: Demand) -> NeverFits | None:
+        """Why this class can never hold ``demand``, or None. Live memory does
+        not count: it changes, and a job can wait for it."""
+        top = self.most_cpus(demand)
+        floor = top if demand.minimum_cpus is None else demand.minimum_cpus
+        needed = demand.memory_for(floor)
+        if floor > top or (
+            self.memory_bytes is not None and needed > self.memory_bytes
+        ):
+            return NeverFits(floor, needed, self)
+        return None
+
     @classmethod
     def observe(cls) -> HostBudget:
         capacity = memory_capacity()
@@ -976,17 +1001,11 @@ def admit(
     class holds gets the class. A demand whose minimum the class can never
     hold raises at once rather than wait without end.
     """
+    if (refusal := budget.never_fits(demand)) is not None:
+        raise refusal
     unit = demand.bytes_per_cpu
     top = budget.most_cpus(demand)
     floor = top if demand.minimum_cpus is None else demand.minimum_cpus
-    if floor > top or (
-        budget.memory_bytes is not None
-        and demand.memory_for(floor) > budget.memory_bytes
-    ):
-        raise ValueError(
-            f"the host cannot ever admit {floor} CPUs of {unit} bytes: "
-            f"its class holds {budget.cpus} CPUs and {budget.memory_bytes} bytes"
-        )
     free_cpus = budget.cpus - sum(lease.cpus for lease in held)
     free_memory = budget.free_memory(held)
     for waiting in reserved:
@@ -1764,10 +1783,10 @@ def host_work_slot(
     if place is not None and demand is None:
         raise ValueError("a queue place needs a declared demand")
     state_dir.mkdir(parents=True, exist_ok=True)
-    slot = str(state_dir.resolve())
-    if slot in _HELD_SLOTS or os.environ.get(HOST_WORK_HELD_ENV) == slot:
+    if holds_slot(state_dir):
         yield HostWorkAdmission(0.0)
         return
+    slot = str(state_dir.resolve())
     integration = work is HostWorkClass.INTEGRATION
     heavy = state_dir / (_HEAVY_LOCK if integration else _DEVELOPMENT_LOCK)
     landing_lock = state_dir / LANDING_LOCK
@@ -1823,6 +1842,13 @@ def host_work_slot(
                 path.with_suffix(".json").unlink(missing_ok=True)
             for lock, handle in reversed(held):
                 _release(lock, handle)
+
+
+def holds_slot(state_dir: Path) -> bool:
+    """Whether this process belongs to a holder of the slot. Its requests are
+    then admitted at once, and no class bounds them."""
+    slot = str(state_dir.resolve())
+    return slot in _HELD_SLOTS or os.environ.get(HOST_WORK_HELD_ENV) == slot
 
 
 def held_slot_environment() -> dict[str, str]:

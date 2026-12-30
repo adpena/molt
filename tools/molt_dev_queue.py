@@ -416,8 +416,8 @@ def main_red_failures(paths: QueuePaths) -> tuple[MainFailure, ...]:
         return ()
     if record.get("failures_complete") is False:
         _warn(
-            f"main's red verdict at {str(record['commit'])[:10]} lists only the "
-            "failures found before main moved past it; others are unknown"
+            f"main's red verdict at {str(record['commit'])[:10]} is incomplete: "
+            "a gate did not finish or did not run; other failures are unknown"
         )
     return record_failures(record)
 
@@ -1028,6 +1028,7 @@ def _run_postsubmit_shares(
     from tools.molt_dev_gates import (
         POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY,
         GateCancellation,
+        GatesNotRun,
     )
     from tools.trunk_landing import RemoteGateSuperseded
 
@@ -1055,6 +1056,7 @@ def _run_postsubmit_shares(
     # still close the admitted worker before the controller exits. A farm
     # share that raises stops the local one, so the executor does not wait.
     stop_local = Event()
+    not_run: list[str] = []
     with ThreadPoolExecutor(max_workers=1) as executor:
         local_result = (
             executor.submit(
@@ -1080,13 +1082,16 @@ def _run_postsubmit_shares(
             )
             if farm.failure is not None:
                 _warn(f"farm postsubmit gates failed: {farm.failure}")
+            not_run.extend(farm.not_run)
+            local_failure = None
             try:
                 deferred = local_result.result() if local_result is not None else ()
             except CandidateFailure as exc:
                 local_failure = exc
                 deferred = ()
-            else:
-                local_failure = None
+            except GatesNotRun as exc:
+                not_run.append(str(exc))
+                deferred = ()
         except RemoteGateSuperseded:
             stop_local.set()
             if local_result is not None:
@@ -1095,6 +1100,8 @@ def _run_postsubmit_shares(
                 except GateCancellation as exc:
                     if exc.unresolved:
                         raise
+                except GatesNotRun:
+                    pass
                 except CandidateFailure as exc:
                     if isinstance(exc, GateFailure) and not exc.clean_closure:
                         raise
@@ -1108,14 +1115,17 @@ def _run_postsubmit_shares(
         if fallback and not (
             isinstance(local_failure, GateFailure) and not local_failure.clean_closure
         ):
-            deferred += _run_postsubmit_local_share(
-                git,
-                head,
-                fallback,
-                policy,
-                config,
-                output / POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY,
-            )
+            try:
+                deferred += _run_postsubmit_local_share(
+                    git,
+                    head,
+                    fallback,
+                    policy,
+                    config,
+                    output / POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY,
+                )
+            except GatesNotRun as exc:
+                not_run.append(str(exc))
         if local_failure is not None:
             raise local_failure
         if farm.failure is not None:
@@ -1123,7 +1133,10 @@ def _run_postsubmit_shares(
     except CandidateFailure as exc:
         # One failure names every gate that failed in any share.
         exc.shown = tuple(dict.fromkeys((*failed, *exc.shown)))
+        exc.incomplete |= bool(not_run)
         raise
+    if not_run:
+        raise GatesNotRun("\n".join(not_run))
     return deferred
 
 
@@ -1198,6 +1211,8 @@ class _FarmShare(NamedTuple):
     failure: str | None
     # The display forms of the routed gates the farm did not pass.
     failed: tuple[str, ...] = ()
+    # Why each routed gate that the farm did not run has no verdict.
+    not_run: tuple[str, ...] = ()
 
 
 def _run_postsubmit_farm_share(
@@ -1239,6 +1254,8 @@ def _run_postsubmit_farm_share(
 
         if ordinal in run.deferred:
             raise DriverError("farm deferred the native differential corpus")
+        if ordinal in run.not_run:
+            continue  # The last measured commit's results stay the newest.
         source = gate_logs(gate, run.log(ordinal))["results.jsonl"]
         programs = test_policy.collect_test_files(
             (gate.argv[-1],), pattern="**/*.py", repo_root=repo
@@ -1264,9 +1281,16 @@ def _run_postsubmit_farm_share(
     failed = tuple(
         display(gate.command)
         for ordinal, gate in enumerate(gates)
-        if ordinal not in run.deferred and ordinal not in passed
+        if ordinal not in run.deferred
+        and ordinal not in run.not_run
+        and ordinal not in passed
     )
-    return _FarmShare(ran, failure, failed if failure is not None else ())
+    return _FarmShare(
+        ran,
+        failure,
+        failed if failure is not None else (),
+        tuple(run.not_run.values()),
+    )
 
 
 def _latest_instruction_verdict(repo: Path) -> str | None:
@@ -1340,7 +1364,11 @@ def _guard_hold(guard: ArtifactGuard) -> PostsubmitHold:
 
 
 def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitStatus:
-    from tools.molt_dev_gates import GateCancellation, recorded_flaky_tests
+    from tools.molt_dev_gates import (
+        GateCancellation,
+        GatesNotRun,
+        recorded_flaky_tests,
+    )
     from tools.trunk_landing import RemoteGateSuperseded
     from tools.trunk_landing import RemoteGateCancelled, RemoteGateClosureUnproven
 
@@ -1402,13 +1430,19 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
 
     def read_deferred() -> list[dict]:
         from tools.molt_dev_gates import (
+            FARM_EVIDENCE_DIRECTORY,
             POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY,
             prerequisite_receipt_path,
         )
 
         items = []
-        for root in (output, output / POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY):
-            selection = prerequisite_receipt_path(root / "receipt.json")
+        for executed in (
+            output / "receipt.json",
+            output / POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY / "receipt.json",
+            # The farm worker's executor receipt (trunk_landing).
+            output / FARM_EVIDENCE_DIRECTORY / "proof.json",
+        ):
+            selection = prerequisite_receipt_path(executed)
             if selection.exists():
                 items.extend(
                     json.loads(selection.read_text(encoding="utf-8"))["deferred"]
@@ -1434,19 +1468,27 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
         if sandbox.head_sha() != head:
             sandbox._run(["switch", "--detach", head])
         _step(f"postsubmit main {head} since {green}")
-        deferred = list(
-            _run_postsubmit_gates(
-                sandbox,
-                head,
-                green,
-                output,
+        not_run: GatesNotRun | None = None
+        try:
+            deferred = list(
+                _run_postsubmit_gates(
+                    sandbox,
+                    head,
+                    green,
+                    output,
+                )
             )
-        )
+        except GatesNotRun as exc:
+            not_run, incomplete = exc, True
         failed = run_failures()
         if failed:
             # This run's own JUnit lists failing tests: a failing test is a
             # failure of main, even when its gate's command passed.
-            raise CandidateFailure("passing gates contain failing pytest reports")
+            failure = CandidateFailure("passing gates contain failing pytest reports")
+            failure.incomplete = incomplete
+            raise failure
+        if not_run is not None:
+            raise not_run
         state = PostsubmitStatus.GREEN
     except RemoteGateSuperseded as exc:
         state, error = PostsubmitStatus.CANCELLED, str(exc)

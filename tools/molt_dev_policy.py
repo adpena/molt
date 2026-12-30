@@ -480,6 +480,8 @@ class PrerequisiteKind(StrEnum):
     PINNED_ASSET = "pinned asset"
     EXECUTION_CELL = "execution cell"
     EXECUTION_HOST = "answer from host"
+    # The gate's least demand is more than its run's class can ever hold.
+    HOST_CLASS = "host class"
 
 
 @dataclass(frozen=True)
@@ -488,6 +490,17 @@ class Prerequisite:
     name: str
     setup_value: str = ""
     setup_evidence: tuple[str, ...] = ()
+    # HOST_CLASS only: the gate's least memory, and all that the class holds.
+    floor_bytes: int | None = None
+    class_bytes: int | None = None
+
+    def record(self) -> dict[str, str | int]:
+        sizes = {"floor_bytes": self.floor_bytes, "class_bytes": self.class_bytes}
+        return {
+            "kind": self.kind.value,
+            "name": self.name,
+            **{key: size for key, size in sizes.items() if size is not None},
+        }
 
 
 @dataclass(frozen=True)
@@ -512,9 +525,7 @@ class Deferred:
     def record(self) -> dict:
         return {
             "command": self.command.command,
-            "missing": [
-                {"kind": item.kind.value, "name": item.name} for item in self.missing
-            ],
+            "missing": [item.record() for item in self.missing],
             "owner": self.owner,
         }
 
@@ -528,8 +539,9 @@ class Deferred:
             if item.kind is PrerequisiteKind.TOOLCHAIN
         )
         return (
-            f"deferred (unproven here): {display}; missing: {missing}; "
-            f"runs in: proof cell {self.owner}" + (f"; {hints}" if hints else "")
+            f"deferred (unproven here): {display}; missing: {missing}"
+            + (f"; runs in: proof cell {self.owner}" if self.owner else "")
+            + (f"; {hints}" if hints else "")
         )
 
 

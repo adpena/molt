@@ -21,6 +21,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+from types import MappingProxyType
 from typing import TYPE_CHECKING, NamedTuple, TypedDict, TypeVar
 from zipfile import BadZipFile
 
@@ -990,10 +991,6 @@ def admit_result(receipt: dict, request: dict, *, config: GateConfig) -> None:
         raise DriverError("remote landing receipt does not bind a clean source tree")
     if status is TerminalStatus.FAILURE and not request["keep_going"]:
         raise CandidateFailure(f"remote landing gate failed: {receipt.get('error')}")
-    if status not in (TerminalStatus.SUCCESS, TerminalStatus.FAILURE):
-        raise DriverError(
-            f"remote landing infrastructure stopped: {receipt.get('error')}"
-        )
     passed = receipt.get("passed")
     deferred = receipt.get("deferred", [])
     reused = receipt.get("reused", [])
@@ -1002,6 +999,16 @@ def admit_result(receipt: dict, request: dict, *, config: GateConfig) -> None:
         raise DriverError("remote landing receipt defers gates it was not sent")
     if not isinstance(passed, list) or not set(passed) <= selected - set(deferred):
         raise DriverError("remote landing receipt names gates it was not sent")
+    not_run = [item["gate"] for item in receipt.get("not_run", [])]
+    if (
+        (not_run and status is TerminalStatus.SUCCESS)
+        or (not not_run and status is TerminalStatus.UNPROVEN)
+        or (not_run and request["purpose"] != FarmPurpose.POSTSUBMIT)
+        or not set(not_run) <= selected - set(deferred) - set(passed)
+    ):
+        raise DriverError(
+            "remote landing receipt does not account for the gates it did not run"
+        )
     if not isinstance(reused, list) or (
         reused
         and (
@@ -1012,9 +1019,8 @@ def admit_result(receipt: dict, request: dict, *, config: GateConfig) -> None:
         )
     ):
         raise DriverError("remote landing receipt has invalid reused passes")
-    if status is TerminalStatus.SUCCESS and sorted([*passed, *deferred]) != sorted(
-        selected
-    ):
+    complete = status is not TerminalStatus.FAILURE
+    if complete and sorted([*passed, *deferred, *not_run]) != sorted(selected):
         raise DriverError("remote landing receipt omits selected gates")
     # The host fingerprints the closure of the gates it ran, and defers a gate
     # only when that gate's closure holds a toolchain the host refused. A
@@ -1040,9 +1046,9 @@ def admit_result(receipt: dict, request: dict, *, config: GateConfig) -> None:
     # pass records one timing for it and one for the gate, so a run that
     # passed holds at least one per gate it ran.
     if not isinstance(receipt.get("seconds"), list) or (
-        status is TerminalStatus.SUCCESS
+        complete
         and len(receipt["seconds"])
-        < len(request["gates"]) - len(deferred) - len(reused)
+        < len(request["gates"]) - len(deferred) - len(reused) - len(not_run)
     ):
         raise DriverError("remote landing receipt omits gate timings")
 
@@ -1105,6 +1111,9 @@ class RemoteRun(NamedTuple):
     passed: tuple[int, ...] = ()
     order: tuple[int, ...] = ()
     host: str | None = None
+    # Postsubmit only: each gate that the host's class can never hold, by
+    # request index, with the reason. No verdict exists for it.
+    not_run: Mapping[int, str] = MappingProxyType({})
 
     def log(self, ordinal: int) -> Path:
         """Locate a request's stream after scheduling and toolchain deferral."""
@@ -1449,7 +1458,7 @@ def _run_remote(
         if receipt["status"] == trunk_loop.TerminalStatus.FAILURE.value
         else None
     )
-    if bool(rc) != (failure is not None):
+    if bool(rc) != (receipt["status"] != trunk_loop.TerminalStatus.SUCCESS.value):
         raise DriverError(f"remote terminal and gate receipt disagree: {record_path}")
     # The verified result belongs to the admitted commit and tree.
     # Only the publisher needs to compare the live source with that commit.
@@ -1461,6 +1470,7 @@ def _run_remote(
         tuple(order[int(ordinal)] for ordinal in receipt.get("passed", [])),
         tuple(order),
         host,
+        {order[item["gate"]]: item["reason"] for item in receipt.get("not_run", [])},
     )
 
 
@@ -1523,6 +1533,7 @@ def execute(
     from tools.molt_dev_gates import (
         CancelReason,
         GateHandoverFailed,
+        GatesNotRun,
         admit_selected_output_capacity,
         run_selected_gates,
     )
@@ -1737,12 +1748,13 @@ def execute(
             source_tree_state=SourceTreeState.CLEAN,
             passed=[o for o in range(len(gates)) if o not in deferred],
         )
-    except CandidateFailure as exc:
+    except (CandidateFailure, GatesNotRun) as exc:
+        failed = isinstance(exc, CandidateFailure)
         result.update(
-            status=TerminalStatus.FAILURE,
+            status=TerminalStatus.FAILURE if failed else TerminalStatus.UNPROVEN,
             source_tree_state=SourceTreeState.CLEAN,
             error=str(exc),
-            failed=exc.shown,
+            failed=exc.shown if failed else (),
             passed=[
                 ordinal
                 for ordinal, gate in enumerate(gates)
@@ -1765,6 +1777,11 @@ def execute(
         # BaseException and unresolved owned children must never publish completion.
         if getattr(exc, "owned_process", None) is not None:
             raise
+    if runtime is not None and runtime.not_run:
+        result["not_run"] = [
+            {"gate": gates.index(item.command), "reason": item.diagnostic()}
+            for item in runtime.not_run
+        ]
     trunk_loop.write_json(output / "receipt.json", result)
     return 0 if result["status"] is TerminalStatus.SUCCESS else 1
 
