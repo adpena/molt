@@ -2197,7 +2197,7 @@ def _render_call_conventions() -> list[str]:
                 )
     return [
         "    /// None: a C function that writes its own error text, or a release\n",
-        "    /// without a captured C source.\n",
+        "    /// without a captured C source between two that differ.\n",
         "    pub(crate) const fn call_convention(self, python_minor: i64) -> Option<CallConvention> {\n",
         "        match (self, python_minor) {\n",
         *(
@@ -2237,7 +2237,7 @@ def _render_method_arguments() -> str:
         "pub(crate) enum MethodArguments {\n",
         "    NoArguments,\n    OneObject,\n    Range(usize, usize),\n}\n",
         "/// None: the C method takes keywords or any count or writes its own error\n",
-        "/// text, or the release has no captured C source.\n",
+        "/// text, or the release has no captured C source and those around it differ.\n",
         "pub(crate) fn method_arguments(\n",
         "    classes: &crate::builtins::classes::BuiltinClasses,\n",
         "    owner: u64,\n    name: crate::NameId,\n    python_minor: i64,\n",

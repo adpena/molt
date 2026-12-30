@@ -554,10 +554,33 @@ def load_receipts() -> dict[str, dict[str, dict | None]]:
     return result
 
 
+def _with_releases_between[Shape](
+    captured: Mapping[str, Shape | None],
+) -> dict[str, Shape | None]:
+    """Extend a captured fact to the releases that have no captured C source.
+
+    A release between two captured ones takes their fact when both state the
+    same one. Where they differ, the release of the change is not known, and
+    the text stays open.
+    """
+    result = dict(captured)
+    for release in load_cpython_sources():
+        if release in captured:
+            continue
+        before = [known for known in captured if _minor(known) < _minor(release)]
+        after = [known for known in captured if _minor(known) > _minor(release)]
+        if before and after:
+            shape = captured[max(before, key=_minor)]
+            if shape == captured[min(after, key=_minor)]:
+                result[release] = shape
+    return result
+
+
 def load_conventions() -> dict[str, dict[str, CallConvention]]:
     """Runtime name to release to convention.
 
-    A release without a captured C source has no entry.
+    A release without a captured C source has an entry only when the releases
+    around it agree (`_with_releases_between`).
     """
     result: dict[str, dict[str, CallConvention]] = {}
     signatures: dict[str, dict[str, PublicSignature]] = {}
@@ -590,7 +613,7 @@ def load_conventions() -> dict[str, dict[str, CallConvention]]:
             "declared signatures that CPython does not have:\n" + "\n".join(problems)
         )
     for runtime, captured in shapes_of.items():
-        for release, shapes in captured.items():
+        for release, shapes in _with_releases_between(captured).items():
             signature = signatures[runtime].get(release)
             if signature and any(shape.admits(signature) for shape in shapes or ()):
                 result.setdefault(runtime, {})[release] = shapes[0].convention
@@ -601,7 +624,8 @@ def load_method_shapes() -> dict[str, dict[str, dict[str, CallShape]]]:
     """Runtime class field to method to release to shape.
 
     `OWN_TEXT` says that the C function writes its own text. No entry: the
-    release does not define the method, or it has no captured C source. A type without a capture, a type whose table
+    release does not define the method, or it has no captured C source and the
+    releases around it differ. A type without a capture, a type whose table
     is empty in every release, and two preprocessor variants that differ are
     refused.
     """
@@ -622,7 +646,7 @@ def load_method_shapes() -> dict[str, dict[str, dict[str, CallShape]]]:
         result[field] = {
             name: {
                 release: shape
-                for release, shape in releases.items()
+                for release, shape in _with_releases_between(releases).items()
                 if shape is not None
             }
             for name, releases in found.items()
