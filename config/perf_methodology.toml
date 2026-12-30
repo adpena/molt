@@ -915,6 +915,10 @@ role = "defines which backend settings can affect compilation, diagnostics, and 
 path = "src/molt/cli/backend_ir_transport.py"
 reason = "syntax_facts imports BackendIrProgram only under TYPE_CHECKING to annotate its input. This import executes no transport and selects no workload dependency."
 
+[[mechanics]]
+path = "src/molt/stdlib_intrinsic_policy.py"
+reason = "names the intrinsic loaders and the stub marker for syntax_facts.import_inventory, which the compiler and the stdlib audits call; benchmark dependency admission calls only namespace_summary"
+
 [[methodology]]
 path = "src/molt/cli/syntax_facts.py"
 role = "canonical source/import analysis used to admit benchmark workload dependencies (the Rust raw namespace summary, HF-938 Q1)"
