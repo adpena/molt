@@ -30,11 +30,12 @@ enum Mark {
     Passed(Endian),
 }
 
-/// One incremental decoder. A copy of it decodes on its own, so `tell` can try
-/// positions without a change of the stream.
+/// One incremental decoder. It keeps the error mode that it began with, as the
+/// classes of Lib/encodings do.
 #[derive(Clone)]
 pub(in crate::builtins::io) struct TextDecoder {
     kind: EncodingKind,
+    errors: Arc<str>,
     waiting: Vec<u8>,
     mark: Mark,
     newlines: Option<NewlineState>,
@@ -49,9 +50,14 @@ pub(in crate::builtins::io) struct DecoderState<'a> {
 
 impl TextDecoder {
     /// `translate` is `None` without universal newlines.
-    pub(in crate::builtins::io) fn new(kind: EncodingKind, translate: Option<bool>) -> Self {
+    pub(in crate::builtins::io) fn new(
+        kind: EncodingKind,
+        errors: Arc<str>,
+        translate: Option<bool>,
+    ) -> Self {
         Self {
             kind,
+            errors,
             waiting: Vec::new(),
             mark: Mark::Expected,
             newlines: translate.map(NewlineState::new),
@@ -89,9 +95,20 @@ impl TextDecoder {
         }
     }
 
-    /// `setstate` with no bytes that wait, as `seek` and `tell` use it.
-    pub(in crate::builtins::io) fn set_flags(&mut self, flags: i32) {
+    /// `_textiowrapper_decoder_setstate`: only the start of the stream is a
+    /// reset, which also forgets the line ends seen so far.
+    pub(in crate::builtins::io) fn place(&mut self, start: i64, flags: i32) {
+        if start == 0 && flags == 0 {
+            self.reset();
+        } else {
+            self.set_state(&[], flags);
+        }
+    }
+
+    /// `setstate`. The line ends seen so far stay.
+    pub(in crate::builtins::io) fn set_state(&mut self, waiting: &[u8], flags: i32) {
         self.waiting.clear();
+        self.waiting.extend_from_slice(waiting);
         let codec = match &mut self.newlines {
             Some(newlines) => {
                 newlines.pending_cr = flags & 1 != 0;
@@ -113,16 +130,30 @@ impl TextDecoder {
         };
     }
 
-    /// Decode one chunk. `last` says that no byte follows. An error leaves the
-    /// bytes that waited, as CPython's classes do.
+    /// Take the state that the codec of a copy reached. The line ends are not
+    /// part of it: a handler can have read more text with this decoder.
+    pub(in crate::builtins::io) fn adopt(&mut self, copy: Self) {
+        self.waiting = copy.waiting;
+        self.mark = copy.mark;
+    }
+
+    /// The second half of a decode, after [`Self::decode`].
+    pub(in crate::builtins::io) fn end_lines(&mut self, text: &mut Vec<u8>, last: bool) {
+        if let Some(newlines) = &mut self.newlines {
+            newlines.decode(text, last);
+        }
+    }
+
+    /// Decode one chunk, without the line ends. `last` says that no byte
+    /// follows. An error leaves the bytes that waited, as CPython's classes do.
     pub(in crate::builtins::io) fn decode(
         &mut self,
         py: &PyToken<'_>,
-        errors: &str,
         input: &impl Held,
         last: bool,
     ) -> Result<Vec<u8>, Pending> {
-        let mut text = if self.waiting.is_empty() {
+        let errors = &*Arc::clone(&self.errors);
+        let text = if self.waiting.is_empty() {
             let (text, consumed) = self.codec(py, errors, input, last)?;
             self.waiting.extend_from_slice(&input.held()[consumed..]);
             text
@@ -143,9 +174,6 @@ impl TextDecoder {
                 }
             }
         };
-        if let Some(newlines) = &mut self.newlines {
-            newlines.decode(&mut text, last);
-        }
         Ok(text)
     }
 
@@ -278,9 +306,9 @@ fn refuse_unmarked(py: &PyToken<'_>, name: &str, unit: usize, input: &[u8]) -> P
 
 /// The encoder of a text stream. The mark of utf-8-sig, utf-16 and utf-32 goes
 /// before the first text at the start of the stream only.
-#[derive(Clone, Copy)]
 pub(in crate::builtins::io) struct TextEncoder {
     kind: EncodingKind,
+    pub(in crate::builtins::io) errors: Arc<str>,
     pub(in crate::builtins::io) at_start: bool,
 }
 
@@ -288,13 +316,21 @@ impl TextEncoder {
     /// `starts` is whether the buffer stands at 0; a buffer without positions
     /// answers `None`. There only the encoder of utf-8-sig writes its mark: the
     /// function that writes utf-16 and utf-32 asks for the start of a stream.
-    pub(in crate::builtins::io) fn new(kind: EncodingKind, starts: Option<bool>) -> Self {
+    pub(in crate::builtins::io) fn new(
+        kind: EncodingKind,
+        errors: Arc<str>,
+        starts: Option<bool>,
+    ) -> Self {
         let at_start = starts.unwrap_or(kind == EncodingKind::Utf8Sig);
-        Self { kind, at_start }
+        Self {
+            kind,
+            errors,
+            at_start,
+        }
     }
 
     /// The codec of the next text.
-    pub(in crate::builtins::io) fn next_kind(self) -> EncodingKind {
+    pub(in crate::builtins::io) fn next_kind(&self) -> EncodingKind {
         let little = native_endian() == Endian::Little;
         match self.kind {
             kind if self.at_start => kind,

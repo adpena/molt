@@ -152,6 +152,9 @@ fn character_end(text: &[u8], mut limit: usize) -> usize {
 pub(crate) struct TextLayer {
     settings: Option<TextSettings>,
     decoder: Option<TextDecoder>,
+    /// How many decoders this stream had. An error handler can install another
+    /// one while a decode runs, and the count tells the two apart.
+    decoders: u64,
     encoder: Option<TextEncoder>,
     has_read1: bool,
     seekable: bool,
@@ -172,6 +175,7 @@ impl TextLayer {
         Self {
             settings: None,
             decoder: None,
+            decoders: 0,
             encoder: None,
             has_read1: false,
             seekable: false,
@@ -188,16 +192,24 @@ impl TextLayer {
     pub(in crate::builtins::io) fn ready(settings: TextSettings, facts: BufferFacts) -> Self {
         let mut layer = Self::unready();
         if facts.readable {
-            layer.decoder = Some(TextDecoder::new(settings.kind, settings.newline.decoder()));
+            let errors = Arc::clone(&settings.errors);
+            let translate = settings.newline.decoder();
+            layer.install(TextDecoder::new(settings.kind, errors, translate));
         }
         if facts.writable {
-            layer.encoder = Some(TextEncoder::new(settings.kind, facts.starts));
+            let errors = Arc::clone(&settings.errors);
+            layer.encoder = Some(TextEncoder::new(settings.kind, errors, facts.starts));
         }
         layer.has_read1 = facts.has_read1;
         layer.seekable = facts.starts.is_some();
         layer.telling = layer.seekable;
         layer.settings = Some(settings);
         layer
+    }
+
+    fn install(&mut self, decoder: TextDecoder) {
+        self.decoder = Some(decoder);
+        self.decoders += 1;
     }
 
     /// Whether an initializer has run.
@@ -420,28 +432,32 @@ unsafe fn write_pending(py: &PyToken<'_>, pointer: *mut u8) -> Result<(), u64> {
     }
 }
 
-/// Decode one input. The new state of the decoder stays, also after an error.
+/// Decode one input. The new state of the decoder stays, also after an error. An
+/// error handler can read, seek or change the codec of this stream. So the codec
+/// works on a copy, and only the decoder that it came from takes the result.
 unsafe fn decode(
     py: &PyToken<'_>,
     pointer: *mut u8,
     input: &impl crate::object::text_codec::Held,
     last: bool,
 ) -> Result<Vec<u8>, u64> {
-    let (mut decoder, errors) = {
+    let (decoder, turn) = {
         let layer = unsafe { layer(pointer) };
-        let decoder = layer.decoder.clone();
-        let decoder =
-            decoder.ok_or_else(|| unsafe { closed::refuse_direction(py, pointer, READ) })?;
-        (
-            decoder,
-            Arc::clone(&unsafe { settings(py, pointer) }?.errors),
-        )
+        (layer.decoder.clone(), layer.decoders)
     };
-    let text = decoder.decode(py, &errors, input, last);
-    if let Some(slot) = &mut unsafe { layer(pointer) }.decoder {
-        *slot = decoder;
-    }
-    text.map_err(|_| failed())
+    let mut copy = decoder.ok_or_else(|| unsafe { closed::refuse_direction(py, pointer, READ) })?;
+    let text = copy.decode(py, input, last);
+    let layer = unsafe { layer(pointer) };
+    let decoder = match &mut layer.decoder {
+        Some(decoder) if layer.decoders == turn => {
+            decoder.adopt(copy);
+            decoder
+        }
+        _ => &mut copy,
+    };
+    let mut text = text.map_err(|_| failed())?;
+    decoder.end_lines(&mut text, last);
+    Ok(text)
 }
 
 const READ: closed::Direction = closed::Direction::Read;
@@ -736,11 +752,12 @@ pub(in crate::builtins::io) unsafe fn write(
         let kind = encoder.next_kind();
         // The encoder passes its mark with this text, also when it refuses it.
         encoder.at_start = false;
+        let errors = Arc::clone(&encoder.errors);
         let settings = unsafe { settings(py, pointer) }?;
         let ends_line = settings.line_buffering && memchr::memchr2(b'\n', b'\r', source).is_some();
         (
             kind,
-            Arc::clone(&settings.errors),
+            errors,
             settings.newline,
             ends_line,
             settings.write_through,
@@ -941,8 +958,13 @@ pub(in crate::builtins::io) unsafe fn tell(py: &PyToken<'_>, pointer: *mut u8) -
     unsafe { write_pending(py, pointer) }?;
     unsafe { flush_method(py, pointer) }?;
     let position = unsafe { ask(py, pointer, Request::Tell) }?;
-    let (Some(decoder), Some(snapshot)) = (layer().decoder.clone(), layer().snapshot.clone())
-    else {
+    let (Some(state), Some(snapshot)) = (
+        layer().decoder.as_ref().map(|decoder| {
+            let state = decoder.state();
+            (state.waiting.to_vec(), state.flags)
+        }),
+        layer().snapshot.clone(),
+    ) else {
         return Ok(position.into_bits());
     };
     let position = control::file_offset(py, position.bits())?;
@@ -956,36 +978,48 @@ pub(in crate::builtins::io) unsafe fn tell(py: &PyToken<'_>, pointer: *mut u8) -
         decoded.count(&decoded.text[..decoded.used])
     };
     if read != 0 {
-        let errors = Arc::clone(&unsafe { settings(py, pointer) }?.errors);
-        let trial = Trial {
-            py,
-            errors: &errors,
-            decoder,
-        };
-        trial.find(&mut cookie, &snapshot.input, read, layer().ratio)?;
+        let search = Search { py, pointer };
+        let found = unsafe { search.find(&mut cookie, &snapshot.input, read, layer().ratio) };
+        if let Some(decoder) = &mut layer().decoder {
+            decoder.set_state(&state.0, state.1);
+        }
+        found?;
     }
     Ok(cookie.build(py))
 }
 
 /// The search of `tell` for the last safe start before the position: a place
-/// where the decoder holds no byte. It works on a copy of the decoder.
-struct Trial<'a, 'py> {
+/// where the decoder holds no byte. It uses the decoder of the stream, as
+/// CPython's does, so `newlines` then knows the line ends that the search met.
+struct Search<'a, 'py> {
     py: &'a PyToken<'py>,
-    errors: &'a str,
-    decoder: TextDecoder,
+    pointer: *mut u8,
 }
 
-impl Trial<'_, '_> {
+impl Search<'_, '_> {
     /// The number of characters that `input` makes.
-    fn decode(&mut self, input: &[u8], last: bool) -> Result<usize, u64> {
-        self.decoder
-            .decode(self.py, self.errors, &input.to_vec(), last)
-            .map(|text| characters(&text))
-            .map_err(|_| failed())
+    unsafe fn decode(&self, input: &[u8], last: bool) -> Result<usize, u64> {
+        let text = unsafe { decode(self.py, self.pointer, &input.to_vec(), last) }?;
+        Ok(characters(&text))
     }
 
-    fn find(
-        mut self,
+    /// The flags of the decoder, and the number of bytes that wait in it.
+    unsafe fn state(&self) -> (i32, usize) {
+        let decoder = unsafe { layer(self.pointer) }.decoder.as_ref();
+        decoder.map_or((0, 0), |decoder| {
+            let state = decoder.state();
+            (state.flags, state.waiting.len())
+        })
+    }
+
+    unsafe fn place(&self, cookie: &Cookie) {
+        if let Some(decoder) = &mut unsafe { layer(self.pointer) }.decoder {
+            decoder.place(cookie.start, cookie.flags);
+        }
+    }
+
+    unsafe fn find(
+        &self,
         cookie: &mut Cookie,
         input: &[u8],
         mut skip: usize,
@@ -995,16 +1029,16 @@ impl Trial<'_, '_> {
         let mut start = ((ratio * skip as f64) as usize).min(input.len());
         let mut back = 1;
         while start > 0 {
-            self.decoder.set_flags(cookie.flags);
-            let count = self.decode(&input[..start], false)?;
+            unsafe { self.place(cookie) };
+            let count = unsafe { self.decode(&input[..start], false) }?;
             if count <= skip {
-                let state = self.decoder.state();
-                if state.waiting.is_empty() {
-                    cookie.flags = state.flags;
+                let (flags, waiting) = unsafe { self.state() };
+                if waiting == 0 {
+                    cookie.flags = flags;
                     skip -= count;
                     break;
                 }
-                start -= state.waiting.len().min(start);
+                start -= waiting.min(start);
                 back = 1;
             } else {
                 start = start.saturating_sub(back);
@@ -1012,7 +1046,7 @@ impl Trial<'_, '_> {
             }
         }
         if start == 0 {
-            self.decoder.set_flags(cookie.flags);
+            unsafe { self.place(cookie) };
         }
         cookie.start = cookie.start.wrapping_add(start as i64);
         // Then one byte at a time, and each safe start becomes the new one.
@@ -1021,7 +1055,7 @@ impl Trial<'_, '_> {
         while skip != 0 {
             let Some(byte) = rest.next() else {
                 // The end of the stream can still make characters.
-                count += self.decode(&[], true)?;
+                count += unsafe { self.decode(&[], true) }?;
                 cookie.at_end = true;
                 if count < skip {
                     let message = "can't reconstruct logical file position";
@@ -1029,12 +1063,12 @@ impl Trial<'_, '_> {
                 }
                 break;
             };
-            count += self.decode(byte, false)?;
+            count += unsafe { self.decode(byte, false) }?;
             cookie.feed += 1;
-            let state = self.decoder.state();
-            if state.waiting.is_empty() && count <= skip {
+            let (flags, waiting) = unsafe { self.state() };
+            if waiting == 0 && count <= skip {
                 cookie.start = cookie.start.wrapping_add(i64::from(cookie.feed));
-                cookie.flags = state.flags;
+                cookie.flags = flags;
                 cookie.feed = 0;
                 skip -= count;
                 count = 0;
@@ -1142,11 +1176,7 @@ unsafe fn seek_to(py: &PyToken<'_>, pointer: *mut u8, position: u64) -> Result<u
             input: Vec::new(),
         });
         if let Some(decoder) = &mut layer.decoder {
-            if cookie.start == 0 && cookie.flags == 0 {
-                decoder.reset();
-            } else {
-                decoder.set_flags(cookie.flags);
-            }
+            decoder.place(cookie.start, cookie.flags);
         }
     }
     if cookie.skip != 0 {
@@ -1211,15 +1241,21 @@ unsafe fn supports(py: &PyToken<'_>, pointer: *mut u8, name: NameId) -> Result<b
     Ok(answer)
 }
 
-/// Make the decoder and the encoder of the present settings.
-unsafe fn start_codec(py: &PyToken<'_>, pointer: *mut u8) -> Result<(), u64> {
+/// Make the decoder and the encoder. The settings name the codec only after both
+/// exist: a buffer that raises here leaves the old names, as in CPython.
+unsafe fn start_codec(
+    py: &PyToken<'_>,
+    pointer: *mut u8,
+    kind: EncodingKind,
+    errors: &Arc<str>,
+) -> Result<(), u64> {
     if unsafe { supports(py, pointer, NameId::Readable) }? {
-        let settings = unsafe { settings(py, pointer) }?;
-        let decoder = TextDecoder::new(settings.kind, settings.newline.decoder());
-        unsafe { layer(pointer) }.decoder = Some(decoder);
+        let translate = unsafe { settings(py, pointer) }?.newline.decoder();
+        let decoder = TextDecoder::new(kind, Arc::clone(errors), translate);
+        unsafe { layer(pointer) }.install(decoder);
     }
     if unsafe { supports(py, pointer, NameId::Writable) }? {
-        let encoder = TextEncoder::new(unsafe { settings(py, pointer) }?.kind, None);
+        let encoder = TextEncoder::new(kind, Arc::clone(errors), None);
         unsafe { layer(pointer) }.encoder = Some(encoder);
     }
     Ok(())
@@ -1252,15 +1288,20 @@ pub(in crate::builtins::io) unsafe fn initialize(
     settings: Result<TextSettings, String>,
 ) -> Result<(), u64> {
     unsafe {
-        *layer(pointer) = TextLayer::unready();
+        let decoders = layer(pointer).decoders;
+        *layer(pointer) = TextLayer {
+            decoders,
+            ..TextLayer::unready()
+        };
         lifecycle::replace_underlying(py, pointer, 0);
     }
     let settings = settings
         .map_err(|message| raise_exception::<u64>(py, BuiltinExc::LookupError, &message))?;
+    let (kind, errors) = (settings.kind, Arc::clone(&settings.errors));
     unsafe {
         layer(pointer).settings = Some(settings);
         lifecycle::replace_underlying(py, pointer, buffer);
-        start_codec(py, pointer)?;
+        start_codec(py, pointer, kind, &errors)?;
     }
     let seekable = unsafe { supports(py, pointer, NameId::Seekable) }?;
     let name = buffered::owned(py, NameId::Read1.owned_bits(py).ok_or_else(failed)?);
@@ -1337,21 +1378,34 @@ pub(in crate::builtins::io) unsafe fn reconfigure(
     let layer = || unsafe { self::layer(pointer) };
     layer().ratio = 0.0;
     if codec_changes {
-        let settings = unsafe { settings(py, pointer) }?;
+        let present = unsafe { settings(py, pointer) }?;
         if newline_given {
-            settings.newline = Newline::admitted(newline.as_deref());
+            present.newline = Newline::admitted(newline.as_deref());
         }
         let errors = errors.map(Arc::from);
-        if let Some(encoding) = encoding {
-            let (kind, encoding) = selected_text_encoding(py, Some(&encoding))
-                .map_err(|message| raise_exception::<u64>(py, BuiltinExc::LookupError, &message))?;
-            settings.kind = kind;
-            settings.encoding = encoding;
-            settings.errors = errors.unwrap_or_else(|| Arc::from("strict"));
-        } else if let Some(errors) = errors {
-            settings.errors = errors;
-        }
-        unsafe { start_codec(py, pointer) }?;
+        let (kind, encoding, errors) = match encoding {
+            Some(encoding) => {
+                let (kind, encoding) =
+                    selected_text_encoding(py, Some(&encoding)).map_err(|message| {
+                        raise_exception::<u64>(py, BuiltinExc::LookupError, &message)
+                    })?;
+                (
+                    kind,
+                    encoding,
+                    errors.unwrap_or_else(|| Arc::from("strict")),
+                )
+            }
+            None => (
+                present.kind,
+                present.encoding.clone(),
+                errors.unwrap_or_else(|| Arc::clone(&present.errors)),
+            ),
+        };
+        unsafe { start_codec(py, pointer, kind, &errors) }?;
+        let present = unsafe { settings(py, pointer) }?;
+        present.kind = kind;
+        present.encoding = encoding;
+        present.errors = errors;
         unsafe { place_encoder(py, pointer) }?;
     }
     if let Some(settings) = &mut layer().settings {
