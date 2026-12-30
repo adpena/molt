@@ -79,10 +79,28 @@ struct CallSite<'a> {
     arguments: Run,
 }
 
-#[derive(Clone, Copy)]
-enum Keyword {
-    PositionalOnly,
-    Named(Option<u32>),
+/// A settled mapping can supply any name unless every contributing
+/// dictionary is known and its unknown entries are provably empty.
+enum Mappings {
+    Open,
+    Known(IntSet<u32>),
+}
+
+impl Mappings {
+    /// Only an open mapping can supply an uninterned finder name.
+    fn missing(&self, solver: &Solver<'_>, name: Option<u32>) -> bool {
+        let Self::Known(dictionaries) = self else {
+            return false;
+        };
+        name.is_none_or(|name| {
+            dictionaries.iter().all(|&object| {
+                solver
+                    .cells
+                    .get(&(object, name))
+                    .is_none_or(|&cell| solver.nothing(cell))
+            })
+        })
+    }
 }
 
 /// Calls of a hook of a hook. Deeper is no proof.
@@ -170,14 +188,12 @@ impl Solver<'_> {
         self.sets.is_empty(self.root(value))
     }
 
-    fn objects(&self, value: u32) -> Vec<u32> {
-        let mut members = Vec::new();
-        self.sets.full(self.root(value)).members(&mut members);
-        members
+    fn objects(&self, value: u32) -> impl Iterator<Item = u32> + '_ {
+        self.sets.full(self.root(value)).objects()
     }
 
     fn all(&self, value: u32, proof: impl Fn(u32) -> bool) -> bool {
-        self.objects(value).into_iter().all(proof)
+        self.objects(value).all(proof)
     }
 
     fn unbound(&self, object: u32, name: u32) -> bool {
@@ -194,56 +210,60 @@ impl Solver<'_> {
             })
     }
 
-    /// At settlement a spread is absent only when every alternative
-    /// proves it. An empty caller result by itself proves nothing.
-    fn missing_argument(
-        &self,
-        CallSite { module, arguments }: CallSite<'_>,
-        mut position: Option<usize>,
-        keyword: Keyword,
-    ) -> bool {
+    /// Only at convergence can every alternative prove an expansion empty.
+    fn positional_spread(&self, CallSite { module, arguments }: CallSite<'_>) -> bool {
         module.extent.arguments[arguments.range()]
             .iter()
-            .all(|&(pass, value)| match pass {
-                Pass::Each => false,
-                Pass::Positional => match position.as_mut() {
-                    Some(0) => false,
-                    Some(left) => {
-                        *left -= 1;
-                        true
-                    }
-                    None => true,
-                },
-                Pass::Keyword(key) => !matches!(keyword,Keyword::Named(Some(name)) if key==name),
-                Pass::Star => {
-                    position.is_none()
-                        || self.all(module.value + value, |object| self.empty(object))
-                }
-                Pass::Mapping => {
-                    let Keyword::Named(name) = keyword else {
-                        return true;
-                    };
-                    self.all(module.value + value, |object| {
-                        if let Some((_, Site::Pairs(..) | Site::Kwargs(..))) = self.display(object)
-                        {
-                            self.derived
-                                .get(&Derived::UnknownEntry(object))
-                                .is_some_and(|&rest| self.nothing(rest))
-                                && name
-                                    .and_then(|key| self.cells.get(&(object, key)))
-                                    .is_none_or(|&cell| self.nothing(cell))
-                        } else {
-                            self.empty(object)
-                        }
-                    })
-                }
+            .any(|&(pass, value)| match pass {
+                Pass::Each => true,
+                Pass::Star => !self.all(module.value + value, |object| self.empty(object)),
+                _ => false,
             })
     }
 
+    /// Query each distinct source once and retain distinct objects only.
+    /// Repeated expansions and overlapping rows never multiply storage.
+    fn mapping_spread(&self, CallSite { module, arguments }: CallSite<'_>) -> Mappings {
+        let mut roots = IntSet::default();
+        let mut dictionaries = IntSet::default();
+        for &(pass, value) in &module.extent.arguments[arguments.range()] {
+            match pass {
+                Pass::Each => return Mappings::Open,
+                Pass::Mapping => {}
+                _ => continue,
+            }
+            let root = self.root(module.value + value);
+            if !roots.insert(root) {
+                continue;
+            }
+            for object in self.sets.full(root).objects() {
+                if let Some((_, Site::Pairs(..) | Site::Kwargs(..))) = self.display(object) {
+                    if dictionaries.insert(object)
+                        && !self
+                            .derived
+                            .get(&Derived::UnknownEntry(object))
+                            .is_some_and(|&rest| self.nothing(rest))
+                    {
+                        return Mappings::Open;
+                    }
+                } else if !self.empty(object) {
+                    return Mappings::Open;
+                }
+            }
+        }
+        Mappings::Known(dictionaries)
+    }
+
     fn rejects_arguments(&self, callee: u32, site: CallSite<'_>) -> bool {
+        let arguments = &site.module.extent.arguments[site.arguments.range()];
         if self.finder(callee).is_some() {
             let name = self.names.find(molt_codegen_abi::NameId::Name.as_str());
-            return self.missing_argument(site, Some(0), Keyword::Named(name));
+            if arguments.iter().any(|&(pass, _)| {
+                pass == Pass::Positional || matches!(pass, Pass::Keyword(key) if Some(key) == name)
+            }) {
+                return false;
+            }
+            return !self.positional_spread(site) && self.mapping_spread(site).missing(self, name);
         }
         let (object, receiver) = match self.kind[callee as usize] {
             Kind::Function => (callee, false),
@@ -260,15 +280,20 @@ impl Solver<'_> {
         }
         let (module, extent, local) = self.function(function);
         let base = self.modules[module as usize].value;
+        let mut star = None;
+        let mut mappings = None;
         super::calls::bind(
             &extent.functions[local],
             receiver,
             |slot| self.has_default(base + slot),
-            &site.module.extent.arguments[site.arguments.range()],
-            |position, name| {
-                let keyword =
-                    name.map_or(Keyword::PositionalOnly, |name| Keyword::Named(Some(name)));
-                self.missing_argument(site, position, keyword)
+            arguments,
+            |positional, name| {
+                !(positional && *star.get_or_insert_with(|| self.positional_spread(site)))
+                    && name.is_none_or(|key| {
+                        mappings
+                            .get_or_insert_with(|| self.mapping_spread(site))
+                            .missing(self, Some(key))
+                    })
             },
         )
         .is_err()
@@ -591,7 +616,6 @@ fn implicit_calls_preserve_the_argument_run_but_an_open_target_prevents_refusal(
         // lookup. The shared body already returned a value for p('value').
         let method = solver
             .objects(lookup)
-            .into_iter()
             .find(|&o| solver.kind[o as usize] == Kind::Bound)
             .unwrap();
         let targets = solver.value();
@@ -690,7 +714,7 @@ mod broadcast_tests {
                 assert!(solver.sets.contains(solver.root(receiver), common));
                 let other = solver.cell(unrelated, name);
                 solver.settle();
-                assert_eq!(solver.objects(other), vec![common]);
+                assert!(solver.objects(other).eq([common]));
                 let late = solver.scalar(Scalar::Str("late".into()));
                 let late_source = solver.only(late);
                 solver.write(all, name, late_source);

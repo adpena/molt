@@ -419,7 +419,7 @@ impl Solver<'_> {
             return self.find_native(finder, arguments, dst).reaches(dst);
         }
         if import_callable(identity).is_some() {
-            return self.import_call(identity, calls::Operands::new(NONE, arguments), dst, from);
+            return self.import_call(identity, NONE, arguments, dst, from);
         }
         let rows = &self.arguments[arguments.range()];
         match identity {
@@ -688,13 +688,15 @@ impl Solver<'_> {
     pub(super) fn import_call(
         &mut self,
         identity: PythonIdentity,
-        mut rows: calls::Operands,
+        receiver: u32,
+        arguments: Run,
         dst: u32,
         from: u32,
     ) -> bool {
         let Some(callable) = import_callable(identity) else {
             return false;
         };
+        let mut rows = calls::Operands::new(receiver, arguments);
         let mut bound: Vec<(ImportArgumentRole, u32)> = Vec::new();
         let mut next = Some(0usize);
         let mut expanded = false;
@@ -732,9 +734,15 @@ impl Solver<'_> {
                 .find(|row| row.0 == role)
                 .map_or(NONE, |row| row.1)
         };
-        let name = role(ImportArgumentRole::Name);
+        // Expansion still leaves the other roles unresolved. Preserve
+        // every concrete leading name alongside that open import site.
+        let mut name = role(ImportArgumentRole::Name);
         if name == NONE {
-            return false;
+            if !expanded || callable.argument_roles.first() != Some(&ImportArgumentRole::Name) {
+                return false;
+            }
+            let keyword = (!callable.positional_only).then(|| callable.parameter_names[0]);
+            name = self.first_parameter(arguments, keyword);
         }
         let fallback = role(ImportArgumentRole::Fallback);
         if fallback != NONE {

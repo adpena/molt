@@ -289,6 +289,15 @@ enum FormatUse {
     Projection,
 }
 
+/// The first parameter can also take a named operand. A pack starts
+/// after the fixed parameters and records the possibility of no surplus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Head {
+    PositionalOnly,
+    Named(u32),
+    Pack(u32),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Constraint {
     Format {
@@ -344,13 +353,13 @@ enum Constraint {
         skip: u32,
         rest: Run,
         dst: u32,
-        pack: u32,
+        head: Head,
     },
     /// Resume the remaining arguments if a preceding pack can be empty.
     Resume {
         rest: Run,
         dst: u32,
-        pack: u32,
+        head: Head,
     },
     Unpack {
         plan: extent::Unpack,
@@ -665,8 +674,11 @@ enum Derived {
     UnknownEntry(u32),
     /// Source mappings contributing to a keyword pack.
     Forwarded(u32, u32),
-    /// First argument of one acquisition, before interpreting its name.
-    FirstArgument(Run),
+    /// Ordered first parameter of one run, keyed by allowed keyword.
+    FirstArgument(Run, u32),
+    FirstPositional(Run),
+    /// Positional values after expansion begins, before choosing a callee.
+    PositionalTail(Run),
     /// Head values and the existence of an empty alternative for *args.
     PackHead(u32),
     EmptyPack(u32),
@@ -957,10 +969,8 @@ pub struct Solver<'a> {
     /// records the shape and range of the initial operands.
     displays: IntMap<u32, u32>,
     fields: IntMap<u32, FieldDemand>,
-    /// Mapping calls by destination pack. Keep argument runs so that a
-    /// keyword supplied directly excludes that key only on its own call.
-    forwarding: IntMap<u32, u32>,
-    forwarded_runs: Vec<(Run, u32)>,
+    /// Mapping operands and observed names by destination pack.
+    forwarding: calls::Forwarding,
     called: IntMap<Invocation, u32>,
     effects: effects::Effects,
     derived: IntMap<Derived, u32>,
@@ -1325,8 +1335,7 @@ impl<'a> Solver<'a> {
             star_targets: cells::Registrations::default(),
             displays: IntMap::default(),
             fields: IntMap::default(),
-            forwarding: IntMap::default(),
-            forwarded_runs: Vec::new(),
+            forwarding: calls::Forwarding::default(),
             called: IntMap::default(),
             effects: effects::Effects::default(),
             derived: IntMap::default(),
