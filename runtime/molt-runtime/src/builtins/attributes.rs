@@ -1009,21 +1009,6 @@ unsafe fn attr_lookup_ptr_default_inner(
                     }
                     return Ok(None);
                 }
-                if name == crate::NameId::DunderClosure {
-                    if builtin_classes(_py).is_builtin_callable_class(object_class_bits(obj_ptr)) {
-                        return Ok(None);
-                    }
-                    crate::builtins::types::complete_pinned_function(_py, obj_ptr)?;
-                    if function_call_abi(obj_ptr) == FunctionCallAbi::OpaqueContextFirst {
-                        return Ok(Some(MoltObject::none().bits()));
-                    }
-                    let closure_bits = function_closure_bits(obj_ptr);
-                    if closure_bits != 0 && !obj_from_bits(closure_bits).is_none() {
-                        inc_ref_bits(_py, closure_bits);
-                        return Ok(Some(closure_bits));
-                    }
-                    return Ok(Some(MoltObject::none().bits()));
-                }
             }
             let annotate_name_bits = crate::NameId::DunderAnnotate.bits(_py);
             if crate::object::ops_compare::string_storage_equal(attr_bits, annotate_name_bits)

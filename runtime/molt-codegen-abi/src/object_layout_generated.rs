@@ -7192,10 +7192,12 @@ macro_rules! define_function_metadata_fields {
             Builtins,
             Code,
             Globals,
+            Closure,
         }
 
         impl CallableMetadata {
-            pub(crate) const PROJECTIONS: [Self; 3] = [Self::Builtins, Self::Code, Self::Globals];
+            pub(crate) const PROJECTIONS: [Self; 4] =
+                [Self::Builtins, Self::Code, Self::Globals, Self::Closure];
 
             pub(crate) const fn operation(self) -> u32 {
                 match self {
@@ -7203,6 +7205,7 @@ macro_rules! define_function_metadata_fields {
                     Self::Builtins => 15,
                     Self::Code => 16,
                     Self::Globals => 17,
+                    Self::Closure => 18,
                 }
             }
 
@@ -7211,6 +7214,7 @@ macro_rules! define_function_metadata_fields {
                     15 => Some(Self::Builtins),
                     16 => Some(Self::Code),
                     17 => Some(Self::Globals),
+                    18 => Some(Self::Closure),
                     _ => FunctionMetadataField::from_operation(operation).map(Self::Stored),
                 }
             }
@@ -7255,6 +7259,7 @@ pub const FUNCTION_PAYLOAD_ABI: u64 = crate::fingerprint_words([
     13,
     12,
     15,
+    18,
     16,
     17,
 ]);
@@ -7839,12 +7844,12 @@ const _: () = {
     );
 };
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x8d13cd6d03aea2bf;
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x500a70407ef55921;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_8d13cd6d03aea2bf_", $mode)
+        concat!("molt_generated_object_abi_500a70407ef55921_", $mode)
     };
 }

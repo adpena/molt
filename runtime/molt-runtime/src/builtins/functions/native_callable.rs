@@ -140,6 +140,7 @@ impl CallableMetadata {
             Self::Builtins => crate::NameId::DunderBuiltins,
             Self::Code => crate::NameId::DunderCode,
             Self::Globals => crate::NameId::DunderGlobals,
+            Self::Closure => crate::NameId::DunderClosure,
         }
     }
 

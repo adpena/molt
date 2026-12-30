@@ -1727,7 +1727,7 @@ metadata = [
   "defaults", "keyword_defaults", "argument_names", "positional_only",
   "keyword_only_names", "varargs", "var_keywords", "bind_kind",
 ]
-metadata_projections = ["builtins", "code", "globals"]
+metadata_projections = ["builtins", "code", "globals", "closure"]
 retire_prefix = ["closure", "code", "annotations", "annotate", "globals", "builtins"]
 call_abi_kinds = ["positional", "lexical_closure_first", "opaque_context_first"]
 adopting_custody_bit = 8
@@ -1768,7 +1768,7 @@ object_tag = 0x41
 type_tag = 0x54
 
 [generated_object_identity]
-fingerprint = "8d13cd6d03aea2bf"
+fingerprint = "500a70407ef55921"
 
 [namespace_storage]
 bindings = ["slots", "cells", "ready"]
