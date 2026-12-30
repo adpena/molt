@@ -4193,7 +4193,7 @@ f(getattr)()",
         let policy = premise_policy(&callback);
         let entry = "from pkg import *\n";
         let sources = [entry, "__all__ = ['child']\n", ""]
-            .map(|text| Arc::new(ProgramSource::parse(text, TargetMinor::Py315).unwrap()));
+            .map(|text| Arc::new(ProgramSource::parse(text, TargetMinor::Py312).unwrap()));
         let modules = [("entry", 0), ("pkg", 1), ("pkg.child", 2)].map(|(name, i)| ProgramModule {
             identity: SourceIdentity::Module(name),
             source: &sources[i],
