@@ -1957,6 +1957,7 @@ def test_wasm_abi_manifest_owns_runtime_callable_registry() -> None:
         "array_new": 1,
         "array_append": 2,
         "array_buffer_info": 1,
+        "array_concat": 3,
         "array_count": 2,
         "array_delitem": 2,
         "array_extend": 2,

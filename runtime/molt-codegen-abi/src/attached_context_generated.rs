@@ -332,6 +332,7 @@ macro_rules! attached_symbol {
     ("molt_arena_reset") => { "molt_arena_reset__molt_context_afedb655e4762d16" };
     ("molt_array_append") => { "molt_array_append__molt_context_afedb655e4762d16" };
     ("molt_array_buffer_info") => { "molt_array_buffer_info__molt_context_afedb655e4762d16" };
+    ("molt_array_concat") => { "molt_array_concat__molt_context_afedb655e4762d16" };
     ("molt_array_count") => { "molt_array_count__molt_context_afedb655e4762d16" };
     ("molt_array_declare_buffer") => { "molt_array_declare_buffer__molt_context_afedb655e4762d16" };
     ("molt_array_delitem") => { "molt_array_delitem__molt_context_afedb655e4762d16" };

@@ -401,6 +401,7 @@ pub enum RuntimeCallable {
     molt_any_builtin = 0xFFFFFFDAE8787953,
     molt_array_append = 0xFFFFFFF622741F53,
     molt_array_buffer_info = 0xFFFFFFC4011672C3,
+    molt_array_concat = 0xFFFFFF285E843CB1,
     molt_array_count = 0xFFFFFFDA34A0C55B,
     molt_array_declare_buffer = 0xFFFFFF15753BF810,
     molt_array_delitem = 0xFFFFFFDB80A6C66B,
@@ -3841,6 +3842,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_any_builtin.key() == runtime_callable_key("molt_any_builtin"));
     assert!(RuntimeCallable::molt_array_append.key() == runtime_callable_key("molt_array_append"));
     assert!(RuntimeCallable::molt_array_buffer_info.key() == runtime_callable_key("molt_array_buffer_info"));
+    assert!(RuntimeCallable::molt_array_concat.key() == runtime_callable_key("molt_array_concat"));
     assert!(RuntimeCallable::molt_array_count.key() == runtime_callable_key("molt_array_count"));
     assert!(RuntimeCallable::molt_array_declare_buffer.key() == runtime_callable_key("molt_array_declare_buffer"));
     assert!(RuntimeCallable::molt_array_delitem.key() == runtime_callable_key("molt_array_delitem"));

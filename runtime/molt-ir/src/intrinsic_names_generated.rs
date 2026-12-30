@@ -14,6 +14,7 @@ pub static INTRINSIC_SYMBOLS: &[&str] = &[
     "molt_abc_update_abstractmethods",
     "molt_array_append",
     "molt_array_buffer_info",
+    "molt_array_concat",
     "molt_array_count",
     "molt_array_declare_buffer",
     "molt_array_delitem",

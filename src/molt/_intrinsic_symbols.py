@@ -1484,6 +1484,7 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_runtime_active_runtime": ("molt_runtime_active_runtime", 0),
     "molt_array_append": ("molt_array_append", 2),
     "molt_array_buffer_info": ("molt_array_buffer_info", 1),
+    "molt_array_concat": ("molt_array_concat", 3),
     "molt_array_count": ("molt_array_count", 2),
     "molt_array_declare_buffer": ("molt_array_declare_buffer", 1),
     "molt_array_delitem": ("molt_array_delitem", 2),
@@ -2442,7 +2443,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "union_ror": ("typing",),
 }
 RUNTIME_ROOTS_FINGERPRINT = 0x4c27e236044c1505
-INTRINSIC_MANIFEST_FINGERPRINT = 0x4f9c259481b40b39
+INTRINSIC_MANIFEST_FINGERPRINT = 0xd7e36b03ba980169
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

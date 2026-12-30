@@ -2445,6 +2445,12 @@ runtime_name = "molt_array_declare_buffer"
 callable_arity = 1
 
 [[import]]
+name = "array_concat"
+type = 4
+runtime_name = "molt_array_concat"
+callable_arity = 3
+
+[[import]]
 name = "array_count"
 type = 3
 runtime_name = "molt_array_count"

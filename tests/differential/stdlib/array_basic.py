@@ -1,5 +1,6 @@
 """Purpose: differential coverage for array basic."""
 
+import operator
 from array import array, typecodes
 
 
@@ -215,3 +216,42 @@ try:
     strided[1:3] = [7, 8]
 except TypeError as exc:
     print("list_into_slice", type(exc).__name__, str(exc))
+
+# concatenation
+class Reflected:
+    def __radd__(self, other):
+        return "reflected", other.tolist()
+
+
+class SubArray(array):
+    pass
+
+
+left = array("i", [1, 2])
+for right in (
+    array("i", [3]),
+    SubArray("i", [4]),
+    array("b", [3]),
+    array("d", [3.0]),
+    [1],
+    None,
+    1,
+    Reflected(),
+):
+    label = f"{type(right).__name__} {getattr(right, 'typecode', '')}"
+    for name, operation in (("add", operator.add), ("iadd", operator.iadd)):
+        target = array("i", left)
+        try:
+            print("concat", name, label, operation(target, right), target)
+        except TypeError as exc:
+            print("concat", name, label, exc, target)
+sub = SubArray("i", [5])
+print("concat_sub", type(sub + left) is array, operator.iadd(sub, left) is sub, sub.tolist())
+left += left
+print("concat_self", left)
+show_error("extend_other_code", lambda: left.extend(array("b", [1])))
+exported = array("i", [1])
+with memoryview(exported):
+    print("concat_exported_empty", operator.iadd(exported, array("i")).tolist())
+    show_error("concat_exported", lambda: operator.iadd(exported, left))
+print("concat_exported_after", exported.tolist())
