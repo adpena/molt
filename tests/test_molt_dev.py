@@ -2813,6 +2813,34 @@ def test_cleanup_moves_the_checkout_aside_before_removing_it(
         assert retired == []
 
 
+def test_cleanup_keeps_a_checkout_that_a_live_landing_works_in(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A landing can publish another lane's tip while that lane's own try
+    runs (review of 2026-12-30). The sweep must leave its checkout."""
+    _origin, main = origin_and_clone
+    wt = _worktree_off(main, "wt_live_try")
+    _git(wt, "switch", "-q", "-c", "stack/carried")
+
+    def sweep() -> list[str]:
+        return molt_dev_retire.retire_landed_branches(
+            drv.Git(main),
+            "origin/main",
+            drv.DEFAULT_IGNORE_GLOBS,
+            source="stack/carried",
+        )
+
+    with drv.landing_checkout_lease(wt):
+        assert sweep() == [f"stack/carried: checked out in {wt}"]
+        assert (wt / "README.md").exists()
+        assert "landing works in" in capsys.readouterr().err
+        assert _git(main, "branch", "--list", "stack/carried").stdout
+    assert sweep() == []
+    assert not wt.exists()
+
+
 def test_cleanup_finishes_a_retired_copy_where_it_is(
     drv: ModuleType,
     origin_and_clone: tuple[Path, Path],
@@ -7877,6 +7905,13 @@ def test_lane_start_and_retire_run_through_mains_controller_by_default(
     code, refusal = lane("dispatch", "--plan")
     assert code and "cannot read interrupted" in refusal, refusal
     pending.unlink()
+
+    # A live landing in the lane's checkout stops its retirement first.
+    before = record_path.read_bytes()
+    with molt_dev.landing_checkout_lease(worktree):
+        code, refusal = lane("retire", "handoff")
+    assert code and "landing works in" in refusal, refusal
+    assert worktree.is_dir() and record_path.read_bytes() == before
 
     returncode, output = lane("retire", "handoff")
     assert returncode == EXIT_OK, output
