@@ -374,6 +374,28 @@ fn discover(py: &PyToken<'_>, finder: u64, parent: u64) -> Result<u64, u64> {
     owned_list(py, &found)
 }
 
+pub(super) fn find_spec(
+    py: &PyToken<'_>,
+    finder: u64,
+    fullname: u64,
+    target: u64,
+) -> Result<u64, u64> {
+    let directory = directory_of(py, finder)?;
+    find_in_image(py, &directory, fullname, target)
+}
+
+/// Whether `finder.find_spec` is the native body above.
+pub(super) fn runs_native_find(py: &PyToken<'_>, finder: u64) -> Result<bool, u64> {
+    Ok(crate::builtins::types::is_image_finder(py, finder)
+        && crate::builtins::types::instance_runs(
+            py,
+            finder,
+            crate::builtins::types::image_finder_class(py),
+            crate::NameId::FindSpec,
+            fn_key!(molt_importlib_image_finder_find_spec),
+        )?)
+}
+
 pub fn molt_importlib_image_finder_find_spec_attached_body(
     _py: &crate::PyToken<'_>,
     finder: u64,
@@ -381,9 +403,7 @@ pub fn molt_importlib_image_finder_find_spec_attached_body(
     target: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        directory_of(py, finder)
-            .and_then(|directory| find_in_image(py, &directory, fullname, target))
-            .unwrap_or_else(|error| error)
+        find_spec(py, finder, fullname, target).unwrap_or_else(|error| error)
     })
 }
 

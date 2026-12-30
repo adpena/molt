@@ -1,6 +1,45 @@
 use super::*;
 use crate::BuiltinExc;
 
+/// The answer of an unchanged default finder, with no attribute read and no
+/// bound method. None when the entry of `sys.meta_path` takes the normal call.
+fn default_finder_spec(
+    py: &PyToken<'_>,
+    finder: u64,
+    name: u64,
+    path: u64,
+    target: u64,
+) -> Result<Option<u64>, u64> {
+    use crate::builtins::types;
+    let runs = |body| types::class_runs(py, finder, crate::NameId::FindSpec, body);
+    if finder == types::compiled_loader_builtin_class(py) {
+        if runs(fn_key!(molt_importlib_compiled_loader_find_spec))? {
+            return Ok(Some(
+                types::molt_importlib_compiled_loader_find_spec_attached_body(
+                    py, finder, name, path, target,
+                ),
+            ));
+        }
+    } else if finder == types::compiled_loader_frozen_class(py) {
+        if runs(fn_key!(molt_importlib_frozen_importer_find_spec))? {
+            return Ok(Some(
+                types::molt_importlib_frozen_importer_find_spec_attached_body(
+                    py, finder, name, path, target,
+                ),
+            ));
+        }
+    } else if finder == types::path_finder_class(py)
+        && runs(fn_key!(molt_importlib_path_finder_find_spec))?
+    {
+        return Ok(Some(
+            super::path_finder::molt_importlib_path_finder_find_spec_attached_body(
+                py, finder, name, path, target,
+            ),
+        ));
+    }
+    Ok(None)
+}
+
 /// The single ordered meta-path protocol, available before Python facades run.
 /// CPython v3.12.15 walks the live iterable; v3.13.16+ copies it first
 /// (gh-130094). Each finder lookup/call holds the interpreter import lock;
@@ -108,16 +147,21 @@ pub(in super::super) fn importlib_find_spec_impl(
         let finder = finder_owner.as_ref().unwrap();
         let lock = ImportLockGuard::acquire(py)?;
         let result = (|| -> Result<Option<ExceptionValue<'_, '_>>, u64> {
-            let key = crate::NameId::FindSpec.bits(py);
-            if key == 0 {
-                return Err(MoltObject::none().bits());
-            }
-            let Some(bits) = getattr_optional_bits(py, finder.bits(), key)? else {
-                return Ok(None);
+            let direct = default_finder_spec(py, finder.bits(), name, path, target)?;
+            let bits = if let Some(spec) = direct {
+                spec
+            } else {
+                let key = crate::NameId::FindSpec.bits(py);
+                if key == 0 {
+                    return Err(MoltObject::none().bits());
+                }
+                let Some(bits) = getattr_optional_bits(py, finder.bits(), key)? else {
+                    return Ok(None);
+                };
+                drop(callable_owner.replace(ExceptionValue::adopt(py, bits)));
+                let callable = callable_owner.as_ref().unwrap();
+                unsafe { call_callable3(py, callable.bits(), name, path, target) }
             };
-            drop(callable_owner.replace(ExceptionValue::adopt(py, bits)));
-            let callable = callable_owner.as_ref().unwrap();
-            let bits = unsafe { call_callable3(py, callable.bits(), name, path, target) };
             let spec = ExceptionValue::adopt(py, bits);
             if exception_pending(py) {
                 return Err(MoltObject::none().bits());

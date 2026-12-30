@@ -215,10 +215,13 @@ fn path_finder_get_spec(
         if is_none(finder.bits()) {
             continue;
         }
-        let find_spec = attribute(py, finder.bits(), crate::NameId::FindSpec)?;
-        let spec = checked(py, unsafe {
-            call_callable2(py, find_spec.bits(), fullname, target)
-        })?;
+        let spec = if super::image_finder::runs_native_find(py, finder.bits())? {
+            super::image_finder::find_spec(py, finder.bits(), fullname, target)?
+        } else {
+            let find_spec = attribute(py, finder.bits(), crate::NameId::FindSpec)?;
+            unsafe { call_callable2(py, find_spec.bits(), fullname, target) }
+        };
+        let spec = checked(py, spec)?;
         if is_none(spec.bits()) {
             continue;
         }
@@ -284,13 +287,17 @@ fn path_finder_find_spec(
     path: u64,
     target: u64,
 ) -> Result<u64, u64> {
-    let get_spec = attribute(py, class, crate::NameId::PrivateGetSpec)?;
-    if unsafe {
-        crate::call::type_policy::callable_matches_runtime_symbol(
-            Some(get_spec.bits()),
-            fn_key!(molt_importlib_path_finder_get_spec),
-        )
-    } {
+    let body = fn_key!(molt_importlib_path_finder_get_spec);
+    let get_spec = if class == crate::builtins::types::path_finder_class(py)
+        && crate::builtins::types::class_runs(py, class, crate::NameId::PrivateGetSpec, body)?
+    {
+        None
+    } else {
+        Some(attribute(py, class, crate::NameId::PrivateGetSpec)?)
+    };
+    if get_spec.as_ref().is_none_or(|get_spec| unsafe {
+        crate::call::type_policy::callable_matches_runtime_symbol(Some(get_spec.bits()), body)
+    }) {
         let name = string_arg_from_bits(py, fullname, "module name")?;
         // The build bound each import of this program by name, so no walk
         // answers when the caller gives no path. A given path decides. A row
@@ -309,10 +316,12 @@ fn path_finder_find_spec(
     } else {
         ExceptionValue::pin(py, path)
     };
-    let spec = checked(py, unsafe {
-        call_callable3(py, get_spec.bits(), fullname, path.bits(), target)
-    })?;
-    drop(get_spec);
+    let spec = match get_spec {
+        Some(get_spec) => checked(py, unsafe {
+            call_callable3(py, get_spec.bits(), fullname, path.bits(), target)
+        })?,
+        None => ExceptionValue::adopt(py, path_finder_get_spec(py, fullname, path.bits(), target)?),
+    };
     if is_none(spec.bits()) {
         return Ok(none_bits());
     }

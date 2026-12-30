@@ -7,6 +7,7 @@
 //! Python runs that module at its first call.
 
 use super::compiled_loader::{execute_body_in, loader_class_module};
+use super::direct_member::{instance_runs, is_function, is_plain_instance, plain_method};
 use super::pinned_members::{NativeBody, positional, publish_pinned_members};
 use super::*;
 use crate::BuiltinExc;
@@ -256,7 +257,7 @@ struct Loader<'a, 'py> {
     bits: u64,
     /// The class, when it is `SourceFileLoader` itself with the attribute
     /// protocol of `object`. The members then come from the class.
-    exact: Option<*mut u8>,
+    exact: Option<u64>,
 }
 
 impl<'a, 'py> Loader<'a, 'py> {
@@ -264,45 +265,19 @@ impl<'a, 'py> Loader<'a, 'py> {
         let class = types_state(py)
             .source_file_loader_class
             .load(AtomicOrdering::Acquire);
-        let mut exact = None;
-        if class != 0
-            && type_of_bits(py, bits) == class
-            && let Some(class) = obj_from_bits(class).as_ptr()
-            && crate::builtins::attributes::reads_as_object(py, class).map_err(|()| none_bits())?
-        {
-            exact = Some(class);
-        }
+        let exact = is_plain_instance(py, bits, class)?.then_some(class);
         Ok(Self { py, bits, exact })
     }
 
     fn member(&self, name: crate::NameId) -> Result<Member<'a, 'py>, u64> {
         let py = self.py;
-        let key = name.bits(py);
-        if key == 0 {
-            return Err(none_bits());
-        }
-        if let Some(class) = self.exact {
-            let own = obj_from_bits(self.bits)
-                .as_ptr()
-                .map(|ptr| unsafe { crate::object::instance_dict_bits(ptr) })
-                .and_then(|dict| obj_from_bits(dict).as_ptr().filter(|_| dict != 0));
-            let shadowed = match own {
-                Some(dict) => unsafe { dict_get_in_place(py, dict, key) }
-                    .map_err(|_| none_bits())?
-                    .is_some(),
-                None => false,
-            };
-            if !shadowed {
-                let defined =
-                    unsafe { crate::builtins::attr::class_attr_lookup_raw_mro(py, class, key) }
-                        .map_err(|()| none_bits())?;
-                if let Some(function) = defined.filter(|&bits| is_function(bits)) {
-                    return Ok(Member {
-                        function: Some(ExceptionValue::pin(py, function)),
-                        value: None,
-                    });
-                }
-            }
+        if let Some(class) = self.exact
+            && let Some(function) = plain_method(py, self.bits, class, name)?
+        {
+            return Ok(Member {
+                function: Some(ExceptionValue::pin(py, function)),
+                value: None,
+            });
         }
         let value = attribute(py, self.bits, name)?;
         let function = obj_from_bits(value.bits())
@@ -376,12 +351,6 @@ impl<'a, 'py> Loader<'a, 'py> {
     }
 }
 
-fn is_function(bits: u64) -> bool {
-    obj_from_bits(bits)
-        .as_ptr()
-        .is_some_and(|ptr| unsafe { object_type_id(ptr) } == crate::TYPE_ID_FUNCTION)
-}
-
 fn attribute<'a, 'py>(
     py: &'a PyToken<'py>,
     object: u64,
@@ -438,6 +407,32 @@ fn checked_path<'a, 'py>(
         }
     }
     attribute(py, loader, crate::NameId::Path)
+}
+
+/// Whether `loader.create_module(spec)` is the native body, which answers None.
+pub(crate) fn runs_native_create(py: &PyToken<'_>, loader: u64) -> Result<bool, u64> {
+    instance_runs(
+        py,
+        loader,
+        types_state(py)
+            .source_file_loader_class
+            .load(AtomicOrdering::Acquire),
+        crate::NameId::CreateModule,
+        fn_key!(molt_importlib_loader_basics_create_module),
+    )
+}
+
+/// Whether `loader.exec_module(module)` is the native body.
+pub(crate) fn runs_native_exec(py: &PyToken<'_>, loader: u64) -> Result<bool, u64> {
+    instance_runs(
+        py,
+        loader,
+        types_state(py)
+            .source_file_loader_class
+            .load(AtomicOrdering::Acquire),
+        crate::NameId::ExecModule,
+        fn_key!(molt_importlib_loader_basics_exec_module),
+    )
 }
 
 // --- The members with a native body -----------------------------------------

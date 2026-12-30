@@ -2128,9 +2128,10 @@ fn importlib_spec_execution_transaction(
         };
         let missing_exec = !namespace && {
             let loader = read_loader()?;
-            getattr_optional_bits(py, loader.bits(), exec_name)?
-                .map(|bits| ExceptionValue::adopt(py, bits))
-                .is_none()
+            !crate::builtins::types::runs_native_exec(py, loader.bits())?
+                && getattr_optional_bits(py, loader.bits(), exec_name)?
+                    .map(|bits| ExceptionValue::adopt(py, bits))
+                    .is_none()
         };
         if missing_exec {
             if !options.allow_load_module_fallback {
@@ -2281,12 +2282,16 @@ fn importlib_spec_execution_transaction(
                 molt_cpython_abi::api::errors::with_preserved_error(|| dec_ref_bits(py, loaded));
             } else {
                 let loader = read_loader()?;
-                let executor = ExceptionValue::adopt(
-                    py,
-                    crate::builtins::attributes::get_attr_name(py, loader.bits(), exec_name)
-                        .map_err(|()| MoltObject::none().bits())?,
-                );
-                drop(loader);
+                let direct = crate::builtins::types::runs_native_exec(py, loader.bits())?;
+                let executor = if direct {
+                    loader
+                } else {
+                    ExceptionValue::adopt(
+                        py,
+                        crate::builtins::attributes::get_attr_name(py, loader.bits(), exec_name)
+                            .map_err(|()| MoltObject::none().bits())?,
+                    )
+                };
                 let out = {
                     let _target =
                         ImportlibSpecExecTargetGuard::enter(if ordinary_owner.is_some() {
@@ -2294,7 +2299,15 @@ fn importlib_spec_execution_transaction(
                         } else {
                             SpecTarget::Executing(module.bits())
                         });
-                    unsafe { call_callable1(py, executor.bits(), module.bits()) }
+                    if direct {
+                        crate::builtins::types::molt_importlib_loader_basics_exec_module_attached_body(
+                            py,
+                            executor.bits(),
+                            module.bits(),
+                        )
+                    } else {
+                        unsafe { call_callable1(py, executor.bits(), module.bits()) }
+                    }
                 };
                 molt_cpython_abi::api::errors::with_preserved_error(|| dec_ref_bits(py, out));
             }
