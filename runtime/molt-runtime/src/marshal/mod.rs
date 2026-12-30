@@ -1,6 +1,7 @@
 //! CPython's marshal wire format, without CPython bytecode execution.
 //! Protocol provenance and the explicit scalar policy: docs/design/marshal.md.
 
+use crate::builtins::type_names::object_type_name;
 use crate::*;
 use molt_codegen_abi::{MarshalLongDigit, MarshalTag, MarshalVersion};
 use molt_runtime_core::OwnedRuntimeValue;
@@ -97,10 +98,7 @@ fn version_argument(py: &PyToken<'_>, bits: u64) -> Result<i32> {
     let value = crate::builtins::numbers::index_bigint_from_obj(
         py,
         bits,
-        &format!(
-            "'{}' object cannot be interpreted as an integer",
-            type_name(py, obj_from_bits(bits))
-        ),
+        crate::builtins::numbers::not_an_integer(py, bits),
     )
     .ok_or(())?;
     value.to_i32().ok_or_else(|| {
@@ -123,7 +121,7 @@ fn loads<'a>(py: &'a PyToken<'_>, bits: u64) -> Result<Value<'a>> {
             py,
             &format!(
                 "a bytes-like object is required, not '{}'",
-                type_name(py, obj_from_bits(bits))
+                object_type_name(py, TypeNameForm::TpName100, bits)
             ),
         );
     })?;
@@ -189,7 +187,7 @@ pub(crate) fn molt_marshal_load_attached_body(_py: &crate::PyToken<'_>, file: u6
                     BuiltinExc::TypeError,
                     &format!(
                         "file.read() returned not bytes but {}",
-                        type_name(py, obj_from_bits(check.bits()))
+                        object_type_name(py, TypeNameForm::TpName100, check.bits())
                     ),
                 );
             }

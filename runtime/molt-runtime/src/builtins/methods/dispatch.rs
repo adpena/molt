@@ -35,23 +35,11 @@ super::native_method_table!(builtin_special_method_bits, publish_special_methods
         py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, class_bits, crate::NameId::DunderGet),
         fn_ref!(molt_function_descriptor_get), 3, &[none],
     )),
-    crate::NameId::DunderNew => {
-        let spec = NativeCallableSpec::constructor(class_bits);
-        if class_bits == builtins.union_type && crate::object::ops_sys::runtime_target_at_least(py, 3, 14) {
-            Some(crate::builtins::methods::builtin_variadic_func_bits(py, spec, fn_ref!(typing_union_new)))
-        } else if class_bits == builtins.generic_alias {
-            Some(builtin_func_bits(py, spec, fn_ref!(molt_generic_alias_type_new), 3))
-        } else if class_bits == builtins.function {
-            Some(crate::builtins::methods::builtin_variadic_func_bits(
-                py,
-                spec.with_text_signature("($type, *args, **kwargs)"),
-                fn_ref!(function_new),
-            ))
-        } else if class_bits == builtins.reference_type {
-            Some(crate::builtins::methods::builtin_variadic_func_bits(py, spec, fn_ref!(weakref_new_method)))
-        } else { io_constructor_bits(py, class_bits, true) }
-    },
-    crate::NameId::DunderInit => io_constructor_bits(py, class_bits, false),
+    crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(py, class_bits),
+    crate::NameId::DunderInit [if class_bits == builtins.super_type] => Some(crate::builtins::methods::builtin_variadic_func_bits(
+        py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, class_bits, crate::NameId::DunderInit).with_text_signature("($self, /, *args, **kwargs)"), fn_ref!(super_init),
+    )),
+    crate::NameId::DunderInit => io_initializer_bits(py, class_bits),
 });
 
 fn code_replace_method_bits(py: &PyToken<'_>, owner: u64, name: crate::NameId) -> Option<u64> {
@@ -122,27 +110,22 @@ fn builtin_buffer_method_bits(py: &PyToken<'_>, class: u64, release: bool) -> Op
     }
 }
 
-// IO phases enter the ordinary type-call binder. BufferedWriter allocation
-// accepts construction arguments without converting them; its initializer owns
-// the declared raw/size contract and all user callbacks.
-fn io_constructor_bits(py: &PyToken<'_>, class: u64, is_new: bool) -> Option<u64> {
+// IO initializers enter the ordinary type-call binder. The constructor table
+// has their `__new__`.
+fn io_initializer_bits(py: &PyToken<'_>, class: u64) -> Option<u64> {
     let b = builtin_classes(py);
     let none = MoltObject::none().bits();
-    let receiver: &[u8] = if is_new { b"cls" } else { b"self" };
-    let spec = if is_new {
-        NativeCallableSpec::constructor(class)
-    } else {
-        NativeCallableSpec::declared(
-            NativeCallableKind::WrapperDescriptor,
-            class,
-            crate::NameId::DunderInit,
-        )
-    };
-    let bind = |new, init, names: &[&[u8]], defaults: &[u64]| {
+    let receiver: &[u8] = b"self";
+    let spec = NativeCallableSpec::declared(
+        NativeCallableKind::WrapperDescriptor,
+        class,
+        crate::NameId::DunderInit,
+    );
+    let bind = |body, names: &[&[u8]], defaults: &[u64]| {
         Some(builtin_func_bits_with_signature(
             py,
             spec,
-            if is_new { new } else { init },
+            body,
             names.len() as u64,
             defaults,
             1,
@@ -151,20 +134,6 @@ fn io_constructor_bits(py: &PyToken<'_>, class: u64, is_new: bool) -> Option<u64
             false,
         ))
     };
-    if class == b.buffered_reader && is_new {
-        return Some(crate::builtins::methods::builtin_variadic_func_bits(
-            py,
-            spec,
-            fn_ref!(buffered_reader_new_method),
-        ));
-    }
-    if class == b.buffered_writer && is_new {
-        return Some(crate::builtins::methods::builtin_variadic_func_bits(
-            py,
-            spec,
-            fn_ref!(buffered_writer_new_method),
-        ));
-    }
     if class == b.file_io {
         // The internal missing singleton distinguishes omission from explicit None.
         let mode = missing_bits(py);
@@ -172,21 +141,18 @@ fn io_constructor_bits(py: &PyToken<'_>, class: u64, is_new: bool) -> Option<u64
             return Some(0);
         }
         bind(
-            fn_ref!(molt_file_io_new),
             fn_ref!(molt_file_io_init),
             &[receiver, b"file", b"mode", b"closefd", b"opener"],
             &[mode, MoltObject::from_bool(true).bits(), none],
         )
     } else if [b.buffered_reader, b.buffered_writer, b.buffered_random].contains(&class) {
         bind(
-            fn_ref!(molt_buffered_new),
             fn_ref!(molt_buffered_init),
             &[receiver, b"raw", b"buffer_size"],
             &[MoltObject::from_int(crate::builtins::io::default_buffer_size(py)).bits()],
         )
     } else if class == b.text_io_wrapper {
         bind(
-            fn_ref!(molt_text_io_wrapper_new),
             fn_ref!(molt_text_io_wrapper_init),
             &[
                 receiver,
@@ -207,7 +173,6 @@ fn io_constructor_bits(py: &PyToken<'_>, class: u64, is_new: bool) -> Option<u64
         )
     } else if class == b.bytes_io {
         bind(
-            fn_ref!(molt_bytesio_new),
             fn_ref!(molt_bytesio_init),
             &[receiver, b"initial_bytes"],
             &[none],
@@ -219,7 +184,6 @@ fn io_constructor_bits(py: &PyToken<'_>, class: u64, is_new: bool) -> Option<u64
             return Some(0);
         }
         bind(
-            fn_ref!(molt_stringio_new),
             fn_ref!(molt_stringio_init),
             &[receiver, b"initial_value", b"newline"],
             &[none, newline],
@@ -307,6 +271,7 @@ native_method_families! {
     dict_reversevalueiterator => super::specialized::dict_reversevalueiterator_method_bits, super::specialized::publish_dict_reversevalueiterator_methods;
     dict_reverseitemiterator => super::specialized::dict_reverseitemiterator_method_bits, super::specialized::publish_dict_reverseitemiterator_methods;
     set_iterator => super::specialized::set_iterator_method_bits, super::specialized::publish_set_iterator_methods;
+    generic_alias_iterator => super::specialized::generic_alias_iterator_method_bits, super::specialized::publish_generic_alias_iterator_methods;
   }
   ordinary {
     union_type => super::specialized::union_method_bits, super::specialized::publish_union_methods;
@@ -352,18 +317,12 @@ fn io_class(py: &PyToken<'_>, class: u64) -> bool {
     [
         b.io_base,
         b.raw_io_base,
-        b.file,
-        b.file_io,
         b.buffered_io_base,
         b.text_io_base,
-        b.buffered_reader,
-        b.buffered_writer,
-        b.buffered_random,
-        b.text_io_wrapper,
-        b.bytes_io,
-        b.string_io,
+        b.file,
     ]
     .contains(&class)
+        || crate::builtins::io::StreamClass::exact(py, class).is_some()
 }
 
 pub(crate) fn builtin_class_method_bits(

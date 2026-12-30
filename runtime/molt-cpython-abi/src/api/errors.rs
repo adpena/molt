@@ -11,7 +11,7 @@ use crate::abi_types::{
 };
 use crate::bridge::GLOBAL_BRIDGE;
 use molt_codegen_abi::NameId;
-use molt_lang_obj_model::MoltObject;
+use molt_lang_obj_model::{MoltObject, TypeNameForm};
 use once_cell::sync::Lazy;
 use std::ffi::{CStr, CString, c_void};
 use std::os::raw::{c_char, c_int, c_long, c_ulong};
@@ -1064,7 +1064,7 @@ unsafe fn native_exception_keywords(
         return Some(values);
     }
     let Some(owner) = layout.constructor_keyword_owner() else {
-        let name = unsafe { CStr::from_ptr((*subtype).tp_name) }.to_string_lossy();
+        let name = unsafe { crate::api::typeobj::type_name(subtype, TypeNameForm::TpName200) };
         keywords::type_error(&format!("{name}() takes no keyword arguments"));
         return None;
     };

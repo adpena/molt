@@ -60,7 +60,11 @@ fn get_code_refuses_alike_for_every_file() {
             let raised = crate::molt_exception_last_pending_attached_body(py);
             crate::molt_exception_clear_attached_body(py);
             assert_eq!(
-                class_name_for_error(type_of_bits(py, raised)),
+                crate::builtins::type_names::object_type_name(
+                    py,
+                    crate::TypeNameForm::ShortName,
+                    raised
+                ),
                 "ImportError"
             );
             assert_eq!(
@@ -96,7 +100,11 @@ fn a_listed_builtin_without_a_body_is_not_found() {
         let raised = crate::molt_exception_last_pending_attached_body(py);
         crate::molt_exception_clear_attached_body(py);
         assert_eq!(
-            class_name_for_error(type_of_bits(py, raised)),
+            crate::builtins::type_names::object_type_name(
+                py,
+                crate::TypeNameForm::ShortName,
+                raised
+            ),
             "ModuleNotFoundError"
         );
         assert_eq!(

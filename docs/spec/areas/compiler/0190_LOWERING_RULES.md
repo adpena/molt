@@ -1635,12 +1635,23 @@ an enclosing frame's SSA value as an alternate lookup path.
 
 `PythonDependencyAuthority` supplies capture demand. A demanded parameter's
 single cell is allocated with its declaration, before conditional descendants,
-and is forwarded to every body and annotation consumer. Direct-only parameters
-retain their value representation. The tuple published as `__type_params__`
+and is forwarded to every body and annotation consumer. In the Rust lowering
+each parameter has a cell, because the frame of its scope shares it. The tuple
+published as `__type_params__`
 contains the original objects; the lexical cell remains the shared storage
 observed by bodies and deferred annotations if reflection changes that cell.
 New inner parameters replace the declaration overlay's binding for their name;
 ordinary inherited parameters are represented by the new frame's free variables.
+
+The scope of the parameters is an inline region with a frame of its own, as a
+class suite is. Its code object is `<generic parameters of X>`, and discovery
+owns the layout. The bases, the keywords and the metaclass call of a class run
+in it. So do the annotations of a function before 3.14. Defaults and decorators
+run in the enclosing frame. The homes of the frame share the cells that the
+statement reads: `f_locals` shows them, and from 3.13 a write through
+`f_locals` reaches the statement. The targets of an inlined comprehension take
+their slots in that frame while the comprehension runs. Every exit of the
+region, normal or exceptional, unlinks the frame.
 
 Class lookup follows canonical binding policy: probe the live class mapping
 first, then read an eligible lexical binding only in the miss arm. A declared

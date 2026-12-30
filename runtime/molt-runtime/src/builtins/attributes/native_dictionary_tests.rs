@@ -267,10 +267,10 @@ fn native_tuple_and_io_dictionaries_have_one_traversed_cleared_owner() {
             assert!(!crate::object::instance_dict_bits_ptr(tuple_ptr).is_null());
             let empty_bytes = alloc_bytes(py, &[]);
             let empty_bits = MoltObject::from_ptr(empty_bytes).bits();
-            let io = crate::builtins::io::molt_bytesio_new_attached_body(
+            let io = crate::builtins::io::call_stream_class(
                 py,
-                classes.bytes_io,
-                empty_bits,
+                crate::builtins::io::StreamClass::BytesIO,
+                &[empty_bits],
             );
             dec_ref_bits(py, empty_bits);
             assert!(obj_from_bits(io).as_ptr().is_some());
@@ -1879,13 +1879,12 @@ fn class_creation_doc_is_private_traced_and_independent_of_mutable_namespace() {
                 } else {
                     let namespace =
                         MoltObject::from_ptr(alloc_dict_with_pairs(py, &[key, doc])).bits();
-                    let class = crate::builtins::types::molt_type_new_attached_body(
+                    let class = crate::test_support::new_class(
                         py,
                         builtin_classes(py).type_obj,
                         name,
-                        MoltObject::none().bits(),
+                        &[],
                         namespace,
-                        MoltObject::none().bits(),
                     );
                     dec_ref_bits(py, namespace);
                     class

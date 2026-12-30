@@ -18,7 +18,7 @@ use crate::api::refcount::OwnedPyObject;
 use crate::bridge::{GLOBAL_BRIDGE, resolved_molt_handle};
 use crate::hooks::{AttributeAccess, AttributeMutation, hooks_or_stubs};
 use molt_codegen_abi::NameId;
-use molt_lang_obj_model::{AttributeLookup, MoltObject};
+use molt_lang_obj_model::{AttributeLookup, MoltObject, TypeNameForm};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -210,7 +210,7 @@ unsafe fn attribute_error_missing_obj(o: *mut PyObject, attr_name: *mut PyObject
         "PyObject_GetAttr",
         Some(&String::from_utf8_lossy(attr)),
     );
-    let type_name = unsafe { type_name_lossy(o) };
+    let type_name = unsafe { crate::api::typeobj::object_type_name(o, TypeNameForm::TpName100) };
     let mut message = format!("'{type_name}' object has no attribute '").into_bytes();
     message.extend_from_slice(attr);
     message.push(b'\'');
@@ -254,25 +254,6 @@ pub unsafe extern "C" fn PyObject_GetAttrString(
     let result = unsafe { PyObject_GetAttr(o, name) };
     unsafe { crate::api::errors::release_preserving_error(&[name]) };
     result
-}
-
-/// Best-effort type name for an object, for diagnostic messages. Falls back to
-/// "object" when the type or its `tp_name` is unavailable.
-pub(crate) unsafe fn type_name_lossy(o: *mut PyObject) -> String {
-    if o.is_null() {
-        return "object".to_string();
-    }
-    let tp = unsafe { crate::bridge::semantic_type(o) };
-    if tp.is_null() {
-        return "object".to_string();
-    }
-    let name = unsafe { (*tp).tp_name };
-    if name.is_null() {
-        return "object".to_string();
-    }
-    unsafe { std::ffi::CStr::from_ptr(name) }
-        .to_string_lossy()
-        .into_owned()
 }
 
 #[unsafe(no_mangle)]
@@ -332,7 +313,7 @@ unsafe fn setattr_no_slot_type_error(o: *mut PyObject, attr_name: *mut PyObject,
         "no attributes"
     };
     let verb = if v.is_null() { "del" } else { "assign to" };
-    let type_name = unsafe { type_name_lossy(o) };
+    let type_name = unsafe { crate::api::typeobj::object_type_name(o, TypeNameForm::TpName100) };
     let Some(attr) = (unsafe { crate::api::strings::unicode_bytes(attr_name) }) else {
         unsafe { crate::api::errors::PyErr_BadArgument() };
         return;
@@ -1700,7 +1681,7 @@ unsafe fn foreign_generic_setattr(
     // "has no attribute" (nothing found) or "attribute is read-only" (a non-data
     // descriptor exists but there is nowhere to store the value).
     crate::capi_trace::record_silent_failure("PyObject_GenericSetAttr", None);
-    let type_name = unsafe { type_name_lossy(o) };
+    let type_name = unsafe { crate::api::typeobj::object_type_name(o, TypeNameForm::TpName100) };
     let Some(attr) = (unsafe { crate::api::strings::unicode_bytes(name) }) else {
         unsafe { crate::api::errors::PyErr_BadArgument() };
         return -1;
@@ -1887,8 +1868,9 @@ pub unsafe extern "C" fn PyObject_Format(
             return ptr::null_mut();
         }
         if unsafe { crate::api::strings::PyUnicode_Check(format_spec) } == 0 {
-            let name =
-                unsafe { crate::api::typeobj::object_type_name_with_precision(format_spec, 200) };
+            let name = unsafe {
+                crate::api::typeobj::object_type_name(format_spec, TypeNameForm::TpName200)
+            };
             let message =
                 std::ffi::CString::new(format!("Format specifier must be a string, not {name}"))
                     .unwrap();
@@ -1929,8 +1911,9 @@ pub unsafe extern "C" fn PyObject_Format(
                 },
                 Err(crate::ErrorIndicatorSet) => ptr::null_mut(),
                 Ok(None) => {
-                    let name =
-                        unsafe { crate::api::typeobj::object_type_name_with_precision(o, 100) };
+                    let name = unsafe {
+                        crate::api::typeobj::object_type_name(o, TypeNameForm::TpName100)
+                    };
                     let message =
                         std::ffi::CString::new(format!("Type {name} doesn't define __format__"))
                             .unwrap();
@@ -2035,7 +2018,7 @@ unsafe fn foreign_object_size(o: *mut PyObject) -> Py_ssize_t {
         }
     }
     let message = format!("object of type '{}' has no len()", unsafe {
-        type_name_lossy(o)
+        crate::api::typeobj::object_type_name(o, TypeNameForm::TpName200)
     });
     let _ = unsafe { item_type_error_obj(o, "PyObject_Size", message) };
     -1
@@ -2146,7 +2129,10 @@ unsafe fn finalize_item_slot_result(
     capi_name: &str,
 ) -> *mut PyObject {
     if result.is_null() && !exception_already_pending() {
-        crate::capi_trace::record_silent_failure(capi_name, Some(&unsafe { type_name_lossy(o) }));
+        crate::capi_trace::record_silent_failure(
+            capi_name,
+            Some(&unsafe { crate::api::typeobj::object_type_name(o, TypeNameForm::TpName) }),
+        );
         unsafe {
             crate::api::errors::PyErr_SetString(
                 (&raw mut crate::abi_types::PyExc_SystemError).cast::<crate::abi_types::PyObject>(),
@@ -2162,7 +2148,10 @@ unsafe fn finalize_item_slot_result(
 /// must carry a pending exception, else record + raise `SystemError`.
 unsafe fn finalize_item_ass_result(o: *mut PyObject, res: c_int, capi_name: &str) -> c_int {
     if res < 0 && !exception_already_pending() {
-        crate::capi_trace::record_silent_failure(capi_name, Some(&unsafe { type_name_lossy(o) }));
+        crate::capi_trace::record_silent_failure(
+            capi_name,
+            Some(&unsafe { crate::api::typeobj::object_type_name(o, TypeNameForm::TpName) }),
+        );
         unsafe {
             crate::api::errors::PyErr_SetString(
                 (&raw mut crate::abi_types::PyExc_SystemError).cast::<crate::abi_types::PyObject>(),
@@ -2177,7 +2166,10 @@ unsafe fn finalize_item_ass_result(o: *mut PyObject, res: c_int, capi_name: &str
 /// silent-failure surface and raise a CPython-shaped `TypeError` (`message`), so
 /// a failing subscript is never a bare NULL. Object-returning variant.
 unsafe fn item_type_error_obj(o: *mut PyObject, capi_name: &str, message: String) -> *mut PyObject {
-    crate::capi_trace::record_silent_failure(capi_name, Some(&unsafe { type_name_lossy(o) }));
+    crate::capi_trace::record_silent_failure(
+        capi_name,
+        Some(&unsafe { crate::api::typeobj::object_type_name(o, TypeNameForm::TpName) }),
+    );
     if !exception_already_pending()
         && let Ok(cmsg) = std::ffi::CString::new(message)
     {
@@ -2247,7 +2239,7 @@ unsafe fn foreign_get_item(o: *mut PyObject, key: *mut PyObject) -> *mut PyObjec
     let tp = unsafe { (*o).ob_type };
     if tp.is_null() {
         let message = format!("'{}' object is not subscriptable", unsafe {
-            type_name_lossy(o)
+            crate::api::typeobj::object_type_name(o, TypeNameForm::TpName200)
         });
         return unsafe { item_type_error_obj(o, "PyObject_GetItem", message) };
     }
@@ -2273,7 +2265,7 @@ unsafe fn foreign_get_item(o: *mut PyObject, key: *mut PyObject) -> *mut PyObjec
                     return ptr::null_mut();
                 }
                 let message = format!("sequence index must be integer, not '{}'", unsafe {
-                    type_name_lossy(key)
+                    crate::api::typeobj::object_type_name(key, TypeNameForm::TpName200)
                 });
                 return unsafe { item_type_error_obj(o, "PyObject_GetItem", message) };
             }
@@ -2284,7 +2276,7 @@ unsafe fn foreign_get_item(o: *mut PyObject, key: *mut PyObject) -> *mut PyObjec
     // No mapping or sequence protocol: honest TypeError (CPython
     // "'%.200s' object is not subscriptable").
     let message = format!("'{}' object is not subscriptable", unsafe {
-        type_name_lossy(o)
+        crate::api::typeobj::object_type_name(o, TypeNameForm::TpName200)
     });
     unsafe { item_type_error_obj(o, "PyObject_GetItem", message) }
 }
@@ -2298,7 +2290,7 @@ unsafe fn foreign_set_item(o: *mut PyObject, key: *mut PyObject, v: *mut PyObjec
     let tp = unsafe { (*o).ob_type };
     if tp.is_null() {
         let message = format!("'{}' object does not support item assignment", unsafe {
-            type_name_lossy(o)
+            crate::api::typeobj::object_type_name(o, TypeNameForm::TpName200)
         });
         return unsafe { item_type_error_int(o, "PyObject_SetItem", message) };
     }
@@ -2322,7 +2314,7 @@ unsafe fn foreign_set_item(o: *mut PyObject, key: *mut PyObject, v: *mut PyObjec
                     return -1;
                 }
                 let message = format!("sequence index must be integer, not '{}'", unsafe {
-                    type_name_lossy(key)
+                    crate::api::typeobj::object_type_name(key, TypeNameForm::TpName200)
                 });
                 return unsafe { item_type_error_int(o, "PyObject_SetItem", message) };
             }
@@ -2332,7 +2324,7 @@ unsafe fn foreign_set_item(o: *mut PyObject, key: *mut PyObject, v: *mut PyObjec
     }
     // No mapping or sequence assignment protocol: honest TypeError.
     let message = format!("'{}' object does not support item assignment", unsafe {
-        type_name_lossy(o)
+        crate::api::typeobj::object_type_name(o, TypeNameForm::TpName200)
     });
     unsafe { item_type_error_int(o, "PyObject_SetItem", message) }
 }
@@ -2468,7 +2460,7 @@ unsafe fn foreign_del_item(o: *mut PyObject, key: *mut PyObject) -> c_int {
                         return -1;
                     }
                     let message = format!("sequence index must be integer, not '{}'", unsafe {
-                        type_name_lossy(key)
+                        crate::api::typeobj::object_type_name(key, TypeNameForm::TpName200)
                     });
                     return unsafe { item_type_error_int(o, "PyObject_DelItem", message) };
                 }
@@ -2478,7 +2470,7 @@ unsafe fn foreign_del_item(o: *mut PyObject, key: *mut PyObject) -> c_int {
         }
     }
     let message = format!("'{}' object doesn't support item deletion", unsafe {
-        type_name_lossy(o)
+        crate::api::typeobj::object_type_name(o, TypeNameForm::TpName200)
     });
     unsafe { item_type_error_int(o, "PyObject_DelItem", message) }
 }
@@ -2530,7 +2522,9 @@ pub unsafe extern "C" fn PyObject_GetIter(o: *mut PyObject) -> *mut PyObject {
     if is_sequence {
         return unsafe { new_admitted_sequence_iterator(o) };
     }
-    let message = format!("'{}' object is not iterable", unsafe { type_name_lossy(o) });
+    let message = format!("'{}' object is not iterable", unsafe {
+        crate::api::typeobj::object_type_name(o, TypeNameForm::TpName200)
+    });
     let _ = unsafe { item_type_error_obj(o, "PyObject_GetIter", message) };
     ptr::null_mut()
 }
@@ -3009,7 +3003,8 @@ pub unsafe extern "C" fn PyObject_Call(
     // class shells whose constructor is explicitly runtime-owned. CPython
     // raises TypeError here; a bare NULL is a silent failure that strands an
     // extension's error check with no pending exception.
-    let type_name = unsafe { type_name_lossy(callable) };
+    let type_name =
+        unsafe { crate::api::typeobj::object_type_name(callable, TypeNameForm::TpName200) };
     crate::capi_trace::record_silent_failure("PyObject_Call", Some(&type_name));
     if !exception_already_pending() {
         let message = format!("'{type_name}' object is not callable");
@@ -3819,7 +3814,8 @@ pub unsafe extern "C" fn PyVectorcall_Call(
         (unsafe { vectorcall_slot(callable, crate::bridge::native_type(callable), false) })
     else {
         if !exception_already_pending() {
-            let type_name = unsafe { type_name_lossy(callable) };
+            let type_name =
+                unsafe { crate::api::typeobj::object_type_name(callable, TypeNameForm::TpName200) };
             crate::capi_trace::record_silent_failure("PyVectorcall_Call", Some(&type_name));
             let message = format!("'{type_name}' object does not support vectorcall");
             if let Ok(cmessage) = std::ffi::CString::new(message) {

@@ -63,10 +63,7 @@ crate::builtins::methods::native_method_table!(string_method_bits, publish_strin
             fn_ref!(string_mod_slot), 2,
         )),
 
-        crate::NameId::DunderNew => Some(crate::builtins::methods::builtin_variadic_func_bits(
-            _py, NativeCallableSpec::constructor(builtin_classes(_py).str).with_text_signature("($type, *args, **kwargs)"),
-            fn_ref!(str_new),
-        )),
+        crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(_py, builtin_classes(_py).str),
         crate::NameId::DunderAdd => Some(builtin_func_bits(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).str, crate::NameId::DunderAdd).with_text_signature("($self, value, /)"),
@@ -452,13 +449,13 @@ crate::builtins::methods::native_method_table!(string_method_bits, publish_strin
             2,
         )),
         crate::NameId::Maketrans => {
-            let none = MoltObject::none().bits();
+            let miss = missing_bits(_py);
             Some(builtin_func_bits_with_defaults_tuple(
                 _py,
             NativeCallableSpec::declared(NativeCallableKind::Function, builtin_classes(_py).str, crate::NameId::Maketrans),
                 fn_ref!(molt_string_maketrans),
                 3,
-                &[none, none],
+                &[miss, miss],
             ))
         },
         crate::NameId::Encode => Some(builtin_func_bits(
@@ -509,10 +506,7 @@ crate::builtins::methods::native_method_table!(bytes_method_bits, publish_bytes_
             fn_ref!(bytes_bytes), 1,
         )),
 
-        crate::NameId::DunderNew => Some(crate::builtins::methods::builtin_variadic_func_bits(
-            _py, NativeCallableSpec::constructor(builtin_classes(_py).bytes).with_text_signature("($type, *args, **kwargs)"),
-            fn_ref!(bytes_new),
-        )),
+        crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(_py, builtin_classes(_py).bytes),
         crate::NameId::Fromhex => Some(builtin_func_bits(
             _py, NativeCallableSpec::declared(NativeCallableKind::ClassMethodDescriptor, builtin_classes(_py).bytes, crate::NameId::Fromhex).with_text_signature("($type, string, /)"),
             fn_ref!(molt_bytes_fromhex), 2,
@@ -916,10 +910,7 @@ crate::builtins::methods::native_method_table!(bytearray_method_bits, publish_by
             fn_ref!(bytearray_imul_slot), 2,
         )),
 
-        crate::NameId::DunderNew => Some(crate::builtins::methods::builtin_variadic_func_bits(
-            _py, NativeCallableSpec::constructor(builtin_classes(_py).bytearray).with_text_signature("($type, *args, **kwargs)"),
-            fn_ref!(bytearray_new),
-        )),
+        crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(_py, builtin_classes(_py).bytearray),
         crate::NameId::DunderInit => Some(crate::builtins::methods::builtin_variadic_func_bits(
             _py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).bytearray, crate::NameId::DunderInit).with_text_signature("($self, /, *args, **kwargs)"),
             fn_ref!(bytearray_init),
@@ -989,9 +980,16 @@ crate::builtins::methods::native_method_table!(bytearray_method_bits, publish_by
         )),
         crate::NameId::Resize [if runtime_python_at_least(_py, 3, 14)  ] => Some(builtin_func_bits(
             _py,
-            NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).bytearray, crate::NameId::Resize),
+            NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).bytearray, crate::NameId::Resize).with_text_signature("($self, size, /)"),
             fn_ref!(molt_bytearray_resize),
             2,
+        )),
+        crate::NameId::TakeBytes [if runtime_python_at_least(_py, 3, 15)  ] => Some(builtin_func_bits_with_defaults_tuple(
+            _py,
+            NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).bytearray, crate::NameId::TakeBytes).with_text_signature("($self, n=None, /)"),
+            fn_ref!(molt_bytearray_take_bytes),
+            2,
+            &[MoltObject::none().bits()],
         )),
         crate::NameId::Copy => Some(builtin_func_bits(
             _py,

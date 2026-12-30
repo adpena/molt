@@ -10,6 +10,8 @@
 //! always read one list.
 
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::{class_type_name, full_name_from, object_type_name};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 use crate::builtins::exceptions::ExceptionValue;
@@ -145,7 +147,7 @@ fn category_name_from_bits(py: &PyToken<'_>, bits: u64, default: &str) -> String
     if let Some(ptr) = obj_from_bits(bits).as_ptr()
         && unsafe { object_type_id(ptr) } == TYPE_ID_TYPE
     {
-        return class_name_for_error(bits);
+        return class_type_name(py, TypeNameForm::ShortName, bits);
     }
     string_from_bits(py, bits).unwrap_or_else(|| default.to_string())
 }
@@ -299,7 +301,7 @@ fn get_once_registry<'a, 'py>(py: &'a PyToken<'py>) -> Option<ExceptionValue<'a,
         if dict_storage(py, registry.bits()).ok()?.is_none() {
             let message = format!(
                 "_warnings.onceregistry must be a dict, not '{}'",
-                type_name(py, obj_from_bits(registry.bits()))
+                object_type_name(py, TypeNameForm::TpName200, registry.bits())
             );
             return raise_exception(py, BuiltinExc::TypeError, &message);
         }
@@ -319,7 +321,7 @@ fn get_default_action<'a, 'py>(py: &'a PyToken<'py>) -> Option<ExceptionValue<'a
         if string_from_bits(py, action.bits()).is_none() {
             let message = format!(
                 "_warnings.defaultaction must be a string, not '{}'",
-                type_name(py, obj_from_bits(action.bits()))
+                object_type_name(py, TypeNameForm::TpName200, action.bits())
             );
             return raise_exception(py, BuiltinExc::TypeError, &message);
         }
@@ -342,7 +344,7 @@ fn check_matched(py: &PyToken<'_>, pattern: u64, arg: u64) -> Option<bool> {
         let Some(arg_text) = string_from_bits(py, arg) else {
             let message = format!(
                 "Can't compare str and {}",
-                type_name(py, obj_from_bits(arg))
+                object_type_name(py, TypeNameForm::TpName100, arg)
             );
             return raise_exception(py, BuiltinExc::TypeError, &message);
         };
@@ -388,7 +390,7 @@ fn get_filter<'a, 'py>(
         if string_from_bits(py, action).is_none() {
             let message = format!(
                 "action must be a string, not '{}'",
-                type_name(py, obj_from_bits(action))
+                object_type_name(py, TypeNameForm::TpName200, action)
             );
             return raise_exception(py, BuiltinExc::TypeError, &message);
         }
@@ -396,13 +398,7 @@ fn get_filter<'a, 'py>(
         let good_module = check_matched(py, filter_module, module)?;
         let is_subclass =
             crate::builtins::type_ops::issubclass_runtime(py, category, filter_category)?;
-        let Some(line) = to_i64(obj_from_bits(line)) else {
-            let message = format!(
-                "'{}' object cannot be interpreted as an integer",
-                type_name(py, obj_from_bits(line))
-            );
-            return raise_exception(py, BuiltinExc::TypeError, &message);
-        };
+        let line = i64::from(crate::builtins::numbers::index_c_int_from_obj(py, line)?);
         if good_message && is_subclass && good_module && (line == 0 || line == lineno) {
             let item = ExceptionValue::pin(py, item.bits());
             return Some((ExceptionValue::pin(py, action), item));
@@ -772,7 +768,7 @@ fn format_warning(
 fn warning_category_name(py: &PyToken<'_>, category: u64) -> Option<String> {
     let ptr = obj_from_bits(category).as_ptr()?;
     match unsafe { object_type_id(ptr) } {
-        TYPE_ID_TYPE => Some(class_name_for_error(category)),
+        TYPE_ID_TYPE => Some(class_type_name(py, TypeNameForm::ShortName, category)),
         TYPE_ID_FOREIGN => {
             // Read canonical type metadata, not metaclass __getattribute__.
             use crate::object::foreign::{NativeObjectOwner, foreign_ptr_from_obj};
@@ -1082,10 +1078,16 @@ fn get_category<'a, 'py>(
     if exception_pending(py) {
         clear_exception(py);
     }
-    let message = format!(
-        "category must be a Warning subclass, not '{}'",
-        type_name(py, obj_from_bits(category))
-    );
+    let form = full_name_from(py, 15, TypeNameForm::TpName);
+    // From 3.15 a class names itself.
+    let actual = if form == TypeNameForm::FullName
+        && isinstance_bits(py, category, builtin_classes(py).type_obj)
+    {
+        format!("class '{}'", class_type_name(py, form, category))
+    } else {
+        format!("'{}'", object_type_name(py, form, category))
+    };
+    let message = format!("category must be a Warning subclass, not {actual}");
     raise_exception(py, BuiltinExc::TypeError, &message)
 }
 
@@ -1228,26 +1230,30 @@ pub(crate) fn molt_warnings_warn_explicit_attached_body(
     crate::with_attached_entry_nopanic!(_py, _py, {
         if string_from_bits(_py, filename_bits).is_none() {
             let message = format!(
-                "warn_explicit() argument 3 must be str, not {}",
-                type_name(_py, obj_from_bits(filename_bits))
+                "warn_explicit() argument 'filename' must be str, not {}",
+                object_type_name(_py, TypeNameForm::BadArgument, filename_bits)
             );
             return raise_exception::<_>(_py, BuiltinExc::TypeError, &message);
         }
-        let Some(lineno) = to_i64(obj_from_bits(lineno_bits)) else {
-            let message = format!(
-                "'{}' object cannot be interpreted as an integer",
-                type_name(_py, obj_from_bits(lineno_bits))
-            );
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, &message);
+        let Some(lineno) = crate::builtins::numbers::index_c_int_from_obj(_py, lineno_bits) else {
+            return MoltObject::none().bits();
         };
+        let lineno = i64::from(lineno);
         if !obj_from_bits(module_globals_bits).is_none() {
             match dict_storage(_py, module_globals_bits) {
                 Ok(Some(_)) => {}
                 Ok(None) => {
-                    let message = format!(
-                        "module_globals must be a dict, not '{}'",
-                        type_name(_py, obj_from_bits(module_globals_bits))
-                    );
+                    let message = if crate::object::ops_sys::runtime_target_at_least(_py, 3, 15) {
+                        format!(
+                            "module_globals must be a dict or a frozendict, not {}",
+                            object_type_name(_py, TypeNameForm::FullName, module_globals_bits)
+                        )
+                    } else {
+                        format!(
+                            "module_globals must be a dict, not '{}'",
+                            object_type_name(_py, TypeNameForm::TpName200, module_globals_bits)
+                        )
+                    };
                     return raise_exception::<_>(_py, BuiltinExc::TypeError, &message);
                 }
                 Err(()) => return MoltObject::none().bits(),
@@ -1602,7 +1608,7 @@ mod tests {
                 (
                     string_from_bits(py, fields[0]).unwrap(),
                     text(fields[1]),
-                    class_name_for_error(fields[2]),
+                    class_type_name(py, TypeNameForm::TpName, fields[2]),
                     text(fields[3]),
                     to_i64(obj_from_bits(fields[4])).unwrap(),
                 )

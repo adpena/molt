@@ -17,7 +17,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Collection, Mapping, Sequence, cast
+from typing import TYPE_CHECKING, Any, Collection, Mapping, NoReturn, Sequence, cast
 
 from molt.source_callable_bodies import PublishedSourceFunction, SourceCallableBodies
 from molt.cli.source_body_publication import (
@@ -26,8 +26,14 @@ from molt.cli.source_body_publication import (
 )
 from molt.compat import CompatibilityError
 from molt.frontend import SimpleTIRGenerator
+from molt.frontend.diagnostics import (
+    FrontendDiagnostic,
+    FrontendRejection,
+    raise_compatibility_error,
+)
 from molt.frontend.lowering.exception_lowering import MoltSyntaxError
 from molt.frontend import ClassId, ClassModel
+from molt.frontend._types import MoltValue, TypeParameterBinding
 from molt.type_facts import TypeFacts
 
 from molt.cli.build_request import TypeHintPolicy
@@ -75,6 +81,48 @@ class _ModuleLowerError(RuntimeError):
     def __init__(self, message: str, *, timed_out: bool = False) -> None:
         super().__init__(message)
         self.timed_out = timed_out
+
+
+class ModuleGenerator(SimpleTIRGenerator):
+    """The Python lowering of what Rust left to it.
+
+    Rust alone lowers type parameters, ``type`` statements and template strings.
+    The build stops where Python would emit one, and it gives the cause that Rust
+    reported. A body that nothing reads, or that Rust lowered, never comes here.
+    """
+
+    rust_refusal = "Rust got no request for this module"
+
+    def _stop(
+        self, node: ast.AST, diagnostic: FrontendDiagnostic, syntax: str
+    ) -> NoReturn:
+        raise_compatibility_error(
+            self.compat,
+            node,
+            FrontendRejection(
+                diagnostic,
+                f"{syntax} that Rust did not lower: {self.rust_refusal}",
+            ),
+        )
+
+    def _emit_type_params_values(
+        self,
+        owner: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.TypeAlias,
+        *,
+        module_override: str | None = None,
+    ) -> tuple[list[MoltValue], dict[str, TypeParameterBinding]]:
+        if owner.type_params:
+            self._stop_type_parameters(owner)
+        return [], {}
+
+    def visit_TypeAlias(self, node: ast.TypeAlias) -> None:
+        self._stop_type_parameters(node)
+
+    def _stop_type_parameters(self, node: ast.AST) -> NoReturn:
+        self._stop(node, FrontendDiagnostic.TYPE_FORM, "type parameter syntax")
+
+    def visit_TemplateStr(self, node: ast.AST) -> NoReturn:
+        self._stop(node, FrontendDiagnostic.SYNTAX_FORM, "a template string")
 
 
 def _syntax_error_stub_ast(info: ModuleSyntaxErrorInfo) -> ast.Module:
@@ -192,7 +240,7 @@ def _frontend_lower_module_worker(payload: dict[str, Any]) -> dict[str, Any]:
                 "finished_ns": worker_finished_ns,
             },
         }
-    gen = SimpleTIRGenerator(
+    gen = ModuleGenerator(
         source_callable_bodies=source_callable_bodies,
         type_hint_policy=type_hint_policy,
         source_path=logical_source_path,
@@ -220,6 +268,7 @@ def _frontend_lower_module_worker(payload: dict[str, Any]) -> dict[str, Any]:
         module_chunking=module_chunking,
         module_chunk_max_ops=module_chunk_max_ops,
     )
+    gen.rust_refusal = payload.get("rust_refusal", gen.rust_refusal)
     try:
         visit_start = time.perf_counter()
         with _phase_timeout(
@@ -360,8 +409,8 @@ def _module_frontend_generator(
     namespace_own_writes: PythonOwnNamespaceWrites | None = None,
     source_callable_bodies: SourceCallableBodies | None = None,
     initialize_module: bool = True,
-) -> SimpleTIRGenerator:
-    return SimpleTIRGenerator(
+) -> ModuleGenerator:
+    return ModuleGenerator(
         source_callable_bodies=source_callable_bodies,
         type_hint_policy=type_hint_policy,
         source_path=logical_source_path,
@@ -569,6 +618,9 @@ def _lower_module_serial_with_context(
         target_sys_platform=lowering_context.target_sys_platform,
         scoped_inputs=scoped_inputs,
         scoped_known_classes=scoped_known_classes,
+    )
+    gen.rust_refusal = lowering_context.module_source_catalog.rust_refusals.get(
+        module_name, gen.rust_refusal
     )
     module_frontend_start = time.perf_counter()
     visit_s = 0.0
@@ -895,6 +947,9 @@ def _prepare_frontend_parallel_batch(
         )
         if publication is not None:
             worker_payloads[-1][1]["source_body_publication"] = publication
+        refusal = module_source_catalog.rust_refusals.get(module_name)
+        if refusal is not None:
+            worker_payloads[-1][1]["rust_refusal"] = refusal
     return cached_results, worker_payloads, context_digest_by_module
 
 

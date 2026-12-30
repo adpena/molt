@@ -490,7 +490,7 @@ impl Solver<'_> {
                 keep(callee);
                 Some(arguments)
             }
-            Op::Unmodelled { arguments, .. } => Some(arguments),
+            Op::Runtime { arguments, .. } | Op::Unmodelled { arguments, .. } => Some(arguments),
             Op::Binary { left, right, .. } => {
                 keep(left);
                 keep(right);

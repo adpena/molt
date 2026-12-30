@@ -1,9 +1,11 @@
 use super::*;
 use crate::BuiltinExc;
+use crate::TypeNameForm;
 use crate::builtins::exceptions::{
     ExceptionFieldSlot, ExceptionStorage, ExceptionValue, exception_class, exception_field,
     exception_is_instance,
 };
+use crate::builtins::type_names::object_type_name;
 use crate::object::ops_format::{format_obj_str_bytes, string_obj_bytes};
 use num_bigint::Sign;
 use rustpython_parser::ast::Ranged;
@@ -101,7 +103,7 @@ pub(crate) fn traceback_store_next<'a, 'py>(
     {
         let message = format!(
             "expected traceback object, got '{}'",
-            type_name(py, obj_from_bits(next))
+            object_type_name(py, TypeNameForm::TpName, next)
         );
         raise_exception::<()>(py, BuiltinExc::TypeError, &message);
         return Err(());

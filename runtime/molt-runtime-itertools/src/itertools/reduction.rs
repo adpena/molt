@@ -430,7 +430,7 @@ fn state_indices(py: &PyToken, state: u64, length: usize) -> Option<Vec<i64>> {
     let items = state_items(py, state, Some(length), true)?;
     let mut indices = Vec::with_capacity(length);
     for &item in items.iter() {
-        let index = index_i64_from_obj(py, item, "an integer is required");
+        let index = index_i64_from_obj(py, item);
         if exception_pending(py) {
             return None;
         }
@@ -480,7 +480,7 @@ pub fn itertools_setstate(py: &PyToken, shape: ObjectShapeId, instance: u64, sta
                 }
             }
             ObjectShapeId::ItertoolsIslice => {
-                let index = index_i64_from_obj(py, state, "an integer is required");
+                let index = index_i64_from_obj(py, state);
                 if exception_pending(py) {
                     return none;
                 }
@@ -500,7 +500,7 @@ pub fn itertools_setstate(py: &PyToken, shape: ObjectShapeId, instance: u64, sta
                         "argument 1 must be list",
                     );
                 }
-                let firstpass = index_i64_from_obj(py, items[1], "an integer is required");
+                let firstpass = index_i64_from_obj(py, items[1]);
                 if exception_pending(py) {
                     return none;
                 }

@@ -8,14 +8,8 @@
 use molt_runtime_core::prelude::*;
 
 unsafe extern "C" {
-    #[link_name = molt_runtime_core::attached_symbol!("__molt_text_east_asian_width")]
-    fn __molt_text_east_asian_width(__molt_context: u64, bits: u64) -> u64;
     #[link_name = molt_runtime_core::attached_symbol!("__molt_text_unidata_version")]
     fn __molt_text_unidata_version(__molt_context: u64) -> u64;
-}
-
-pub fn east_asian_width(_py: &PyToken, bits: u64) -> u64 {
-    unsafe { __molt_text_east_asian_width(_py.attached_context(), bits) }
 }
 
 pub fn unidata_version(_py: &PyToken) -> u64 {
@@ -147,6 +141,7 @@ unsafe extern "C" {
     #[link_name = molt_runtime_core::attached_symbol!("__molt_text_type_name")]
     fn __molt_text_type_name(
         __molt_context: u64,
+        form: u32,
         bits: u64,
         out_ptr: *mut *const u8,
         out_len: *mut usize,
@@ -169,13 +164,14 @@ pub fn is_truthy(_py: &CoreGilToken, obj: MoltObject) -> bool {
     unsafe { __molt_text_is_truthy(_py.attached_context(), obj.bits()) != 0 }
 }
 
-pub fn type_name(_py: &CoreGilToken, obj: MoltObject) -> String {
+pub fn type_name(_py: &CoreGilToken, form: TypeNameForm, bits: u64) -> String {
     let mut out_ptr: *const u8 = std::ptr::null();
     let mut out_len: usize = 0;
     let ok = unsafe {
         __molt_text_type_name(
             _py.attached_context(),
-            obj.bits(),
+            form.code(),
+            bits,
             &mut out_ptr,
             &mut out_len,
         )

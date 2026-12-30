@@ -43,6 +43,21 @@ def runtime_source_paths(
     )
 
 
+def stdlib_c_source_paths(project_root: Path) -> tuple[Path, ...]:
+    """The files of the checkout that the standard library C archive reads."""
+    return tuple(
+        _cargo_crate_source_closure(
+            project_root=project_root,
+            crate_root=project_root / "runtime" / "molt-stdlib-c",
+            crate_features=(),
+            extra_source_paths=(
+                project_root / "Cargo.toml",
+                project_root / "Cargo.lock",
+            ),
+        )
+    )
+
+
 def wasm_cpython_abi_source_paths(project_root: Path) -> tuple[Path, ...]:
     """The standalone CAPI Cargo producer's declared file closure."""
     return tuple(

@@ -28,6 +28,7 @@ mod class;
 mod constants;
 mod declaration;
 pub(super) use class::NamespaceDeclarations;
+pub(super) use class::TypeSlots;
 pub use constants::emit_tuple_constants;
 pub(super) use declaration::TypeBinding;
 mod imports;
@@ -529,6 +530,8 @@ fn lower_initializer(
         varkw: false,
         future_annotations: source.future_annotations(),
         module_scope: true,
+        type_parameters: false,
+        nested: false,
         method: false,
         has_docstring: false,
         name: "<module>",
@@ -1362,6 +1365,18 @@ mod tests {
             assert_eq!(error.reason, BodyRefusal::ReservedNameWrite);
             assert_eq!(error.source.line, 2);
         }
+    }
+
+    #[test]
+    fn debug_name_loads_the_constant_and_no_namespace() {
+        let text = "a = __debug__\nb = [__debug__ for x in data]\nclass C:\n    c = __debug__\n";
+        let init = script(text).unwrap();
+        let ops = &init.function.ops;
+        assert!(!ops.iter().any(|op| {
+            op.kind == OpKind::ConstStr && op.s_value.as_deref() == Some("__debug__")
+        }));
+        let constants = |op: &&OpIR| op.kind == OpKind::ConstBool && op.value == Some(1);
+        assert!(ops.iter().filter(constants).count() >= 3);
     }
 
     #[test]

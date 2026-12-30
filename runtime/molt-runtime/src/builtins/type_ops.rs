@@ -1,5 +1,7 @@
 use crate::BuiltinExc;
+use crate::TypeNameForm;
 use crate::builtins::attr::lookup_special_method;
+use crate::builtins::type_names::{class_type_name, object_type_name};
 use crate::object::HEADER_FLAG_COROUTINE;
 use crate::*;
 
@@ -14,7 +16,7 @@ pub(crate) fn native_subtype(
     receiver: Option<u64>,
 ) -> Option<(u64, *mut u8)> {
     let Some(class) = receiver else {
-        let label = crate::builtins::classes::class_tp_name_text(py, declaring);
+        let label = class_type_name(py, TypeNameForm::TpName, declaring);
         return raise_exception(
             py,
             BuiltinExc::TypeError,
@@ -25,19 +27,19 @@ pub(crate) fn native_subtype(
         .as_ptr()
         .filter(|&ptr| unsafe { object_type_id(ptr) == TYPE_ID_TYPE })
     else {
-        let label = crate::builtins::classes::class_tp_name_text(py, declaring);
+        let label = class_type_name(py, TypeNameForm::TpName, declaring);
         return raise_exception(
             py,
             BuiltinExc::TypeError,
             &format!(
                 "{label}.__new__(X): X is not a type object ({})",
-                type_name(py, obj_from_bits(class)),
+                object_type_name(py, TypeNameForm::TpName, class),
             ),
         );
     };
     if !unsafe { crate::object::class_layout::is_real_subtype(py, class, declaring) } {
-        let label = crate::builtins::classes::class_tp_name_text(py, declaring);
-        let name = crate::builtins::classes::class_tp_name_text(py, class);
+        let label = class_type_name(py, TypeNameForm::TpName, declaring);
+        let name = class_type_name(py, TypeNameForm::TpName, class);
         return raise_exception(
             py,
             BuiltinExc::TypeError,
@@ -49,8 +51,9 @@ pub(crate) fn native_subtype(
 
 /// The receiver of a Python-level `declaring.__new__`. CPython's
 /// `tp_new_wrapper` refuses a class that `declaring` cannot make, before the
-/// constructor reads its own arguments. Native code that makes an object never
-/// asks this; it uses `native_subtype`.
+/// constructor reads its own arguments. The admission of a native call asks it,
+/// and `object.__new__`, which compiled code enters without that admission.
+/// Native code that makes an object uses `native_subtype`.
 pub(crate) fn native_constructor_receiver(
     py: &PyToken<'_>,
     declaring: u64,
@@ -59,14 +62,6 @@ pub(crate) fn native_constructor_receiver(
     let (class, ptr) = native_subtype(py, declaring, receiver)?;
     if unsafe { crate::object::class_storage::refuse_inherited_new(py, declaring, ptr) } {
         return None;
-    }
-    let builtins = builtin_classes(py);
-    if declaring == builtins.int && class == builtins.bool {
-        return raise_exception(
-            py,
-            BuiltinExc::TypeError,
-            "int.__new__(bool) is not safe, use bool.__new__()",
-        );
     }
     Some((class, ptr))
 }
@@ -718,6 +713,7 @@ pub(crate) fn type_of_bits(_py: &PyToken<'_>, val_bits: u64) -> u64 {
                         TYPE_ID_DICT_VALUES_VIEW => builtins.dict_valueiterator,
                         TYPE_ID_DICT_ITEMS_VIEW => builtins.dict_itemiterator,
                         TYPE_ID_SET | TYPE_ID_FROZENSET => builtins.set_iterator,
+                        TYPE_ID_GENERIC_ALIAS => builtins.generic_alias_iterator,
                         TYPE_ID_RANGE => {
                             let start_bits = range_start_bits(target_ptr);
                             let stop_bits = range_stop_bits(target_ptr);
@@ -903,13 +899,12 @@ mod tests {
             ),
             0
         );
-        let class = crate::builtins::types::molt_type_new_attached_body(
+        let class = crate::test_support::new_class(
             py,
             builtin_classes(py).type_obj,
             name.bits(),
-            MoltObject::none().bits(),
+            &[],
             namespace.bits(),
-            MoltObject::none().bits(),
         );
         assert!(!exception_pending(py));
         ExceptionValue::adopt(py, class)

@@ -2165,9 +2165,65 @@ pub(crate) fn alloc_slice_obj(
 }
 
 pub(crate) fn alloc_generic_alias(_py: &PyToken<'_>, origin_bits: u64, args_bits: u64) -> *mut u8 {
-    use molt_codegen_abi::{GenericAliasPayload, TypeParametersCache};
+    alloc_alias(_py, origin_bits, args_bits, false)
+}
 
-    let total = std::mem::size_of::<MoltHeader>() + std::mem::size_of::<GenericAliasPayload>();
+/// An alias of a subclass of `types.GenericAlias`. The class can declare slots
+/// and a dictionary, which follow the payload.
+pub(crate) fn alloc_generic_alias_subtype(
+    py: &PyToken<'_>,
+    class: u64,
+    origin: u64,
+    args: u64,
+) -> *mut u8 {
+    use super::native_instance::{NativePayload, alloc_unpublished, publish};
+    unsafe {
+        let ptr = alloc_unpublished(py, class, NativePayload::GenericAlias, 0);
+        if ptr.is_null() {
+            return ptr;
+        }
+        write_alias_payload(py, ptr, origin, args, false);
+        publish(py, ptr, class)
+    }
+}
+
+/// Fill a new allocation. The payload takes its own references.
+unsafe fn write_alias_payload(
+    py: &PyToken<'_>,
+    ptr: *mut u8,
+    origin: u64,
+    args: u64,
+    unpacked: bool,
+) {
+    use molt_codegen_abi::{GenericAliasPayload, TypeParametersCache};
+    unsafe {
+        ptr.cast::<GenericAliasPayload>()
+            .write(GenericAliasPayload {
+                origin,
+                args,
+                unpacked: MoltObject::from_bool(unpacked).bits(),
+                parameters: TypeParametersCache::empty(),
+            });
+        inc_ref_bits(py, origin);
+        inc_ref_bits(py, args);
+    }
+}
+
+/// The starred form of `alias`, `*list[int]`: an exact `types.GenericAlias`
+/// also for an alias of a subclass.
+pub(crate) unsafe fn alloc_unpacked_alias(py: &PyToken<'_>, alias: *mut u8) -> *mut u8 {
+    let [origin, args] = unsafe {
+        [
+            super::layout::generic_alias_origin_bits(alias),
+            super::layout::generic_alias_args_bits(alias),
+        ]
+    };
+    alloc_alias(py, origin, args, true)
+}
+
+fn alloc_alias(_py: &PyToken<'_>, origin_bits: u64, args_bits: u64, unpacked: bool) -> *mut u8 {
+    let total = std::mem::size_of::<MoltHeader>()
+        + std::mem::size_of::<molt_codegen_abi::GenericAliasPayload>();
     let ptr = super::alloc_object_zeroed_unpublished_with_aux(
         _py,
         total,
@@ -2178,20 +2234,18 @@ pub(crate) fn alloc_generic_alias(_py: &PyToken<'_>, origin_bits: u64, args_bits
         return ptr;
     }
     unsafe {
-        ptr.cast::<GenericAliasPayload>()
-            .write(GenericAliasPayload {
-                origin: origin_bits,
-                args: args_bits,
-                parameters: TypeParametersCache::empty(),
-            });
-        inc_ref_bits(_py, origin_bits);
-        inc_ref_bits(_py, args_bits);
+        write_alias_payload(_py, ptr, origin_bits, args_bits, unpacked);
         super::gc::gc_publish_initialized(_py, ptr);
     }
     ptr
 }
 
-pub(crate) fn alloc_union_type(_py: &PyToken<'_>, args_bits: u64) -> *mut u8 {
+pub(crate) fn alloc_union_type(
+    _py: &PyToken<'_>,
+    args_bits: u64,
+    hashable: u64,
+    unhashable: u64,
+) -> *mut u8 {
     use molt_codegen_abi::{TypeParametersCache, UnionPayload};
 
     let total = std::mem::size_of::<MoltHeader>() + std::mem::size_of::<UnionPayload>();
@@ -2207,9 +2261,13 @@ pub(crate) fn alloc_union_type(_py: &PyToken<'_>, args_bits: u64) -> *mut u8 {
     unsafe {
         ptr.cast::<UnionPayload>().write(UnionPayload {
             args: args_bits,
+            hashable,
+            unhashable,
             parameters: TypeParametersCache::empty(),
         });
-        inc_ref_bits(_py, args_bits);
+        for edge in [args_bits, hashable, unhashable] {
+            inc_ref_bits(_py, edge);
+        }
         super::gc::gc_publish_initialized(_py, ptr);
     }
     ptr
@@ -2673,6 +2731,7 @@ pub(crate) fn alloc_class_obj_with_spec(
                 | ClassReferenceSlot::InstanceDictionary
                 | ClassReferenceSlot::CreationDoc
                 | ClassReferenceSlot::DataclassInitTemplate
+                | ClassReferenceSlot::Constructor
                 | ClassReferenceSlot::NativeModule => 0,
             };
             slot.initialize_owned(ptr, bits);

@@ -265,7 +265,7 @@ pub(crate) fn clinic_input<'py>(
             BuiltinExc::TypeError,
             &format!(
                 "{function}() argument '{argument}' must be contiguous buffer, not {}",
-                type_name(py, obj_from_bits(bits))
+                type_name(py, TypeNameForm::BadArgument, bits)
             ),
         ));
     }
@@ -825,11 +825,7 @@ pub fn molt_hash_new_attached_body(
             if legacy_provider {
                 return raise_exception::<u64>(_py, BuiltinExc::TypeError, "name must be a string");
             }
-            let actual_type = if name_obj.is_none() {
-                "None".to_owned()
-            } else {
-                type_name(_py, name_obj).to_string()
-            };
+            let actual_type = type_name(_py, TypeNameForm::BadArgument, name_obj.bits());
             return raise_exception::<u64>(
                 _py,
                 BuiltinExc::TypeError,
@@ -1084,7 +1080,7 @@ pub fn molt_pbkdf2_hmac_attached_body(
         let unsupported_error = OwnedRuntimeValue::retain(_py, unsupported_error_bits);
         let name_obj = obj_from_bits(name_bits);
         let Some(name) = string_obj_to_owned(name_obj) else {
-            let type_name = type_name(_py, name_obj);
+            let type_name = type_name(_py, TypeNameForm::BadArgument, name_bits);
             let msg = format!("pbkdf2_hmac() argument 'hash_name' must be str, not {type_name}");
             return raise_exception::<u64>(_py, BuiltinExc::TypeError, &msg);
         };
@@ -1274,7 +1270,7 @@ pub fn molt_scrypt_attached_body(
                         BuiltinExc::TypeError,
                         &format!(
                             "scrypt() argument '{name}' must be int, not {}",
-                            type_name(_py, obj_from_bits(bits))
+                            type_name(_py, TypeNameForm::BadArgument, bits)
                         ),
                     );
                 }

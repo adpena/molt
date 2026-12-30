@@ -6,12 +6,14 @@ use super::buffered::{Capability, call, owned, require, trap_eintr};
 use super::*;
 use crate::BuiltinExc;
 use crate::NameId;
+use crate::TypeNameForm;
 use crate::builtins::functions::RuntimeCallableRef;
 use crate::builtins::functions::native_callable::{
     NativeCallableKind as Kind, NativeCallableSpec as Spec,
 };
 use crate::builtins::methods::{builtin_func_bits, builtin_func_bits_with_defaults_tuple};
 use crate::builtins::numbers::{index_c_int_from_obj, optional_index_ssize_from_obj};
+use crate::builtins::type_names::object_type_name;
 use molt_runtime_core::OwnedRuntimeValue;
 
 /// The names `_IOBase`, `_BufferedIOBase` and `_TextIOBase` declare here.
@@ -110,6 +112,62 @@ pub(crate) fn base_default(py: &PyToken<'_>, owner: u64, name: NameId) -> Option
     None
 }
 
+/// Whether a concrete stream class declares a method of the file table in
+/// Modules/_io. It inherits every other one, so an override of the method that
+/// the default calls stays visible. The rows are equal from 3.12 through 3.15.
+pub(crate) fn declares(py: &PyToken<'_>, owner: u64, name: NameId) -> bool {
+    const fn bit(class: StreamClass) -> u8 {
+        1 << class as u8
+    }
+    const FILE: u8 = bit(StreamClass::FileIO);
+    const READER: u8 = bit(StreamClass::BufferedReader);
+    const WRITER: u8 = bit(StreamClass::BufferedWriter);
+    const RANDOM: u8 = bit(StreamClass::BufferedRandom);
+    const TEXT: u8 = bit(StreamClass::TextIOWrapper);
+    const BYTES: u8 = bit(StreamClass::BytesIO);
+    const STRING: u8 = bit(StreamClass::StringIO);
+    let Some(class) = StreamClass::exact(py, owner) else {
+        return true;
+    };
+    let declaring = match name {
+        NameId::Read | NameId::Readable => !WRITER,
+        NameId::Readline | NameId::DunderNext => !(FILE | WRITER),
+        NameId::Write | NameId::Writable => !READER,
+        NameId::Readlines | NameId::Writelines | NameId::DunderIter | NameId::Getbuffer => BYTES,
+        NameId::Read1 => READER | RANDOM | BYTES,
+        NameId::Readinto => FILE | READER | RANDOM | BYTES,
+        NameId::Readinto1 | NameId::Peek => READER | RANDOM,
+        NameId::Flush => !(FILE | STRING),
+        NameId::Detach => READER | WRITER | RANDOM | TEXT,
+        NameId::Fileno => !(BYTES | STRING),
+        NameId::Isatty => !STRING,
+        NameId::Getvalue => BYTES | STRING,
+        NameId::DunderRepr => !(BYTES | STRING),
+        _ => return true,
+    };
+    declaring & bit(class) != 0
+}
+
+/// Whether the native methods `names` of an open builtin stream are the ones
+/// that Python would call. A default then skips the calls between them.
+fn unchanged(py: &PyToken<'_>, stream: u64, names: &[NameId]) -> bool {
+    let Some(pointer) = obj_from_bits(stream)
+        .as_ptr()
+        .filter(|&pointer| unsafe { object_type_id(pointer) } == TYPE_ID_FILE_HANDLE)
+    else {
+        return false;
+    };
+    unsafe {
+        let class = object_class_bits(pointer);
+        obj_from_bits(class)
+            .as_ptr()
+            .is_some_and(|class| crate::object::class_is_immutable(py, class))
+            && names.iter().all(|&name| declares(py, class, name))
+            && !super::buffered::overrides(py, pointer, names)
+            && !file_handle_is_closed(&*file_handle_ptr(pointer))
+    }
+}
+
 fn unsupported(py: &PyToken<'_>, operation: &str) -> u64 {
     raise_exception(py, BuiltinExc::UnsupportedOperation, operation)
 }
@@ -161,11 +219,7 @@ entry!(text_base_write, py, (_stream, text), {
         .as_ptr()
         .is_some_and(|ptr| unsafe { object_type_id(ptr) } == TYPE_ID_STRING);
     if !is_str {
-        let found = if obj_from_bits(text).is_none() {
-            "None".to_owned()
-        } else {
-            class_name_for_error(type_of_bits(py, text))
-        };
+        let found = object_type_name(py, TypeNameForm::BadArgument, text);
         let message = format!("write() argument 1 must be str, not {found}");
         return raise_exception(py, BuiltinExc::TypeError, &message);
     }
@@ -257,7 +311,7 @@ fn chunk<'a>(py: &PyToken<'_>, value: &'a OwnedRuntimeValue<'_>, method: &str) -
         .as_ptr()
         .filter(|&pointer| unsafe { object_type_id(pointer) == TYPE_ID_BYTES })
     else {
-        let found = type_name(py, obj_from_bits(value.bits()));
+        let found = object_type_name(py, TypeNameForm::TpName200, value.bits());
         let message = format!("{method}() should have returned a bytes object, not '{found}'");
         let _ = raise_exception::<u64>(py, BuiltinExc::OSError, &message);
         return None;
@@ -341,16 +395,24 @@ entry!(io_base_readline, py, (stream, size), {
 });
 
 entry!(io_base_readlines, py, (stream, hint), {
-    readlines(py, stream, hint)
-});
-
-/// `_IOBase.readlines`, which every stream without its own inherits.
-pub(super) fn readlines(py: &PyToken<'_>, stream: u64, hint: u64) -> u64 {
     let none = MoltObject::none().bits();
     let _stream = OwnedRuntimeValue::retain(py.core_token(), stream);
     let Some(hint) = optional_index_ssize_from_obj(py, hint, -1) else {
         return none;
     };
+    if is_text(stream) && unchanged(py, stream, &[NameId::Readline, NameId::DunderNext]) {
+        // This default stops after `hint`; `BytesIO.readlines` stops at it.
+        let hint = if hint <= 0 {
+            hint
+        } else {
+            hint.saturating_add(1)
+        };
+        return super::read::molt_file_readlines_attached_body(
+            py,
+            stream,
+            int_bits_from_i64(py, hint),
+        );
+    }
     if hint <= 0 {
         return unsafe { crate::object::ops::list_from_iter_bits(py, stream) }.unwrap_or(none);
     }
@@ -381,6 +443,14 @@ pub(super) fn readlines(py: &PyToken<'_>, stream: u64, hint: u64) -> u64 {
         }
         total += length;
     }
+});
+
+fn is_text(stream: u64) -> bool {
+    obj_from_bits(stream)
+        .as_ptr()
+        .is_some_and(|pointer| unsafe {
+            object_type_id(pointer) == TYPE_ID_FILE_HANDLE && (*file_handle_ptr(pointer)).text
+        })
 }
 
 entry!(io_base_writelines, py, (stream, lines), {
@@ -396,8 +466,14 @@ entry!(io_base_writelines, py, (stream, lines), {
             Ok(Some(line)) => owned(py, line),
             Ok(None) | Err(_) => return none,
         };
+        // Producing the line can have changed the stream.
+        let native = unchanged(py, stream, &[NameId::Write]);
         loop {
-            let result = call(py, stream, NameId::Write, Some(line.bits()));
+            let result = if native {
+                molt_file_write_attached_body(py, stream, line.bits())
+            } else {
+                call(py, stream, NameId::Write, Some(line.bits()))
+            };
             dec_ref_bits(py, result);
             if !exception_pending(py) {
                 break;

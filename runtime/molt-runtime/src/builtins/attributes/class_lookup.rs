@@ -13,6 +13,7 @@ pub(super) enum DefaultGetattribute {
     Object,
     Module,
     Type,
+    GenericAlias,
 }
 
 impl DefaultGetattribute {
@@ -23,6 +24,7 @@ impl DefaultGetattribute {
             Self::Object => fn_key!(molt_object_getattribute),
             Self::Module => fn_key!(molt_module_getattribute),
             Self::Type => fn_key!(molt_type_getattribute),
+            Self::GenericAlias => fn_key!(generic_alias_getattribute),
         }
     }
 
@@ -51,6 +53,7 @@ impl DefaultGetattribute {
                 Self::Object => classes.object,
                 Self::Module => classes.module,
                 Self::Type => classes.type_obj,
+                Self::GenericAlias => classes.generic_alias,
             };
             molt_cpython_abi::bridge::native_default_getattribute_wrapper(
                 crate::object::foreign::foreign_ptr_from_obj(foreign),

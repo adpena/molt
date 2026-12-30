@@ -114,19 +114,76 @@ impl ScopeTree {
                 layout.names.insert("__classcell__");
             }
         }
-        // CPython folds a fast local's cell into that local's slot and
-        // appends the remaining cells in name order.
         let mut cells: Vec<_> = cellvars.iter().map(Box::as_ref).collect();
         if shared_annotation_state && !cells.contains(&crate::symtable::CONDITIONAL_ANNOTATIONS) {
             cells.push(crate::symtable::CONDITIONAL_ANNOTATIONS);
         }
+        self.project_layout(
+            layout,
+            self.symbols.block_for(scope.node, false)?,
+            cells,
+            class_cells,
+            shared_annotation_state,
+        )
+    }
+
+    /// The code object of a definition's type parameters. It evaluates what
+    /// CPython compiles beside them: the bases and keywords of a class, and
+    /// the eager annotations of a function.
+    pub(in crate::closed_world) fn type_parameter_layout<'a>(
+        &'a self,
+        tree: &'a Tree,
+        owner: NodeId,
+        freevars: &'a [crate::symbol::LocalSymbol],
+        cellvars: &'a [Box<str>],
+    ) -> Option<CodeNameLayout<'a>> {
+        let block = self.symbols.type_parameter_block(owner)?;
+        let mut layout = Layout {
+            tree,
+            scopes: self,
+            unresolved: false,
+            regions: Vec::new(),
+            namespace: false,
+            freevars,
+            variables: self.symbols.type_parameter_locals(block).collect(),
+            names: IndexSet::new(),
+            namespace_annotations: false,
+            deferred_annotations: IndexMap::new(),
+        };
+        match tree.node(owner) {
+            Node::ClassDef {
+                bases, keywords, ..
+            } => {
+                layout.variables.insert(crate::symtable::GENERIC_BASE);
+                layout.visit_all(bases);
+                layout.visit_all(keywords);
+            }
+            Node::FunctionDef { .. } if self.annotation_execution.is_eager() => {
+                layout.visit_all(&crate::lexical::function_annotations(tree, owner));
+            }
+            _ => {}
+        }
+        let cells = cellvars.iter().map(Box::as_ref).collect();
+        self.project_layout(layout, block, cells, ClassCells::default(), false)
+    }
+
+    /// CPython folds a fast local's cell into that local's slot and appends
+    /// the remaining cells in name order.
+    fn project_layout<'a>(
+        &'a self,
+        layout: Layout<'a>,
+        block: usize,
+        mut cells: Vec<&'a str>,
+        class_cells: ClassCells,
+        shared_annotation_state: bool,
+    ) -> Option<CodeNameLayout<'a>> {
         cells.sort_by_key(|name| layout.variables.get_index_of(name).unwrap_or(usize::MAX));
         if layout.unresolved {
             return None;
         }
         Some(CodeNameLayout {
             frame: self.symbols.frame_bindings(
-                self.symbols.block_for(scope.node, false)?,
+                block,
                 layout.variables.iter().copied(),
                 cells.iter().copied(),
             )?,
@@ -135,11 +192,12 @@ impl ScopeTree {
             class_cells,
             captures: self
                 .symbols
-                .capture_layout(scope.node, freevars)?
+                .capture_ids(block, layout.freevars)?
                 .into_iter()
                 .map(|(key, storage)| (key, self.project(storage)))
                 .collect(),
-            freevars: freevars
+            freevars: layout
+                .freevars
                 .iter()
                 .map(|&id| self.symbols.writes.names.get(id))
                 .collect(),
@@ -178,6 +236,10 @@ impl<'a> Layout<'a> {
     fn record_binding(&mut self, name: &'a str, storage: Storage) {
         if storage == Storage::UnresolvedOwner {
             self.unresolved = true;
+            return;
+        }
+        // The load is a constant, so no namespace name reaches the code object.
+        if crate::lexical::is_debug_constant(name) {
             return;
         }
         // The class frame can pass an outer cell to a method while the

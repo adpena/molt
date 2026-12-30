@@ -5,8 +5,10 @@ use super::weak_container::{
     WeakEntryId, weakcontainer_target_dead, weakcontainer_target_dead_detach,
 };
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::state::runtime_state::{WeakLink, WeakRefEntry, WeakRefRegistry};
-use crate::{MoltObject, PtrSlot, PyToken, raise_exception, runtime_state, type_name};
+use crate::{MoltObject, PtrSlot, PyToken, raise_exception, runtime_state};
 use crate::{
     alloc_list, call_callable1, dec_ref_bits, exception_pending, header_from_obj_ptr, inc_ref_bits,
     int_bits_from_i64, obj_from_bits,
@@ -997,7 +999,7 @@ pub(crate) fn register_weakref(
         return Some(WeakRegistration::AlreadyRegistered);
     }
     let Some(target) = weak_target(target_bits) else {
-        let type_label = type_name(_py, obj_from_bits(target_bits)).into_owned();
+        let type_label = object_type_name(_py, TypeNameForm::TpName, target_bits);
         let msg = format!("cannot create weak reference to '{type_label}' object");
         return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
     };
@@ -1006,7 +1008,7 @@ pub(crate) fn register_weakref(
         return None;
     }
     if !supports_weakrefs {
-        let type_label = type_name(_py, obj_from_bits(target_bits)).into_owned();
+        let type_label = object_type_name(_py, TypeNameForm::TpName, target_bits);
         let msg = format!("cannot create weak reference to '{type_label}' object");
         return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
     }

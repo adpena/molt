@@ -14,6 +14,8 @@ use super::unraisable::{sys_attr, sys_attr_bits};
 use super::*;
 use crate::BuiltinExc;
 use crate::RuntimeName;
+use crate::TypeNameForm;
+use crate::builtins::type_names::{class_type_name, object_type_name};
 use crate::runtime_flags::{self, RuntimeFlag};
 use crate::{call_callable0, call_callable1, call_callable3, molt_set_attr_name_attached_body};
 
@@ -249,7 +251,7 @@ fn display(py: &PyToken<'_>, type_bits: u64, value_bits: u64, tb_bits: u64) {
     // cannot make, as when memory ends, still names the type.
     let text = lines.map_or_else(
         || {
-            let class = class_name_for_error(type_of_bits(py, value_bits));
+            let class = object_type_name(py, TypeNameForm::FullName, value_bits);
             format!("{class}: <exception str() failed>\n").into_bytes()
         },
         |lines| lines.concat(),
@@ -290,7 +292,7 @@ fn dump_lost_stderr(py: &PyToken<'_>, value: u64) {
         // SAFETY: the caller holds a live reference throughout this call.
         unsafe { (*header_from_obj_ptr(ptr)).ref_count_snapshot() }
     });
-    let name = class_name_for_error(class);
+    let name = class_type_name(py, TypeNameForm::TpName, class);
     // CPython prints an empty repr when the repr fails, and `None` for None.
     let repr = super::unraisable::repr_or(py, value, "");
     let _ = writeln!(

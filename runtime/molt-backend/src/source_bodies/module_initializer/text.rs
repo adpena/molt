@@ -87,6 +87,8 @@ pub fn lower_text(
         varkw: false,
         future_annotations: source.future_annotations(),
         module_scope: true,
+        type_parameters: false,
+        nested: false,
         method: false,
         has_docstring: false,
         name: "<module>",

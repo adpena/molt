@@ -309,6 +309,8 @@ pub struct TypeEvaluator {
     pub variables: Vec<Box<str>>,
     pub cellvars: Vec<Box<str>>,
 }
+pub const DEFAULTS: &str = ".defaults";
+pub const KEYWORD_DEFAULTS: &str = ".kwdefaults";
 pub const GENERIC_BASE: &str = ".generic_base";
 pub const TYPE_TUPLE: &str = ".type_params";
 pub const TYPE_FORMAT: &str = ".format";
@@ -340,12 +342,20 @@ impl ModuleImports {
     }
 }
 
+/// The closure of the scope that evaluates one statement's type parameters.
+pub(crate) struct TypeParameterClosure {
+    pub owner: NodeId,
+    pub freevars: Vec<LocalSymbol>,
+    pub cellvars: Vec<Box<str>>,
+}
+
 /// Scope data consumed by code-object and class publication.
 #[derive(Default)]
 pub(crate) struct CodeMetadata {
     pub suspended_methods: BTreeSet<NodeId>,
     pub classes: HashMap<NodeId, ClassCells>,
     pub evaluators: Vec<(NodeId, TypeEvaluator)>,
+    pub type_parameters: Vec<TypeParameterClosure>,
     pub freevars: HashMap<NodeId, Vec<LocalSymbol>>,
     pub cellvars: HashMap<NodeId, Vec<Box<str>>>,
     pub functions: Arc<HashMap<NodeId, CallableDeclaration>>,
@@ -545,6 +555,17 @@ impl SymbolTable {
         }
     }
 
+    /// The scope that evaluates the type parameters of this definition or
+    /// alias, and what CPython compiles beside them (PEP 695).
+    pub fn type_parameter_block(&self, node: NodeId) -> Option<usize> {
+        let statement = self
+            .definitions
+            .get(&node)
+            .or_else(|| self.writes.aliases.get(&node))?;
+        let block = self.entry(*statement).parent?;
+        (self.entry(block).block == Block::TypeParameters).then_some(block)
+    }
+
     fn site(&self, node: NodeId) -> Option<&(usize, LocalSymbol, Evaluation)> {
         self.writes.sites.get(node.index())?.as_ref()
     }
@@ -638,6 +659,23 @@ impl SymbolTable {
         Some(block)
     }
 
+    /// CPython's `CO_NESTED`: a function's code whose scope lies in another
+    /// function, however many classes are between them. An inlined
+    /// comprehension still counts as a function here.
+    pub fn nested_code(&self, frame: FrameId) -> bool {
+        let function = |block| !matches!(block, Block::Module | Block::Class);
+        let entry = self.entry(frame.0);
+        let mut parent = entry.parent;
+        while let Some(id) = parent {
+            let enclosing = self.entry(id);
+            if function(enclosing.block) {
+                return function(entry.block);
+            }
+            parent = enclosing.parent;
+        }
+        false
+    }
+
     /// A target can borrow only its own code object's frame. An evaluator
     /// emitted in its caller still owns a separate locals layout.
     pub fn home(&self, frame: FrameId, binding: BindingId) -> Option<FrameHome> {
@@ -681,6 +719,15 @@ impl SymbolTable {
         block: usize,
     ) -> impl Iterator<Item = (&str, u32)> {
         self.spelled(block).map(|(name, b)| (name, b.flags))
+    }
+
+    /// The arguments of a type parameter scope, and then each parameter
+    /// that no nested scope captures.
+    pub(crate) fn type_parameter_locals(&self, block: usize) -> impl Iterator<Item = &str> {
+        self.spelled(block).filter_map(|(name, b)| {
+            (b.flags & (DEF_PARAM | DEF_TYPE_PARAM) != 0 && b.scope == Some(Scope::Local))
+                .then_some(name)
+        })
     }
 
     pub fn closure_names(&self, block: usize) -> (Vec<Box<str>>, Vec<Box<str>>) {
@@ -770,16 +817,7 @@ impl SymbolTable {
             .collect()
     }
 
-    pub(crate) fn capture_layout(
-        &self,
-        node: NodeId,
-        freevars: &[LocalSymbol],
-    ) -> Option<Vec<(BindingId, Storage<usize>)>> {
-        let &block = self.definitions.get(&node)?;
-        self.capture_ids(block, freevars)
-    }
-
-    fn capture_ids(
+    pub(crate) fn capture_ids(
         &self,
         block: usize,
         freevars: &[LocalSymbol],
@@ -1009,6 +1047,19 @@ impl SymbolTable {
                 metadata.cellvars.insert(node, cells);
             }
         }
+        for &owner in self.definitions.keys().chain(self.writes.aliases.keys()) {
+            if let Some(block) = self.type_parameter_block(owner) {
+                let (cellvars, free) = self.closure_names(block);
+                metadata.type_parameters.push(TypeParameterClosure {
+                    owner,
+                    freevars: self.free_symbols(&free),
+                    cellvars,
+                });
+            }
+        }
+        metadata
+            .type_parameters
+            .sort_unstable_by_key(|scope| scope.owner.index());
         // Inlining does not give the evaluator a new symbol when a target
         // already names a global or a free variable. Reserve its distinct
         // local home from the writing scope, in comprehension order.
@@ -1586,9 +1637,9 @@ impl<'a> Builder<'a> {
             TypeParameterOwner::Function { keyword_defaults } => {
                 // CPython's parser supplies a positional-default sequence
                 // even when it is empty.
-                self.add_def(".defaults", DEF_PARAM, line)?;
+                self.add_def(DEFAULTS, DEF_PARAM, line)?;
                 if keyword_defaults {
-                    self.add_def(".kwdefaults", DEF_PARAM, line)?;
+                    self.add_def(KEYWORD_DEFAULTS, DEF_PARAM, line)?;
                 }
             }
             TypeParameterOwner::Class => {
@@ -1633,7 +1684,7 @@ impl<'a> Builder<'a> {
                 let generic = !type_params.is_empty();
                 if generic {
                     self.enter_type_param_block(
-                        name,
+                        self.tree.definition_name(id).unwrap_or(name),
                         TypeParameterOwner::Function {
                             keyword_defaults: kw_defaults.iter().any(Option::is_some),
                         },
@@ -1676,7 +1727,8 @@ impl<'a> Builder<'a> {
                 let saved = self.private.clone();
                 let generic = !type_params.is_empty();
                 if generic {
-                    self.enter_type_param_block(name, TypeParameterOwner::Class, line)?;
+                    let spelled = self.tree.definition_name(id).unwrap_or(name);
+                    self.enter_type_param_block(spelled, TypeParameterOwner::Class, line)?;
                     self.private = Some(name.clone());
                     self.mangled.push(HashSet::new());
                     let set = self.mangled.len() - 1;
@@ -1721,15 +1773,16 @@ impl<'a> Builder<'a> {
                 let Node::Name { id: alias, .. } = self.node(*name) else {
                     unreachable!("a type alias names a Name")
                 };
+                let name = self.tree.definition_name(id).unwrap_or(alias);
                 let in_class = self.entries[self.cur()].block == Block::Class;
                 let generic = !type_params.is_empty();
                 if generic {
-                    self.enter_type_param_block(alias, TypeParameterOwner::Alias, line)?;
+                    self.enter_type_param_block(name, TypeParameterOwner::Alias, line)?;
                     for &param in type_params {
                         self.type_param(param)?;
                     }
                 }
-                let entry = self.enter_block(Block::TypeAlias, alias, line)?;
+                let entry = self.enter_block(Block::TypeAlias, name, line)?;
                 self.writes.aliases.insert(id, entry);
                 self.ste().type_expression = Some(*value);
                 self.ste().can_see_class_scope = in_class;
@@ -2243,6 +2296,7 @@ impl<'a> Builder<'a> {
             self.mangled[set].insert(name.into());
         }
         self.define_at(id, name, DEF_TYPE_PARAM | DEF_LOCAL, line)?;
+        let visible = self.tree.definition_name(id).unwrap_or(name);
         for expr in bounds.into_iter().flatten() {
             if name == "__classdict__" {
                 return error(
@@ -2252,7 +2306,7 @@ impl<'a> Builder<'a> {
             }
             let in_class = self.entries[self.cur()].can_see_class_scope;
             let expr_line = self.line(expr);
-            self.enter_block(Block::TypeVariable, name, expr_line)?;
+            self.enter_block(Block::TypeVariable, visible, expr_line)?;
             self.ste().type_expression = Some(expr);
             self.ste().can_see_class_scope = in_class;
             if in_class {

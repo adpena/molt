@@ -1,5 +1,7 @@
 use crate::BuiltinExc;
+use crate::TypeNameForm;
 use crate::builtins::functions::RuntimeCallableRef;
+use crate::builtins::type_names::object_type_name;
 use crate::intrinsics::generated::{INTRINSICS, IntrinsicDefaultValue, IntrinsicSpec};
 use crate::intrinsics::public_objects_generated::{PublicObjectId, PublicObjectKind};
 use crate::object::ops::{DICT_STRING_BINDING_LIMIT, dict_bind_string_entries};
@@ -346,6 +348,8 @@ pub(crate) fn publish_python_native_namespace(
             ("True", MoltObject::from_bool(true).bits()),
             ("Ellipsis", crate::ellipsis_bits(py)),
             ("NotImplemented", crate::not_implemented_bits(py)),
+            // A compiled program keeps its assert statements.
+            ("__debug__", MoltObject::from_bool(true).bits()),
         ] {
             if !checked_dict_insert(py, staged, name.as_bytes(), bits) {
                 return false;
@@ -1017,7 +1021,7 @@ pub(crate) fn molt_require_intrinsic_runtime_attached_body(
                 return if trace {
                     eprintln!(
                         "molt require_intrinsic: arg type={} bits=0x{name_bits:x}",
-                        crate::type_name(_py, name_obj),
+                        object_type_name(_py, TypeNameForm::TpName, name_obj.bits()),
                     );
                     raise_exception::<u64>(_py, BuiltinExc::TypeError, "intrinsic name must be str")
                 } else {

@@ -93,6 +93,15 @@ pub struct ClassStatementPlan<'a> {
     pub static_attributes: &'a [Box<str>],
 }
 
+/// The code object that evaluates a statement's type parameters (PEP 695).
+pub struct TypeParameterPlan<'a> {
+    /// The name of the statement as the source spells it. A private name in a
+    /// class keeps its spelling here.
+    pub name: &'a str,
+    pub first_line: u32,
+    pub code: CodeNameLayout<'a>,
+}
+
 /// One function definition's publication inputs. The executable body may
 /// come from a different lowering tier but must belong to this exact owner.
 pub struct CallableDefinitionPlan<'a> {
@@ -724,6 +733,40 @@ impl ProgramSource {
                 .static_attributes
                 .get(&owner)
                 .map_or(&[], Vec::as_slice),
+        })
+    }
+
+    /// The statements that have type parameters, in source order.
+    pub fn type_parameter_owners(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.code_metadata
+            .type_parameters
+            .iter()
+            .map(|scope| scope.owner)
+    }
+
+    /// The scope around a generic class, function or alias.
+    pub fn type_parameter_scope(&self, owner: NodeId) -> Option<TypeParameterPlan<'_>> {
+        let decorators = match self.tree.node(owner) {
+            Node::ClassDef { decorator_list, .. } | Node::FunctionDef { decorator_list, .. } => {
+                &decorator_list[..]
+            }
+            Node::TypeAlias { .. } => &[],
+            _ => return None,
+        };
+        let rows = &self.code_metadata.type_parameters;
+        let index = rows
+            .binary_search_by_key(&owner.index(), |scope| scope.owner.index())
+            .ok()?;
+        let scope = &rows[index];
+        Some(TypeParameterPlan {
+            name: self.tree.definition_name(owner)?,
+            first_line: self.definition_first_line(self.tree.position(owner)?.line, decorators),
+            code: self.scopes().type_parameter_layout(
+                &self.tree,
+                owner,
+                &scope.freevars,
+                &scope.cellvars,
+            )?,
         })
     }
 
@@ -2750,13 +2793,7 @@ mod tests {
         let inventory = source.lowering_import_inventory(&context, &policy, &log);
         assert_eq!(
             inventory.providers.into_iter().collect::<Vec<_>>(),
-            [
-                "deferred",
-                "eager",
-                "literal",
-                "string.templatelib",
-                "typing"
-            ],
+            ["deferred", "eager", "literal", "typing"],
         );
         assert!(
             inventory.obligations.is_empty(),
@@ -2792,10 +2829,7 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(
-            activated.imports,
-            ["deferred", "literal", "typing", "string.templatelib"]
-        );
+        assert_eq!(activated.imports, ["deferred", "literal", "typing"]);
     }
 
     #[test]
@@ -3577,6 +3611,45 @@ f(getattr)()",
 
     /// The fixture name of a text, whose caller passes its globals.
     const TEXT: &str = "<string>";
+
+    /// A library module binds a public name to a runtime entry. The program
+    /// needs the modules of that entry when it can call it.
+    #[test]
+    fn a_called_library_entry_brings_the_modules_it_imports() {
+        use molt_codegen_abi::{RuntimeCallable, RuntimeRoot};
+        let provider = concat!(
+            "from _intrinsics import require_intrinsic as _require\n",
+            "lookup = _require('molt_codecs_lookup')\n",
+            "register = _require('molt_codecs_register')\n",
+        );
+        let client = concat!(
+            "from native import *\n",
+            "def getencoder(name): return lookup(name).encode\n",
+        );
+        let reaches = |text: &str| {
+            closed_demands(&[("app", text), ("native", provider), ("client", client)])
+                .runtime_calls
+                .contains(&RuntimeCallable::molt_codecs_lookup)
+        };
+        assert!(
+            RuntimeCallable::molt_codecs_lookup
+                .runtime_roots()
+                .contains(&RuntimeRoot::EncodingsUtf8)
+        );
+        for (text, expected) in [
+            ("import native\nnative.lookup('utf-8')", true),
+            ("import client\nclient.lookup('utf-8')", true),
+            ("from client import lookup as find\nfind('utf-8')", true),
+            ("import client\nclient.getencoder('utf-8')", true),
+            ("import client\nprint(*map(client.lookup, ['ascii']))", true),
+            ("import client\ngetattr(client, input())('ascii')", true),
+            ("import client", false),
+            ("import client\nclient.lookup", false),
+            ("import client\nclient.register(len)", false),
+        ] {
+            assert_eq!(reaches(text), expected, "{text}");
+        }
+    }
 
     /// A native import object runs a pinned module only in a program that such
     /// an object reaches.

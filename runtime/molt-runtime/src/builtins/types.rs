@@ -14,18 +14,16 @@ use crate::{
     alloc_instance_for_class, alloc_list, alloc_property_obj, alloc_string, alloc_super_obj,
     alloc_tuple, builtin_classes, builtin_type_bits, call_callable0, call_callable1,
     call_callable2, class_bases_bits, class_bases_vec, class_bump_layout_version, class_dict_bits,
-    class_layout_version_bits, class_mro_vec, class_name_for_error, class_set_qualname_bits,
-    clear_exception, dec_ref_bits, dict_del_in_place, dict_get_in_place, dict_set_in_place,
-    dict_update_apply, exception_pending, generic_alias_origin_bits, inc_ref_bits,
-    init_atomic_bits, instance_dict_bits, is_truthy, isinstance_runtime, issubclass_bits,
-    issubclass_runtime, missing_bits, molt_call_bind_attached_body,
-    molt_callargs_new_attached_body, molt_callargs_push_pos_attached_body,
-    molt_contains_attached_body, molt_dict_get_attached_body, molt_eq_attached_body,
+    class_layout_version_bits, class_mro_vec, class_set_qualname_bits, clear_exception,
+    dec_ref_bits, dict_del_in_place, dict_get_in_place, dict_set_in_place, dict_update_apply,
+    exception_pending, generic_alias_origin_bits, inc_ref_bits, init_atomic_bits,
+    instance_dict_bits, is_truthy, isinstance_runtime, issubclass_bits, issubclass_runtime,
+    missing_bits, molt_contains_attached_body, molt_dict_get_attached_body, molt_eq_attached_body,
     molt_getattr_builtin_attached_body, molt_index_attached_body, molt_iter_attached_body,
     molt_len_attached_body, molt_repr_from_obj_attached_body, molt_set_attr_name_attached_body,
     molt_setitem_method_attached_body, obj_from_bits, object_class_bits, object_type_id,
     property_del_bits, property_get_bits, property_set_bits, raise_exception, raise_not_iterable,
-    runtime_state, string_obj_to_owned, to_i64, tuple_from_iter_bits, type_name, type_of_bits,
+    runtime_state, string_obj_to_owned, to_i64, tuple_from_iter_bits, type_of_bits,
 };
 #[cfg(test)]
 use crate::{dynamic_attr_name_bits, molt_hash_builtin_attached_body};
@@ -40,6 +38,7 @@ mod direct_member;
 pub(crate) mod dynamic_class_attr;
 pub(crate) mod keyword_metadata;
 pub(crate) mod module_spec;
+pub(crate) mod native_class;
 pub(crate) mod native_constructors;
 pub(crate) mod native_descriptors;
 mod pinned_members;
@@ -47,8 +46,12 @@ mod pinned_members;
 mod runtime_class_policy_tests;
 pub(crate) mod sentinel;
 mod source_loader;
+pub(crate) mod template;
 pub(crate) mod typing;
-pub use typing::{molt_typing_idfunc, molt_typing_types};
+pub(crate) mod union_type;
+pub use typing::{
+    molt_generic_base, molt_type_alias, molt_type_parameter, molt_typing_idfunc, molt_typing_types,
+};
 pub(crate) mod wrappers;
 
 pub use class_construction::*;
@@ -130,6 +133,9 @@ define_types_runtime_state! {
     mappingproxy_class,
     simplenamespace_class,
     sentinel_class,
+    template_class,
+    interpolation_class,
+    template_iterator_class,
     ast_base,
     ast_load,
     ast_node_types,
@@ -260,7 +266,9 @@ pub(crate) struct RuntimeClassLayout {
     /// Python-defined runtime helpers leave this absent.
     pub native_module: Option<&'static str>,
     pub layout_size: i64,
-    pub instance_shape: Option<crate::object::ObjectShapeId>,
+    /// The type has state that its base has not, held in this shape. `Plain`
+    /// is state in the storage that every object with a dictionary has.
+    pub native_state: Option<crate::object::ObjectShapeId>,
     pub native_slots: Option<crate::object::class_storage::ClassSlotPolicy>,
 }
 
@@ -269,7 +277,7 @@ impl RuntimeClassLayout {
         semantics: ClassSemanticPolicy::heap(false, true),
         native_module: None,
         layout_size: std::mem::size_of::<molt_codegen_abi::InstanceDictTail>() as i64,
-        instance_shape: None,
+        native_state: None,
         native_slots: None,
     };
 }
@@ -297,7 +305,7 @@ pub(crate) fn init_cached_runtime_class_with_bases(
         semantics,
         native_module,
         layout_size,
-        instance_shape,
+        native_state,
         native_slots,
     } = layout;
     if exception_pending(_py) {
@@ -318,7 +326,7 @@ pub(crate) fn init_cached_runtime_class_with_bases(
         if let Some(policy) = native_slots {
             unsafe { crate::object::class_storage::class_declare_native_slots(class_ptr, policy) };
         }
-        if let Some(shape) = instance_shape
+        if let Some(shape) = native_state
             && !unsafe { crate::object::class_set_instance_shape_id(class_ptr, shape) }
         {
             return runtime_class_init_failed(_py, class_bits, name);
@@ -441,6 +449,7 @@ pub(crate) struct RuntimeClassMethodSpec<'a> {
     arity: u64,
     signature: Option<RuntimeMethodSignature<'a>>,
     owner_context: bool,
+    doc: Option<&'static str>,
 }
 
 impl<'a> RuntimeClassMethodSpec<'a> {
@@ -457,6 +466,7 @@ impl<'a> RuntimeClassMethodSpec<'a> {
             arity,
             signature: None,
             owner_context: false,
+            doc: None,
         }
     }
 
@@ -474,7 +484,12 @@ impl<'a> RuntimeClassMethodSpec<'a> {
             arity,
             signature: Some(signature),
             owner_context: false,
+            doc: None,
         }
+    }
+    pub(crate) const fn with_doc(mut self, doc: Option<&'static str>) -> Self {
+        self.doc = doc;
+        self
     }
     /// Retain the declaring class as the native entry's hidden first argument.
     /// Public receivers still pass through ordinary constructor admission.
@@ -507,6 +522,10 @@ pub(crate) fn configure_runtime_class_methods(
             NativeCallableSpec::constructor(class_bits)
         } else {
             NativeCallableSpec::declared(method.kind, class_bits, method.name)
+        };
+        let spec = NativeCallableSpec {
+            doc: method.doc,
+            ..spec
         };
         let bits = if let Some(signature) = method.signature {
             crate::builtins::methods::builtin_func_bits_with_signature(
@@ -1104,7 +1123,7 @@ mod tests {
                     semantics: ClassSemanticPolicy::heap(true, true),
                     native_module: None,
                     layout_size: 0,
-                    instance_shape: None,
+                    native_state: None,
                     native_slots: None,
                 },
                 |_class, _dict| false,

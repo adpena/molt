@@ -111,10 +111,12 @@ source_table = "runtime/molt-ir/src/tir/runtime_names.toml"
 # continues its ordinary lookup tier. This is membership, not classification of
 # every runtime name; method tables and input decoding remain typed.
 # The special method lookup is a membership too: CPython's slot functions have
-# one rule, and the two tables name the methods that leave it.
+# one rule, and the two tables name the methods that leave it. The stream table
+# names the methods that a concrete class of _io may inherit.
 audited_defaults = [
   "runtime/molt-cpython-abi/src/slot_lookup.rs",
   "runtime/molt-runtime/src/builtins/attributes.rs",
+  "runtime/molt-runtime/src/builtins/io/base_defaults.rs",
 ]
 
 [[generator]]
@@ -508,6 +510,7 @@ outputs = [
   "runtime/molt-runtime/src/attached_exports_generated/builtins/callable.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/class_builder.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/classes.rs",
+  "runtime/molt-runtime/src/attached_exports_generated/builtins/codec_registry.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/codecs.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/codecs_ext.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/collections.rs",
@@ -556,6 +559,8 @@ outputs = [
   "runtime/molt-runtime/src/attached_exports_generated/builtins/io/write.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/io_path.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/json.rs",
+  "runtime/molt-runtime/src/attached_exports_generated/builtins/json/encoder.rs",
+  "runtime/molt-runtime/src/attached_exports_generated/builtins/json/scanner.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/lzma_wasm.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/module_table.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/modules/runpy.rs",
@@ -610,6 +615,7 @@ outputs = [
   "runtime/molt-runtime/src/attached_exports_generated/builtins/types/native_descriptors.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/types/pinned_members.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/types/source_loader.rs",
+  "runtime/molt-runtime/src/attached_exports_generated/builtins/types/template.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/types/typing.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/types/wrappers.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/types.rs",

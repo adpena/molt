@@ -1170,7 +1170,8 @@ mod capability_tests {
         assert!(exception_pending(py), "operation must raise");
         let raised = crate::molt_exception_last_attached_body(py);
         crate::molt_exception_clear_attached_body(py);
-        let kind = crate::type_name(py, obj_from_bits(raised)).to_string();
+        let kind =
+            crate::builtins::type_names::object_type_name(py, crate::TypeNameForm::TpName, raised);
         let message_bits =
             crate::builtins::exceptions::molt_exception_message_attached_body(py, raised);
         assert!(!exception_pending(py));

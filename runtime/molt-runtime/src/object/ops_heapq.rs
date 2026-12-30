@@ -5,6 +5,8 @@
 //! drop the entire block when no heapq builtins are referenced.
 
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::*;
 use molt_obj_model::MoltObject;
 use std::cmp::Ordering;
@@ -227,7 +229,7 @@ fn require_heap_list<'a, 'py>(
             BuiltinExc::TypeError,
             &format!(
                 "{argument} must be list, not {}",
-                type_name(py, obj_from_bits(bits))
+                object_type_name(py, TypeNameForm::BadArgument, bits)
             ),
         )
     })?;

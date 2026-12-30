@@ -1,5 +1,7 @@
 use super::*;
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::object::ops_sys::{HintFrame, traceback_format_exception_only_line};
 use molt_obj_model::exception_layout::{OSErrorArguments, OSErrorThird, UnicodeErrorArguments};
 
@@ -216,13 +218,36 @@ pub(crate) fn raise_os_error_errno_with_class<T: ExceptionSentinel>(
     errno: i64,
     message: &str,
 ) -> T {
+    raise_os_error_fields(_py, class_bits, errno, message, None)
+}
+
+/// `OSError(errno, message, filename)`.
+pub(crate) fn raise_os_error_with_filename<T: ExceptionSentinel>(
+    py: &PyToken<'_>,
+    errno: i64,
+    message: &str,
+    filename: Option<u64>,
+) -> T {
+    let class_bits = exception_class_bits(py, BuiltinExc::OSError);
+    raise_os_error_fields(py, class_bits, errno, message, filename)
+}
+
+fn raise_os_error_fields<T: ExceptionSentinel>(
+    _py: &PyToken<'_>,
+    class_bits: u64,
+    errno: i64,
+    message: &str,
+    filename: Option<u64>,
+) -> T {
     let errno_bits = MoltObject::from_int(errno).bits();
     let msg_ptr = alloc_string(_py, message.as_bytes());
     if msg_ptr.is_null() {
         return T::exception_sentinel();
     }
     let msg_bits = MoltObject::from_ptr(msg_ptr).bits();
-    let args_ptr = alloc_tuple(_py, &[errno_bits, msg_bits]);
+    let fields = [errno_bits, msg_bits, filename.unwrap_or_default()];
+    let fields = &fields[..2 + usize::from(filename.is_some())];
+    let args_ptr = alloc_tuple(_py, fields);
     dec_ref_bits(_py, msg_bits);
     if args_ptr.is_null() {
         return T::exception_sentinel();
@@ -250,8 +275,15 @@ pub(crate) fn raise_errno_with_class<T: ExceptionSentinel>(
 
 /// The C library's message for `errno`, which CPython's OSError carries as
 /// `strerror` (Rust's `io::Error` text appends " (os error N)").
+#[cfg(windows)]
+pub(crate) fn strerror(errno: i32) -> String {
+    unsafe { std::ffi::CStr::from_ptr(libc::strerror(errno)) }
+        .to_string_lossy()
+        .into_owned()
+}
+
 #[cfg(all(unix, not(target_arch = "wasm32")))]
-fn strerror(errno: i32) -> String {
+pub(crate) fn strerror(errno: i32) -> String {
     let mut buffer = [0 as libc::c_char; 256];
     // XSI strerror_r (the libc crate binds glibc's __xpg_strerror_r). For an
     // unknown errno it still writes the C library's "Unknown error" text and
@@ -336,12 +368,7 @@ fn unicode_error_position_arg(_py: &PyToken<'_>, bits: u64) -> Result<u64, ()> {
     {
         return Ok(bits);
     }
-    let message = crate::builtins::numbers::LazyMessage(|| {
-        format!(
-            "'{}' object cannot be interpreted as an integer",
-            type_name(_py, value)
-        )
-    });
+    let message = crate::builtins::numbers::not_an_integer(_py, bits);
     let value = crate::builtins::numbers::index_bigint_from_obj(_py, bits, message).ok_or(())?;
     let Some(value) = value.to_isize() else {
         let _ = raise_exception::<u64>(
@@ -397,7 +424,7 @@ pub(super) fn unicode_error_fields_from_args(
         {
             let msg = format!(
                 "argument 1 must be str, not {}",
-                type_name(_py, obj_from_bits(encoding_bits))
+                object_type_name(_py, TypeNameForm::BadArgument, encoding_bits)
             );
             let _ = raise_exception::<u64>(_py, BuiltinExc::TypeError, &msg);
             return Err(());
@@ -408,7 +435,7 @@ pub(super) fn unicode_error_fields_from_args(
             let object_idx = kind.object_index() + 1;
             let msg = format!(
                 "argument {object_idx} must be str, not {}",
-                type_name(_py, obj_from_bits(object_bits))
+                object_type_name(_py, TypeNameForm::BadArgument, object_bits)
             );
             let _ = raise_exception::<u64>(_py, BuiltinExc::TypeError, &msg);
             return Err(());
@@ -431,7 +458,7 @@ pub(super) fn unicode_error_fields_from_args(
             let arg_index = kind.positional_count();
             return refuse(format!(
                 "argument {arg_index} must be str, not {}",
-                type_name(_py, obj_from_bits(reason_bits))
+                object_type_name(_py, TypeNameForm::BadArgument, reason_bits)
             ));
         }
         let mut owned_object = false;
@@ -439,7 +466,7 @@ pub(super) fn unicode_error_fields_from_args(
             let not_bytes = || {
                 format!(
                     "a bytes-like object is required, not '{}'",
-                    type_name(_py, obj_from_bits(object_bits))
+                    object_type_name(_py, TypeNameForm::TpName100, object_bits)
                 )
             };
             let Some(object_ptr) = obj_from_bits(object_bits).as_ptr() else {
@@ -470,6 +497,65 @@ pub(super) fn unicode_error_fields_from_args(
     }
 }
 
+/// The instance that the `__new__` body `slot` makes, before any `__init__`.
+/// A member that the body does not fill keeps its empty value. A failed query
+/// can leave an error on a complete object, so the instance ends here: the
+/// caller gets the instance or the error.
+pub(crate) fn alloc_exception_by_new(
+    py: &PyToken<'_>,
+    slot: molt_obj_model::ExceptionNewSlot,
+    class: u64,
+    args: u64,
+) -> *mut u8 {
+    let pointer = alloc_exception_by_slot(py, slot, class, args);
+    if !pointer.is_null() && exception_pending(py) {
+        dec_ref_bits(py, MoltObject::from_ptr(pointer).bits());
+        return std::ptr::null_mut();
+    }
+    pointer
+}
+
+fn alloc_exception_by_slot(
+    py: &PyToken<'_>,
+    slot: molt_obj_model::ExceptionNewSlot,
+    class: u64,
+    args: u64,
+) -> *mut u8 {
+    use molt_obj_model::ExceptionNewStores;
+    let keeps_args = match slot.stores() {
+        ExceptionNewStores::All => return alloc_exception_from_class_bits(py, class, args),
+        ExceptionNewStores::AllUnlessPythonInit => match init_reads_call(py, class) {
+            Ok(false) => return alloc_exception_from_class_bits(py, class, args),
+            Ok(true) => false,
+            Err(()) => return std::ptr::null_mut(),
+        },
+        ExceptionNewStores::Args => true,
+        ExceptionNewStores::ArgsOfSubclass => {
+            !obj_from_bits(class).as_ptr().is_some_and(|class| unsafe {
+                crate::object::class_storage::class_builtin_exception_kind(class)
+                    .is_some_and(|kind| kind.spec().declared_new_slot() == Some(slot))
+            })
+        }
+    };
+    let args = if keeps_args {
+        exception_normalize_args(py, args)
+    } else {
+        let empty = alloc_tuple(py, &[]);
+        if empty.is_null() {
+            return empty;
+        }
+        MoltObject::from_ptr(empty).bits()
+    };
+    if exception_pending(py) || obj_from_bits(args).is_none() {
+        return std::ptr::null_mut();
+    }
+    let missing = exception_field_missing_bits();
+    let pointer = alloc_exception_obj(py, class, missing, args, MoltObject::none().bits());
+    dec_ref_bits(py, args);
+    pointer
+}
+
+/// The instance after `__new__` and the builtin `__init__`, in one step.
 pub(crate) fn alloc_exception_from_class_bits(
     _py: &PyToken<'_>,
     class_bits: u64,

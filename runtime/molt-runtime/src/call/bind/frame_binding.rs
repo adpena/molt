@@ -255,7 +255,10 @@ pub(super) unsafe fn function_binding_meta(
 /// Read current positional defaults without retaining a second derived fact.
 /// Missing/None and an empty tuple have count zero; malformed metadata has no
 /// count and must be admitted by the full binder for its existing diagnostic.
-unsafe fn positional_default_count(py: &PyToken<'_>, func_ptr: *mut u8) -> Option<usize> {
+pub(super) unsafe fn positional_default_count(
+    py: &PyToken<'_>,
+    func_ptr: *mut u8,
+) -> Option<usize> {
     unsafe {
         let defaults = obj_from_bits(function_binding_meta(
             py,
@@ -322,6 +325,10 @@ pub(super) unsafe fn function_binding_shape(
         // write that refreshes the binder flag.
         full_binder |= !kwdefaults.is_none();
         full_binder |= positional_default_count(py, func_ptr).is_none();
+        // Only the binder admits the class that a native `__new__` receives.
+        full_binder |=
+            crate::builtins::functions::native_callable::admitted_constructor(py, func_ptr)
+                .is_some();
         FunctionBindingShape { full_binder }
     }
 }
@@ -416,6 +423,7 @@ pub(super) unsafe fn call_function_with_arguments(
             _py,
             func_ptr,
             args.positional().first().copied(),
+            args.receiver_origin,
         ) {
             return MoltObject::none().bits();
         }
@@ -629,12 +637,62 @@ unsafe fn native_parser_name(py: &PyToken<'_>, function: *mut u8) -> String {
     if let Some(name) = forwarded {
         return name.to_owned();
     }
+    if let Some(label) = unsafe {
+        crate::builtins::functions::native_callable::constructor_parser_name(py, function)
+    } {
+        return label;
+    }
     let name = unsafe {
         crate::object::function_metadata::FunctionMetadataField::Name
             .load(function)
             .unwrap_or_else(|| function_name_bits(py, function))
     };
     string_obj_to_owned(obj_from_bits(name)).unwrap_or_else(|| "function".to_string())
+}
+
+/// The refusal of a `tp_new` or `tp_init` whose named parameters Argument Clinic
+/// parses: it names the class and does not count the receiver. The binder above
+/// found the error; this binds the call again, in the order of getargs.c, for
+/// the text alone. `None` is another callable, or a call that its own rule for
+/// the Python-visible signature must refuse.
+#[cold]
+unsafe fn clinic_refusal(
+    py: &PyToken<'_>,
+    function: *mut u8,
+    parameters: &[u64],
+    positional_only: usize,
+    call: &super::arguments::CallArguments<'_, '_>,
+) -> Option<u64> {
+    use crate::builtins::functions::native_callable::constructor_parser_name;
+    use crate::builtins::native_arguments::{NativeKeywords, bind_named_slots};
+    unsafe {
+        let label = constructor_parser_name(py, function)?;
+        if positional_only >= parameters.len() || matches!(call.admission(), Admission::Move) {
+            return None;
+        }
+        let given = call.positional().get(1..)?;
+        let required = parameters
+            .len()
+            .checked_sub(positional_default_count(py, function)? + 1)?;
+        let empty = crate::dynamic_attr_name_bits(py, b"")?;
+        let _empty = obj_from_bits(empty)
+            .as_ptr()
+            .map(|pointer| PtrDropGuard::preserving(py, pointer));
+        let mut names = parameters[1..].to_vec();
+        names[..positional_only.saturating_sub(1)].fill(empty);
+        let mut keywords = Vec::new();
+        let mut values = Vec::new();
+        for index in 0..call.keyword_len() {
+            let (name, value) = call.keyword_entry(index);
+            keywords.push(name);
+            values.push(value);
+        }
+        let slots = vec![None; names.len()];
+        let keywords = NativeKeywords::vector(&keywords, &values);
+        let bound = bind_named_slots(py, &label, given, keywords, &names, required, slots);
+        drop(bound);
+        exception_pending(py).then(|| MoltObject::none().bits())
+    }
 }
 
 /// Bind using the same metadata, defaults, keyword matching and owner ordering
@@ -852,6 +910,11 @@ unsafe fn bind_python_frame<'a, 'py>(
             }
             if let Some(slot) = matched {
                 if binding.slots[slot].is_some() {
+                    if let Some(refusal) =
+                        clinic_refusal(_py, func_ptr, &arg_names, posonly, &binding.arguments)
+                    {
+                        return Err(refusal);
+                    }
                     if native && slot < supplied {
                         let name = crate::format_obj_str(_py, obj_from_bits(arg_names[slot]));
                         return Err(raise_exception::<_>(
@@ -897,6 +960,11 @@ unsafe fn bind_python_frame<'a, 'py>(
                     dec_ref_bits(_py, binding.arguments.take_keyword(index));
                 }
             } else if native {
+                if let Some(refusal) =
+                    clinic_refusal(_py, func_ptr, &arg_names, posonly, &binding.arguments)
+                {
+                    return Err(refusal);
+                }
                 let parameters: Vec<u64> = arg_names
                     .iter()
                     .skip(posonly)
@@ -1062,6 +1130,11 @@ unsafe fn bind_python_frame<'a, 'py>(
                 .filter(|&index| binding.slots[layout.keyword_only_slot(index)].is_some())
                 .count();
             drop(defaults_pin);
+            if let Some(refusal) =
+                clinic_refusal(_py, func_ptr, &arg_names, posonly, &binding.arguments)
+            {
+                return Err(refusal);
+            }
             let function = function_name_bits(_py, func_ptr);
             let function = string_obj_to_owned(obj_from_bits(function))
                 .unwrap_or_else(|| "function".to_string());
@@ -1109,6 +1182,11 @@ unsafe fn bind_python_frame<'a, 'py>(
                     .slots
                     .set_borrowed(idx, defaults[defaults_offset + idx - default_start]);
                 continue;
+            }
+            if let Some(refusal) =
+                clinic_refusal(_py, func_ptr, &arg_names, posonly, &binding.arguments)
+            {
+                return Err(refusal);
             }
             let name = string_obj_to_owned(obj_from_bits(arg_names[idx]))
                 .unwrap_or_else(|| "?".to_string());

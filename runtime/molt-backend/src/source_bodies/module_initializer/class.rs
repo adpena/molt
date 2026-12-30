@@ -1,14 +1,16 @@
-//! Ordered class statements using the live namespace and existing frame protocol.
+//! Ordered class statements, and the scopes that run inside an enclosing
+//! activation under a frame of their own: class bodies and type parameters.
 
 use super::{
     BodyRefusal, CodeSite, Emitter, FrameLocations, Lowered, ModuleCallableDeclarations,
-    ModuleInitializerInput, Operand, SourceOp, location_marker,
+    ModuleInitializerInput, Operand, SourceOp, TypeBinding, location_marker,
 };
 use crate::source_bodies::ClassBinding;
 use crate::source_bodies::ClassNamespace;
 use molt_discovery::closed_world::program::{ClassStatementPlan, ProgramSource};
-use molt_discovery::closed_world::scope::{ScopeId, Storage};
+use molt_discovery::closed_world::scope::{CodeNameLayout, ScopeId, Storage};
 use molt_discovery::pinned_class::{MemberSource, PinnedClass};
+use molt_discovery::symtable::{BindingId, FrameHome, FrameId, SymbolTable};
 use molt_discovery::{Node, NodeId, Position};
 use molt_ir::compiled_declaration::{CodeExecutionKind, CompiledDeclaration};
 use molt_ir::runtime_fn_generated::RuntimeFn;
@@ -21,15 +23,66 @@ pub(in crate::source_bodies) struct NamespaceDeclarations {
     pub(in crate::source_bodies) entered: crate::source_bodies::recovery::Entered,
     pub(in crate::source_bodies) refusals: Vec<crate::source_bodies::RefusalSite>,
     pub(super) functions: Vec<FunctionIR>,
-    pub(super) regions: Vec<ClassRegion>,
+    pub(super) regions: Vec<FrameRegion>,
     pub(super) published: ModuleCallableDeclarations,
     pub(super) entry: Option<super::EntryOrigins>,
 }
 
-pub(super) struct ClassRegion {
+/// The operations that run in one inline frame, and where its code object
+/// takes its location table.
+pub(super) struct FrameRegion {
     body: Range<usize>,
     table_op: usize,
     first_line: i64,
+}
+
+/// What a statement evaluates in the scope of its type parameters. A statement
+/// without them has no such scope, and nothing here.
+#[derive(Default)]
+pub(super) struct TypeScope {
+    pub(super) parameters: Vec<TypeBinding>,
+    generic: Option<GenericClass>,
+}
+
+/// What the frame of a type parameter scope holds: one value for each code
+/// slot, and the tuple that published them.
+pub(in crate::source_bodies) struct TypeSlots {
+    frame: FrameId,
+    variables: Vec<Option<FrameHome>>,
+    values: Vec<String>,
+    published: String,
+}
+
+/// The scope's slots before an inlined comprehension took some of them.
+pub(in crate::source_bodies) struct ShadowedTypeSlots {
+    prior: TypeSlots,
+    failed: i64,
+    outer: i64,
+}
+
+impl TypeSlots {
+    fn slot(&self, symbols: &SymbolTable, key: BindingId) -> Option<usize> {
+        let home = symbols.home(self.frame, key)?;
+        self.variables
+            .iter()
+            .position(|variable| *variable == Some(home))
+    }
+
+    pub(in crate::source_bodies) fn cell(
+        &self,
+        symbols: &SymbolTable,
+        key: BindingId,
+    ) -> Option<String> {
+        self.slot(symbols, key)
+            .map(|slot| self.values[slot].clone())
+    }
+}
+
+/// The cells of the locals that CPython binds in the type parameter scope of
+/// a class, `.generic_base` and `.type_params`.
+struct GenericClass {
+    base: String,
+    parameters: String,
 }
 
 /// The statements that the Python class body supplies. The runtime class
@@ -59,21 +112,17 @@ impl<'t> Emitter<'t> {
         let ClassStatementPlan {
             source: class_key,
             owner,
-            scope,
             enclosing,
             name,
-            qualname,
             binding,
             binding_storage,
-            bases,
             keywords,
-            statements: body,
             decorators: decorator_list,
             parameters,
             first_line,
-            code: layout,
-            static_attributes,
+            ..
         } = plan;
+        let layout = &plan.code;
         if !self.declaration_binding_valid(enclosing, binding_storage) {
             return Err(BodyRefusal::BindingStorage);
         }
@@ -103,10 +152,12 @@ impl<'t> Emitter<'t> {
             varkw: false,
             future_annotations: source.future_annotations(),
             module_scope: false,
+            type_parameters: false,
+            nested: false,
             method: false,
             has_docstring: false,
             name,
-            qualname: &qualname,
+            qualname: &plan.qualname,
             filename: input.filename,
             doc: None,
             varnames: &layout.variables,
@@ -120,47 +171,46 @@ impl<'t> Emitter<'t> {
         for &decorator in decorator_list {
             decorators.push((self.expression(decorator)?.name, tree.position(decorator)));
         }
-        let params = self.type_parameters(parameters, position)?;
+        let mut class = self.in_type_scope(id, parameters, &[], position, |emit, scope| {
+            emit.class_value(source, pinned, &plan, symbol, declaration, scope, position)
+        })?;
+        for (decorator, position) in decorators.into_iter().rev() {
+            class = self.emit_value(OpKind::CallFunc, [decorator, class], position);
+        }
+        self.store_declaration(id, binding, class, position)
+    }
+
+    /// Build the class: its bases and keywords, its body in the prepared
+    /// namespace, and the metaclass call. All of it runs in the scope of the
+    /// class's type parameters when it has any.
+    #[allow(clippy::too_many_arguments, reason = "one statement's settled plan")]
+    fn class_value(
+        &mut self,
+        source: &'t ProgramSource,
+        pinned: Option<&PinnedClass>,
+        plan: &ClassStatementPlan<'t>,
+        symbol: &str,
+        declaration: Vec<u8>,
+        type_scope: &TypeScope,
+        position: Position,
+    ) -> Lowered<String> {
+        let tree = self.tree;
+        let ClassStatementPlan {
+            owner,
+            scope,
+            name,
+            bases,
+            keywords,
+            statements: body,
+            first_line,
+            static_attributes,
+            ..
+        } = *plan;
+        let layout = &plan.code;
+        let qualname = plan.qualname.as_ref();
         let scope_start = self.type_names.len();
-        self.type_names.extend_from_slice(&params);
-        let generic = if params.is_empty() {
-            None
-        } else {
-            // The class cell carries the original parameters. Generic receives
-            // an Unpack subscription for each variadic one (typevarobject.c).
-            let entries = params.iter().map(|p| p.value.clone()).collect::<Vec<_>>();
-            let tuple = self.emit_value(OpKind::TupleNew, entries, Some(position));
-            let generic = self.syntax_member(
-                molt_discovery::catalog_generated::SyntaxMember::Generic,
-                Some(position),
-            );
-            let arguments = if params.iter().any(|param| param.variadic) {
-                let unpack = self.syntax_member(
-                    molt_discovery::catalog_generated::SyntaxMember::Unpack,
-                    Some(position),
-                );
-                let entries = params
-                    .iter()
-                    .map(|param| {
-                        if param.variadic {
-                            self.emit_value(
-                                OpKind::Index,
-                                [unpack.clone(), param.value.clone()],
-                                Some(position),
-                            )
-                        } else {
-                            param.value.clone()
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                self.emit_value(OpKind::TupleNew, entries, Some(position))
-            } else {
-                tuple.clone()
-            };
-            let base = self.emit_value(OpKind::Index, [generic, arguments], Some(position));
-            let cell = self.runtime_call(RuntimeFn::CellNew, [tuple.clone()], Some(position));
-            Some((base, tuple, cell))
-        };
+        self.type_names.extend_from_slice(&type_scope.parameters);
+        let generic = type_scope.generic.as_ref();
         self.runtime_call(RuntimeFn::ClassBuilderCheck, [], Some(position));
         let globals = self.runtime_call(RuntimeFn::GlobalsBuiltin, [], Some(position));
         // MAKE_FUNCTION captures builtins before any base or metaclass expression.
@@ -175,7 +225,7 @@ impl<'t> Emitter<'t> {
             .sequence_display(
                 OpKind::TupleNew,
                 bases,
-                generic.as_ref().map(|(base, _, _)| base.clone()),
+                generic.map(|generic| generic.base.clone()),
                 Some(position),
             )?
             .name;
@@ -215,7 +265,7 @@ impl<'t> Emitter<'t> {
         let (code, table_op) = self.namespace_code(symbol, declaration, Some(position));
         let mut bind = OpIR::new(OpKind::CodeSlotSet);
         bind.args = Some(vec![code.clone(), globals.clone()]);
-        bind.s_value = Some((*symbol).to_owned());
+        bind.s_value = Some(symbol.to_owned());
         self.effect(bind, Some(position));
         let name_value = self.string(name);
         let prepared = self.runtime_call(
@@ -254,8 +304,8 @@ impl<'t> Emitter<'t> {
         let mut inherited = Vec::with_capacity(layout.freevars.len());
         for &(key, _) in &layout.captures {
             let cell = if Some(key) == layout.frame.type_tuple {
-                generic.as_ref().map(|(_, _, cell)| cell.clone())
-            } else if let Some(parameter) = params.iter().find(|p| p.key == key) {
+                generic.map(|generic| generic.parameters.clone())
+            } else if let Some(parameter) = type_scope.parameters.iter().find(|p| p.key == key) {
                 Some(parameter.cell.clone())
             } else {
                 self.capture_cell(key, Some(position))
@@ -288,6 +338,7 @@ impl<'t> Emitter<'t> {
         }
         let enclosing_callable = self.callable_scope.take();
         let enclosing_task = self.stateful.take();
+        let enclosing_slots = self.type_slots.take();
         let enclosing_regions = std::mem::take(&mut self.regions);
         let enclosing_module = self.module.replace(module.clone());
         let prior_mapping = std::mem::replace(
@@ -314,7 +365,7 @@ impl<'t> Emitter<'t> {
                 module_name.name,
                 Some(position),
             );
-            let qualified_name = self.string(&qualname);
+            let qualified_name = self.string(qualname);
             self.store_mapping_entry(
                 namespace.clone(),
                 molt_codegen_abi::NameId::DunderQualname.as_str(),
@@ -331,11 +382,16 @@ impl<'t> Emitter<'t> {
                     Some(position),
                 );
             }
-            if let Some((_, tuple, _)) = generic {
+            if let Some(generic) = generic {
+                let parameters = self.runtime_call(
+                    RuntimeFn::CellGet,
+                    [generic.parameters.clone()],
+                    Some(position),
+                );
                 self.store_mapping_entry(
                     namespace.clone(),
                     molt_discovery::catalog_generated::TYPE_PARAMETERS,
-                    tuple,
+                    parameters,
                     Some(position),
                 );
             }
@@ -368,7 +424,7 @@ impl<'t> Emitter<'t> {
             }
             if !layout.deferred_annotations.is_empty() {
                 let evaluator =
-                    self.namespace_annotation_function(owner, Some(&qualname), &layout)?;
+                    self.namespace_annotation_function(owner, Some(qualname), layout)?;
                 self.store_mapping_entry(
                     namespace.clone(),
                     molt_discovery::symtable::CLASS_ANNOTATE,
@@ -412,6 +468,7 @@ impl<'t> Emitter<'t> {
         self.module = enclosing_module;
         self.callable_scope = enclosing_callable;
         self.stateful = enclosing_task;
+        self.type_slots = enclosing_slots;
         self.regions = enclosing_regions;
         let end = self.ops.len();
         self.current_line = Some(position.line);
@@ -424,7 +481,7 @@ impl<'t> Emitter<'t> {
         self.class_label(OpKind::Jump, outer_failure, true);
         self.class_label(OpKind::Label, done, false);
 
-        let mut class = if let Some(pinned) = pinned {
+        let class = if let Some(pinned) = pinned {
             let entry =
                 RuntimeFn::from_callable_key(pinned.class.key()).ok_or(BodyRefusal::CallBinding)?;
             let class = self.runtime_call(entry, [], Some(position));
@@ -447,21 +504,277 @@ impl<'t> Emitter<'t> {
                 Some(position),
             );
         }
-        for (decorator, position) in decorators.into_iter().rev() {
-            class = self.emit_value(OpKind::CallFunc, [decorator, class], position);
-        }
-        self.store_declaration(id, binding, class, position)?;
         self.namespace
             .as_mut()
             .ok_or(BodyRefusal::MissingActivation)?
             .declarations
             .regions
-            .push(ClassRegion {
+            .push(FrameRegion {
                 body: start..end,
                 table_op,
                 first_line: i64::from(first_line),
             });
-        Ok(())
+        Ok(class)
+    }
+
+    /// Run `emit` in the scope that CPython compiles around a statement with
+    /// type parameters. `passed` are the default values that a function hands
+    /// to it. The scope is an inline region with its own frame, as a class
+    /// body is. That frame's homes share the cells of its locals.
+    pub(super) fn in_type_scope<T>(
+        &mut self,
+        owner: NodeId,
+        parameters: &[NodeId],
+        passed: &[String],
+        position: Position,
+        emit: impl FnOnce(&mut Self, &TypeScope) -> Lowered<T>,
+    ) -> Lowered<T> {
+        if parameters.is_empty() {
+            return emit(self, &TypeScope::default());
+        }
+        let source = self.source;
+        let pos = Some(position);
+        let plan = source
+            .type_parameter_scope(owner)
+            .ok_or(BodyRefusal::TypeParameterLayout)?;
+        let (input, own) = {
+            let context = self
+                .namespace
+                .as_ref()
+                .ok_or(BodyRefusal::MissingActivation)?;
+            (context.input, context.input.symbol)
+        };
+        let symbol = *input
+            .code_symbols
+            .get(&CodeSite::TypeParameters(self.tree.source_key(owner)))
+            .filter(|symbol| !symbol.is_empty() && **symbol != own)
+            .ok_or(BodyRefusal::MissingSymbol)?;
+        let layout = &plan.code;
+        let name = format!("<generic parameters of {}>", plan.name);
+        let declaration = CompiledDeclaration {
+            first_line: plan.first_line,
+            posonly: 0,
+            positional: u32::try_from(passed.len()).map_err(|_| BodyRefusal::ParameterLayout)?,
+            keyword_only: 0,
+            execution: CodeExecutionKind::Direct,
+            vararg: false,
+            varkw: false,
+            future_annotations: source.future_annotations(),
+            module_scope: false,
+            type_parameters: true,
+            nested: source
+                .lexical_scopes()
+                .symbols()
+                .nested_code(layout.frame.id()),
+            method: false,
+            has_docstring: false,
+            name: &name,
+            qualname: &self.type_qualname(&name)?,
+            filename: input.filename,
+            doc: None,
+            varnames: &layout.variables,
+            code_names: &layout.names,
+            freevars: &layout.freevars,
+            cellvars: &layout.cellvars,
+        }
+        .encode()
+        .map_err(|_| BodyRefusal::CodeEncoding)?;
+        let globals = self.runtime_call(RuntimeFn::GlobalsBuiltin, [], pos);
+        let builtins = self.runtime_call(RuntimeFn::ClassBodyBuiltins, [globals.clone()], pos);
+        let (code, table_op) = self.namespace_code(symbol, declaration, pos);
+        let mut bind = OpIR::new(OpKind::CodeSlotSet);
+        bind.args = Some(vec![code.clone(), globals.clone()]);
+        bind.s_value = Some(symbol.to_owned());
+        self.effect(bind, pos);
+        // One landing, as for a class body: it exits only this scope.
+        let cleanup = self.label();
+        let done = self.label();
+        let outer_failure = std::mem::replace(&mut self.exception_label, cleanup);
+        self.runtime_call(
+            RuntimeFn::ClassFrameEnter,
+            [code.clone(), globals, builtins],
+            pos,
+        );
+        let start = self.ops.len();
+        let enclosing = self.type_slots.take();
+        let result = self
+            .bind_type_scope(owner, parameters, passed, layout, position)
+            .and_then(|scope| emit(self, &scope));
+        self.type_slots = enclosing;
+        let end = self.ops.len();
+        self.current_line = Some(position.line);
+        self.exception_label = outer_failure;
+        let result = result?;
+        self.exit_class_frame(&code);
+        self.class_label(OpKind::Jump, done, false);
+        self.class_label(OpKind::Label, cleanup, true);
+        self.exit_class_frame(&code);
+        self.class_label(OpKind::Jump, outer_failure, true);
+        self.class_label(OpKind::Label, done, false);
+        self.namespace
+            .as_mut()
+            .ok_or(BodyRefusal::MissingActivation)?
+            .declarations
+            .regions
+            .push(FrameRegion {
+                body: start..end,
+                table_op,
+                first_line: i64::from(plan.first_line),
+            });
+        Ok(result)
+    }
+
+    /// Create the parameters, and give the entered frame its locals before
+    /// any expression of the statement can observe them.
+    fn bind_type_scope(
+        &mut self,
+        owner: NodeId,
+        parameters: &[NodeId],
+        passed: &[String],
+        layout: &CodeNameLayout<'_>,
+        position: Position,
+    ) -> Lowered<TypeScope> {
+        let pos = Some(position);
+        let parameters = self.type_parameters(parameters, position)?;
+        let generic = if matches!(self.tree.node(owner), Node::ClassDef { .. }) {
+            let entries = parameters
+                .iter()
+                .map(|p| p.value.clone())
+                .collect::<Vec<_>>();
+            let tuple = self.emit_value(OpKind::TupleNew, entries, pos);
+            let parameters = self.runtime_call(RuntimeFn::CellNew, [tuple.clone()], pos);
+            let base = self.runtime_call(RuntimeFn::GenericBase, [tuple], pos);
+            let base = self.runtime_call(RuntimeFn::CellNew, [base], pos);
+            Some(GenericClass { base, parameters })
+        } else {
+            None
+        };
+        // One value for each code slot: the locals, the cells that no local
+        // shares, and the free variables. A local that the statement reads
+        // again passes its cell. An iteration target is unbound.
+        let missing = self.value(OpIR::new(OpKind::Missing), None).name;
+        let find = |key| parameters.iter().find(|p| p.key == key);
+        let mut values = Vec::new();
+        for (index, (&key, &name)) in layout
+            .frame
+            .variables
+            .iter()
+            .zip(&layout.variables)
+            .enumerate()
+        {
+            values.push(match (passed.get(index), &generic, find(key)) {
+                (Some(value), ..) => value.clone(),
+                (None, _, Some(parameter)) => parameter.cell.clone(),
+                (None, Some(generic), None) if name == molt_discovery::symtable::GENERIC_BASE => {
+                    generic.base.clone()
+                }
+                _ => missing.clone(),
+            });
+        }
+        for (&key, name) in layout.frame.cells.iter().zip(&layout.cellvars) {
+            if layout.variables.contains(name) {
+                continue;
+            }
+            values.push(match (&generic, find(key)) {
+                (_, Some(parameter)) => parameter.cell.clone(),
+                (Some(generic), None) if Some(key) == layout.frame.type_tuple => {
+                    generic.parameters.clone()
+                }
+                _ => return Err(BodyRefusal::MissingCell),
+            });
+        }
+        for &(key, _) in &layout.captures {
+            values.push(
+                self.capture_cell(key, pos)
+                    .ok_or(BodyRefusal::MissingCell)?,
+            );
+        }
+        let published = self.emit_value(OpKind::TupleNew, values.clone(), pos);
+        self.runtime_call(RuntimeFn::FrameClassLocalsSet, [published.clone()], pos);
+        let symbols = self.source.lexical_scopes().symbols();
+        let frame = layout.frame.id();
+        self.type_slots = Some(TypeSlots {
+            frame,
+            variables: layout
+                .frame
+                .variables
+                .iter()
+                .map(|&key| symbols.home(frame, key))
+                .collect(),
+            values,
+            published,
+        });
+        Ok(TypeScope {
+            parameters,
+            generic,
+        })
+    }
+
+    /// PEP 709 in a type parameter scope: the iteration targets take their
+    /// slots in the scope's frame, each in a fresh cell for this evaluation.
+    pub(in crate::source_bodies) fn shadow_type_slots(
+        &mut self,
+        targets: impl Iterator<Item = BindingId>,
+        position: Position,
+    ) -> Option<ShadowedTypeSlots> {
+        let pos = Some(position);
+        let symbols = self.source.lexical_scopes().symbols();
+        let current = self.type_slots.as_ref()?;
+        let targets: Vec<usize> = targets
+            .filter_map(|key| current.slot(symbols, key))
+            .collect();
+        if targets.is_empty() {
+            return None;
+        }
+        let frame = current.frame;
+        let variables = current.variables.clone();
+        let mut values = current.values.clone();
+        for slot in targets {
+            let missing = self.value(OpIR::new(OpKind::Missing), None).name;
+            values[slot] = self.runtime_call(RuntimeFn::CellNew, [missing], pos);
+        }
+        let published = self.emit_value(OpKind::TupleNew, values.clone(), pos);
+        let failed = self.label();
+        let outer = std::mem::replace(&mut self.exception_label, failed);
+        self.runtime_call(RuntimeFn::FrameClassLocalsSet, [published.clone()], pos);
+        let prior = self.type_slots.replace(TypeSlots {
+            frame,
+            variables,
+            values,
+            published,
+        })?;
+        Some(ShadowedTypeSlots {
+            prior,
+            failed,
+            outer,
+        })
+    }
+
+    /// Give the slots back on the normal path and on the unwind path.
+    pub(in crate::source_bodies) fn restore_type_slots(
+        &mut self,
+        shadowed: ShadowedTypeSlots,
+        position: Position,
+    ) {
+        let ShadowedTypeSlots {
+            prior,
+            failed,
+            outer,
+        } = shadowed;
+        let pos = Some(position);
+        self.exception_label = outer;
+        let done = self.label();
+        self.runtime_call(
+            RuntimeFn::FrameClassLocalsSet,
+            [prior.published.clone()],
+            pos,
+        );
+        self.class_label(OpKind::Jump, done, false);
+        self.class_label(OpKind::Label, failed, true);
+        self.unwind_call(RuntimeFn::FrameClassLocalsSet, &prior.published);
+        self.class_label(OpKind::Jump, outer, true);
+        self.class_label(OpKind::Label, done, false);
+        self.type_slots = Some(prior);
     }
 
     pub(super) fn declaration_binding_valid(&self, enclosing: ScopeId, storage: Storage) -> bool {
@@ -499,9 +812,14 @@ impl<'t> Emitter<'t> {
         self.write_place(super::super::Place::Name(name, site), value, pos)
     }
     fn exit_class_frame(&mut self, code: &str) {
+        self.unwind_call(RuntimeFn::ClassFrameExit, code);
+    }
+
+    /// A call that keeps a pending exception, and has no edge of its own.
+    fn unwind_call(&mut self, entry: RuntimeFn, argument: &str) {
         let mut call = OpIR::new(OpKind::Call);
-        call.s_value = Some(RuntimeFn::ClassFrameExit.symbol().to_owned());
-        call.args = Some(vec![code.to_owned()]);
+        call.s_value = Some(entry.symbol().to_owned());
+        call.args = Some(vec![argument.to_owned()]);
         call.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
         self.push(call, None);
     }
@@ -600,9 +918,9 @@ impl<'t> Emitter<'t> {
 
 /// Inline class sites partition one activation's operations into contiguous
 /// visible frame spans. A child frame contributes no positions to its parent.
-fn frame_spans(regions: &[ClassRegion], count: usize) -> Vec<(usize, Range<usize>)> {
+fn frame_spans(regions: &[FrameRegion], count: usize) -> Vec<(usize, Range<usize>)> {
     let mut incoming = regions.iter().enumerate().peekable();
-    let mut active: Vec<(usize, &ClassRegion)> = Vec::new();
+    let mut active: Vec<(usize, &FrameRegion)> = Vec::new();
     let mut spans = Vec::with_capacity(regions.len() * 2 + 1);
     let mut start = 0;
     while start < count {
@@ -634,7 +952,7 @@ fn frame_spans(regions: &[ClassRegion], count: usize) -> Vec<(usize, Range<usize
 
 pub(super) fn publish_locations<T>(
     mut rows: Vec<SourceOp>,
-    mut regions: Vec<ClassRegion>,
+    mut regions: Vec<FrameRegion>,
     publish: impl FnOnce(&mut [SourceOp], &FrameLocations) -> T,
 ) -> (Vec<OpIR>, T) {
     regions.sort_unstable_by_key(|class| (class.body.start, std::cmp::Reverse(class.body.end)));
@@ -699,7 +1017,7 @@ mod tests {
 
     #[test]
     fn nested_regions_keep_each_class_code_table_local_to_its_own_body() {
-        let region = |body, table_op| ClassRegion {
+        let region = |body, table_op| FrameRegion {
             body,
             table_op,
             first_line: i64::try_from(table_op).unwrap(),

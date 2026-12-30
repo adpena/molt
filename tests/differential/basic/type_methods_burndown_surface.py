@@ -107,6 +107,48 @@ print("bytearray_remove", ba)
 if sys.version_info >= (3, 14):
     ba.resize(5)
     print("bytearray_resize", ba)
+if sys.version_info >= (3, 15):
+
+    class Count:
+        def __init__(self, value, clears=None):
+            self.value = value
+            self.clears = clears
+
+        def __index__(self):
+            if self.clears is not None:
+                self.clears.clear()
+            return self.value
+
+    class SubBytearray(bytearray):
+        pass
+
+    def take(source, *args):
+        try:
+            taken = source.take_bytes(*args)
+            print("bytearray_take_bytes", type(taken).__name__, taken, source)
+        except (BufferError, IndexError, TypeError) as error:
+            print("bytearray_take_bytes", type(error).__name__, error, source)
+
+    for args in (
+        *[(), (None,), (0,), (2,), (5,), (6,), (-1,), (-5,), (-6,), (True,)],
+        *[(Count(3),), (Count(10**30),), (1.5,), ("a",), (10**30,), (-(10**30),)],
+    ):
+        take(bytearray(b"abcde"), *args)
+        take(SubBytearray(b"abcde"), *args)
+    # The size is read after `__index__`, and a live view is checked last.
+    shrinks = bytearray(b"abcde")
+    take(shrinks, Count(3, shrinks))
+    viewed = bytearray(b"abc")
+    with memoryview(viewed):
+        for args in ((), (0,), (9,)):
+            take(viewed, *args)
+    take(viewed, 1)
+    viewed += b"xy"
+    print("bytearray_take_bytes", viewed, len(viewed), bytearray().take_bytes())
+    try:
+        viewed.take_bytes(n=1)
+    except TypeError as error:
+        print("bytearray_take_bytes", error)
 ba.reverse()
 print("bytearray_reverse", ba)
 print(

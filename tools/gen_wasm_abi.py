@@ -56,6 +56,7 @@ from tools.wasm_abi_gen.object_layout import (  # noqa: E402
     render_python_generator_control,
     render_python_registry_policy,
     render_rust_builtin_type_tags,
+    render_rust_type_parameter_kinds,
     render_rust_cell_storage,
     render_rust_dictionary_storage,
     render_rust_class_storage,
@@ -2488,6 +2489,8 @@ def render_outputs(data: dict) -> dict[Path, str]:
         + render_rust_class_layout_policy(data)
         + "\n"
         + render_rust_builtin_type_tags(data)
+        + "\n"
+        + render_rust_type_parameter_kinds(data)
         + "\n"
         + render_rust_method_site_storage(data)
         + "\n"

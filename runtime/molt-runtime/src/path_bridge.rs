@@ -383,22 +383,6 @@ pub extern "C" fn __molt_path_path_result(
     }
 }
 
-#[unsafe(export_name = molt_codegen_abi::attached_symbol!("__molt_path_type_name"))]
-pub extern "C" fn __molt_path_type_name(
-    __molt_context: u64,
-    bits: u64,
-    out_ptr: *mut *const u8,
-    out_len: *mut usize,
-) -> i32 {
-    {
-        let _py = unsafe { crate::PyToken::from_attached_context(__molt_context) };
-        let obj = obj_from_bits(bits);
-        let name = crate::object::ops::type_name(_py, obj);
-        let bytes = name.into_owned().into_bytes().into_boxed_slice();
-        unsafe { crate::resource::bridge_buffer::export_u8_box(bytes, out_ptr, out_len) }
-    }
-}
-
 /// Return the canonical owned Python path, preserving str/bytes identity.
 #[unsafe(export_name = molt_codegen_abi::attached_symbol!("__molt_path_fspath_bits"))]
 pub extern "C" fn __molt_path_fspath_bits(__molt_context: u64, bits: u64) -> u64 {
@@ -750,6 +734,34 @@ mod path_transport_tests {
             });
             assert!(!exception_pending(py));
         });
+    }
+}
+
+#[unsafe(export_name = molt_codegen_abi::attached_symbol!("__molt_path_dir_fd"))]
+pub unsafe extern "C" fn __molt_path_dir_fd(__molt_context: u64, bits: u64, out: *mut i32) -> i32 {
+    let py = unsafe { crate::PyToken::from_attached_context(__molt_context) };
+    let Some(value) = crate::builtins::numbers::dir_fd_from_obj(py, bits) else {
+        return 0;
+    };
+    unsafe { *out = value };
+    1
+}
+
+/// 1 with the descriptor in `out`, 2 for a path, 0 with an exception pending.
+#[unsafe(export_name = molt_codegen_abi::attached_symbol!("__molt_path_descriptor"))]
+pub unsafe extern "C" fn __molt_path_descriptor(
+    __molt_context: u64,
+    bits: u64,
+    out: *mut i32,
+) -> i32 {
+    let py = unsafe { crate::PyToken::from_attached_context(__molt_context) };
+    match crate::builtins::numbers::descriptor_of_path_argument(py, bits) {
+        Ok(Some(value)) => {
+            unsafe { *out = value };
+            1
+        }
+        Ok(None) => 2,
+        Err(()) => 0,
     }
 }
 

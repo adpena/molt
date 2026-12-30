@@ -1,6 +1,8 @@
 use crate::BuiltinExc;
 use crate::PyToken;
+use crate::TypeNameForm;
 use crate::audit::{AuditArgs, audit_capability_decision};
+use crate::builtins::type_names::object_type_name;
 #[cfg(test)]
 use crate::format_exception_with_traceback;
 #[cfg(target_arch = "wasm32")]
@@ -37,7 +39,7 @@ use crate::{
     molt_exception_kind_attached_body, molt_getattr_builtin_attached_body,
     molt_int_from_obj_attached_body, molt_is_callable_attached_body, obj_from_bits, object_type_id,
     ptr_from_bits, raise_exception, runtime_state, set_add_in_place, string_bytes, string_len,
-    string_obj_to_owned, type_name, type_of_bits,
+    string_obj_to_owned, type_of_bits,
 };
 
 mod execution;
@@ -147,7 +149,7 @@ fn trace_bad_module_name_arg(_py: &PyToken<'_>, where_: &str, bits: u64) {
         return;
     }
     let obj = obj_from_bits(bits);
-    let type_name = type_name(_py, obj);
+    let type_name = object_type_name(_py, TypeNameForm::TpName, obj.bits());
     let rendered = format_obj_str(_py, obj);
     if let Some((file, line, func, _, _)) = crate::builtins::frames::frame_stack_top_info(_py) {
         eprintln!(
@@ -1065,11 +1067,11 @@ fn copyreg_attr_required(
 fn copyreg_class_name(_py: &PyToken<'_>, cls_bits: u64) -> String {
     if let Ok(Some(name_bits)) = copyreg_attr_optional(_py, cls_bits, crate::NameId::DunderName) {
         let name = string_obj_to_owned(obj_from_bits(name_bits))
-            .unwrap_or_else(|| type_name(_py, obj_from_bits(cls_bits)).to_string());
+            .unwrap_or_else(|| object_type_name(_py, TypeNameForm::TpName, cls_bits));
         dec_ref_bits(_py, name_bits);
         return name;
     }
-    type_name(_py, obj_from_bits(cls_bits)).to_string()
+    object_type_name(_py, TypeNameForm::TpName, cls_bits)
 }
 
 fn copyreg_slots_truthy(_py: &PyToken<'_>, obj_bits: u64) -> Result<bool, u64> {
@@ -2144,12 +2146,13 @@ pub(crate) fn module_cache_publish(
                     let exe_desc = exe_val
                         .map(|value| {
                             let obj = obj_from_bits(value.bits());
-                            string_obj_to_owned(obj)
-                                .unwrap_or_else(|| type_name(_py, obj).to_string())
+                            string_obj_to_owned(obj).unwrap_or_else(|| {
+                                object_type_name(_py, TypeNameForm::TpName, obj.bits())
+                            })
                         })
                         .unwrap_or_else(|| "<missing>".to_string());
                     let argv_desc = argv_val
-                        .map(|value| type_name(_py, obj_from_bits(value.bits())).to_string())
+                        .map(|value| object_type_name(_py, TypeNameForm::TpName, value.bits()))
                         .unwrap_or_else(|| "<missing>".to_string());
                     eprintln!("sys module set: executable={exe_desc} argv_type={argv_desc}");
                 }
@@ -2968,7 +2971,7 @@ fn lookup_global_namespace(
                     global_name_text(name_bits),
                     module_bits,
                     globals_bits,
-                    type_name(py, obj_from_bits(value)),
+                    object_type_name(py, TypeNameForm::TpName, value),
                 );
             }
             return value;

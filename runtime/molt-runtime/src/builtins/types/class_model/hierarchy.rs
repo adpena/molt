@@ -1,11 +1,14 @@
 use super::*;
 use crate::BuiltinExc;
 use crate::RuntimeName;
+use crate::TypeNameForm;
+use crate::builtins::type_names::{class_type_name, object_type_name};
 use crate::object::class_layout::{BestBase, NativeLayout};
 use crate::object::seq_access::snapshot;
 use crate::runtime_flags::{self, RuntimeFlag};
 
-fn compute_mro(class_bits: u64, bases: &[u64]) -> Option<Vec<u64>> {
+/// The MRO, or the classes that no order can place.
+fn compute_mro(class_bits: u64, bases: &[u64]) -> Result<Vec<u64>, Vec<u64>> {
     let mut seqs = Vec::with_capacity(bases.len() + 1);
     for base in bases {
         seqs.push(class_mro_vec(*base));
@@ -14,7 +17,56 @@ fn compute_mro(class_bits: u64, bases: &[u64]) -> Option<Vec<u64>> {
     let mut out = vec![class_bits];
     let merged = molt_obj_model::hierarchy::c3_merge(&seqs)?;
     out.extend(merged);
-    Some(out)
+    Ok(out)
+}
+
+/// CPython's `set_mro_error`: it asks each class for `__name__` and writes the
+/// names as C strings into a buffer of 1000 bytes.
+fn raise_mro_error(py: &PyToken<'_>, classes: &[u64]) {
+    const TEXT_BYTES: usize = 999;
+    let space = if crate::object::ops_sys::runtime_target_at_least(py, 3, 13) {
+        ' '
+    } else {
+        '\n'
+    };
+    let mut text =
+        format!("Cannot create a consistent method resolution{space}order (MRO) for bases")
+            .into_bytes();
+    for (index, &class) in classes.iter().enumerate() {
+        if text.len() > TEXT_BYTES {
+            break;
+        }
+        if index != 0 {
+            text.push(b',');
+        }
+        text.push(b' ');
+        let name = match crate::lookup_attribute(py, class, crate::NameId::DunderName.bits(py))
+            .into_result()
+        {
+            Ok(Some(name)) => name,
+            Ok(None) => crate::molt_repr_from_obj_attached_body(py, class),
+            Err(()) => return,
+        };
+        if crate::exception_pending(py) {
+            dec_ref_bits(py, name);
+            return;
+        }
+        let value = crate::object::ops_format::string_obj_bytes(obj_from_bits(name));
+        let strict = value.is_none() || crate::object::ops_string::require_strict_utf8(py, name);
+        dec_ref_bits(py, name);
+        if !strict {
+            return;
+        }
+        let value = value.unwrap_or_else(|| b"?".to_vec());
+        text.extend(value.iter().copied().take_while(|&byte| byte != 0));
+    }
+    text.truncate(TEXT_BYTES);
+    match crate::object::ops_encoding::decode_bytes_text("utf-8", "strict", &text) {
+        Ok((text, _)) => {
+            crate::builtins::exceptions::raise_exception_bytes(py, BuiltinExc::TypeError, &text)
+        }
+        Err(error) => error.raise(py, &text),
+    }
 }
 
 /// `__bases__` assignment is outside Molt's verified subset (spec 0216): class
@@ -22,6 +74,17 @@ fn compute_mro(class_bits: u64, bases: &[u64]) -> Option<Vec<u64>> {
 /// against the bases a class is created with.
 pub(crate) const BASES_REASSIGNMENT_ERROR: &str = "cannot assign __bases__ once a class's layout is fixed; \
      Molt compiles layouts and method resolution against the bases given at class creation";
+
+/// CPython's `best_base` text. From 3.15 it names the type of the base.
+fn refuse_base_that_is_no_type(py: &PyToken<'_>, base: u64) {
+    if crate::object::ops_sys::runtime_target_at_least(py, 3, 15) {
+        let name = object_type_name(py, TypeNameForm::FullName, base);
+        let message = format!("bases must be types; got '{name}'");
+        raise_exception::<()>(py, BuiltinExc::TypeError, &message);
+    } else {
+        raise_exception::<()>(py, BuiltinExc::TypeError, "bases must be types");
+    }
+}
 
 /// Validate class-independent base layout facts before dynamic type allocation.
 /// The static base setter consumes this same authority; duplicate-base/MRO
@@ -33,7 +96,7 @@ pub(crate) fn prepare_class_base_layout(
 ) -> Result<Option<BestBase>, ()> {
     for &base in bases {
         let Some(base_ptr) = obj_from_bits(base).as_ptr() else {
-            raise_exception::<()>(_py, BuiltinExc::TypeError, "base must be a type object");
+            refuse_base_that_is_no_type(_py, base);
             return Err(());
         };
         unsafe {
@@ -44,11 +107,7 @@ pub(crate) fn prepare_class_base_layout(
                 let native = match crate::object::class_layout::real_class_view(base) {
                     Ok(Some(native)) => native,
                     Ok(None) => {
-                        raise_exception::<()>(
-                            _py,
-                            BuiltinExc::TypeError,
-                            "base must be a type object",
-                        );
+                        refuse_base_that_is_no_type(_py, base);
                         return Err(());
                     }
                     Err(()) => {
@@ -61,8 +120,10 @@ pub(crate) fn prepare_class_base_layout(
                     return Err(());
                 }
                 if (*native).tp_flags & molt_cpython_abi::abi_types::Py_TPFLAGS_BASETYPE == 0 {
-                    let name =
-                        molt_cpython_abi::api::typeobj::type_name_with_precision(native, 100);
+                    let name = molt_cpython_abi::api::typeobj::type_name(
+                        native,
+                        crate::TypeNameForm::TpName100,
+                    );
                     raise_exception::<()>(
                         _py,
                         BuiltinExc::TypeError,
@@ -89,7 +150,7 @@ pub(crate) fn prepare_class_base_layout(
                     )
                 })
             {
-                let name = crate::builtins::classes::class_tp_name_text(_py, base);
+                let name = class_type_name(_py, TypeNameForm::TpName, base);
                 raise_exception::<()>(
                     _py,
                     BuiltinExc::TypeError,
@@ -209,7 +270,7 @@ pub(crate) fn class_set_base(_py: &PyToken<'_>, class_bits: u64, base_bits: u64)
     let mut seen = HashSet::new();
     for base in &bases_vec {
         if !seen.insert(*base) {
-            let name = class_name_for_error(*base);
+            let name = class_type_name(_py, TypeNameForm::TpName, *base);
             let msg = format!("duplicate base class {name}");
             raise_exception::<()>(_py, BuiltinExc::TypeError, &msg);
             return Err(());
@@ -258,13 +319,9 @@ pub(crate) fn class_set_base(_py: &PyToken<'_>, class_bits: u64, base_bits: u64)
     }
 
     let mro = match compute_mro(class_bits, &bases_vec) {
-        Some(val) => val,
-        None => {
-            raise_exception::<()>(
-                _py,
-                BuiltinExc::TypeError,
-                "Cannot create a consistent method resolution order (MRO) for bases",
-            );
+        Ok(mro) => mro,
+        Err(classes) => {
+            raise_mro_error(_py, &classes);
             return Err(());
         }
     };
@@ -391,7 +448,7 @@ pub(crate) unsafe fn class_apply_descriptor_names(_py: &PyToken<'_>, class_ptr: 
                 Err(()) => return false,
             };
             if trace_set_name {
-                let class_name = class_name_for_error(class_bits);
+                let class_name = class_type_name(_py, TypeNameForm::TpName, class_bits);
                 let key = string_obj_to_owned(obj_from_bits(name_bits))
                     .unwrap_or_else(|| "<non-str>".to_string());
                 let value_type_id = obj_from_bits(value_bits)
@@ -402,7 +459,7 @@ pub(crate) unsafe fn class_apply_descriptor_names(_py: &PyToken<'_>, class_ptr: 
                     .as_ptr()
                     .map(|ptr| object_type_id(ptr))
                     .unwrap_or(0);
-                let set_name_type = type_name(_py, obj_from_bits(set_name));
+                let set_name_type = object_type_name(_py, TypeNameForm::TpName, set_name);
                 eprintln!(
                     "molt set_name: class={} key={} val_type_id={} set_name_type_id={} set_name_type={}",
                     class_name, key, value_type_id, set_name_type_id, set_name_type,
@@ -420,56 +477,22 @@ pub(crate) unsafe fn class_apply_descriptor_names(_py: &PyToken<'_>, class_ptr: 
     }
 }
 
-// All pinned reference interpreters (3.12.13/3.13.11/3.14.3) preserve the
-// descriptor exception and append this note. A failure while constructing
-// the note instead chains the original exception as its context.
-unsafe fn class_set_name_error_note(
-    _py: &PyToken<'_>,
-    class_bits: u64,
-    name_bits: u64,
-    value_bits: u64,
-) {
-    use crate::builtins::exceptions::{ExceptionFieldSlot, exception_replace_field_bits};
-    let Some(original) = crate::exception_last_bits_noinc(_py) else {
-        return;
-    };
-    inc_ref_bits(_py, original);
-    crate::molt_exception_clear_attached_body(_py);
-    let name_repr_bits = crate::molt_repr_builtin_attached_body(_py, name_bits);
-    if !exception_pending(_py) {
-        let name_repr = string_obj_to_owned(obj_from_bits(name_repr_bits));
-        if let Some(name_repr) = name_repr {
-            let descriptor_name: String = type_name(_py, obj_from_bits(value_bits))
-                .chars()
-                .take(100)
-                .collect();
-            let class_name: String = class_name_for_error(class_bits).chars().take(100).collect();
-            let note = format!(
-                "Error calling __set_name__ on '{}' instance {} in '{}'",
-                descriptor_name, name_repr, class_name,
-            );
-            let note_ptr = alloc_string(_py, note.as_bytes());
-            if !note_ptr.is_null() {
-                let note_bits = MoltObject::from_ptr(note_ptr).bits();
-                let result = crate::builtins::exceptions::molt_exception_add_note_attached_body(
-                    _py, original, note_bits,
-                );
-                crate::call::discard_owned_call_result(_py, result);
-                dec_ref_bits(_py, note_bits);
-            }
+/// Name the descriptor whose `__set_name__` failed.
+fn class_set_name_error_note(_py: &PyToken<'_>, class_bits: u64, name_bits: u64, value_bits: u64) {
+    crate::builtins::exceptions::note_raised_exception(_py, || {
+        let repr = crate::molt_repr_builtin_attached_body(_py, name_bits);
+        let repr = crate::builtins::exceptions::ExceptionValue::adopt(_py, repr);
+        if exception_pending(_py) {
+            return None;
         }
-    }
-    dec_ref_bits(_py, name_repr_bits);
-    if let Some(note_error) = crate::exception_last_bits_noinc(_py) {
-        if let Err(message) =
-            exception_replace_field_bits(_py, note_error, ExceptionFieldSlot::Context, original)
-        {
-            let _ = raise_exception::<u64>(_py, BuiltinExc::RuntimeError, message);
-        }
-    } else {
-        crate::molt_exception_set_last_attached_body(_py, original);
-    }
-    dec_ref_bits(_py, original);
+        let repr = string_obj_to_owned(obj_from_bits(repr.bits()))?;
+        let descriptor = object_type_name(_py, TypeNameForm::TpName100, value_bits);
+        let class = class_type_name(_py, TypeNameForm::TpName100, class_bits);
+        Some(
+            format!("Error calling __set_name__ on '{descriptor}' instance {repr} in '{class}'")
+                .into_bytes(),
+        )
+    });
 }
 
 pub(crate) fn molt_class_layout_version_attached_body(

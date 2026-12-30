@@ -315,7 +315,7 @@ fn compiled_extension_loader(py: &PyToken<'_>, requested: NamespaceRegistryRow) 
             semantics: ClassSemanticPolicy::heap(true, false),
             native_module: None,
             layout_size: CompiledExtensionLoaderPayload::INSTANCE_BYTES as i64,
-            instance_shape: None,
+            native_state: Some(crate::object::ObjectShapeId::Plain),
             native_slots: None,
         },
         // The canonical immutable class has only canonical built-in bases.

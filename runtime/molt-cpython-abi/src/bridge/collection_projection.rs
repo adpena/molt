@@ -761,7 +761,7 @@ impl ObjectBridge {
             if !allocation.sealed || allocation.items != allocation.shadow {
                 return None;
             }
-            allocation.items.clear();
+            allocation.items = Vec::new();
             let pointers = std::mem::take(&mut allocation.shadow);
             allocation.initialized.clear();
             allocation.uninitialized_count = 0;
@@ -982,9 +982,10 @@ impl ObjectBridge {
 
 // C-written list projection validation, runtime commit, traversal, and clear.
 impl ObjectBridge {
-    /// Commit direct stealing writes made through PyListObject.ob_item. Partial
-    /// mode supports PyList_SetItem filling a construction list out of order;
-    /// complete mode is required at every C-to-runtime observation boundary.
+    /// Commit what C wrote into a PyListObject: stealing stores through
+    /// `ob_item`, and a new `ob_size` within `allocated`. Partial mode supports
+    /// PyList_SetItem filling a construction list out of order; complete mode is
+    /// required at every C-to-runtime observation boundary.
     pub(super) fn commit_list_view_inner(&self, bits: AbiHandle, require_complete: bool) -> bool {
         let _runtime_gil = crate::hooks::RuntimeGilGuard::ensure();
         let Some(sync) = ListSyncGuard::enter(bits) else {
@@ -996,7 +997,7 @@ impl ObjectBridge {
             };
             return false;
         };
-        let snapshot = {
+        let (changes, resized, remaining_uninitialized, has_null_change) = {
             let handle = self.handle_shard(bits).lock();
             let Some(entry) = handle.to_py.get(&bits) else {
                 return true;
@@ -1005,13 +1006,15 @@ impl ObjectBridge {
                 return true;
             };
             let object = unsafe { &*allocation.object.get() };
-            if object.ob_base.ob_size < 0
-                || object.ob_base.ob_size as usize != allocation.items.len()
-                || object.allocated < object.ob_base.ob_size
-                || (allocation.items.is_empty() && !object.ob_item.is_null())
-                || (!allocation.items.is_empty()
-                    && !std::ptr::eq(object.ob_item, allocation.items.as_ptr().cast_mut()))
-            {
+            let storage = if allocation.items.capacity() == 0 {
+                std::ptr::null_mut()
+            } else {
+                allocation.items.as_ptr().cast_mut()
+            };
+            let written = usize::try_from(object.ob_base.ob_size)
+                .ok()
+                .filter(|&written| written <= allocation.items.capacity());
+            let Some(written) = written.filter(|_| std::ptr::eq(object.ob_item, storage)) else {
                 // Error materialization re-enters bridge identity/projection
                 // lookup. No Python operation may run under a shard lock.
                 drop(handle);
@@ -1022,12 +1025,17 @@ impl ObjectBridge {
                     )
                 };
                 return false;
-            }
-            let mut remaining_uninitialized = allocation.uninitialized_count;
+            };
+            // Slots past the length that C wrote are no longer list items.
+            let live = written.min(allocation.items.len());
+            let mut remaining_uninitialized = allocation.uninitialized_count
+                - allocation.initialized[live..]
+                    .iter()
+                    .filter(|initialized| !**initialized)
+                    .count();
             let mut change_count = 0usize;
             let mut has_null_change = false;
-            for ((current, shadow), was_initialized) in allocation
-                .items
+            for ((current, shadow), was_initialized) in allocation.items[..live]
                 .iter()
                 .copied()
                 .zip(allocation.shadow.iter().copied())
@@ -1048,8 +1056,7 @@ impl ObjectBridge {
                     unsafe { crate::api::errors::PyErr_NoMemory() };
                     return false;
                 }
-                for (index, ((current, shadow), was_initialized)) in allocation
-                    .items
+                for (index, ((current, shadow), was_initialized)) in allocation.items[..live]
                     .iter()
                     .copied()
                     .zip(allocation.shadow.iter().copied())
@@ -1061,9 +1068,9 @@ impl ObjectBridge {
                     }
                 }
             }
-            (changes, remaining_uninitialized, has_null_change)
+            let resized = (written != allocation.items.len()).then_some(written);
+            (changes, resized, remaining_uninitialized, has_null_change)
         };
-        let (changes, remaining_uninitialized, has_null_change) = snapshot;
         if has_null_change {
             unsafe {
                 crate::api::errors::PyErr_SetString(
@@ -1073,7 +1080,8 @@ impl ObjectBridge {
             };
             return false;
         }
-        if require_complete && remaining_uninitialized != 0 {
+        // A new length ends construction: the runtime list takes it only whole.
+        if (require_complete || resized.is_some()) && remaining_uninitialized != 0 {
             unsafe {
                 crate::api::errors::PyErr_SetString(
                     (&raw mut crate::abi_types::PyExc_SystemError).cast::<PyObject>(),
@@ -1083,7 +1091,8 @@ impl ObjectBridge {
             return false;
         }
         if changes.is_empty() {
-            return true;
+            drop(sync);
+            return resized.is_none_or(|written| self.commit_list_view_length(bits, written));
         }
         let hooks = crate::hooks::hooks_or_stubs();
         let mut staged: Vec<DirectListCommitCell> = Vec::new();
@@ -1092,17 +1101,7 @@ impl ObjectBridge {
             return false;
         }
         for (index, pointer, old_projection) in changes.iter().copied() {
-            // Publish numeric identity without recursively observing a managed
-            // child: a raw list slot may legally point back to this list.
-            let acquired = match self.semantic_handle_for_pyobj(pointer) {
-                Ok(Some(value)) => {
-                    unsafe { (hooks.inc_ref)(value.bits()) };
-                    Some(value.bits())
-                }
-                Ok(None) => unsafe { self.molt_value_for_pyobj(pointer) },
-                Err(()) => None,
-            };
-            let Some(new_bits) = acquired else {
+            let Some(new_bits) = self.acquire_direct_list_value(pointer) else {
                 for cell in staged {
                     unsafe { (hooks.dec_ref)(cell.new_bits) };
                 }
@@ -1200,14 +1199,16 @@ impl ObjectBridge {
             allocation.sealed = allocation.uninitialized_count == 0;
         }
 
-        // The two authorities are now coherent. Release displaced edges only
-        // after dropping the recursion guard so arbitrary finalizers can
-        // re-enter and observe the clean list.
+        // A direct store moves no reference count: C owns the pointer that it
+        // took out of the slot, and releases it or stores it elsewhere.
+        for cell in &staged {
+            unsafe { self.projection_unadopt_owned_ref(cell.old_projection) };
+        }
+        // The slots are now coherent. Take the new length, then release the
+        // displaced runtime edges, so that a finalizer sees the final list.
         drop(sync);
+        let committed = resized.is_none_or(|written| self.commit_list_view_length(bits, written));
         for cell in staged {
-            if !cell.old_projection.is_null() {
-                unsafe { self.projection_decref(cell.old_projection) };
-            }
             unsafe {
                 (hooks.dec_ref)(cell.new_bits);
                 (hooks.dec_ref)(
@@ -1216,7 +1217,189 @@ impl ObjectBridge {
                 );
             }
         }
+        committed
+    }
+
+    /// Own the runtime value of a pointer that C stored in a list slot. It
+    /// publishes numeric identity and never observes a managed child: a raw
+    /// slot may legally point back to its list.
+    fn acquire_direct_list_value(&self, pointer: *mut PyObject) -> Option<AbiHandle> {
+        match self.semantic_handle_for_pyobj(pointer) {
+            Ok(Some(value)) => {
+                unsafe { (crate::hooks::hooks_or_stubs().inc_ref)(value.bits()) };
+                Some(value.bits())
+            }
+            Ok(None) => unsafe { self.molt_value_for_pyobj(pointer) },
+            Err(()) => None,
+        }
+    }
+
+    /// Take the length that C wrote with `Py_SET_SIZE` into the runtime list.
+    /// The slots both lengths share are already committed. The C view first
+    /// returns to the runtime's length; one slice store then moves both.
+    fn commit_list_view_length(&self, bits: AbiHandle, written: usize) -> bool {
+        let (len, tail, added) = {
+            let mut handle = self.handle_shard(bits).lock();
+            let Some(entry) = handle.to_py.get_mut(&bits) else {
+                return true;
+            };
+            let ManagedView::List { allocation } = &mut entry.view else {
+                return true;
+            };
+            let len = allocation.items.len();
+            let mut tail: Vec<*mut PyObject> = Vec::new();
+            let mut added: Vec<*mut PyObject> = Vec::new();
+            if tail.try_reserve_exact(len.saturating_sub(written)).is_err()
+                || added
+                    .try_reserve_exact(written.saturating_sub(len))
+                    .is_err()
+            {
+                drop(handle);
+                unsafe { crate::api::errors::PyErr_NoMemory() };
+                return false;
+            }
+            tail.extend_from_slice(&allocation.shadow[written.min(len)..]);
+            // SAFETY: ingress checked `written` against the capacity of this
+            // allocation, and C stores a slot before it counts the slot.
+            added.extend(
+                (len..written).map(|index| unsafe { *allocation.items.as_ptr().add(index) }),
+            );
+            if added.is_empty() || added.iter().all(|pointer| !pointer.is_null()) {
+                allocation.publish_storage();
+            }
+            (len, tail, added)
+        };
+        if added.iter().any(|pointer| pointer.is_null()) {
+            unsafe {
+                crate::api::errors::PyErr_SetString(
+                    (&raw mut crate::abi_types::PyExc_SystemError).cast::<PyObject>(),
+                    c"direct PyListObject growth published a NULL item".as_ptr(),
+                )
+            };
+            return false;
+        }
+        if written < len {
+            self.restore_list_view_tail(bits, written, tail)
+                && self.store_list_view_tail(bits, written, len, &[], &[])
+        } else {
+            let hooks = crate::hooks::hooks_or_stubs();
+            let mut values: Vec<AbiHandle> = Vec::new();
+            let mut stored = values.try_reserve_exact(added.len()).is_ok();
+            if !stored {
+                unsafe { crate::api::errors::PyErr_NoMemory() };
+            }
+            for &pointer in &added {
+                if !stored {
+                    break;
+                }
+                match self.acquire_direct_list_value(pointer) {
+                    Some(value) => values.push(value),
+                    None => stored = false,
+                }
+            }
+            stored = stored && self.store_list_view_tail(bits, len, len, &values, &added);
+            // The store took its own references. The slots of C held these.
+            for value in values {
+                unsafe { (hooks.dec_ref)(value) };
+            }
+            for pointer in added {
+                unsafe { crate::api::refcount::Py_DECREF(pointer) };
+            }
+            stored
+        }
+    }
+
+    /// Give each slot past `written` the item that the runtime list still
+    /// holds there. C keeps the reference of each item that the slot had.
+    fn restore_list_view_tail(
+        &self,
+        bits: AbiHandle,
+        written: usize,
+        mut tail: Vec<*mut PyObject>,
+    ) -> bool {
+        let hooks = crate::hooks::hooks_or_stubs();
+        let mut placeholders: Vec<usize> = Vec::new();
+        for offset in 0..tail.len() {
+            if !tail[offset].is_null() {
+                continue;
+            }
+            // This slot never held an item. The runtime list has a placeholder.
+            let item = unsafe { (hooks.list_item)(bits, written + offset) };
+            let pointer = match item.decode() {
+                crate::hooks::DecodedHandleResult::Ok(item) => self.list_projection_pointer(item),
+                _ => None,
+            };
+            let Some(pointer) = pointer.filter(|_| placeholders.try_reserve(1).is_ok()) else {
+                for offset in placeholders {
+                    unsafe { self.projection_decref(tail[offset]) };
+                }
+                unsafe { ensure_result_error(c"runtime list placeholder missing") };
+                return false;
+            };
+            tail[offset] = pointer;
+            placeholders.push(offset);
+        }
+        let mut next = placeholders.iter().copied().peekable();
+        for (offset, &pointer) in tail.iter().enumerate() {
+            if next.next_if_eq(&offset).is_none() {
+                unsafe { crate::api::refcount::Py_INCREF(pointer) };
+            }
+        }
+        let mut handle = self.handle_shard(bits).lock();
+        let Some(entry) = handle.to_py.get_mut(&bits) else {
+            eprintln!("molt fatal: list view disappeared during length commit");
+            std::process::abort();
+        };
+        let ManagedView::List { allocation } = &mut entry.view else {
+            eprintln!("molt fatal: list view changed kind during length commit");
+            std::process::abort();
+        };
+        allocation.items[written..].copy_from_slice(&tail);
+        allocation.shadow[written..].copy_from_slice(&tail);
+        allocation.initialized[written..].fill(true);
+        allocation.uninitialized_count = 0;
+        allocation.sealed = true;
         true
+    }
+
+    /// Replace `[low, high)`, the end of the list, in the runtime and C views.
+    fn store_list_view_tail(
+        &self,
+        bits: AbiHandle,
+        low: usize,
+        high: usize,
+        values: &[AbiHandle],
+        pointers: &[*mut PyObject],
+    ) -> bool {
+        let mut future: Vec<*mut PyObject> = Vec::new();
+        if future.try_reserve_exact(low + pointers.len()).is_err() {
+            unsafe { crate::api::errors::PyErr_NoMemory() };
+            return false;
+        }
+        {
+            let handle = self.handle_shard(bits).lock();
+            if let Some(entry) = handle.to_py.get(&bits)
+                && let ManagedView::List { allocation } = &entry.view
+            {
+                future.extend_from_slice(&allocation.items[..low]);
+            }
+        }
+        future.extend_from_slice(pointers);
+        let status = unsafe {
+            (crate::hooks::hooks_or_stubs().list_set_slice)(
+                bits,
+                low as isize,
+                high as isize,
+                values.as_ptr(),
+                values.len(),
+                future.as_ptr(),
+                future.len(),
+            )
+        };
+        if status < 0 {
+            unsafe { ensure_result_error(c"runtime list length commit failed") };
+        }
+        status >= 0
     }
 }
 
@@ -1230,9 +1413,10 @@ impl ObjectBridge {
         self.commit_list_view_inner(bits, true)
     }
 
-    /// Visit independently owned physical C edges in the mixed GC graph.
-    /// Exception members and CFunction.m_module are ordinary C owners. Clean
-    /// list slots mirror runtime edges; only dirty direct C writes add an edge.
+    /// Visit independently owned physical C edges in the mixed GC graph: the
+    /// owned fields that no runtime edge mirrors. The inventory that retires a
+    /// view states them, so a collection sees every reference that the
+    /// retirement will release.
     /// Copy pointers under the parent lock and classify after dropping it so
     /// self/same-shard edges cannot deadlock. Fixed layouts stay on the stack.
     pub fn visit_physical_owned_edges_for_gc(
@@ -1240,44 +1424,29 @@ impl ObjectBridge {
         bits: AbiHandle,
         visit: &mut dyn FnMut(crate::NativeGcEdge),
     ) {
-        enum Fields {
-            Fixed([*mut PyObject; EXCEPTION_VIEW_POINTER_FIELDS]),
-            List(Vec<*mut PyObject>),
-        }
-
-        let fields = {
-            let handle = self.handle_shard(bits).lock();
-            let Some(entry) = handle.to_py.get(&bits) else {
+        let mut fixed = [std::ptr::null_mut(); EXCEPTION_VIEW_POINTER_FIELDS];
+        let mut used = 0;
+        let mut rest = Vec::new();
+        {
+            let mut handle = self.handle_shard(bits).lock();
+            let Some(entry) = handle.to_py.get_mut(&bits) else {
                 return;
             };
-            match &entry.view {
-                ManagedView::Exception(allocation) => {
-                    Fields::Fixed(unsafe { allocation.state().pointers() })
-                }
-                ManagedView::CFunction(object) => {
-                    let mut fields = [std::ptr::null_mut(); EXCEPTION_VIEW_POINTER_FIELDS];
-                    fields[0] = unsafe { (*object.get()).func.m_module };
-                    Fields::Fixed(fields)
-                }
-                ManagedView::List { allocation } => Fields::List(
-                    allocation
-                        .items
-                        .iter()
-                        .copied()
-                        .zip(allocation.shadow.iter().copied())
-                        .filter_map(|(current, shadow)| {
-                            (current != shadow && !current.is_null()).then_some(current)
-                        })
-                        .collect(),
-                ),
-                _ => return,
-            }
-        };
-        let fields: &[*mut PyObject] = match &fields {
-            Fields::Fixed(fields) => fields,
-            Fields::List(fields) => fields,
-        };
-        for &field in fields {
+            entry
+                .view
+                .owned_items_with(false, false, |pointer, mirrored| {
+                    if mirrored || pointer.is_null() {
+                        return;
+                    }
+                    if let Some(slot) = fixed.get_mut(used) {
+                        *slot = pointer;
+                        used += 1;
+                    } else {
+                        rest.push(pointer);
+                    }
+                });
+        }
+        for &field in fixed[..used].iter().chain(&rest) {
             if let Some(edge) = crate::NativeGcEdge::from_pyobj(self, field) {
                 visit(edge);
             }

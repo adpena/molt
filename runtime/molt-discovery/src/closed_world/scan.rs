@@ -574,6 +574,8 @@ pub struct UnitBody {
     pub(super) runtime_values: Vec<(SourceKey, RuntimeValue)>,
     /// The imported names that can give a native import object.
     pub(super) importer_names: Vec<NameId>,
+    /// The unit makes a template string.
+    pub(super) makes_template: bool,
     /// The member facts of each class statement executed in the unit's
     /// region, in key order.
     pub classes: Vec<SourceClass>,
@@ -1137,6 +1139,7 @@ pub fn scan_unit(
     for node in executed {
         let data = tree.node(node);
         providers.observe(data);
+        out.makes_template |= matches!(data, Node::TemplateStr { .. });
         // A class pattern reads each attribute that it names.
         if let Node::MatchClass { kwd_attrs, .. } = data {
             pattern_reads.extend(
@@ -1169,7 +1172,6 @@ pub fn scan_unit(
 #[derive(Default)]
 struct SyntaxProviders {
     typing: bool,
-    template: bool,
 }
 
 impl SyntaxProviders {
@@ -1179,19 +1181,14 @@ impl SyntaxProviders {
                 self.typing |= !type_params.is_empty();
             }
             Node::TypeAlias { .. } => self.typing = true,
-            Node::TemplateStr { .. } => self.template = true,
             _ => {}
         }
     }
 
     fn names(self) -> impl Iterator<Item = String> {
-        use crate::catalog_generated::{TEMPLATE_MODULE, TYPING_MODULE};
-        // Stable order after explicit imports, independent of node iteration.
         self.typing
-            .then_some(TYPING_MODULE)
+            .then(|| crate::catalog_generated::TYPING_MODULE.to_owned())
             .into_iter()
-            .chain(self.template.then_some(TEMPLATE_MODULE))
-            .map(str::to_owned)
     }
 }
 
