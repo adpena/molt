@@ -348,6 +348,8 @@ pub(crate) fn publish_python_native_namespace(
             ("True", MoltObject::from_bool(true).bits()),
             ("Ellipsis", crate::ellipsis_bits(py)),
             ("NotImplemented", crate::not_implemented_bits(py)),
+            // A compiled program keeps its assert statements.
+            ("__debug__", MoltObject::from_bool(true).bits()),
         ] {
             if !checked_dict_insert(py, staged, name.as_bytes(), bits) {
                 return false;
