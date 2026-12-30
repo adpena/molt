@@ -1,4 +1,6 @@
 use crate::RuntimeName;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 mod class_cache;
 use crate::BuiltinExc;
 use crate::PyToken;
@@ -32,7 +34,7 @@ use crate::{
     exception_pending, inc_ref_bits, init_atomic_bits, is_builtin_class_bits, maybe_ptr_from_bits,
     module_dict_bits, molt_bound_method_new_attached_body, obj_from_bits, object_class_bits,
     object_type_id, profile_hit_unchecked, raise_exception, runtime_state, string_bytes,
-    string_len, string_obj_to_owned, type_name, type_of_bits,
+    string_len, string_obj_to_owned, type_of_bits,
 };
 
 const ATTR_NAME_INLINE_CAP: usize = 32;
@@ -539,10 +541,9 @@ pub(crate) fn release_dynamic_attr_name(py: &PyToken<'_>, bits: u64) {
 
 pub(crate) fn raise_attr_name_type_error(_py: &PyToken<'_>, name_bits: u64) -> u64 {
     crate::gil_assert();
-    let name_obj = obj_from_bits(name_bits);
     let msg = format!(
         "attribute name must be string, not '{}'",
-        type_name(_py, name_obj)
+        object_type_name(_py, TypeNameForm::TpName200, name_bits)
     );
     raise_exception(_py, BuiltinExc::TypeError, &msg)
 }
@@ -1451,7 +1452,7 @@ pub(crate) unsafe fn lookup_async_special_method(
             Ok(SlotMethod::Found(method)) => return AttributeLookup::Found(method),
             Ok(SlotMethod::Undeclared) => return AttributeLookup::Missing,
             Ok(SlotMethod::Absent) => {
-                let class = crate::object::ops::protocol_type_name(py, bits, 50);
+                let class = object_type_name(py, TypeNameForm::TpName50, bits);
                 let message = format!("object {class} does not have {} method", name.as_str());
                 raise_exception::<()>(py, BuiltinExc::AttributeError, &message);
             }

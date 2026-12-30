@@ -13,17 +13,12 @@ pub(crate) unsafe fn mappingproxy_mapping_bits(ptr: *mut u8) -> u64 {
 pub(crate) fn mappingproxy_class(_py: &PyToken<'_>) -> u64 {
     let state = types_state(_py);
     let methods = [
-        RuntimeClassMethodSpec::fixed(
+        RuntimeClassMethodSpec::with_signature(
             crate::NameId::DunderNew,
             NativeCallableKind::Constructor,
-            fn_ref!(molt_types_mappingproxy_new),
+            fn_ref!(mappingproxy_new),
             2,
-        ),
-        RuntimeClassMethodSpec::fixed(
-            crate::NameId::DunderInit,
-            NativeCallableKind::WrapperDescriptor,
-            fn_ref!(molt_types_mappingproxy_init),
-            2,
+            RuntimeMethodSignature::new(NO_RUNTIME_ARGUMENT_NAMES, true, true),
         ),
         RuntimeClassMethodSpec::fixed(
             crate::NameId::DunderGetitem,
@@ -179,7 +174,7 @@ pub(crate) fn mappingproxy_class(_py: &PyToken<'_>) -> u64 {
             semantics: ClassSemanticPolicy::static_type(false),
             native_module: None,
             layout_size: MappingProxyPayload::INSTANCE_BYTES as i64,
-            instance_shape: Some(crate::object::ObjectShapeId::TypesMappingProxy),
+            native_state: Some(crate::object::ObjectShapeId::TypesMappingProxy),
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy::default()),
         },
         |class_bits, dict_ptr| {
@@ -200,7 +195,16 @@ pub(crate) fn mappingproxy_from_mapping(py: &PyToken<'_>, mapping: u64) -> u64 {
     if class == 0 || exception_pending(py) {
         return MoltObject::none().bits();
     }
-    molt_types_mappingproxy_new_attached_body(py, class, mapping)
+    let class = obj_from_bits(class).as_ptr().expect("mappingproxy class");
+    let proxy = unsafe { alloc_instance_for_class(py, class) };
+    if let Some(ptr) = obj_from_bits(proxy).as_ptr() {
+        unsafe {
+            ptr.cast::<MappingProxyPayload>()
+                .write(MappingProxyPayload { mapping });
+        }
+        inc_ref_bits(py, mapping);
+    }
+    proxy
 }
 
 pub(crate) fn mappingproxy_class_bits(_py: &PyToken<'_>) -> u64 {
@@ -352,12 +356,19 @@ pub(crate) fn frame_class_ready(_py: &PyToken<'_>) -> bool {
     descriptor != 0
 }
 
-/// PEP 667's view of an optimized frame's bindings (3.13 onward). Instances
-/// exist only as `frame.f_locals`; each holds its frame's binding source.
+/// PEP 667's view of an optimized frame's bindings (3.13 onward). Each
+/// instance holds its frame's binding source.
 pub(crate) fn frame_locals_proxy_class(_py: &PyToken<'_>) -> u64 {
     let state = types_state(_py);
     let varargs = RuntimeMethodSignature::new(SELF_RUNTIME_ARGUMENT_NAMES, true, true);
     let methods = [
+        RuntimeClassMethodSpec::with_signature(
+            crate::NameId::DunderNew,
+            NativeCallableKind::Constructor,
+            fn_ref!(frame_locals_proxy_new),
+            2,
+            RuntimeMethodSignature::new(NO_RUNTIME_ARGUMENT_NAMES, true, true),
+        ),
         RuntimeClassMethodSpec::fixed(
             crate::NameId::DunderGetitem,
             NativeCallableKind::WrapperDescriptor,
@@ -451,12 +462,35 @@ pub(crate) fn frame_locals_proxy_class(_py: &PyToken<'_>) -> u64 {
             3,
             varargs,
         ),
-        RuntimeClassMethodSpec::with_signature(
+        RuntimeClassMethodSpec::fixed(
             crate::NameId::Update,
             NativeCallableKind::MethodDescriptor,
             fn_ref!(molt_frame_locals_proxy_update),
-            3,
-            varargs,
+            2,
+        ),
+        RuntimeClassMethodSpec::fixed(
+            crate::NameId::DunderReversed,
+            NativeCallableKind::MethodDescriptor,
+            fn_ref!(frame_locals_proxy_reversed),
+            1,
+        ),
+        RuntimeClassMethodSpec::fixed(
+            crate::NameId::DunderOr,
+            NativeCallableKind::WrapperDescriptor,
+            fn_ref!(frame_locals_proxy_or),
+            2,
+        ),
+        RuntimeClassMethodSpec::fixed(
+            crate::NameId::DunderRor,
+            NativeCallableKind::WrapperDescriptor,
+            fn_ref!(frame_locals_proxy_ror),
+            2,
+        ),
+        RuntimeClassMethodSpec::fixed(
+            crate::NameId::DunderIor,
+            NativeCallableKind::WrapperDescriptor,
+            fn_ref!(frame_locals_proxy_ior),
+            2,
         ),
     ];
     init_cached_runtime_class_configured(
@@ -467,7 +501,7 @@ pub(crate) fn frame_locals_proxy_class(_py: &PyToken<'_>) -> u64 {
             semantics: ClassSemanticPolicy::static_type(false),
             native_module: None,
             layout_size: molt_codegen_abi::FrameLocalsProxyTail::INSTANCE_BYTES as i64,
-            instance_shape: Some(crate::object::ObjectShapeId::TypesFrameLocalsProxy),
+            native_state: Some(crate::object::ObjectShapeId::TypesFrameLocalsProxy),
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy::default()),
         },
         |class_bits, dict_ptr| {
@@ -506,17 +540,18 @@ pub(crate) fn method_ptr_from_bits(py: &PyToken<'_>, bits: u64) -> Option<*mut u
 pub(crate) fn method_class(_py: &PyToken<'_>) -> u64 {
     let state = types_state(_py);
     let methods = [
-        RuntimeClassMethodSpec::fixed(
+        RuntimeClassMethodSpec::with_signature(
             crate::NameId::DunderNew,
             NativeCallableKind::Constructor,
-            fn_ref!(molt_types_method_new),
-            3,
+            fn_ref!(method_new),
+            2,
+            RuntimeMethodSignature::new(NO_RUNTIME_ARGUMENT_NAMES, true, true),
         ),
         RuntimeClassMethodSpec::fixed(
-            crate::NameId::DunderInit,
+            crate::NameId::DunderRepr,
             NativeCallableKind::WrapperDescriptor,
-            fn_ref!(molt_types_method_init),
-            3,
+            fn_ref!(method_repr),
+            1,
         ),
         RuntimeClassMethodSpec::fixed(
             crate::NameId::DunderEq,
@@ -545,7 +580,7 @@ pub(crate) fn method_class(_py: &PyToken<'_>) -> u64 {
             semantics: ClassSemanticPolicy::static_type(false),
             native_module: None,
             layout_size: std::mem::size_of::<BoundMethodPayload>() as i64,
-            instance_shape: None,
+            native_state: Some(crate::object::ObjectShapeId::Plain),
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy::native(
                 crate::TYPE_ID_BOUND_METHOD,
             )),
@@ -557,6 +592,13 @@ pub(crate) fn method_class(_py: &PyToken<'_>) -> u64 {
 pub(crate) fn simplenamespace_class(_py: &PyToken<'_>) -> u64 {
     let state = types_state(_py);
     let methods = [
+        RuntimeClassMethodSpec::with_signature(
+            crate::NameId::DunderNew,
+            NativeCallableKind::Constructor,
+            fn_ref!(simplenamespace_new),
+            2,
+            RuntimeMethodSignature::new(NO_RUNTIME_ARGUMENT_NAMES, true, true),
+        ),
         RuntimeClassMethodSpec::with_signature(
             crate::NameId::DunderInit,
             NativeCallableKind::WrapperDescriptor,
@@ -586,9 +628,9 @@ pub(crate) fn simplenamespace_class(_py: &PyToken<'_>) -> u64 {
     ];
     let target = crate::object::ops_sys::runtime_target_python_info(runtime_state(_py));
     let method_count = if (target.major, target.minor) >= (3, 13) {
-        4
+        methods.len()
     } else {
-        3
+        methods.len() - 1
     };
     init_cached_runtime_class(
         _py,
@@ -598,7 +640,7 @@ pub(crate) fn simplenamespace_class(_py: &PyToken<'_>) -> u64 {
             semantics: ClassSemanticPolicy::static_type(true),
             native_module: Some(crate::NameId::PublicTypes.as_str()),
             layout_size: std::mem::size_of::<InstanceDictTail>() as i64,
-            instance_shape: None,
+            native_state: Some(crate::object::ObjectShapeId::Plain),
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy {
                 allows_dict: true,
                 allows_weakref: false,
@@ -611,24 +653,18 @@ pub(crate) fn simplenamespace_class(_py: &PyToken<'_>) -> u64 {
 
 pub(crate) fn capsule_class(_py: &PyToken<'_>) -> u64 {
     let state = types_state(_py);
-    let methods = [RuntimeClassMethodSpec::fixed(
-        crate::NameId::DunderNew,
-        NativeCallableKind::Constructor,
-        fn_ref!(molt_types_capsule_new),
-        1,
-    )];
     init_cached_runtime_class(
         _py,
         &state.capsule_class,
-        crate::NameId::Capsule.as_str(),
+        crate::NameId::PyCapsule.as_str(),
         crate::builtins::types::RuntimeClassLayout {
             semantics: ClassSemanticPolicy::static_type(false),
             native_module: None,
             layout_size: std::mem::size_of::<InstanceDictTail>() as i64,
-            instance_shape: None,
+            native_state: Some(crate::object::ObjectShapeId::Plain),
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy::default()),
         },
-        &methods,
+        &[],
     )
 }
 
@@ -639,8 +675,14 @@ pub(crate) fn cell_class(_py: &PyToken<'_>) -> u64 {
             crate::NameId::DunderNew,
             NativeCallableKind::Constructor,
             fn_ref!(molt_types_cell_new),
-            3,
-            RuntimeMethodSignature::new(SELF_RUNTIME_ARGUMENT_NAMES, true, true),
+            2,
+            RuntimeMethodSignature::new(NO_RUNTIME_ARGUMENT_NAMES, true, true),
+        ),
+        RuntimeClassMethodSpec::fixed(
+            crate::NameId::DunderRepr,
+            NativeCallableKind::WrapperDescriptor,
+            fn_ref!(cell_repr),
+            1,
         ),
         RuntimeClassMethodSpec::fixed(
             crate::NameId::DunderEq,
@@ -687,7 +729,7 @@ pub(crate) fn cell_class(_py: &PyToken<'_>) -> u64 {
             semantics: ClassSemanticPolicy::static_type(false),
             native_module: None,
             layout_size: std::mem::size_of::<CellPayload>() as i64,
-            instance_shape: None,
+            native_state: Some(crate::object::ObjectShapeId::Plain),
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy::default()),
         },
         |class_bits, dict_ptr| {
@@ -753,96 +795,158 @@ pub(crate) fn cell_class(_py: &PyToken<'_>) -> u64 {
     )
 }
 
-pub(crate) fn molt_types_method_new_attached_body(
-    _py: &crate::PyToken<'_>,
-    _cls_bits: u64,
-    func_bits: u64,
-    self_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        if !crate::builtins::callable::is_callable_impl(_py, func_bits) {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::TypeError,
-                "first argument must be callable",
-            );
-        }
-        if obj_from_bits(self_bits).is_none() {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "instance must not be None");
-        }
-        crate::builtins::functions::explicit_bound_method_new(_py, func_bits, self_bits)
-    })
+/// The arguments of a native constructor whose class admits no subclass that
+/// declares its own layout: the class is `owner`.
+fn constructor_arguments<'a, 'py>(
+    py: &'a PyToken<'py>,
+    name: crate::NameId,
+    owner: u64,
+    [args, kwargs]: [u64; 2],
+) -> Option<crate::builtins::native_arguments::NativeArguments<'a, 'py>> {
+    use crate::builtins::native_arguments::NativeArguments;
+    let call = NativeArguments::read(py, name.as_str(), args, kwargs)?;
+    if owner == 0 {
+        return None;
+    }
+    call.new_receiver(py, owner)?;
+    Some(call)
 }
 
-pub(crate) fn molt_types_method_init_attached_body(
-    _py: &crate::PyToken<'_>,
-    _self_bits: u64,
-    _func_bits: u64,
-    _self_arg: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, { MoltObject::none().bits() })
+/// CPython's `method_new`, after its class.
+pub(crate) fn explicit_method(py: &PyToken<'_>, function: u64, receiver: u64) -> u64 {
+    let refuse = |text| raise_exception(py, BuiltinExc::TypeError, text);
+    if !crate::builtins::callable::is_callable_impl(py, function) {
+        return refuse("first argument must be callable");
+    }
+    if obj_from_bits(receiver).is_none() {
+        return refuse("instance must not be None");
+    }
+    crate::builtins::functions::explicit_bound_method_new(py, function, receiver)
 }
 
-pub(crate) fn molt_types_mappingproxy_new_attached_body(
-    _py: &crate::PyToken<'_>,
-    cls_bits: u64,
-    mapping_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        if obj_from_bits(mapping_bits).is_none() {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::TypeError,
-                "mappingproxy() argument cannot be None",
-            );
-        }
-        match mappingproxy_admits(_py, mapping_bits) {
-            Ok(true) => {}
-            Ok(false) => {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "mappingproxy() argument must be a mapping",
-                );
-            }
-            Err(()) => return MoltObject::none().bits(),
-        }
-        let cls_obj = obj_from_bits(cls_bits);
-        let Some(cls_ptr) = cls_obj.as_ptr() else {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "mappingproxy() expects type");
-        };
-        unsafe {
-            if object_type_id(cls_ptr) != TYPE_ID_TYPE {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "mappingproxy() expects type",
-                );
-            }
-        }
-        let inst_bits = unsafe { alloc_instance_for_class(_py, cls_ptr) };
-        if obj_from_bits(inst_bits).is_none() {
+pub(crate) extern "C" fn method_new(__context: u64, args: u64, kwargs: u64) -> u64 {
+    let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
+
+    crate::with_attached_entry_nopanic!(__attached_py, py, {
+        let name = crate::NameId::Method;
+        let Some(call) = constructor_arguments(py, name, method_class(py), [args, kwargs]) else {
             return MoltObject::none().bits();
+        };
+        if !call.keyword_view().is_empty() {
+            let text = "method() takes no keyword arguments";
+            return raise_exception(py, BuiltinExc::TypeError, text);
         }
-        let inst_ptr = obj_from_bits(inst_bits).as_ptr().unwrap();
-        unsafe {
-            inst_ptr
-                .cast::<MappingProxyPayload>()
-                .write(MappingProxyPayload {
-                    mapping: mapping_bits,
-                });
-        }
-        inc_ref_bits(_py, mapping_bits);
-        inst_bits
+        let &[function, receiver] = call.values() else {
+            let text = format!("method expected 2 arguments, got {}", call.values().len());
+            return raise_exception(py, BuiltinExc::TypeError, &text);
+        };
+        explicit_method(py, function, receiver)
     })
 }
 
-pub(crate) fn molt_types_mappingproxy_init_attached_body(
-    _py: &crate::PyToken<'_>,
-    _self_bits: u64,
-    _mapping_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, { MoltObject::none().bits() })
+fn repr_bytes(py: &PyToken<'_>, value: u64) -> Option<Vec<u8>> {
+    let repr = molt_repr_from_obj_attached_body(py, value);
+    let _owner = obj_from_bits(repr)
+        .as_ptr()
+        .map(|ptr| crate::PtrDropGuard::new(py, ptr));
+    if exception_pending(py) {
+        return None;
+    }
+    unsafe {
+        crate::object::ops_format::with_string_bytes(obj_from_bits(repr), |text| text.to_vec())
+    }
+}
+
+/// CPython's `method_repr`: the qualified name of the function, else its name.
+/// `None`: an exception is pending.
+pub(crate) fn bound_method_repr(py: &PyToken<'_>, method: *mut u8) -> Option<Vec<u8>> {
+    let (function, receiver) = unsafe {
+        (
+            crate::bound_method_func_bits(method),
+            crate::bound_method_self_bits(method),
+        )
+    };
+    let missing = missing_bits(py);
+    let mut label = b"?".to_vec();
+    for name in [crate::NameId::DunderQualname, crate::NameId::DunderName] {
+        let name = name.owned_bits(py)?;
+        let found = molt_getattr_builtin_attached_body(py, function, name, missing);
+        dec_ref_bits(py, name);
+        if exception_pending(py) {
+            return None;
+        }
+        if found == missing {
+            dec_ref_bits(py, found);
+            continue;
+        }
+        let text = unsafe {
+            crate::object::ops_format::with_string_bytes(obj_from_bits(found), |text| text.to_vec())
+        };
+        dec_ref_bits(py, found);
+        // A name of another type leaves the question mark.
+        if let Some(text) = text {
+            label = text;
+        }
+        break;
+    }
+    let receiver = repr_bytes(py, receiver)?;
+    Some([b"<bound method ", &label[..], b" of ", &receiver[..], b">"].concat())
+}
+
+fn string_result(py: &PyToken<'_>, text: Option<Vec<u8>>) -> u64 {
+    let text = text.map(|text| alloc_string(py, &text));
+    match text {
+        Some(ptr) if !ptr.is_null() => MoltObject::from_ptr(ptr).bits(),
+        _ => MoltObject::none().bits(),
+    }
+}
+
+pub(crate) extern "C" fn method_repr(__context: u64, self_bits: u64) -> u64 {
+    let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
+
+    crate::with_attached_entry_nopanic!(__attached_py, py, {
+        let method = obj_from_bits(self_bits).as_ptr().expect("a method");
+        string_result(py, bound_method_repr(py, method))
+    })
+}
+
+/// CPython's `mappingproxy_new_impl`.
+pub(crate) extern "C" fn mappingproxy_new(__context: u64, args: u64, kwargs: u64) -> u64 {
+    let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
+
+    crate::with_attached_entry_nopanic!(__attached_py, py, {
+        let none = MoltObject::none().bits();
+        let name = crate::NameId::MappingProxy;
+        let class = mappingproxy_class(py);
+        let Some(call) = constructor_arguments(py, name, class, [args, kwargs]) else {
+            return none;
+        };
+        let Some(bound) = call.named(py, name.as_str(), ["mapping"], 1) else {
+            return none;
+        };
+        let ([mapping], _owners) = bound.into_parts();
+        let mapping = mapping.expect("a required argument");
+        mappingproxy_of_checked(py, mapping)
+    })
+}
+
+/// A proxy of an object that the caller has not proven to be a mapping:
+/// the constructor and `PyDictProxy_New`. CPython's
+/// `mappingproxy_check_mapping` decides for both.
+pub(crate) fn mappingproxy_of_checked(py: &PyToken<'_>, mapping: u64) -> u64 {
+    match mappingproxy_admits(py, mapping) {
+        Ok(true) => mappingproxy_from_mapping(py, mapping),
+        Ok(false) => {
+            let actual = crate::builtins::type_names::object_type_name(
+                py,
+                crate::TypeNameForm::TpName,
+                mapping,
+            );
+            let text = format!("mappingproxy() argument must be a mapping, not {actual}");
+            raise_exception(py, BuiltinExc::TypeError, &text)
+        }
+        Err(()) => MoltObject::none().bits(),
+    }
 }
 
 pub(crate) fn molt_types_mappingproxy_getitem_attached_body(
@@ -1200,70 +1304,50 @@ mappingproxy_comparison!(mappingproxy_le, crate::molt_le_attached_body);
 mappingproxy_comparison!(mappingproxy_gt, crate::molt_gt_attached_body);
 mappingproxy_comparison!(mappingproxy_ge, crate::molt_ge_attached_body);
 
-pub(crate) fn molt_types_capsule_new_attached_body(
-    _py: &crate::PyToken<'_>,
-    _cls_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        raise_exception::<_>(
-            _py,
-            BuiltinExc::TypeError,
-            "cannot create 'capsule' instances",
-        )
-    })
-}
-
+/// CPython's `cell_new`.
 pub(crate) fn molt_types_cell_new_attached_body(
     _py: &crate::PyToken<'_>,
-    _cls_bits: u64,
-    args_bits: u64,
-    kwargs_bits: u64,
+    args: u64,
+    kwargs: u64,
 ) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        if !obj_from_bits(kwargs_bits).is_none() {
-            let Some(kwargs_ptr) = obj_from_bits(kwargs_bits).as_ptr() else {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "CellType takes no keyword arguments",
-                );
-            };
-            if unsafe { object_type_id(kwargs_ptr) } != TYPE_ID_DICT
-                || unsafe { crate::dict_len(kwargs_ptr) } != 0
-            {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "CellType takes no keyword arguments",
-                );
-            }
-        }
-        let Some(args_ptr) = obj_from_bits(args_bits).as_ptr() else {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "CellType expects arguments");
+    crate::with_attached_entry_nopanic!(_py, py, {
+        let name = crate::NameId::Cell;
+        let value = constructor_arguments(py, name, cell_class(py), [args, kwargs])
+            .and_then(|call| call.positional_only(py, name.as_str(), false));
+        let Some(value) = value else {
+            return MoltObject::none().bits();
         };
-        if unsafe { object_type_id(args_ptr) } != TYPE_ID_TUPLE {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "CellType expects arguments");
-        }
-        let Some((len, value_bits)) = (unsafe {
-            with_immutable_tuple_slice(args_ptr, |args| {
-                (
-                    args.len(),
-                    args.first().copied().unwrap_or_else(|| missing_bits(_py)),
-                )
-            })
-        }) else {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "CellType expects arguments");
-        };
-        if len > 1 {
-            let msg = format!("CellType expected at most 1 argument, got {len}");
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-        }
-        let ptr = crate::object::cells::alloc_cell(_py, value_bits);
+        let ptr = crate::object::cells::alloc_cell(py, value);
         if ptr.is_null() {
             MoltObject::none().bits()
         } else {
             MoltObject::from_ptr(ptr).bits()
         }
+    })
+}
+
+/// CPython's `cell_repr`.
+pub(crate) extern "C" fn cell_repr(__context: u64, self_bits: u64) -> u64 {
+    let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
+
+    crate::with_attached_entry_nopanic!(__attached_py, py, {
+        let cell = crate::object::cells::cell_ptr_from_bits(self_bits).expect("a cell");
+        let value = unsafe { crate::object::cells::cell_value_bits(cell) };
+        let content = if is_missing_bits(py, value) {
+            "empty".to_string()
+        } else {
+            let class = crate::builtins::type_names::object_type_name(
+                py,
+                crate::TypeNameForm::TpName80,
+                value,
+            );
+            let address = obj_from_bits(value)
+                .as_ptr()
+                .map_or(value, |ptr| ptr as usize as u64);
+            format!("{class} object at 0x{address:x}")
+        };
+        let text = format!("<cell at 0x{:x}: {content}>", cell as usize);
+        string_result(py, Some(text.into_bytes()))
     })
 }
 
@@ -1314,106 +1398,110 @@ pub(crate) fn molt_types_cell_contents_delete_attached_body(
     })
 }
 
+/// CPython's `namespace_new`: it reads the class only. `__init__` answers for
+/// the other arguments.
+pub(crate) extern "C" fn simplenamespace_new(__context: u64, args: u64, kwargs: u64) -> u64 {
+    let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
+
+    crate::with_attached_entry_nopanic!(__attached_py, py, {
+        let label = crate::NameId::SimpleNamespace.as_str();
+        let Some(call) =
+            crate::builtins::native_arguments::NativeArguments::read(py, label, args, kwargs)
+        else {
+            return MoltObject::none().bits();
+        };
+        let owner = simplenamespace_class(py);
+        if owner == 0 {
+            return MoltObject::none().bits();
+        }
+        let Some(class) = call.new_receiver(py, owner) else {
+            return MoltObject::none().bits();
+        };
+        let class = obj_from_bits(class).as_ptr().expect("admitted class");
+        unsafe { alloc_instance_for_class(py, class) }
+    })
+}
+
+/// `PyArg_ValidateKeywordArguments` and `PyDict_Update` on the dictionary of the
+/// namespace: a wrong key leaves it as it was. Neither subclass setters nor data
+/// descriptors take part.
+unsafe fn simplenamespace_update(py: &PyToken<'_>, namespace: *mut u8, source: u64) -> bool {
+    use crate::object::ops_dict::{DictSnapshotKind, dict_snapshot};
+    let source = obj_from_bits(source).as_ptr().expect("a dictionary");
+    let Some(entries) = (unsafe { dict_snapshot(py, source, DictSnapshotKind::Entries) }) else {
+        return false;
+    };
+    let entries = entries.as_chunks::<2>().0;
+    let is_str = |key| {
+        obj_from_bits(key)
+            .as_ptr()
+            .is_some_and(|key| unsafe { object_type_id(key) } == TYPE_ID_STRING)
+    };
+    if !entries.iter().all(|pair| is_str(pair[0])) {
+        raise_exception::<()>(py, BuiltinExc::TypeError, "keywords must be strings");
+        return false;
+    }
+    entries.iter().all(|pair| unsafe {
+        crate::object::field_storage::set_item(py, namespace, pair[0], pair[1]).is_ok()
+    })
+}
+
+/// CPython's `namespace_init`. 3.13 added the one positional argument.
 pub(crate) fn molt_types_simplenamespace_init_attached_body(
     _py: &crate::PyToken<'_>,
     self_bits: u64,
     args_bits: u64,
     kwargs_bits: u64,
 ) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(self_ptr) = obj_from_bits(self_bits).as_ptr() else {
+    crate::with_attached_entry_nopanic!(_py, py, {
+        let none = MoltObject::none().bits();
+        let Some(namespace) = obj_from_bits(self_bits).as_ptr() else {
             return raise_exception::<_>(
-                _py,
+                py,
                 BuiltinExc::TypeError,
                 "SimpleNamespace requires a namespace receiver",
             );
         };
-        let args_ptr = obj_from_bits(args_bits).as_ptr();
-        let has_args = if let Some(args_ptr) = args_ptr {
-            unsafe {
-                if object_type_id(args_ptr) != TYPE_ID_TUPLE {
-                    return raise_exception::<_>(
-                        _py,
-                        BuiltinExc::TypeError,
-                        "SimpleNamespace expects arguments",
-                    );
-                }
-                with_immutable_tuple_slice(args_ptr, |args| !args.is_empty()).unwrap_or(false)
-            }
-        } else {
-            false
+        let arguments = obj_from_bits(args_bits).as_ptr().expect("*args");
+        let Some(arguments) = (unsafe { crate::object::seq_access::pin_tuple(py, arguments) })
+        else {
+            return raise_exception(py, BuiltinExc::SystemError, "*args is not a tuple");
         };
-        if has_args {
-            return raise_exception::<_>(
-                _py,
+        if !arguments.is_empty() && !crate::object::ops_sys::runtime_target_at_least(py, 3, 13) {
+            return raise_exception(
+                py,
                 BuiltinExc::TypeError,
                 "no positional arguments expected",
             );
         }
-        let dict_ptr = alloc_dict_with_pairs(_py, &[]);
-        if dict_ptr.is_null() {
-            return MoltObject::none().bits();
+        if arguments.len() > 1 {
+            let mut text = crate::builtins::classes::class_short_name(type_of_bits(py, self_bits));
+            text.extend(
+                format!(" expected at most 1 argument, got {}", arguments.len()).into_bytes(),
+            );
+            return crate::builtins::exceptions::raise_exception_bytes(
+                py,
+                BuiltinExc::TypeError,
+                &text,
+            );
         }
-        let dict_bits = MoltObject::from_ptr(dict_ptr).bits();
-        if let Some(kwargs_ptr) = obj_from_bits(kwargs_bits).as_ptr() {
-            unsafe {
-                if object_type_id(kwargs_ptr) == TYPE_ID_DICT
-                    && !dict_update_apply(
-                        _py,
-                        crate::DictUpdateTarget::Storage(dict_bits),
-                        kwargs_bits,
-                    )
-                {
-                    dec_ref_bits(_py, dict_bits);
-                    return MoltObject::none().bits();
-                }
+        if let Some(&source) = arguments.first() {
+            // `dict(source)`, whose keys, items and iteration can be Python.
+            let mapping =
+                crate::builtins::containers_alloc::molt_dict_from_obj_attached_body(py, source);
+            if exception_pending(py) {
+                return none;
+            }
+            let updated = unsafe { simplenamespace_update(py, namespace, mapping) };
+            dec_ref_bits(py, mapping);
+            if !updated {
+                return none;
             }
         }
-        if let Some(dict_ptr) = obj_from_bits(dict_bits).as_ptr() {
-            unsafe {
-                if object_type_id(dict_ptr) != TYPE_ID_DICT {
-                    dec_ref_bits(_py, dict_bits);
-                    return MoltObject::none().bits();
-                }
-                let Some(order) = crate::object::ops_dict::dict_snapshot(
-                    _py,
-                    dict_ptr,
-                    crate::object::ops_dict::DictSnapshotKind::Entries,
-                ) else {
-                    dec_ref_bits(_py, dict_bits);
-                    return MoltObject::none().bits();
-                };
-                let mut idx = 0;
-                while idx + 1 < order.len() {
-                    let key_bits = order[idx];
-                    let val_bits = order[idx + 1];
-                    let Some(key_ptr) = obj_from_bits(key_bits).as_ptr() else {
-                        dec_ref_bits(_py, dict_bits);
-                        return MoltObject::none().bits();
-                    };
-                    if object_type_id(key_ptr) != TYPE_ID_STRING {
-                        dec_ref_bits(_py, dict_bits);
-                        return raise_exception::<_>(
-                            _py,
-                            BuiltinExc::TypeError,
-                            "keywords must be strings",
-                        );
-                    }
-                    // SimpleNamespace.__init__ populates its dictionary
-                    // directly, like CPython: neither subclass setters nor
-                    // data descriptors participate in constructor state.
-                    if crate::object::field_storage::set_item(_py, self_ptr, key_bits, val_bits)
-                        .is_err()
-                    {
-                        dec_ref_bits(_py, dict_bits);
-                        return MoltObject::none().bits();
-                    }
-                    idx += 2;
-                }
-            }
+        if !obj_from_bits(kwargs_bits).is_none() {
+            unsafe { simplenamespace_update(py, namespace, kwargs_bits) };
         }
-        dec_ref_bits(_py, dict_bits);
-        MoltObject::none().bits()
+        none
     })
 }
 
@@ -1485,56 +1573,71 @@ pub(crate) fn molt_types_simplenamespace_replace_attached_body(
     })
 }
 
+/// CPython's `namespace_repr`: the names of the start, each with its value of now.
+unsafe fn simplenamespace_repr(py: &PyToken<'_>, namespace: *mut u8) -> Option<Vec<u8>> {
+    use crate::object::ops_dict::{DictSnapshotKind, dict_snapshot};
+    use crate::object::ops_format::string_obj_bytes;
+    let class = type_of_bits(py, MoltObject::from_ptr(namespace).bits());
+    let mut text = if class == simplenamespace_class(py) {
+        b"namespace".to_vec()
+    } else {
+        crate::builtins::classes::class_tp_name(py, class)
+    };
+    let guard = crate::object::ops_format::ReprGuard::new(py, namespace);
+    if !guard.active() {
+        text.extend(b"(...)");
+        return (!exception_pending(py)).then_some(text);
+    }
+    text.push(b'(');
+    let opened = text.len();
+    if let Some(dictionary) = obj_from_bits(unsafe { instance_dict_bits(namespace) }).as_ptr() {
+        inc_ref_bits(py, MoltObject::from_ptr(dictionary).bits());
+        let _dictionary = crate::PtrDropGuard::new(py, dictionary);
+        let entries = unsafe { dict_snapshot(py, dictionary, DictSnapshotKind::Entries) }?;
+        for pair in entries.as_chunks::<2>().0 {
+            let Some(name) = string_obj_bytes(obj_from_bits(pair[0])).filter(|n| !n.is_empty())
+            else {
+                continue;
+            };
+            let Some(value) =
+                unsafe { crate::object::ops::dict_get_in_place(py, dictionary, pair[0]) }.ok()?
+            else {
+                continue;
+            };
+            inc_ref_bits(py, value);
+            let shown = molt_repr_from_obj_attached_body(py, value);
+            dec_ref_bits(py, value);
+            let bytes = string_obj_bytes(obj_from_bits(shown));
+            dec_ref_bits(py, shown);
+            if exception_pending(py) {
+                return None;
+            }
+            if text.len() > opened {
+                text.extend(b", ");
+            }
+            text.extend(name);
+            text.push(b'=');
+            text.extend(bytes?);
+        }
+    }
+    text.push(b')');
+    Some(text)
+}
+
 pub(crate) fn molt_types_simplenamespace_repr_attached_body(
     _py: &crate::PyToken<'_>,
     self_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let self_ptr = obj_from_bits(self_bits).as_ptr().unwrap();
-        let mut out = String::from("namespace(");
-        let dict_bits = unsafe { instance_dict_bits(self_ptr) };
-        if dict_bits != 0 && !obj_from_bits(dict_bits).is_none() {
-            let dict_ptr = obj_from_bits(dict_bits).as_ptr();
-            if let Some(dict_ptr) = dict_ptr {
-                unsafe {
-                    if object_type_id(dict_ptr) == TYPE_ID_DICT {
-                        let Some(order) = crate::object::ops_dict::dict_snapshot(
-                            _py,
-                            dict_ptr,
-                            crate::object::ops_dict::DictSnapshotKind::Entries,
-                        ) else {
-                            return MoltObject::none().bits();
-                        };
-                        let mut idx = 0;
-                        let mut first = true;
-                        while idx + 1 < order.len() {
-                            let key_bits = order[idx];
-                            let val_bits = order[idx + 1];
-                            let key_str = string_obj_to_owned(obj_from_bits(key_bits))
-                                .unwrap_or_else(|| "<key>".to_string());
-                            let val_repr_bits = molt_repr_from_obj_attached_body(_py, val_bits);
-                            let val_repr = string_obj_to_owned(obj_from_bits(val_repr_bits))
-                                .unwrap_or_default();
-                            dec_ref_bits(_py, val_repr_bits);
-                            if !first {
-                                out.push_str(", ");
-                            }
-                            first = false;
-                            out.push_str(&key_str);
-                            out.push('=');
-                            out.push_str(&val_repr);
-                            idx += 2;
-                        }
-                    }
-                }
-            }
-        }
-        out.push(')');
-        let out_ptr = alloc_string(_py, out.as_bytes());
-        if out_ptr.is_null() {
+        let namespace = obj_from_bits(self_bits).as_ptr().unwrap();
+        let Some(text) = (unsafe { simplenamespace_repr(_py, namespace) }) else {
+            return MoltObject::none().bits();
+        };
+        let text = alloc_string(_py, &text);
+        if text.is_null() {
             return MoltObject::none().bits();
         }
-        MoltObject::from_ptr(out_ptr).bits()
+        MoltObject::from_ptr(text).bits()
     })
 }
 
@@ -1593,30 +1696,37 @@ pub(crate) fn molt_types_simplenamespace_eq_attached_body(
     })
 }
 
+/// The words of a payload that holds only boxed values.
+unsafe fn boxed_words<'a>(
+    shape: crate::object::ObjectShapeId,
+    ptr: *mut u8,
+) -> Option<&'a mut [u64]> {
+    use crate::object::ObjectShapeId as Shape;
+    use molt_codegen_abi as abi;
+    let bytes = match shape {
+        Shape::TypesTypingParameter => size_of::<abi::TypingParameterPayload>(),
+        Shape::TypesTypingAlias => size_of::<abi::TypingAliasPayload>(),
+        Shape::TypesTypingSingle => size_of::<abi::TypingSinglePayload>(),
+        Shape::TypesTemplate => size_of::<abi::TemplatePayload>(),
+        Shape::TypesInterpolation => size_of::<abi::InterpolationPayload>(),
+        Shape::TypesTemplateIterator => size_of::<abi::TemplateIteratorPayload>(),
+        _ => return None,
+    };
+    Some(unsafe { std::slice::from_raw_parts_mut(ptr.cast(), bytes / size_of::<u64>()) })
+}
+
 pub(crate) unsafe fn types_visit_owned_edges(
     shape: crate::object::ObjectShapeId,
     ptr: *mut u8,
     mut visit: impl FnMut(u64),
 ) {
+    if let Some(words) = unsafe { boxed_words(shape, ptr) } {
+        return words.iter().copied().for_each(visit);
+    }
     match shape {
         crate::object::ObjectShapeId::TypesMappingProxy => {
             visit(unsafe { mappingproxy_mapping_bits(ptr) });
         }
-        crate::object::ObjectShapeId::TypesTypingParameter => unsafe {
-            for bits in (&*ptr.cast::<molt_codegen_abi::TypingParameterPayload>()).owned_values() {
-                visit(bits);
-            }
-        },
-        crate::object::ObjectShapeId::TypesTypingAlias => unsafe {
-            for bits in (&*ptr.cast::<molt_codegen_abi::TypingAliasPayload>()).owned_values() {
-                visit(bits);
-            }
-        },
-        crate::object::ObjectShapeId::TypesTypingSingle => unsafe {
-            for bits in (&*ptr.cast::<molt_codegen_abi::TypingSinglePayload>()).owned_values() {
-                visit(bits);
-            }
-        },
         crate::object::ObjectShapeId::TypesSentinel => unsafe {
             super::sentinel::visit_owned_edges(ptr, visit);
         },
@@ -1635,6 +1745,9 @@ pub(crate) unsafe fn types_detach_owned_edges(
     ptr: *mut u8,
     mut detach: impl FnMut(u64),
 ) {
+    if let Some(words) = unsafe { boxed_words(shape, ptr) } {
+        return words.iter_mut().map(std::mem::take).for_each(detach);
+    }
     match shape {
         crate::object::ObjectShapeId::TypesMappingProxy => unsafe {
             let old = std::mem::replace(
@@ -1642,22 +1755,6 @@ pub(crate) unsafe fn types_detach_owned_edges(
                 MoltObject::none().bits(),
             );
             detach(old);
-        },
-        crate::object::ObjectShapeId::TypesTypingParameter => unsafe {
-            for slot in (&mut *ptr.cast::<molt_codegen_abi::TypingParameterPayload>()).owned_slots()
-            {
-                detach(std::mem::take(slot));
-            }
-        },
-        crate::object::ObjectShapeId::TypesTypingAlias => unsafe {
-            for slot in (&mut *ptr.cast::<molt_codegen_abi::TypingAliasPayload>()).owned_slots() {
-                detach(std::mem::take(slot));
-            }
-        },
-        crate::object::ObjectShapeId::TypesTypingSingle => unsafe {
-            for slot in (&mut *ptr.cast::<molt_codegen_abi::TypingSinglePayload>()).owned_slots() {
-                detach(std::mem::take(slot));
-            }
         },
         crate::object::ObjectShapeId::TypesSentinel => unsafe {
             super::sentinel::detach_owned_edges(ptr, detach);

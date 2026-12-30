@@ -2479,7 +2479,7 @@ _REGISTRY_JSON = r"""{
       "kind": "bool",
       "name": "MOLT_DEBUG_FILE_CLOSE",
       "output_neutral": false,
-      "owner": "runtime/molt-runtime/src/builtins/io/handle.rs",
+      "owner": "runtime/molt-runtime/src/builtins/io/lifecycle.rs",
       "summary": "Set to 1 to print a 'molt file_handle_close' line on stderr with pointer, closefd, owns_fd, and backend state each time a file handle closes; default off.",
       "values": []
     },
@@ -5574,6 +5574,46 @@ _REGISTRY_JSON = r"""{
       "output_neutral": false,
       "owner": "runtime/molt-backend/src/backend_process/native_job.rs",
       "summary": "Expected manifest text (cache variant, target triple and compiler fingerprint) of the shared stdlib archive; src/molt/cli/backend_compile.py sets it for the backend child beside MOLT_STDLIB_CACHE_KEY, and a mismatch with the archive sidecar is a cache miss; a person never sets it.",
+      "values": []
+    },
+    {
+      "audience": "internal",
+      "default": "",
+      "kind": "path",
+      "name": "MOLT_STDLIB_C_HEADERS",
+      "output_neutral": false,
+      "owner": "runtime/molt-stdlib-c/build.rs",
+      "summary": "Directory of the generated private-name headers, one subdirectory for each pinned C module. src/molt/cli/stdlib_c_archive.py sets it for the build of molt-stdlib-c; a person never sets it.",
+      "values": []
+    },
+    {
+      "audience": "internal",
+      "default": "",
+      "kind": "string",
+      "name": "MOLT_STDLIB_C_MODULES",
+      "output_neutral": false,
+      "owner": "runtime/molt-stdlib-c/build.rs",
+      "summary": "One line for each pinned C module that the archive holds: its name, an equals sign and its C source below MOLT_STDLIB_C_SOURCES. src/molt/cli/stdlib_c_archive.py sets it for the build of molt-stdlib-c; a person never sets it.",
+      "values": []
+    },
+    {
+      "audience": "internal",
+      "default": "",
+      "kind": "string",
+      "name": "MOLT_STDLIB_C_PYTHON",
+      "output_neutral": false,
+      "owner": "runtime/molt-stdlib-c/build.rs",
+      "summary": "Python minor version whose SDK headers the pinned C modules read. src/molt/cli/stdlib_c_archive.py sets it for the build of molt-stdlib-c; a person never sets it.",
+      "values": []
+    },
+    {
+      "audience": "internal",
+      "default": "",
+      "kind": "path",
+      "name": "MOLT_STDLIB_C_SOURCES",
+      "output_neutral": false,
+      "owner": "runtime/molt-stdlib-c/build.rs",
+      "summary": "Verified copy of the pinned CPython C sources; without it the build script makes no archive. src/molt/cli/stdlib_c_archive.py sets it for the build of molt-stdlib-c; a person never sets it.",
       "values": []
     },
     {

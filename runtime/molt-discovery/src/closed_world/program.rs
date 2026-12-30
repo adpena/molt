@@ -93,6 +93,15 @@ pub struct ClassStatementPlan<'a> {
     pub static_attributes: &'a [Box<str>],
 }
 
+/// The code object that evaluates a statement's type parameters (PEP 695).
+pub struct TypeParameterPlan<'a> {
+    /// The name of the statement as the source spells it. A private name in a
+    /// class keeps its spelling here.
+    pub name: &'a str,
+    pub first_line: u32,
+    pub code: CodeNameLayout<'a>,
+}
+
 /// One function definition's publication inputs. The executable body may
 /// come from a different lowering tier but must belong to this exact owner.
 pub struct CallableDefinitionPlan<'a> {
@@ -724,6 +733,40 @@ impl ProgramSource {
                 .static_attributes
                 .get(&owner)
                 .map_or(&[], Vec::as_slice),
+        })
+    }
+
+    /// The statements that have type parameters, in source order.
+    pub fn type_parameter_owners(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.code_metadata
+            .type_parameters
+            .iter()
+            .map(|scope| scope.owner)
+    }
+
+    /// The scope around a generic class, function or alias.
+    pub fn type_parameter_scope(&self, owner: NodeId) -> Option<TypeParameterPlan<'_>> {
+        let decorators = match self.tree.node(owner) {
+            Node::ClassDef { decorator_list, .. } | Node::FunctionDef { decorator_list, .. } => {
+                &decorator_list[..]
+            }
+            Node::TypeAlias { .. } => &[],
+            _ => return None,
+        };
+        let rows = &self.code_metadata.type_parameters;
+        let index = rows
+            .binary_search_by_key(&owner.index(), |scope| scope.owner.index())
+            .ok()?;
+        let scope = &rows[index];
+        Some(TypeParameterPlan {
+            name: self.tree.definition_name(owner)?,
+            first_line: self.definition_first_line(self.tree.position(owner)?.line, decorators),
+            code: self.scopes().type_parameter_layout(
+                &self.tree,
+                owner,
+                &scope.freevars,
+                &scope.cellvars,
+            )?,
         })
     }
 
@@ -1826,7 +1869,7 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
             return;
         };
         let exports = evaluate(provider).initializer;
-        if let SourceAllExports::Known(names) = &exports.all_exports {
+        if let Some(names) = &exports.initializer_exports {
             let unicode = provider.source.target().unicode();
             for member in names.iter().filter(|name| {
                 name.split('.')
@@ -2750,13 +2793,7 @@ mod tests {
         let inventory = source.lowering_import_inventory(&context, &policy, &log);
         assert_eq!(
             inventory.providers.into_iter().collect::<Vec<_>>(),
-            [
-                "deferred",
-                "eager",
-                "literal",
-                "string.templatelib",
-                "typing"
-            ],
+            ["deferred", "eager", "literal", "typing"],
         );
         assert!(
             inventory.obligations.is_empty(),
@@ -2792,10 +2829,7 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(
-            activated.imports,
-            ["deferred", "literal", "typing", "string.templatelib"]
-        );
+        assert_eq!(activated.imports, ["deferred", "literal", "typing"]);
     }
 
     #[test]
@@ -3578,8 +3612,48 @@ f(getattr)()",
     /// The fixture name of a text, whose caller passes its globals.
     const TEXT: &str = "<string>";
 
+    /// A library module binds a public name to a runtime entry. The program
+    /// needs the modules of that entry when it can call it.
+    #[test]
+    fn a_called_library_entry_brings_the_modules_it_imports() {
+        use molt_codegen_abi::{RuntimeCallable, RuntimeRoot};
+        let provider = concat!(
+            "from _intrinsics import require_intrinsic as _require\n",
+            "lookup = _require('molt_codecs_lookup')\n",
+            "register = _require('molt_codecs_register')\n",
+        );
+        let client = concat!(
+            "from native import *\n",
+            "def getencoder(name): return lookup(name).encode\n",
+        );
+        let reaches = |text: &str| {
+            closed_demands(&[("app", text), ("native", provider), ("client", client)])
+                .runtime_calls
+                .contains(&RuntimeCallable::molt_codecs_lookup)
+        };
+        assert!(
+            RuntimeCallable::molt_codecs_lookup
+                .runtime_roots()
+                .contains(&RuntimeRoot::EncodingsUtf8)
+        );
+        for (text, expected) in [
+            ("import native\nnative.lookup('utf-8')", true),
+            ("import client\nclient.lookup('utf-8')", true),
+            ("from client import lookup as find\nfind('utf-8')", true),
+            ("import client\nclient.getencoder('utf-8')", true),
+            ("import client\nprint(*map(client.lookup, ['ascii']))", true),
+            ("import client\ngetattr(client, input())('ascii')", true),
+            ("import client", false),
+            ("import client\nclient.lookup", false),
+            ("import client\nclient.register(len)", false),
+        ] {
+            assert_eq!(reaches(text), expected, "{text}");
+        }
+    }
+
     /// A native import object runs a pinned module only in a program that such
     /// an object reaches.
+    /// The loader of a source module has members of `_bootstrap_external`.
     #[test]
     fn importer_dependencies_follow_the_native_import_objects() {
         use molt_codegen_abi::RuntimeRoot::{
@@ -3616,37 +3690,43 @@ f(getattr)()",
                 vec![],
             ),
             ("import sys\nsys.meta_path".to_owned(), vec![]),
-            (finders("get_source('m')"), vec![Core]),
+            (finders("get_source('m')"), vec![Core, External]),
             (finders("find_distributions()"), vec![External]),
             (finders("find_spec('m')"), vec![External]),
             (
                 "import sys\nsys.path_hooks[1]('.')".to_owned(),
                 vec![External, Zipimport],
             ),
-            ("__spec__.loader.get_source('m')".to_owned(), vec![Core]),
+            (
+                "__spec__.loader.get_source('m')".to_owned(),
+                vec![Core, External],
+            ),
             (
                 "globals()['__loader__'].get_source('m')".to_owned(),
-                vec![Core],
+                vec![Core, External],
             ),
-            ("globals()[input()].get_source('m')".to_owned(), vec![Core]),
+            (
+                "globals()[input()].get_source('m')".to_owned(),
+                vec![Core, External],
+            ),
             (
                 "for value in globals().values(): value.get_source('m')".to_owned(),
-                vec![Core],
+                vec![Core, External],
             ),
             (
                 "import other\nmatch other:\n  case object(__spec__=s): s.loader.get_source('m')"
                     .to_owned(),
-                vec![Core],
+                vec![Core, External],
             ),
             ("globals().get('x').get_source('m')".to_owned(), vec![]),
             (
                 "import other\ngetattr(other, input()).get_source('m')".to_owned(),
-                vec![Core],
+                vec![Core, External],
             ),
             (
                 "import other\nm = [other, 1][len(input())]\ngetattr(m, input()).get_source('m')"
                     .to_owned(),
-                vec![Core],
+                vec![Core, External],
             ),
         ] {
             assert_eq!(roots(&text, &[]), expected, "{text}");
@@ -3660,7 +3740,7 @@ f(getattr)()",
             "        print(value.is_package('sys'))\n",
         );
         let evaluated = [(TEXT, "x = 1")];
-        assert_eq!(roots(held, &evaluated), [Core]);
+        assert_eq!(roots(held, &evaluated), [Core, External]);
         assert_eq!(roots("d = {}\nexec('x = 1', d)", &evaluated), []);
     }
 
@@ -4103,6 +4183,31 @@ f(getattr)()",
                 );
             }
         }
+    }
+
+    /// A computed name that other code writes hides the proof of `__all__`. The
+    /// list that the package itself leaves still names files of the program.
+    #[test]
+    fn a_star_needs_the_children_that_the_package_lists_under_foreign_writes() {
+        let callback = CallbackWritable::from_premise(None, None, Some(&[]));
+        let policy = premise_policy(&callback);
+        let entry = "from pkg import *\n";
+        let sources = [entry, "__all__ = ['child']\n", ""]
+            .map(|text| Arc::new(ProgramSource::parse(text, TargetMinor::Py312).unwrap()));
+        let modules = [("entry", 0), ("pkg", 1), ("pkg.child", 2)].map(|(name, i)| ProgramModule {
+            identity: SourceIdentity::Module(name),
+            source: &sources[i],
+            context: ModuleContext {
+                module_name: Some(name),
+                is_package: i == 1,
+            },
+            policy: &policy,
+            opaque_activation_sources: None,
+        });
+        let answer = discover_program(&modules, &[ENTRY]).unwrap();
+        assert!(answer.contains_key(&ModuleId(2)));
+        let package = answer[&ModuleId(1)].initializer.scan();
+        assert!(matches!(package.all_exports, SourceAllExports::Unknown(_)));
     }
 
     #[test]

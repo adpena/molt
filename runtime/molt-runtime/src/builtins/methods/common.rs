@@ -355,6 +355,36 @@ fn builtin_func_bits_with_metadata(
     })
 }
 
+/// A variadic callable whose native entry gets its owner as a hidden first
+/// argument, before `(args, kwargs)`.
+pub(crate) fn builtin_owner_context_func_bits(
+    py: &PyToken<'_>,
+    spec: NativeCallableSpec<'_>,
+    callable: crate::builtins::functions::RuntimeCallableRef,
+) -> u64 {
+    let owner = spec.owner.expect("an owner context needs an owner");
+    init_native_callable(py, spec, || {
+        let bits = alloc_builtin_function_with_metadata(
+            py,
+            spec,
+            callable,
+            2,
+            BuiltinFunctionMetadata::Variadic,
+        );
+        if let Some(ptr) = obj_from_bits(bits).as_ptr() {
+            unsafe {
+                crate::function_set_closure_bits(
+                    py,
+                    ptr,
+                    owner,
+                    crate::FunctionCallAbi::OpaqueContextFirst,
+                );
+            }
+        }
+        bits
+    })
+}
+
 /// Allocate an owned standalone native callable using the ordinary binder.
 pub(crate) fn alloc_builtin_function_with_signature(
     py: &PyToken<'_>,

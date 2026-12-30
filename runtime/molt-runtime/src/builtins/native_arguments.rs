@@ -191,12 +191,8 @@ impl<'a, 'py> NativeArguments<'a, 'py> {
     }
 
     pub(crate) fn new_receiver(&self, py: &PyToken<'_>, base: u64) -> Option<u64> {
-        crate::builtins::type_ops::native_constructor_receiver(
-            py,
-            base,
-            self.positional.first().copied(),
-        )
-        .map(|(class, _)| class)
+        crate::builtins::type_ops::native_subtype(py, base, self.positional.first().copied())
+            .map(|(class, _)| class)
     }
 
     pub(crate) fn values(&self) -> &[u64] {
@@ -478,7 +474,7 @@ fn match_parameters<'guard, T: AsRef<[Option<u64>]> + AsMut<[Option<u64>]>>(
     None
 }
 
-fn unexpected_keyword(
+pub(crate) fn unexpected_keyword(
     py: &PyToken<'_>,
     diagnostics: ArgumentDiagnostics<'_>,
     keywords: impl Iterator<Item = u64>,

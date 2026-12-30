@@ -386,7 +386,7 @@ pub(crate) fn molt_dir_builtin_attached_body(_py: &crate::PyToken<'_>, obj_bits:
                         crate::object::mapping_merge::output_as_list(
                             _py,
                             locals_bits,
-                            crate::NameId::Keys.as_str().as_bytes(),
+                            crate::NameId::Keys.as_str(),
                             output,
                         )
                     }

@@ -2,6 +2,8 @@
 //! Managed values retain their existing Vec owner; native values use the ABI's
 //! PyListObject owner. A borrowed call receiver keeps either storage alive.
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::object::foreign::NativeObjectOwner;
 use crate::*;
 use molt_cpython_abi::abi_types::{PyList_Type, PyObject};
@@ -51,7 +53,7 @@ impl<'a, 'py> ListStorage<'a, 'py> {
                 &format!(
                     "descriptor '{}' requires a 'list' object but received a '{}'",
                     method.as_str(),
-                    type_name(py, obj_from_bits(bits))
+                    object_type_name(py, TypeNameForm::TpName100, bits)
                 ),
             )
         })
@@ -168,7 +170,37 @@ impl<'a, 'py> ListStorage<'a, 'py> {
             Some(owner)
         }
     }
+    /// Caller promotes compact lists before mutating their physical slots.
+    pub(crate) fn swap_indices(self, left: usize, right: usize) -> bool {
+        match self.storage {
+            Storage::Managed(ptr) => unsafe {
+                crate::object::list_mutation::swap_indices(self.py, ptr, left, right)
+            },
+            Storage::Native(ptr) => {
+                self.status(unsafe { sequences::native_list_swap(ptr, left, right) })
+            }
+        }
+    }
+    pub(crate) fn replace_at(self, index: usize, value: u64) -> bool {
+        match self.storage {
+            Storage::Managed(ptr) => unsafe {
+                crate::object::list_mutation::replace_indices(self.py, ptr, &[index], &[value])
+            },
+            Storage::Native(_) => {
+                let key = int_bits_from_i64(self.py, index as i64);
+                let ok = !exception_pending(self.py) && self.assign(key, Some(value));
+                dec_ref_bits(self.py, key);
+                ok
+            }
+        }
+    }
     pub(crate) fn append(self, value: u64) -> bool {
+        if let Storage::Managed(ptr) = self.storage {
+            return self.promote()
+                && unsafe {
+                    crate::object::list_mutation::extend_from_slice(self.py, ptr, &[value])
+                };
+        }
         let Some(value) = self.project(value) else {
             return false;
         };

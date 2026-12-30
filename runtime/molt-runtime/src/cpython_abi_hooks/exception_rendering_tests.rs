@@ -5183,6 +5183,22 @@ mod decimal_output_limits {
                 );
                 assert_eq!(borrowed_raw(base_result.as_ptr()), expected);
                 assert_eq!(MANAGED_SCALAR_REPRS.load(Ordering::SeqCst), 1);
+                // The C readers take the value from the view's storage prefix,
+                // while the class stays the subclass.
+                match kind {
+                    MoltTypeTag::Int => {
+                        assert_eq!(numbers::PyLong_AsSsize_t(view.as_ptr()), 7);
+                        assert_eq!(numbers::PyLong_AsUnsignedLong(view.as_ptr()), 7);
+                        assert_eq!(numbers::PyLong_Check(view.as_ptr()), 1);
+                        assert_eq!(numbers::PyLong_CheckExact(view.as_ptr()), 0);
+                    }
+                    MoltTypeTag::Float => {
+                        assert_eq!(numbers::PyFloat_AsDouble(view.as_ptr()), 1.25);
+                        assert_eq!(numbers::PyFloat_Check(view.as_ptr()), 1);
+                        assert_eq!(numbers::PyFloat_CheckExact(view.as_ptr()), 0);
+                    }
+                    _ => {}
+                }
                 assert_eq!(MANAGED_SCALAR_CONVERSIONS.load(Ordering::SeqCst), 0);
                 assert_eq!((*view.as_ptr()).refcount.get(), receiver_refs);
                 assert_eq!(
@@ -5195,7 +5211,7 @@ mod decimal_output_limits {
                 assert!(errors::PyErr_Occurred().is_null());
 
                 // Complex subclasses retain native scalar storage. Int/Float
-                // subclasses use a sealed field even though their C view is generic.
+                // subclasses use a sealed field, which their C view copies.
                 let Some(field_kind) = field_kind else {
                     assert!(matches!(
                         super::super::hook_scalar_payload_borrowed(instance_bits, kind).decode(),

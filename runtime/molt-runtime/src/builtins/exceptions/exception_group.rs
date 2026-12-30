@@ -8,6 +8,8 @@
 use super::*;
 use crate::BuiltinExc;
 use crate::RuntimeName;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use molt_cpython_abi::hooks::{ExceptionGroupAdmission, ExceptionGroupRequest};
 use molt_cpython_abi::{
     abi_types as cabi,
@@ -288,11 +290,7 @@ fn exception_group_admit<'a, 'py>(
     }
     let (message, exceptions) = (args[0], args[1]);
     if !issubclass_bits(type_of_bits(py, message), builtin_classes(py).str) {
-        let label = if obj_from_bits(message).is_none() {
-            std::borrow::Cow::Borrowed("None")
-        } else {
-            type_name(py, obj_from_bits(message))
-        };
+        let label = object_type_name(py, TypeNameForm::BadArgument, message);
         let message = format!("BaseExceptionGroup.__new__() argument 1 must be str, not {label}");
         return fail(py, BuiltinExc::TypeError, &message);
     }
@@ -853,7 +851,7 @@ fn exception_group_receiver(
     }
     let message = format!(
         "descriptor '{method}' for 'BaseExceptionGroup' objects doesn't apply to a '{}' object",
-        type_name(py, obj_from_bits(receiver))
+        object_type_name(py, TypeNameForm::TpName100, receiver)
     );
     fail(py, BuiltinExc::TypeError, &message)
 }
@@ -1211,13 +1209,12 @@ mod tests {
         assert!(!name_ptr.is_null() && !getitem_ptr.is_null());
         assert!(!namespace_ptr.is_null());
         let namespace_bits = MoltObject::from_ptr(namespace_ptr).bits();
-        let class_bits = crate::builtins::types::molt_type_new_attached_body(
+        let class_bits = crate::test_support::new_class(
             _py,
             builtin_classes(_py).type_obj,
             MoltObject::from_ptr(name_ptr).bits(),
-            MoltObject::none().bits(),
+            &[],
             namespace_bits,
-            MoltObject::none().bits(),
         );
         assert!(!obj_from_bits(class_bits).is_none());
         let class_ptr = obj_from_bits(class_bits).as_ptr().expect("sequence class");

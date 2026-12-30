@@ -9,6 +9,7 @@ use crate::abi_types::*;
 use crate::api::callback::CallbackOperands;
 use crate::api::{errors, mapping, memory, numbers, object, refcount, sequences, strings};
 use molt_codegen_abi::NameId;
+use molt_lang_obj_model::TypeNameForm;
 use std::ffi::{c_int, c_void};
 use std::ptr;
 
@@ -136,11 +137,7 @@ pub(crate) unsafe fn setter_type_admitted(
             };
             type_error(&format!(
                 "can't apply this {operation} to {} object",
-                if (*ty).tp_name.is_null() {
-                    "object".into()
-                } else {
-                    std::ffi::CStr::from_ptr((*ty).tp_name).to_string_lossy()
-                },
+                super::type_name(ty, TypeNameForm::TpName),
             ));
             return false;
         }

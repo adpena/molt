@@ -219,10 +219,13 @@ pub enum ObjectShapeId {
     TypesTypingParameter = 127,
     TypesTypingAlias = 128,
     TypesTypingSingle = 129,
+    TypesTemplate = 130,
+    TypesInterpolation = 131,
+    TypesTemplateIterator = 132,
 }
 
 impl ObjectShapeId {
-    pub const MAX_ID: u16 = 129;
+    pub const MAX_ID: u16 = 132;
 
     #[inline(always)]
     pub const fn from_u16(value: u16) -> Option<Self> {
@@ -306,6 +309,9 @@ impl ObjectShapeId {
             127 => Self::TypesTypingParameter,
             128 => Self::TypesTypingAlias,
             129 => Self::TypesTypingSingle,
+            130 => Self::TypesTemplate,
+            131 => Self::TypesInterpolation,
+            132 => Self::TypesTemplateIterator,
             _ => return None,
         })
     }
@@ -393,6 +399,9 @@ impl ObjectShapeId {
             Self::TypesTypingParameter => true,
             Self::TypesTypingAlias => true,
             Self::TypesTypingSingle => true,
+            Self::TypesTemplate => true,
+            Self::TypesInterpolation => true,
+            Self::TypesTemplateIterator => true,
         }
     }
 
@@ -520,6 +529,9 @@ pub const fn object_shape_lifecycle_family(shape: ObjectShapeId) -> ObjectShapeL
         ObjectShapeId::TypesTypingParameter => ObjectShapeLifecycleFamily::Types,
         ObjectShapeId::TypesTypingAlias => ObjectShapeLifecycleFamily::Types,
         ObjectShapeId::TypesTypingSingle => ObjectShapeLifecycleFamily::Types,
+        ObjectShapeId::TypesTemplate => ObjectShapeLifecycleFamily::Types,
+        ObjectShapeId::TypesInterpolation => ObjectShapeLifecycleFamily::Types,
+        ObjectShapeId::TypesTemplateIterator => ObjectShapeLifecycleFamily::Types,
     }
 }
 
@@ -605,6 +617,9 @@ pub const fn object_shape_resource_slot(shape: ObjectShapeId) -> ObjectShapeReso
         ObjectShapeId::TypesTypingParameter => ObjectShapeResourceSlot::None,
         ObjectShapeId::TypesTypingAlias => ObjectShapeResourceSlot::None,
         ObjectShapeId::TypesTypingSingle => ObjectShapeResourceSlot::None,
+        ObjectShapeId::TypesTemplate => ObjectShapeResourceSlot::None,
+        ObjectShapeId::TypesInterpolation => ObjectShapeResourceSlot::None,
+        ObjectShapeId::TypesTemplateIterator => ObjectShapeResourceSlot::None,
     }
 }
 

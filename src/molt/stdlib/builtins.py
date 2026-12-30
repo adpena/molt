@@ -21,21 +21,6 @@ if False:  # TYPE_CHECKING
 # This facade only supplies Python-defined wrappers and public API metadata.
 import sys as _sys
 
-def compile(
-    source: object,
-    filename: object,
-    mode: object,
-    flags: int = 0,
-    dont_inherit: bool = False,
-    optimize: int = -1,
-    *,
-    _feature_version: int = -1,
-):
-    del _feature_version
-    intrinsic = _require_intrinsic("molt_compile_builtin")
-    return intrinsic(source, filename, mode, flags, dont_inherit, optimize)
-
-
 def input(prompt: object = "", /) -> str:
     intrinsic = _require_intrinsic("molt_input_builtin")
     return intrinsic(prompt)
@@ -57,13 +42,8 @@ if _require_intrinsic("molt_sys_version_info")()[:2] >= (3, 13):
     breakpoint.__text_signature__ = "($module, /, *args, **kws)"  # type: ignore[attr-defined]
 else:
     breakpoint.__text_signature__ = None  # type: ignore[attr-defined]
-compile.__text_signature__ = (  # type: ignore[attr-defined]
-    "($module, /, source, filename, mode, flags=0,\n"
-    "        dont_inherit=False, optimize=-1, *, _feature_version=-1)"
-)
 input.__text_signature__ = "($module, prompt='', /)"  # type: ignore[attr-defined]
 
 _molt_function_set_builtin = _require_intrinsic("molt_function_set_builtin")
-_molt_function_set_builtin(compile)
 _molt_function_set_builtin(input)
 _molt_function_set_builtin(breakpoint)

@@ -67,12 +67,47 @@ qualname = "bin"
 module = "builtins"
 bindings = ["builtins.bin"]
 
+[object.molt_codecs_escape_encode]
+kind = "builtin_function_or_method"
+name = "escape_encode"
+qualname = "escape_encode"
+module = "_codecs"
+bindings = ["_codecs.escape_encode"]
+
+[object.molt_codecs_escape_decode]
+kind = "builtin_function_or_method"
+name = "escape_decode"
+qualname = "escape_decode"
+module = "_codecs"
+bindings = ["_codecs.escape_decode"]
+
+[object.molt_codecs_utf_8_encode]
+kind = "builtin_function_or_method"
+name = "utf_8_encode"
+qualname = "utf_8_encode"
+module = "_codecs"
+bindings = ["_codecs.utf_8_encode"]
+
+[object.molt_codecs_utf_8_decode]
+kind = "builtin_function_or_method"
+name = "utf_8_decode"
+qualname = "utf_8_decode"
+module = "_codecs"
+bindings = ["_codecs.utf_8_decode"]
+
 [object.molt_codecs_utf_7_encode]
 kind = "builtin_function_or_method"
 name = "utf_7_encode"
 qualname = "utf_7_encode"
 module = "_codecs"
 bindings = ["_codecs.utf_7_encode"]
+
+[object.molt_codecs_utf_7_decode]
+kind = "builtin_function_or_method"
+name = "utf_7_decode"
+qualname = "utf_7_decode"
+module = "_codecs"
+bindings = ["_codecs.utf_7_decode"]
 
 [object.molt_codecs_utf_16_encode]
 kind = "builtin_function_or_method"
@@ -95,6 +130,34 @@ qualname = "utf_16_be_encode"
 module = "_codecs"
 bindings = ["_codecs.utf_16_be_encode"]
 
+[object.molt_codecs_utf_16_decode]
+kind = "builtin_function_or_method"
+name = "utf_16_decode"
+qualname = "utf_16_decode"
+module = "_codecs"
+bindings = ["_codecs.utf_16_decode"]
+
+[object.molt_codecs_utf_16_le_decode]
+kind = "builtin_function_or_method"
+name = "utf_16_le_decode"
+qualname = "utf_16_le_decode"
+module = "_codecs"
+bindings = ["_codecs.utf_16_le_decode"]
+
+[object.molt_codecs_utf_16_be_decode]
+kind = "builtin_function_or_method"
+name = "utf_16_be_decode"
+qualname = "utf_16_be_decode"
+module = "_codecs"
+bindings = ["_codecs.utf_16_be_decode"]
+
+[object.molt_codecs_utf_16_ex_decode]
+kind = "builtin_function_or_method"
+name = "utf_16_ex_decode"
+qualname = "utf_16_ex_decode"
+module = "_codecs"
+bindings = ["_codecs.utf_16_ex_decode"]
+
 [object.molt_codecs_utf_32_encode]
 kind = "builtin_function_or_method"
 name = "utf_32_encode"
@@ -116,12 +179,193 @@ qualname = "utf_32_be_encode"
 module = "_codecs"
 bindings = ["_codecs.utf_32_be_encode"]
 
-[object.molt_codecs_utf_8_encode]
+[object.molt_codecs_utf_32_decode]
 kind = "builtin_function_or_method"
-name = "utf_8_encode"
-qualname = "utf_8_encode"
+name = "utf_32_decode"
+qualname = "utf_32_decode"
 module = "_codecs"
-bindings = ["_codecs.utf_8_encode"]
+bindings = ["_codecs.utf_32_decode"]
+
+[object.molt_codecs_utf_32_le_decode]
+kind = "builtin_function_or_method"
+name = "utf_32_le_decode"
+qualname = "utf_32_le_decode"
+module = "_codecs"
+bindings = ["_codecs.utf_32_le_decode"]
+
+[object.molt_codecs_utf_32_be_decode]
+kind = "builtin_function_or_method"
+name = "utf_32_be_decode"
+qualname = "utf_32_be_decode"
+module = "_codecs"
+bindings = ["_codecs.utf_32_be_decode"]
+
+[object.molt_codecs_utf_32_ex_decode]
+kind = "builtin_function_or_method"
+name = "utf_32_ex_decode"
+qualname = "utf_32_ex_decode"
+module = "_codecs"
+bindings = ["_codecs.utf_32_ex_decode"]
+
+[object.molt_codecs_unicode_escape_encode]
+kind = "builtin_function_or_method"
+name = "unicode_escape_encode"
+qualname = "unicode_escape_encode"
+module = "_codecs"
+bindings = ["_codecs.unicode_escape_encode"]
+
+[object.molt_codecs_unicode_escape_decode]
+kind = "builtin_function_or_method"
+name = "unicode_escape_decode"
+qualname = "unicode_escape_decode"
+module = "_codecs"
+bindings = ["_codecs.unicode_escape_decode"]
+
+[object.molt_codecs_raw_unicode_escape_encode]
+kind = "builtin_function_or_method"
+name = "raw_unicode_escape_encode"
+qualname = "raw_unicode_escape_encode"
+module = "_codecs"
+bindings = ["_codecs.raw_unicode_escape_encode"]
+
+[object.molt_codecs_raw_unicode_escape_decode]
+kind = "builtin_function_or_method"
+name = "raw_unicode_escape_decode"
+qualname = "raw_unicode_escape_decode"
+module = "_codecs"
+bindings = ["_codecs.raw_unicode_escape_decode"]
+
+[object.molt_codecs_latin_1_encode]
+kind = "builtin_function_or_method"
+name = "latin_1_encode"
+qualname = "latin_1_encode"
+module = "_codecs"
+bindings = ["_codecs.latin_1_encode"]
+
+[object.molt_codecs_latin_1_decode]
+kind = "builtin_function_or_method"
+name = "latin_1_decode"
+qualname = "latin_1_decode"
+module = "_codecs"
+bindings = ["_codecs.latin_1_decode"]
+
+[object.molt_codecs_ascii_encode]
+kind = "builtin_function_or_method"
+name = "ascii_encode"
+qualname = "ascii_encode"
+module = "_codecs"
+bindings = ["_codecs.ascii_encode"]
+
+[object.molt_codecs_ascii_decode]
+kind = "builtin_function_or_method"
+name = "ascii_decode"
+qualname = "ascii_decode"
+module = "_codecs"
+bindings = ["_codecs.ascii_decode"]
+
+[object.molt_codecs_charmap_encode]
+kind = "builtin_function_or_method"
+name = "charmap_encode"
+qualname = "charmap_encode"
+module = "_codecs"
+bindings = ["_codecs.charmap_encode"]
+
+[object.molt_codecs_charmap_decode]
+kind = "builtin_function_or_method"
+name = "charmap_decode"
+qualname = "charmap_decode"
+module = "_codecs"
+bindings = ["_codecs.charmap_decode"]
+
+[object.molt_codecs_charmap_build]
+kind = "builtin_function_or_method"
+name = "charmap_build"
+qualname = "charmap_build"
+module = "_codecs"
+bindings = ["_codecs.charmap_build"]
+
+[object.molt_codecs_readbuffer_encode]
+kind = "builtin_function_or_method"
+name = "readbuffer_encode"
+qualname = "readbuffer_encode"
+module = "_codecs"
+bindings = ["_codecs.readbuffer_encode"]
+
+[object.molt_codecs_register_error]
+kind = "builtin_function_or_method"
+name = "register_error"
+qualname = "register_error"
+module = "_codecs"
+bindings = ["_codecs.register_error"]
+
+[object.molt_codecs_unregister_error]
+min_python_minor = 14
+kind = "builtin_function_or_method"
+name = "_unregister_error"
+qualname = "_unregister_error"
+module = "_codecs"
+bindings = ["_codecs._unregister_error"]
+
+[object.molt_codecs_lookup_error]
+kind = "builtin_function_or_method"
+name = "lookup_error"
+qualname = "lookup_error"
+module = "_codecs"
+bindings = ["_codecs.lookup_error"]
+
+[object.molt_codecs_register]
+kind = "builtin_function_or_method"
+name = "register"
+qualname = "register"
+module = "_codecs"
+bindings = ["_codecs.register"]
+
+[object.molt_codecs_unregister]
+kind = "builtin_function_or_method"
+name = "unregister"
+qualname = "unregister"
+module = "_codecs"
+bindings = ["_codecs.unregister"]
+
+[object.molt_codecs_lookup]
+kind = "builtin_function_or_method"
+name = "lookup"
+qualname = "lookup"
+module = "_codecs"
+bindings = ["_codecs.lookup"]
+
+[object.molt_codecs_encode]
+kind = "builtin_function_or_method"
+name = "encode"
+qualname = "encode"
+module = "_codecs"
+bindings = ["_codecs.encode"]
+
+[object.molt_codecs_encode.call]
+positional = ["obj", "encoding", "errors"]
+defaults = ["Missing", "Missing"]
+
+[object.molt_codecs_decode]
+kind = "builtin_function_or_method"
+name = "decode"
+qualname = "decode"
+module = "_codecs"
+bindings = ["_codecs.decode"]
+
+[object.molt_codecs_decode.call]
+positional = ["obj", "encoding", "errors"]
+defaults = ["Missing", "Missing"]
+
+[object.molt_codecs_normalize_encoding]
+min_python_minor = 15
+kind = "builtin_function_or_method"
+name = "_normalize_encoding"
+qualname = "_normalize_encoding"
+module = "_codecs"
+bindings = ["_codecs._normalize_encoding"]
+
+[object.molt_codecs_normalize_encoding.call]
+positional = ["encoding"]
 
 [object.molt_binascii_a2b_base64]
 kind = "builtin_function_or_method"
@@ -443,6 +687,8 @@ module = "importlib._bootstrap_external"
 [object.molt_importlib_path_finder_type.pinned_class.native]
 find_spec = "stdlib/importlib_native_class_members.py"
 _get_spec = "stdlib/importlib_native_class_members.py"
+_path_hooks = "stdlib/importlib_native_class_members.py"
+_path_importer_cache = "stdlib/importlib_native_class_members.py"
 invalidate_caches = "stdlib/importlib_native_class_members.py"
 
 [object.molt_importlib_loader_basics_type]
@@ -455,10 +701,53 @@ class_factory = "loader_basics_class"
 
 [object.molt_importlib_loader_basics_type.pinned_class]
 module = "importlib._bootstrap_external"
-issued_early = false
 
 [object.molt_importlib_loader_basics_type.pinned_class.native]
+create_module = "stdlib/importlib_native_class_members.py"
 exec_module = "stdlib/importlib_source_the_build_never_saw.py"
+
+[object.molt_importlib_source_loader_type]
+kind = "type"
+name = "SourceLoader"
+qualname = "SourceLoader"
+module = "_frozen_importlib_external"
+bindings = ["importlib._bootstrap_external.SourceLoader"]
+class_factory = "source_loader_class"
+
+[object.molt_importlib_source_loader_type.pinned_class]
+module = "importlib._bootstrap_external"
+
+[object.molt_importlib_source_loader_type.pinned_class.native]
+get_code = "stdlib/importlib_native_class_members.py"
+
+[object.molt_importlib_file_loader_type]
+kind = "type"
+name = "FileLoader"
+qualname = "FileLoader"
+module = "_frozen_importlib_external"
+bindings = ["importlib._bootstrap_external.FileLoader"]
+class_factory = "file_loader_class"
+
+[object.molt_importlib_file_loader_type.pinned_class]
+module = "importlib._bootstrap_external"
+
+[object.molt_importlib_file_loader_type.pinned_class.native]
+__init__ = "stdlib/importlib_native_class_members.py"
+__eq__ = "stdlib/importlib_native_class_members.py"
+__hash__ = "stdlib/importlib_native_class_members.py"
+get_filename = "stdlib/importlib_native_class_members.py"
+
+[object.molt_importlib_source_file_loader_type]
+kind = "type"
+name = "SourceFileLoader"
+qualname = "SourceFileLoader"
+module = "_frozen_importlib_external"
+bindings = ["importlib._bootstrap_external.SourceFileLoader"]
+class_factory = "source_file_loader_class"
+
+[object.molt_importlib_source_file_loader_type.pinned_class]
+module = "importlib._bootstrap_external"
+native = {}
 
 [object.molt_importlib_import_transaction]
 kind = "builtin_function_or_method"
@@ -2737,3 +3026,98 @@ bindings = ["_imp._set_lazy_attributes"]
 min_python_minor = 15
 [object.molt_imp_set_lazy_attributes.call]
 posonly = ["modobj", "name"]
+
+[object.molt_heapq_heapify]
+kind = "builtin_function_or_method"
+name = "heapify"
+qualname = "heapify"
+module = "_heapq"
+bindings = ["_heapq.heapify"]
+[object.molt_heapq_heapify.call]
+posonly = ["heap"]
+
+[object.molt_heapq_heappush]
+kind = "builtin_function_or_method"
+name = "heappush"
+qualname = "heappush"
+module = "_heapq"
+bindings = ["_heapq.heappush"]
+[object.molt_heapq_heappush.call]
+posonly = ["heap", "item"]
+
+[object.molt_heapq_heappop]
+kind = "builtin_function_or_method"
+name = "heappop"
+qualname = "heappop"
+module = "_heapq"
+bindings = ["_heapq.heappop"]
+[object.molt_heapq_heappop.call]
+posonly = ["heap"]
+
+[object.molt_heapq_heapreplace]
+kind = "builtin_function_or_method"
+name = "heapreplace"
+qualname = "heapreplace"
+module = "_heapq"
+bindings = ["_heapq.heapreplace"]
+[object.molt_heapq_heapreplace.call]
+posonly = ["heap", "item"]
+
+[object.molt_heapq_heappushpop]
+kind = "builtin_function_or_method"
+name = "heappushpop"
+qualname = "heappushpop"
+module = "_heapq"
+bindings = ["_heapq.heappushpop"]
+[object.molt_heapq_heappushpop.call]
+posonly = ["heap", "item"]
+
+[object.molt_heapq_heapify_max]
+min_python_minor = 14
+kind = "builtin_function_or_method"
+name = "heapify_max"
+qualname = "heapify_max"
+module = "_heapq"
+bindings = ["_heapq.heapify_max"]
+[object.molt_heapq_heapify_max.call]
+posonly = ["heap"]
+
+[object.molt_heapq_heappush_max]
+min_python_minor = 14
+kind = "builtin_function_or_method"
+name = "heappush_max"
+qualname = "heappush_max"
+module = "_heapq"
+bindings = ["_heapq.heappush_max"]
+[object.molt_heapq_heappush_max.call]
+posonly = ["heap", "item"]
+
+[object.molt_heapq_heappop_max]
+min_python_minor = 14
+kind = "builtin_function_or_method"
+name = "heappop_max"
+qualname = "heappop_max"
+module = "_heapq"
+bindings = ["_heapq.heappop_max"]
+[object.molt_heapq_heappop_max.call]
+posonly = ["heap"]
+
+[object.molt_heapq_heapreplace_max]
+min_python_minor = 14
+kind = "builtin_function_or_method"
+name = "heapreplace_max"
+qualname = "heapreplace_max"
+module = "_heapq"
+bindings = ["_heapq.heapreplace_max"]
+[object.molt_heapq_heapreplace_max.call]
+posonly = ["heap", "item"]
+
+[object.molt_heapq_heappushpop_max]
+min_python_minor = 14
+kind = "builtin_function_or_method"
+name = "heappushpop_max"
+qualname = "heappushpop_max"
+module = "_heapq"
+bindings = ["_heapq.heappushpop_max"]
+[object.molt_heapq_heappushpop_max.call]
+posonly = ["heap", "item"]

@@ -1,6 +1,8 @@
 //! Default object reduction: CPython 3.12 Objects/typeobject.c,
 //! object___reduce_ex___impl, _common_reduce, reduce_newobj and
 //! _PyObject_GetNewArguments. Copy and serialization consume this authority.
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::*;
 use molt_runtime_core::ProtectedRuntimeValue as Value;
 
@@ -74,7 +76,7 @@ fn require_kind(py: &PyToken<'_>, bits: u64, kind: u32, message: &str) -> Result
     }) {
         Ok(())
     } else {
-        let name = type_name(py, obj_from_bits(bits));
+        let name = object_type_name(py, TypeNameForm::TpName200, bits);
         Err(raise_exception::<u64>(
             py,
             BuiltinExc::TypeError,
@@ -163,7 +165,7 @@ fn reduce_newobj(py: &PyToken<'_>, obj: u64) -> Result<u64, u64> {
             BuiltinExc::TypeError,
             &format!(
                 "cannot pickle '{}' object",
-                type_name(py, obj_from_bits(obj))
+                object_type_name(py, TypeNameForm::TpName200, obj)
             ),
         ));
     }

@@ -1,7 +1,8 @@
 //! Indexed sequence reads shared by IMPORT_STAR and the boxed C-API.
 //! Mapping subscription and iterator exhaustion have different contracts.
 use crate::BuiltinExc;
-use crate::builtins::classes::class_c_message_name;
+use crate::TypeNameForm;
+use crate::builtins::type_names::{class_type_name, object_type_name};
 use crate::object::class_storage::class_native_protocols;
 use crate::object::foreign::NativeObjectOwner;
 use crate::*;
@@ -57,7 +58,7 @@ impl<'py> SequenceIndexReader<'py> {
                 && let Some(protocols) = native_protocols(py, class_ptr)
             {
                 if !protocols.contains(NativeProtocolSlot::SequenceItem) {
-                    let name = class_c_message_name(py, class);
+                    let name = class_type_name(py, TypeNameForm::TpName200, class);
                     let message = if protocols.contains(NativeProtocolSlot::MappingSubscript) {
                         format!("{name} is not a sequence")
                     } else {
@@ -157,7 +158,7 @@ fn builtin_sequence_length(
     protocols: NativeProtocolMask,
 ) -> Option<i64> {
     if !protocols.contains(NativeProtocolSlot::SequenceLength) {
-        let name = class_c_message_name(py, class);
+        let name = class_type_name(py, TypeNameForm::TpName200, class);
         let message = if protocols.contains(NativeProtocolSlot::MappingLength) {
             format!("{name} is not a sequence")
         } else {
@@ -289,6 +290,40 @@ pub(crate) fn sequence_read_slot(py: &PyToken<'_>, receiver: u64) -> Option<Sequ
     None
 }
 
+/// `PyMapping_Check`: whether a managed object has the `mp_subscript` slot. A
+/// native class declares or inherits it. A heap class gets it for each
+/// `__getitem__` except the wrapper of a class that has only an item slot, such
+/// as `deque`: that wrapper carries the item slot.
+pub(crate) fn has_mapping_subscript(py: &PyToken<'_>, receiver: u64) -> Result<bool, ()> {
+    use NativeProtocolSlot::{MappingSubscript, SequenceItem};
+    let Some(class) = obj_from_bits(type_of_bits(py, receiver)).as_ptr() else {
+        return Ok(false);
+    };
+    if let Some(protocols) = native_protocols(py, class) {
+        return Ok(protocols.contains(MappingSubscript));
+    }
+    unsafe {
+        let Some((owner, method)) = item_method(py, class)? else {
+            return Ok(false);
+        };
+        let item_only = native_protocols(py, owner)
+            .is_some_and(|mask| mask.contains(SequenceItem) && !mask.contains(MappingSubscript));
+        Ok(!item_only
+            || crate::cpython_abi_hooks::builtin_slot_owner(py, method, NameId::DunderGetitem)
+                .is_none())
+    }
+}
+
+/// Whether the class of a managed object has a sequence table: each heap class
+/// has one, and a native class that declares or inherits a sequence slot.
+pub(crate) fn has_sequence_table(py: &PyToken<'_>, receiver: u64) -> bool {
+    let Some(class) = obj_from_bits(type_of_bits(py, receiver)).as_ptr() else {
+        return false;
+    };
+    native_protocols(py, class).is_some_and(NativeProtocolMask::has_sequence)
+        || unsafe { crate::object::class_storage::class_is_heap_type(class) }
+}
+
 /// New-reference result; a pending error returns None. Only callers implementing
 /// sequence exhaustion may clear IndexError. This routine never consumes it.
 pub(crate) fn sequence_item_at_index(py: &PyToken<'_>, receiver: u64, mut index: i64) -> u64 {
@@ -334,7 +369,7 @@ pub(crate) fn sequence_item_at_index(py: &PyToken<'_>, receiver: u64, mut index:
             Ok(present) => present,
             Err(()) => return MoltObject::none().bits(),
         };
-        let name = class_c_message_name(py, type_of_bits(py, receiver));
+        let name = object_type_name(py, TypeNameForm::TpName200, receiver);
         let message = if mapping {
             format!("{name} is not a sequence")
         } else {
@@ -394,7 +429,7 @@ pub(crate) fn sequence_item_at_index(py: &PyToken<'_>, receiver: u64, mut index:
                 Err(()) => return MoltObject::none().bits(),
             };
             let Some(method) = method else {
-                let name = class_c_message_name(py, type_of_bits(py, receiver));
+                let name = object_type_name(py, TypeNameForm::TpName200, receiver);
                 return raise_exception::<_>(
                     py,
                     BuiltinExc::TypeError,

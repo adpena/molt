@@ -96,6 +96,9 @@ pub enum TypeMetadataField {
     /// CPython's `%T`: `module.qualname` for a heap type (no module for
     /// `builtins` or `__main__`), the type's own name otherwise. A new str.
     FullyQualifiedName = 11,
+    /// True when the runtime constructor of the class is a Python `__new__`, which
+    /// CPython calls `slot_tp_new`. Missing for a native constructor.
+    PythonConstructor = 12,
 }
 
 /// Python-visible type attributes, including callback-capable annotations.
@@ -1685,11 +1688,11 @@ pub struct RuntimeHooks {
 }
 
 pub const RUNTIME_HOOKS_ABI_MAGIC: u64 = 0x4d4f4c54484f4f4b;
-pub const RUNTIME_HOOKS_ABI_VERSION: u32 = 98;
+pub const RUNTIME_HOOKS_ABI_VERSION: u32 = 99;
 
 impl RuntimeHookTableIdentity {
     pub const CURRENT: Self = Self(molt_codegen_abi::fingerprint_words([
-        0x808b0acb8f08c232,
+        0x84011cedf751e800,
         molt_codegen_abi::NameId::ABI_FINGERPRINT,
         molt_codegen_abi::GENERATED_OBJECT_ABI_FACTS.fingerprint(),
         molt_codegen_abi::MOLT_REFCOUNT_ATOMIC as u64,

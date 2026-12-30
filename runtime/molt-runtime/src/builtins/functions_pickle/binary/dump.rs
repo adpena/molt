@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::{full_name_from, object_type_name};
 
 fn pickle_lookup_extension_code(
     _py: &crate::PyToken<'_>,
@@ -661,7 +663,7 @@ fn pickle_reduce_shape_error(_py: &crate::PyToken<'_>, reduce_bits: u64) -> u64 
     let message = if crate::object::ops_sys::runtime_target_at_least(_py, 3, 14) {
         format!(
             "__reduce__ must return a string or tuple, not {}",
-            type_name(_py, obj_from_bits(reduce_bits))
+            object_type_name(_py, TypeNameForm::FullName, reduce_bits)
         )
     } else {
         "__reduce__ must return a string or tuple".to_string()
@@ -722,7 +724,7 @@ fn pickle_dump_reduce_value(
         let message = if named {
             format!(
                 "{position} item of the tuple returned by __reduce__ must be {requirement}, not {}",
-                type_name(_py, obj_from_bits(value))
+                object_type_name(_py, TypeNameForm::FullName, value)
             )
         } else {
             format!("{position} item of the tuple returned by __reduce__ must be {requirement}")
@@ -748,7 +750,8 @@ fn pickle_dump_reduce_value(
             let valid = unsafe { crate::is_iterator_bits(_py, iterator) }
                 .map_err(|_| MoltObject::none().bits())?;
             if !valid {
-                let value_type = type_name(_py, obj_from_bits(iterator));
+                let value_type =
+                    object_type_name(_py, full_name_from(_py, 14, TypeNameForm::TpName), iterator);
                 let word = if named { "item" } else { "element" };
                 let msg = format!(
                     "{position} {word} of the tuple returned by __reduce__ must be an iterator, not {value_type}"
@@ -760,7 +763,11 @@ fn pickle_dump_reduce_value(
     if fields.len() >= 6 && !obj_from_bits(fields[5]).is_none() {
         let setter_check = molt_is_callable_attached_body(_py, fields[5]);
         if !is_truthy(_py, obj_from_bits(setter_check)) {
-            let value_type = type_name(_py, obj_from_bits(fields[5]));
+            let value_type = object_type_name(
+                _py,
+                full_name_from(_py, 14, TypeNameForm::TpName),
+                fields[5],
+            );
             let msg = if named {
                 format!(
                     "sixth item of the tuple returned by __reduce__ must be callable, not {value_type}"
@@ -1077,7 +1084,7 @@ pub(crate) fn pickle_dump_obj_binary(
             return Ok(());
         }
         let Some(ptr) = obj.as_ptr() else {
-            let type_name = type_name(_py, obj);
+            let type_name = object_type_name(_py, TypeNameForm::TpName, obj.bits());
             let msg = format!("pickle.dumps: unsupported type: {type_name}");
             return Err(PickleError::Pickling.raise(_py, &msg));
         };
@@ -1325,7 +1332,7 @@ pub(crate) fn pickle_dump_obj_binary(
         if pickle_dump_default_instance(_py, state, obj_bits, ptr, type_id)? {
             return Ok(());
         }
-        let type_name = type_name(_py, obj_from_bits(obj_bits));
+        let type_name = object_type_name(_py, TypeNameForm::TpName200, obj_bits);
         let message = format!("cannot pickle '{type_name}' object");
         Err(raise_exception::<u64>(_py, BuiltinExc::TypeError, &message))
     })();

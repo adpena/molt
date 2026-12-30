@@ -1111,14 +1111,8 @@ fn create_test_heap_class(_py: &PyToken<'_>, name: &[u8], attrs: &[(&[u8], u64)]
         );
         dec_ref_bits(_py, attr_bits);
     }
-    let class_bits = crate::builtins::types::molt_type_new_attached_body(
-        _py,
-        builtins.type_obj,
-        name_bits,
-        none_bits(),
-        namespace_bits,
-        none_bits(),
-    );
+    let class_bits =
+        crate::test_support::new_class(_py, builtins.type_obj, name_bits, &[], namespace_bits);
     assert!(!obj_from_bits(class_bits).is_none());
     dec_ref_bits(_py, namespace_bits);
     dec_ref_bits(_py, name_bits);
@@ -1148,13 +1142,12 @@ fn create_test_type(
         );
         dec_ref_bits(_py, attr_bits);
     }
-    let class_bits = crate::builtins::types::molt_type_new_attached_body(
+    let class_bits = crate::test_support::new_class(
         _py,
         metaclass_bits,
         name_bits,
-        base_bits,
+        &[base_bits],
         namespace_bits,
-        none_bits(),
     );
     assert!(!obj_from_bits(class_bits).is_none());
     assert!(!exception_pending(_py));

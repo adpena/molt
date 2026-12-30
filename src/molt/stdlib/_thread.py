@@ -34,7 +34,6 @@ _thread_ident = _require_intrinsic("molt_thread_ident")
 _thread_current_ident = _require_intrinsic("molt_thread_current_ident")
 _thread_current_native_id = _require_intrinsic("molt_thread_current_native_id")
 _thread_registry_active_count = _require_intrinsic("molt_thread_registry_active_count")
-_thread_stack_size_get = _require_intrinsic("molt_thread_stack_size_get")
 _thread_stack_size_set = _require_intrinsic("molt_thread_stack_size_set")
 _signal_set_interrupt = _require_intrinsic("molt_signal_set_interrupt")
 
@@ -296,22 +295,13 @@ def _count(
 
 def stack_size(
     size: int = 0,
-    _thread_stack_size_get_intrinsic=_thread_stack_size_get,
     _thread_stack_size_set_intrinsic=_thread_stack_size_set,
 ) -> int:
-    """Get or set the thread stack size (in bytes).
+    """Set the stack size of new threads in bytes and return the previous size.
 
-    With no argument (or *size* == 0), return the current stack size.
-    Otherwise, set the stack size for newly created threads and return the
-    previous value.
+    The size 0 selects the platform default.
     """
-    if not isinstance(size, int):
-        raise TypeError(
-            f"'{type(size).__name__}' object cannot be interpreted as an integer"
-        )
-    if size == 0:
-        return int(_thread_stack_size_get_intrinsic())
-    return int(_thread_stack_size_set_intrinsic(size))
+    return _thread_stack_size_set_intrinsic(size)
 
 
 def interrupt_main(
@@ -538,7 +528,6 @@ for _name in (
     "_thread_current_ident",
     "_thread_current_native_id",
     "_thread_registry_active_count",
-    "_thread_stack_size_get",
     "_thread_stack_size_set",
     "_thread_handle_new",
     "_thread_handle_start",

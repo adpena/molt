@@ -2,6 +2,7 @@
 //! is part of the protected body. The loaded exit belongs to the region.
 use super::{BodyRefusal, Emitter, Home, HomeJoin, Lowered, RuntimeFn, StatementExit};
 use molt_codegen_abi::method_site::SpecialMethod;
+use molt_discovery::closed_world::scope::FinallyExit;
 use molt_discovery::{Constant, Node, NodeId, Position};
 use molt_ir::tir::lowering_model::{
     Exit, Form, NodeKind, Protocol, RegionAction, RegionKind, Shape, Step, nodes, regions,
@@ -30,6 +31,7 @@ pub(super) enum Region<'t> {
     Finally {
         handler: i64,
         outer: i64,
+        owner: NodeId,
         body: &'t [NodeId],
         position: Position,
     },
@@ -261,21 +263,24 @@ impl<'t> Emitter<'t> {
 
     // The result has already been captured. An exit failure belongs to
     // the enclosing scope, never to the manager whose exit was invoked.
+    // `site` is the transfer statement, if a namespace suite can hold it.
     pub(super) fn leave_regions(
         &mut self,
         exit: Exit,
+        site: Option<NodeId>,
         result: Option<&str>,
         pos: Option<Position>,
     ) -> Lowered<bool> {
         if self.regions.is_empty() {
-            return self.unwind_regions(exit, result, pos);
+            return self.unwind_regions(exit, site, result, pos);
         }
-        self.scoped(|emitter| emitter.unwind_regions(exit, result, pos))
+        self.scoped(|emitter| emitter.unwind_regions(exit, site, result, pos))
     }
 
     fn unwind_regions(
         &mut self,
         exit: Exit,
+        site: Option<NodeId>,
         result: Option<&str>,
         pos: Option<Position>,
     ) -> Lowered<bool> {
@@ -286,6 +291,7 @@ impl<'t> Emitter<'t> {
                 Region::Finally {
                     handler,
                     outer,
+                    owner,
                     body,
                     position,
                 } => {
@@ -296,11 +302,11 @@ impl<'t> Emitter<'t> {
                     // only see regions outside the one it is replacing.
                     let suspended = self.regions.split_off(index);
                     self.current_line = None;
-                    let cleanup = if let Some(value) = result {
-                        self.finally_over_return(value, body, position, pos)?
-                    } else {
-                        self.branch(body, position)?
-                    };
+                    let transfer = site.map(FinallyExit::Transfer);
+                    let cleanup = self.finally_copy(owner, transfer, |emitter| match result {
+                        Some(value) => emitter.finally_over_return(value, body, position, pos),
+                        None => emitter.branch(body, position),
+                    })?;
                     self.regions.extend(suspended);
                     if cleanup != StatementExit::Normal {
                         self.exception_label = saved;
@@ -440,8 +446,30 @@ impl<'t> Emitter<'t> {
         Ok(cleanup)
     }
 
+    /// Lower one copy of the `finally` suite of `owner`. The annotations of a
+    /// namespace tell its copies apart.
+    pub(super) fn finally_copy<T>(
+        &mut self,
+        owner: NodeId,
+        exit: Option<FinallyExit>,
+        emit: impl FnOnce(&mut Self) -> Lowered<T>,
+    ) -> Lowered<T> {
+        let from = self.annotations.as_ref().and_then(|suite| suite.copy);
+        if let Some(suite) = &mut self.annotations {
+            suite.copy = from
+                .zip(exit)
+                .and_then(|(from, exit)| suite.plan.copy(from, owner, exit));
+        }
+        let result = emit(self);
+        if let Some(suite) = &mut self.annotations {
+            suite.copy = from;
+        }
+        result
+    }
+
     pub(super) fn try_statement(
         &mut self,
+        owner: NodeId,
         body: &[NodeId],
         handlers: &[NodeId],
         orelse: &[NodeId],
@@ -459,6 +487,7 @@ impl<'t> Emitter<'t> {
         self.regions.push(Region::Finally {
             handler,
             outer,
+            owner,
             body: finalbody,
             position,
         });
@@ -493,7 +522,9 @@ impl<'t> Emitter<'t> {
             outer,
             bound: None,
         });
-        let cleanup = self.branch(finalbody, position)?;
+        let cleanup = self.finally_copy(owner, Some(FinallyExit::Exception), |emitter| {
+            emitter.branch(finalbody, position)
+        })?;
         self.regions.pop();
         self.exception_label = outer;
         if cleanup == StatementExit::Normal {
@@ -508,7 +539,9 @@ impl<'t> Emitter<'t> {
         self.homes = normal_homes;
         self.homes.resize(self.slots.len(), Home::MaybeUnbound);
         self.current_line = None;
-        self.branch(finalbody, position)
+        self.finally_copy(owner, Some(FinallyExit::Normal), |emitter| {
+            emitter.branch(finalbody, position)
+        })
     }
 
     fn failed_handler(

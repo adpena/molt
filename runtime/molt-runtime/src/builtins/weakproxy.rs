@@ -1,6 +1,7 @@
 //! Both proxy classes use the weakref registry directly. Only the descriptor
 //! invocation pins a referent, including across reentrant Python calls.
 
+use crate::TypeNameForm;
 use crate::builtins::attributes::{get_attr_name, molt_get_attr_name_attached_body};
 use crate::builtins::classes::builtin_classes;
 use crate::builtins::functions::native_callable::{NativeCallableKind, NativeCallableSpec};
@@ -10,6 +11,7 @@ use crate::builtins::methods::{
 };
 use crate::builtins::native_arguments::NativeArguments;
 use crate::builtins::operator::*;
+use crate::builtins::type_names::object_type_name;
 use crate::builtins::type_ops::type_of_bits;
 use crate::object::ops_builtins::{
     molt_delattr_builtin_attached_body, molt_divmod_builtin_attached_body,
@@ -137,7 +139,7 @@ fn next(py: &PyToken<'_>, target: u64) -> u64 {
             BuiltinExc::TypeError,
             &format!(
                 "Weakref proxy referenced a non-iterator '{}' object",
-                crate::object::ops::protocol_type_name(py, target, 200)
+                object_type_name(py, TypeNameForm::TpName200, target)
             ),
         ),
         Err(()) => MoltObject::none().bits(),

@@ -282,9 +282,10 @@ impl FrameRecord {
                 }))
     }
 
-    /// Whether the frame runs a class body.
-    pub(crate) fn is_class_body(self) -> bool {
-        FrameEntry::code_is_class_body(self.code_bits())
+    /// Whether the frame runs inside its caller's compiled activation: a class
+    /// body or a type parameter scope.
+    pub(crate) fn is_inline_region(self) -> bool {
+        super::code_scope(self.code_bits()).is_some_and(|scope| scope.is_inline())
     }
 
     /// The frame's globals and builtins, borrowed.

@@ -271,7 +271,7 @@ fn invalid_format_and_mapping_results_expose_their_type_error_to_native_retireme
                         crate::object::mapping_merge::output_as_list(
                             py,
                             MoltObject::none().bits(),
-                            b"keys",
+                            "keys",
                             value.into_bits()
                         )
                         .is_none()

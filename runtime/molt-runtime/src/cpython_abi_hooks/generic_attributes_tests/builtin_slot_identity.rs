@@ -293,10 +293,11 @@ fn same_named_python_functions_never_acquire_builtin_slot_identity_and_deletion_
                     assert_eq!(instance.as_ptr(), &raw mut Py_None);
                 }
                 crate::molt_del_attr_name_attached_body(py, class, key);
+                // CPython's `update_one_slot` keeps `slot_tp_new` after a delete.
                 for owner in [&base, &child] {
                     assert_eq!(
-                        typeobj::PyType_GetSlot(owner.as_ptr().cast(), slot),
-                        canonical
+                        typeobj::PyType_GetSlot(owner.as_ptr().cast(), slot) == canonical,
+                        slot != slots::Py_tp_new
                     );
                 }
                 dec_ref_bits(py, key);

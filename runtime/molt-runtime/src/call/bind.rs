@@ -1,14 +1,15 @@
 use crate::AttributeLookup;
 use crate::BuiltinExc;
+use crate::TypeNameForm;
 #[cfg(test)]
 use crate::alloc_string;
 use crate::builtins::functions::BuiltinBindingPolicy;
+use crate::builtins::type_names::object_type_name;
 use crate::call::function::{
     FunctionBindingField, call_function_obj_moved, function_bits_adopt_arguments,
 };
 #[cfg(test)]
 use crate::call::type_policy::callable_matches_runtime_symbol;
-use crate::call::type_policy::resolved_new_is_default_object_new;
 use crate::call::{
     StaticmethodCallTarget, lookup_call_attr, require_call_attr, resolve_staticmethod_call_target,
 };
@@ -16,22 +17,21 @@ use crate::{
     ALLOC_BYTES_CALLARGS, BIND_KIND_CAPI_METHOD, BIND_KIND_TYPE_NEW_INIT, CALL_BIND_IC_HIT_COUNT,
     CALL_BIND_IC_MISS_COUNT, HEADER_FLAG_FUNC_REQUIRES_BINDER,
     INVOKE_FFI_BRIDGE_CAPABILITY_DENIED_COUNT, MoltHeader, MoltObject, PtrDropGuard, PyToken,
-    TYPE_ID_BOUND_METHOD, TYPE_ID_CALLARGS, TYPE_ID_DICT, TYPE_ID_FOREIGN, TYPE_ID_FROZENSET,
-    TYPE_ID_FUNCTION, TYPE_ID_GENERIC_ALIAS, TYPE_ID_SET, TYPE_ID_STRING, TYPE_ID_TUPLE,
-    TYPE_ID_TYPE, TYPE_ID_WEAKREF, alloc_dict_with_pairs, alloc_instance_for_default_object_new,
-    alloc_tuple,
+    TYPE_ID_BOUND_METHOD, TYPE_ID_CALLARGS, TYPE_ID_DICT, TYPE_ID_FOREIGN, TYPE_ID_FUNCTION,
+    TYPE_ID_GENERIC_ALIAS, TYPE_ID_STRING, TYPE_ID_TUPLE, TYPE_ID_TYPE, TYPE_ID_WEAKREF,
+    alloc_dict_with_pairs, alloc_instance_for_default_object_new, alloc_tuple,
     audit::{AuditArgs, audit_capability_decision},
     bits_from_ptr, bound_method_func_bits, bound_method_self_bits, builtin_classes,
-    call_class_init_with_args, call_function_obj_bound_vec, class_attr_lookup_raw_mro,
-    class_layout_version_bits, class_name_bits, class_name_for_error, code_filename_bits,
-    code_name_bits, dec_ref_bits, dict_get_in_place, dict_len, dict_live_entries,
-    dict_update_set_via_store, exception_pending, function_arity, function_arity_usize,
-    function_attr_bits, function_execution_closure_bits, function_fn_ptr, function_name_bits,
-    function_trampoline_ptr, generic_alias_origin_bits, has_capability, header_from_obj_ptr,
-    inc_ref_bits, is_builtin_class_bits, is_trusted, is_truthy, issubclass_bits,
-    maybe_ptr_from_bits, missing_bits, molt_list_append_attached_body, molt_type_new_attached_body,
-    obj_from_bits, object_class_bits, object_type_id, profile_hit_unchecked, ptr_from_bits,
-    raise_exception, raise_not_callable, string_obj_to_owned, type_name, type_of_bits,
+    call_class_init_with_args, call_function_obj_bound_vec, class_layout_version_bits,
+    class_name_bits, code_filename_bits, code_name_bits, dec_ref_bits, dict_get_in_place, dict_len,
+    dict_live_entries, dict_update_set_via_store, exception_pending, function_arity,
+    function_arity_usize, function_attr_bits, function_execution_closure_bits, function_fn_ptr,
+    function_name_bits, function_trampoline_ptr, generic_alias_origin_bits, has_capability,
+    header_from_obj_ptr, inc_ref_bits, is_builtin_class_bits, is_trusted, is_truthy,
+    issubclass_bits, maybe_ptr_from_bits, missing_bits, molt_list_append_attached_body,
+    molt_type_new_attached_body, obj_from_bits, object_class_bits, object_type_id,
+    profile_hit_unchecked, ptr_from_bits, raise_exception, raise_not_callable, string_obj_to_owned,
+    type_of_bits,
 };
 use std::sync::OnceLock;
 
@@ -55,6 +55,7 @@ pub(crate) use arguments::{
     molt_callargs_new_expanded_attached_body,
 };
 pub(crate) use constructors::dispatch_init_subclass_hooks;
+pub(crate) use constructors::{call_exact_builtin_class, call_overridden_type_new};
 use constructors::{call_type_with_arguments, is_default_type_call};
 #[cfg(feature = "molt_gpu_primitives")]
 pub(crate) use frame_binding::bind_python_frame_tuple;
@@ -63,7 +64,7 @@ use frame_binding::{
 };
 pub(crate) use frame_binding::{
     function_raw_positional_call_needs_binding, function_requires_binder_flag,
-    refresh_function_requires_binder_flag,
+    positional_default_count, refresh_function_requires_binder_flag,
 };
 pub(crate) use {
     arguments::molt_callargs_expand_kwstar_attached_body,
@@ -328,12 +329,12 @@ pub(crate) unsafe fn call_bind_with_receiver(
         let trace = !matches!(cached_mode, TraceCallBindMode::Off);
         let trace_verbose = matches!(cached_mode, TraceCallBindMode::Verbose);
         if trace_verbose {
-            let callee_type = type_name(_py, call_obj);
+            let callee_type = object_type_name(_py, TypeNameForm::TpName, call_obj.bits());
             let first_pos_type = args
                 .positional()
                 .first()
-                .map(|&bits| type_name(_py, obj_from_bits(bits)))
-                .unwrap_or_else(|| std::borrow::Cow::Borrowed("<none>"));
+                .map(|&bits| object_type_name(_py, TypeNameForm::TpName, bits))
+                .unwrap_or_else(|| "<none>".to_owned());
             eprintln!(
                 "molt call_bind enter callee_bits=0x{call_bits:x} callee_type={} pos_len={} kw_len={} first_pos_type={}",
                 callee_type,
@@ -381,7 +382,7 @@ pub(crate) unsafe fn call_bind_with_receiver(
                 if let Some(&bits) = positional.first() {
                     eprintln!(
                         "molt call_bind args first_pos_bits=0x{bits:x} first_pos_type={}",
-                        type_name(_py, obj_from_bits(bits)),
+                        object_type_name(_py, TypeNameForm::TpName, bits),
                     );
                     if let Some(s) = string_obj_to_owned(obj_from_bits(bits)) {
                         eprintln!("molt call_bind args first_pos_str={}", s);
@@ -531,7 +532,7 @@ pub(crate) unsafe fn call_bind_with_receiver(
                 else {
                     let message = format!(
                         "descriptor '__call__' requires a 'type' object but received a '{}'",
-                        type_name(_py, obj_from_bits(receiver))
+                        object_type_name(_py, TypeNameForm::TpName100, receiver)
                     );
                     return raise_exception::<_>(_py, BuiltinExc::TypeError, &message);
                 };

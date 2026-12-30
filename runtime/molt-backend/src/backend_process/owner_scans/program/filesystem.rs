@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::marker::PhantomData;
+mod diagnostic;
 mod fragments;
 pub(super) mod image;
 mod request;
@@ -33,6 +34,8 @@ use molt_source_capture::SourceCapture;
 
 use crate::backend_process::stdlib_members_generated::{Member, frozen_sources, inventory};
 use crate::backend_process::syntax_facts::CapturedSource;
+use diagnostic::refused_row;
+pub(super) use diagnostic::{SourceDiagnostic, SyntaxDiagnostic, SyntaxErrorArgs, SyntaxErrorKind};
 use text_bodies::ProgramTextSources;
 
 use super::{
@@ -60,7 +63,7 @@ pub(super) struct DiscoveredSources {
     texts: ProgramTextSources,
     refused: BTreeMap<String, RefusedProvider>,
     namespaces: BTreeMap<String, (ModuleId, Vec<PathBuf>)>,
-    native_artifacts: BTreeMap<String, (ModuleId, Option<[u8; 32]>)>,
+    native_artifacts: BTreeMap<String, (ModuleId, NativeBody)>,
     support_roots: BTreeMap<SupportRole, BTreeSet<ModuleId>>,
     resolved: BTreeMap<Box<str>, ProviderSelection>,
     sdk_root: Option<PathBuf>,
@@ -164,8 +167,8 @@ impl DiscoveredSources {
         for (name, (_, portions)) in &self.namespaces {
             rows.insert(name.as_str(), roots.namespace_location(portions)?);
         }
-        for (name, (_, digest)) in &self.native_artifacts {
-            rows.insert(name.as_str(), native_location(*digest));
+        for (name, (_, body)) in &self.native_artifacts {
+            rows.insert(name.as_str(), body.location());
         }
         for (name, provider) in &self.refused {
             let (diagnostic, codegen_refusal) = match provider.diagnostic.as_ref() {
@@ -587,195 +590,6 @@ struct RefusedProvider {
     diagnostic: Arc<SourceDiagnostic>,
 }
 
-#[derive(Debug, Eq, PartialEq)]
-pub(super) enum SourceDiagnostic {
-    Syntax(SyntaxDiagnostic),
-    Codegen(CodegenRefusal),
-}
-
-/// The driver names a refused generation by its physical file; the path its
-/// code reports is the driver's projection of that path.
-fn refused_row(
-    module: &str,
-    capture: &SourceCapture,
-    diagnostic: &SourceDiagnostic,
-) -> Result<wire::ProgramRefusedSource, String> {
-    let (diagnostic, codegen_refusal) = match diagnostic {
-        SourceDiagnostic::Syntax(diagnostic) => (Some(diagnostic.into()), None),
-        SourceDiagnostic::Codegen(refusal) => (None, Some(refusal.into())),
-    };
-    Ok(wire::ProgramRefusedSource {
-        module: module.to_owned(),
-        path: capture
-            .path()
-            .to_str()
-            .ok_or("non-UTF-8 refused source path")?
-            .to_owned(),
-        raw_digest: bytes_to_lower_hex(capture.sha256()),
-        diagnostic,
-        codegen_refusal,
-    })
-}
-
-impl From<&SyntaxDiagnostic> for wire::ProgramSyntaxDiagnostic {
-    fn from(diagnostic: &SyntaxDiagnostic) -> Self {
-        use wire::ProgramSyntaxAttribute as A;
-        let (message, location) = match &diagnostic.args {
-            SyntaxErrorArgs::Message(message) => (message, None),
-            SyntaxErrorArgs::Located {
-                message,
-                location,
-                end,
-            } => (
-                message,
-                Some(wire::ProgramSyntaxLocation {
-                    filename: location.filename.clone(),
-                    lineno: location.lineno,
-                    offset: location.offset,
-                    text: location.text.clone(),
-                    end: end.is_some(),
-                    end_lineno: end.and_then(|(line, _)| line),
-                    end_offset: end.and_then(|(_, offset)| offset),
-                }),
-            ),
-        };
-        let row = |attribute, text: &Option<String>, number| wire::ProgramSyntaxOverride {
-            attribute,
-            text: text.clone(),
-            number,
-        };
-        Self {
-            kind: match diagnostic.kind {
-                SyntaxErrorKind::Syntax => wire::ProgramSyntaxErrorKind::Syntax,
-                SyntaxErrorKind::Indentation => wire::ProgramSyntaxErrorKind::Indentation,
-                SyntaxErrorKind::Tab => wire::ProgramSyntaxErrorKind::Tab,
-            },
-            message: message.to_string(),
-            location,
-            overrides: diagnostic
-                .overrides
-                .iter()
-                .map(|value| match value {
-                    SyntaxOverride::Message(text) => row(A::Msg, text, None),
-                    SyntaxOverride::Filename(text) => row(A::Filename, text, None),
-                    SyntaxOverride::Text(text) => row(A::Text, text, None),
-                    SyntaxOverride::Line(number) => row(A::Lineno, &None, *number),
-                    SyntaxOverride::Offset(number) => row(A::Offset, &None, *number),
-                    SyntaxOverride::EndLine(number) => row(A::EndLineno, &None, *number),
-                    SyntaxOverride::EndOffset(number) => row(A::EndOffset, &None, *number),
-                    SyntaxOverride::PrintFileAndLine(number) => {
-                        row(A::PrintFileAndLine, &None, *number)
-                    }
-                })
-                .collect(),
-        }
-    }
-}
-
-impl TryFrom<&wire::ProgramSyntaxDiagnostic> for SyntaxDiagnostic {
-    type Error = String;
-
-    fn try_from(wire: &wire::ProgramSyntaxDiagnostic) -> Result<Self, String> {
-        use wire::ProgramSyntaxAttribute as A;
-        let args = match &wire.location {
-            None => SyntaxErrorArgs::Message(wire.message.as_str().into()),
-            Some(location) => {
-                if !location.end && (location.end_lineno, location.end_offset) != (None, None) {
-                    return Err("a four-item SyntaxError location has an end".into());
-                }
-                SyntaxErrorArgs::Located {
-                    message: wire.message.as_str().into(),
-                    location: SyntaxLocation {
-                        filename: location.filename.clone(),
-                        lineno: location.lineno,
-                        offset: location.offset,
-                        text: location.text.clone(),
-                    },
-                    end: location
-                        .end
-                        .then_some((location.end_lineno, location.end_offset)),
-                }
-            }
-        };
-        let overrides = wire
-            .overrides
-            .iter()
-            .map(|row| {
-                let text = matches!(row.attribute, A::Msg | A::Filename | A::Text);
-                if (text && row.number.is_some()) || (!text && row.text.is_some()) {
-                    return Err(format!("mistyped SyntaxError override {:?}", row.attribute));
-                }
-                let (text, number) = (row.text.clone(), row.number);
-                Ok(match row.attribute {
-                    A::Msg => SyntaxOverride::Message(text),
-                    A::Filename => SyntaxOverride::Filename(text),
-                    A::Text => SyntaxOverride::Text(text),
-                    A::Lineno => SyntaxOverride::Line(number),
-                    A::Offset => SyntaxOverride::Offset(number),
-                    A::EndLineno => SyntaxOverride::EndLine(number),
-                    A::EndOffset => SyntaxOverride::EndOffset(number),
-                    A::PrintFileAndLine => SyntaxOverride::PrintFileAndLine(number),
-                })
-            })
-            .collect::<Result<_, String>>()?;
-        Ok(Self {
-            kind: match wire.kind {
-                wire::ProgramSyntaxErrorKind::Syntax => SyntaxErrorKind::Syntax,
-                wire::ProgramSyntaxErrorKind::Indentation => SyntaxErrorKind::Indentation,
-                wire::ProgramSyntaxErrorKind::Tab => SyntaxErrorKind::Tab,
-            },
-            args,
-            overrides,
-        })
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) enum SyntaxErrorKind {
-    Syntax,
-    Indentation,
-    Tab,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct SyntaxLocation {
-    pub(super) filename: Option<String>,
-    pub(super) lineno: Option<i64>,
-    pub(super) offset: Option<i64>,
-    pub(super) text: Option<String>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) enum SyntaxErrorArgs {
-    Message(Box<str>),
-    Located {
-        message: Box<str>,
-        location: SyntaxLocation,
-        /// None denotes a four-item location tuple. Some retains both
-        /// positional values, including explicit Python None.
-        end: Option<(Option<i64>, Option<i64>)>,
-    },
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) enum SyntaxOverride {
-    Message(Option<String>),
-    Filename(Option<String>),
-    Line(Option<i64>),
-    Offset(Option<i64>),
-    Text(Option<String>),
-    EndLine(Option<i64>),
-    EndOffset(Option<i64>),
-    PrintFileAndLine(Option<i64>),
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct SyntaxDiagnostic {
-    pub(super) kind: SyntaxErrorKind,
-    pub(super) args: SyntaxErrorArgs,
-    pub(super) overrides: Box<[SyntaxOverride]>,
-}
-
 /// The driver assesses the held physical generation. Local decode and
 /// parse failures remain here to enforce which answers are admissible.
 #[derive(Clone)]
@@ -876,17 +690,57 @@ fn verify_source_digest(
     Ok(())
 }
 
+/// The body behind a native module's name. Its digest is the module's
+/// identity between two revisions of one program.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum NativeBody {
+    /// An admitted package artifact.
+    Artifact([u8; 32]),
+    /// Every candidate was refused. The name is still owned: the driver fails
+    /// the build if the program reaches it.
+    Refused,
+    /// A standard library module that the runtime build compiles from the
+    /// target release's own C text. The digest names that text.
+    PinnedC([u8; 32]),
+}
+
+impl NativeBody {
+    /// The digest of an admitted artifact, which can have Python support.
+    fn artifact(&self) -> Option<&[u8; 32]> {
+        match self {
+            Self::Artifact(digest) => Some(digest),
+            Self::Refused | Self::PinnedC(_) => None,
+        }
+    }
+
+    fn location(self) -> wire::ProgramFilesystemModule {
+        let (digest, provider) = match self {
+            Self::Artifact(digest) => (Some(digest), wire::ProgramProviderKind::NativeArtifact),
+            Self::Refused => (None, wire::ProgramProviderKind::RefusedNativeArtifact),
+            Self::PinnedC(digest) => (Some(digest), wire::ProgramProviderKind::PinnedC),
+        };
+        wire::ProgramFilesystemModule {
+            diagnostic: None,
+            codegen_refusal: None,
+            kind: wire::ProgramModuleKind::Extension,
+            location: None,
+            raw_sha256: digest.map(|bytes| bytes.to_vec()),
+            syntax_sha256: None,
+            portions: Vec::new(),
+            premise: None,
+            provider: Some(provider),
+        }
+    }
+}
+
 /// A target-qualified provider from the existing build input authority.
 /// Its choice precedes the filesystem finder.
 #[derive(Clone)]
 pub(super) enum FixedProvider {
     RuntimeOnly,
     PolicyExcluded,
-    /// An admitted artifact carries its digest. A refused one has none and
-    /// still owns its name: the driver fails the build if the program
-    /// reaches it.
     NativeArtifact {
-        digest: Option<[u8; 32]>,
+        body: NativeBody,
         runtime_imports: Arc<[ModuleName]>,
     },
 }
@@ -1160,7 +1014,7 @@ struct DiscoveryStage<'prior, I = Input> {
     texts: ProgramTextSources,
     refused: BTreeMap<String, RefusedProvider>,
     namespaces: BTreeMap<String, (ModuleId, Vec<PathBuf>)>,
-    native_artifacts: BTreeMap<String, (ModuleId, Option<[u8; 32]>)>,
+    native_artifacts: BTreeMap<String, (ModuleId, NativeBody)>,
     providers: ProgramProviderReads,
     resolved: BTreeMap<Box<str>, ProviderSelection>,
     work: VecDeque<Arc<I>>,
@@ -1578,21 +1432,21 @@ impl<I: SourceDemand> DiscoveryStage<'_, I> {
             FixedProvider::RuntimeOnly => SourceAdmission::RuntimeOnly,
             FixedProvider::PolicyExcluded => SourceAdmission::PolicyExcluded,
             FixedProvider::NativeArtifact {
-                digest,
+                body,
                 runtime_imports,
             } => {
                 let id = match self
                     .prior
                     .and_then(|prior| prior.native_artifacts.get(name))
                 {
-                    Some((id, old)) if old == digest => *id,
+                    Some((id, old)) if old == body => *id,
                     _ => Self::allocate_slot(&mut self.next_slot)?,
                 };
-                self.native_artifacts.insert(name.into(), (id, *digest));
+                self.native_artifacts.insert(name.into(), (id, *body));
                 if runtime_imports.is_empty()
-                    && !digest
-                        .as_ref()
-                        .is_some_and(|d| self.admission.native.has_candidates(d))
+                    && !body
+                        .artifact()
+                        .is_some_and(|digest| self.admission.native.has_candidates(digest))
                 {
                     self.closed_native_imports.insert(id);
                 }
@@ -1861,8 +1715,8 @@ impl DiscoveryStage<'_> {
             let (native_imports, upstream_imports, artifact) = match fixed.get(name) {
                 Some(FixedProvider::NativeArtifact {
                     runtime_imports,
-                    digest,
-                }) => (runtime_imports.as_ref(), &[][..], digest.as_ref()),
+                    body,
+                }) => (runtime_imports.as_ref(), &[][..], body.artifact()),
                 _ => {
                     let imports = self.upstream_runtime_imports(name);
                     if imports.is_empty() {
@@ -2384,24 +2238,6 @@ struct RootTable {
     physical: Vec<PathBuf>,
 }
 
-fn native_location(digest: Option<[u8; 32]>) -> wire::ProgramFilesystemModule {
-    wire::ProgramFilesystemModule {
-        diagnostic: None,
-        codegen_refusal: None,
-        kind: wire::ProgramModuleKind::Extension,
-        location: None,
-        raw_sha256: digest.map(|bytes| bytes.to_vec()),
-        syntax_sha256: None,
-        portions: Vec::new(),
-        premise: None,
-        provider: Some(if digest.is_some() {
-            wire::ProgramProviderKind::NativeArtifact
-        } else {
-            wire::ProgramProviderKind::RefusedNativeArtifact
-        }),
-    }
-}
-
 impl RootTable {
     fn source_location(
         &self,
@@ -2770,10 +2606,14 @@ fn fixed_providers(
                         .filter(|name| native.provides_export(name)),
                 );
                 FixedProvider::NativeArtifact {
-                    digest: Some(digest),
+                    body: NativeBody::Artifact(digest),
                     runtime_imports: module_names(imports)?.into(),
                 }
             }
+            (PinnedC, Some(bytes), imports, []) => FixedProvider::NativeArtifact {
+                body: NativeBody::PinnedC(digest(bytes)?),
+                runtime_imports: module_names(imports)?.into(),
+            },
             (Namespace | RefusedSource, _, _, _) => {
                 return Err(format!("{} cannot be a fixed provider", value.name));
             }
@@ -2792,14 +2632,17 @@ fn fixed_providers(
     // import. A name with only rejected candidates still blocks source lookup.
     for name in refusals {
         match result.get(name) {
-            Some(FixedProvider::NativeArtifact { .. }) => continue,
+            Some(FixedProvider::NativeArtifact {
+                body: NativeBody::Artifact(_),
+                ..
+            }) => continue,
             Some(_) => return Err(format!("duplicate fixed provider {name}")),
             None => {}
         }
         result.insert(
             name.to_owned(),
             FixedProvider::NativeArtifact {
-                digest: None,
+                body: NativeBody::Refused,
                 runtime_imports: Arc::default(),
             },
         );

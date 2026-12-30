@@ -2,6 +2,7 @@
 //! No Python lookup, hashing, allocation, retain or release is performed here.
 //! Raw keys are inspected only while the caller keeps their dictionary alive.
 
+use crate::object::ops_format::string_storage;
 use crate::runtime_flags::{self, RuntimeFlag};
 use crate::*;
 use std::sync::OnceLock;
@@ -21,14 +22,6 @@ fn name_filter() -> Option<&'static [u8]> {
     .as_deref()
 }
 
-unsafe fn string_bytes_view<'a>(bits: u64) -> Option<&'a [u8]> {
-    unsafe {
-        let string = obj_from_bits(bits).as_ptr()?;
-        (object_type_id(string) == TYPE_ID_STRING)
-            .then(|| std::slice::from_raw_parts(string_bytes(string), string_len(string)))
-    }
-}
-
 #[inline(always)]
 pub(crate) unsafe fn field_enabled(py: &PyToken<'_>, object: *mut u8, offset: usize) -> bool {
     enabled() && unsafe { observe_field_enabled(py, object, offset) }
@@ -43,7 +36,7 @@ unsafe fn observe_field_enabled(py: &PyToken<'_>, object: *mut u8, offset: usize
     unsafe {
         object_class_bits(object) != 0
             && super::field_at_offset(py, object, offset)
-                .is_some_and(|field| string_bytes_view(field.name) == Some(filter))
+                .is_some_and(|field| string_storage(field.name) == Some(filter))
     }
 }
 
@@ -58,7 +51,7 @@ pub(crate) unsafe fn lookup(py: &PyToken<'_>, object: *mut u8, name: u64, offset
 #[inline(never)]
 unsafe fn observe_lookup(py: &PyToken<'_>, object: *mut u8, name: u64, offset: Option<usize>) {
     unsafe {
-        let bytes = string_bytes_view(name);
+        let bytes = string_storage(name);
         if name_filter().is_some_and(|filter| bytes != Some(filter)) {
             return;
         }
@@ -195,7 +188,7 @@ unsafe fn observe_dictionary(
     value: Option<u64>,
 ) {
     unsafe {
-        let requested = name.and_then(|name| string_bytes_view(name));
+        let requested = name.and_then(|name| string_storage(name));
         if let Some(filter) = name_filter()
             && name.is_some()
             && requested != Some(filter)
@@ -217,7 +210,7 @@ unsafe fn observe_dictionary(
                 order
                     .iter()
                     .filter(|row| row.hash.is_some())
-                    .any(|row| string_bytes_view(row.key) == selected)
+                    .any(|row| string_storage(row.key) == selected)
             })
         {
             return;
@@ -248,7 +241,7 @@ unsafe fn observe_dictionary(
             .filter(|(_, row)| row.hash.is_some())
         {
             let pair = [row.key, row.value];
-            let Some(bytes) = string_bytes_view(pair[0]) else {
+            let Some(bytes) = string_storage(pair[0]) else {
                 continue;
             };
             if selected.is_some_and(|selected| selected != bytes) {

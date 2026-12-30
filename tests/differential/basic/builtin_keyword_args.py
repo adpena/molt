@@ -45,3 +45,25 @@ try:
     print("range-kw-ok")
 except TypeError:
     print("range-kw-typeerror")
+
+
+# The refusal of a keyword has one text for each kind of native function: no
+# keyword parameter, the function's own parser, and a parser it forwards to.
+def refusal(label, function, *args, **kwargs):
+    try:
+        print(label, function(*args, **kwargs))
+    except TypeError as error:
+        print(label, error)
+
+
+refusal("no-keywords", len, [], x=1)
+refusal("no-keywords-arity", abs, x=1)
+refusal("no-keywords-range", isinstance, 1, class_or_tuple=int)
+refusal("own-parser", sum, [], begin=1)
+refusal("positional-only", sum, [], iterable=1)
+refusal("suggestion", print, sepp=1)
+refusal("clinic", round, 1, digits=1)
+refusal("eval", eval, "1", {}, globals={})
+refusal("twice", open, "x", "r", mode="r")
+refusal("forwarded", sorted, [], bad=1)
+refusal("forwarded-hint", sorted, [], keys=1)

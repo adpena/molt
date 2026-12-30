@@ -30,25 +30,34 @@
 //! Ryū supplies correctly rounded shortest digits. This module applies
 //! CPython's choice of notation and exponent spelling.
 
-use std::fmt::Write;
-
 /// The single authority for `repr(float)` / `str(float)`.
 pub fn repr_float(f: f64) -> String {
+    let mut output = String::with_capacity(24);
+    write_float(f, |part| output.push_str(part));
+    output
+}
+
+/// Give the parts of `repr(f)` in order, for a caller that owns the storage.
+pub fn write_float(f: f64, mut write: impl FnMut(&str)) {
     if f.is_nan() {
-        return "nan".to_owned();
+        return write("nan");
     }
     if f.is_infinite() {
-        return if f.is_sign_negative() { "-inf" } else { "inf" }.to_owned();
+        return write(if f.is_sign_negative() { "-inf" } else { "inf" });
     }
 
     let mut buffer = ryu::Buffer::new();
     let rendered = buffer.format_finite(f);
     if let Some((mantissa, exponent)) = rendered.split_once('e') {
-        let exponent: i32 = exponent.parse().expect("Ryū emits a decimal exponent");
-        let mut output = String::with_capacity(mantissa.len() + 5);
-        output.push_str(mantissa);
-        write!(output, "e{exponent:+03}").expect("writing to String cannot fail");
-        return output;
+        write(mantissa);
+        let (sign, digits) = exponent
+            .strip_prefix('-')
+            .map_or(("e+", exponent), |digits| ("e-", digits));
+        write(sign);
+        if digits.len() < 2 {
+            write("0");
+        }
+        return write(digits);
     }
 
     let (sign, magnitude) = rendered
@@ -56,18 +65,16 @@ pub fn repr_float(f: f64) -> String {
         .map_or(("", rendered), |s| ("-", s));
     if let Some(digits) = magnitude.strip_prefix("0.0000") {
         // Ryū uses fixed notation one decade below CPython's 1e-4 cutoff.
-        let mut output = String::with_capacity(sign.len() + digits.len() + 5);
-        output.push_str(sign);
-        output.push_str(&digits[..1]);
+        write(sign);
+        write(&digits[..1]);
         if digits.len() > 1 {
-            output.push('.');
-            output.push_str(&digits[1..]);
+            write(".");
+            write(&digits[1..]);
         }
-        output.push_str("e-05");
-        return output;
+        return write("e-05");
     }
 
-    rendered.to_owned()
+    write(rendered);
 }
 
 #[cfg(test)]

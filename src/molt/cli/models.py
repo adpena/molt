@@ -13,7 +13,7 @@ import hashlib
 import json
 import os
 from concurrent.futures import Future
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
@@ -593,11 +593,43 @@ class _ExternalNativeModuleInitSpec:
 
 
 @dataclass(frozen=True)
+class PinnedCPlan:
+    """The reached standard library modules that Molt compiles from CPython's C.
+
+    `digest` names the pinned text. `modules` is sorted and not empty.
+    """
+
+    release: str
+    digest: str
+    modules: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class PinnedCArchive:
+    """The built archive: what the link takes, and what its objects ask for."""
+
+    requirements: SourceExtensionLinkRequirements
+    runtime_symbols: frozenset[str]
+
+
+@dataclass(frozen=True)
 class _ExternalPackageNativeArtifactPlan:
     artifacts: tuple[_ExternalPackageNativeArtifact, ...] = ()
+    pinned_c: PinnedCPlan | None = None
+    # Set once, before any runtime build reads the exports that it needs.
+    pinned_c_archive: PinnedCArchive | None = None
+
+    @property
+    def links_native_code(self) -> bool:
+        return bool(self.artifacts) or self.pinned_c is not None
 
     def digest_payload(self) -> dict[str, Any]:
-        return {"artifacts": [artifact.digest_payload() for artifact in self.artifacts]}
+        payload: dict[str, object] = {
+            "artifacts": [artifact.digest_payload() for artifact in self.artifacts]
+        }
+        if self.pinned_c is not None:
+            payload["pinned_c"] = asdict(self.pinned_c)
+        return payload
 
     def runtime_export_symbols(self) -> frozenset[str]:
         """Exact runtime symbols required by the plan's native object closure.
@@ -609,6 +641,8 @@ class _ExternalPackageNativeArtifactPlan:
         authority.
         """
         symbols: set[str] = set()
+        if self.pinned_c_archive is not None:
+            symbols.update(self.pinned_c_archive.runtime_symbols)
         for artifact in self.artifacts:
             symbols.update(
                 symbol.symbol
@@ -939,6 +973,11 @@ class _ExternalPackageNativeArtifactPlan:
 
     def native_module_init_specs(self) -> tuple[_ExternalNativeModuleInitSpec, ...]:
         specs: dict[str, _ExternalNativeModuleInitSpec] = {}
+        if self.pinned_c is not None:
+            for module in self.pinned_c.modules:
+                specs[module] = _ExternalNativeModuleInitSpec(
+                    module=module, init_symbol=f"PyInit_{module}"
+                )
         module_attr_exports: dict[str, set[_ExternalNativeModuleAttrPublishSpec]] = {}
         direct_symbol_exports: dict[str, set[_ExternalNativeCallableExport]] = {}
         merged_callable_exports, _conflicts = self._merged_native_callable_exports()

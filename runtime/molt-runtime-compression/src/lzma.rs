@@ -75,12 +75,12 @@ fn return_bytes(_py: &PyToken, data: &[u8]) -> u64 {
 }
 
 /// Extract integer from bits, returning a default if None.
-fn opt_i64(_py: &PyToken, bits: u64, default: i64, name: &str) -> Result<i64, u64> {
+fn opt_i64(_py: &PyToken, bits: u64, default: i64) -> Result<i64, u64> {
     let obj = obj_from_bits(bits);
     if obj.is_none() {
         return Ok(default);
     }
-    let val = index_i64_from_obj(_py, bits, name);
+    let val = index_i64_from_obj(_py, bits);
     if exception_pending(_py) {
         return Err(MoltObject::none().bits());
     }
@@ -125,16 +125,16 @@ pub fn molt_lzma_compress_attached_body(
         let error_owner = OwnedRuntimeValue::retain(_py, error_class);
         let error_class = error_owner.bits();
 
-        let format = match opt_i64(_py, format_bits, FORMAT_XZ, "format") {
+        let format = match opt_i64(_py, format_bits, FORMAT_XZ) {
             Ok(v) => v,
             Err(bits) => return bits,
         };
 
-        let check_val = match opt_i64(_py, check_bits, -1, "check") {
+        let check_val = match opt_i64(_py, check_bits, -1) {
             Ok(v) => v,
             Err(bits) => return bits,
         };
-        let preset = match opt_i64(_py, preset_bits, PRESET_DEFAULT, "preset") {
+        let preset = match opt_i64(_py, preset_bits, PRESET_DEFAULT) {
             Ok(v) => v,
             Err(bits) => return bits,
         };
@@ -212,7 +212,7 @@ pub fn molt_lzma_decompress_attached_body(
         let error_owner = OwnedRuntimeValue::retain(_py, error_class);
         let error_class = error_owner.bits();
 
-        let format = match opt_i64(_py, format_bits, FORMAT_AUTO, "format") {
+        let format = match opt_i64(_py, format_bits, FORMAT_AUTO) {
             Ok(v) => v,
             Err(bits) => return bits,
         };
@@ -313,15 +313,15 @@ pub fn molt_lzma_compressor_new_attached_body(
     preset_bits: u64,
 ) -> u64 {
     molt_runtime_core::with_attached_entry!(_py, _py, {
-        let format = match opt_i64(_py, format_bits, FORMAT_XZ, "format") {
+        let format = match opt_i64(_py, format_bits, FORMAT_XZ) {
             Ok(v) => v,
             Err(bits) => return bits,
         };
-        let preset = match opt_i64(_py, preset_bits, PRESET_DEFAULT, "preset") {
+        let preset = match opt_i64(_py, preset_bits, PRESET_DEFAULT) {
             Ok(v) => v,
             Err(bits) => return bits,
         };
-        let check_val = match opt_i64(_py, check_bits, -1, "check") {
+        let check_val = match opt_i64(_py, check_bits, -1) {
             Ok(v) => v,
             Err(bits) => return bits,
         };
@@ -793,15 +793,15 @@ pub fn molt_lzma_file_open_attached_body(
         };
         let mode_obj = obj_from_bits(mode_bits);
         let mode = string_obj_to_owned(_py, mode_obj).unwrap_or_else(|| "rb".to_string());
-        let format = match opt_i64(_py, format_bits, FORMAT_XZ, "format") {
+        let format = match opt_i64(_py, format_bits, FORMAT_XZ) {
             Ok(v) => v,
             Err(bits) => return bits,
         };
-        let preset = match opt_i64(_py, preset_bits, PRESET_DEFAULT, "preset") {
+        let preset = match opt_i64(_py, preset_bits, PRESET_DEFAULT) {
             Ok(v) => v,
             Err(bits) => return bits,
         };
-        let check_val = match opt_i64(_py, check_bits, -1, "check") {
+        let check_val = match opt_i64(_py, check_bits, -1) {
             Ok(v) => v,
             Err(bits) => return bits,
         };
@@ -914,7 +914,7 @@ pub fn molt_lzma_file_read_attached_body(
             if obj.is_none() {
                 -1i64
             } else {
-                let val = index_i64_from_obj(_py, size_bits, "size must be an integer");
+                let val = index_i64_from_obj(_py, size_bits);
                 if exception_pending(_py) {
                     return MoltObject::none().bits();
                 }

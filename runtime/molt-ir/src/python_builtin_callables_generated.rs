@@ -426,7 +426,10 @@ pub(crate) const fn builtin_callable_entry(
             Some(PositionalLayout {
                 fixed: 6,
                 packed: false,
-                defaults: &[],
+                defaults: &[
+                    GeneratedBuiltinDefaultValue::None,
+                    GeneratedBuiltinDefaultValue::Int(-1),
+                ],
             }),
         ),
         PythonIdentity::BUILTIN_DELATTR => (

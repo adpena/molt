@@ -2352,10 +2352,13 @@ fn c_mapping_iterator_first_materialization_and_noniterable_diagnostics() {
             let text = std::ffi::CStr::from_ptr(molt_cpython_abi::api::strings::PyUnicode_AsUTF8(
                 text.as_ptr(),
             ));
-            assert_eq!(
-                text.to_bytes(),
-                format!("ManagedInquiry.{name}() returned a non-iterable (type int)").as_bytes()
-            );
+            // Objects/abstract.c changed this text in 3.15.
+            let expected = if crate::object::ops_sys::runtime_target_at_least(py, 3, 15) {
+                format!("ManagedInquiry.{name}() must return an iterable, not int")
+            } else {
+                format!("ManagedInquiry.{name}() returned a non-iterable (type int)")
+            };
+            assert_eq!(text.to_bytes(), expected.as_bytes());
         }
         // Arbitrary __iter__ failures retain their type and message.
         set_value(py, class, b"inquiry_result", output);

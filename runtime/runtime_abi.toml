@@ -236,8 +236,8 @@ kinds = [
 ]
 
 [type_expression_storage]
-generic_alias = ["origin", "args"]
-union_type = ["args"]
+generic_alias = ["origin", "args", "unpacked"]
+union_type = ["args", "hashable", "unhashable"]
 
 [context_trie_storage]
 branch_bits = 5
@@ -295,7 +295,7 @@ enumerate = [
   ["item", "tuple_pointer"], ["pair", "tuple_pointer"],
 ]
 call_iter = [["callable", "boxed"], ["sentinel", "boxed"], ["pair", "tuple_pointer"]]
-map = [["function", "boxed"], ["iterators", "vector_pointer"], ["pair", "tuple_pointer"]]
+map = [["function", "boxed"], ["iterators", "vector_pointer"], ["strict", "boxed"], ["pair", "tuple_pointer"]]
 zip = [["iterators", "vector_pointer"], ["strict", "boxed"], ["result", "boxed"]]
 filter = [["function", "boxed"], ["iterator", "boxed"]]
 
@@ -386,6 +386,7 @@ variants = [
   { name = "CName", value = 9, doc = "Physical native tp_name, distinct from public name and qualified name." },
   { name = "StructSequence", value = 10, doc = "Exact immutable native struct-sequence specification, or Missing." },
   { name = "FullyQualifiedName", value = 11, doc = "CPython's `%T`: `module.qualname` for a heap type (no module for\n`builtins` or `__main__`), the type's own name otherwise. A new str." },
+  { name = "PythonConstructor", value = 12, doc = "True when the runtime constructor of the class is a Python `__new__`, which\nCPython calls `slot_tp_new`. Missing for a native constructor." },
 ]
 
 [cpython_hook_enums.TypeAttributeField]
@@ -814,7 +815,8 @@ magic = 0x4d4f_4c54_484f_4f4b
 # Version 80 binds the CPython 3.15 GIL split native refcount prefix.
 # Version 81 binds the CPython 3.15 thread and error-state C views.
 # Version 98 authenticates the callback order, signature, records and name catalogue.
-version = 98
+# Version 99 adds PythonConstructor to the type metadata fields.
+version = 99
 callback_carriers = [
   { name = "DictPublishCallback", args = [["", "*mut std::ffi::c_void"]], result = "i32" },
   { name = "ExtensionInitCallback", args = [], result = "*mut crate::abi_types::PyObject" },
@@ -1250,7 +1252,10 @@ PyType_Spec = [
 slot_ids = [
   ["CREATE", "Py_mod_create", 1, 84], ["EXEC", "Py_mod_exec", 2, 85],
   ["MULTIPLE_INTERPRETERS", "Py_mod_multiple_interpreters", 3, 86], ["GIL", "Py_mod_gil", 4, 87],
+  # New in 3.15, so it has one number.
+  ["ABI", "Py_mod_abi", 109, 109],
 ]
+abi_info_flags = [["STABLE", 1], ["GIL", 2], ["FREETHREADED", 4], ["INTERNAL", 8]]
 slot_values = [
   ["MULTIPLE_INTERPRETERS_NOT_SUPPORTED", "Py_MOD_MULTIPLE_INTERPRETERS_NOT_SUPPORTED", 0],
   ["MULTIPLE_INTERPRETERS_SUPPORTED", "Py_MOD_MULTIPLE_INTERPRETERS_SUPPORTED", 1],
@@ -1260,6 +1265,10 @@ slot_values = [
 
 [cpython_module.records]
 PyModuleDef_Slot = [["slot", "slot_code"], ["value", "slot_value"]]
+PyABIInfo = [
+  ["abiinfo_major_version", "u8"], ["abiinfo_minor_version", "u8"], ["flags", "u16"],
+  ["build_version", "u32"], ["abi_version", "u32"],
+]
 PyModuleDef_Base = [
   ["ob_base", "head"], ["m_init", "init"], ["m_index", "ssize"], ["m_copy", "object"],
 ]
@@ -1441,15 +1450,16 @@ words = [
   "name", "dictionary", "bases", "mro", "layout_version", "slot_declaration",
   "field_layout", "qualname", "layout_policy", "cached_size", "declarations",
   "instance_dictionary", "creation_doc", "native_module", "definition",
-  "native_next", "lifecycle_plan", "dataclass_init_template", "struct_sequence",
+  "native_next", "lifecycle_plan", "dataclass_init_template", "constructor", "struct_sequence",
 ]
 # Static generic attributes and the namespace own separate dictionary edges.
 # Native creation metadata is independent of mutable __doc__ and __module__.
 # The dataclass initializer is owned until consumed, without inheritance.
+# The constructor is CPython's `tp_new`: zero is object's, None is a Python one.
 reference_order = [
   "name", "bases", "mro", "qualname", "dictionary", "slot_declaration",
   "field_layout", "instance_dictionary", "creation_doc", "native_module",
-  "dataclass_init_template", "struct_sequence",
+  "dataclass_init_template", "constructor", "struct_sequence",
 ]
 optional_tail = "struct_sequence"
 # The class's layout-policy scalar owns flags and three packed identities.
@@ -1504,6 +1514,12 @@ SemanticPolicySealed = 12
 StructSequence = 24
 DisallowInstantiation = 25
 AbstractSyntaxNode = 26
+NativeState = 27
+UntrackedInstances = 28
+
+[type_parameter_kinds]
+# What a PEP 695 declaration makes. Operand 0 of `molt_type_parameter`.
+kinds = ["TypeVar", "ParamSpec", "TypeVarTuple"]
 
 [builtin_type_tags]
 # Frontend-emitted class queries first, followed by runtime-only query results.
@@ -1553,7 +1569,7 @@ large_granule_bytes = 128
 
 [class_lifecycle_plan]
 # Flags occupy the low bits. Each following field uses the same unsigned width.
-flags = ["present", "finalizer", "plain", "untracked", "inline_alloc", "poll_adapter"]
+flags = ["present", "finalizer", "plain", "untracked", "inline_alloc", "poll_adapter", "native_new"]
 identity_flags = ["untracked", "poll_adapter"]
 flag_bits = 16
 fields = ["size_class", "field_words", "object_bytes"]
@@ -1711,7 +1727,7 @@ metadata = [
   "defaults", "keyword_defaults", "argument_names", "positional_only",
   "keyword_only_names", "varargs", "var_keywords", "bind_kind",
 ]
-metadata_projections = ["builtins", "code", "globals"]
+metadata_projections = ["builtins", "code", "globals", "closure"]
 retire_prefix = ["closure", "code", "annotations", "annotate", "globals", "builtins"]
 call_abi_kinds = ["positional", "lexical_closure_first", "opaque_context_first"]
 adopting_custody_bit = 8
@@ -1731,7 +1747,7 @@ owned = [
 ]
 lexical = ["freevars", "cellvars"]
 signature = ["arg_names", "posonly", "kwonly", "vararg", "varkw"]
-scope_kinds = ["function", "module", "class_body"]
+scope_kinds = ["function", "module", "class_body", "type_parameters"]
 
 [c_heap_header]
 # Source-recompiled extension objects have a separate count and kind domain.
@@ -1752,20 +1768,23 @@ object_tag = 0x41
 type_tag = 0x54
 
 [generated_object_identity]
-fingerprint = "8d212906be2f83a9"
+fingerprint = "a49dd397d6621788"
 
 [namespace_storage]
 bindings = ["slots", "cells", "ready"]
 index_bytes = 4
 
 [class_shaped_storage]
-module_prefix = ["name_bits"]
+module_prefix = ["name_bits", "body"]
 instance_tail = ["dict_bits"]
 dict_subclass_tail = ["backing_bits", "instance"]
 typing_parameter_prefix = ["name", "covariant", "contravariant", "infer_variance", "bound", "constraints", "default_value", "evaluate_bound", "evaluate_constraints", "evaluate_default"]
 typing_alias_prefix = ["name", "module", "qualname", "type_params", "value", "evaluate_value"]
 typing_single_prefix = ["value"]
 sentinel_prefix = ["name", "module", "representation"]
+template_prefix = ["strings", "interpolations"]
+interpolation_prefix = ["value", "expression", "conversion", "format_spec"]
+template_iterator_prefix = ["template", "position"]
 mapping_proxy_prefix = ["mapping"]
 compiled_extension_loader_prefix = ["requested"]
 
@@ -1846,6 +1865,7 @@ family_bits = 8
 families = [
   "no_selector", "struct_sequence", "callable", "root_metadata", "exception",
   "wrapper", "numeric", "io", "partial", "sentinel", "context", "typing",
+  "template",
 ]
 
 [native_descriptor_storage.selectors]
@@ -1853,11 +1873,13 @@ NumericMember = { first = 1, cases = ["integer_real", "integer_imag", "integer_d
 IoOperation = { first = 1, cases = ["dictionary", "closed", "name", "mode", "encoding", "errors", "newlines", "line_buffering", "write_through", "buffer", "closefd", "raw"] }
 PartialMember = { first = 0, cases = ["function", "arguments", "keywords", "dictionary"] }
 TypingMember = { first = 0, cases = ["name", "module", "bound", "constraints", "default", "covariant", "contravariant", "infer_variance", "evaluate_bound", "evaluate_constraints", "evaluate_default", "args", "kwargs", "origin", "qualname", "type_params", "parameters", "value", "evaluate_value"] }
+TemplateMember = { first = 0, cases = ["strings", "interpolations", "values", "value", "expression", "conversion", "format_spec"] }
 SentinelMember = { first = 0, cases = ["name", "module"] }
 WrapperMemberSelector = { first = 1, cases = [
   "primary_reference", "setter", "deleter", "doc", "name", "abstract", "dictionary",
   "lazy_metadata", "super_type", "super_receiver", "super_receiver_class",
   "coroutine_running", "coroutine_frame", "coroutine_code", "coroutine_await",
+  "alias_origin", "alias_arguments", "alias_parameters", "alias_unpacked", "alias_unpacked_tuple_arguments",
 ] }
 
 [wrapper_storage]
@@ -2162,12 +2184,6 @@ runtime_name = "molt_object_init_subclass"
 callable_arity = 1
 
 [[import]]
-name = "exception_new_bound"
-type = 3
-runtime_name = "molt_exception_new_bound"
-callable_arity = 2
-
-[[import]]
 name = "exception_init"
 type = 3
 runtime_name = "molt_exception_init"
@@ -2180,46 +2196,16 @@ runtime_name = "molt_exceptiongroup_init"
 callable_arity = 2
 
 [[import]]
-name = "types_mappingproxy_new"
-type = 3
-runtime_name = "molt_types_mappingproxy_new"
-callable_arity = 2
-
-[[import]]
-name = "types_mappingproxy_init"
-type = 3
-runtime_name = "molt_types_mappingproxy_init"
-callable_arity = 2
-
-[[import]]
-name = "types_method_new"
-type = 4
-runtime_name = "molt_types_method_new"
-callable_arity = 3
-
-[[import]]
-name = "types_method_init"
-type = 4
-runtime_name = "molt_types_method_init"
-callable_arity = 3
-
-[[import]]
 name = "types_simplenamespace_init"
 type = 4
 runtime_name = "molt_types_simplenamespace_init"
 callable_arity = 3
 
 [[import]]
-name = "types_capsule_new"
-type = 2
-runtime_name = "molt_types_capsule_new"
-callable_arity = 1
-
-[[import]]
 name = "types_cell_new"
-type = 4
+type = 3
 runtime_name = "molt_types_cell_new"
-callable_arity = 3
+callable_arity = 2
 
 [[import]]
 name = "types_dynamic_class_attr_init"
@@ -2417,12 +2403,6 @@ runtime_name = "molt_array_new"
 callable_arity = 1
 
 [[import]]
-name = "array_from_list"
-type = 3
-runtime_name = "molt_array_from_list"
-callable_arity = 2
-
-[[import]]
 name = "array_append"
 type = 3
 runtime_name = "molt_array_append"
@@ -2439,6 +2419,12 @@ name = "array_declare_buffer"
 type = 2
 runtime_name = "molt_array_declare_buffer"
 callable_arity = 1
+
+[[import]]
+name = "array_concat"
+type = 4
+runtime_name = "molt_array_concat"
+callable_arity = 3
 
 [[import]]
 name = "array_count"
@@ -3092,6 +3078,42 @@ boxed_call = true
 type = 6
 runtime_name = "molt_match_class"
 
+# The new object imports typing in its methods: a substitution, a union, an
+# unpack or a checked bound (the `typing_*` callables). Discovery does not
+# follow calls on it, so its maker names the import.
+[[import]]
+name = "type_parameter"
+boxed_call = true
+type = 10
+runtime_name = "molt_type_parameter"
+runtime_roots = ["typing"]
+
+[[import]]
+name = "type_alias"
+boxed_call = true
+type = 4
+runtime_name = "molt_type_alias"
+runtime_roots = ["typing"]
+
+[[import]]
+name = "interpolation"
+boxed_call = true
+type = 6
+runtime_name = "molt_interpolation"
+
+[[import]]
+name = "template"
+boxed_call = true
+type = 3
+runtime_name = "molt_template"
+
+[[import]]
+name = "generic_base"
+boxed_call = true
+type = 2
+runtime_name = "molt_generic_base"
+runtime_roots = ["typing"]
+
 [[import]]
 name = "isinstance"
 type = 3
@@ -3281,7 +3303,7 @@ fields = [
   { name = "positional", kind = "u32" },
   { name = "keyword_only", kind = "u32" },
   { name = "execution", kind = "execution_kind" },
-  { name = "flags", kind = "flags", bits = { vararg = 0, varkw = 1, future_annotations = 2, module_scope = 3, method = 4, has_docstring = 5 } },
+  { name = "flags", kind = "flags", bits = { vararg = 0, varkw = 1, future_annotations = 2, module_scope = 3, method = 4, has_docstring = 5, type_parameters = 6, nested = 7 }, rust_front = ["type_parameters", "nested"] },
   { name = "name", kind = "string" },
   { name = "qualname", kind = "string" },
   { name = "filename", kind = "string" },
@@ -4996,9 +5018,9 @@ callable_arity = 1
 
 [[import]]
 name = "compile_builtin"
-type = 8
+type = 22
 runtime_name = "molt_compile_builtin"
-callable_arity = 6
+callable_arity = 8
 
 [[import]]
 name = "eval_builtin"
@@ -5359,15 +5381,15 @@ callable_arity = 1
 
 [[import]]
 name = "codecs_decode"
-type = 6
+type = 4
 runtime_name = "molt_codecs_decode"
-callable_arity = 4
+callable_arity = 3
 
 [[import]]
 name = "codecs_encode"
-type = 6
+type = 4
 runtime_name = "molt_codecs_encode"
-callable_arity = 4
+callable_arity = 3
 
 [[import]]
 name = "msgpack_parse_scalar"
@@ -5407,9 +5429,21 @@ runtime_name = "molt_heapq_heapify"
 callable_arity = 1
 
 [[import]]
+name = "heapq_heapify_max"
+type = 2
+runtime_name = "molt_heapq_heapify_max"
+callable_arity = 1
+
+[[import]]
 name = "heapq_heappop"
 type = 2
 runtime_name = "molt_heapq_heappop"
+callable_arity = 1
+
+[[import]]
+name = "heapq_heappop_max"
+type = 2
+runtime_name = "molt_heapq_heappop_max"
 callable_arity = 1
 
 [[import]]
@@ -5419,15 +5453,33 @@ runtime_name = "molt_heapq_heappush"
 callable_arity = 2
 
 [[import]]
+name = "heapq_heappush_max"
+type = 3
+runtime_name = "molt_heapq_heappush_max"
+callable_arity = 2
+
+[[import]]
 name = "heapq_heappushpop"
 type = 3
 runtime_name = "molt_heapq_heappushpop"
 callable_arity = 2
 
 [[import]]
+name = "heapq_heappushpop_max"
+type = 3
+runtime_name = "molt_heapq_heappushpop_max"
+callable_arity = 2
+
+[[import]]
 name = "heapq_heapreplace"
 type = 3
 runtime_name = "molt_heapq_heapreplace"
+callable_arity = 2
+
+[[import]]
+name = "heapq_heapreplace_max"
+type = 3
+runtime_name = "molt_heapq_heapreplace_max"
 callable_arity = 2
 
 [[import]]
@@ -5769,10 +5821,6 @@ runtime_poll = true
 [[import]]
 name = "importlib_bootstrap_payload"
 type = 3
-
-[[import]]
-name = "importlib_coerce_module_name"
-type = 4
 
 [[import]]
 name = "importlib_extension_loader_payload"
@@ -9535,30 +9583,6 @@ callable_arity = 3
 type = 4
 
 [[import]]
-name = "contextvars_missing_new"
-runtime_name = "molt_contextvars_missing_new"
-callable_arity = 3
-type = 4
-
-[[import]]
-name = "contextvars_keys_new"
-runtime_name = "molt_contextvars_keys_new"
-callable_arity = 3
-type = 4
-
-[[import]]
-name = "contextvars_values_new"
-runtime_name = "molt_contextvars_values_new"
-callable_arity = 3
-type = 4
-
-[[import]]
-name = "contextvars_items_new"
-runtime_name = "molt_contextvars_items_new"
-callable_arity = 3
-type = 4
-
-[[import]]
 name = "contextvars_var_new"
 runtime_name = "molt_contextvars_var_new"
 callable_arity = 3
@@ -10648,7 +10672,6 @@ boundary_entries = [
   "__molt_math_bigint_ptr_from_bits",
   "__molt_math_bigint_ref",
   "__molt_math_bytes_like_slice",
-  "__molt_math_class_name_for_error",
   "__molt_math_fill_os_random",
   "__molt_math_list_len",
   "__molt_math_maybe_ptr_from_bits",
@@ -10794,6 +10817,10 @@ steps = [
 
 # Imported callable bodies with loader dependencies. Their existing imports
 # supply the executable entry and signature.
+[[runtime_callable]]
+name = "code_new"
+path = "crate::builtins::types::native_constructors::code_new"
+
 [[runtime_callable]]
 name = "defaultdict_copy"
 path = "crate::builtins::collections::default_dict::defaultdict_copy"
@@ -11007,6 +11034,34 @@ name = "deque_setitem"
 path = "crate::builtins::collections::deque::deque_setitem"
 
 [[runtime_callable]]
+name = "exact_new"
+path = "crate::builtins::types::native_constructors::exact_new"
+
+[[runtime_callable]]
+name = "exception_new"
+path = "crate::builtins::types::native_constructors::exception_new"
+
+[[runtime_callable]]
+name = "frame_locals_proxy_ior"
+path = "crate::builtins::frames::locals_proxy::frame_locals_proxy_ior"
+
+[[runtime_callable]]
+name = "frame_locals_proxy_new"
+path = "crate::builtins::frames::locals_proxy::frame_locals_proxy_new"
+
+[[runtime_callable]]
+name = "frame_locals_proxy_or"
+path = "crate::builtins::frames::locals_proxy::frame_locals_proxy_or"
+
+[[runtime_callable]]
+name = "frame_locals_proxy_reversed"
+path = "crate::builtins::frames::locals_proxy::frame_locals_proxy_reversed"
+
+[[runtime_callable]]
+name = "frame_locals_proxy_ror"
+path = "crate::builtins::frames::locals_proxy::frame_locals_proxy_ror"
+
+[[runtime_callable]]
 name = "ordered_dict_clear"
 path = "crate::builtins::collections::ordered_dict::ordered_dict_clear"
 
@@ -11119,6 +11174,10 @@ name = "ordered_dict_view_reversed"
 path = "crate::builtins::collections::ordered_dict::ordered_dict_view_reversed"
 
 [[runtime_callable]]
+name = "traceback_new"
+path = "crate::builtins::types::native_constructors::traceback_new"
+
+[[runtime_callable]]
 name = "tuplegetter_delete"
 path = "crate::builtins::collections::tuplegetter::tuplegetter_delete"
 
@@ -11153,6 +11212,51 @@ path = "crate::builtins::collections::tuplegetter::tuplegetter_repr"
 [[runtime_callable]]
 name = "tuplegetter_set"
 path = "crate::builtins::collections::tuplegetter::tuplegetter_set"
+
+# The registry imports the package and the codec modules that `_codecs`
+# implements. Any other codec module is an import that the program names.
+[[runtime_callable]]
+name = "molt_codecs_lookup"
+runtime_roots = [
+    "encodings",
+    "encodings.ascii",
+    "encodings.latin_1",
+    "encodings.raw_unicode_escape",
+    "encodings.unicode_escape",
+    "encodings.utf_16",
+    "encodings.utf_16_be",
+    "encodings.utf_16_le",
+    "encodings.utf_32",
+    "encodings.utf_32_be",
+    "encodings.utf_32_le",
+    "encodings.utf_7",
+    "encodings.utf_8",
+    "encodings.utf_8_sig",
+]
+
+[[runtime_callable]]
+name = "molt_codecs_backslashreplace_errors"
+
+[[runtime_callable]]
+name = "molt_codecs_ignore_errors"
+
+[[runtime_callable]]
+name = "molt_codecs_namereplace_errors"
+
+[[runtime_callable]]
+name = "molt_codecs_replace_errors"
+
+[[runtime_callable]]
+name = "molt_codecs_strict_errors"
+
+[[runtime_callable]]
+name = "molt_codecs_surrogateescape_errors"
+
+[[runtime_callable]]
+name = "molt_codecs_surrogatepass_errors"
+
+[[runtime_callable]]
+name = "molt_codecs_xmlcharrefreplace_errors"
 
 [[runtime_callable]]
 name = "molt_copyreg_reduce_ex"
@@ -11219,14 +11323,6 @@ path = "crate::object::ops_arith::native_slots::bool_or_slot"
 [[runtime_callable]]
 name = "bool_xor_slot"
 path = "crate::object::ops_arith::native_slots::bool_xor_slot"
-
-[[runtime_callable]]
-name = "buffered_reader_new_method"
-path = "crate::builtins::io::buffered_reader_new_method"
-
-[[runtime_callable]]
-name = "buffered_writer_new_method"
-path = "crate::builtins::io::buffered_writer_new_method"
 
 [[runtime_callable]]
 name = "builtin_iter_slot"
@@ -11527,12 +11623,36 @@ name = "generic_alias_instancecheck"
 path = "crate::builtins::types::descriptor_objects::generic_alias_instancecheck"
 
 [[runtime_callable]]
+name = "molt_json_scan_once"
+runtime_roots = ["json.decoder"]
+
+[[runtime_callable]]
+name = "molt_json_scanstring_obj"
+runtime_roots = ["json.decoder"]
+
+[[runtime_callable]]
 name = "molt_lazy_import_resolve"
 path = "crate::molt_lazy_import_resolve"
 
 [[runtime_callable]]
 name = "generic_alias_subclasscheck"
 path = "crate::builtins::types::descriptor_objects::generic_alias_subclasscheck"
+
+[[runtime_callable]]
+name = "generic_alias_dir"
+path = "crate::builtins::attributes::alias_attrs::generic_alias_dir"
+
+[[runtime_callable]]
+name = "generic_alias_getattribute"
+path = "crate::builtins::attributes::alias_attrs::generic_alias_getattribute"
+
+[[runtime_callable]]
+name = "generic_alias_reduce"
+path = "crate::builtins::types::descriptor_objects::generic_alias_reduce"
+
+[[runtime_callable]]
+name = "generic_alias_iterator_reduce"
+path = "crate::object::ops_iter::generic_alias_iterator_reduce"
 
 [[runtime_callable]]
 name = "hash_iterator_length_hint"
@@ -11783,6 +11903,14 @@ name = "io_base_flush"
 path = "crate::builtins::io::io_base_flush"
 
 [[runtime_callable]]
+name = "io_stream_new"
+path = "crate::builtins::io::io_stream_new"
+
+[[runtime_callable]]
+name = "io_stream_repr"
+path = "crate::builtins::io::io_stream_repr"
+
+[[runtime_callable]]
 name = "list_contains_slot"
 path = "crate::object::ops_list::list_contains_slot"
 
@@ -11797,6 +11925,14 @@ path = "crate::object::ops_list::list_getitem_slot"
 [[runtime_callable]]
 name = "list_iadd_slot"
 path = "crate::object::ops_list::list_iadd_slot"
+
+[[runtime_callable]]
+name = "super_init"
+path = "crate::builtins::types::descriptor_objects::super_init"
+
+[[runtime_callable]]
+name = "super_new"
+path = "crate::builtins::types::descriptor_objects::super_new"
 
 [[runtime_callable]]
 name = "list_init"
@@ -11870,9 +12006,6 @@ name = "molt_awaitable_await"
 
 [[runtime_callable]]
 name = "molt_buffered_init"
-
-[[runtime_callable]]
-name = "molt_buffered_new"
 
 [[runtime_callable]]
 name = "molt_build_class_builtin"
@@ -12022,6 +12155,9 @@ name = "molt_bytearray_strip"
 name = "molt_bytearray_swapcase"
 
 [[runtime_callable]]
+name = "molt_bytearray_take_bytes"
+
+[[runtime_callable]]
 name = "molt_bytearray_title"
 
 [[runtime_callable]]
@@ -12166,9 +12302,6 @@ name = "molt_bytes_zfill"
 name = "molt_bytesio_init"
 
 [[runtime_callable]]
-name = "molt_bytesio_new"
-
-[[runtime_callable]]
 name = "molt_capi_method_dispatch"
 path = "crate::c_api::molt_api::molt_capi_method_dispatch"
 
@@ -12220,9 +12353,6 @@ name = "molt_contextvars_getitem"
 name = "molt_contextvars_items"
 
 [[runtime_callable]]
-name = "molt_contextvars_items_new"
-
-[[runtime_callable]]
 name = "molt_contextvars_iter_next"
 
 [[runtime_callable]]
@@ -12232,13 +12362,7 @@ name = "molt_contextvars_iter_self"
 name = "molt_contextvars_keys"
 
 [[runtime_callable]]
-name = "molt_contextvars_keys_new"
-
-[[runtime_callable]]
 name = "molt_contextvars_len"
-
-[[runtime_callable]]
-name = "molt_contextvars_missing_new"
 
 [[runtime_callable]]
 name = "molt_contextvars_missing_repr"
@@ -12269,9 +12393,6 @@ name = "molt_contextvars_token_repr"
 
 [[runtime_callable]]
 name = "molt_contextvars_values"
-
-[[runtime_callable]]
-name = "molt_contextvars_values_new"
 
 [[runtime_callable]]
 name = "molt_contextvars_var_get"
@@ -12322,10 +12443,6 @@ name = "molt_exception_member_get"
 name = "molt_exception_member_set"
 
 [[runtime_callable]]
-name = "molt_exception_new_bound"
-path = "crate::builtins::exceptions::molt_exception_new_bound"
-
-[[runtime_callable]]
 name = "molt_exception_reduce"
 path = "crate::builtins::exceptions::molt_exception_reduce"
 
@@ -12372,9 +12489,6 @@ name = "molt_file_getvalue"
 
 [[runtime_callable]]
 name = "molt_file_io_init"
-
-[[runtime_callable]]
-name = "molt_file_io_new"
 
 [[runtime_callable]]
 name = "molt_file_isatty"
@@ -12537,6 +12651,29 @@ name = "molt_importlib_frozen_importer_create_module"
 name = "molt_importlib_frozen_importer_find_spec"
 
 [[runtime_callable]]
+name = "molt_importlib_image_finder_discover"
+runtime_roots = ["_frozen_importlib_external"]
+importer = { member = "discover", reached_by = ["sys.path_hooks", "sys.path_importer_cache", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
+
+[[runtime_callable]]
+name = "molt_importlib_image_finder_find_children"
+runtime_roots = ["_frozen_importlib_external"]
+importer = { member = "_find_children", reached_by = ["sys.path_hooks", "sys.path_importer_cache", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
+
+[[runtime_callable]]
+name = "molt_importlib_image_finder_find_spec"
+runtime_roots = ["_frozen_importlib_external"]
+importer = { member = "find_spec", reached_by = ["sys.path_hooks", "sys.path_importer_cache", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
+
+[[runtime_callable]]
+name = "molt_importlib_image_finder_invalidate_caches"
+
+[[runtime_callable]]
+name = "molt_importlib_image_finder_iter_modules"
+runtime_roots = ["_frozen_importlib_external"]
+importer = { member = "iter_modules", reached_by = ["sys.path_hooks", "sys.path_importer_cache", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
+
+[[runtime_callable]]
 name = "molt_importlib_importer_create_module"
 
 [[runtime_callable]]
@@ -12551,7 +12688,7 @@ name = "molt_importlib_module_spec_parent"
 [[runtime_callable]]
 name = "molt_importlib_bootstrap_external_function"
 path = "crate::builtins::types::molt_importlib_bootstrap_external_function"
-importer = { members = "pinned", reached_by = ["sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
+importer = { members = "pinned", reached_by = ["*.__loader__", "*.__spec__", "sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
 runtime_roots = ["_frozen_importlib_external"]
 
 [[runtime_callable]]
@@ -12572,6 +12709,38 @@ name = "molt_importlib_loader_basics_exec_module"
 path = "crate::builtins::types::molt_importlib_loader_basics_exec_module"
 
 [[runtime_callable]]
+name = "molt_importlib_loader_basics_create_module"
+path = "crate::builtins::types::molt_importlib_loader_basics_create_module"
+
+[[runtime_callable]]
+name = "molt_importlib_source_loader_get_code"
+path = "crate::builtins::types::molt_importlib_source_loader_get_code"
+
+[[runtime_callable]]
+name = "molt_importlib_file_loader_init"
+path = "crate::builtins::types::molt_importlib_file_loader_init"
+
+[[runtime_callable]]
+name = "molt_importlib_file_loader_eq"
+path = "crate::builtins::types::molt_importlib_file_loader_eq"
+
+[[runtime_callable]]
+name = "molt_importlib_file_loader_hash"
+path = "crate::builtins::types::molt_importlib_file_loader_hash"
+
+[[runtime_callable]]
+name = "molt_importlib_file_loader_get_filename"
+path = "crate::builtins::types::molt_importlib_file_loader_get_filename"
+
+[[runtime_callable]]
+name = "molt_importlib_importer_load_module"
+path = "crate::builtins::types::molt_importlib_importer_load_module"
+
+[[runtime_callable]]
+name = "molt_importlib_frozen_importer_exec_module"
+path = "crate::builtins::types::molt_importlib_frozen_importer_exec_module"
+
+[[runtime_callable]]
 name = "molt_importlib_path_finder_find_spec"
 runtime_roots = ["_frozen_importlib_external"]
 importer = { member = "find_spec", reached_by = ["sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
@@ -12585,6 +12754,16 @@ importer = { member = "_get_spec", reached_by = ["sys.meta_path", "object.__subc
 name = "molt_importlib_path_finder_invalidate_caches"
 runtime_roots = ["_frozen_importlib_external"]
 importer = { member = "invalidate_caches", reached_by = ["sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
+
+[[runtime_callable]]
+name = "molt_importlib_path_finder_path_hooks"
+runtime_roots = ["_frozen_importlib_external", "_warnings"]
+importer = { member = "_path_hooks", reached_by = ["sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
+
+[[runtime_callable]]
+name = "molt_importlib_path_finder_path_importer_cache"
+runtime_roots = ["_frozen_importlib_external", "_warnings"]
+importer = { member = "_path_importer_cache", reached_by = ["sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
 
 [[runtime_callable]]
 name = "molt_importlib_zip_path_hook"
@@ -13078,13 +13257,7 @@ name = "molt_string_zfill"
 name = "molt_stringio_init"
 
 [[runtime_callable]]
-name = "molt_stringio_new"
-
-[[runtime_callable]]
 name = "molt_text_io_wrapper_init"
-
-[[runtime_callable]]
-name = "molt_text_io_wrapper_new"
 
 [[runtime_callable]]
 name = "molt_tuple_count"
@@ -13367,6 +13540,10 @@ path = "crate::builtins::types::native_constructors::tuple_new"
 [[runtime_callable]]
 name = "type_delattr"
 path = "crate::builtins::methods::type_delattr"
+
+[[runtime_callable]]
+name = "type_repr_slot"
+path = "crate::object::ops_format::type_repr_slot"
 
 [[runtime_callable]]
 name = "type_setattr"
@@ -13695,6 +13872,30 @@ path = "crate::builtins::string_ext::formatter_field_name_next"
 [[runtime_callable]]
 name = "formatter_parse_next"
 path = "crate::builtins::string_ext::formatter_parse_next"
+
+[[runtime_callable]]
+name = "simplenamespace_new"
+path = "crate::builtins::types::concrete_types::simplenamespace_new"
+
+[[runtime_callable]]
+name = "mappingproxy_new"
+path = "crate::builtins::types::concrete_types::mappingproxy_new"
+
+[[runtime_callable]]
+name = "method_new"
+path = "crate::builtins::types::concrete_types::method_new"
+
+[[runtime_callable]]
+name = "method_repr"
+path = "crate::builtins::types::concrete_types::method_repr"
+
+[[runtime_callable]]
+name = "cell_repr"
+path = "crate::builtins::types::concrete_types::cell_repr"
+
+[[runtime_callable]]
+name = "enumerate_new"
+path = "crate::builtins::types::native_constructors::enumerate_new"
 
 [[runtime_callable]]
 name = "mappingproxy_copy"
@@ -14553,10 +14754,6 @@ name = "molt_native_descriptor_get"
 path = "crate::builtins::types::native_descriptors::molt_native_descriptor_get"
 
 [[runtime_callable]]
-name = "molt_native_descriptor_new"
-path = "crate::builtins::types::native_descriptors::molt_native_descriptor_new"
-
-[[runtime_callable]]
 name = "molt_native_descriptor_reduce"
 path = "crate::builtins::types::native_descriptors::molt_native_descriptor_reduce"
 
@@ -14567,10 +14764,6 @@ path = "crate::builtins::types::native_descriptors::molt_native_descriptor_repr"
 [[runtime_callable]]
 name = "molt_native_descriptor_set"
 path = "crate::builtins::types::native_descriptors::molt_native_descriptor_set"
-
-[[runtime_callable]]
-name = "molt_types_capsule_new"
-path = "crate::builtins::types::concrete_types::molt_types_capsule_new"
 
 [[runtime_callable]]
 name = "molt_types_cell_contents_delete"
@@ -14599,22 +14792,6 @@ path = "crate::builtins::types::dynamic_class_attr::molt_types_dynamic_class_att
 [[runtime_callable]]
 name = "molt_types_get_original_bases"
 path = "crate::builtins::types::class_construction::molt_types_get_original_bases"
-
-[[runtime_callable]]
-name = "molt_types_mappingproxy_init"
-path = "crate::builtins::types::concrete_types::molt_types_mappingproxy_init"
-
-[[runtime_callable]]
-name = "molt_types_mappingproxy_new"
-path = "crate::builtins::types::concrete_types::molt_types_mappingproxy_new"
-
-[[runtime_callable]]
-name = "molt_types_method_init"
-path = "crate::builtins::types::concrete_types::molt_types_method_init"
-
-[[runtime_callable]]
-name = "molt_types_method_new"
-path = "crate::builtins::types::concrete_types::molt_types_method_new"
 
 [[runtime_callable]]
 name = "molt_types_new_class"
@@ -14924,12 +15101,60 @@ name = "sentinel_delete"
 path = "crate::builtins::types::sentinel::sentinel_delete"
 
 [[runtime_callable]]
-name = "sentinel_or"
-path = "crate::builtins::types::sentinel::sentinel_or"
+name = "union_or"
+path = "crate::builtins::types::union_type::union_or"
+runtime_roots = ["typing"]
 
 [[runtime_callable]]
-name = "sentinel_ror"
-path = "crate::builtins::types::sentinel::sentinel_ror"
+name = "union_ror"
+path = "crate::builtins::types::union_type::union_ror"
+runtime_roots = ["typing"]
+
+[[runtime_callable]]
+name = "type_expression_repr"
+path = "crate::builtins::types::union_type::type_expression_repr"
+
+[[runtime_callable]]
+name = "type_expression_hash"
+path = "crate::builtins::types::union_type::type_expression_hash"
+
+[[runtime_callable]]
+name = "template_new"
+path = "crate::builtins::types::template::template_new"
+
+[[runtime_callable]]
+name = "template_repr"
+path = "crate::builtins::types::template::template_repr"
+
+[[runtime_callable]]
+name = "template_iter"
+path = "crate::builtins::types::template::template_iter"
+
+[[runtime_callable]]
+name = "template_add"
+path = "crate::builtins::types::template::template_add"
+
+[[runtime_callable]]
+name = "template_reduce"
+path = "crate::builtins::types::template::template_reduce"
+runtime_roots = ["string.templatelib"]
+reduction_of = "molt_template"
+
+[[runtime_callable]]
+name = "template_get"
+path = "crate::builtins::types::template::template_get"
+
+[[runtime_callable]]
+name = "template_iterator_next"
+path = "crate::builtins::types::template::template_iterator_next"
+
+[[runtime_callable]]
+name = "interpolation_new"
+path = "crate::builtins::types::template::interpolation_new"
+
+[[runtime_callable]]
+name = "interpolation_reduce"
+path = "crate::builtins::types::template::interpolation_reduce"
 
 [[runtime_callable]]
 name = "molt_typing_types"
@@ -14938,6 +15163,7 @@ runtime_roots = ["typing"]
 [[runtime_callable]]
 name = "typing_new"
 path = "crate::builtins::types::typing::typing_new"
+runtime_roots = ["typing"]
 
 [[runtime_callable]]
 name = "typing_repr"
@@ -14950,6 +15176,7 @@ path = "crate::builtins::types::typing::typing_reduce"
 [[runtime_callable]]
 name = "typing_get"
 path = "crate::builtins::types::typing::typing_get"
+runtime_roots = ["typing"]
 
 [[runtime_callable]]
 name = "typing_set"
@@ -14962,10 +15189,12 @@ path = "crate::builtins::types::typing::typing_delete"
 [[runtime_callable]]
 name = "typing_or"
 path = "crate::builtins::types::typing::typing_or"
+runtime_roots = ["typing"]
 
 [[runtime_callable]]
 name = "typing_ror"
 path = "crate::builtins::types::typing::typing_ror"
+runtime_roots = ["typing"]
 
 [[runtime_callable]]
 name = "typing_mro_entries"
@@ -14974,10 +15203,12 @@ path = "crate::builtins::types::typing::typing_mro_entries"
 [[runtime_callable]]
 name = "typing_subst"
 path = "crate::builtins::types::typing::typing_subst"
+runtime_roots = ["typing"]
 
 [[runtime_callable]]
 name = "typing_prepare"
 path = "crate::builtins::types::typing::typing_prepare"
+runtime_roots = ["typing"]
 
 [[runtime_callable]]
 name = "typing_has_default"
@@ -14998,6 +15229,7 @@ path = "crate::builtins::types::typing::typing_order"
 [[runtime_callable]]
 name = "typing_iter"
 path = "crate::builtins::types::typing::typing_iter"
+runtime_roots = ["typing"]
 
 [[runtime_callable]]
 name = "typing_alias_subscript"
@@ -15010,18 +15242,17 @@ path = "crate::builtins::types::typing::typing_evaluate"
 [[runtime_callable]]
 name = "typing_generic_getitem"
 path = "crate::builtins::types::typing::typing_generic_getitem"
+runtime_roots = ["typing"]
 
 [[runtime_callable]]
 name = "typing_generic_init"
 path = "crate::builtins::types::typing::typing_generic_init"
+runtime_roots = ["typing"]
 
 [[runtime_callable]]
 name = "typing_union_getitem"
 path = "crate::builtins::types::typing::typing_union_getitem"
-
-[[runtime_callable]]
-name = "typing_union_new"
-path = "crate::builtins::types::typing::typing_union_new"
+runtime_roots = ["typing"]
 
 [[runtime_callable]]
 name = "typing_union_mro_entries"
@@ -15030,6 +15261,7 @@ path = "crate::builtins::types::typing::typing_union_mro_entries"
 [[runtime_callable]]
 name = "typing_specialize"
 path = "crate::builtins::types::typing::typing_specialize"
+runtime_roots = ["typing"]
 
 [[runtime_callable]]
 name = "ast_new"

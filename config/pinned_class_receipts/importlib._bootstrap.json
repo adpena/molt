@@ -51,27 +51,38 @@
     "functions": {
      "find_spec": [
       "ClassMethod",
+      null,
       null
      ],
      "create_module": [
       "StaticMethod",
-      "Create a built-in module"
+      "Create a built-in module",
+      null
      ],
      "exec_module": [
       "StaticMethod",
-      "Exec a built-in module"
+      "Exec a built-in module",
+      null
      ],
      "get_code": [
       "ClassMethod",
-      "Return None as built-in modules do not have code objects."
+      "Return None as built-in modules do not have code objects.",
+      null
      ],
      "get_source": [
       "ClassMethod",
-      "Return None as built-in modules do not have source code."
+      "Return None as built-in modules do not have source code.",
+      null
      ],
      "is_package": [
       "ClassMethod",
-      "Return False as built-in modules are never packages."
+      "Return False as built-in modules are never packages.",
+      null
+     ],
+     "load_module": [
+      "ClassMethod",
+      "Load the specified module into sys.modules and return it.\n\n    This method is deprecated.  Use loader.exec_module() instead.\n\n    ",
+      "_load_module_shim"
      ]
     }
    },
@@ -132,39 +143,48 @@
     "functions": {
      "_fix_up_module": [
       "ClassMethod",
+      null,
       null
      ],
      "_resolve_filename": [
       "ClassMethod",
+      null,
       null
      ],
      "find_spec": [
       "ClassMethod",
+      null,
       null
      ],
      "create_module": [
       "StaticMethod",
-      "Set __file__, if able."
+      "Set __file__, if able.",
+      null
      ],
      "exec_module": [
       "StaticMethod",
+      null,
       null
      ],
      "load_module": [
       "ClassMethod",
-      "Load a frozen module.\n\n        This method is deprecated.  Use exec_module() instead.\n\n        "
+      "Load a frozen module.\n\n        This method is deprecated.  Use exec_module() instead.\n\n        ",
+      null
      ],
      "get_code": [
       "ClassMethod",
-      "Return the code object for the frozen module."
+      "Return the code object for the frozen module.",
+      null
      ],
      "get_source": [
       "ClassMethod",
-      "Return None as frozen modules do not have source code."
+      "Return None as frozen modules do not have source code.",
+      null
      ],
      "is_package": [
       "ClassMethod",
-      "Return True if the frozen module is a package."
+      "Return True if the frozen module is a package.",
+      null
      ]
     }
    },
@@ -225,26 +245,32 @@
     "functions": {
      "__init__": [
       "Function",
+      null,
       null
      ],
      "__repr__": [
       "Function",
+      null,
       null
      ],
      "__eq__": [
       "Function",
+      null,
       null
      ],
      "cached": [
       "Property",
+      null,
       null
      ],
      "parent": [
       "Property",
-      "The name of the module's parent."
+      "The name of the module's parent.",
+      null
      ],
      "has_location": [
       "Property",
+      null,
       null
      ]
     }
@@ -303,27 +329,38 @@
     "functions": {
      "find_spec": [
       "ClassMethod",
+      null,
       null
      ],
      "create_module": [
       "StaticMethod",
-      "Create a built-in module"
+      "Create a built-in module",
+      null
      ],
      "exec_module": [
       "StaticMethod",
-      "Exec a built-in module"
+      "Exec a built-in module",
+      null
      ],
      "get_code": [
       "ClassMethod",
-      "Return None as built-in modules do not have code objects."
+      "Return None as built-in modules do not have code objects.",
+      null
      ],
      "get_source": [
       "ClassMethod",
-      "Return None as built-in modules do not have source code."
+      "Return None as built-in modules do not have source code.",
+      null
      ],
      "is_package": [
       "ClassMethod",
-      "Return False as built-in modules are never packages."
+      "Return False as built-in modules are never packages.",
+      null
+     ],
+     "load_module": [
+      "ClassMethod",
+      "Load the specified module into sys.modules and return it.\n\nThis method is deprecated.  Use loader.exec_module() instead.\n\n",
+      "_load_module_shim"
      ]
     }
    },
@@ -384,39 +421,48 @@
     "functions": {
      "_fix_up_module": [
       "ClassMethod",
+      null,
       null
      ],
      "_resolve_filename": [
       "ClassMethod",
+      null,
       null
      ],
      "find_spec": [
       "ClassMethod",
+      null,
       null
      ],
      "create_module": [
       "StaticMethod",
-      "Set __file__, if able."
+      "Set __file__, if able.",
+      null
      ],
      "exec_module": [
       "StaticMethod",
+      null,
       null
      ],
      "load_module": [
       "ClassMethod",
-      "Load a frozen module.\n\nThis method is deprecated.  Use exec_module() instead.\n\n"
+      "Load a frozen module.\n\nThis method is deprecated.  Use exec_module() instead.\n\n",
+      null
      ],
      "get_code": [
       "ClassMethod",
-      "Return the code object for the frozen module."
+      "Return the code object for the frozen module.",
+      null
      ],
      "get_source": [
       "ClassMethod",
-      "Return None as frozen modules do not have source code."
+      "Return None as frozen modules do not have source code.",
+      null
      ],
      "is_package": [
       "ClassMethod",
-      "Return True if the frozen module is a package."
+      "Return True if the frozen module is a package.",
+      null
      ]
     }
    },
@@ -477,26 +523,32 @@
     "functions": {
      "__init__": [
       "Function",
+      null,
       null
      ],
      "__repr__": [
       "Function",
+      null,
       null
      ],
      "__eq__": [
       "Function",
+      null,
       null
      ],
      "cached": [
       "Property",
+      null,
       null
      ],
      "parent": [
       "Property",
-      "The name of the module's parent."
+      "The name of the module's parent.",
+      null
      ],
      "has_location": [
       "Property",
+      null,
       null
      ]
     }
@@ -555,27 +607,38 @@
     "functions": {
      "find_spec": [
       "ClassMethod",
+      null,
       null
      ],
      "create_module": [
       "StaticMethod",
-      "Create a built-in module"
+      "Create a built-in module",
+      null
      ],
      "exec_module": [
       "StaticMethod",
-      "Exec a built-in module"
+      "Exec a built-in module",
+      null
      ],
      "get_code": [
       "ClassMethod",
-      "Return None as built-in modules do not have code objects."
+      "Return None as built-in modules do not have code objects.",
+      null
      ],
      "get_source": [
       "ClassMethod",
-      "Return None as built-in modules do not have source code."
+      "Return None as built-in modules do not have source code.",
+      null
      ],
      "is_package": [
       "ClassMethod",
-      "Return False as built-in modules are never packages."
+      "Return False as built-in modules are never packages.",
+      null
+     ],
+     "load_module": [
+      "ClassMethod",
+      "Load the specified module into sys.modules and return it.\n\nThis method is deprecated.  Use loader.exec_module() instead.\n\n",
+      "_load_module_shim"
      ]
     }
    },
@@ -636,39 +699,48 @@
     "functions": {
      "_fix_up_module": [
       "ClassMethod",
+      null,
       null
      ],
      "_resolve_filename": [
       "ClassMethod",
+      null,
       null
      ],
      "find_spec": [
       "ClassMethod",
+      null,
       null
      ],
      "create_module": [
       "StaticMethod",
-      "Set __file__, if able."
+      "Set __file__, if able.",
+      null
      ],
      "exec_module": [
       "StaticMethod",
+      null,
       null
      ],
      "load_module": [
       "ClassMethod",
-      "Load a frozen module.\n\nThis method is deprecated.  Use exec_module() instead.\n\n"
+      "Load a frozen module.\n\nThis method is deprecated.  Use exec_module() instead.\n\n",
+      null
      ],
      "get_code": [
       "ClassMethod",
-      "Return the code object for the frozen module."
+      "Return the code object for the frozen module.",
+      null
      ],
      "get_source": [
       "ClassMethod",
-      "Return None as frozen modules do not have source code."
+      "Return None as frozen modules do not have source code.",
+      null
      ],
      "is_package": [
       "ClassMethod",
-      "Return True if the frozen module is a package."
+      "Return True if the frozen module is a package.",
+      null
      ]
     }
    },
@@ -729,26 +801,32 @@
     "functions": {
      "__init__": [
       "Function",
+      null,
       null
      ],
      "__repr__": [
       "Function",
+      null,
       null
      ],
      "__eq__": [
       "Function",
+      null,
       null
      ],
      "cached": [
       "Property",
+      null,
       null
      ],
      "parent": [
       "Property",
-      "The name of the module's parent."
+      "The name of the module's parent.",
+      null
      ],
      "has_location": [
       "Property",
+      null,
       null
      ]
     }
@@ -803,27 +881,33 @@
     "functions": {
      "find_spec": [
       "ClassMethod",
+      null,
       null
      ],
      "create_module": [
       "StaticMethod",
-      "Create a built-in module"
+      "Create a built-in module",
+      null
      ],
      "exec_module": [
       "StaticMethod",
-      "Exec a built-in module"
+      "Exec a built-in module",
+      null
      ],
      "get_code": [
       "ClassMethod",
-      "Return None as built-in modules do not have code objects."
+      "Return None as built-in modules do not have code objects.",
+      null
      ],
      "get_source": [
       "ClassMethod",
-      "Return None as built-in modules do not have source code."
+      "Return None as built-in modules do not have source code.",
+      null
      ],
      "is_package": [
       "ClassMethod",
-      "Return False as built-in modules are never packages."
+      "Return False as built-in modules are never packages.",
+      null
      ]
     }
    },
@@ -880,35 +964,43 @@
     "functions": {
      "_fix_up_module": [
       "ClassMethod",
+      null,
       null
      ],
      "_resolve_filename": [
       "ClassMethod",
+      null,
       null
      ],
      "find_spec": [
       "ClassMethod",
+      null,
       null
      ],
      "create_module": [
       "StaticMethod",
-      "Set __file__, if able."
+      "Set __file__, if able.",
+      null
      ],
      "exec_module": [
       "StaticMethod",
+      null,
       null
      ],
      "get_code": [
       "ClassMethod",
-      "Return the code object for the frozen module."
+      "Return the code object for the frozen module.",
+      null
      ],
      "get_source": [
       "ClassMethod",
-      "Return None as frozen modules do not have source code."
+      "Return None as frozen modules do not have source code.",
+      null
      ],
      "is_package": [
       "ClassMethod",
-      "Return True if the frozen module is a package."
+      "Return True if the frozen module is a package.",
+      null
      ]
     }
    },
@@ -969,26 +1061,32 @@
     "functions": {
      "__init__": [
       "Function",
+      null,
       null
      ],
      "__repr__": [
       "Function",
+      null,
       null
      ],
      "__eq__": [
       "Function",
+      null,
       null
      ],
      "cached": [
       "Property",
+      null,
       null
      ],
      "parent": [
       "Property",
-      "The name of the module's parent."
+      "The name of the module's parent.",
+      null
      ],
      "has_location": [
       "Property",
+      null,
       null
      ]
     }

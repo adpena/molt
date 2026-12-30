@@ -368,32 +368,27 @@ impl ObjectBridge {
         true
     }
 
-    /// Undo adoption without consuming the C reference during staging rollback.
+    /// End one mirror without consuming its C reference: a staging rollback, or
+    /// a slot whose pointer C took. C can have released that object already, so
+    /// the ledger decides before anything reads it.
     pub(super) unsafe fn projection_unadopt_owned_ref(&self, ptr: *mut PyObject) {
         if ptr.is_null() {
             return;
         }
         let mut address = self.address_shard(ptr.addr()).lock();
-        if unsafe { crate::abi_types::is_immortal_refcnt((*ptr).refcount.get()) } {
-            // Promotion can occur after these mirrors were retained. Their
-            // numeric ownership is now absorbed by the process-long C root.
-            address.projection_refs.remove(&ptr.addr());
-            return;
-        }
-        let remove = match address.projection_refs.get_mut(&ptr.addr()) {
-            Some(count) if *count > 0 => {
-                *count -= 1;
-                *count == 0
+        match address.projection_refs.get_mut(&ptr.addr()) {
+            Some(count) if *count > 1 => *count -= 1,
+            Some(1) => {
+                address.projection_refs.remove(&ptr.addr());
             }
+            // An immortal object has no mirror to end.
+            None if unsafe { crate::abi_types::is_immortal_refcnt((*ptr).refcount.get()) } => {}
             _ => {
                 eprintln!(
                     "molt fatal: missing or invalid mirrored projection reference ledger entry"
                 );
                 std::process::abort();
             }
-        };
-        if remove {
-            address.projection_refs.remove(&ptr.addr());
         }
     }
 

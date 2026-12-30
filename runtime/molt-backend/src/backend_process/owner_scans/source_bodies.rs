@@ -360,8 +360,6 @@ pub(super) fn refusal_kind(cause: BodyRefusal) -> wire::BodyRefusalKind {
                 BodyRefusal::CellLayout => Kind::CellLayout,
                 BodyRefusal::ClassPlan => Kind::ClassPlan,
                 BodyRefusal::CodeEncoding => Kind::CodeEncoding,
-                BodyRefusal::ConditionalAnnotations => Kind::ConditionalAnnotations,
-                BodyRefusal::DuplicateDeclaration => Kind::DuplicateDeclaration,
                 BodyRefusal::EvaluatorPlan => Kind::EvaluatorPlan,
                 BodyRefusal::GlobalLayout => Kind::GlobalLayout,
                 BodyRefusal::IndexOverflow => Kind::IndexOverflow,

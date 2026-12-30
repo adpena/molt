@@ -1,5 +1,7 @@
 use crate::BuiltinExc;
 use crate::PyToken;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::runtime_flags::{self, RuntimeFlag};
 use crate::{obj_from_bits, raise_exception, to_i64};
 
@@ -12,7 +14,7 @@ pub(super) fn asyncio_parse_token_id(_py: &PyToken<'_>, token_bits: u64) -> Resu
             }
             eprintln!(
                 "molt bad asyncio token type={} value={}",
-                crate::type_name(_py, obj_from_bits(token_bits)),
+                object_type_name(_py, TypeNameForm::TpName, token_bits),
                 value
             );
         }

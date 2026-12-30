@@ -4,6 +4,8 @@
 use super::*;
 use crate::BuiltinExc;
 use crate::RuntimeName;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use molt_obj_model::{
     ExceptionReprSlot, ExceptionStrSlot,
     exception_render::{
@@ -477,7 +479,7 @@ impl<'a, 'py> ExceptionRenderContext for ManagedRender<'a, 'py> {
             let Some(bytes) = bytes else {
                 let name = value.map_or_else(
                     || "object".to_owned(),
-                    |value| type_name(self.0, obj_from_bits(value)).into_owned(),
+                    |value| object_type_name(self.0, TypeNameForm::TpName200, value),
                 );
                 raise_exception::<()>(
                     self.0,

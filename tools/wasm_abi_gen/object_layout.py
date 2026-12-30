@@ -907,7 +907,11 @@ def render_rust_type_expression_storage(data: dict) -> str:
     layout = data["type_expression_storage"]
     alias = layout["generic_alias"]
     union = layout["union_type"]
-    if alias != ["origin", "args"] or union != ["args"]:
+    if alias != ["origin", "args", "unpacked"] or union != [
+        "args",
+        "hashable",
+        "unhashable",
+    ]:
         raise WasmAbiManifestError("invalid native type-expression fields")
     lines = [
         "/// Lazily published tuple of remaining type parameters.",
@@ -2209,10 +2213,13 @@ const _: () = assert!(::core::mem::size_of::<{kind}>() == {index_bytes});
 
 def render_rust_class_shaped_storage(data: dict) -> str:
     layout = data["class_shaped_storage"]
-    typing_records = (
+    boxed_records = (
         ("TypingParameterPayload", layout["typing_parameter_prefix"]),
         ("TypingAliasPayload", layout["typing_alias_prefix"]),
         ("TypingSinglePayload", layout["typing_single_prefix"]),
+        ("TemplatePayload", layout["template_prefix"]),
+        ("InterpolationPayload", layout["interpolation_prefix"]),
+        ("TemplateIteratorPayload", layout["template_iterator_prefix"]),
     )
     sentinel_fields = layout["sentinel_prefix"]
     getters = layout["operator_getters"]
@@ -2235,7 +2242,11 @@ def render_rust_class_shaped_storage(data: dict) -> str:
     ):
         raise WasmAbiManifestError("invalid LRU payload field types")
     records = (
-        ("ModulePayload", layout["module_prefix"], {"name_bits": "u64"}),
+        (
+            "ModulePayload",
+            layout["module_prefix"],
+            {"name_bits": "u64", "body": "ModuleBody"},
+        ),
         ("InstanceDictTail", layout["instance_tail"], {"dict_bits": "u64"}),
         (
             "DictSubclassTail",
@@ -2250,7 +2261,7 @@ def render_rust_class_shaped_storage(data: dict) -> str:
         ("MappingProxyPayload", layout["mapping_proxy_prefix"], {"mapping": "u64"}),
         *(
             (name, fields, dict.fromkeys(fields, "u64"))
-            for name, fields in (*getter_records, *typing_records)
+            for name, fields in (*getter_records, *boxed_records)
         ),
         (
             "FunctoolsPartialPayload",
@@ -2260,7 +2271,24 @@ def render_rust_class_shaped_storage(data: dict) -> str:
         ("FunctoolsCmpKeyPayload", cmpkey_fields, dict.fromkeys(cmpkey_fields, "u64")),
     )
     word = data["sequence_storage"]["word_bytes"]
-    lines = []
+    lines = [
+        "/// The registry row whose body fills a module, as `md_def` of CPython.",
+        f"#[repr(C, align({word}))]",
+        "#[derive(Clone, Copy, Debug, PartialEq, Eq)]",
+        "pub struct ModuleBody {",
+        "    pub row: NamespaceRegistryRow,",
+        "    /// The body has started, as a non-null `md_state` of CPython.",
+        "    pub entered: bool,",
+        "}",
+        "impl ModuleBody {",
+        "    pub const EMPTY: Self = Self {",
+        "        row: NamespaceRegistryRow::EMPTY,",
+        "        entered: false,",
+        "    };",
+        "}",
+        f"const _: () = assert!(::core::mem::size_of::<ModuleBody>() == {word});",
+        "",
+    ]
     for name, fields, types in records:
         if set(fields) != types.keys() or len(fields) != len(types):
             raise WasmAbiManifestError(f"invalid class-shaped record: {name}")
@@ -2326,7 +2354,7 @@ def render_rust_class_shaped_storage(data: dict) -> str:
         *getter_records,
         ("FunctoolsPartialPayload", partial_fields),
         ("FunctoolsCmpKeyPayload", cmpkey_fields),
-        *typing_records,
+        *boxed_records,
     )
     for name, fields in shaped_with_tail:
         lines.extend(_render_rust_owned_class_payload(name, fields))
@@ -3355,6 +3383,41 @@ def render_rust_builtin_type_tags(data: dict) -> str:
             "",
             "pub const BUILTIN_TYPE_TAGS_ABI: u64 = crate::fingerprint_words([",
             *(f"    BuiltinTypeTag::{name} as u64," for name, _, _ in rows),
+            "]);",
+            "",
+        ]
+    )
+
+
+def render_rust_type_parameter_kinds(data: dict) -> str:
+    kinds = data["type_parameter_kinds"]["kinds"]
+    if len(set(kinds)) != len(kinds) or not all(
+        re.fullmatch(r"[A-Z][A-Za-z0-9]*", kind) for kind in kinds
+    ):
+        raise WasmAbiManifestError("invalid type parameter kinds")
+    return "\n".join(
+        [
+            "/// What a PEP 695 declaration makes.",
+            "#[repr(i64)]",
+            "#[derive(Clone, Copy, Debug, Eq, PartialEq)]",
+            "pub enum TypeParameterKind {",
+            *(f"    {kind} = {index}," for index, kind in enumerate(kinds)),
+            "}",
+            "",
+            "impl TypeParameterKind {",
+            "    pub const fn from_abi(kind: i64) -> Option<Self> {",
+            "        match kind {",
+            *(
+                f"            {index} => Some(Self::{kind}),"
+                for index, kind in enumerate(kinds)
+            ),
+            "            _ => None,",
+            "        }",
+            "    }",
+            "}",
+            "",
+            "pub const TYPE_PARAMETER_KINDS_ABI: u64 = crate::fingerprint_words([",
+            *(f"    TypeParameterKind::{kind} as u64," for kind in kinds),
             "]);",
             "",
         ]
@@ -5424,7 +5487,7 @@ def _render_code_word_kinds(data: dict) -> list[str]:
     adopts = data["function_payload"]["adopting_custody_bit"]
     execution = data["compiled_declaration"]["execution_kinds"]
     if (
-        set(scope) != {"function", "module", "class_body"}
+        set(scope) != {"function", "module", "class_body", "type_parameters"}
         or len(scope) != len(set(scope))
         or set(call) != {"positional", "lexical_closure_first", "opaque_context_first"}
         or len(call) != len(set(call))

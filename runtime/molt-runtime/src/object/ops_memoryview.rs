@@ -1,22 +1,20 @@
 //! Memoryview and buffer operations.
 
-use super::ops::{eq_bool_from_bits, is_truthy, type_name};
+use super::ops::{eq_bool_from_bits, is_truthy};
 use super::ops_bytes::bytes_hex_from_bits;
 use crate::BuiltinExc;
+use crate::TypeNameForm;
 use crate::builtins::compatibility_error::CompatibilityError;
+use crate::builtins::type_names::object_type_name;
 use crate::object::memoryview::{
     memoryview_adjust_format, memoryview_checked_nbytes, memoryview_prepare_iter,
     memoryview_read_item_at,
 };
 use crate::*;
 use molt_obj_model::MoltObject;
-use num_integer::Integer;
-use num_traits::ToPrimitive;
 
 fn raise_memoryview_buffer_error(py: &PyToken<'_>, object: MoltObject) -> u64 {
-    let name = type_name(py, object);
-    let name =
-        molt_cpython_abi::api::typeobj::native_name_bytes_with_precision(name.as_bytes(), 200);
+    let name = object_type_name(py, TypeNameForm::TpName200, object.bits());
     raise_exception(
         py,
         BuiltinExc::TypeError,
@@ -134,23 +132,16 @@ fn memoryview_new_with_flags(_py: &PyToken<'_>, bits: u64, buffer_flags: i32) ->
 
 pub(crate) fn molt_memoryview_from_flags_attached_body(
     _py: &crate::PyToken<'_>,
+    _class_bits: u64,
     obj_bits: u64,
     flags_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let flag_type = class_name_for_error(type_of_bits(_py, flags_bits));
-        let err = format!("'{flag_type}' object cannot be interpreted as an integer");
-        let Some(flags) = index_bigint_from_obj(_py, flags_bits, &err) else {
+        let Some(buffer_flags) = crate::builtins::numbers::index_c_int_from_obj(_py, flags_bits)
+        else {
             return MoltObject::none().bits();
         };
-        let Some(buffer_flags) = flags.to_i32() else {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::OverflowError,
-                "Python int too large to convert to C int",
-            );
-        };
-        if flags.is_odd()
+        if buffer_flags & 1 != 0
             && let Some(obj_ptr) = maybe_ptr_from_bits(obj_bits)
         {
             unsafe {
@@ -213,7 +204,7 @@ pub(crate) fn molt_memoryview_cast_attached_body(
                         BuiltinExc::TypeError,
                         &format!(
                             "cast() argument 'format' must be str, not {}",
-                            type_name(_py, format_obj)
+                            object_type_name(_py, TypeNameForm::BadArgument, format_obj.bits())
                         ),
                     );
                 }
@@ -437,7 +428,7 @@ pub(crate) extern "C" fn memoryview_tobytes_method(__context: u64, args: u64, kw
                 BuiltinExc::TypeError,
                 &format!(
                     "descriptor 'tobytes' for 'memoryview' objects doesn't apply to a '{}' object",
-                    type_name(py, obj_from_bits(receiver)),
+                    object_type_name(py, TypeNameForm::TpName100, receiver),
                 ),
             );
         }
@@ -465,7 +456,7 @@ pub(crate) extern "C" fn memoryview_tobytes_method(__context: u64, args: u64, kw
                         BuiltinExc::TypeError,
                         &format!(
                             "tobytes() argument 'order' must be str or None, not {}",
-                            type_name(py, obj_from_bits(bits)),
+                            object_type_name(py, TypeNameForm::TpName50, bits),
                         ),
                     );
                 }
@@ -855,7 +846,7 @@ pub(crate) extern "C" fn memoryview_exit_method(__context: u64, args: u64, kwarg
                 BuiltinExc::TypeError,
                 &format!(
                     "descriptor '__exit__' for 'memoryview' objects doesn't apply to a '{}' object",
-                    type_name(py, obj_from_bits(receiver))
+                    object_type_name(py, TypeNameForm::TpName100, receiver)
                 ),
             );
         }
