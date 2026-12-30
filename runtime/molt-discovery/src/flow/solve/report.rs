@@ -194,18 +194,33 @@ impl Solver<'_> {
         self.report.cost = self.cost();
         self.report.bytes = set_bytes
             + self.cycle_search.bytes()
+            + self
+                .modules
+                .iter()
+                .map(|m| {
+                    m.extent.return_ops.capacity() * size_of::<u32>()
+                        + m.extent.functions.capacity() * size_of::<Run>()
+                })
+                .sum::<usize>()
+            + self.spellings.capacity() * (size_of::<(u32, spellings::Row)>() + 1)
             + self.fields.capacity() * (size_of::<(u32, FieldDemand)>() + 1)
             + self.forwarding.capacity() * (size_of::<(u32, u32)>() + 1)
             + self.forwarded_runs.capacity() * size_of::<(Run, u32)>()
-            + self.parent.capacity() * 13
+            + self.parent.capacity() * size_of::<u32>()
+            + self.queued.capacity() * size_of::<Pending>()
+            + self.watchers.capacity() * size_of::<u32>()
+            + self.edges.bytes()
             + self.links.capacity() * size_of::<Link>()
             + self.constraints.capacity() * size_of::<(u32, Constraint)>()
             + self.constraint_cause.capacity() * size_of::<u32>()
             + self.done.capacity() * size_of::<u64>()
             + self.kind.capacity() * 19
             + self.cell_rows.capacity() * 12
+            + self.globals_named.bytes()
+            + self.star_targets.bytes()
+            + self.broadcasts.bytes()
             + self.arguments.capacity() * size_of::<Argument>()
-            + (self.edge_seen.capacity() + self.cycle_tried.capacity()) * 9
+            + self.cycle_tried.capacity() * 9
             + self.called.capacity() * (size_of::<(Invocation, u32)>() + 1)
             + (self.cells.capacity() + self.lookups.capacity() + self.bound_lookups.capacity())
                 * 13;

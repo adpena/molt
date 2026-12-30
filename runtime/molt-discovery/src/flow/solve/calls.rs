@@ -2,6 +2,29 @@
 
 use super::*;
 
+/// A receiver followed by an append-only argument run. Read one row
+/// at a time. Dispatch can grow the column between two reads.
+pub(super) struct Operands {
+    receiver: Option<u32>,
+    indices: std::ops::Range<usize>,
+}
+
+impl Operands {
+    pub(super) fn new(receiver: u32, arguments: Run) -> Self {
+        Self {
+            receiver: (receiver != NONE).then_some(receiver),
+            indices: arguments.range(),
+        }
+    }
+
+    pub(super) fn next(&mut self, solver: &Solver<'_>) -> Option<Argument> {
+        if let Some(receiver) = self.receiver.take() {
+            return Some((Pass::Positional, receiver));
+        }
+        self.indices.next().map(|at| solver.arguments[at])
+    }
+}
+
 impl Solver<'_> {
     /// The module of a function, its extent and its row there.
     pub(super) fn function(&self, function: u32) -> (u32, Rc<Extent>, usize) {
@@ -133,25 +156,17 @@ impl Solver<'_> {
         self.add(empty, pack);
     }
 
-    fn bind_head(&mut self, pack: u32, positional: u32, rows: &[Argument]) {
+    fn bind_head(&mut self, pack: u32, positional: u32, receiver: u32, arguments: Run) {
         let head = self.derive(Derived::PackHead(pack)).0;
         let mut skip = positional;
-        for (i, &(pass, value)) in rows.iter().enumerate() {
-            match pass {
-                Pass::Positional if skip > 0 => skip -= 1,
-                Pass::Positional => {
-                    self.edge(value, head, CALL);
-                    return;
-                }
-                Pass::Star | Pass::Each => {
-                    let args = self.pass(&rows[i..]);
-                    self.first_argument(args, head, pack, skip);
-                    return;
-                }
-                Pass::Mapping | Pass::Keyword(_) => {}
-            }
+        if receiver != NONE {
+            let Some(remaining) = skip.checked_sub(1) else {
+                self.edge(receiver, head, CALL);
+                return;
+            };
+            skip = remaining;
         }
-        self.empty_pack(pack);
+        self.first_argument(arguments, head, pack, skip);
     }
 
     fn supplied(&self, arguments: Run, name: u32) -> bool {
@@ -219,10 +234,8 @@ impl Solver<'_> {
         let import = self.functions[function as usize].import;
         let (module, extent, local) = self.function(function);
         let function = &extent.functions[local];
-        let base = self.modules[module as usize].value;
         let first = self.modules[module as usize].object + 1;
-        let result = self.result(module, function);
-        let given = self.edge(result, dst, CALL);
+        let mut binding = self.return_binding(module, function, dst);
         let rest = self.words.rest;
         let pack = (function.star.1 != NONE).then(|| first + function.star.1);
         let mapping = (function.mapping.1 != NONE).then(|| first + function.mapping.1);
@@ -231,25 +244,21 @@ impl Solver<'_> {
         let positional = function.positional as usize;
         let mut at = 0usize;
         let mut spread = false;
-        let mut rows = Vec::new();
-        if receiver != NONE {
-            rows.push((Pass::Positional, receiver));
-        }
-        rows.extend_from_slice(&self.arguments[arguments.range()]);
         // Use the catalog's argument roles at the call before the source
         // body transforms its arguments. Its ordinary effects still run.
         if let Some(identity) = import {
-            self.import_call(identity, &rows, dst, from);
+            self.import_call(identity, Operands::new(receiver, arguments), dst, from);
         }
         if let Some(pack) = pack {
-            self.bind_head(pack, function.positional, &rows);
+            self.bind_head(pack, function.positional, receiver, arguments);
         }
         let mut forwarded = false;
-        for (pass, value) in rows {
+        let mut rows = Operands::new(receiver, arguments);
+        while let Some((pass, value)) = rows.next(self) {
             match pass {
                 Pass::Positional if !spread => {
                     if at < positional {
-                        self.edge(value, base + function.parameters[at].1, CALL);
+                        self.edge(value, binding.definite(function.parameters[at].1), CALL);
                     } else if let Some(star) = star {
                         self.edge(value, star, CALL);
                     }
@@ -263,7 +272,7 @@ impl Solver<'_> {
                         value
                     };
                     for &(_, parameter) in &function.parameters[at.min(positional)..positional] {
-                        self.edge(value, base + parameter, CALL);
+                        self.edge(value, binding.possible(parameter), CALL);
                     }
                     if let Some(star) = star {
                         self.edge(value, star, CALL);
@@ -272,7 +281,7 @@ impl Solver<'_> {
                 Pass::Keyword(name) => {
                     let known = function.named_parameters().iter().find(|row| row.0 == name);
                     if let Some(&(_, parameter)) = known {
-                        self.edge(value, base + parameter, CALL);
+                        self.edge(value, binding.definite(parameter), CALL);
                     } else if let (Some(mapping), Some(rest)) = (mapping, mapping_rest) {
                         let cell = self.cell(mapping, name);
                         self.edge(value, cell, CALL);
@@ -284,7 +293,7 @@ impl Solver<'_> {
                 Pass::Each => {
                     spread = true;
                     for &(_, parameter) in &function.parameters {
-                        self.edge(value, base + parameter, CALL);
+                        self.edge(value, binding.possible(parameter), CALL);
                     }
                     if let Some(rest) = star {
                         self.edge(value, rest, CALL);
@@ -304,7 +313,7 @@ impl Solver<'_> {
                             value,
                             Constraint::Keyword {
                                 name,
-                                dst: base + parameter,
+                                dst: binding.possible(parameter),
                             },
                         );
                     }
@@ -321,7 +330,8 @@ impl Solver<'_> {
             }
         }
         let region = self.modules[module as usize].region + function.region;
+        binding.defaults(self, function);
         self.enter(region);
-        given
+        Given::to(dst)
     }
 }

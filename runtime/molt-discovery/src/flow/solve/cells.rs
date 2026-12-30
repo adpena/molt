@@ -2,44 +2,138 @@
 
 use super::*;
 
+/// One write location per interned name. The read aggregate of arbitrary
+/// globals also sees private writes, so it cannot serve as this source.
+#[derive(Default)]
+pub(super) struct GlobalWrites {
+    pub(super) count: usize,
+    pub(super) sources:
+        indexmap::IndexMap<u32, u32, std::hash::BuildHasherDefault<crate::flow::IntHasher>>,
+    observers: Vec<u32>,
+    enumerated: bool,
+    held: bool,
+}
+
+impl GlobalWrites {
+    pub(super) fn bytes(&self) -> usize {
+        // Payload capacities only. The ordered map also owns a hash index.
+        self.sources.capacity() * size_of::<(u32, u32)>()
+            + self.observers.capacity() * size_of::<u32>()
+    }
+}
+
+enum Publisher {
+    Builtins,
+    System,
+}
+
+/// Ordered subscribers for a dense ID. Each key owns a circular list.
+/// Appends change only its old tail link. A cursor stops on that old
+/// tail even if delivery grows the list or relocates the columns.
+#[derive(Default)]
+pub(super) struct Registrations {
+    tails: Vec<u32>,
+    next: Vec<u32>,
+    values: Vec<u32>,
+}
+
+struct RegistrationCursor {
+    row: u32,
+    last: u32,
+}
+
+impl RegistrationCursor {
+    /// Copy the row before a callback can append more subscribers.
+    fn next(&mut self, rows: &Registrations) -> Option<(usize, u32)> {
+        if self.row == NONE {
+            return None;
+        }
+        let i = self.row as usize;
+        self.row = if self.row == self.last {
+            NONE
+        } else {
+            rows.next[i]
+        };
+        Some((i, rows.values[i]))
+    }
+}
+
+impl Registrations {
+    fn push(&mut self, key: u32, value: u32) {
+        let key = key as usize;
+        if self.tails.len() <= key {
+            self.tails.resize(key + 1, NONE);
+        }
+        let row = u32::try_from(self.next.len()).expect("registration index overflow");
+        assert_ne!(row, NONE, "registration index exhausted");
+        let prev = std::mem::replace(&mut self.tails[key], row);
+        let head = if prev == NONE {
+            row
+        } else {
+            std::mem::replace(&mut self.next[prev as usize], row)
+        };
+        self.next.push(head);
+        self.values.push(value);
+    }
+
+    fn cursor(&self, key: u32) -> RegistrationCursor {
+        let last = self.tails.get(key as usize).copied().unwrap_or(NONE);
+        let row = if last == NONE {
+            NONE
+        } else {
+            self.next[last as usize]
+        };
+        RegistrationCursor { row, last }
+    }
+
+    pub(super) fn bytes(&self) -> usize {
+        (self.tails.capacity() + self.next.capacity() + self.values.capacity()) * size_of::<u32>()
+    }
+}
+
+/// One row per materialized module cell. Only a store through unseen
+/// code needs the owner column to check whether the module escaped.
+#[derive(Default)]
+pub(super) struct GlobalCells {
+    by_name: Registrations,
+    owners: Vec<u32>,
+}
+
+impl GlobalCells {
+    fn push(&mut self, name: u32, owner: u32, cell: u32) {
+        self.by_name.push(name, cell);
+        self.owners.push(owner);
+    }
+    pub(super) fn bytes(&self) -> usize {
+        self.by_name.bytes() + self.owners.capacity() * size_of::<u32>()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum GlobalStore {
+    Frame(u32),
+    Unseen(u32),
+}
+
 impl Solver<'_> {
+    pub(super) fn project_store(&mut self, name: u32, store: GlobalStore) {
+        let mut cursor = self.globals_named.by_name.cursor(name);
+        while let Some((i, cell)) = cursor.next(&self.globals_named.by_name) {
+            match store {
+                GlobalStore::Frame(src) => {
+                    self.edge(src, self.store_target(cell), STORE);
+                }
+                GlobalStore::Unseen(src) if self.stored(self.globals_named.owners[i]) => {
+                    self.edge(src, cell, STORE);
+                }
+                GlobalStore::Unseen(_) => {}
+            }
+        }
+    }
+
     pub(super) fn object(&mut self, kind: Kind, a: u32, b: u32) -> u32 {
         let next = self.kind.len();
         self.plain.resize(next / 64 + 1, 0);
-        self.operand.resize(next / 64 + 1, 0);
-        if matches!(
-            kind,
-            Kind::Module
-                | Kind::Function
-                | Kind::Container
-                | Kind::Finder
-                | Kind::Bound
-                | Kind::Space
-                | Kind::Instance
-                | Kind::Class
-        ) || kind == Kind::Native
-            && (a == self.words.object
-                || !matches!(self.loader(a), Loader::Unrooted)
-                // A projected constructor still calls a concrete allocator
-                // delivered through a late inheritance edge.
-                || self.parts.get(&a) == Some(&(NativeRead::Method(self.words.object), self.words.new))
-                || self.identity(a).is_some_and(|identity| {
-                    import_operand(identity)
-                        || matches!(
-                            identity,
-                            PythonIdentity::BUILTIN_GLOBALS
-                                | PythonIdentity::BUILTIN_LOCALS
-                                | PythonIdentity::BUILTIN_VARS
-                        )
-                }))
-            || kind == Kind::Constant
-                && matches!(
-                    self.scalars[a as usize],
-                    Scalar::Str(_) | Scalar::Int(PyInt::Small(_))
-                )
-        {
-            self.operand[next / 64] |= 1 << (next % 64);
-        }
         if !matches!(
             kind,
             Kind::Star | Kind::Function | Kind::Native | Kind::Instance
@@ -111,12 +205,17 @@ impl Solver<'_> {
             self.hold_value(value);
         }
         if self.kind[object as usize] == Kind::Module {
-            (self.globals_named.entry(name).or_default()).push((object, value));
+            self.globals_named.push(name, object, value);
             self.stored_through(object, name, value);
             self.published(object, name, value);
-        }
-        for target in self.star_targets.get(&object).cloned().unwrap_or_default() {
-            self.star(value, name, target);
+            if let Some(&writes) = self.broadcasts.sources.get(&name) {
+                self.edge(writes, self.store_target(value), STORE);
+            }
+            let module = self.a[object as usize];
+            let mut cursor = self.star_targets.cursor(module);
+            while let Some((_, target)) = cursor.next(&self.star_targets) {
+                self.star(value, name, target);
+            }
         }
         value
     }
@@ -170,11 +269,19 @@ impl Solver<'_> {
         self.now = outer;
     }
 
-    /// A name that the runtime itself binds in a module.
-    fn published(&mut self, object: u32, name: u32, cell: u32) {
+    /// Creating a cell in a runtime namespace can itself reveal a binding.
+    fn publisher(&self, object: u32) -> Option<Publisher> {
         let module = self.modules[self.a[object as usize] as usize].name;
         match canonical_import_identity(self.names.text(module)) {
-            Some(PythonIdentity::BUILTINS_MODULE) => {
+            Some(PythonIdentity::BUILTINS_MODULE) => Some(Publisher::Builtins),
+            Some(PythonIdentity::SYS_MODULE) => Some(Publisher::System),
+            _ => None,
+        }
+    }
+
+    fn published(&mut self, object: u32, name: u32, cell: u32) {
+        match self.publisher(object) {
+            Some(Publisher::Builtins) => {
                 if self.names.text(name) == spelling(sym::DUNDER_DEBUG) {
                     self.add(cell, ANY);
                 } else if let Some(binding) = self.published.get(&name) {
@@ -185,7 +292,7 @@ impl Solver<'_> {
                     self.add(cell, object);
                 }
             }
-            Some(PythonIdentity::SYS_MODULE)
+            Some(Publisher::System)
                 if canonical_member_identities(self.names.text(name))
                     .iter()
                     .any(|row| row.1 == PythonIdentity::SYS_MODULES) =>
@@ -246,7 +353,7 @@ impl Solver<'_> {
 
     pub(super) fn write(&mut self, object: u32, name: u32, src: u32) {
         let cell = self.cell(object, name);
-        self.edge(src, cell, STORE);
+        self.edge(src, self.store_target(cell), STORE);
         let owner = if self.kind[object as usize] == Kind::Space {
             self.a[object as usize]
         } else {
@@ -264,21 +371,86 @@ impl Solver<'_> {
                     self.local_targets.get(&name).cloned().unwrap_or_default()
                 };
                 for location in targets {
-                    self.edge(writes, location, STORE);
+                    self.edge(writes, self.store_target(location), STORE);
                 }
                 writes
             };
             self.edge(src, writes, STORE);
         }
-        if object == self.every_globals
-            || self.kind[object as usize] == Kind::Space
-                && self.a[object as usize] == self.every_globals
-        {
-            self.every_writes.push((name, src));
-            for module in 0..self.modules.len() {
-                let object = self.modules[module].object;
-                self.write(object, name, src);
+        if owner == self.every_globals {
+            self.broadcast(name, src);
+        }
+    }
+
+    /// Every store counts, but only the first needs to find destinations.
+    /// Subsequent inputs, including values that grow later, share its edges.
+    fn broadcast(&mut self, name: u32, src: u32) {
+        self.broadcasts.count += 1;
+        if let Some(&writes) = self.broadcasts.sources.get(&name) {
+            self.edge(src, writes, STORE);
+            return;
+        }
+        let writes = self.value();
+        self.broadcasts.sources.insert(name, writes);
+        self.edge(src, writes, STORE);
+        self.project_store(name, GlobalStore::Frame(writes));
+        if self.broadcasts.enumerated {
+            self.edge(writes, self.held_values, LOAD);
+        }
+        if name == self.words.rest {
+            // Sealing tests the wildcard directly in every module.
+            for i in 0..self.modules.len() {
+                self.cell(self.modules[i].object, name);
             }
+        } else {
+            for i in 0..self.broadcasts.observers.len() {
+                self.cell(self.broadcasts.observers[i], name);
+            }
+        }
+    }
+
+    fn observe_global_writes(&mut self, object: u32) {
+        if self.broadcasts.observers.contains(&object) {
+            return;
+        }
+        self.broadcasts.observers.push(object);
+        for index in 0..self.broadcasts.sources.len() {
+            let (&name, _) = self.broadcasts.sources.get_index(index).unwrap();
+            self.cell(object, name);
+        }
+    }
+
+    /// A held cell is open and can also receive stores from unseen code.
+    /// One held module suffices for the common sink. A private importer
+    /// observes the particular module that exports to it.
+    pub(super) fn observe_held_globals(&mut self, object: u32) {
+        if !std::mem::replace(&mut self.broadcasts.held, true) {
+            self.observe_global_writes(object);
+            return;
+        }
+        let mut targets = self.star_targets.cursor(self.a[object as usize]);
+        while let Some((_, target)) = targets.next(&self.star_targets) {
+            if target != self.every_globals && !self.stored(target) {
+                self.observe_global_writes(object);
+                break;
+            }
+        }
+    }
+
+    pub(super) fn project_globals(&mut self, object: u32, target: u32) {
+        if target == self.every_globals {
+            if self.publisher(object).is_some() {
+                self.observe_global_writes(object);
+            }
+            if self.broadcasts.sources.contains_key(&self.words.rest) {
+                self.cell(object, self.words.rest);
+            }
+        } else if self.stored(object) && !self.stored(target) {
+            self.observe_global_writes(object);
+        }
+        self.star_targets.push(self.a[object as usize], target);
+        for (name, value) in self.cell_values(object) {
+            self.star(value, name, target);
         }
     }
 
@@ -321,10 +493,185 @@ impl Solver<'_> {
                 _ => self.held_values,
             };
             self.every[object as usize] = every;
+            // All module enumerations use the same sink. No module owns a
+            // synthetic cell merely because its enumeration happened first.
+            if self.kind[object as usize] == Kind::Module
+                && !std::mem::replace(&mut self.broadcasts.enumerated, true)
+            {
+                for i in 0..self.broadcasts.sources.len() {
+                    let writes = self.broadcasts.sources[i];
+                    self.edge(writes, every, LOAD);
+                }
+            }
             for (_, value) in self.cell_values(object) {
                 self.edge(value, every, LOAD);
             }
         }
         self.every[object as usize]
+    }
+}
+
+#[cfg(test)]
+mod global_tests {
+    use super::super::image::tests::Program;
+    use super::*;
+
+    #[test]
+    fn enumeration_observes_frame_writes_without_choosing_a_module_to_own_them() {
+        let mut images = Vec::new();
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            for reverse in [false, true] {
+                let mut sources = Program("");
+                let mut s = Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+                s.solve(&["__main__".into(), "bisect".into()]);
+                let mut owners: Vec<_> = s
+                    .modules
+                    .iter()
+                    .map(|m| m.object)
+                    .filter(|&o| o != s.builtins)
+                    .collect();
+                assert_eq!(owners.len(), 2);
+                if reverse {
+                    owners.reverse();
+                }
+                let space = s.any_frame(true);
+                let first = s.names.id("first_field");
+                let second = s.names.id("second_field");
+                let a = s.scalar(Scalar::Str("before".into()));
+                let b = s.scalar(Scalar::Str("after".into()));
+                let before = s.only(a);
+                let after = s.only(b);
+                s.write(space, first, before);
+                s.members_of(owners[0]);
+                // Check before any queued escape could deliver the same values.
+                assert!(s.sets.contains(s.root(s.held_values), a));
+                s.write(space, second, after);
+                assert!(s.sets.contains(s.root(s.held_values), b));
+                s.members_of(owners[1]);
+                s.settle();
+                for item in [a, b] {
+                    assert!(s.sets.contains(s.root(s.held_values), item));
+                }
+                for owner in owners {
+                    assert!(!s.stored(owner));
+                    for name in [first, second] {
+                        assert!(!s.cells.contains_key(&(owner, name)));
+                    }
+                }
+                let fp = s.fingerprint();
+                assert_eq!(fp.unkeyed, 0);
+                images.push(fp);
+            }
+        }
+        assert!(images.windows(2).all(|pair| pair[0] == pair[1]));
+    }
+
+    #[test]
+    fn registration_snapshot_stops_before_reentrant_appends() {
+        let mut r = Registrations::default();
+        let mut absent = r.cursor(8);
+        assert!(absent.next(&r).is_none());
+        assert_eq!(r.bytes(), 0);
+        r.push(8, 17);
+        let mut single = r.cursor(8);
+        r.push(3, 41);
+        r.push(8, 21);
+        let mut pair = r.cursor(8);
+        assert_eq!(pair.next(&r), Some((0, 17)));
+        for i in 1..=64 {
+            r.push(i, 50 + i);
+        }
+        assert_eq!(single.next(&r), Some((0, 17)));
+        assert!(single.next(&r).is_none());
+        assert_eq!(pair.next(&r), Some((2, 21)));
+        assert!(pair.next(&r).is_none());
+        let mut latest = r.cursor(8);
+        let values = std::iter::from_fn(|| latest.next(&r).map(|(_, v)| v)).collect::<Vec<_>>();
+        assert_eq!(values, [17, 21, 58]);
+    }
+
+    #[test]
+    fn a_late_publisher_replays_earlier_names_before_any_direct_read() {
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Program("");
+            let mut s = Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+            s.solve(&["__main__".into()]);
+            let all = s.any_frame(true);
+            let name = s.names.id("modules");
+            let system = s.names.id("sys");
+            let marker = s.scalar(Scalar::Str("from_frame".into()));
+            let input = s.only(marker);
+            s.write(all, name, input);
+            s.settle();
+            assert!(s.modules.iter().all(|m| m.name != system));
+            let id = s.import_for(system, Some(Use::Root)).module().unwrap();
+            let module = s.modules[id as usize].object;
+            s.settle();
+            let published = s.cells[&(module, name)];
+            let aggregate = s.cells[&(s.every_globals, name)];
+            let registry = s.made[&(Kind::Space as u8, s.registry, NONE)];
+            for cell in [published, aggregate] {
+                let root = s.root(cell);
+                assert!(s.sets.contains(root, marker));
+                assert!(s.sets.contains(root, registry));
+            }
+        }
+    }
+
+    #[test]
+    fn a_late_module_receives_package_wildcard_and_writes_without_private_backflow() {
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Program("");
+            let members = [NativeMember::callable("__import__")];
+            let mut s = Solver::new(&mut sources, &members, SolveOptions { order, limit: None });
+            s.solve(&["__main__".into()]);
+            let all = s.any_frame(true);
+            let exporter = s
+                .modules
+                .iter()
+                .find(|m| s.names.text(m.name) == "__main__")
+                .unwrap()
+                .object;
+            let name = s.names.id("__import__");
+            let alpha = s.scalar(Scalar::Str("common".into()));
+            let beta = s.scalar(Scalar::Str("private".into()));
+            let value = s.only(alpha);
+            let private = s.only(beta);
+            s.write(all, name, value);
+            s.write(all, name, value);
+            s.write(all, s.words.package, value);
+            s.write(all, s.words.rest, value);
+            s.write(exporter, name, private);
+            let late = s.names.id("bisect");
+            let id = s.import_for(late, Some(Use::Root)).module().unwrap();
+            let module = s.modules[id as usize].object;
+            s.settle();
+            let union = s.cells[&(s.every_globals, name)];
+            assert!(s.sets.contains(s.root(union), beta));
+            let published = s.cells[&(s.builtins, name)];
+            let native = s.unique(Kind::Native, name, NONE);
+            assert!(s.sets.contains(s.root(published), native));
+            assert!(s.sets.contains(s.root(union), native));
+            assert!(!s.cells.contains_key(&(module, name)));
+            let requested = s.cell(module, name);
+            s.settle();
+            for cell in [
+                requested,
+                s.cells[&(module, s.words.rest)],
+                s.cells[&(module, s.words.package)],
+            ] {
+                let root = s.root(cell);
+                assert!(s.sets.contains(root, alpha));
+                assert!(!s.sets.contains(root, beta));
+                assert!(!s.sets.contains(root, native));
+            }
+            let image = s.seal().unwrap();
+            assert_eq!(image.row().every_stores, 4);
+            assert!(
+                image
+                    .modules()
+                    .all(|m| image.any_name_stored(m) && !image.closed(m))
+            );
+        }
     }
 }

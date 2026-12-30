@@ -6,7 +6,8 @@
 
 use std::collections::HashMap;
 
-use ruff_python_ast::{CmpOp, UnaryOp};
+use crate::PythonString;
+use ruff_python_ast::{CmpOp, ConversionFlag, UnaryOp};
 
 use super::{Literal, NONE, Names};
 use crate::closed_world::program::ProgramSource;
@@ -121,6 +122,57 @@ pub enum FromSource {
     Inert,
 }
 
+/// One unpack reserves its results contiguously, then the imprecise
+/// iterator output and, if starred, a distinct middle payload. Only
+/// the result run is mandatory. An empty middle is a valid list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Unpack {
+    pub outputs: Run,
+    pub star: Option<Starred>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Starred {
+    pub position: u32,
+    pub list: u32,
+}
+
+impl Unpack {
+    pub(super) fn element(self) -> u32 {
+        self.outputs.start + self.outputs.length
+    }
+
+    pub(super) fn target(self, position: u32) -> u32 {
+        if self.star.is_some_and(|s| s.position == position) {
+            self.element() + 1
+        } else {
+            self.outputs.start + position
+        }
+    }
+
+    pub(super) fn accepts(self, length: u32) -> bool {
+        match self.star {
+            Some(_) => length >= self.outputs.length - 1,
+            None => length == self.outputs.length,
+        }
+    }
+
+    /// Map an operand of an admitted sequence to the corresponding
+    /// destination. The suffix is numbered from the right.
+    pub(super) fn destination(self, index: u32, length: u32) -> u32 {
+        debug_assert!(self.accepts(length) && index < length);
+        let position = match self.star {
+            Some(star) if index >= star.position => {
+                let remaining = length - index;
+                star.position
+                    .max(self.outputs.length.saturating_sub(remaining))
+            }
+            _ => index,
+        };
+        self.target(position)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Op {
     /// A site of this source makes its object.
@@ -131,6 +183,14 @@ pub enum Op {
     Constant {
         dst: u32,
         value: u32,
+    },
+    /// Fixed prefix and suffix as local constants when the field stands
+    /// alone without a spec. Otherwise only its protocol effects are known.
+    Format {
+        src: u32,
+        fragments: Option<[u32; 2]>,
+        conversion: ConversionFlag,
+        dst: u32,
     },
     /// Some constant.
     Any {
@@ -190,6 +250,10 @@ pub enum Op {
     Contents {
         src: u32,
         dst: u32,
+    },
+    Unpack {
+        src: u32,
+        plan: Unpack,
     },
     Iterate {
         src: u32,
@@ -277,6 +341,8 @@ pub enum Site {
     Container(u32, Run),
     /// A fixed-length immutable sequence, including the empty tuple.
     Tuple(u32, Run),
+    /// A fresh list consumed only by its immediate unpack.
+    ImmediateList(u32, Run),
     /// The first element is known, but a spread can change the length.
     TupleHead(u32, Run),
     /// A dictionary display with adjacent key and value operands.
@@ -292,9 +358,10 @@ impl Site {
     pub(super) fn initial(self) -> Option<Run> {
         match self {
             Self::Container(_, initial) if initial.length != 0 => Some(initial),
-            Self::Tuple(_, initial) | Self::TupleHead(_, initial) | Self::Pairs(_, initial) => {
-                Some(initial)
-            }
+            Self::Tuple(_, initial)
+            | Self::ImmediateList(_, initial)
+            | Self::TupleHead(_, initial)
+            | Self::Pairs(_, initial) => Some(initial),
             Self::Args(_)
             | Self::Kwargs(..)
             | Self::Container(..)
@@ -318,6 +385,9 @@ pub struct Function {
     /// `(parameter value, default value)`, copied by the definition.
     pub defaults: Vec<(u32, u32)>,
     pub result: u32,
+    /// Proven pointwise operations from a parameter to this result.
+    /// An empty run uses the shared body result.
+    pub(super) return_path: Run,
     /// The object a call returns when the body suspends.
     pub generator: u32,
     pub region: u32,
@@ -369,10 +439,223 @@ pub struct Extent {
     pub elements: Vec<u32>,
     pub sites: Vec<Site>,
     pub functions: Vec<Function>,
+    /// Indices in ops, in evaluation order. Each run belongs to one function.
+    pub(super) return_ops: Vec<u32>,
     pub classes: Vec<Class>,
     pub constants: Vec<Scalar>,
     /// Values that one copy cycle of one region joins.
     pub cycles: Vec<(u32, u32)>,
+}
+
+// One temporary dense column for the module. A second producer, even
+// in a dormant region, makes the value shared. No proof depends on
+// which call or frame first becomes visible to the solver.
+#[derive(Clone, Copy)]
+enum Producer {
+    Unwritten,
+    Parameter,
+    Operation(u32),
+    Shared,
+}
+
+impl Producer {
+    fn record(&mut self, producer: Self) {
+        *self = match self {
+            Self::Unwritten => producer,
+            _ => Self::Shared,
+        };
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ResultKind {
+    Object,
+    Constant,
+    Format,
+    Any,
+    Open,
+    Copy,
+    Global,
+    ClassName,
+    Attribute,
+    Item,
+    Contents,
+    Iterate,
+    Unpack,
+    Slot,
+    Call,
+    Import,
+    ImportFrom,
+    Binary,
+    Await,
+    Runtime,
+    Unmodelled,
+    Caught,
+}
+
+/// Operands that must have a value before a result is required.
+pub(super) enum Inputs {
+    None,
+    One(u32),
+    Pair(u32, u32),
+    Call(u32, Run),
+    Arguments(Run),
+}
+
+impl Op {
+    /// One producer description for return paths and final result checks.
+    pub(super) fn result(self) -> Option<(ResultKind, Run, Inputs)> {
+        use ResultKind as K;
+        let (kind, dst, inputs) = match self {
+            Op::Unpack { src, plan } => return Some((K::Unpack, plan.outputs, Inputs::One(src))),
+            Op::Object { dst, .. } => (K::Object, dst, Inputs::None),
+            Op::Constant { dst, .. } => (K::Constant, dst, Inputs::None),
+            Op::Format { src, dst, .. } => (K::Format, dst, Inputs::One(src)),
+            Op::Any { dst } => (K::Any, dst, Inputs::None),
+            Op::Open { dst } => (K::Open, dst, Inputs::None),
+            Op::Caught { dst } => (K::Caught, dst, Inputs::None),
+            Op::Copy { src, dst } => (K::Copy, dst, Inputs::One(src)),
+            Op::Global { dst, .. } => (K::Global, dst, Inputs::None),
+            Op::ClassName { dst, .. } => (K::ClassName, dst, Inputs::None),
+            Op::Attribute { object, dst, .. } => (K::Attribute, dst, Inputs::One(object)),
+            Op::Item { object, key, dst } => (K::Item, dst, Inputs::Pair(object, key)),
+            Op::Contents { src, dst } => (K::Contents, dst, Inputs::One(src)),
+            Op::Iterate { src, dst } => (K::Iterate, dst, Inputs::One(src)),
+            Op::Slot {
+                object,
+                arguments,
+                dst,
+                ..
+            } => (K::Slot, dst, Inputs::Call(object, arguments)),
+            Op::Call {
+                callee,
+                arguments,
+                dst,
+            } => (K::Call, dst, Inputs::Call(callee, arguments)),
+            Op::Import { dst, .. } => (K::Import, dst, Inputs::None),
+            Op::ImportFrom { dst, .. } => (K::ImportFrom, dst, Inputs::None),
+            Op::Binary {
+                left, right, dst, ..
+            } => (K::Binary, dst, Inputs::Pair(left, right)),
+            Op::Await { src, dst } => (K::Await, dst, Inputs::One(src)),
+            Op::Runtime { arguments, dst, .. } => (K::Runtime, dst, Inputs::Arguments(arguments)),
+            Op::Unmodelled { arguments, dst } => (K::Unmodelled, dst, Inputs::Arguments(arguments)),
+            Op::SetGlobal { .. }
+            | Op::SetClassName { .. }
+            | Op::SetAttribute { .. }
+            | Op::DeleteAttribute { .. }
+            | Op::SetItem { .. }
+            | Op::DeleteItem { .. }
+            | Op::ImportLazy { .. }
+            | Op::ImportStar { .. }
+            | Op::Test { .. }
+            | Op::Raise { .. } => return None,
+        };
+        Some((
+            kind,
+            Run {
+                start: dst,
+                length: 1,
+            },
+            inputs,
+        ))
+    }
+
+    /// Only these transfers distribute over a union of argument values.
+    pub(super) fn pointwise_input(self) -> Option<u32> {
+        match self {
+            Self::Copy { src, .. } | Self::Format { src, .. } => Some(src),
+            _ => None,
+        }
+    }
+}
+
+impl Extent {
+    fn plan_returns(
+        &mut self,
+        scopes: &ScopeTree,
+        locals: impl Iterator<Item = (ScopeId, u32, u32)>,
+    ) {
+        if self.functions.is_empty() {
+            return;
+        }
+        let mut producers = vec![Producer::Unwritten; self.values as usize];
+        let mut owners = vec![None; self.values as usize];
+        for (owner, _, slot) in locals {
+            owners[slot as usize] = Some(owner);
+        }
+        // A frame dictionary can merge same-named locations. A write
+        // through either spelling must remain visible through both.
+        for frame in &self.frames {
+            for pair in frame.locals.windows(2) {
+                if pair[0].0 == pair[1].0 {
+                    for &(_, slot) in pair {
+                        producers[slot as usize] = Producer::Shared;
+                    }
+                }
+            }
+        }
+        for f in &self.functions {
+            for &(_, slot) in &f.parameters {
+                producers[slot as usize].record(Producer::Parameter);
+            }
+            for slot in [f.star.0, f.mapping.0] {
+                if slot != NONE {
+                    producers[slot as usize] = Producer::Shared;
+                }
+            }
+        }
+        for (at, &op) in self.ops.iter().enumerate() {
+            if let Some((_, outputs, _)) = op.result() {
+                for dst in outputs.range() {
+                    producers[dst].record(Producer::Operation(at as u32));
+                }
+            }
+        }
+        for f in &mut self.functions {
+            if f.generator != NONE {
+                continue;
+            }
+            let Some(scope) = scopes.scope_of(f.node) else {
+                continue;
+            };
+            let region = f.region as usize;
+            let ops = self.regions[region]..self.regions[region + 1];
+            let start = self.return_ops.len();
+            let mut value = f.result;
+            // A simple path visits at most the operations in its
+            // region. A longer walk has entered a copy cycle.
+            for _ in ops.clone() {
+                let Producer::Operation(at) = producers[value as usize] else {
+                    break;
+                };
+                if !ops.contains(&at) {
+                    break;
+                }
+                let Some(src) = self.ops[at as usize].pointwise_input() else {
+                    break;
+                };
+                if owners[src as usize].is_some_and(|id| id != scope) {
+                    break;
+                }
+                self.return_ops.push(at);
+                if matches!(producers[src as usize], Producer::Parameter) {
+                    if f.parameters.iter().any(|&(_, p)| p == src) {
+                        self.return_ops[start..].reverse();
+                        f.return_path = Run {
+                            start: start as u32,
+                            length: (self.return_ops.len() - start) as u32,
+                        };
+                    }
+                    break;
+                }
+                value = src;
+            }
+            if f.return_path.length == 0 {
+                self.return_ops.truncate(start);
+            }
+        }
+    }
 }
 
 impl Extent {
@@ -392,12 +675,66 @@ impl Extent {
     }
 }
 
+/// A region, frame and source node accompany each operation until we
+/// split the sorted rows into the extent's columns.
+type PendingOp = (u32, u32, NodeId, Op);
+
+impl Extent {
+    /// Index the sorted regions and find their copy cycles in the same scan.
+    fn index_regions(&mut self, count: u32, ops: &[PendingOp]) {
+        // A value can participate in several regions. One-based stamps
+        // distinguish their edges without clearing the column each time.
+        #[derive(Clone, Copy, Default)]
+        struct LastCopy {
+            read: u32,
+            written: u32,
+        }
+
+        let mut last = vec![LastCopy::default(); self.values as usize];
+        self.regions = Vec::with_capacity(count as usize + 1);
+        self.regions.push(0);
+        let mut at = 0;
+        for region in 0..count {
+            let start = at;
+            let stamp = region + 1;
+            let mut possible = false;
+            while at < ops.len() && ops[at].0 == region {
+                if let Op::Copy { src, dst } = ops[at].3 {
+                    // On the last edge of any nontrivial cycle the source
+                    // has already been written and the destination read.
+                    let (src, dst) = (src as usize, dst as usize);
+                    possible |= last[src].written == stamp && last[dst].read == stamp;
+                    last[src].read = stamp;
+                    last[dst].written = stamp;
+                }
+                at += 1;
+            }
+            self.regions.push(at as u32);
+            if possible {
+                // Confirm the candidate with every edge in source order
+                // so the solver gets the same merge representatives.
+                let edges = ops[start..at].iter().filter_map(|row| match row.3 {
+                    Op::Copy { src, dst } => Some((src, dst)),
+                    _ => None,
+                });
+                let graph = petgraph::graphmap::DiGraphMap::<u32, ()>::from_edges(edges);
+                petgraph::algo::TarjanScc::new().run(&graph, |component| {
+                    for &value in &component[1..] {
+                        self.cycles.push((component[0], value));
+                    }
+                });
+            }
+        }
+        debug_assert_eq!(at, ops.len());
+    }
+}
+
 struct Builder<'a> {
     tree: &'a Tree,
     scopes: &'a ScopeTree,
     names: &'a mut Names,
     out: Extent,
-    ops: Vec<(u32, u32, NodeId, Op)>,
+    ops: Vec<PendingOp>,
     frame: u32,
     /// The region that evaluates the annotations of the module or class.
     annotations: u32,
@@ -418,6 +755,74 @@ struct Builder<'a> {
 enum Operand {
     Literal(NodeId, Scalar),
     Emitted(u32),
+}
+
+/// A spread of a fresh list or tuple contributes its operands, in
+/// order. All other spreads retain their iteration site. A nested
+/// unstarred display is one operand regardless of its length.
+enum Segment {
+    One(NodeId),
+    Iterate(NodeId),
+}
+
+impl Segment {
+    fn node(self) -> NodeId {
+        match self {
+            Self::One(id) | Self::Iterate(id) => id,
+        }
+    }
+}
+
+struct Positionals<'a> {
+    tree: &'a Tree,
+    rest: &'a [NodeId],
+    pending: Vec<&'a [NodeId]>,
+}
+
+impl<'a> Positionals<'a> {
+    fn new(tree: &'a Tree, rest: &'a [NodeId]) -> Self {
+        Self {
+            tree,
+            rest,
+            pending: Vec::new(),
+        }
+    }
+
+    fn display(tree: &'a Tree, value: NodeId) -> Option<&'a [NodeId]> {
+        match tree.node(value) {
+            Node::Tuple { elts, .. } | Node::List { elts, .. } => Some(elts),
+            _ => None,
+        }
+    }
+}
+
+impl Iterator for Positionals<'_> {
+    type Item = Segment;
+
+    fn next(&mut self) -> Option<Segment> {
+        loop {
+            let Some((&node, tail)) = self.rest.split_first() else {
+                self.rest = self.pending.pop()?;
+                continue;
+            };
+            self.rest = tail;
+            let Node::Starred { value, .. } = self.tree.node(node) else {
+                return Some(Segment::One(node));
+            };
+            let Some(inner) = Self::display(self.tree, *value) else {
+                return Some(Segment::Iterate(node));
+            };
+            if !tail.is_empty() {
+                self.pending.push(tail);
+            }
+            self.rest = inner;
+        }
+    }
+}
+
+enum Display {
+    List,
+    Tuple,
 }
 
 enum Place {
@@ -465,27 +870,7 @@ pub(super) fn build(source: &ProgramSource, names: &mut Names) -> Extent {
 impl<'a> Builder<'a> {
     fn finish(mut self) -> Extent {
         self.ops.sort_by_key(|row| row.0);
-        self.out.regions = Vec::with_capacity(self.region_count as usize + 1);
-        let mut at = 0;
-        for region in 0..=self.region_count {
-            while at < self.ops.len() && self.ops[at].0 < region {
-                at += 1;
-            }
-            self.out.regions.push(at as u32);
-        }
-        for pair in self.out.regions.windows(2) {
-            let mut graph = petgraph::graphmap::DiGraphMap::<u32, ()>::new();
-            for (_, _, _, op) in &self.ops[pair[0] as usize..pair[1] as usize] {
-                if let Op::Copy { src, dst } = *op {
-                    graph.add_edge(src, dst, ());
-                }
-            }
-            for component in petgraph::algo::tarjan_scc(&graph) {
-                for &value in &component[1..] {
-                    self.out.cycles.push((component[0], value));
-                }
-            }
-        }
+        self.out.index_regions(self.region_count, &self.ops);
         for frame in &mut self.out.frames {
             frame.locals = self
                 .locals
@@ -498,6 +883,8 @@ impl<'a> Builder<'a> {
         self.out.op_frames = self.ops.iter().map(|row| row.1).collect();
         self.out.op_nodes = self.ops.iter().map(|row| row.2).collect();
         self.out.ops = self.ops.into_iter().map(|row| row.3).collect();
+        self.out
+            .plan_returns(self.scopes, self.locals.values().copied());
         self.out
     }
 
@@ -543,6 +930,13 @@ impl<'a> Builder<'a> {
     }
 
     fn allocate_container(&mut self, kind: &str, parts: &[u32], site: fn(u32, Run) -> Site) -> u32 {
+        let object = self.container_site(kind, parts, site);
+        let dst = self.value();
+        self.emit(Op::Object { dst, object });
+        dst
+    }
+
+    fn container_site(&mut self, kind: &str, parts: &[u32], site: fn(u32, Run) -> Site) -> u32 {
         let kind = self.names.id(kind);
         // Construction stores directly into fresh storage. Key protocols
         // for sets and mappings are modeled at their own expression sites.
@@ -551,10 +945,7 @@ impl<'a> Builder<'a> {
             length: parts.len() as u32,
         };
         self.out.elements.extend_from_slice(parts);
-        let object = self.site(site(kind, initial));
-        let dst = self.value();
-        self.emit(Op::Object { dst, object });
-        dst
+        self.site(site(kind, initial))
     }
 
     fn any(&mut self) -> u32 {
@@ -753,10 +1144,34 @@ impl<'a> Builder<'a> {
                 self.assign(*value, packed);
             }
             Node::List { elts, .. } | Node::Tuple { elts, .. } => {
-                let dst = self.value();
-                self.emit(Op::Iterate { src, dst });
-                for &element in elts {
-                    self.assign(element, dst);
+                let outputs = Run {
+                    start: self.out.values,
+                    length: elts.len() as u32,
+                };
+                for _ in elts {
+                    self.value();
+                }
+                // One shared result for alternatives that require iteration.
+                self.value();
+                let star = elts
+                    .iter()
+                    .position(|&id| matches!(self.tree.node(id), Node::Starred { .. }))
+                    .map(|position| {
+                        let middle = self.value();
+                        let list = self.container_site("list", &[middle], Site::Container);
+                        Starred {
+                            position: position as u32,
+                            list,
+                        }
+                    });
+                let plan = Unpack { outputs, star };
+                self.emit(Op::Unpack { src, plan });
+                for (index, &element) in elts.iter().enumerate() {
+                    let target = match self.tree.node(element) {
+                        Node::Starred { value, .. } => *value,
+                        _ => element,
+                    };
+                    self.assign(target, outputs.start + index as u32);
                 }
             }
             other => {
@@ -889,13 +1304,13 @@ impl<'a> Builder<'a> {
                 rows.push((Pass::Positional, self.expression(argument)));
                 continue;
             };
-            if let Node::Tuple { elts, .. } | Node::List { elts, .. } = self.tree.node(*value)
-                && !elts
-                    .iter()
-                    .any(|&id| matches!(self.tree.node(id), Node::Starred { .. }))
+            // Preflight syntax only. An opaque inner spread must run at
+            // its own site, before the call expands the outer container.
+            if let Some(elts) = Positionals::display(self.tree, *value)
+                && Positionals::new(self.tree, elts).all(|s| matches!(s, Segment::One(_)))
             {
-                for &item in elts {
-                    rows.push((Pass::Positional, self.expression(item)));
+                for item in Positionals::new(self.tree, elts) {
+                    rows.push((Pass::Positional, self.expression(item.node())));
                 }
             } else {
                 rows.push((Pass::Star, self.expression(*value)));
@@ -1483,6 +1898,7 @@ impl<'a> Builder<'a> {
             mapping,
             defaults,
             result,
+            return_path: Run::default(),
             generator,
             region,
             annotations,
@@ -1851,11 +2267,66 @@ impl<'a> Builder<'a> {
             .collect()
     }
 
-    fn formatted(&mut self, value: u32) {
-        let unknown = self.any();
-        self.slot(value, "__format__", &[unknown]);
-        self.slot(value, "__str__", &[]);
-        self.slot(value, "__repr__", &[]);
+    fn formatted(
+        &mut self,
+        src: u32,
+        conversion: ConversionFlag,
+        fragments: Option<[u32; 2]>,
+    ) -> u32 {
+        let dst = self.value();
+        self.emit(Op::Format {
+            src,
+            fragments,
+            conversion,
+            dst,
+        });
+        dst
+    }
+
+    /// Classify before emitting effects. Several flowing fields would
+    /// require a relation between their values, not a Cartesian product.
+    fn joined_string(&mut self, parts: &[NodeId]) -> u32 {
+        let mut prefix = PythonString::new();
+        let mut suffix = PythonString::new();
+        let mut field = None;
+        for &part in parts {
+            match self.tree.node(part) {
+                Node::FormattedValue {
+                    value,
+                    conversion,
+                    format_spec: None,
+                } if field.is_none() => {
+                    field = Some((part, *value, *conversion));
+                    continue;
+                }
+                Node::Constant { value } => {
+                    if let Some(Scalar::Str(text)) = value.scalar() {
+                        let fragment = if field.is_none() {
+                            &mut prefix
+                        } else {
+                            &mut suffix
+                        };
+                        fragment.push_python_string(&text);
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            for &part in parts {
+                self.expression(part);
+            }
+            return self.any();
+        }
+        let Some((part, value, conversion)) = field else {
+            return self.constant(Scalar::Str(prefix));
+        };
+        let saved = std::mem::replace(&mut self.at, part);
+        let src = self.expression(value);
+        let prefix = self.scalar(Scalar::Str(prefix));
+        let suffix = self.scalar(Scalar::Str(suffix));
+        let dst = self.formatted(src, conversion, Some([prefix, suffix]));
+        self.at = saved;
+        dst
     }
 
     fn materialize(&mut self, operand: Operand) -> u32 {
@@ -2002,19 +2473,8 @@ impl<'a> Builder<'a> {
                 self.hashed(&parts, table);
                 table
             }
-            Node::List { elts, .. } => self.display("list", elts),
-            Node::Tuple { elts, .. } => {
-                let site = match elts
-                    .iter()
-                    .position(|&id| matches!(self.tree.node(id), Node::Starred { .. }))
-                {
-                    None => Site::Tuple,
-                    Some(0) => Site::Container,
-                    Some(_) => Site::TupleHead,
-                };
-                let parts = self.expressions(elts.iter().copied());
-                self.allocate_container("tuple", &parts, site)
-            }
+            Node::List { elts, .. } => self.display(Display::List, elts),
+            Node::Tuple { elts, .. } => self.display(Display::Tuple, elts),
             Node::ListComp { elt, generators } => {
                 self.comprehension(node, "list", &[*elt], generators)
             }
@@ -2085,19 +2545,17 @@ impl<'a> Builder<'a> {
                 self.call(callee, &rows)
             }
             Node::FormattedValue {
-                value, format_spec, ..
+                value,
+                format_spec,
+                conversion,
             } => {
                 let value = self.expression(*value);
                 if let Some(spec) = format_spec {
                     self.expression(*spec);
                 }
-                self.formatted(value);
-                self.any()
+                self.formatted(value, *conversion, None)
             }
-            Node::JoinedStr { values } => {
-                self.expressions(values.iter().copied());
-                self.any()
-            }
+            Node::JoinedStr { values } => self.joined_string(values),
             Node::Interpolation {
                 value,
                 text,
@@ -2152,8 +2610,105 @@ impl<'a> Builder<'a> {
         Operand::Emitted(value)
     }
 
-    fn display(&mut self, kind: &str, elements: &[NodeId]) -> u32 {
-        let parts = self.expressions(elements.iter().copied());
-        self.container(kind, &parts)
+    /// A list has fixed positions at the first read only if there
+    /// is no intervening use of its identity. Even another assignment
+    /// target can publish or mutate it before destructuring.
+    fn immediately_unpacked(&self) -> bool {
+        let Some(parent) = self.tree.parent(self.at) else {
+            return false;
+        };
+        let Node::Assign { targets, value, .. } = self.tree.node(parent) else {
+            return false;
+        };
+        *value == self.at
+            && matches!(&targets[..], [target] if matches!(
+                self.tree.node(*target),
+                Node::Tuple { .. } | Node::List { .. }
+            ))
+    }
+
+    fn display(&mut self, kind: Display, elements: &[NodeId]) -> u32 {
+        let mut parts = Vec::with_capacity(elements.len());
+        let mut first_spread = None;
+        for segment in Positionals::new(self.tree, elements) {
+            if matches!(segment, Segment::Iterate(_)) {
+                first_spread.get_or_insert(parts.len());
+            }
+            parts.push(self.expression(segment.node()));
+        }
+        match kind {
+            Display::Tuple => {
+                let site = match first_spread {
+                    None => Site::Tuple,
+                    Some(0) => Site::Container,
+                    Some(_) => Site::TupleHead,
+                };
+                self.allocate_container("tuple", &parts, site)
+            }
+            Display::List if first_spread.is_none() && self.immediately_unpacked() => {
+                self.allocate_container("list", &parts, Site::ImmediateList)
+            }
+            Display::List => self.container("list", &parts),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copy_cycles_require_mutual_reachability_within_one_region() {
+        // Exhaust every ordering of four edges on three values, including
+        // duplicate edges, self loops and candidates that are acyclic.
+        for mut code in 0..9_u32.pow(4) {
+            let mut ops = Vec::new();
+            let mut reaches = [1_u8, 2, 4];
+            for _ in 0..4 {
+                let (src, dst) = (code % 3, code / 3 % 3);
+                code /= 9;
+                reaches[src as usize] |= 1 << dst;
+                ops.push((1, 0, Tree::ROOT, Op::Copy { src, dst }));
+            }
+            for k in 0..3 {
+                for i in 0..3 {
+                    if reaches[i] & (1 << k) != 0 {
+                        reaches[i] |= reaches[k];
+                    }
+                }
+            }
+            let mut extent = Extent {
+                values: 3,
+                ..Extent::default()
+            };
+            extent.index_regions(3, &ops);
+            assert_eq!(extent.regions, [0, 0, 4, 4]);
+            let mut merged = [0, 1, 2];
+            for &(a, b) in &extent.cycles {
+                assert_ne!(a, b);
+                merged[b as usize] = a as usize;
+            }
+            for i in 0..3 {
+                for j in 0..3 {
+                    let mutual = reaches[i] & (1 << j) != 0 && reaches[j] & (1 << i) != 0;
+                    assert_eq!(merged[i] == merged[j], mutual, "{ops:?}");
+                }
+            }
+        }
+
+        // Opposite copies in distinct regions do not form a cycle.
+        let mut extent = Extent {
+            values: 2,
+            ..Extent::default()
+        };
+        extent.index_regions(
+            4,
+            &[
+                (0, 0, Tree::ROOT, Op::Copy { src: 0, dst: 1 }),
+                (2, 0, Tree::ROOT, Op::Copy { src: 1, dst: 0 }),
+            ],
+        );
+        assert_eq!(extent.regions, [0, 1, 1, 2, 2]);
+        assert!(extent.cycles.is_empty());
     }
 }
