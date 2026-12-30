@@ -1,55 +1,31 @@
 """Intrinsic-backed `_sha2` compatibility surface."""
 
-from __future__ import annotations
-
-from typing import Any
-
-import hashlib as _hashlib
+from _hashlib import _Hash, _type_constructor
 
 
 _GIL_MINSIZE = 2048
 
 
-class sha224(_hashlib._Hash):
-    def __init__(self, data: Any = b"", *, usedforsecurity: bool = True) -> None:
-        super().__init__(
-            "sha224",
-            data,
-            {"usedforsecurity": usedforsecurity},
-        )
+class SHA224Type(_Hash):
+    __slots__ = ()
 
 
-class sha256(_hashlib._Hash):
-    def __init__(self, data: Any = b"", *, usedforsecurity: bool = True) -> None:
-        super().__init__(
-            "sha256",
-            data,
-            {"usedforsecurity": usedforsecurity},
-        )
+class SHA256Type(_Hash):
+    __slots__ = ()
 
 
-class sha384(_hashlib._Hash):
-    def __init__(self, data: Any = b"", *, usedforsecurity: bool = True) -> None:
-        super().__init__(
-            "sha384",
-            data,
-            {"usedforsecurity": usedforsecurity},
-        )
+class SHA384Type(_Hash):
+    __slots__ = ()
 
 
-class sha512(_hashlib._Hash):
-    def __init__(self, data: Any = b"", *, usedforsecurity: bool = True) -> None:
-        super().__init__(
-            "sha512",
-            data,
-            {"usedforsecurity": usedforsecurity},
-        )
+class SHA512Type(_Hash):
+    __slots__ = ()
 
 
-SHA224Type = sha224
-SHA256Type = sha256
-SHA384Type = sha384
-SHA512Type = sha512
+sha224 = _type_constructor(SHA224Type, "sha224")
+sha256 = _type_constructor(SHA256Type, "sha256")
+sha384 = _type_constructor(SHA384Type, "sha384")
+sha512 = _type_constructor(SHA512Type, "sha512")
 
 __all__ = [
     "SHA224Type",

@@ -4,8 +4,8 @@
 
 use super::*;
 use crate::BuiltinExc;
-use crate::RuntimeName;
 use crate::runtime_flags::{self, RuntimeFlag};
+use molt_obj_model::argument_diagnostics::ArgumentDiagnostics;
 
 /// A Python frame's declared parameter layout (CPython `co_varnames`):
 /// positional parameters, keyword-only parameters, `*args`, then `**kwargs`.
@@ -255,7 +255,7 @@ pub(super) unsafe fn function_binding_meta(
 /// Read current positional defaults without retaining a second derived fact.
 /// Missing/None and an empty tuple have count zero; malformed metadata has no
 /// count and must be admitted by the full binder for its existing diagnostic.
-pub(super) unsafe fn positional_default_count(
+pub(crate) unsafe fn positional_default_count(
     py: &PyToken<'_>,
     func_ptr: *mut u8,
 ) -> Option<usize> {
@@ -497,11 +497,12 @@ pub(super) unsafe fn call_function_with_arguments(
         let arg_names = match python_argument_names(_py, func_ptr) {
             Ok(Some(names)) => names,
             Ok(None) => {
-                // A fixed one-slot method descriptor takes only its receiver.
+                // A fixed method descriptor takes its receiver and at most one
+                // argument.
                 // C-extension, specialized and Python named binders already had
                 // their opportunity; no argument packing is needed here.
                 if let Some(admitted) =
-                    crate::builtins::functions::native_callable::admit_native_noargs(
+                    crate::builtins::functions::native_callable::admit_native_fixed_method(
                         _py,
                         func_ptr,
                         receiver_origin,
@@ -624,6 +625,32 @@ unsafe fn raise_missing_arguments(
     )
 }
 
+/// The name in the refusals of a native function's argument parser: the
+/// function's `__name__`, or the function that receives its keywords.
+unsafe fn native_parser_name(py: &PyToken<'_>, function: *mut u8) -> String {
+    let forwarded =
+        match unsafe { crate::builtins::functions::CallableIdentity::of_function(function) } {
+            crate::builtins::functions::CallableIdentity::Runtime(key) => {
+                crate::builtins::functions::builtin_keyword_parser(key)
+            }
+            _ => None,
+        };
+    if let Some(name) = forwarded {
+        return name.to_owned();
+    }
+    if let Some(label) = unsafe {
+        crate::builtins::functions::native_callable::constructor_parser_name(py, function)
+    } {
+        return label;
+    }
+    let name = unsafe {
+        crate::object::function_metadata::FunctionMetadataField::Name
+            .load(function)
+            .unwrap_or_else(|| function_name_bits(py, function))
+    };
+    string_obj_to_owned(obj_from_bits(name)).unwrap_or_else(|| "function".to_string())
+}
+
 /// The refusal of a `tp_new` or `tp_init` whose named parameters Argument Clinic
 /// parses: it names the class and does not count the receiver. The binder above
 /// found the error; this binds the call again, in the order of getargs.c, for
@@ -637,21 +664,14 @@ unsafe fn clinic_refusal(
     positional_only: usize,
     call: &super::arguments::CallArguments<'_, '_>,
 ) -> Option<u64> {
-    use crate::builtins::functions::native_callable::NativeCallableKind;
+    use crate::builtins::functions::native_callable::constructor_parser_name;
     use crate::builtins::native_arguments::{NativeKeywords, bind_named_slots};
-    use crate::object::function_metadata::FunctionMetadataField as Field;
     unsafe {
-        NativeCallableKind::from_class(py, object_class_bits(function))?;
-        let name = crate::NameId::from_bits(py, Field::Name.load(function)?)?;
-        if !matches!(name, crate::NameId::DunderNew | crate::NameId::DunderInit)
-            || positional_only >= parameters.len()
-            || matches!(call.admission(), Admission::Move)
-        {
+        let label = constructor_parser_name(py, function)?;
+        if positional_only >= parameters.len() || matches!(call.admission(), Admission::Move) {
             return None;
         }
         let given = call.positional().get(1..)?;
-        let owner = obj_from_bits(Field::Owner.load(function)?).as_ptr()?;
-        let label = string_obj_to_owned(obj_from_bits(crate::class_name_bits(owner)))?;
         let required = parameters
             .len()
             .checked_sub(positional_default_count(py, function)? + 1)?;
@@ -761,30 +781,37 @@ unsafe fn bind_python_frame<'a, 'py>(
         .as_int()
         .and_then(BuiltinBindingPolicy::from_abi)
             == Some(BuiltinBindingPolicy::PositionalRange);
-        if positional_range {
-            if posonly != arg_names.len()
+        if positional_range
+            && (posonly != arg_names.len()
                 || !kwonly_names.is_empty()
                 || has_vararg
                 || has_varkw
-                || function_arity_usize(func_ptr) != Some(arg_names.len())
-            {
-                return Err(raise_exception::<_>(
-                    _py,
-                    BuiltinExc::SystemError,
-                    "invalid fixed positional builtin metadata",
-                ));
-            }
-            // Expansion and argument evaluation already completed. Native
-            // positional-only callables reject keywords before arity checks.
-            if args.keyword_count() != 0 {
-                let name = string_obj_to_owned(obj_from_bits(function_name_bits(_py, func_ptr)))
-                    .unwrap_or_else(|| "function".to_string());
-                return Err(raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    &format!("{name}() takes no keyword arguments"),
-                ));
-            }
+                || function_arity_usize(func_ptr) != Some(arg_names.len()))
+        {
+            return Err(raise_exception::<_>(
+                _py,
+                BuiltinExc::SystemError,
+                "invalid fixed positional builtin metadata",
+            ));
+        }
+        let native = args.keyword_count() != 0
+            && crate::builtins::functions::native_callable::NativeCallableKind::from_class(
+                _py,
+                object_class_bits(func_ptr),
+            )
+            .is_some();
+        // Expansion and argument evaluation already completed. A native
+        // function without a keyword parameter refuses keywords before it
+        // looks at the number of arguments.
+        if native
+            && posonly == arg_names.len()
+            && !has_varkw
+            && kwonly_names
+                .iter()
+                .all(|&name| obj_from_bits(name).is_none())
+        {
+            crate::builtins::functions::native_callable::refuse_native_keywords(_py, func_ptr);
+            return Err(MoltObject::none().bits());
         }
 
         let layout = FrameSlotLayout {
@@ -857,6 +884,8 @@ unsafe fn bind_python_frame<'a, 'py>(
                     .iter()
                     .copied()
                     .enumerate()
+                    // None marks a keyword that the target version lacks.
+                    .filter(|&(_, name)| !obj_from_bits(name).is_none())
                     .map(|(i, name)| (layout.keyword_only_slot(i), name)),
             );
             let mut matched = parameters
@@ -885,6 +914,17 @@ unsafe fn bind_python_frame<'a, 'py>(
                         clinic_refusal(_py, func_ptr, &arg_names, posonly, &binding.arguments)
                     {
                         return Err(refusal);
+                    }
+                    if native && slot < supplied {
+                        let name = crate::format_obj_str(_py, obj_from_bits(arg_names[slot]));
+                        return Err(raise_exception::<_>(
+                            _py,
+                            BuiltinExc::TypeError,
+                            &ArgumentDiagnostics {
+                                function: Some(&native_parser_name(_py, func_ptr)),
+                            }
+                            .given_twice(&name, slot + 1),
+                        ));
                     }
                     let function = function_name_bits(_py, func_ptr);
                     let function = string_obj_to_owned(obj_from_bits(function))
@@ -919,12 +959,30 @@ unsafe fn bind_python_frame<'a, 'py>(
                 if admission == Admission::Move {
                     dec_ref_bits(_py, binding.arguments.take_keyword(index));
                 }
-            } else {
+            } else if native {
                 if let Some(refusal) =
                     clinic_refusal(_py, func_ptr, &arg_names, posonly, &binding.arguments)
                 {
                     return Err(refusal);
                 }
+                let parameters: Vec<u64> = arg_names
+                    .iter()
+                    .skip(posonly)
+                    .chain(kwonly_names)
+                    .copied()
+                    .filter(|&name| !obj_from_bits(name).is_none())
+                    .collect();
+                let function = native_parser_name(_py, func_ptr);
+                let _: Option<()> = crate::builtins::native_arguments::unexpected_keyword(
+                    _py,
+                    ArgumentDiagnostics {
+                        function: Some(&function),
+                    },
+                    std::iter::once(name),
+                    &parameters,
+                );
+                return Err(MoltObject::none().bits());
+            } else {
                 let mut conflicts = Vec::new();
                 for &parameter in arg_names.iter().take(posonly) {
                     for &keyword in binding.arguments.keyword_names() {

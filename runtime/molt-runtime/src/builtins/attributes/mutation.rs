@@ -455,6 +455,8 @@ pub(crate) unsafe fn replace_function_code(
             );
             return Err(());
         }
+        // A function of a pinned module that has not run has no code to replace.
+        crate::builtins::types::complete_pinned_function(py, obj_ptr)?;
         let val_obj = obj_from_bits(val_bits);
         let Some(val_ptr) = val_obj.as_ptr() else {
             raise_exception::<()>(

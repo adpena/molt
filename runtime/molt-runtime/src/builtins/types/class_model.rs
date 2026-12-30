@@ -348,13 +348,14 @@ fn set_default_type_module(py: &PyToken<'_>, namespace: *mut u8) -> Result<(), (
 }
 
 /// `type.__new__` reads `(name, bases, namespace)` in this order, before it
-/// looks at a base. Return the bases, or `None` with the error set.
+/// looks at a base. Return the bases and the dictionary storage of the
+/// namespace, which a subclass can wrap, or `None` with the error set.
 pub(crate) fn admit_class_arguments(
     py: &PyToken<'_>,
     name: u64,
     bases: u64,
     namespace: u64,
-) -> Option<Vec<u64>> {
+) -> Option<(Vec<u64>, u64)> {
     use molt_obj_model::type_name_form::TypeNameForm::{BadArgument, FullName};
     let kind = |bits| {
         obj_from_bits(bits)
@@ -363,23 +364,27 @@ pub(crate) fn admit_class_arguments(
     };
     // From 3.15 a frozendict is a namespace too.
     let modern = crate::object::ops_sys::runtime_target_at_least(py, 3, 15);
-    let namespace_kind = kind(namespace);
+    let storage = if modern {
+        crate::object::ops::dict_read_backing_bits(py, namespace)
+    } else {
+        crate::object::ops::dict_backing_bits(py, namespace)
+    }
+    .ok()?;
     let (position, expected, form, value) = if kind(name) != Some(TYPE_ID_STRING) {
         (1, "str", BadArgument, name)
     } else if kind(bases) != Some(TYPE_ID_TUPLE) {
         (2, "tuple", BadArgument, bases)
-    } else if namespace_kind != Some(TYPE_ID_DICT)
-        && !(modern && namespace_kind == Some(crate::TYPE_ID_FROZENDICT))
-    {
+    } else if let Some(storage) = storage {
+        let bases = obj_from_bits(bases).as_ptr()?;
+        let bases = unsafe { with_immutable_tuple_slice(bases, |bases| bases.to_vec()) }?;
+        return Some((bases, storage));
+    } else {
         let (expected, form) = if modern {
             ("dict or frozendict", FullName)
         } else {
             ("dict", BadArgument)
         };
         (3, expected, form, namespace)
-    } else {
-        let bases = obj_from_bits(bases).as_ptr()?;
-        return unsafe { with_immutable_tuple_slice(bases, |bases| bases.to_vec()) };
     };
     let actual = crate::builtins::type_names::object_type_name(py, form, value);
     raise_exception::<()>(
@@ -422,7 +427,8 @@ pub(crate) fn molt_type_new_attached_body(
                 );
             }
         }
-        let Some(mut bases_vec) = admit_class_arguments(_py, name_bits, bases_bits, namespace_bits)
+        let Some((mut bases_vec, namespace_storage)) =
+            admit_class_arguments(_py, name_bits, bases_bits, namespace_bits)
         else {
             return MoltObject::none().bits();
         };
@@ -513,7 +519,7 @@ pub(crate) fn molt_type_new_attached_body(
             dict_update_apply(
                 _py,
                 crate::DictUpdateTarget::Storage(copied_namespace),
-                namespace_bits,
+                namespace_storage,
             )
         } {
             if bases_owned {

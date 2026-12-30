@@ -1210,12 +1210,14 @@ tests/differential/stdlib/imghdr_version_gate.py
 tests/differential/stdlib/imp_import_state_functions.py
 tests/differential/stdlib/imp_pyc_constants.py
 tests/differential/stdlib/import_miss_in_denied_current_directory.py
+tests/differential/stdlib/import_miss_in_denied_relative_directory.py
 tests/differential/stdlib/import_missing_child_without_fs_read.py
 tests/differential/stdlib/import_spec_pep451.py
 tests/differential/stdlib/import_spec_shape.py
 tests/differential/stdlib/importlib_abc_frozen_import_intrinsic.py
 tests/differential/stdlib/importlib_basic.py
 tests/differential/stdlib/importlib_bootstrap_second_run.py
+tests/differential/stdlib/importlib_builtin_module_bodies.py
 tests/differential/stdlib/importlib_cached_module_identity.py
 tests/differential/stdlib/importlib_compiled_namespace_metadata.py
 tests/differential/stdlib/importlib_default_finders_append_first.py
@@ -1264,11 +1266,13 @@ tests/differential/stdlib/importlib_import_module_relative_package_typeerror.py
 tests/differential/stdlib/importlib_import_name_key_identity.py
 tests/differential/stdlib/importlib_invalidate_caches.py
 tests/differential/stdlib/importlib_load_module_transaction.py
+tests/differential/stdlib/importlib_loader_equality.py
 tests/differential/stdlib/importlib_loader_exec_metadata_pkg/__init__.py
 tests/differential/stdlib/importlib_loader_exec_metadata_pkg/plain.py
 tests/differential/stdlib/importlib_loader_exec_module_metadata.py
 tests/differential/stdlib/importlib_loader_exec_module_transaction.py
 tests/differential/stdlib/importlib_loader_name_identity.py
+tests/differential/stdlib/importlib_loader_of_each_kind.py
 tests/differential/stdlib/importlib_meta_path_member_demand.py
 tests/differential/stdlib/importlib_metadata_bulk_payload_intrinsic.py
 tests/differential/stdlib/importlib_metadata_dist_paths_intrinsic.py
@@ -1689,6 +1693,7 @@ tests/differential/stdlib/pickle_protocols_2_5_roundtrip.py
 tests/differential/stdlib/pickle_reduce_copyreg_extension.py
 tests/differential/stdlib/pickle_reduce_state_setter.py
 tests/differential/stdlib/pkgutil_basic.py
+tests/differential/stdlib/pkgutil_compiled_package.py
 tests/differential/stdlib/platform_basic.py
 tests/differential/stdlib/plistlib_basic.py
 tests/differential/stdlib/poplib_basic.py

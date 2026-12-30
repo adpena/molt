@@ -20,6 +20,41 @@ fn compute_mro(class_bits: u64, bases: &[u64]) -> Result<Vec<u64>, Vec<u64>> {
     Ok(out)
 }
 
+/// CPython's `class_name`: the `__name__` attribute of a class, or its repr when
+/// it has none. The result is owned, and it can be any object.
+fn class_name(py: &PyToken<'_>, class: u64) -> Result<u64, ()> {
+    let name = match crate::lookup_attribute(py, class, crate::NameId::DunderName.bits(py))
+        .into_result()?
+    {
+        Some(name) => name,
+        None => crate::molt_repr_from_obj_attached_body(py, class),
+    };
+    if crate::exception_pending(py) {
+        dec_ref_bits(py, name);
+        return Err(());
+    }
+    Ok(name)
+}
+
+/// CPython's `check_duplicates`: it names the first base that comes again.
+fn refuse_duplicate_base(py: &PyToken<'_>, bases: &[u64]) -> Result<(), ()> {
+    let repeated = (bases.iter().enumerate())
+        .find_map(|(index, base)| bases[index + 1..].contains(base).then_some(*base));
+    let Some(base) = repeated else {
+        return Ok(());
+    };
+    let name = class_name(py, base)?;
+    let text = crate::object::ops_format::string_obj_bytes(obj_from_bits(name));
+    dec_ref_bits(py, name);
+    let mut message = b"duplicate base class".to_vec();
+    if let Some(text) = text {
+        message.push(b' ');
+        message.extend_from_slice(&text);
+    }
+    crate::builtins::exceptions::raise_exception_bytes::<()>(py, BuiltinExc::TypeError, &message);
+    Err(())
+}
+
 /// CPython's `set_mro_error`: it asks each class for `__name__` and writes the
 /// names as C strings into a buffer of 1000 bytes.
 fn raise_mro_error(py: &PyToken<'_>, classes: &[u64]) {
@@ -40,17 +75,9 @@ fn raise_mro_error(py: &PyToken<'_>, classes: &[u64]) {
             text.push(b',');
         }
         text.push(b' ');
-        let name = match crate::lookup_attribute(py, class, crate::NameId::DunderName.bits(py))
-            .into_result()
-        {
-            Ok(Some(name)) => name,
-            Ok(None) => crate::molt_repr_from_obj_attached_body(py, class),
-            Err(()) => return,
-        };
-        if crate::exception_pending(py) {
-            dec_ref_bits(py, name);
+        let Ok(name) = class_name(py, class) else {
             return;
-        }
+        };
         let value = crate::object::ops_format::string_obj_bytes(obj_from_bits(name));
         let strict = value.is_none() || crate::object::ops_string::require_strict_utf8(py, name);
         dec_ref_bits(py, name);
@@ -267,15 +294,7 @@ pub(crate) fn class_set_base(_py: &PyToken<'_>, class_bits: u64, base_bits: u64)
     if bases_vec.is_empty() {
         bases_vec = class_bases_vec(bases_bits);
     }
-    let mut seen = HashSet::new();
-    for base in &bases_vec {
-        if !seen.insert(*base) {
-            let name = class_type_name(_py, TypeNameForm::TpName, *base);
-            let msg = format!("duplicate base class {name}");
-            raise_exception::<()>(_py, BuiltinExc::TypeError, &msg);
-            return Err(());
-        }
-    }
+    refuse_duplicate_base(_py, &bases_vec)?;
     let best = prepare_class_base_layout(_py, &bases_vec, Some(class_ptr))?;
     let inherited = NativeLayout::inherited(best);
     if !unsafe { crate::object::class_can_inherit_instance_shape_id(class_ptr, inherited.shape) } {

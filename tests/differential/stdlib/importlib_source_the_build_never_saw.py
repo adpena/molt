@@ -94,6 +94,57 @@ try:
         loader.exec_module(module)
     except Exception as error:
         show(error)
+
+    # So does a member that the program replaced on the class, the code of that
+    # member, and a class that answers its own attribute reads (HF-1541). Each
+    # one loads a file that the build compiled.
+    def own_data(self, path):
+        return texts["late_own"].encode()
+
+    def own_code(self, *arguments, **options):
+        return compile(texts["late_own"], "late_own.py", "exec")
+
+    class Answers(external.SourceFileLoader):
+        def __getattribute__(self, name):
+            if name == "get_data":
+                return lambda path: texts["late_own"].encode()
+            return super().__getattribute__(name)
+
+    # A cached file of bytecode must not answer before the source does.
+    def no_stats(path):
+        raise OSError(path)
+
+    def load(label, kind=external.SourceFileLoader):
+        loader = kind("late_own", seen.origin)
+        loader.path_stats = no_stats
+        loader.text = texts["late_own"].encode()
+        spec = importlib.util.spec_from_file_location("late_own", seen.origin, loader=loader)
+        module = importlib.util.module_from_spec(spec)
+        try:
+            loader.exec_module(module)
+        except Exception as error:
+            print(label, end=" ")
+            show(error)
+
+    for owner, name, value in (
+        (external.FileLoader, "get_data", own_data),
+        (external.SourceLoader, "source_to_code", own_code),
+        (external.SourceLoader, "get_code", own_code),
+    ):
+        original = vars(owner)[name]
+        setattr(owner, name, value)
+        try:
+            load(name)
+        finally:
+            setattr(owner, name, original)
+    function = external.FileLoader.get_data
+    code = function.__code__
+    function.__code__ = (lambda self, path: self.text).__code__
+    try:
+        load("code")
+    finally:
+        function.__code__ = code
+    load("getattribute", Answers)
 finally:
     for folder in (package, root):
         for name in os.listdir(folder):

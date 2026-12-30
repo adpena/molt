@@ -266,9 +266,8 @@ fn cached_types_enforce_native_and_python_namespace_policies() {
             assert_namespace_mutability(py, class, true);
         }
         let method_class = method_class(py);
-        let method = molt_types_method_new_attached_body(
+        let method = explicit_method(
             py,
-            method_class,
             builtin_classes(py).int,
             MoltObject::from_bool(true).bits(),
         );

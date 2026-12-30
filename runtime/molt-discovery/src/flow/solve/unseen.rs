@@ -446,8 +446,9 @@ impl Solver<'_> {
         {
             return self.find_native(finder, arguments, dst).reaches(dst);
         }
-        if import_callable(identity).is_some() {
-            return self.import_call(identity, NONE, arguments, dst, from);
+        if let Some(signature) = import_callable(identity) {
+            self.import_call(signature, NONE, arguments, dst, from, Some(native));
+            return true;
         }
         let rows = &self.arguments[arguments.range()];
         match identity {
@@ -710,100 +711,6 @@ impl Solver<'_> {
             names
         };
         self.unique(Kind::Space, owner, NONE)
-    }
-
-    /// A call that imports by name, bound by the roles in the catalog.
-    pub(super) fn import_call(
-        &mut self,
-        identity: PythonIdentity,
-        receiver: u32,
-        arguments: Run,
-        dst: u32,
-        from: u32,
-    ) -> bool {
-        let Some(callable) = import_callable(identity) else {
-            return false;
-        };
-        let mut rows = calls::Operands::new(receiver, arguments);
-        let mut bound: Vec<(ImportArgumentRole, u32)> = Vec::new();
-        let mut next = Some(0usize);
-        let mut expanded = false;
-        while let Some((pass, value)) = rows.next(self) {
-            let at = match pass {
-                Pass::Positional => {
-                    let at = next;
-                    next = next.map(|i| i + 1);
-                    at
-                }
-                Pass::Keyword(name) => callable
-                    .parameter_names
-                    .iter()
-                    .position(|row| *row == self.names.text(name)),
-                Pass::Each | Pass::Star | Pass::Mapping => {
-                    // Expansion leaves already bound slots intact. Keep their
-                    // positive edges alongside the unresolved import.
-                    if pass != Pass::Mapping {
-                        next = None;
-                    }
-                    if !expanded {
-                        self.unknown_import(dst, from, NONE);
-                        expanded = true;
-                    }
-                    continue;
-                }
-            };
-            if let Some(&role) = at.and_then(|at| callable.argument_roles.get(at)) {
-                bound.push((role, value));
-            }
-        }
-        let role = |role| {
-            bound
-                .iter()
-                .find(|row| row.0 == role)
-                .map_or(NONE, |row| row.1)
-        };
-        // Expansion still leaves the other roles unresolved. Preserve
-        // every concrete leading name alongside that open import site.
-        let mut name = role(ImportArgumentRole::Name);
-        if name == NONE {
-            if !expanded || callable.argument_roles.first() != Some(&ImportArgumentRole::Name) {
-                return false;
-            }
-            let keyword = (!callable.positional_only).then(|| callable.parameter_names[0]);
-            name = self.first_parameter(arguments, keyword);
-        }
-        let fallback = role(ImportArgumentRole::Fallback);
-        if fallback != NONE {
-            self.edge(fallback, dst, CALL);
-        }
-        if callable.behavior == ImportBehavior::Finder {
-            self.open(dst);
-        }
-        let (fromlist, level) = (
-            role(ImportArgumentRole::Fromlist),
-            role(ImportArgumentRole::Level),
-        );
-        if level != NONE {
-            let row = Constraint::Level {
-                globals: role(ImportArgumentRole::Globals),
-                name,
-                fromlist,
-                dst,
-                from,
-            };
-            self.watch(level, row);
-            return !expanded;
-        }
-        let row = Constraint::ImportName {
-            package: role(ImportArgumentRole::Package),
-            fromlist,
-            level: 0,
-            leaf: callable.behavior != ImportBehavior::Dunder,
-            dst,
-            from,
-        };
-        self.watch(name, row);
-        !expanded
     }
 
     /// A missing row is not proof that access raises. Reading a descriptor,

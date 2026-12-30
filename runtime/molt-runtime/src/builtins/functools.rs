@@ -334,7 +334,7 @@ fn cmpkey_class(_py: &PyToken<'_>) -> u64 {
     init_cached_runtime_class(
         _py,
         &functools.cmpkey_class,
-        crate::NameId::CmpKey.as_str(),
+        crate::NameId::KeyWrapper.as_str(),
         crate::builtins::types::RuntimeClassLayout {
             semantics: ClassSemanticPolicy::heap(true, false).without_instances(),
             native_module: Some(crate::NameId::PublicFunctools.as_str()),

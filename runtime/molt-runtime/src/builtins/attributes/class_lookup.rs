@@ -152,6 +152,12 @@ pub(super) unsafe fn plain_attribute_protocol(
     }
 }
 
+/// Whether an attribute read of an instance of `owner` runs no code that a
+/// class defines for every read.
+pub(crate) fn reads_as_object(py: &PyToken<'_>, owner: *mut u8) -> Result<bool, ()> {
+    unsafe { plain_attribute_protocol(py, owner, DefaultGetattribute::Object) }
+}
+
 /// One normal attribute transaction for custom and default lookup, on ordinary
 /// objects, dataclasses, dictless instances and metaclass receivers alike.
 /// Capture __getattr__ before any getattribute/descriptor callback can replace

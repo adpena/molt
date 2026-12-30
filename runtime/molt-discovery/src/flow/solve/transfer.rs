@@ -118,9 +118,14 @@ impl Solver<'_> {
         use Projection::{Absorbed, Transfer};
         let kind = self.kind[object as usize];
         match (kind, row) {
+            // Metaclass lookup binds the actual class, even if the
+            // metaclass set has opened. An open instance has its own
+            // projected attribute read with an unknown receiver below.
+            (Kind::Class | Kind::Native, C::Meta { receiver, .. })
+                if self.kind[receiver as usize] == Kind::Class => Transfer,
             (Kind::Constant | Kind::Text, r)
                 if r.text_use() == TextUse::Always || matches!(r, C::Level { .. }) => Transfer,
-            (_, C::Format { .. } | C::ImportArgument { .. } | C::Defaults { .. } | C::Rebind(_))
+            (_, C::Format { .. } | C::PackagePath { .. } | C::PackageContext { .. } | C::ImportPack(..) | C::ImportSpread(_) | C::ImportArgument { .. } | C::Defaults { .. } | C::Rebind(_))
             | (Kind::Function | Kind::Bound | Kind::Native | Kind::Finder, C::Initializer { .. })
             | (_, C::Super { .. } | C::SuperOf { .. })
             | (Kind::Class | Kind::Native, C::Inherit { .. } | C::InheritAfter { .. } | C::InheritAll { .. })
@@ -167,11 +172,6 @@ impl Solver<'_> {
                         from,
                     },
                 );
-                Absorbed
-            }
-            (Kind::Class, C::Attribute { name, dst, from }) => {
-                let found = self.lookup(object, name);
-                self.bind(found, name, NONE, object, dst, from);
                 Absorbed
             }
             // An open receiver covers the unknown result. Its concrete
@@ -267,7 +267,17 @@ impl Solver<'_> {
             // The names of a mapping, or the parts of a constant.
             Kind::Space | Kind::Constant | Kind::Text | Kind::Any => self.add(dst, ANY).into(),
             Kind::Container => {
-                let contents = self.contents(object);
+                // A heap escape can expose the elements but cannot replace
+                // the slots of a fixed tuple. Keep a single union of the
+                // original positions for every iteration of this object.
+                let contents = if matches!(self.display(object), Some((_, Site::Tuple(..)))) {
+                    self.memo(Derived::TupleItems(object), |this, items| {
+                        this.project_initial(object, items);
+                        this.edge(items, this.held_values, LOAD);
+                    })
+                } else {
+                    self.contents(object)
+                };
                 self.edge(contents, dst, LOAD).into()
             }
             _ => {
@@ -508,6 +518,19 @@ impl Solver<'_> {
                     slot.0.into()
                 }
             },
+            Constraint::ImportPack(cursor, pack) => {
+                // Only existence is needed. The head's value edge carries
+                // further contributions from this or any later call.
+                if std::mem::replace(&mut self.done[id as usize], u64::MAX) == u64::MAX {
+                    return Flow::Before;
+                }
+                self.resume_import(cursor, pack);
+                Flow::Effect
+            }
+            Constraint::ImportSpread(cursor) => {
+                self.spread_import(cursor, object);
+                Flow::Effect
+            }
             Constraint::Keyword { keys, dst } => {
                 if let Some((module, site @ (Site::Pairs(..) | Site::Kwargs(..)))) =
                     self.display(object)
@@ -972,15 +995,18 @@ impl Solver<'_> {
                 from,
             } => match kind {
                 Kind::Function if receiver != NONE => {
-                    // The method is the function at this binding site.
-                    // A new receiver grows its self argument, never the callee set.
-                    let receivers = if receiver == STAR {
-                        self.only(STAR)
-                    } else {
-                        let receivers = self.derive(Derived::Receivers(object)).0;
-                        self.add(receivers, receiver);
-                        receivers
-                    };
+                    // A class object is a particular receiver. Reading the
+                    // same metaclass method on another class must not add
+                    // that class to an earlier bound method. Instance calls
+                    // still share their abstract receiver set by function.
+                    let receivers =
+                        if matches!(self.kind[receiver as usize], Kind::Star | Kind::Class) {
+                            self.only(receiver)
+                        } else {
+                            let receivers = self.derive(Derived::Receivers(object)).0;
+                            self.add(receivers, receiver);
+                            receivers
+                        };
                     let bound = self.unique(Kind::Bound, object, receivers);
                     self.add(dst, bound).into()
                 }
@@ -1072,21 +1098,21 @@ impl Solver<'_> {
                 }
             }
             Constraint::Meta {
-                class,
+                receiver,
                 name,
                 dst,
                 from,
             } => match kind {
                 Kind::Class => {
                     let found = self.lookup(object, name);
-                    self.bind(found, name, class, object, dst, from).into()
+                    self.bind(found, name, receiver, object, dst, from).into()
                 }
                 Kind::Native => {
-                    (self.member_result(a, name, class, MemberUse::Read, dst, from)).into()
+                    (self.member_result(a, name, receiver, MemberUse::Read, dst, from)).into()
                 }
                 Kind::Star => {
                     let descriptor = self.words.descriptor;
-                    self.native(descriptor, class, Run::default(), dst, from)
+                    self.native(descriptor, receiver, Run::default(), dst, from)
                         .into()
                 }
                 _ => Flow::Raises(Raise::NoType),
@@ -1256,6 +1282,24 @@ impl Solver<'_> {
                     self.open(dst).into()
                 }
             }
+            Constraint::PackageContext { package } => {
+                self.package_context(object, package);
+                Flow::Effect
+            }
+            Constraint::PackagePath { module, package } => {
+                self.edge(module, package, LOAD);
+                Flow::Effect
+            }
+            Constraint::PackageParent { dst } => if let Some(name) = self.text_of(object)
+                && let Some((parent, _)) = name.rsplit_once('.')
+            {
+                let parent = self.names.id(parent);
+                let value = self.name_value(parent);
+                self.edge(value, dst, LOAD)
+            } else {
+                Given::to(dst)
+            }
+            .into(),
             Constraint::Level {
                 globals,
                 name,
@@ -1280,16 +1324,12 @@ impl Solver<'_> {
                 } else if globals == NONE {
                     return self.unknown_import(dst, from, NONE).into();
                 } else {
-                    self.memo(Derived::Package(globals), |this, value| {
-                        let key = this.name_value(this.words.package);
-                        this.watch(
-                            globals,
-                            Constraint::Item {
-                                key,
-                                dst: value,
-                                from: NONE,
-                            },
-                        );
+                    // The call's exact positional width proves neither
+                    // __spec__.parent nor the absence of a later write.
+                    // Keep named witnesses without closing the site.
+                    self.unknown_import(dst, from, NONE);
+                    self.memo(Derived::Package(globals), |this, package| {
+                        this.watch(globals, Constraint::PackageContext { package });
                     })
                 };
                 let row = Constraint::ImportName {

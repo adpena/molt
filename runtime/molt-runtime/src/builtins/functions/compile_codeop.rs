@@ -928,12 +928,27 @@ fn compile_flags_mask(py: &PyToken<'_>) -> i32 {
 }
 
 /// The checks of `builtin_compile_impl` before it reads the source.
-fn compile_mode(py: &PyToken<'_>, flags: i32, optimize: i32, mode: &str) -> Option<CompileMode> {
+///
+/// `module` names the module for syntax warnings, which `compile` does not give.
+fn compile_mode(
+    py: &PyToken<'_>,
+    flags: i32,
+    optimize: i32,
+    module: u64,
+    mode: &str,
+) -> Option<CompileMode> {
     let tree = flags & PYCF_ONLY_AST != 0;
     let refusal = if flags & !compile_flags_mask(py) != 0 {
         "compile(): unrecognised flags"
     } else if !(-1..=2).contains(&optimize) {
         "compile(): invalid optimize value"
+    } else if !obj_from_bits(module).is_none()
+        && unsafe { crate::object::ops_format::with_string_bytes(obj_from_bits(module), |_| ()) }
+            .is_none()
+    {
+        let label = "compile() argument 'module'";
+        crate::object::ops_string::bad_argument(py, label, "str or None", module);
+        return None;
     } else {
         match mode {
             "exec" => return Some(CompileMode::Exec),
@@ -948,6 +963,7 @@ fn compile_mode(py: &PyToken<'_>, flags: i32, optimize: i32, mode: &str) -> Opti
     raise_exception(py, BuiltinExc::ValueError, refusal)
 }
 
+#[allow(clippy::too_many_arguments, reason = "compiler/runtime call ABI")]
 pub(crate) fn molt_compile_builtin_attached_body(
     _py: &crate::PyToken<'_>,
     source_bits: u64,
@@ -956,6 +972,8 @@ pub(crate) fn molt_compile_builtin_attached_body(
     flags_bits: u64,
     dont_inherit_bits: u64,
     optimize_bits: u64,
+    module_bits: u64,
+    feature_version_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         use crate::builtins::numbers::index_c_int_from_obj;
@@ -984,7 +1002,11 @@ pub(crate) fn molt_compile_builtin_attached_body(
         let Some(optimize) = index_c_int_from_obj(_py, optimize_bits) else {
             return MoltObject::none().bits();
         };
-        let Some(mode) = compile_mode(_py, flags, optimize, &mode) else {
+        // `_feature_version` acts only with the flag for an AST.
+        if index_c_int_from_obj(_py, feature_version_bits).is_none() {
+            return MoltObject::none().bits();
+        }
+        let Some(mode) = compile_mode(_py, flags, optimize, module_bits, &mode) else {
             return MoltObject::none().bits();
         };
         let Some(source) = compile_source_text(_py, source_bits) else {

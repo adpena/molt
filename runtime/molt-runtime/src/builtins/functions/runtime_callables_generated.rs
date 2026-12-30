@@ -424,6 +424,7 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::types::class_construction::molt_types_new_class;
     pub(crate) use crate::builtins::types::class_construction::molt_types_prepare_class;
     pub(crate) use crate::builtins::types::class_construction::molt_types_resolve_bases;
+    pub(crate) use crate::builtins::types::concrete_types::cell_repr;
     pub(crate) use crate::builtins::types::concrete_types::mappingproxy_copy;
     pub(crate) use crate::builtins::types::concrete_types::mappingproxy_eq;
     pub(crate) use crate::builtins::types::concrete_types::mappingproxy_ge;
@@ -433,10 +434,13 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::types::concrete_types::mappingproxy_le;
     pub(crate) use crate::builtins::types::concrete_types::mappingproxy_lt;
     pub(crate) use crate::builtins::types::concrete_types::mappingproxy_ne;
+    pub(crate) use crate::builtins::types::concrete_types::mappingproxy_new;
     pub(crate) use crate::builtins::types::concrete_types::mappingproxy_or;
     pub(crate) use crate::builtins::types::concrete_types::mappingproxy_reversed;
     pub(crate) use crate::builtins::types::concrete_types::mappingproxy_ror;
     pub(crate) use crate::builtins::types::concrete_types::mappingproxy_str;
+    pub(crate) use crate::builtins::types::concrete_types::method_new;
+    pub(crate) use crate::builtins::types::concrete_types::method_repr;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_cell_contents_delete;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_cell_contents_get;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_cell_contents_set;
@@ -445,17 +449,13 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::types::concrete_types::molt_types_mappingproxy_delitem;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_mappingproxy_get;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_mappingproxy_getitem;
-    pub(crate) use crate::builtins::types::concrete_types::molt_types_mappingproxy_init;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_mappingproxy_items;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_mappingproxy_iter;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_mappingproxy_keys;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_mappingproxy_len;
-    pub(crate) use crate::builtins::types::concrete_types::molt_types_mappingproxy_new;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_mappingproxy_repr;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_mappingproxy_setitem;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_mappingproxy_values;
-    pub(crate) use crate::builtins::types::concrete_types::molt_types_method_init;
-    pub(crate) use crate::builtins::types::concrete_types::molt_types_method_new;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_simplenamespace_eq;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_simplenamespace_init;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_simplenamespace_replace;
@@ -479,8 +479,16 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::types::module_spec::molt_importlib_module_spec_has_location_set;
     pub(crate) use crate::builtins::types::molt_importlib_bootstrap_external_function;
     pub(crate) use crate::builtins::types::molt_importlib_bootstrap_function;
+    pub(crate) use crate::builtins::types::molt_importlib_file_loader_eq;
+    pub(crate) use crate::builtins::types::molt_importlib_file_loader_get_filename;
+    pub(crate) use crate::builtins::types::molt_importlib_file_loader_hash;
+    pub(crate) use crate::builtins::types::molt_importlib_file_loader_init;
+    pub(crate) use crate::builtins::types::molt_importlib_frozen_importer_exec_module;
+    pub(crate) use crate::builtins::types::molt_importlib_importer_load_module;
+    pub(crate) use crate::builtins::types::molt_importlib_loader_basics_create_module;
     pub(crate) use crate::builtins::types::molt_importlib_loader_basics_exec_module;
     pub(crate) use crate::builtins::types::molt_importlib_module_spec_eq;
+    pub(crate) use crate::builtins::types::molt_importlib_source_loader_get_code;
     pub(crate) use crate::builtins::types::molt_types_coroutine;
     pub(crate) use crate::builtins::types::native_constructors::bytearray_init;
     pub(crate) use crate::builtins::types::native_constructors::bytearray_new;
@@ -489,6 +497,7 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::types::native_constructors::complex_new;
     pub(crate) use crate::builtins::types::native_constructors::dict_init;
     pub(crate) use crate::builtins::types::native_constructors::dict_new;
+    pub(crate) use crate::builtins::types::native_constructors::enumerate_new;
     pub(crate) use crate::builtins::types::native_constructors::exact_new;
     pub(crate) use crate::builtins::types::native_constructors::exception_new;
     pub(crate) use crate::builtins::types::native_constructors::float_new;
@@ -886,6 +895,11 @@ pub(crate) mod targets {
     pub(crate) use crate::molt_importlib_file_path_hook;
     pub(crate) use crate::molt_importlib_frozen_importer_create_module;
     pub(crate) use crate::molt_importlib_frozen_importer_find_spec;
+    pub(crate) use crate::molt_importlib_image_finder_discover;
+    pub(crate) use crate::molt_importlib_image_finder_find_children;
+    pub(crate) use crate::molt_importlib_image_finder_find_spec;
+    pub(crate) use crate::molt_importlib_image_finder_invalidate_caches;
+    pub(crate) use crate::molt_importlib_image_finder_iter_modules;
     pub(crate) use crate::molt_importlib_importer_create_module;
     pub(crate) use crate::molt_importlib_importer_exec_module;
     pub(crate) use crate::molt_importlib_module_spec_init;
@@ -894,6 +908,8 @@ pub(crate) mod targets {
     pub(crate) use crate::molt_importlib_path_finder_find_spec;
     pub(crate) use crate::molt_importlib_path_finder_get_spec;
     pub(crate) use crate::molt_importlib_path_finder_invalidate_caches;
+    pub(crate) use crate::molt_importlib_path_finder_path_hooks;
+    pub(crate) use crate::molt_importlib_path_finder_path_importer_cache;
     pub(crate) use crate::molt_importlib_zip_path_hook;
     pub(crate) use crate::molt_int_as_integer_ratio;
     pub(crate) use crate::molt_int_bit_count;
@@ -1777,7 +1793,7 @@ macro_rules! attached_word_targets {
         #[cfg(feature = "stdlib_crypto")]
         CompareDigest(a0, a1) -> u64 = "molt_compare_digest__molt_context_afedb655e4762d16",
         CompatibilityError(a0) -> u64 = "molt_compatibility_error__molt_context_afedb655e4762d16",
-        CompileBuiltin(a0, a1, a2, a3, a4, a5) -> u64 = "molt_compile_builtin__molt_context_afedb655e4762d16",
+        CompileBuiltin(a0, a1, a2, a3, a4, a5, a6, a7) -> u64 = "molt_compile_builtin__molt_context_afedb655e4762d16",
         CompileallCompileDir(a0, a1) -> u64 = "molt_compileall_compile_dir__molt_context_afedb655e4762d16",
         CompileallCompileFile(a0) -> u64 = "molt_compileall_compile_file__molt_context_afedb655e4762d16",
         CompileallCompilePath(a0, a1, a2) -> u64 = "molt_compileall_compile_path__molt_context_afedb655e4762d16",
@@ -2669,13 +2685,15 @@ macro_rules! attached_word_targets {
         #[cfg(feature = "stdlib_crypto")]
         HashUpdate(a0, a1) -> u64 = "molt_hash_update__molt_context_afedb655e4762d16",
         HeapqHeapify(a0) -> u64 = "molt_heapq_heapify__molt_context_afedb655e4762d16",
+        HeapqHeapifyMax(a0) -> u64 = "molt_heapq_heapify_max__molt_context_afedb655e4762d16",
         HeapqHeappop(a0) -> u64 = "molt_heapq_heappop__molt_context_afedb655e4762d16",
+        HeapqHeappopMax(a0) -> u64 = "molt_heapq_heappop_max__molt_context_afedb655e4762d16",
         HeapqHeappush(a0, a1) -> u64 = "molt_heapq_heappush__molt_context_afedb655e4762d16",
+        HeapqHeappushMax(a0, a1) -> u64 = "molt_heapq_heappush_max__molt_context_afedb655e4762d16",
         HeapqHeappushpop(a0, a1) -> u64 = "molt_heapq_heappushpop__molt_context_afedb655e4762d16",
+        HeapqHeappushpopMax(a0, a1) -> u64 = "molt_heapq_heappushpop_max__molt_context_afedb655e4762d16",
         HeapqHeapreplace(a0, a1) -> u64 = "molt_heapq_heapreplace__molt_context_afedb655e4762d16",
-        HeapqMerge(a0, a1, a2) -> u64 = "molt_heapq_merge__molt_context_afedb655e4762d16",
-        HeapqNlargest(a0, a1, a2) -> u64 = "molt_heapq_nlargest__molt_context_afedb655e4762d16",
-        HeapqNsmallest(a0, a1, a2) -> u64 = "molt_heapq_nsmallest__molt_context_afedb655e4762d16",
+        HeapqHeapreplaceMax(a0, a1) -> u64 = "molt_heapq_heapreplace_max__molt_context_afedb655e4762d16",
         HexBuiltin(a0) -> u64 = "molt_hex_builtin__molt_context_afedb655e4762d16",
         #[cfg(feature = "stdlib_crypto")]
         HmacCopy(a0) -> u64 = "molt_hmac_copy__molt_context_afedb655e4762d16",
@@ -2809,7 +2827,6 @@ macro_rules! attached_word_targets {
         ImpSetLazyAttributes(a0, a1) -> u64 = "molt_imp_set_lazy_attributes__molt_context_afedb655e4762d16",
         ImportlibBootstrapPayload(a0, a1) -> u64 = "molt_importlib_bootstrap_payload__molt_context_afedb655e4762d16",
         ImportlibBuiltinImporterType() -> u64 = "molt_importlib_builtin_importer_type__molt_context_afedb655e4762d16",
-        ImportlibCoerceModuleName(a0, a1, a2) -> u64 = "molt_importlib_coerce_module_name__molt_context_afedb655e4762d16",
         ImportlibCompiledLoaderCreateModule(a0, a1) -> u64 = "molt_importlib_compiled_loader_create_module__molt_context_afedb655e4762d16",
         ImportlibCompiledLoaderExecModule(a0, a1) -> u64 = "molt_importlib_compiled_loader_exec_module__molt_context_afedb655e4762d16",
         ImportlibCompiledLoaderFindSpec(a0, a1, a2, a3) -> u64 = "molt_importlib_compiled_loader_find_spec__molt_context_afedb655e4762d16",
@@ -2817,6 +2834,7 @@ macro_rules! attached_word_targets {
         ImportlibExtensionLoaderCreateModule(a0, a1, a2) -> u64 = "molt_importlib_extension_loader_create_module__molt_context_afedb655e4762d16",
         ImportlibExtensionLoaderExecModule(a0, a1, a2) -> u64 = "molt_importlib_extension_loader_exec_module__molt_context_afedb655e4762d16",
         ImportlibExtensionLoaderPayload(a0, a1, a2) -> u64 = "molt_importlib_extension_loader_payload__molt_context_afedb655e4762d16",
+        ImportlibFileLoaderType() -> u64 = "molt_importlib_file_loader_type__molt_context_afedb655e4762d16",
         ImportlibFindSpec(a0, a1, a2) -> u64 = "molt_importlib_find_spec__molt_context_afedb655e4762d16",
         ImportlibFrozenImporterType() -> u64 = "molt_importlib_frozen_importer_type__molt_context_afedb655e4762d16",
         ImportlibImportModule(a0, a1) -> u64 = "molt_importlib_import_module__molt_context_afedb655e4762d16",
@@ -2887,7 +2905,9 @@ macro_rules! attached_word_targets {
         ImportlibResourcesReaderRoots(a0) -> u64 = "molt_importlib_resources_reader_roots__molt_context_afedb655e4762d16",
         ImportlibResourcesResourcePathFromPackage(a0, a1, a2, a3) -> u64 = "molt_importlib_resources_resource_path_from_package__molt_context_afedb655e4762d16",
         ImportlibResourcesResourcePathFromPackageParts(a0, a1, a2, a3) -> u64 = "molt_importlib_resources_resource_path_from_package_parts__molt_context_afedb655e4762d16",
+        ImportlibSourceFileLoaderType() -> u64 = "molt_importlib_source_file_loader_type__molt_context_afedb655e4762d16",
         ImportlibSourceHash(a0) -> u64 = "molt_importlib_source_hash__molt_context_afedb655e4762d16",
+        ImportlibSourceLoaderType() -> u64 = "molt_importlib_source_loader_type__molt_context_afedb655e4762d16",
         ImportlibSourcefileloaderExecModule(a0, a1, a2) -> u64 = "molt_importlib_sourcefileloader_exec_module__molt_context_afedb655e4762d16",
         ImportlibSourcelessLoaderExecModule(a0, a1, a2) -> u64 = "molt_importlib_sourceless_loader_exec_module__molt_context_afedb655e4762d16",
         ImportlibValidateResourceName(a0) -> u64 = "molt_importlib_validate_resource_name__molt_context_afedb655e4762d16",
@@ -4553,14 +4573,10 @@ macro_rules! attached_word_targets {
         TypesCellContentsDelete(a0, a1) -> u64 = "molt_types_cell_contents_delete__molt_context_afedb655e4762d16",
         TypesCellContentsGet(a0, a1) -> u64 = "molt_types_cell_contents_get__molt_context_afedb655e4762d16",
         TypesCellContentsSet(a0, a1, a2) -> u64 = "molt_types_cell_contents_set__molt_context_afedb655e4762d16",
-        TypesCellNew(a0, a1, a2) -> u64 = "molt_types_cell_new__molt_context_afedb655e4762d16",
+        TypesCellNew(a0, a1) -> u64 = "molt_types_cell_new__molt_context_afedb655e4762d16",
         TypesCoroutine(a0) -> u64 = "molt_types_coroutine__molt_context_afedb655e4762d16",
         TypesDynamicClassAttrInit(a0, a1, a2) -> u64 = "molt_types_dynamic_class_attr_init__molt_context_afedb655e4762d16",
         TypesGetOriginalBases(a0) -> u64 = "molt_types_get_original_bases__molt_context_afedb655e4762d16",
-        TypesMappingproxyInit(a0, a1) -> u64 = "molt_types_mappingproxy_init__molt_context_afedb655e4762d16",
-        TypesMappingproxyNew(a0, a1) -> u64 = "molt_types_mappingproxy_new__molt_context_afedb655e4762d16",
-        TypesMethodInit(a0, a1, a2) -> u64 = "molt_types_method_init__molt_context_afedb655e4762d16",
-        TypesMethodNew(a0, a1, a2) -> u64 = "molt_types_method_new__molt_context_afedb655e4762d16",
         TypesNewClass(a0, a1) -> u64 = "molt_types_new_class__molt_context_afedb655e4762d16",
         TypesPrepareClass(a0, a1) -> u64 = "molt_types_prepare_class__molt_context_afedb655e4762d16",
         TypesResolveBases(a0, a1) -> u64 = "molt_types_resolve_bases__molt_context_afedb655e4762d16",
@@ -5030,6 +5046,15 @@ pub(crate) enum GeneratedBuiltinDefaultValue {
     Str(&'static str),
 }
 
+/// A keyword-only parameter that CPython added after 3.12.
+#[derive(Clone, Copy)]
+pub(crate) struct AddedKeyword {
+    /// Its place in `kwonly_params`.
+    pub(crate) index: usize,
+    pub(crate) since_minor: i64,
+    pub(crate) text_signature_before: &'static str,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct PythonBuiltinFunctionInfo {
     pub(crate) public: crate::intrinsics::public_objects_generated::PublicObjectId,
@@ -5037,6 +5062,9 @@ pub(crate) struct PythonBuiltinFunctionInfo {
     pub(crate) text_signature: Option<&'static str>,
     /// Set when every positional parameter is positional-only before 3.13.
     pub(crate) text_signature_312: Option<&'static str>,
+    pub(crate) added_keyword: Option<AddedKeyword>,
+    /// The function that parses the keywords, if this one passes them on.
+    pub(crate) keyword_parser: Option<&'static str>,
     pub(crate) runtime_name: &'static str,
     pub(crate) arity: u64,
     pub(crate) since_minor: i64,
@@ -5057,6 +5085,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_build_class_builtin,
             text_signature: None,
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_build_class_builtin",
             arity: 2,
             since_minor: 12,
@@ -5074,6 +5104,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_importlib_import_transaction,
             text_signature: Some("($module, /, name, globals=None, locals=None, fromlist=(),\n           level=0)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_importlib_import_transaction",
             arity: 5,
             since_minor: 12,
@@ -5091,6 +5123,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_importlib_lazy_import,
             text_signature: Some("($module, /, name, globals=None, locals=None,\n                fromlist=(), level=0)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_importlib_lazy_import",
             arity: 5,
             since_minor: 15,
@@ -5108,6 +5142,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_abs_builtin,
             text_signature: Some("($module, x, /)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_abs_builtin",
             arity: 1,
             since_minor: 12,
@@ -5125,6 +5161,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_aiter,
             text_signature: Some("($module, async_iterable, /)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_aiter",
             arity: 1,
             since_minor: 12,
@@ -5142,6 +5180,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_all_builtin,
             text_signature: Some("($module, iterable, /)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_all_builtin",
             arity: 1,
             since_minor: 12,
@@ -5159,6 +5199,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_anext_builtin,
             text_signature: Some("($module, aiterator, default=<unrepresentable>, /)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_anext_builtin",
             arity: 2,
             since_minor: 12,
@@ -5176,6 +5218,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_any_builtin,
             text_signature: Some("($module, iterable, /)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_any_builtin",
             arity: 1,
             since_minor: 12,
@@ -5193,6 +5237,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_ascii_from_obj,
             text_signature: Some("($module, obj, /)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_ascii_from_obj",
             arity: 1,
             since_minor: 12,
@@ -5210,6 +5256,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_bin_builtin,
             text_signature: Some("($module, number, /)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_bin_builtin",
             arity: 1,
             since_minor: 12,
@@ -5227,6 +5275,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_callable_builtin,
             text_signature: Some("($module, obj, /)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_callable_builtin",
             arity: 1,
             since_minor: 12,
@@ -5244,6 +5294,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_chr,
             text_signature: Some("($module, i, /)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_chr",
             arity: 1,
             since_minor: 12,
@@ -5259,18 +5311,20 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
         PythonBuiltinFunctionInfo {
             public: crate::intrinsics::public_objects_generated::PublicObjectId::CompileBuiltin,
             callable: RuntimeCallable::molt_compile_builtin,
-            text_signature: Some("($module, /, source, filename, mode, flags=0,\n        dont_inherit=False, optimize=-1, *, _feature_version=-1)"),
+            text_signature: Some("($module, /, source, filename, mode, flags=0,\n        dont_inherit=False, optimize=-1, *, module=None,\n        _feature_version=-1)"),
             text_signature_312: None,
+            added_keyword: Some(AddedKeyword { index: 0, since_minor: 15, text_signature_before: "($module, /, source, filename, mode, flags=0,\n        dont_inherit=False, optimize=-1, *, _feature_version=-1)" }),
+            keyword_parser: None,
             runtime_name: "molt_compile_builtin",
-            arity: 6,
+            arity: 8,
             since_minor: 12,
             posonly_params: &[],
             pos_or_kw_params: &["source", "filename", "mode", "flags", "dont_inherit", "optimize"],
-            kwonly_params: &[],
+            kwonly_params: &["module", "_feature_version"],
             vararg: None,
             varkw: None,
             defaults: &[GeneratedBuiltinDefaultValue::Int(0), GeneratedBuiltinDefaultValue::Bool(false), GeneratedBuiltinDefaultValue::Int(-1)],
-            kw_defaults: &[],
+            kw_defaults: &[("module", GeneratedBuiltinDefaultValue::None), ("_feature_version", GeneratedBuiltinDefaultValue::Int(-1))],
             bind_kind: None,
         },
         PythonBuiltinFunctionInfo {
@@ -5278,6 +5332,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_del_attr_name,
             text_signature: Some("($module, obj, name, /)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_del_attr_name",
             arity: 2,
             since_minor: 12,
@@ -5295,6 +5351,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_dir_builtin,
             text_signature: None,
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_dir_builtin",
             arity: 1,
             since_minor: 12,
@@ -5312,6 +5370,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_divmod_builtin,
             text_signature: Some("($module, x, y, /)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_divmod_builtin",
             arity: 2,
             since_minor: 12,
@@ -5329,6 +5389,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_enumerate_builtin,
             text_signature: Some("(iterable, start=0)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_enumerate_builtin",
             arity: 2,
             since_minor: 12,
@@ -5346,6 +5408,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_eval_builtin,
             text_signature: Some("($module, source, /, globals=None, locals=None)"),
             text_signature_312: Some("($module, source, globals=None, locals=None, /)"),
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_eval_builtin",
             arity: 3,
             since_minor: 12,
@@ -5363,6 +5427,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_exec_builtin,
             text_signature: Some("($module, source, /, globals=None, locals=None, *, closure=None)"),
             text_signature_312: Some("($module, source, globals=None, locals=None, /, *, closure=None)"),
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_exec_builtin",
             arity: 4,
             since_minor: 12,
@@ -5380,6 +5446,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_filter_builtin,
             text_signature: None,
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_filter_builtin",
             arity: 2,
             since_minor: 12,
@@ -5397,6 +5465,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_format_builtin,
             text_signature: Some("($module, value, format_spec='', /)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_format_builtin",
             arity: 2,
             since_minor: 12,
@@ -5414,6 +5484,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_getattr_builtin,
             text_signature: None,
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_getattr_builtin",
             arity: 3,
             since_minor: 12,
@@ -5431,6 +5503,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_globals_builtin,
             text_signature: Some("($module, /)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_globals_builtin",
             arity: 0,
             since_minor: 12,
@@ -5448,6 +5522,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_has_attr_name,
             text_signature: Some("($module, obj, name, /)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_has_attr_name",
             arity: 2,
             since_minor: 12,
@@ -5465,6 +5541,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_hash_builtin,
             text_signature: Some("($module, obj, /)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_hash_builtin",
             arity: 1,
             since_minor: 12,
@@ -5482,6 +5560,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_hex_builtin,
             text_signature: Some("($module, number, /)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_hex_builtin",
             arity: 1,
             since_minor: 12,
@@ -5499,6 +5579,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_id,
             text_signature: Some("($module, obj, /)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_id",
             arity: 1,
             since_minor: 12,
@@ -5516,6 +5598,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_isinstance,
             text_signature: Some("($module, obj, class_or_tuple, /)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_isinstance",
             arity: 2,
             since_minor: 12,
@@ -5533,6 +5617,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_issubclass,
             text_signature: Some("($module, cls, class_or_tuple, /)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_issubclass",
             arity: 2,
             since_minor: 12,
@@ -5550,6 +5636,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_iter_builtin,
             text_signature: None,
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_iter_builtin",
             arity: 2,
             since_minor: 12,
@@ -5567,6 +5655,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_len,
             text_signature: Some("($module, obj, /)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_len",
             arity: 1,
             since_minor: 12,
@@ -5584,6 +5674,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_locals_builtin,
             text_signature: Some("($module, /)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_locals_builtin",
             arity: 0,
             since_minor: 12,
@@ -5601,6 +5693,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_map_builtin,
             text_signature: None,
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_map_builtin",
             arity: 2,
             since_minor: 12,
@@ -5618,6 +5712,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_max_builtin,
             text_signature: None,
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_max_builtin",
             arity: 3,
             since_minor: 12,
@@ -5635,6 +5731,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_min_builtin,
             text_signature: None,
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_min_builtin",
             arity: 3,
             since_minor: 12,
@@ -5652,6 +5750,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_next_builtin,
             text_signature: None,
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_next_builtin",
             arity: 2,
             since_minor: 12,
@@ -5669,6 +5769,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_oct_builtin,
             text_signature: Some("($module, number, /)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_oct_builtin",
             arity: 1,
             since_minor: 12,
@@ -5686,6 +5788,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_open_builtin,
             text_signature: Some("($module, /, file, mode='r', buffering=-1, encoding=None,\n     errors=None, newline=None, closefd=True, opener=None)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_open_builtin",
             arity: 8,
             since_minor: 12,
@@ -5703,6 +5807,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_ord,
             text_signature: Some("($module, c, /)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_ord",
             arity: 1,
             since_minor: 12,
@@ -5720,6 +5826,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_pow_mod,
             text_signature: Some("($module, /, base, exp, mod=None)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_pow_mod",
             arity: 3,
             since_minor: 12,
@@ -5737,6 +5845,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_print_builtin,
             text_signature: Some("($module, /, *args, sep=' ', end='\\n', file=None, flush=False)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_print_builtin",
             arity: 5,
             since_minor: 12,
@@ -5754,6 +5864,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_repr_builtin,
             text_signature: Some("($module, obj, /)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_repr_builtin",
             arity: 1,
             since_minor: 12,
@@ -5771,6 +5883,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_reversed_builtin,
             text_signature: Some("(sequence, /)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_reversed_builtin",
             arity: 1,
             since_minor: 12,
@@ -5788,6 +5902,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_round_builtin,
             text_signature: Some("($module, /, number, ndigits=None)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_round_builtin",
             arity: 2,
             since_minor: 12,
@@ -5805,6 +5921,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_set_attr_name,
             text_signature: Some("($module, obj, name, value, /)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_set_attr_name",
             arity: 3,
             since_minor: 12,
@@ -5822,6 +5940,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_sorted_builtin,
             text_signature: Some("($module, iterable, /, *, key=None, reverse=False)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: Some("sort"),
             runtime_name: "molt_sorted_builtin",
             arity: 3,
             since_minor: 12,
@@ -5839,6 +5959,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_sum_builtin,
             text_signature: Some("($module, iterable, /, start=0)"),
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_sum_builtin",
             arity: 2,
             since_minor: 12,
@@ -5856,6 +5978,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_vars_builtin,
             text_signature: None,
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_vars_builtin",
             arity: 1,
             since_minor: 12,
@@ -5873,6 +5997,8 @@ pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[
             callable: RuntimeCallable::molt_zip_builtin,
             text_signature: None,
             text_signature_312: None,
+            added_keyword: None,
+            keyword_parser: None,
             runtime_name: "molt_zip_builtin",
             arity: 2,
             since_minor: 12,

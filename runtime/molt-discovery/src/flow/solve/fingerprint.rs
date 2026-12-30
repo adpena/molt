@@ -35,6 +35,7 @@ enum Maker {
     Prepared(u32),
     Written(u32),
     GlobalWrite(u32),
+    ImportSlot(super::import_calls::ImportCursor, u32),
 }
 
 /// The parts of the hash, and the part of each module by name.
@@ -203,6 +204,19 @@ impl Keys<'_, '_> {
             Maker::Prepared(class) => mix(&(8u8, self.object(class))),
             Maker::Written(name) => mix(&(9u8, self.text(name))),
             Maker::GlobalWrite(name) => mix(&(10u8, self.text(name))),
+            Maker::ImportSlot(cursor, index) => {
+                let call = self.solver.import_calls.call(cursor);
+                mix(&(
+                    11u8,
+                    call.signature.parameter_names,
+                    call.signature.behavior as u8,
+                    self.frame(call.from),
+                    self.value(call.dst),
+                    cursor.next,
+                    cursor.width,
+                    index,
+                ))
+            }
         }
     }
 
@@ -258,6 +272,7 @@ impl Keys<'_, '_> {
             D::PackHead(object) => (31, self.object(object), 0, 0),
             D::EmptyPack(object) => (32, self.object(object), 0, 0),
             D::FirstArgument(arguments, _)
+            | D::ImportKeyword(arguments, _)
             | D::FirstPositional(arguments)
             | D::KeywordRest(arguments)
             | D::PositionalTail(arguments) => {
@@ -273,6 +288,7 @@ impl Keys<'_, '_> {
                 let inputs = hash.finish();
                 match row {
                     D::FirstArgument(_, name) => (33, inputs, mix(&self.text(name)), 0),
+                    D::ImportKeyword(_, name) => (45, inputs, mix(&self.text(name)), 0),
                     D::FirstPositional(_) => (42, inputs, 0, 0),
                     D::KeywordRest(_) => (43, inputs, 0, 0),
                     _ => (41, inputs, 0, 0),
@@ -289,6 +305,9 @@ impl Keys<'_, '_> {
                 mix(&self.text(name)),
             ),
             D::Joined(object) => (23, self.object(object), 0, 0),
+            D::TupleItems(object) => (46, self.object(object), 0, 0),
+            D::ModuleName(object) => (47, self.object(object), 0, 0),
+            D::PackagePath(object) => (48, self.object(object), 0, 0),
             D::Package(globals) => (24, self.value(globals), 0, 0),
             D::ImportArgument(value) => (25, self.value(value), 0, 0),
         };
@@ -351,6 +370,11 @@ impl Solver<'_> {
                 makers.insert(row.bases, Maker::Bases(object));
                 makers.insert(row.metas, Maker::Metas(object));
                 makers.insert(row.prepared, Maker::Prepared(object));
+            }
+        }
+        for (&cursor, &start) in &self.import_calls.prefixes {
+            for index in 0..cursor.width {
+                makers.insert(start + index, Maker::ImportSlot(cursor, index));
             }
         }
         let mut keys = Keys {

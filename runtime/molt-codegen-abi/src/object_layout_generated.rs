@@ -1640,11 +1640,28 @@ pub const NAMESPACE_STORAGE_ABI: u64 = crate::fingerprint_words([
     NamespaceBindingKind::Ready as u64,
     NamespaceBindingKind::Slots as u64,
 ]);
+/// The registry row whose body fills a module, as `md_def` of CPython.
+#[repr(C, align(8))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModuleBody {
+    pub row: NamespaceRegistryRow,
+    /// The body has started, as a non-null `md_state` of CPython.
+    pub entered: bool,
+}
+impl ModuleBody {
+    pub const EMPTY: Self = Self {
+        row: NamespaceRegistryRow::EMPTY,
+        entered: false,
+    };
+}
+const _: () = assert!(::core::mem::size_of::<ModuleBody>() == 8);
+
 #[repr(C)]
 pub struct ModulePayload {
     pub name_bits: u64,
+    pub body: ModuleBody,
 }
-const _: () = assert!(::core::mem::size_of::<ModulePayload>() == 8);
+const _: () = assert!(::core::mem::size_of::<ModulePayload>() == 16);
 
 #[repr(C)]
 pub struct InstanceDictTail {
@@ -2138,6 +2155,7 @@ const FRAME_OBJECT_STORAGE_ABI: u64 = crate::fingerprint_words([
 
 pub const CLASS_SHAPED_STORAGE_ABI: u64 = crate::fingerprint_words([
     ::core::mem::size_of::<ModulePayload>() as u64,
+    ::core::mem::offset_of!(ModulePayload, body) as u64,
     ::core::mem::offset_of!(ModulePayload, name_bits) as u64,
     ::core::mem::size_of::<InstanceDictTail>() as u64,
     ::core::mem::offset_of!(InstanceDictTail, dict_bits) as u64,
@@ -7850,12 +7868,12 @@ const _: () = {
     );
 };
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0xd6c7f429c0008adb;
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0xf7241aa1fd6cde82;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_d6c7f429c0008adb_", $mode)
+        concat!("molt_generated_object_abi_f7241aa1fd6cde82_", $mode)
     };
 }

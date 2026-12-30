@@ -343,11 +343,11 @@ pub(super) unsafe fn read(
     once: bool,
 ) -> u64 {
     let _owner = OwnedRuntimeValue::retain(py.core_token(), bits);
-    // `read1` declares a plain `Py_ssize_t`, which refuses `None`.
+    // `read1` declares a plain `Py_ssize_t`. `read` and `readline` take `None`.
     let length = if once {
         crate::builtins::numbers::index_ssize_from_obj(py, size)
     } else {
-        crate::builtins::numbers::optional_index_ssize_from_obj(py, size, -1).unwrap_or_default()
+        crate::builtins::numbers::optional_index_ssize_from_obj(py, size, -1).unwrap_or(-1)
     };
     if exception_pending(py) {
         return MoltObject::none().bits();

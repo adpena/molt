@@ -52,7 +52,9 @@ pub use {
     wrapper_attrs::molt_wrapper_member_set,
 };
 
-pub(crate) use class_lookup::{type_attr_lookup_ptr, type_attr_lookup_ptr_default};
+pub(crate) use class_lookup::{
+    reads_as_object, type_attr_lookup_ptr, type_attr_lookup_ptr_default,
+};
 #[cfg(test)]
 use mutation::type_mutate_attr_name;
 #[cfg(feature = "molt_gpu_primitives")]

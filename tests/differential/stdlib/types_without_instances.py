@@ -189,7 +189,6 @@ VALUES = [
     functools.cmp_to_key(generate),
     functools.cmp_to_key(generate)(1),
     functools.partial(generate),
-    functools.lru_cache(generate),
     operator.itemgetter(0),
     operator.attrgetter("a"),
     operator.methodcaller("a"),

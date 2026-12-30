@@ -14,7 +14,7 @@ use crate::builtins::types::native_descriptors::{
 };
 use crate::builtins::types::{
     ClassSemanticPolicy, NativeDescriptorFlavor, NativeDescriptorSelector, RuntimeClassLayout,
-    configure_runtime_class_methods, init_cached_runtime_class_with_base,
+    configure_runtime_class_methods, init_cached_runtime_class_with_bases,
 };
 use crate::object::ObjectShapeId;
 use crate::object::ops_format::{ReprGuard, dict_repr_slot, string_obj_bytes};
@@ -94,11 +94,11 @@ pub(crate) fn class(py: &PyToken<'_>) -> u64 {
             ),
         ]
     };
-    init_cached_runtime_class_with_base(
+    init_cached_runtime_class_with_bases(
         py,
         &runtime_state(py).collections.default_dict,
         "defaultdict",
-        builtin_classes(py).dict,
+        &[builtin_classes(py).dict],
         RuntimeClassLayout {
             semantics: ClassSemanticPolicy::heap(true, true),
             native_module: Some("collections"),

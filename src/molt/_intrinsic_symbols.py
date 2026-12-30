@@ -446,13 +446,15 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_time_timegm": ("molt_time_timegm", 1),
     "molt_time_get_clock_info": ("molt_time_get_clock_info", 1),
     "molt_heapq_heapify": ("molt_heapq_heapify", 1),
+    "molt_heapq_heapify_max": ("molt_heapq_heapify_max", 1),
     "molt_heapq_heappush": ("molt_heapq_heappush", 2),
+    "molt_heapq_heappush_max": ("molt_heapq_heappush_max", 2),
     "molt_heapq_heappop": ("molt_heapq_heappop", 1),
+    "molt_heapq_heappop_max": ("molt_heapq_heappop_max", 1),
     "molt_heapq_heapreplace": ("molt_heapq_heapreplace", 2),
+    "molt_heapq_heapreplace_max": ("molt_heapq_heapreplace_max", 2),
     "molt_heapq_heappushpop": ("molt_heapq_heappushpop", 2),
-    "molt_heapq_nsmallest": ("molt_heapq_nsmallest", 3),
-    "molt_heapq_nlargest": ("molt_heapq_nlargest", 3),
-    "molt_heapq_merge": ("molt_heapq_merge", 3),
+    "molt_heapq_heappushpop_max": ("molt_heapq_heappushpop_max", 2),
     "molt_math_log": ("molt_math_log", 1),
     "molt_math_log2": ("molt_math_log2", 1),
     "molt_math_log10": ("molt_math_log10", 1),
@@ -1035,7 +1037,7 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_socket_sendfile": ("molt_socket_sendfile", 4),
     "molt_socket_sethostname": ("molt_socket_sethostname", 1),
     "molt_socket_sendmsg_afalg": ("molt_socket_sendmsg_afalg", 6),
-    "molt_compile_builtin": ("molt_compile_builtin", 6),
+    "molt_compile_builtin": ("molt_compile_builtin", 8),
     "molt_eval_builtin": ("molt_eval_builtin", 3),
     "molt_exec_builtin": ("molt_exec_builtin", 4),
     "molt_codeop_compile": ("molt_codeop_compile", 5),
@@ -1064,7 +1066,6 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_uuid_uuid3_bytes": ("molt_uuid_uuid3_bytes", 2),
     "molt_uuid_uuid5_bytes": ("molt_uuid_uuid5_bytes", 2),
     "molt_importlib_extension_loader_payload": ("molt_importlib_extension_loader_payload", 3),
-    "molt_importlib_coerce_module_name": ("molt_importlib_coerce_module_name", 3),
     "molt_importlib_zip_source_exec_payload": ("molt_importlib_zip_source_exec_payload", 4),
     "molt_importlib_zip_archive_path": ("molt_importlib_zip_archive_path", 1),
     "molt_importlib_zip_read_entry": ("molt_importlib_zip_read_entry", 2),
@@ -1108,6 +1109,9 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_importlib_frozen_importer_type": ("molt_importlib_frozen_importer_type", 0),
     "molt_importlib_path_finder_type": ("molt_importlib_path_finder_type", 0),
     "molt_importlib_loader_basics_type": ("molt_importlib_loader_basics_type", 0),
+    "molt_importlib_source_loader_type": ("molt_importlib_source_loader_type", 0),
+    "molt_importlib_file_loader_type": ("molt_importlib_file_loader_type", 0),
+    "molt_importlib_source_file_loader_type": ("molt_importlib_source_file_loader_type", 0),
     "molt_importlib_find_spec": ("molt_importlib_find_spec", 3),
     "molt_imp_acquire_lock": ("molt_imp_acquire_lock", 0),
     "molt_imp_release_lock": ("molt_imp_release_lock", 0),
@@ -2416,10 +2420,16 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_importlib_bootstrap_external_function": ("_frozen_importlib_external",),
     "molt_importlib_bootstrap_function": ("_frozen_importlib",),
     "molt_importlib_file_path_hook": ("_frozen_importlib_external",),
+    "molt_importlib_image_finder_discover": ("_frozen_importlib_external",),
+    "molt_importlib_image_finder_find_children": ("_frozen_importlib_external",),
+    "molt_importlib_image_finder_find_spec": ("_frozen_importlib_external",),
+    "molt_importlib_image_finder_iter_modules": ("_frozen_importlib_external",),
     "molt_importlib_import_transaction": ("_frozen_importlib_external", "_warnings", "sys", "zipimport"),
     "molt_importlib_path_finder_find_spec": ("_frozen_importlib_external",),
     "molt_importlib_path_finder_get_spec": ("_frozen_importlib_external",),
     "molt_importlib_path_finder_invalidate_caches": ("_frozen_importlib_external",),
+    "molt_importlib_path_finder_path_hooks": ("_frozen_importlib_external", "_warnings"),
+    "molt_importlib_path_finder_path_importer_cache": ("_frozen_importlib_external", "_warnings"),
     "molt_importlib_zip_path_hook": ("zipimport",),
     "molt_json_scan_once": ("json.decoder",),
     "molt_json_scanstring_obj": ("json.decoder",),
@@ -2448,8 +2458,8 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "union_or": ("typing",),
     "union_ror": ("typing",),
 }
-RUNTIME_ROOTS_FINGERPRINT = 0x4c27e236044c1505
-INTRINSIC_MANIFEST_FINGERPRINT = 0x8560ca4a8417c982
+RUNTIME_ROOTS_FINGERPRINT = 0xabd44b126bc24bdd
+INTRINSIC_MANIFEST_FINGERPRINT = 0xa3ad955ba306ed5b
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

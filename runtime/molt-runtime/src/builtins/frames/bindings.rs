@@ -76,8 +76,8 @@ use crate::{
 };
 
 /// The target's frame-object semantics. Derived once per compiled code object
-/// (`CompiledCodeSlot`) and carried by each activation and payload, never
-/// re-read from the target version at a call.
+/// (`CompiledCodeSlot`) for its activations, and once per payload at its first
+/// observation; never re-read from the target version at a call.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct FramePolicy(FramePolicyBits);
 
@@ -558,15 +558,15 @@ pub(super) fn observe_record_while(
             "frame binding homes do not match the code layout",
         ));
     }
+    // The record's plan holds a policy only for the homes it releases: a class
+    // body, a module body and a frame without a plan have none. The frame
+    // object of each of them still follows the target.
+    let policy = FramePolicy::of_runtime(py);
     let payload = alloc_payload(
         py,
         code_bits,
         count,
-        FrameBindingState::new(
-            FrameBindingSource::LiveHomes,
-            bindings.optimized,
-            bindings.policy.0,
-        ),
+        FrameBindingState::new(FrameBindingSource::LiveHomes, bindings.optimized, policy.0),
         bindings.homes as u64,
     )?;
     if !selected() {

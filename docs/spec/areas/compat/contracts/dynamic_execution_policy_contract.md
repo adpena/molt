@@ -103,7 +103,9 @@ metadata, unchanged values and invalid keywords remain parity obligations.
 
 Molt does not make code objects from bytecode. A call of `types.CodeType` that
 CPython accepts raises `TypeError`. `marshal.dumps` of a code object raises
-`ValueError`, and so does `marshal.loads` of data that holds one.
+`ValueError`, and so does `marshal.loads` of data that holds one. `get_code` of
+a source or frozen loader raises `ImportError`, whatever files the machine
+holds.
 
 ### Source texts that the build compiled
 

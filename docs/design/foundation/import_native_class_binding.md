@@ -1,8 +1,8 @@
 # Native classes in pinned stdlib modules
 
-Status: option 1 approved, 2026-12-22. The Rust initializer binds five classes (`BuiltinImporter`,
-`FrozenImporter`, `ModuleSpec`, `PathFinder` and `_LoaderBasics`) and both modules compile from the
-pinned source; the facades are gone. Rows: HF-1058, HF-1258, HF-1336, HF-559, HF-569.
+Status: option 1 approved, 2026-12-22. The Rust initializer binds eight classes (`BuiltinImporter`,
+`FrozenImporter`, `ModuleSpec`, `PathFinder`, `_LoaderBasics`, `SourceLoader`, `FileLoader` and
+`SourceFileLoader`) and both modules compile from the pinned source; the facades are gone. Rows: HF-1058, HF-1258, HF-1336, HF-559, HF-569.
 It extends D8 of [the import bedrock](import_bedrock_frozen_module_layer.md) from functions
 to classes and keeps IC8.
 
@@ -13,7 +13,10 @@ its name to that object. It creates no second class.
 
 The runtime owns `ModuleSpec`, `BuiltinImporter`, `FrozenImporter` and `PathFinder` before any
 Python body runs. `sys.meta_path` and `sys.__spec__` hold them. It also owns `_LoaderBasics`: its
-`exec_module` is the one place where a file's code would start, and Molt refuses there. If the
+`exec_module` is the one place where a file's code would start, and Molt refuses there. The three
+classes under it make the loader of a compiled source file, which exists before the module has run
+([15.3](import_native_default_finders.md)). The bases of a class statement are evaluated, and the class
+of the runtime has the same bases. If the
 pinned `_bootstrap.py` and `_bootstrap_external.py` create their own, then
 `importlib.machinery.PathFinder in sys.meta_path` is False. CPython prints True.
 
@@ -31,7 +34,7 @@ pinned `_bootstrap.py` and `_bootstrap_external.py` create their own, then
 
 Half of it was. A `kind = "type"` row has the typed ID, the class factory, the name and the module.
 The generator published a type only as a marker block in a file under `src/molt/stdlib`. A pinned
-file has no marker, and Molt must not edit it. So the five classes are now rows of this table with
+file has no marker, and Molt must not edit it. So the eight classes are now rows of this table with
 one more field, `pinned_class`: the pinned module and the native members. No second table. The
 class statement is the publication site.
 
@@ -51,13 +54,17 @@ and the name, module and docstring of each function come from the receipt. The g
 them from the pinned source, and the runtime builds the class with them. A native body moves into
 the same Python function object, so `type(vars(cls)[name])` and `__doc__` match CPython.
 
-In 3.15.2 the five classes hold 30 functions. The runtime supplies 16 of them, and `cached` has a
-setter too. 14 stay Python: `get_code`, `get_source` and `is_package` of both importers;
-`_fix_up_module` and `_resolve_filename` of `FrozenImporter`; `_path_hooks`, `_path_importer_cache`,
-`discover` and `find_distributions` of `PathFinder`; `create_module` and `is_package` of
-`_LoaderBasics`. `ModuleSpec.__eq__` is native: six attribute comparisons.
+A class body can also store a function of its module: to 3.14 `BuiltinImporter` has
+`load_module = classmethod(_load_module_shim)`. The receipt then names that function, and the
+member has its name, qualified name and docstring. Such a member needs a native body.
 
-No import statement needs one of the 14, so IC8 holds.
+In 3.15.2 the eight classes hold 46 functions. The runtime supplies 24 of them, and `cached` has a
+setter too. 22 stay Python: `get_code`, `get_source` and `is_package` of both importers;
+`_fix_up_module` and `_resolve_filename` of `FrozenImporter`; `discover` and `find_distributions` of `PathFinder`; `is_package` of `_LoaderBasics`; all of
+`SourceLoader` except `get_code`; `get_data` and `get_resource_reader` of `FileLoader`; and the three
+of `SourceFileLoader`. `ModuleSpec.__eq__` is native: six attribute comparisons.
+
+No import statement needs one of the 22, so IC8 holds.
 
 **Mismatch.** The receipt lists each statement of the class body in order: its name and the SHA-256
 of its source lines, decorators included. The class header has its own digest. The compiler has the

@@ -1869,7 +1869,7 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
             return;
         };
         let exports = evaluate(provider).initializer;
-        if let SourceAllExports::Known(names) = &exports.all_exports {
+        if let Some(names) = &exports.initializer_exports {
             let unicode = provider.source.target().unicode();
             for member in names.iter().filter(|name| {
                 name.split('.')
@@ -3653,6 +3653,7 @@ f(getattr)()",
 
     /// A native import object runs a pinned module only in a program that such
     /// an object reaches.
+    /// The loader of a source module has members of `_bootstrap_external`.
     #[test]
     fn importer_dependencies_follow_the_native_import_objects() {
         use molt_codegen_abi::RuntimeRoot::{
@@ -3689,37 +3690,43 @@ f(getattr)()",
                 vec![],
             ),
             ("import sys\nsys.meta_path".to_owned(), vec![]),
-            (finders("get_source('m')"), vec![Core]),
+            (finders("get_source('m')"), vec![Core, External]),
             (finders("find_distributions()"), vec![External]),
             (finders("find_spec('m')"), vec![External]),
             (
                 "import sys\nsys.path_hooks[1]('.')".to_owned(),
                 vec![External, Zipimport],
             ),
-            ("__spec__.loader.get_source('m')".to_owned(), vec![Core]),
+            (
+                "__spec__.loader.get_source('m')".to_owned(),
+                vec![Core, External],
+            ),
             (
                 "globals()['__loader__'].get_source('m')".to_owned(),
-                vec![Core],
+                vec![Core, External],
             ),
-            ("globals()[input()].get_source('m')".to_owned(), vec![Core]),
+            (
+                "globals()[input()].get_source('m')".to_owned(),
+                vec![Core, External],
+            ),
             (
                 "for value in globals().values(): value.get_source('m')".to_owned(),
-                vec![Core],
+                vec![Core, External],
             ),
             (
                 "import other\nmatch other:\n  case object(__spec__=s): s.loader.get_source('m')"
                     .to_owned(),
-                vec![Core],
+                vec![Core, External],
             ),
             ("globals().get('x').get_source('m')".to_owned(), vec![]),
             (
                 "import other\ngetattr(other, input()).get_source('m')".to_owned(),
-                vec![Core],
+                vec![Core, External],
             ),
             (
                 "import other\nm = [other, 1][len(input())]\ngetattr(m, input()).get_source('m')"
                     .to_owned(),
-                vec![Core],
+                vec![Core, External],
             ),
         ] {
             assert_eq!(roots(&text, &[]), expected, "{text}");
@@ -3733,7 +3740,7 @@ f(getattr)()",
             "        print(value.is_package('sys'))\n",
         );
         let evaluated = [(TEXT, "x = 1")];
-        assert_eq!(roots(held, &evaluated), [Core]);
+        assert_eq!(roots(held, &evaluated), [Core, External]);
         assert_eq!(roots("d = {}\nexec('x = 1', d)", &evaluated), []);
     }
 
@@ -4176,6 +4183,31 @@ f(getattr)()",
                 );
             }
         }
+    }
+
+    /// A computed name that other code writes hides the proof of `__all__`. The
+    /// list that the package itself leaves still names files of the program.
+    #[test]
+    fn a_star_needs_the_children_that_the_package_lists_under_foreign_writes() {
+        let callback = CallbackWritable::from_premise(None, None, Some(&[]));
+        let policy = premise_policy(&callback);
+        let entry = "from pkg import *\n";
+        let sources = [entry, "__all__ = ['child']\n", ""]
+            .map(|text| Arc::new(ProgramSource::parse(text, TargetMinor::Py312).unwrap()));
+        let modules = [("entry", 0), ("pkg", 1), ("pkg.child", 2)].map(|(name, i)| ProgramModule {
+            identity: SourceIdentity::Module(name),
+            source: &sources[i],
+            context: ModuleContext {
+                module_name: Some(name),
+                is_package: i == 1,
+            },
+            policy: &policy,
+            opaque_activation_sources: None,
+        });
+        let answer = discover_program(&modules, &[ENTRY]).unwrap();
+        assert!(answer.contains_key(&ModuleId(2)));
+        let package = answer[&ModuleId(1)].initializer.scan();
+        assert!(matches!(package.all_exports, SourceAllExports::Unknown(_)));
     }
 
     #[test]

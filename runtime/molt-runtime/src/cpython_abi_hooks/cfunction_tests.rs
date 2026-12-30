@@ -2014,7 +2014,6 @@ fn capi_method_constructor_reuses_runtime_owner_and_preserves_explicit_binding()
         let function_bits = GLOBAL_BRIDGE
             .managed_handle_for_pyobj(function.as_ptr())
             .unwrap();
-        let cls = crate::builtins::types::method_class(py);
         for (func, receiver) in [
             (function_bits, MoltObject::none().bits()),
             (
@@ -2022,9 +2021,7 @@ fn capi_method_constructor_reuses_runtime_owner_and_preserves_explicit_binding()
                 MoltObject::from_int(2).bits(),
             ),
         ] {
-            let rejected = crate::builtins::types::molt_types_method_new_attached_body(
-                py, cls, func, receiver,
-            );
+            let rejected = crate::builtins::types::explicit_method(py, func, receiver);
             assert!(crate::exception_pending(py));
             dec_ref_bits(py, rejected);
             crate::clear_exception(py);
@@ -2032,12 +2029,8 @@ fn capi_method_constructor_reuses_runtime_owner_and_preserves_explicit_binding()
         let inner_bits = GLOBAL_BRIDGE
             .managed_handle_for_pyobj(inner.as_ptr())
             .unwrap();
-        let explicit = crate::builtins::types::molt_types_method_new_attached_body(
-            py,
-            cls,
-            inner_bits,
-            MoltObject::from_int(2).bits(),
-        );
+        let explicit =
+            crate::builtins::types::explicit_method(py, inner_bits, MoltObject::from_int(2).bits());
         assert!(!crate::exception_pending(py));
         assert_eq!(
             crate::bound_method_func_bits(MoltObject::from_bits(explicit).as_ptr().unwrap()),

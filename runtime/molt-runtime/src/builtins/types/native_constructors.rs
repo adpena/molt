@@ -129,7 +129,7 @@ builtin_constructors! {
     str_iterator => None, Inspect;
     str_ascii_iterator => None, Inspect;
     tuple_iterator => None, Inspect;
-    enumerate => Exact, Inspect;
+    enumerate => Variadic(fn_ref!(enumerate_new)), Inspect;
     reversed => Exact, Inspect;
     zip => Exact, Inspect;
     map => Exact, Inspect;
@@ -236,6 +236,29 @@ pub(crate) extern "C" fn exact_new(__context: u64, declaring: u64, args: u64, kw
             return MoltObject::none().bits();
         };
         unsafe { crate::call::bind::call_exact_builtin_class(py, class, call.values(), kwargs) }
+    })
+}
+
+/// `enum_new`: Argument Clinic reads the arguments. A call of the exact class
+/// takes `enumerate_vectorcall` instead, which has its own texts.
+pub(crate) extern "C" fn enumerate_new(__context: u64, args: u64, kwargs: u64) -> u64 {
+    let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
+
+    crate::with_attached_entry_nopanic!(__attached_py, py, {
+        let none = MoltObject::none().bits();
+        let label = "enumerate";
+        let Some(call) = Arguments::read(py, label, args, kwargs) else {
+            return none;
+        };
+        if exact_receiver(py, &call, builtin_classes(py).enumerate).is_none() {
+            return none;
+        }
+        let Some(bound) = call.named(py, label, ["iterable", "start"], 1) else {
+            return none;
+        };
+        let ([iterable, start], _owners) = bound.into_parts();
+        let iterable = iterable.expect("a required argument");
+        unsafe { crate::object::ops::enumerate_new_impl(py, iterable, start) }
     })
 }
 

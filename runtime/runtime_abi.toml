@@ -1768,14 +1768,14 @@ object_tag = 0x41
 type_tag = 0x54
 
 [generated_object_identity]
-fingerprint = "d6c7f429c0008adb"
+fingerprint = "f7241aa1fd6cde82"
 
 [namespace_storage]
 bindings = ["slots", "cells", "ready"]
 index_bytes = 4
 
 [class_shaped_storage]
-module_prefix = ["name_bits"]
+module_prefix = ["name_bits", "body"]
 instance_tail = ["dict_bits"]
 dict_subclass_tail = ["backing_bits", "instance"]
 typing_parameter_prefix = ["name", "covariant", "contravariant", "infer_variance", "bound", "constraints", "default_value", "evaluate_bound", "evaluate_constraints", "evaluate_default"]
@@ -2196,30 +2196,6 @@ runtime_name = "molt_exceptiongroup_init"
 callable_arity = 2
 
 [[import]]
-name = "types_mappingproxy_new"
-type = 3
-runtime_name = "molt_types_mappingproxy_new"
-callable_arity = 2
-
-[[import]]
-name = "types_mappingproxy_init"
-type = 3
-runtime_name = "molt_types_mappingproxy_init"
-callable_arity = 2
-
-[[import]]
-name = "types_method_new"
-type = 4
-runtime_name = "molt_types_method_new"
-callable_arity = 3
-
-[[import]]
-name = "types_method_init"
-type = 4
-runtime_name = "molt_types_method_init"
-callable_arity = 3
-
-[[import]]
 name = "types_simplenamespace_init"
 type = 4
 runtime_name = "molt_types_simplenamespace_init"
@@ -2227,9 +2203,9 @@ callable_arity = 3
 
 [[import]]
 name = "types_cell_new"
-type = 4
+type = 3
 runtime_name = "molt_types_cell_new"
-callable_arity = 3
+callable_arity = 2
 
 [[import]]
 name = "types_dynamic_class_attr_init"
@@ -5042,9 +5018,9 @@ callable_arity = 1
 
 [[import]]
 name = "compile_builtin"
-type = 8
+type = 22
 runtime_name = "molt_compile_builtin"
-callable_arity = 6
+callable_arity = 8
 
 [[import]]
 name = "eval_builtin"
@@ -5453,9 +5429,21 @@ runtime_name = "molt_heapq_heapify"
 callable_arity = 1
 
 [[import]]
+name = "heapq_heapify_max"
+type = 2
+runtime_name = "molt_heapq_heapify_max"
+callable_arity = 1
+
+[[import]]
 name = "heapq_heappop"
 type = 2
 runtime_name = "molt_heapq_heappop"
+callable_arity = 1
+
+[[import]]
+name = "heapq_heappop_max"
+type = 2
+runtime_name = "molt_heapq_heappop_max"
 callable_arity = 1
 
 [[import]]
@@ -5465,15 +5453,33 @@ runtime_name = "molt_heapq_heappush"
 callable_arity = 2
 
 [[import]]
+name = "heapq_heappush_max"
+type = 3
+runtime_name = "molt_heapq_heappush_max"
+callable_arity = 2
+
+[[import]]
 name = "heapq_heappushpop"
 type = 3
 runtime_name = "molt_heapq_heappushpop"
 callable_arity = 2
 
 [[import]]
+name = "heapq_heappushpop_max"
+type = 3
+runtime_name = "molt_heapq_heappushpop_max"
+callable_arity = 2
+
+[[import]]
 name = "heapq_heapreplace"
 type = 3
 runtime_name = "molt_heapq_heapreplace"
+callable_arity = 2
+
+[[import]]
+name = "heapq_heapreplace_max"
+type = 3
+runtime_name = "molt_heapq_heapreplace_max"
 callable_arity = 2
 
 [[import]]
@@ -5815,10 +5821,6 @@ runtime_poll = true
 [[import]]
 name = "importlib_bootstrap_payload"
 type = 3
-
-[[import]]
-name = "importlib_coerce_module_name"
-type = 4
 
 [[import]]
 name = "importlib_extension_loader_payload"
@@ -12717,6 +12719,29 @@ name = "molt_importlib_frozen_importer_create_module"
 name = "molt_importlib_frozen_importer_find_spec"
 
 [[runtime_callable]]
+name = "molt_importlib_image_finder_discover"
+runtime_roots = ["_frozen_importlib_external"]
+importer = { member = "discover", reached_by = ["sys.path_hooks", "sys.path_importer_cache", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
+
+[[runtime_callable]]
+name = "molt_importlib_image_finder_find_children"
+runtime_roots = ["_frozen_importlib_external"]
+importer = { member = "_find_children", reached_by = ["sys.path_hooks", "sys.path_importer_cache", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
+
+[[runtime_callable]]
+name = "molt_importlib_image_finder_find_spec"
+runtime_roots = ["_frozen_importlib_external"]
+importer = { member = "find_spec", reached_by = ["sys.path_hooks", "sys.path_importer_cache", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
+
+[[runtime_callable]]
+name = "molt_importlib_image_finder_invalidate_caches"
+
+[[runtime_callable]]
+name = "molt_importlib_image_finder_iter_modules"
+runtime_roots = ["_frozen_importlib_external"]
+importer = { member = "iter_modules", reached_by = ["sys.path_hooks", "sys.path_importer_cache", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
+
+[[runtime_callable]]
 name = "molt_importlib_importer_create_module"
 
 [[runtime_callable]]
@@ -12731,7 +12756,7 @@ name = "molt_importlib_module_spec_parent"
 [[runtime_callable]]
 name = "molt_importlib_bootstrap_external_function"
 path = "crate::builtins::types::molt_importlib_bootstrap_external_function"
-importer = { members = "pinned", reached_by = ["sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
+importer = { members = "pinned", reached_by = ["*.__loader__", "*.__spec__", "sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
 runtime_roots = ["_frozen_importlib_external"]
 
 [[runtime_callable]]
@@ -12752,6 +12777,38 @@ name = "molt_importlib_loader_basics_exec_module"
 path = "crate::builtins::types::molt_importlib_loader_basics_exec_module"
 
 [[runtime_callable]]
+name = "molt_importlib_loader_basics_create_module"
+path = "crate::builtins::types::molt_importlib_loader_basics_create_module"
+
+[[runtime_callable]]
+name = "molt_importlib_source_loader_get_code"
+path = "crate::builtins::types::molt_importlib_source_loader_get_code"
+
+[[runtime_callable]]
+name = "molt_importlib_file_loader_init"
+path = "crate::builtins::types::molt_importlib_file_loader_init"
+
+[[runtime_callable]]
+name = "molt_importlib_file_loader_eq"
+path = "crate::builtins::types::molt_importlib_file_loader_eq"
+
+[[runtime_callable]]
+name = "molt_importlib_file_loader_hash"
+path = "crate::builtins::types::molt_importlib_file_loader_hash"
+
+[[runtime_callable]]
+name = "molt_importlib_file_loader_get_filename"
+path = "crate::builtins::types::molt_importlib_file_loader_get_filename"
+
+[[runtime_callable]]
+name = "molt_importlib_importer_load_module"
+path = "crate::builtins::types::molt_importlib_importer_load_module"
+
+[[runtime_callable]]
+name = "molt_importlib_frozen_importer_exec_module"
+path = "crate::builtins::types::molt_importlib_frozen_importer_exec_module"
+
+[[runtime_callable]]
 name = "molt_importlib_path_finder_find_spec"
 runtime_roots = ["_frozen_importlib_external"]
 importer = { member = "find_spec", reached_by = ["sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
@@ -12765,6 +12822,16 @@ importer = { member = "_get_spec", reached_by = ["sys.meta_path", "object.__subc
 name = "molt_importlib_path_finder_invalidate_caches"
 runtime_roots = ["_frozen_importlib_external"]
 importer = { member = "invalidate_caches", reached_by = ["sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
+
+[[runtime_callable]]
+name = "molt_importlib_path_finder_path_hooks"
+runtime_roots = ["_frozen_importlib_external", "_warnings"]
+importer = { member = "_path_hooks", reached_by = ["sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
+
+[[runtime_callable]]
+name = "molt_importlib_path_finder_path_importer_cache"
+runtime_roots = ["_frozen_importlib_external", "_warnings"]
+importer = { member = "_path_importer_cache", reached_by = ["sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
 
 [[runtime_callable]]
 name = "molt_importlib_zip_path_hook"
@@ -13879,6 +13946,26 @@ name = "simplenamespace_new"
 path = "crate::builtins::types::concrete_types::simplenamespace_new"
 
 [[runtime_callable]]
+name = "mappingproxy_new"
+path = "crate::builtins::types::concrete_types::mappingproxy_new"
+
+[[runtime_callable]]
+name = "method_new"
+path = "crate::builtins::types::concrete_types::method_new"
+
+[[runtime_callable]]
+name = "method_repr"
+path = "crate::builtins::types::concrete_types::method_repr"
+
+[[runtime_callable]]
+name = "cell_repr"
+path = "crate::builtins::types::concrete_types::cell_repr"
+
+[[runtime_callable]]
+name = "enumerate_new"
+path = "crate::builtins::types::native_constructors::enumerate_new"
+
+[[runtime_callable]]
 name = "mappingproxy_copy"
 path = "crate::builtins::types::concrete_types::mappingproxy_copy"
 
@@ -14773,22 +14860,6 @@ path = "crate::builtins::types::dynamic_class_attr::molt_types_dynamic_class_att
 [[runtime_callable]]
 name = "molt_types_get_original_bases"
 path = "crate::builtins::types::class_construction::molt_types_get_original_bases"
-
-[[runtime_callable]]
-name = "molt_types_mappingproxy_init"
-path = "crate::builtins::types::concrete_types::molt_types_mappingproxy_init"
-
-[[runtime_callable]]
-name = "molt_types_mappingproxy_new"
-path = "crate::builtins::types::concrete_types::molt_types_mappingproxy_new"
-
-[[runtime_callable]]
-name = "molt_types_method_init"
-path = "crate::builtins::types::concrete_types::molt_types_method_init"
-
-[[runtime_callable]]
-name = "molt_types_method_new"
-path = "crate::builtins::types::concrete_types::molt_types_method_new"
 
 [[runtime_callable]]
 name = "molt_types_new_class"
