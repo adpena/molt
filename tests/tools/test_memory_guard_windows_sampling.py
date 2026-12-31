@@ -586,14 +586,17 @@ def test_a_child_that_runs_in_its_parents_memory_is_counted_once() -> None:
     libc = ctypes.CDLL(None, use_errno=True)
     stack = ctypes.create_string_buffer(1 << 16)
     top = ctypes.c_void_p(ctypes.addressof(stack) + len(stack))
-    entry = ctypes.cast(libc.pause, ctypes.c_void_p)
-    child = libc.clone(entry, top, clone_vm | signal.SIGCHLD, None)
+    # The child waits on a semaphore in the memory that both share.
+    gate = ctypes.create_string_buffer(64)
+    assert libc.sem_init(gate, 0, 0) == 0
+    entry = ctypes.cast(libc.sem_wait, ctypes.c_void_p)
+    child = libc.clone(entry, top, clone_vm | signal.SIGCHLD, gate)
     assert child > 0, os.strerror(ctypes.get_errno())
     try:
         raw = process_model._linux_stat_fields(child)
         samples = process_model.sample_processes_linux_proc()
     finally:
-        os.kill(child, signal.SIGKILL)
+        libc.sem_post(gate)
         os.waitpid(child, 0)
     assert raw is not None and int(raw[21]) > 0, "the kernel shows the memory twice"
     assert samples[child].rss_kb == 0
