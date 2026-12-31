@@ -260,6 +260,7 @@ impl Solver<'_> {
             + self.globals_named.bytes()
             + self.star_targets.bytes()
             + self.broadcasts.bytes()
+            + self.namespaces.bytes()
             + self.arguments.capacity() * size_of::<Argument>()
             + self.cycle_tried.capacity() * 9
             + self.call_sites.bytes()

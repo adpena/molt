@@ -35,6 +35,7 @@ enum Maker {
     Prepared(u32),
     Written(u32),
     GlobalWrite(u32),
+    NamespaceWrite(u32),
     ImportSlot(super::import_calls::ImportCursor, u32),
 }
 
@@ -151,6 +152,7 @@ impl Keys<'_, '_> {
             Kind::Names if object == solver.registry => 1,
             Kind::Names if object == solver.every_globals => 2,
             Kind::Names if object == solver.every_locals => 3,
+            Kind::Names if solver.namespaces.stands(object) => 4,
             Kind::Names if b != NONE => mix(&(self.frame(a), self.object(b))),
             Kind::Names => self.frame(a),
             Kind::Super => {
@@ -204,6 +206,7 @@ impl Keys<'_, '_> {
             Maker::Prepared(class) => mix(&(8u8, self.object(class))),
             Maker::Written(name) => mix(&(9u8, self.solver.names.spelling(name))),
             Maker::GlobalWrite(name) => mix(&(10u8, self.solver.names.spelling(name))),
+            Maker::NamespaceWrite(name) => mix(&(12u8, self.solver.names.spelling(name))),
             Maker::ImportSlot(cursor, index) => {
                 let call = self.solver.import_calls.call(cursor);
                 mix(&(
@@ -356,6 +359,12 @@ impl Solver<'_> {
                 .sources
                 .iter()
                 .map(|(&name, &value)| (value, Maker::GlobalWrite(name))),
+        );
+        makers.extend(
+            self.namespaces
+                .writes
+                .iter()
+                .map(|(&name, &value)| (value, Maker::NamespaceWrite(name))),
         );
         makers.extend(
             self.local_writes

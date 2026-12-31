@@ -22,6 +22,43 @@ impl GlobalWrites {
     }
 }
 
+/// One namespace stands for the `__dict__` of any object that unseen code
+/// holds. Its cell of a name reads that name in each of them, and a store
+/// through it reaches each cell of the name. So a site with an open operand
+/// visits a name once, and not once for each namespace.
+#[derive(Default)]
+pub(super) struct Namespaces {
+    every: u32,
+    members: IntSet<u32>,
+    owners: Vec<u32>,
+    /// The cells of the members, by name.
+    cells: Registrations,
+    /// One write location per name, apart from what the readers see.
+    pub(super) writes:
+        indexmap::IndexMap<u32, u32, std::hash::BuildHasherDefault<crate::flow::IntHasher>>,
+    /// Modules that show the stores which every module gets. One is enough
+    /// for those, and a module that publishes names shows its own.
+    witnesses: Vec<u32>,
+    /// Modules whose names a private star import copies.
+    exporters: Vec<u32>,
+    annotated: bool,
+}
+
+impl Namespaces {
+    pub(super) fn bytes(&self) -> usize {
+        // Payload capacities only, as for the global writes.
+        self.cells.bytes()
+            + self.members.capacity() * (size_of::<u32>() + 1)
+            + self.writes.capacity() * size_of::<(u32, u32)>()
+            + (self.owners.capacity() + self.witnesses.capacity() + self.exporters.capacity())
+                * size_of::<u32>()
+    }
+
+    pub(super) fn stands(&self, object: u32) -> bool {
+        object == self.every
+    }
+}
+
 enum Publisher {
     Builtins,
     System,
@@ -116,6 +153,113 @@ pub(super) enum GlobalStore {
 }
 
 impl Solver<'_> {
+    /// Its cells are open and unseen code reads them, like each cell that
+    /// it stands for. A value stored through it escapes.
+    pub(super) fn open_namespaces(&mut self) {
+        let every = self.object(Kind::Names, NONE, NONE);
+        self.namespaces.every = every;
+        self.cells_held[every as usize] = true;
+    }
+
+    /// The view that stands for each namespace of a held object.
+    pub(super) fn any_namespace(&mut self) -> u32 {
+        self.unique(Kind::Space, self.namespaces.every, NONE)
+    }
+
+    /// Is this the namespace of one object, or a native method bound to it?
+    /// The registry and the names of any frame have rules of their own, and
+    /// the cells of a container are its entries.
+    fn of_one_object(&self, kind: Kind, a: u32, b: u32) -> bool {
+        match kind {
+            Kind::Space => match self.kind[a as usize] {
+                Kind::Names => self.a[a as usize] != NONE,
+                Kind::Space | Kind::Container => false,
+                _ => true,
+            },
+            Kind::Native => b != NONE && self.namespace(b),
+            _ => false,
+        }
+    }
+
+    pub(super) fn namespace(&self, object: u32) -> bool {
+        let (high, bit) = sets::singleton(object);
+        self.operand_masks[high as usize].namespaces & bit != 0
+    }
+
+    /// Unseen code holds a view of the namespace of `object`.
+    pub(super) fn join_namespaces(&mut self, object: u32) {
+        if self.kind[object as usize] == Kind::Bound {
+            // A bound method and its function share one namespace.
+            self.join_namespaces(self.a[object as usize]);
+        }
+        if !self.namespaces.members.insert(object) {
+            return;
+        }
+        self.namespaces.owners.push(object);
+        if self.namespaces.annotated {
+            self.annotate(object);
+        }
+        for (name, cell) in self.cell_values(object) {
+            self.join_cell(name, cell);
+        }
+        if self.kind[object as usize] == Kind::Module {
+            if self.namespaces.witnesses.is_empty() || self.publisher(object).is_some() {
+                self.namespaces.witnesses.push(object);
+                for (name, _) in self.cell_values(self.namespaces.every) {
+                    self.cell(object, name);
+                }
+            }
+            let mut targets = self.star_targets.cursor(self.a[object as usize]);
+            while let Some((_, target)) = targets.next(&self.star_targets) {
+                self.export_namespace(object, target);
+            }
+        }
+    }
+
+    fn join_cell(&mut self, name: u32, cell: u32) {
+        let every = self.cell(self.namespaces.every, name);
+        self.edge(cell, every, LOAD);
+        self.namespaces.cells.push(name, cell);
+        if let Some(&writes) = self.namespaces.writes.get(&name) {
+            self.edge(writes, self.store_target(cell), STORE);
+        }
+    }
+
+    /// A star import copies the names that a module has. So a store through
+    /// any namespace needs a cell in a module that such an import reads.
+    fn export_namespace(&mut self, object: u32, target: u32) {
+        if target == self.every_globals
+            || !self.namespaces.members.contains(&object)
+            || self.namespaces.exporters.contains(&object)
+        {
+            return;
+        }
+        self.namespaces.exporters.push(object);
+        for index in 0..self.namespaces.writes.len() {
+            let (&name, _) = self.namespaces.writes.get_index(index).unwrap();
+            self.cell(object, name);
+        }
+    }
+
+    /// A cell that nobody asked for has no reader. It gets this edge when a
+    /// later read creates it.
+    fn write_namespaces(&mut self, name: u32, src: u32) {
+        if let Some(&writes) = self.namespaces.writes.get(&name) {
+            self.edge(src, writes, STORE);
+            return;
+        }
+        let writes = self.value();
+        self.namespaces.writes.insert(name, writes);
+        self.edge(src, writes, STORE);
+        let mut cursor = self.namespaces.cells.cursor(name);
+        while let Some((_, cell)) = cursor.next(&self.namespaces.cells) {
+            self.edge(writes, self.store_target(cell), STORE);
+        }
+        for index in 0..self.namespaces.exporters.len() {
+            self.cell(self.namespaces.exporters[index], name);
+        }
+    }
+
     pub(super) fn project_store(&mut self, name: u32, store: GlobalStore) {
         let mut cursor = self.globals_named.by_name.cursor(name);
         while let Some((i, cell)) = cursor.next(&self.globals_named.by_name) {
@@ -135,7 +279,8 @@ impl Solver<'_> {
         let next = self.kind.len();
         self.operand_masks
             .resize(next / 64 + 1, transfer::OperandMask::default());
-        self.operand_masks[next / 64].register(next, kind, b);
+        let namespace = self.of_one_object(kind, a, b);
+        self.operand_masks[next / 64].register(next, kind, b, namespace);
         self.kind.push(kind);
         self.sorts.push(UNSORTED);
         self.a.push(a);
@@ -214,6 +359,14 @@ impl Solver<'_> {
             let mut cursor = self.star_targets.cursor(module);
             while let Some((_, target)) = cursor.next(&self.star_targets) {
                 self.star(value, name, target);
+            }
+        }
+        if self.namespaces.members.contains(&object) {
+            self.join_cell(name, value);
+        }
+        if self.namespaces.stands(object) {
+            for index in 0..self.namespaces.witnesses.len() {
+                self.cell(self.namespaces.witnesses[index], name);
             }
         }
         value
@@ -340,6 +493,14 @@ impl Solver<'_> {
 
     /// A reader asks for the annotations of `object`.
     pub(super) fn annotate(&mut self, object: u32) {
+        if self.namespaces.stands(object) {
+            if !std::mem::replace(&mut self.namespaces.annotated, true) {
+                for index in 0..self.namespaces.owners.len() {
+                    self.annotate(self.namespaces.owners[index]);
+                }
+            }
+            return;
+        }
         let a = self.a[object as usize] as usize;
         let region = match self.kind[object as usize] {
             Kind::Module => self.modules[a].region + extent::MODULE_ANNOTATIONS,
@@ -386,6 +547,9 @@ impl Solver<'_> {
         }
         if owner == self.every_globals {
             self.broadcast(name, src);
+        }
+        if self.namespaces.stands(owner) {
+            self.write_namespaces(name, src);
         }
     }
 
@@ -456,6 +620,7 @@ impl Solver<'_> {
             self.observe_global_writes(object);
         }
         self.star_targets.push(self.a[object as usize], target);
+        self.export_namespace(object, target);
         for (name, value) in self.cell_values(object) {
             self.star(value, name, target);
         }
@@ -607,6 +772,59 @@ mod global_tests {
             }
         }
         assert!(images.windows(2).all(|pair| pair[0] == pair[1]));
+    }
+
+    /// The cell does not exist when the store runs, and the marker can come
+    /// after the namespace. Neither may lose the stored name.
+    #[test]
+    fn an_open_store_reaches_a_later_cell_of_another_held_namespace() {
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            for marker_first in [false, true] {
+                let mut sources = Program("");
+                let mut s = Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+                s.solve(&["__main__".into(), "bisect".into()]);
+                let owners: Vec<_> = s
+                    .modules
+                    .iter()
+                    .map(|m| m.object)
+                    .filter(|&o| o != s.builtins)
+                    .collect();
+                let spaces: Vec<_> = owners
+                    .iter()
+                    .map(|&owner| s.unique(Kind::Space, owner, NONE))
+                    .collect();
+                for &space in &spaces {
+                    s.give(space);
+                }
+                let name = s.names.id("stored_later");
+                let key = s.name_value(name);
+                let item = s.scalar(Scalar::Str("payload".into()));
+                let src = s.only(item);
+                let from = s.modules[0].frame;
+                let receiver = s.value();
+                s.watch(receiver, Constraint::SetItem { key, src, from });
+                if marker_first {
+                    s.open(receiver);
+                    s.settle();
+                }
+                s.add(receiver, spaces[0]);
+                s.settle();
+                s.open(receiver);
+                s.settle();
+                let other = s.cell(owners[1], name);
+                s.settle();
+                assert!(s.sets.contains(s.root(other), item));
+                let read = s.value();
+                let dst = Constraint::Item {
+                    key,
+                    dst: read,
+                    from,
+                };
+                s.watch(receiver, dst);
+                s.settle();
+                assert!(s.sets.contains(s.root(read), item));
+            }
+        }
     }
 
     #[test]
