@@ -566,7 +566,7 @@ discovery gets no new measurement.
 
 The Rust corpus entry takes one filesystem policy and ordered entry selectors
 on stdin with `--corpus`. It emits one JSON line per program, distinguishing
-partial and refused closures from failed checks and complete judgments.
+partial and refused closures from failed checks and verified closures.
 For each required stage, `not_examined` counts module occurrences that never
 entered it. Zero counts are omitted. A null map means no plan was available.
 Refused source leaves count as entering nothing. Stage counts use one occurrence
@@ -577,10 +577,10 @@ Unpublished programs remain in the selector total and have their own count,
 but contribute neither examined work nor refusal groups. A published selector
 without a plan counts as unknown. Source site counts remain independent. Reuse
 credits only the stages entered by that exact fragment. Only a
-complete closure with no diagnostics and no missing stage through image
-binding, sealing and judgment can contribute to `judged_complete`.
-The switch counts whole judged programs, currently zero because the route
-ends at verified fragments.
+complete closure with no diagnostics and no missing stage through fragment
+verification has the outcome `verified`. That is not a judgment. The image
+route reports the last stage that a program entered, and the reference run
+counts binding, sealing, publication, judgment and equal output from it.
 The frontend stop is after
 the first lift. Optimization also runs each admitted fragment through the
 module pipeline. Neither constitutes a linked differential result. Compiler
