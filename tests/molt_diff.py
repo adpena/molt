@@ -1,7 +1,9 @@
 import atexit
 import concurrent.futures
 import contextlib
+import functools
 import hashlib
+import importlib.util
 import io
 import json
 import math
@@ -48,6 +50,7 @@ from molt._host_capabilities_generated import (  # noqa: E402
     EXPLICIT_CAPABILITY_TIER,
 )
 from tools import (  # noqa: E402  (must follow the sys.path self-bootstrap above)
+    benchmark_applications,
     harness_memory_guard,
     keyed_results,
     memory_guard,
@@ -1152,6 +1155,41 @@ def _item_environment(
     return env, overrides
 
 
+@functools.cache
+def _application_inputs(
+    app: benchmark_applications.Application,
+) -> compat_backends.ProgramInputs:
+    """The sealed packages and data of one registered application."""
+    prepared = benchmark_applications.prepare_application(app, include_oracle=False)
+    payload = prepared.seal.payload_root
+    return compat_backends.ProgramInputs(
+        # The judge runs in its own directory, so the data path is absolute.
+        tuple(
+            str(payload / arg) if arg == app.data_path else arg
+            for arg in prepared.run_args
+        ),
+        tuple(str(payload / root) for root in prepared.python_roots),
+    )
+
+
+def _program_inputs(
+    file_path: str, metadata: test_policy.TestMetadata
+) -> compat_backends.ProgramInputs:
+    """Read the one owner of a program's arguments and packages."""
+    app = benchmark_applications.application_for_script(Path(file_path))
+    if app is not None:
+        if metadata.packages:
+            raise ValueError("the application registry owns this program's packages")
+        return _application_inputs(app)
+    roots = []
+    for name in metadata.packages:
+        spec = importlib.util.find_spec(name)
+        if spec is None or not spec.submodule_search_locations:
+            raise ValueError(f"package {name} is not installed")
+        roots += [str(Path(p).parent) for p in spec.submodule_search_locations]
+    return compat_backends.ProgramInputs(import_roots=tuple(dict.fromkeys(roots)))
+
+
 def _backend_execution_context(
     file_path: str,
     python_exe: PythonCommand,
@@ -1159,6 +1197,7 @@ def _backend_execution_context(
     target_python: str | TargetPythonVersion | None,
     *,
     metadata: test_policy.TestMetadata | None = None,
+    inputs: compat_backends.ProgramInputs = compat_backends.ProgramInputs(),
     budget: compat_backends.ItemBudget,
     compiler_frontend: compat_backends.CompilerFrontend | None = None,
 ) -> compat_backends.BackendExecutionContext:
@@ -1168,6 +1207,10 @@ def _backend_execution_context(
     if metadata is None:
         metadata = test_policy.parse_metadata(file_path)
     env, overrides = _item_environment(file_path, metadata)
+    if inputs.import_roots:
+        env["PYTHONPATH"] = overrides["PYTHONPATH"] = inputs.python_path(
+            env["PYTHONPATH"]
+        )
     oracle = _python_command_metadata(
         _resolve_python_command(python_exe, budget=budget), budget=budget
     )
@@ -1190,6 +1233,7 @@ def _backend_execution_context(
         build_profile=build_profile,
         declared_environment=tuple(sorted(overrides)),
         include_modules=metadata.include_modules,
+        args=inputs.args,
         capabilities=_diff_capabilities(env),
         environment=env,
         budget=budget,
@@ -1622,7 +1666,7 @@ def _judge_sample(files: Sequence[Path], size: int = 200) -> list[Path]:
         suite = (
             parts[2]
             if len(parts) > 3 and parts[:2] == ("tests", "differential")
-            else ""
+            else name  # A program named on its own is always in the sample.
         )
         groups.setdefault(suite, []).append(
             (hashlib.sha256(name.encode()).digest(), name, path)
@@ -2710,6 +2754,7 @@ def run_cpython(
     file_path,
     python_exe: PythonCommand,
     *,
+    inputs: compat_backends.ProgramInputs = compat_backends.ProgramInputs(),
     budget: compat_backends.ItemBudget | None = None,
 ) -> compat_backends.BackendResult:
     environment = os.environ.copy()
@@ -2737,6 +2782,7 @@ def run_cpython(
             python_exe=python_exe,
             cpython_tmp=lease.path,
             environment=environment,
+            inputs=inputs,
             budget=budget,
         ),
         environment=environment,
@@ -2753,6 +2799,7 @@ def _run_cpython_owned(
     python_exe,
     cpython_tmp: Path,
     environment: Mapping[str, str],
+    inputs: compat_backends.ProgramInputs,
     budget: compat_backends.ItemBudget,
 ) -> compat_backends.BackendResult:
     python_command = _resolve_python_command(python_exe, budget=budget)
@@ -2766,6 +2813,7 @@ def _run_cpython_owned(
     env["TEMP"] = str(cpython_tmp)
     env["TMP"] = str(cpython_tmp)
     env.update(_collect_env_overrides(file_path))
+    env["PYTHONPATH"] = inputs.python_path(env["PYTHONPATH"])
     diff_output_layout.enforce_child(env, repo_root=_repo_root())
     bootstrap = """
 def _molt_diff_execute_script():
@@ -2823,7 +2871,7 @@ _molt_diff_execute_script()
     result = _run_subprocess(
         # E3: declared roots are import inputs. Site startup must not run
         # their hooks and preload modules before the guest chooses its path.
-        [*python_command, "-S", "-c", bootstrap, file_path],
+        [*python_command, "-S", "-c", bootstrap, file_path, *inputs.args],
         env=env,
         timeout=timeout,
         deadline_clock=budget.clock,
@@ -3802,6 +3850,7 @@ def _replay_tir(
             "module_roots": context.environment.get("MOLT_MODULE_ROOTS", ""),
             "executable": context.environment["MOLT_SYS_EXECUTABLE"],
             "argv0": argv0,
+            "args": list(context.args),
         },
         (expected.returncode, len(out), len(err)),
         (corpus.policy.scope, corpus.policy.steps),
@@ -3917,6 +3966,8 @@ def _run_backend_for_diff(
                     backend, rows, guest, context, argv0
                 ),
             )
+        elif context.args:
+            raise ValueError("only the reference run gives a program its arguments")
         else:
             result = adapter.build_and_run(file_path, context=context)
     except compat_backends.ItemBudgetExpired as error:
@@ -4281,6 +4332,13 @@ def diff_test(
         expect_fail_reason = meta.expected_failure_reason
         record["expect_molt_fail"] = expect_molt_fail
         record["expected_failure_reason"] = expect_fail_reason
+        try:
+            inputs = _program_inputs(file_path, meta)
+        except (OSError, RuntimeError, ValueError) as error:
+            print(f"[UNCALIBRATED] {file_path} (no program inputs: {error})")
+            record["raw_status"] = record["resolved_status"] = "uncalibrated"
+            record["reason_tag"] = "infrastructure_error"
+            return
         python_version = _python_exe_version(python_exe, budget=item_budget)
         execution_context = _backend_execution_context(
             file_path,
@@ -4288,6 +4346,7 @@ def diff_test(
             build_profile,
             target_python,
             metadata=meta,
+            inputs=inputs,
             budget=item_budget,
             compiler_frontend=compiler_frontend,
         )
@@ -4330,7 +4389,7 @@ def diff_test(
         stderr_mode = "exact" if tir_reference is not None else meta.stderr_mode
 
         print(f"Testing {file_path} against {_python_command_display(python_exe)}...")
-        cpython = run_cpython(file_path, python_exe, budget=item_budget)
+        cpython = run_cpython(file_path, python_exe, inputs=inputs, budget=item_budget)
         cp_out, cp_err, cp_ret = (
             cpython.stdout or "",
             cpython.child_stderr or "",

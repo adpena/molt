@@ -20,6 +20,7 @@ from typing import Any, Literal, TypedDict
 
 import msgspec
 
+from molt.capability_policy import split_capability_tokens
 from tools.compat import backends
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -65,6 +66,7 @@ _EXIT = {Built: 0, Refused: 1, Failed: 2}
 
 
 class ImageRow(TypedDict):
+    args: list[str]
     reached: str
     error: str | None
     rows: dict[str, Any] | None
@@ -76,12 +78,14 @@ class ImageObservation:
     """What the image route did with one program."""
 
     reached: ImageStage
+    args: tuple[str, ...] = ()
     error: str | None = None
     rows: BuildReply | None = None
     executable: BuildReply | None = None
 
     def row(self) -> ImageRow:
         return {
+            "args": list(self.args),
             "reached": self.reached.value,
             "error": self.error,
             "rows": msgspec.to_builtins(self.rows),
@@ -114,7 +118,8 @@ class ToolchainKey:
         profile = backends.stdlib_profile_from_environment(environment)
         return cls(
             profile or DEFAULT_STDLIB_PROFILE,
-            capabilities,
+            # The order of the names selects nothing.
+            ",".join(sorted(set(split_capability_tokens(capabilities)))),
             environment.get("MOLT_CAPABILITY_TIER", ""),
         )
 
@@ -281,7 +286,11 @@ def _run_owned(
 
     def observed(stage: ImageStage, error: str | None = None) -> ImageObservation:
         return ImageObservation(
-            stage, error, replies.get("rows"), replies.get("executable")
+            stage,
+            context.args,
+            error,
+            replies.get("rows"),
+            replies.get("executable"),
         )
 
     def stop(
@@ -318,7 +327,7 @@ def _run_owned(
         return stop(f"two builds of one program differ: {shapes}", stage)
     executable = paths["executable"]
     result = backends._guarded_run(
-        [str(executable)],
+        [str(executable), *context.args],
         prefix="MOLT_DIFF",
         env=env,
         budget=context.budget,

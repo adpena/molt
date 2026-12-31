@@ -170,6 +170,10 @@ call writes the rows that the judge reads. The second links the guest that
 runs. Both reports must have the same shape. No Python stage lowers a program,
 and no other compiler builds the guest. This mode is native only.
 
+The selection includes the flagship programs. CPython, the guest and the judge
+get the same arguments and package directories, and the row records the
+arguments. The sample always keeps a program that the list names on its own.
+
 Each program has one typed `image` row in `item_results`. `reached` names the
 last stage that it entered: `none`, `admit`, `image_bind`, `seal`, `published`,
 `judged` or `equal`. The two compiler replies stay in the row unchanged, with

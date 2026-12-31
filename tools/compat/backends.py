@@ -683,6 +683,17 @@ class TirCorpus:
 
 
 @dataclass(frozen=True, slots=True)
+class ProgramInputs:
+    """What one program needs beside its source. Both sides get the same."""
+
+    args: tuple[str, ...] = ()
+    import_roots: tuple[str, ...] = ()
+
+    def python_path(self, declared: str) -> str:
+        return os.pathsep.join((declared, *self.import_roots))
+
+
+@dataclass(frozen=True, slots=True)
 class BackendExecutionContext:
     """One immutable compiler/runtime policy shared by every backend."""
 
@@ -695,6 +706,7 @@ class BackendExecutionContext:
     # Only declared guest changes travel across the local replay channel.
     declared_environment: tuple[str, ...] = field(default=(), kw_only=True)
     include_modules: tuple[str, ...] = field(default=(), kw_only=True)
+    args: tuple[str, ...] = field(default=(), kw_only=True)
     compiler_environment_root: Path | None = None
     reference: tuple[TirCorpus, Outputs] | None = None
     batch_build: (

@@ -8,3 +8,6 @@ tests/differential/overflow_scalar
 tests/differential/pyperformance
 tests/differential/stdlib
 tests/harness/corpus/basic/hello.py
+tests/runtime_compat/scripts/compat_django.py
+tests/runtime_compat/scripts/compat_flask.py
+tests/benchmarks/apps/sqlglot_pipeline.py
