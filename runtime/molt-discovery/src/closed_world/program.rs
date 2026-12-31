@@ -10,8 +10,6 @@ use std::sync::{Arc, OnceLock, Weak};
 
 use crate::closed_world::evaluated_text::TextMode;
 use molt_codegen_abi::RuntimeRoot;
-use num_traits::ToPrimitive;
-use ruff_python_ast::{Operator, UnaryOp};
 
 use crate::closed_world::premise::{PolicyReadLog, PolicyReads};
 use crate::closed_world::program_texts::{TextSite, text_sites};
@@ -24,7 +22,6 @@ use crate::closed_world::table::{ModuleTable, module_table_with_scopes, source_s
 use crate::closed_world::transfer::{ModuleEvaluation, UnitEntry, UnitPolicy, UnitPolicyInputs};
 use crate::module_names::ModuleFunction;
 use crate::tree::{Constant, Node, NodeId, Position, SourceKey, Tree};
-use crate::value::Scalar;
 use crate::{ParseRefusal, PythonString, TargetMinor, canonical, lower, parse_module, symtable};
 
 mod constants;
