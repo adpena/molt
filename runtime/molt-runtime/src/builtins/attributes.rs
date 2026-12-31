@@ -827,6 +827,12 @@ unsafe fn attr_lookup_ptr_default_inner(
                 {
                     return crate::NameId::Union.owned_bits(_py).ok_or(()).map(Some);
                 }
+                // CPython's `union_getattro` reads this one name on the class.
+                crate::NameId::DunderModule => {
+                    let minor = crate::object::ops_sys::runtime_target_minor(_py);
+                    let (_, module) = crate::builtins::classes::union_type_names(minor);
+                    return module.owned_bits(_py).ok_or(()).map(Some);
+                }
                 crate::NameId::DunderOrigin => {
                     let bits = builtin_classes(_py).union_type;
                     inc_ref_bits(_py, bits);
