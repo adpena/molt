@@ -69,7 +69,7 @@ from molt.llvm_toolchain import (
 from molt.capability_policy import expand_capabilities, split_capability_tokens
 from molt.compilation_target import TargetKind
 from molt.file_locks import is_lock_wait_timeout
-from molt.host_capacity import SHARED_JOBS_ENV
+from molt.host_capacity import SHARED_JOBS_ENV, shared_jobs
 from molt.cli.run_tier import (
     JIT_IMAGE_SUFFIX,
     jit_program_started,
@@ -1062,13 +1062,14 @@ def compiler_environment(
     """``env`` for a compiler child: inside the frontend's image, if it has one.
 
     It also names the jobs that share the host, so that the compiler sizes its
-    workers to its part. Only compiler launches take the projection. Guest runs keep ``env``: the
+    workers to its part: this suite's jobs, times the jobs that share the host
+    with the suite. Only compiler launches take the projection. Guest runs keep ``env``: the
     runtime reads ``PYTHONDONTWRITEBYTECODE`` into ``sys.flags``, and the
     CPython oracle never sees the image either.
     """
     env = dict(env)
     if _suite_jobs > 1:
-        env[SHARED_JOBS_ENV] = str(_suite_jobs)
+        env[SHARED_JOBS_ENV] = str(shared_jobs() * _suite_jobs)
     root = context.compiler_environment_root
     if root is None:
         return env

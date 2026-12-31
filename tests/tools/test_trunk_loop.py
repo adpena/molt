@@ -676,8 +676,22 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
         "gates": gate_records([producer, *tests]),
         "gate_resources": [{"build_growth_bytes": size} for size in (30, 70, 40)],
     }
-    # One slot reports the same concurrent writes in overlapping gate windows.
+    # Cargo gates run one after another.
     assert trunk_loop.FarmDemand.selected(["landing"], mixed).backing_bytes(host) == 70
+    # A comparison and two of the pytest sessions write at once.
+    from tools.molt_dev_policy import LandingMode, changed_differential_gate
+
+    sessions = [
+        SelectedGate(("pytest", name), ("python", "cargo"), pytest=True)
+        for name in ("one", "two", "three")
+    ]
+    compared = changed_differential_gate(["a.py"], LandingMode.PRESUBMIT)
+    batch = {
+        "gates": gate_records([compared, *sessions]),
+        "gate_resources": [{"build_growth_bytes": size} for size in (30, 70, 40, 5)],
+        "sessions": 2,
+    }
+    assert trunk_loop.FarmDemand.selected(["landing"], batch).backing_bytes(host) == 140
     assert 0 < demand.backing_bytes(host) < 25 * 1024**3
     light = trunk_loop._acquire_worker_slot(
         tmp_path,

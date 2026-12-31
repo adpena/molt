@@ -37,6 +37,9 @@
 #                                 "cgroup" is the kernel (Linux, a systemd user
 #                                 manager with the memory controller). Worker
 #                                 preflight refuses a host that differs.
+#   batch_cpus  (int, optional)   The CPUs that one batch of a landing's try
+#                                 takes. Absent: half of the host's CPUs, and
+#                                 no comparison shares its batch.
 #   shell       (str, optional)   "bash" (default), "sh", or "powershell".
 #                                 Picks the remote command shape and
 #                                 path separators.
@@ -200,5 +203,7 @@ gate_purposes = ["precheck", "exec", "measurement"]
 # Owner, 2026-12-22 and 2026-12-23: four thin slots. 2026-12-30: 80 GiB guest.
 max_workers = 4
 memory_enforcement = "guard"
+# Owner, 2026-12-30: one batch of a landing try may take 7 of the 12 CPUs.
+batch_cpus = 7
 slot_image_bytes = 48_000_000_000
 proof_build_gb = 20

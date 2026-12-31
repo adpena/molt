@@ -119,6 +119,7 @@ def execute_commands[CommandT: ReceiptCommand](
     _pytest_memory_floor: Callable[[CommandT], int] = lambda _command: 0,
     _pytest_requested_workers: Callable[[CommandT], int | None] = lambda _command: None,
     _command_memory_bytes: Callable[[CommandT], int] | None = None,
+    _command_cpus: Callable[[CommandT], int] = lambda _command: 0,
 ) -> int:
     if not isinstance(failure_policy, FailurePolicy):
         raise ValueError("receipt execution requires a typed failure policy")
@@ -166,7 +167,12 @@ def execute_commands[CommandT: ReceiptCommand](
             if granted_cpus is not None
             else host_capacity.execution_cpu_count()
         )
-    available_cpus = cpu_budget
+    # The CPUs of each gate that is no pytest session.
+    fixed_cpus = {
+        command.id: _command_cpus(command)
+        for command in command_list
+        if command.id not in pytest_ids
+    }
     allocations: dict[str, CommandAllocation] = {}
     records_by_id: dict[str, dict[str, Any]] = {}
     requested_toolchains = tuple(
@@ -250,6 +256,21 @@ def execute_commands[CommandT: ReceiptCommand](
             )
     active_by_resource = {name: 0 for name in resource_limits}
     active: dict[Future[dict[str, Any]], CommandT] = {}
+
+    def reserved_cpus() -> int:
+        """What the unfinished gates that are no sessions keep from the sessions.
+
+        One place stays for a session, so at most the widest others count.
+        """
+        live = pending_ids | {command.id for command in active.values()}
+        widths = sorted(
+            (cpus for name, cpus in fixed_cpus.items() if name in live), reverse=True
+        )
+        kept = sum(widths[: plan.executor_max_workers - 1])
+        return min(kept, max(0, cpu_budget - 1))
+
+    reserved = reserved_cpus()
+    available_cpus = cpu_budget - reserved
     cancel_event = threading.Event()
     custody_errors: list[Exception] = []
     failed = False
@@ -648,6 +669,10 @@ def execute_commands[CommandT: ReceiptCommand](
                             stop_all(
                                 f"{command.id}: {record.get('failure_reason') or 'unclassified command failure'}"
                             )
+                    # A finished gate's CPUs go to the sessions that start later.
+                    kept = reserved_cpus()
+                    available_cpus += reserved - kept
+                    reserved = kept
                     receipt["status"] = "failure" if failed else "running"
                     refresh_receipt()
         except BaseException as interruption:
