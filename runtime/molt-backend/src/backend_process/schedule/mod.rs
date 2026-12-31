@@ -733,6 +733,10 @@ fn build(
     };
     let image = image_request(request, &roots, python, &toolchain.sdk, output)
         .map_err(|error| BuildReply::failed(Stage::Sources, error))?;
+    // The compiled bodies go where the request says, not where its caller's
+    // environment does. The next program takes those of the library.
+    let store = (BackendEnv::MOLT_CACHE, image.store.clone());
+    resources.environment = Arc::new(resources.environment.with([store]));
     let mut chosen = None;
     let mut refused = None;
     let mut choose = |reached: &BTreeSet<RuntimeFn>| {
