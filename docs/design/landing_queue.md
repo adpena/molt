@@ -196,7 +196,7 @@ records that time as wait. On a `cgroup` host the try passes it. A second try ca
 an older development run it waits for the first try and then for that run.
 
 The place has the bound its try has: what is left of the run budget and of the
-one wait bound, 16,200 s at most. Each part of it is stopped by its writer. The
+one wait bound, 19,800 s at most. Each part of it is stopped by its writer. The
 landing's clock ends the arms and closes the place. After a `kill -9` of the
 landing, the farm session ends with its input, and this host's ticket with its
 lock. A farm run goes on alone. The controller sent the seconds that were
@@ -414,10 +414,11 @@ lever, and it is not built.
 
 `molt-gate` has 24 GiB. A shared batch does not fit there, so nothing changes.
 
-The batch asks for its exact size, and **it never waits for it**. A lease keeps
-its width for life, so a narrow start is no choice, and a wait can cost more
-than the join saves (272 s in the model). Behind the base arm the wait on paper
-is up to 330 s. Behind the bootstrap file of a second try it is about 1,700 s
+The batch asks for its exact size, and **it never waits for it**. That size is
+also its declared floor: its members run at once, so the floor of one member
+says nothing about the batch. A lease keeps its width for life, so a narrow
+start is no choice, and a wait can cost more than the join saves (272 s in the
+model). Behind the base arm the wait on paper is up to 330 s. Behind the bootstrap file of a second try it is about 1,700 s
 (12,000 worker-seconds on 7 CPUs). So the admission decides at the batch's turn.
 If the full width is free, the batch starts. If its first attempt gets no lease,
 the joined gates run in the serial order, which can start narrower. That attempt
@@ -479,9 +480,8 @@ not a landing try. The run's record carries the value beside the host's
 snapshot, so placement and the worker read one fact.
 
 **A gate that its class can never hold (2026-12-30, HF-1602).** A class is a
-fixed part of the host. A gate's least demand (its CPUs, and the larger of its
-declared share and its measured peak with margin) can be more than the whole
-class. No wait helps such a gate. Until HF-1602 the first one ended the run: at
+fixed part of the host. A gate's declared least demand can be more than the
+whole class. No wait helps such a gate. Until HF-1602 the first one ended the run: at
 b59fcaec93 the x86 run stopped after 8,853 s, and no gate got a verdict.
 
 The executor compares every heavy batch with the class once, before the first
@@ -494,14 +494,114 @@ What happens next depends on the run:
 | Try, or any other run that takes a share | stops the run before its first heavy gate. The landing is refused. |
 | Landing on the integration slot | takes no share, so no class bounds it |
 
-A later gate can read the build of an earlier one: the backend prebuild, or an
-earlier gate of the same rule. If such a producer cannot fit, a post-submit run
-stops too, with the same message, because its readers cannot run. A pytest
-session on the shared target waits for every earlier build. That is an order
-between writers, so it makes no producer.
+Later gates read the backend prebuild. If it cannot fit and a selected gate
+reads it, a post-submit run stops too, with the same message. No other build has
+declared readers. The order of a rule's gates, and the order on a shared target,
+are orders between writers, so they stop nothing. One rule has a reader that is
+not declared: the second gate of `runtime-wasm-signatures` compares the pair that
+its first gate builds. If the first gate does not run, the second fails by name.
 
-The gate is recorded as not run (`NotRun`: the gate, its floor and its class in
-bytes, and the farm host). Not run is never a pass:
+**A measured peak never bars a gate (slice 2).** A recorded peak is a fact of the
+gate and of the grant that it ran with. The backend sizes its work to its grant,
+so a peak from a larger grant does not say what the gate needs in the class. It
+also kept the gate out of the class, so no run could ever correct it. One
+function (`_gate_work_demand`) therefore caps the measured floor (peak and 25 %)
+at the class: such a gate asks for the whole class and runs alone with it. A
+declared floor is not capped, so `NeverFits` means only a declared size above
+the class. No other admission value changes: only a floor above the class moves,
+and no such gate could start before. Dropping the larger record instead would
+lower floors that the class can meet: the changed-crate gate peaked at 10.5 GB
+with 22.0 GB, and its floor would fall from 13.1 GB to the declared 8.6 GB. The
+peak of a run that failed by itself counts as before. A killed run counts for
+nothing.
+
+The same cap holds for a try on the whole host. Total memory less the reserve is
+never all free on an idle host (molt-gate: 23.7 GB, and no grant above 22.4 GB).
+So a demand for the whole class waits for every peer and then starts with what
+the live sample leaves (`host_capacity.admit`, HF-1455). It never starts below
+its declared floor, which the demand carries (`Demand.declared_floor_bytes`):
+
+| Gate | Declared floor |
+| --- | --- |
+| Cargo | 8 GiB for the whole tree, whatever its CPU count |
+| Differential | 14 GiB, one compiler tree |
+| Pytest | one worker at its declared size (at least 1 GiB), 8 GiB if it builds, or the grant of an exact replay |
+| Any other | 1 GiB |
+
+Owner, 2026-12-30: "Yes" to "May a gate whose measured floor is above its class
+start with the whole class instead?" The bound of that question: never below its
+declared floor (14 GiB differential, 8 GiB Cargo). The memory caps, the guard
+values, the 8 GiB reserve and the 25 % margin do not change. The answer covers
+that rule only.
+
+The placement and the worker's entry check use the same two sizes, but compare
+them with the whole host, also for post-submit. So entry asks for all that the
+largest gate asks for (15,096,456,971 bytes for the regex gate), and only the
+gate's own lease uses the lower start. That is on purpose. The class already has
+the part of a landing taken out, and a landing's lease would count against it once
+more. With the class at entry, a post-submit would wait for a landing that it can
+run beside. A demand that names no declared floor starts with nothing less than it
+asks for.
+
+**A memory stop measures the class.** After a stop, the gate runs once more, alone
+with one worker and the whole class. A first stop is final only if the gate
+already ran that way: a pytest session alone with 12 workers can still pass with
+one. A gate that has only one job has no narrower run. At b59fcaec93 the LLVM
+differential (gate 130) was alone both times, and it was stopped at
+15,188,602,880 and at 15,119,917,056 bytes.
+
+| Run | The final memory stop of a gate that is alone |
+| --- | --- |
+| Post-submit, and the gate has a recorded pass on this host whose peak is within the grant | red. The gate fitted before, so the product grew. |
+| Post-submit, and it has none | not run, with the bytes at the stop, the grant and the class. The run is `unproven`. |
+| Try | refuses the landing |
+
+A try has the whole host, so its stop speaks about the candidate. The post-submit
+class is the host less a reserve that the owner holds. Whether a gate that never
+passed there fits in that part is a fact about the reserve. After one measured
+stop it goes to the owner with the number. HF-1602 owns that state and its
+closing test.
+
+A pass is a fact about one command on one host (`passed_peaks`). It is the least
+whole-tree peak of every kept receipt, the later batches of a run included. It
+sizes nothing. The farm run gets it in its request (`gate_passes`), and the
+controller's own share reads its own receipts. If the last receipt with a pass is
+retired, a stop is `unproven` again. The key is the gate's declared command.
+Post-submit adds options to some pytest commands to record their inputs, and their
+context differs in each run, so the key leaves them out (`without_observation`). A
+gate whose command names a commit does different work for each commit, so it
+matches only a run of that same command. A receipt that cannot be read is named in
+the output of the run.
+
+The red verdict names the whole gate (`GateMemoryStop`), even when another gate
+has failing tests. Only a pass of the same gate on the same cell repairs it, and a
+pytest or differential gate needs at least one passing case.
+
+A differential has a guard of its own inside the grant, with a slightly lower
+limit. Post-submit reads its stop as the same memory stop only if each backend
+result of each failed program that is no pass is that guard's typed stop
+(`rss_limit_exceeded`). A wrong answer on native beside a memory stop on WASM, a
+failed allocation, and a program that prints the guard's words all stay red.
+
+A landing that runs the gate still refuses on a stop. Two cases do not refuse a
+landing. A gate can grow and still fit the whole host but not the class. A
+landing can also not select the gate. Post-submit then goes red if the gate ever
+passed in the class.
+
+**Expected first run of the regex differential in the class.** Its only x86 peak
+is 15,519,776,768 bytes with a grant of 22,032,249,856. The class is
+15,096,456,971, so the same peak is 423,319,797 bytes too high. The backend does
+not shrink enough to rely on. It admits a batch worker while the expected peaks
+fit in the grant less the backend's own memory. The first expected peak is
+512 MiB. A grant of 22.0 GB has room for 41 such workers and one of 15.1 GB for
+28, less two for each GiB that the build itself holds. Both can be above the 24
+CPUs, so the number of workers can be the same. The main backend process does not
+shrink. The expected result is a memory stop. If the gate is not stopped, it is
+red: in the measured run three of its four programs failed by themselves
+(a build timeout after 602 s and two mismatches; HF-1350 and HF-1336 are open).
+
+The gate is recorded as not run (`NotRun`: the gate, its floor or its grant, its
+class and its stop in bytes, and the farm host). Not run is never a pass:
 
 | Record | Every gate that ran passed | A gate failed |
 | --- | --- | --- |
@@ -516,10 +616,11 @@ post-submit run only. A landing prints the gate, its floor and its class.
 
 The same tip gets the same answer, so it does not run again. The verdict in the
 evidence store is the key: its commit, its `last_green` (which selects the
-gates) and, for each gate of `not_run`, the floor and the class. Before a run,
-the queue reads each floor from the demand history and each class from one host
-probe (`trunk_landing.postsubmit_fit`). If one of them changed, or cannot be
-read, main runs again. A lost farm or any other stop leaves `not_run` empty and
+gates) and, for each gate of `not_run`, the class and the floor or the measured
+stop. Before a run, the queue reads each floor from the demand history and each
+class from one host probe (`trunk_landing.postsubmit_fit`). If one of them
+changed, or cannot be read, main runs again. A stop with less than the whole
+class free is not final, so main runs again after it too. A lost farm or any other stop leaves `not_run` empty and
 keeps its retry. On 2026-12-30 the tip 2a48f9991e ran twice.
 
 **Native corpus (2026-12-16).** The full corpus is a separate keyed action.
@@ -751,7 +852,15 @@ commit, gate and execution cell. A missing observation requires execution.
 #### Wait and run
 
 On 2026-12-30 the owner approved this rule: a landing's wait for a busy
-farm host does not count against its 5,400 s budget. The value stays.
+farm host does not count against its run budget. The value stayed at 5,400 s.
+
+Later on 2026-12-30 the owner approved a run budget of 9,000 s. The question:
+"May a landing try run up to 9,000 seconds instead of 5,400?" The answer: "Yes
+but it still shouldn't take that long and some things can be landed directly
+and proactively". A compiler batch of nine lanes was modelled at 5,300 to
+6,600 s, and its first part was refused at 5,400 s. The value is room, not a
+target. A try over 5,400 s is a defect: its report names the gates that took
+the time. No memory cap, guard value, floor, margin or class changed.
 `TryRunClock` (`tools/molt_dev_try_run.py`) owns the whole try, its base
 replay included. A try is in one phase.
 
@@ -778,7 +887,7 @@ on the same merge writes `.failed.json` beside it. Main moves when the
 approval is used or withdrawn, so nothing cites the file again, and the
 receipt store's 30-day limit removes it.
 
-One attempt can last 10,800 s of wait plus 5,400 s of run, 16,200 s in all,
+One attempt can last 10,800 s of wait plus 9,000 s of run, 19,800 s in all,
 and the static gates before them. Only an attempt that holds the lock for its
 whole try keeps other landings out that long (see "Parallel tries"). The
 10,800 s is the worker queue's existing limit (`WORKER_SLOT_WAIT_S`), not a
@@ -942,7 +1051,7 @@ quoted JSON object. Record the owner's verbatim `quote`, ISO `date`, named
 `change`, full pre-approval `source` SHA, `reason` and explicit pytest node IDs in `tests`,
 including the `defect` node ID. An integrator or worker cannot grant this.
 Only `budget` qualifies. The ordinary farm comparison must have reached
-its 5,400-second run budget. A try that ended while it waited does not
+its 9,000-second run budget. A try that ended while it waited does not
 qualify. The forced receipt cites the digest of that
 failed receipt for this tree and base. Publish the ruling before the attempt.
 The tested commit must be the exact clean merge of that source and this
@@ -1086,7 +1195,7 @@ eight strides of the sorted base node IDs. Seven known build cases then
 fall into groups of at most two. The strides divide the open nodes. Each
 stride closes under its own guard. Every attempt recollects the base, and
 every executed stride checks the digest of what it runs. All strides must
-report before comparison. The 5,400 second run budget applies to each attempt.
+report before comparison. The 9,000 second run budget applies to each attempt.
 Build one selection for both sides. The base replays the candidate's
 commands. An edited test file stands whole unless the dependency graph
 names single tests of it. The graph does so only when the change is the
@@ -1198,6 +1307,36 @@ The replacement must pass on the original command and execution cell.
 The comparison prints each accepted absence. A renamed pass never counts
 as a repaired failure.
 
+A gate that runs to its end and fails leaves an identity that both arms can
+state, or a typed reason why it cannot (`Unobserved`, 2026-12-30). The
+undecided message prints each such gate with its reason. A gate that a guard
+stops, or that is cancelled, leaves neither. The message then says "no reason
+recorded", and the landing stays undecided. Landing 215 was undecided because one file did
+not collect on main or on the candidate, and neither arm recorded anything.
+
+The identity of a collection failure is the file that did not collect, or the
+class of one. pytest's own JUnit record names it; nothing reads its text.
+
+- Both arms run with `--continue-on-collection-errors`. So one broken file
+  does not hide the results of the other files of its gate. The two arms compare
+  those files as before.
+- The candidate may keep the failure of a file only if the base has it too. A
+  candidate that adds one is refused.
+- The tests of that file neither passed nor were lost, because none ran.
+- The failure ends when the candidate reports a result of the file, or when the
+  file is gone from the candidate's tree. The receipt records a deletion.
+  A file that does not collect has no passing test on the base, so no pass
+  leaves main when it is deleted. A deletion therefore needs no `Retires:` row.
+  A single red test still needs its row, because it could pass elsewhere in its
+  history. If the file collects but one of its tests fails, that failure is new and refuses.
+- A command that names one test of a broken file (`F::test`) makes pytest stop
+  before every other test. The collection finds that file first, and both the
+  second collection and the run then name the file whole.
+
+A base with such a file runs its replay even when no test is open, because
+only a run states the failure. Post-submit keeps its earlier behaviour: a gate
+whose tests do not collect is reported and skipped.
+
 A closed base differential run names each program that did not match
 (2026-12-23). The record holds one failure per red program and the
 programs that passed, as a `cargo test` record does. A candidate lands when
@@ -1223,15 +1362,11 @@ also treats an exceeded deadline as a failed test. Molt uses its own
 differential records and imports no external code.
 
 A postsubmit gate that exceeds its own process or process-tree RSS grant
-runs alone once under a fresh grant. The replay requests the declared
-one-worker minimum plus headroom up to the earlier grant. A sampled
-overshoot cannot raise the minimum past the class ceiling. If the guard confirms the same
-resource stop and clean closure on both attempts, postsubmit records both
-peaks against the whole gate and continues the other gates. Failing tests
-from another gate cannot replace this obligation. A repair must pass the
-same gate on the same cell. A test gate must report a passing case.
-An exit code alone, a cancelled run, an unresolved cleanup or a missing
-replay supplies no such evidence. A candidate memory stop never qualifies.
+beside other gates runs alone once, with the whole class. A stop there, with
+clean closure, is no failure of main: the gate is recorded as not run ("A memory
+stop measures the class", HF-1602), and the other gates continue. An exit code
+alone, a cancelled run or an unresolved cleanup supplies no such measurement and
+stops the run. A candidate memory stop never qualifies.
 
 The pre-push check validates the exact base, both failure lists and their
 recorded relation in a `passed-on-red` receipt. Even a full repair of this selection cannot
@@ -2222,7 +2357,7 @@ Steps:
    readers form a try-run cohort with the rule's own envelope and selector,
    and the rest stays with the batch, which runs both.
 7. **Run** through `precheck_landing(..., budget=FAST_LANDING_BUDGET)`, and
-   fail unless the result is `complete`: static gates first, then the try run under a 90 min
+   fail unless the result is `complete`: static gates first, then the try run under a 150 min
    ceiling (`FAST_LANDING_BUDGET` in `molt_dev_policy`, beside
    `PRECHECK_BUDGET`; the default `budget=None` keeps meaning the policy's
    900 s). Any refusal (budget or disk capacity) or failure stops the landing;
@@ -2281,7 +2416,7 @@ Lane retirement after a fast landing stays the integrator's `lane retire
 <slug>` (the lane is landed by ancestry); `land --fast` prints the command.
 
 Goal (not an acceptance gate): a tools-only lane in minutes and a runtime
-or frontend lane well under the 90 min ceiling on a warm target. The proof
+or frontend lane well under the 150 min ceiling on a warm target. The proof
 measures three recent lanes against their retained precheck receipts. The
 receipt's evidence is censored (the budget cut the cohort at 599 s), so the
 numbers come from the measurement, not from it. A miss is reported with its

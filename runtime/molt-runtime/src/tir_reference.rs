@@ -3308,6 +3308,32 @@ fn boxed_loop_exit_preserves_pending_exception() {
     });
 }
 
+#[test]
+fn replay_arguments_belong_to_one_program() {
+    use molt_passes::tir::ReplayInputs;
+    let mut request = serde_json::json!({
+        "environment": {}, "grants": "", "module_roots": "",
+        "executable": "molt", "argv0": "guest.py",
+        "args": ["", "two words", "π", "1"]
+    });
+    for expected in [
+        &["guest.py", "", "two words", "π", "1"][..],
+        &["guest.py"][..],
+    ] {
+        let inputs: ReplayInputs = serde_json::from_value(request.clone()).unwrap();
+        RuntimeTestTransaction::with_program_inputs(&inputs, |py| {
+            crate::object::ops_sys::with_process_argv(py, |args| {
+                assert!(
+                    args.iter()
+                        .map(Vec::as_slice)
+                        .eq(expected.iter().map(|s| s.as_bytes()))
+                );
+            });
+        });
+        request.as_object_mut().unwrap().remove("args");
+    }
+}
+
 // HF-204 (95ef454b96). The existing firing fixture cannot tell whether a
 // retained length observes a mutation through a second SSA handle.
 #[cfg_attr(not(unix), test)]

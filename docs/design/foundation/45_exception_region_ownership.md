@@ -208,8 +208,32 @@ its empty retirement precedes the final class-identity tail. The ABI assertion
 remains fail-closed, and teardown ordering prevents post-shutdown managed-edge
 destruction.
 
+### Exception analysis at a verification boundary
+
+One immutable TIR body owns the exception facts for its structure and
+async-work checks. A pass can misreport what it changed. Verification
+computes fresh facts for each distinct input, independently of the pass
+analysis cache. A coverage-only query with no polled calls still checks
+cycles. Fusion rejects an uncovered call or cycle before resolving handler
+custody for its resume latches (HF-1045, HF-1052).
+
+The [path walk](../../../runtime/molt-passes/src/tir/exception_regions/path_state.rs)
+moves the exception stack along fallthrough. Only transfers and the start
+of a query enter the work queue. At each entry, the key includes the full
+region state and any predecessor the answer must distinguish. An owner
+query distinguishes all incoming edges to its target. A release query
+records only terminator predecessors and stops at the end of the dynamic
+owner's lifetime, even if a later iteration reuses its token.
+
+Lexical custody follows every physical transfer. Event provenance follows
+an exception edge only when an error can be pending or the check polls.
+A later event-bearing visit upgrades an earlier custody-only visit at
+the same entry. This distinction prevents both fabricated and missed
+origin/unwind conflicts. Resume stacks and anonymous destinations still
+settle to a fixed point before publication.
+
 Backend-neutral TIR now has `ExceptionRegions` analysis + verification in
-`runtime/molt-passes/src/tir/exception_regions.rs`. It recognizes the current
+`runtime/molt-passes/src/tir/exception_regions/mod.rs`. It recognizes the current
 `Copy` + `_original_kind` exception carriers, computes path-state reachable
 `exception_pop` release boundaries for handler MatchRefs, emits diagnostics for
 missing/ambiguous/too-early releases, is registered with the analysis
@@ -365,7 +389,7 @@ be deleted without leaks or double-frees. No benchmark-only speed fix is
 acceptable while backend runtime parity evidence, the wider `HandlerState`
 boundary, and authoritative exception-heavy speed evidence remain open.
 
-Related live authorities: `runtime/molt-passes/src/tir/exception_regions.rs`,
+Related live authorities: `runtime/molt-passes/src/tir/exception_regions/mod.rs`,
 `runtime/molt-passes/src/tir/passes/drop_insertion.rs`,
 `tests/differential/memory/exception_raise_catch_loop_leak.py`, #58
 (ownership-boundary lattice), #24

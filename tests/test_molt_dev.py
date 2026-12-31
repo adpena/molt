@@ -1503,7 +1503,8 @@ def test_postsubmit_requires_junit_beside_the_successful_stream(
         _IntegrationProgress=lambda: None,
     )
     monkeypatch.setattr(queue, "_driver", lambda: driver)
-    monkeypatch.setattr(queue, "queue_paths", lambda _repo: None)
+    paths = SimpleNamespace(evidence=tmp_path / "evidence")
+    monkeypatch.setattr(queue, "queue_paths", lambda _repo: paths)
     monkeypatch.setattr(
         molt_dev_policy,
         "select_landing_gates",
@@ -4767,7 +4768,8 @@ def test_postsubmit_terminal_memory_pressure_preserves_identity_and_stops(
 def test_postsubmit_memory_replay_requires_a_same_cell_pass(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, closed_replay: bool
 ) -> None:
-    """A raw exit 137 cannot turn a stopped run into evidence against main."""
+    """A gate that passed in its class and is stopped there alone is red, and
+    only a pass of the same cell repairs it. A raw exit 137 is no evidence."""
     from dataclasses import replace
     from tools import landing_verdicts as admission, molt_dev_queue as queue
     from tools.molt_dev_policy import failed_gate
@@ -4779,6 +4781,7 @@ def test_postsubmit_memory_replay_requires_a_same_cell_pass(
     monkeypatch.setattr(
         host_capacity.HostBudget, "observe", staticmethod(lambda: budget)
     )
+    monkeypatch.setattr(host_capacity, "cpu_count", lambda: 24)
     monkeypatch.setattr(
         host_capacity, "host_work_dir", lambda _repo: tmp_path / "credits"
     )
@@ -4816,6 +4819,7 @@ def test_postsubmit_memory_replay_requires_a_same_cell_pass(
     runtime = replace(
         _heavy_runtime(molt_dev_gates, tmp_path, [gate, sibling], run),
         mode=LandingMode.POSTSUBMIT,
+        passes={gate: 14_000_000_000},
     )
     base = runtime.source_identity()["commit"]
     with pytest.raises(DriverError) as stopped:
@@ -4875,6 +4879,108 @@ def test_postsubmit_memory_replay_requires_a_same_cell_pass(
         )
 
 
+@pytest.mark.parametrize("passed", [None, 15_500_000_000])
+def test_a_memory_stop_of_a_gate_that_never_passed_in_its_class_is_not_red(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, passed: int | None
+) -> None:
+    """A pass above the class shows nothing about the class. The first stop is
+    not final either: with one worker the gate can still pass."""
+    from dataclasses import replace
+    from molt import host_capacity
+
+    host = host_capacity.HostBudget(24, 23_686_387_712)
+    monkeypatch.setattr(host_capacity.HostBudget, "observe", staticmethod(lambda: host))
+    monkeypatch.setattr(host_capacity, "cpu_count", lambda: 24)
+    monkeypatch.setattr(
+        host_capacity, "host_work_dir", lambda _repo: tmp_path / "credits"
+    )
+    gate = SelectedGate(
+        ("python", "-m", "pytest", "tests/pressure.py"), ("python",), pytest=True
+    )
+    launches: list[object] = []
+
+    def run(
+        command: tuple[str, ...],
+        repo: Path,
+        environment: GateEnvironment,
+        cancelled: Callable[[], bool],
+        streams: tuple[Path, Path],
+    ) -> molt_dev_gates.GateOutcome:
+        for stream in streams:
+            stream.open("x").close()
+        launches.append(command)
+        stop = memory_guard.RssViolation(0, 14_796_948, "gate", "process_tree")
+        return _gate_outcome(137, "", "", violation=stop)
+
+    mode = LandingMode.POSTSUBMIT
+    argv, profile = molt_dev_gates.gate_resource_key(gate, repo=tmp_path, mode=mode)
+    receipt = tmp_path / "earlier.heavy.json"
+    record = {
+        "argv": argv.split("\0"),
+        "backend_cargo_profile": profile,
+        "peak_rss_bytes": passed or 14_000_000_000,
+        "status": "failure" if passed is None else "success",
+    }
+    receipt.write_text(json.dumps({"commands": [record]}), encoding="utf-8")
+    passes = molt_dev_gates.passed_peaks([gate], [receipt], repo=tmp_path, mode=mode)
+    assert passes == ({} if passed is None else {gate: passed})
+    runtime = replace(
+        _heavy_runtime(molt_dev_gates, tmp_path, [gate], run), mode=mode, passes=passes
+    )
+    with pytest.raises(molt_dev_gates.GatesNotRun):
+        molt_dev_gates.run_selected_gates([gate], runtime, [], keep_going=True)
+    assert len(launches) == 2
+    held = molt_dev_gates.postsubmit_class(host).memory_bytes
+    assert held is not None
+    assert runtime.not_run == [
+        NotRun(gate, held, held, stopped_bytes=14_796_948 * 1024)
+    ]
+
+
+def test_a_memory_stop_on_one_backend_does_not_hide_a_wrong_answer_on_another(
+    tmp_path: Path,
+) -> None:
+    """The program's one reason is the memory stop. The mismatch is main's."""
+    from dataclasses import replace
+
+    gate = SelectedGate(("python", "tests/molt_diff.py", "--jobs", "1", "p.py"), ())
+    runtime = replace(
+        _heavy_runtime(molt_dev_gates, tmp_path, [gate], None),
+        mode=LandingMode.POSTSUBMIT,
+    )
+    stdout = tmp_path / "gate-001.stdout.log"
+    record = {
+        "status": molt_dev_gates.GateVerdict.FAILED,
+        "peak_rss_bytes": 1024,
+        "stdout_path": str(stdout),
+    }
+    passed = {"raw_status": "pass", "resource_failure": None}
+    mismatch = {"raw_status": "fail", "resource_failure": None}
+    stopped = {
+        "raw_status": "oom",
+        "resource_failure": "rss_limit_exceeded",
+        "rss_limit_exceeded": True,
+    }
+    # The program printed the guard's words, or its own allocation failed.
+    printed = {**stopped, "rss_limit_exceeded": False}
+    allocation = {"raw_status": "oom", "resource_failure": "allocation_failed"}
+
+    def peak(*backends: Mapping[str, object]) -> int | None:
+        test = {"record_type": "test", "file": "p.py", "resolved_status": "oom"}
+        rows = [
+            test,
+            *({"record_type": "backend", "file": "p.py", **b} for b in backends),
+        ]
+        stdout.with_suffix(".jsonl").write_text(
+            "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+        )
+        return molt_dev_gates._programs_memory_peak(gate, record, runtime)
+
+    assert peak(passed, stopped) == 1024
+    for red in ((mismatch, stopped), (printed,), (allocation,), ()):
+        assert peak(*red) is None
+
+
 @pytest.mark.parametrize("postsubmit", [True, False])
 def test_a_gate_that_its_class_can_never_hold_does_not_end_postsubmit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, postsubmit: bool
@@ -4887,7 +4993,20 @@ def test_a_gate_that_its_class_can_never_hold_does_not_end_postsubmit(
     gib = 1 << 30
     host = host_capacity.HostBudget(24, 22 * gib)
     monkeypatch.setattr(host_capacity.HostBudget, "observe", staticmethod(lambda: host))
-    wide = SelectedGate(("cargo", "wide"), ("cargo",))
+    # A declared size is refused. A measured peak from a larger grant is not:
+    # it asks for the whole class, and the run there decides.
+    floor = (18 if postsubmit else 25) * gib
+    wide = SelectedGate(
+        (
+            "python",
+            "-m",
+            "pytest",
+            f"--molt-worker-memory-gb={floor // gib}",
+            "tests/wide.py",
+        ),
+        ("python",),
+        pytest=True,
+    )
     narrow = SelectedGate(("cargo", "narrow"), ("cargo",))
     launches: list[object] = []
 
@@ -4903,16 +5022,13 @@ def test_a_gate_that_its_class_can_never_hold_does_not_end_postsubmit(
         launches.append(command)
         return _gate_outcome(0, "", "")
 
-    # With the 25 % margin: 20 GiB against a post-submit class of 14 GiB, and
-    # 25 GiB against a try's 22 GiB.
-    peak = (16 if postsubmit else 20) * gib
+    # The post-submit class holds 14 GiB and a try 22 GiB.
     runtime = replace(
         _heavy_runtime(molt_dev_gates, tmp_path, [wide, narrow], run),
         mode=LandingMode.POSTSUBMIT if postsubmit else LandingMode.PRESUBMIT,
         try_run=None if postsubmit else TryRunClock("try run", 60.0),
-        observations={wide: molt_dev_gates.GateObservation(peak, None)},
+        observations={narrow: molt_dev_gates.GateObservation(20 * gib, None)},
     )
-    floor = runtime.observations[wide].budget_bytes
     refusal = molt_dev_gates.GatesNotRun if postsubmit else molt_dev_gates.GateStopped
     held = (14 if postsubmit else 22) * gib
     sizes = (
@@ -5178,8 +5294,8 @@ def test_development_gate_groups_release_their_host_share(
             else host_capacity.HostWorkClass.POSTSUBMIT
         )
         assert requests == [
-            (work, host_capacity.Demand(1, 3 << 30, 1)),
-            (work, host_capacity.Demand(3, 1 << 30, 1)),
+            (work, host_capacity.Demand(1, 3 << 30, 1, declared_floor_bytes=3 << 30)),
+            (work, host_capacity.Demand(3, 1 << 30, 1, declared_floor_bytes=1 << 30)),
         ]
         assert admissions == [
             ("admit", 3 << 30),
@@ -7364,6 +7480,7 @@ def test_a_comparison_shares_its_batch_only_with_gates_that_fit_at_full_width(
     kept = molt_dev_gates.widest_batch(alike, 7, budget, demand)
     assert budget.most_cpus(kept) == 7
     assert kept.memory_for(7) >= demand.memory_bytes
+    assert kept.declared_floor_bytes >= demand.memory_bytes
     # No room for the full width.
     assert alone(batches(48, gates))
     # The long file stays alone, also beside one job and on a large host.

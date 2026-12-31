@@ -1008,7 +1008,6 @@ pub enum ReplaySubject {
 }
 
 /// Immutable process inputs for one program in a shared replay stream.
-/// Differential adapters invoke each guest with no trailing arguments.
 #[cfg(feature = "reference")]
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1018,6 +1017,9 @@ pub struct ReplayInputs {
     pub module_roots: String,
     pub executable: String,
     pub argv0: String,
+    /// Program operands, excluding argv[0]. No host or test-runner arguments.
+    #[serde(default)]
+    pub args: Vec<String>,
 }
 
 /// Select the evidence needed. A final observation can route a backend
@@ -1059,27 +1061,18 @@ pub fn replay_document(
         .find(|&id| table.defines(id) && table.symbol(id) == molt_ir::PROGRAM_ENTRY_SYMBOL)
         .ok_or("missing local program entry")?;
     let mut rows: Vec<_> = declarations
-        .iter()
+        .into_iter()
         .map(|header| {
             (
                 header.is_extern,
                 crate::tir::lower_from_simple::lower_to_tir_for_target(
                     &environment,
-                    header,
+                    &header,
                     target,
                 ),
             )
         })
         .collect();
-    let mut module = TirModule::from_document(
-        molt_ir::PROGRAM_ENTRY_SYMBOL,
-        table,
-        rows.iter()
-            .enumerate()
-            .filter(|(_, (external, _))| !*external)
-            .map(|(i, (_, body))| (FunctionId::from_index(i), body.clone()))
-            .collect(),
-    );
     // Hold only the image layout between callbacks. The module driver owns
     // the registry mutably during transformations.
     let layout = |registry: &molt_ir::ModuleRegistryIR| {
@@ -1120,43 +1113,78 @@ pub fn replay_document(
         previous = local.map(|(id, body)| (id, body.clone()));
         Ok(())
     };
-    check(
-        ProgramStage::Frontend,
-        ProgramView {
-            rows: ModuleRows::from(&module),
-            entry,
-            current: None,
-        },
-    )?;
-    let pipeline = crate::tir::pass_manager::build_default_pipeline(target.clone());
-    for pos in 0..module.ids.len() {
-        let id = module.ids[pos];
-        let body = &mut rows[id.index()].1;
-        let mut inspect = |stage, body: &TirFunction| {
+    // Only intermediate observations need a coherent view of the other
+    // functions. Final replay optimizes the owned rows in place.
+    let mut optimize = |rows: &mut [(bool, TirFunction)],
+                        mut mirror: Option<&mut TirModule>|
+     -> Result<(), String> {
+        if let Some(module) = mirror.as_deref() {
             check(
-                stage,
+                ProgramStage::Frontend,
                 ProgramView {
-                    rows: ModuleRows::from(&module),
+                    rows: ModuleRows::from(module),
                     entry,
-                    current: Some((id, body)),
+                    current: None,
                 },
-            )
-        };
-        refine_types(body);
-        inspect(ProgramStage::RefineInput(id), body)?;
-        let mut result = Ok(());
-        pipeline.run_inner_with_options(&environment, body, false, false, |pass, current| {
-            if result.is_ok() {
-                result = inspect(ProgramStage::Optimize(id, pass), current);
+            )?;
+        }
+        let pipeline = crate::tir::pass_manager::build_default_pipeline(target.clone());
+        for (pos, (index, (_, body))) in rows
+            .iter_mut()
+            .enumerate()
+            .filter(|(_, (external, _))| !*external)
+            .enumerate()
+        {
+            let id = FunctionId::from_index(index);
+            let mut inspect = |stage, body: &TirFunction| {
+                let Some(module) = mirror.as_deref() else {
+                    return Ok(());
+                };
+                check(
+                    stage,
+                    ProgramView {
+                        rows: ModuleRows::from(module),
+                        entry,
+                        current: Some((id, body)),
+                    },
+                )
+            };
+            refine_types(body);
+            inspect(ProgramStage::RefineInput(id), body)?;
+            let mut result = Ok(());
+            pipeline.run_inner_with_options(&environment, body, false, false, |pass, current| {
+                if result.is_ok() {
+                    result = inspect(ProgramStage::Optimize(id, pass), current);
+                }
+            });
+            result?;
+            refine_types(body);
+            inspect(ProgramStage::RefineOutput(id), body)?;
+            if let Some(module) = mirror.as_deref_mut() {
+                module.functions[pos] = body.clone();
             }
-        });
-        result?;
-        refine_types(body);
-        inspect(ProgramStage::RefineOutput(id), body)?;
-        module.functions[pos] = body.clone();
-    }
-    let table = module.table;
-    drop(module.functions);
+        }
+        Ok(())
+    };
+    let table = match scope {
+        ReplayScope::Final => {
+            optimize(&mut rows, None)?;
+            table
+        }
+        ReplayScope::Passes => {
+            let mut module = TirModule::from_document(
+                molt_ir::PROGRAM_ENTRY_SYMBOL,
+                table,
+                rows.iter()
+                    .enumerate()
+                    .filter(|(_, (external, _))| !*external)
+                    .map(|(i, (_, body))| (FunctionId::from_index(i), body.clone()))
+                    .collect(),
+            );
+            optimize(&mut rows, Some(&mut module))?;
+            module.table
+        }
+    };
     bind_captured_calls(&environment, &mut rows);
     let mut module = TirModule::from_document(
         molt_ir::PROGRAM_ENTRY_SYMBOL,

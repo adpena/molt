@@ -112,7 +112,7 @@ pub use module_initializer::{
     ModuleCallableDeclarations, ModuleEntry, ModuleImportPolicy, ModuleInitializer,
     ModuleInitializerInput, ModuleInitializerRefusal, ModulePublicationRefusal, NestedBody,
     TextBody, TextInput, TextRow, emit_text_table, emit_tuple_constants, lower_entry_initializer,
-    lower_module_initializer, lower_text, valid_global_layout,
+    lower_module_initializer, lower_text, module_global_layout, valid_global_layout,
 };
 use molt_ir::tir::lowering_model::Exit;
 use protected::Region;

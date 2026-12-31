@@ -31,7 +31,7 @@ pub(super) type AnonymousHandlerDestinations = BTreeMap<ExceptionOpPosition, BTr
 pub(super) struct ExceptionPathInputs<'a> {
     pub(super) func: &'a TirFunction,
     label_to_block: BTreeMap<i64, BlockId>,
-    raise: RaiseFacts,
+    pub(super) raise: RaiseFacts,
     /// The regions whose handler opens their level (`RegionLevel::Lazy`).
     lazy_labels: BTreeSet<i64>,
     /// The pushes that open a lazy region's level ([`lazy_regions`]).
@@ -164,21 +164,17 @@ fn terminator_successor_state(
     state.clone()
 }
 
-fn op_exception_successors_with_state(
+fn op_exception_successor(
     label_to_block: &BTreeMap<i64, BlockId>,
     anonymous_destinations: &AnonymousHandlerDestinations,
     op: &TirOp,
     state: &ExceptionPathState,
-) -> Vec<(BlockId, ExceptionPathState)> {
+) -> Option<(BlockId, ExceptionPathState)> {
     if !dominators::is_exception_transfer_edge(op.opcode) {
-        return Vec::new();
+        return None;
     }
-    let Some(label) = op.exception_label() else {
-        return Vec::new();
-    };
-    let Some(&target) = label_to_block.get(&label) else {
-        return Vec::new();
-    };
+    let label = op.exception_label()?;
+    let &target = label_to_block.get(&label)?;
     let mut successor = state
         .enter_handler(label, anonymous_destinations)
         .unwrap_or_else(|| {
@@ -190,7 +186,7 @@ fn op_exception_successors_with_state(
             pending
         });
     successor.pending_source = PendingSource::Unwind;
-    vec![(target, successor)]
+    Some((target, successor))
 }
 
 type ConstIntValues = BTreeMap<ValueId, i64>;
@@ -292,13 +288,15 @@ impl ExceptionPathState {
     }
 
     fn after_op(
-        &self,
+        self,
         position: ExceptionOpPosition,
         op: &TirOp,
         inputs: &ExceptionPathInputs<'_>,
     ) -> Self {
         let raise = &inputs.raise;
-        let mut next = self.clone();
+        let reads_handler =
+            op.origin == Some(molt_ir::OpKind::ExceptionLast) && self.handler_owner().is_some();
+        let mut next = self;
         let level_push = is_exception_push(op) && inputs.level_pushes.contains(&position);
         if !level_push {
             // A lazy region closed without its level owns nothing. Its
@@ -318,7 +316,7 @@ impl ExceptionPathState {
             next.pending_source = PendingSource::Unwind;
             return next;
         }
-        if op.origin == Some(molt_ir::OpKind::ExceptionLast) && self.handler_owner().is_some() {
+        if reads_handler {
             next.pending_source = PendingSource::Clear;
         }
         if level_push {
@@ -579,75 +577,42 @@ fn collect_state_resume_stacks_once(
     state_resume_stacks: &StateResumeStacks,
     const_int_values: &ConstIntValues,
 ) -> Result<StateResumeStacks, Vec<ExceptionRegionDiagnostic>> {
-    let ExceptionPathInputs {
-        func,
-        label_to_block,
-        ..
-    } = inputs;
-    let mut queue = VecDeque::new();
-    queue.push_back((func.entry_block, 0usize, ExceptionPathState::default()));
-    let mut visited = BTreeSet::new();
     let mut observed = StateResumeStacks::new();
     let mut diagnostics = BTreeMap::new();
-    while let Some((block, op_index, state)) = queue.pop_front() {
-        if !visited.insert((block, op_index, state.clone())) {
-            continue;
-        }
-        let Some(tir_block) = func.get_block(block) else {
-            continue;
-        };
-        if op_index >= tir_block.ops.len() {
-            for (succ, succ_state) in terminator_successors_with_state(
-                tir_block,
-                label_to_block,
-                &func.label_id_map,
-                anonymous_destinations,
-                &state,
-                state_resume_stacks,
-            ) {
-                queue.push_back((succ, 0, succ_state));
+    walk_boundaries(
+        inputs,
+        state_resume_stacks,
+        anonymous_destinations,
+        Query::Custody,
+        |pos, op, state, _, _| {
+            let Some(op) = op else { return Walk::Continue };
+            match state_id(op, const_int_values) {
+                Ok(Some(resume_state)) => {
+                    // Suspension saves region custody, never a pending event: a
+                    // resumed activation starts with nothing pending, and a thrown
+                    // value enters as its own Origin at the resume point.
+                    let mut saved = state.clone();
+                    saved.pending_source = PendingSource::Clear;
+                    observed.entry(resume_state).or_default().insert(saved);
+                }
+                Ok(None) => {}
+                Err(reason) => {
+                    diagnostics
+                        .entry(pos)
+                        .or_insert_with(|| ExceptionRegionDiagnostic {
+                            kind: ExceptionRegionDiagnosticKind::UnresolvedResumeState,
+                            value: None,
+                            position: pos,
+                            message: format!(
+                                "reachable {:?} has an unresolved saved resume state: {reason}",
+                                op.opcode
+                            ),
+                        });
+                }
             }
-            continue;
-        }
-        let op = &tir_block.ops[op_index];
-        let pos = ExceptionOpPosition { block, op_index };
-        match state_id(op, const_int_values) {
-            Ok(Some(resume_state)) => {
-                // Suspension saves region custody, never a pending event: a
-                // resumed activation starts with nothing pending, and a thrown
-                // value enters as its own Origin at the resume point.
-                let mut saved = state.clone();
-                saved.pending_source = PendingSource::Clear;
-                observed.entry(resume_state).or_default().insert(saved);
-            }
-            Ok(None) => {}
-            Err(reason) => {
-                diagnostics
-                    .entry(pos)
-                    .or_insert_with(|| ExceptionRegionDiagnostic {
-                        kind: ExceptionRegionDiagnosticKind::UnresolvedResumeState,
-                        value: None,
-                        position: pos,
-                        message: format!(
-                            "reachable {:?} has an unresolved saved resume state: {reason}",
-                            op.opcode
-                        ),
-                    });
-            }
-        }
-        let next_state = state.after_op(pos, op, inputs);
-        for (succ, succ_state) in op_exception_successors_with_state(
-            label_to_block,
-            anonymous_destinations,
-            op,
-            &next_state,
-        ) {
-            queue.push_back((succ, 0, succ_state));
-        }
-        if op_normal_fallthrough_reachable(&state, op) {
-            queue.push_back((block, op_index + 1, next_state));
-        }
-    }
+            Walk::Continue
+        },
+    );
     if diagnostics.is_empty() {
         Ok(observed)
     } else {
@@ -700,78 +665,27 @@ pub(super) fn reachable_region_pops(
     owner: ExceptionRegionToken,
     producer_states: &[ExceptionPathState],
 ) -> BTreeMap<ExceptionOpPosition, BTreeSet<BlockId>> {
-    let ExceptionPathInputs {
-        func,
-        label_to_block,
-        ..
-    } = inputs;
-    let mut queue = VecDeque::new();
-    for state in producer_states
-        .iter()
-        .filter(|state| state.contains_region(owner))
-    {
-        queue.push_back((
-            producer.block,
-            producer.op_index.saturating_add(1),
-            state.clone(),
-            None,
-        ));
-    }
-    let mut visited = BTreeSet::new();
-    let mut candidates: BTreeMap<ExceptionOpPosition, BTreeSet<BlockId>> = BTreeMap::new();
-    while let Some((block, op_index, state, entry_pred)) = queue.pop_front() {
-        // An unwind ends this dynamic owner's lifetime. Do not follow a later
-        // loop iteration that happens to reuse the same static region token.
-        if !state.contains_region(owner) {
-            continue;
-        }
-        if !visited.insert((block, op_index, state.clone(), entry_pred)) {
-            continue;
-        }
-        let Some(tir_block) = func.get_block(block) else {
-            continue;
-        };
-        if op_index >= tir_block.ops.len() {
-            for (succ, succ_state) in terminator_successors_with_state(
-                tir_block,
-                label_to_block,
-                &func.label_id_map,
-                anonymous_destinations,
-                &state,
-                state_resume_stacks,
-            ) {
-                queue.push_back((succ, 0, succ_state, Some(block)));
+    let mut candidates = BTreeMap::<_, BTreeSet<_>>::new();
+    walk_boundaries(
+        inputs,
+        state_resume_stacks,
+        anonymous_destinations,
+        Query::Releases {
+            producer,
+            producer_states,
+        },
+        |pos, op, state, _, pred| {
+            // A later iteration can reuse this token, not this owner's lifetime.
+            if !state.contains_region(owner) {
+                return Walk::StopPath;
             }
-            continue;
-        }
-        let op = &tir_block.ops[op_index];
-        if is_exception_pop(op) && current_pop_owner(&state) == Some(owner) {
-            if let Some(entry_pred) = entry_pred {
-                candidates
-                    .entry(ExceptionOpPosition { block, op_index })
-                    .or_default()
-                    .insert(entry_pred);
-            } else {
-                candidates
-                    .entry(ExceptionOpPosition { block, op_index })
-                    .or_default();
+            if op.is_some_and(is_exception_pop) && current_pop_owner(state) == Some(owner) {
+                candidates.entry(pos).or_default().extend(pred);
+                return Walk::StopPath;
             }
-            continue;
-        }
-        let pos = ExceptionOpPosition { block, op_index };
-        let next_state = state.after_op(pos, op, inputs);
-        for (succ, succ_state) in op_exception_successors_with_state(
-            label_to_block,
-            anonymous_destinations,
-            op,
-            &next_state,
-        ) {
-            queue.push_back((succ, 0, succ_state, None));
-        }
-        if op_normal_fallthrough_reachable(&state, op) {
-            queue.push_back((block, op_index + 1, next_state, entry_pred));
-        }
-    }
+            Walk::Continue
+        },
+    );
     candidates
 }
 
@@ -781,178 +695,216 @@ pub(super) fn path_states_before(
     anonymous_destinations: &AnonymousHandlerDestinations,
     target: ExceptionOpPosition,
 ) -> BTreeSet<ExceptionPathState> {
-    let ExceptionPathInputs {
-        func,
-        label_to_block,
-        ..
-    } = inputs;
-    let mut queue = VecDeque::new();
-    queue.push_back((func.entry_block, 0usize, ExceptionPathState::default()));
-    let mut visited = BTreeSet::new();
     let mut states = BTreeSet::new();
-    while let Some((block, op_index, state)) = queue.pop_front() {
-        if !visited.insert((block, op_index, state.clone())) {
-            continue;
-        }
-        if block == target.block && op_index == target.op_index {
-            states.insert(state);
-            continue;
-        }
-        let Some(tir_block) = func.get_block(block) else {
-            continue;
-        };
-        if op_index >= tir_block.ops.len() {
-            for (succ, succ_state) in terminator_successors_with_state(
-                tir_block,
-                label_to_block,
-                &func.label_id_map,
-                anonymous_destinations,
-                &state,
-                state_resume_stacks,
-            ) {
-                queue.push_back((succ, 0, succ_state));
+    walk_boundaries(
+        inputs,
+        state_resume_stacks,
+        anonymous_destinations,
+        Query::Custody,
+        |pos, _, state, _, _| {
+            if pos == target {
+                states.insert(state.clone());
+                Walk::StopPath
+            } else {
+                Walk::Continue
             }
-            continue;
-        }
-        let op = &tir_block.ops[op_index];
-        let pos = ExceptionOpPosition { block, op_index };
-        let next_state = state.after_op(pos, op, inputs);
-        for (succ, succ_state) in op_exception_successors_with_state(
-            label_to_block,
-            anonymous_destinations,
-            op,
-            &next_state,
-        ) {
-            queue.push_back((succ, 0, succ_state));
-        }
-        if op_normal_fallthrough_reachable(&state, op) {
-            queue.push_back((block, op_index + 1, next_state));
-        }
-    }
+        },
+    );
     states
 }
 
-/// Compute the active lexical exception-region owner at every reachable op
-/// boundary in one CFG traversal. `op_index == block.ops.len()` is the block
-/// exit/terminator boundary, which makes this the shared authority for both
-/// in-block observations and backedge observations.
-pub(super) fn lexical_handlers_before(
-    inputs: &ExceptionPathInputs<'_>,
-    state_resume_stacks: &StateResumeStacks,
-    anonymous_destinations: &AnonymousHandlerDestinations,
-) -> BTreeMap<ExceptionOpPosition, BTreeSet<Option<ExceptionRegionToken>>> {
-    let ExceptionPathInputs {
-        func,
-        label_to_block,
-        ..
-    } = inputs;
-    let mut queue = VecDeque::new();
-    queue.push_back((func.entry_block, 0usize, ExceptionPathState::default()));
-    let mut visited = BTreeSet::new();
-    let mut handlers: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
-    while let Some((block, op_index, state)) = queue.pop_front() {
-        if !visited.insert((block, op_index, state.clone())) {
-            continue;
-        }
-        let Some(tir_block) = func.get_block(block) else {
-            continue;
-        };
-        handlers
-            .entry(ExceptionOpPosition { block, op_index })
-            .or_default()
-            .insert(state.lexical_handler());
-        if op_index >= tir_block.ops.len() {
-            for (succ, succ_state) in terminator_successors_with_state(
-                tir_block,
-                label_to_block,
-                &func.label_id_map,
-                anonymous_destinations,
-                &state,
-                state_resume_stacks,
-            ) {
-                queue.push_back((succ, 0, succ_state));
-            }
-            continue;
-        }
-        let op = &tir_block.ops[op_index];
-        let pos = ExceptionOpPosition { block, op_index };
-        let next_state = state.after_op(pos, op, inputs);
-        for (succ, succ_state) in op_exception_successors_with_state(
-            label_to_block,
-            anonymous_destinations,
-            op,
-            &next_state,
-        ) {
-            queue.push_back((succ, 0, succ_state));
-        }
-        if op_normal_fallthrough_reachable(&state, op) {
-            queue.push_back((block, op_index + 1, next_state));
-        }
-    }
-    handlers
+/// Every physical edge carries lexical ownership. Only paths with a possible
+/// pending producer at each exceptional transfer carry event provenance too.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    Custody,
+    CustodyAndEvents,
 }
 
-pub(super) fn event_sources_before(
+/// Preserve predecessor identity only where the answer observes it.
+/// Releases count terminator arrivals. Owner queries also distinguish
+/// exceptional arrivals into the target block.
+#[derive(Clone, Copy)]
+enum Query<'a> {
+    Custody,
+    Boundaries,
+    OwnerAt(BlockId),
+    Releases {
+        producer: ExceptionOpPosition,
+        producer_states: &'a [ExceptionPathState],
+    },
+}
+
+enum Walk {
+    Continue,
+    StopPath,
+}
+
+/// All transfers enter at offset zero. Within a block only fallthrough can
+/// reach the next op, so move the region stack down the block and memoize
+/// only entries. A later event-bearing visit upgrades a custody-only visit.
+fn walk_boundaries(
     inputs: &ExceptionPathInputs<'_>,
     state_resume_stacks: &StateResumeStacks,
     anonymous_destinations: &AnonymousHandlerDestinations,
-) -> BTreeMap<ExceptionOpPosition, BTreeSet<PendingSource>> {
-    let ExceptionPathInputs {
-        func,
-        label_to_block,
-        ..
-    } = inputs;
+    query: Query<'_>,
+    mut visit: impl FnMut(
+        ExceptionOpPosition,
+        Option<&TirOp>,
+        &ExceptionPathState,
+        Reach,
+        Option<BlockId>,
+    ) -> Walk,
+) {
+    use std::collections::hash_map::Entry;
+    let func = inputs.func;
+    let labels = &inputs.label_to_block;
     let mut queue = VecDeque::new();
-    queue.push_back((func.entry_block, 0usize, ExceptionPathState::default()));
-    let mut visited = BTreeSet::new();
-    let mut handlers: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
-    while let Some((block, op_index, state)) = queue.pop_front() {
-        if !visited.insert((block, op_index, state.clone())) {
-            continue;
+    if let Query::Releases {
+        producer,
+        producer_states,
+    } = query
+    {
+        let start = ExceptionOpPosition {
+            block: producer.block,
+            op_index: producer.op_index.saturating_add(1),
+        };
+        queue.extend(
+            producer_states
+                .iter()
+                .cloned()
+                .map(|state| (start, state, Reach::Custody, None)),
+        );
+    } else {
+        let start = ExceptionOpPosition {
+            block: func.entry_block,
+            op_index: 0,
+        };
+        let reach = if matches!(query, Query::Boundaries) {
+            Reach::CustodyAndEvents
+        } else {
+            Reach::Custody
+        };
+        queue.push_back((start, ExceptionPathState::default(), reach, None));
+    }
+    let mut seen = HashMap::default();
+    'path: while let Some((start, mut state, reach, pred)) = queue.pop_front() {
+        let block = start.block;
+        match seen.entry((start, state.clone(), pred)) {
+            Entry::Vacant(slot) => {
+                slot.insert(reach);
+            }
+            Entry::Occupied(mut slot)
+                if *slot.get() == Reach::Custody && reach == Reach::CustodyAndEvents =>
+            {
+                slot.insert(reach);
+            }
+            Entry::Occupied(_) => continue,
         }
-        let Some(tir_block) = func.get_block(block) else {
+        let Some(body) = func.get_block(block) else {
             continue;
         };
-        if op_index >= tir_block.ops.len() {
-            for (succ, succ_state) in terminator_successors_with_state(
-                tir_block,
-                label_to_block,
-                &func.label_id_map,
-                anonymous_destinations,
-                &state,
-                state_resume_stacks,
-            ) {
-                queue.push_back((succ, 0, succ_state));
+        for (op_index, op) in body.ops.iter().enumerate().skip(start.op_index) {
+            let pos = ExceptionOpPosition { block, op_index };
+            if matches!(visit(pos, Some(op), &state, reach, pred), Walk::StopPath) {
+                continue 'path;
             }
+            let fallthrough = op_normal_fallthrough_reachable(&state, op);
+            let pending = state.pending_source;
+            state = state.after_op(pos, op, inputs);
+            if let Some((succ, next)) =
+                op_exception_successor(labels, anonymous_destinations, op, &state)
+            {
+                let edge = if pending == PendingSource::Clear && !op.is_async_work_poll() {
+                    Reach::Custody
+                } else {
+                    reach
+                };
+                let from =
+                    matches!(query, Query::OwnerAt(target) if succ == target).then_some(block);
+                queue.push_back((
+                    ExceptionOpPosition {
+                        block: succ,
+                        op_index: 0,
+                    },
+                    next,
+                    edge,
+                    from,
+                ));
+            }
+            if !fallthrough {
+                continue 'path;
+            }
+        }
+        let exit = ExceptionOpPosition {
+            block,
+            op_index: body.ops.len(),
+        };
+        if matches!(visit(exit, None, &state, reach, pred), Walk::StopPath) {
             continue;
         }
-        let op = &tir_block.ops[op_index];
-        let pos = ExceptionOpPosition { block, op_index };
-        if op.opcode == OpCode::CheckException {
-            handlers
-                .entry(pos)
-                .or_default()
-                .insert(state.pending_source);
-        }
-        let next_state = state.after_op(pos, op, inputs);
-        // Custody intentionally considers every physical exception edge. Event
-        // provenance instead excludes edges with no possible pending producer;
-        // fabricating an error here would manufacture mixed-source joins.
-        if state.pending_source != PendingSource::Clear || op.is_async_work_poll() {
-            for (succ, succ_state) in op_exception_successors_with_state(
-                label_to_block,
-                anonymous_destinations,
-                op,
-                &next_state,
-            ) {
-                queue.push_back((succ, 0, succ_state));
-            }
-        }
-        if op_normal_fallthrough_reachable(&state, op) {
-            queue.push_back((block, op_index + 1, next_state));
+        for (succ, next) in terminator_successors_with_state(
+            body,
+            labels,
+            &func.label_id_map,
+            anonymous_destinations,
+            &state,
+            state_resume_stacks,
+        ) {
+            let from = match query {
+                Query::Releases { .. } => Some(block),
+                Query::OwnerAt(target) if target == succ => Some(block),
+                _ => None,
+            };
+            queue.push_back((
+                ExceptionOpPosition {
+                    block: succ,
+                    op_index: 0,
+                },
+                next,
+                reach,
+                from,
+            ));
         }
     }
-    handlers
+}
+
+#[derive(Default)]
+pub(super) struct Boundaries {
+    pub(super) handlers: BTreeMap<ExceptionOpPosition, BTreeSet<Option<ExceptionRegionToken>>>,
+    pub(super) events: BTreeMap<ExceptionOpPosition, BTreeSet<PendingSource>>,
+}
+
+pub(super) fn boundaries(
+    inputs: &ExceptionPathInputs<'_>,
+    state_resume_stacks: &StateResumeStacks,
+    anonymous_destinations: &AnonymousHandlerDestinations,
+) -> Boundaries {
+    let mut facts = Boundaries::default();
+    walk_boundaries(
+        inputs,
+        state_resume_stacks,
+        anonymous_destinations,
+        Query::Boundaries,
+        |pos, op, state, reach, _| {
+            facts
+                .handlers
+                .entry(pos)
+                .or_default()
+                .insert(state.lexical_handler());
+            if reach == Reach::CustodyAndEvents
+                && op.is_some_and(|op| op.opcode == OpCode::CheckException)
+            {
+                facts
+                    .events
+                    .entry(pos)
+                    .or_default()
+                    .insert(state.pending_source);
+            }
+            Walk::Continue
+        },
+    );
+    facts
 }
 
 pub fn exception_pop_owner_states(
@@ -962,64 +914,27 @@ pub fn exception_pop_owner_states(
     let inputs = ExceptionPathInputs::new(func);
     let (state_resume_stacks, _, anonymous_destinations) =
         super::exception_region_path_authority(&inputs)?;
-    let ExceptionPathInputs { label_to_block, .. } = &inputs;
-    let mut queue = VecDeque::new();
-    queue.push_back((
-        func.entry_block,
-        0usize,
-        ExceptionPathState::default(),
-        None,
-    ));
-    let mut visited = BTreeSet::new();
     let mut owners = ExceptionPopOwnerStates::default();
-    while let Some((block, op_index, state, pred_into_target)) = queue.pop_front() {
-        if !visited.insert((block, op_index, state.clone(), pred_into_target)) {
-            continue;
-        }
-        if block == target.block && op_index == target.op_index {
-            let owner = current_pop_owner(&state);
+    walk_boundaries(
+        &inputs,
+        &state_resume_stacks,
+        &anonymous_destinations,
+        Query::OwnerAt(target.block),
+        |pos, _, state, _, pred| {
+            if pos != target {
+                return Walk::Continue;
+            }
+            let owner = current_pop_owner(state);
             owners.all.insert(owner);
-            if let Some(pred) = pred_into_target {
+            if let Some(pred) = pred {
                 owners
                     .by_terminator_pred
                     .entry(pred)
                     .or_default()
                     .insert(owner);
             }
-            continue;
-        }
-        let Some(tir_block) = func.get_block(block) else {
-            continue;
-        };
-        if op_index >= tir_block.ops.len() {
-            for (succ, succ_state) in terminator_successors_with_state(
-                tir_block,
-                label_to_block,
-                &func.label_id_map,
-                &anonymous_destinations,
-                &state,
-                &state_resume_stacks,
-            ) {
-                let next_pred = (succ == target.block).then_some(block);
-                queue.push_back((succ, 0, succ_state, next_pred));
-            }
-            continue;
-        }
-        let op = &tir_block.ops[op_index];
-        let pos = ExceptionOpPosition { block, op_index };
-        let next_state = state.after_op(pos, op, &inputs);
-        for (succ, succ_state) in op_exception_successors_with_state(
-            label_to_block,
-            &anonymous_destinations,
-            op,
-            &next_state,
-        ) {
-            let next_pred = (succ == target.block).then_some(block);
-            queue.push_back((succ, 0, succ_state, next_pred));
-        }
-        if op_normal_fallthrough_reachable(&state, op) {
-            queue.push_back((block, op_index + 1, next_state, pred_into_target));
-        }
-    }
+            Walk::StopPath
+        },
+    );
     Ok(owners)
 }

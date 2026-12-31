@@ -1743,6 +1743,16 @@ index (`molt_global_slot_set`). A cell-eligible module has no slot table: its gl
 cells (section 4.5a). Free-threaded runtimes take the by-name path. The base
 becomes inline loads once the frame record exposes the function's globals (stage 1).
 
+The Rust image producer takes the sorted, non-dunder local and explicit
+global names from each source module's top-level symbol table. One vector
+binds initializer and nested code, enters the registry digest in order and
+moves into the body owner's registry row. A spec-only alias, a namespace
+parent and a native provider contribute no layout.
+Each index names a guarded
+lookup. Conditional definitions, deletion, rebinding and builtin fallback
+remain observable. Static cells, initialized reads and direct calls each
+require their own stronger proof (HF-1294).
+
 **Implementation (method sites, 2026-11-12).** Every `LoadMethod` and the `CallLoadedMethod`
 that consumes its whole pair share a site index (`method_sites` in the terminal phase, gated by
 the TargetInfo fact `method_sites`: Cranelift, LLVM and WASM). The index names the site's record,
