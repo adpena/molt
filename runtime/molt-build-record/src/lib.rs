@@ -1,5 +1,9 @@
 //! Build-record schema, its check and its Rust writer.
 
+/// The variable that names where a nested build puts the proof of its hit. It is
+/// for that build only: no step that the build starts takes it.
+pub const PUBLICATION_VARIABLE: &str = "MOLT_BUILD_RECORD_PUBLICATION";
+
 pub mod native_run;
 #[cfg(unix)]
 pub mod publication;

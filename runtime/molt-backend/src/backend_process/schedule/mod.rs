@@ -713,7 +713,8 @@ impl Toolchain {
             .split_first()
             .ok_or_else(|| io::Error::other("the toolchain receipt has no runtime command"))?;
         let mut step = Command::new(program);
-        step.args(arguments)
+        step.env_remove(molt_build_record::PUBLICATION_VARIABLE)
+            .args(arguments)
             .args(["--stdlib-profile", name, "--output"])
             .arg(&receipt);
         finish("the runtime step", &mut step)?;
