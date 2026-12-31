@@ -34,7 +34,7 @@ use serde_json::json;
 use super::input::ContentIdentity;
 use super::owner_scans::{
     ChosenRuntime, ImageDestination, ImageReport, ImageRequest, ImageRuntime, Library,
-    LibraryRequest, LibraryUse, StageEnd, compile_request, ended, panic_message, write_library,
+    LibraryRequest, StageEnd, compile_request, ended, panic_message, write_library,
 };
 use super::protocol::schema_generated as wire;
 use super::{BackendResources, read_bounded_request_bytes, stdin_request_limit_bytes};
@@ -298,6 +298,9 @@ struct Toolchain {
     /// The default first, then from the newest.
     pythons: Vec<TargetPython>,
     sdk: Sdk,
+    /// The directory of the cache that has the compiled library of each Python.
+    /// None: a program compiles each module that it has.
+    library_store: Option<PathBuf>,
     identity: CompilerIdentity,
     #[serde(deserialize_with = "least_profiles")]
     least_profiles: LeastProfiles,
@@ -353,13 +356,10 @@ struct TargetPython {
     /// The pinned Lib of this release. None: it is not installed.
     upstream: Option<String>,
     search: wire::ProgramSdkSearch,
-    /// The facts of the compiled library of this release. None: a program
-    /// compiles each module that it has.
-    library: Option<PathBuf>,
 }
 
 /// What the receipt step asks of `--library`: the fields of its receipt that
-/// select a library body, and the directory of the cache for libraries.
+/// select a library.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LibraryStep {
@@ -367,7 +367,7 @@ struct LibraryStep {
     compiler_generation: Option<StatToken>,
     python: TargetPython,
     sdk: Sdk,
-    store: PathBuf,
+    library_store: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -718,8 +718,9 @@ pub(crate) fn run_build(mut resources: BackendResources) -> i32 {
     reply.unwrap_or_else(|reply| reply).send()
 }
 
-/// Serve `--library`: compile the library of one Python, unless the cache has
-/// that of this request. The reply names each file that the step owns.
+/// Serve `--library`: make the library of one Python, unless the cache has it. A
+/// build makes one that it needs. The receipt step asks for that of the default
+/// Python, so the time of no program contains it.
 pub(crate) fn run_library(mut resources: BackendResources) -> io::Result<()> {
     let raw = read_bounded_request_bytes(
         &mut io::stdin().lock(),
@@ -731,14 +732,12 @@ pub(crate) fn run_library(mut resources: BackendResources) -> io::Result<()> {
         compiler_generation,
         python,
         sdk,
-        store,
+        library_store,
     } = serde_json::from_slice(&raw)?;
     identity.admit(compiler_generation.as_ref())?;
     let generator = identity.selected_profiles.backend.setting();
     resources.environment = Arc::new(resources.environment.with([generator]));
-    let library = make_library(&identity, &python, &sdk, &store, &mut resources)?;
-    let reply = json!({"facts": library.facts(), "archive": library.archive});
-    writeln!(io::stdout().lock(), "{reply}")
+    make_library(&identity, &python, &sdk, &library_store, &mut resources).map(drop)
 }
 
 /// The compiler and the target of a library. No path of this host is an input,
@@ -798,23 +797,16 @@ fn make_library(
 }
 
 impl Toolchain {
-    /// The library that the receipt names. The retention can have removed it
-    /// since the step, and then this build makes it again.
+    /// The library of `python`. `unbound` has the settings of its code.
     fn library(
         &self,
         python: &TargetPython,
         unbound: Arc<BackendEnvironment>,
         resources: &mut BackendResources,
     ) -> io::Result<Option<Library>> {
-        let Some(facts) = &python.library else {
+        let Some(store) = &self.library_store else {
             return Ok(None);
         };
-        let origin = library_origin(&self.identity, python, &self.sdk)?;
-        if let Ok(library) = Library::read(facts, &origin) {
-            return Ok(Some(library));
-        }
-        let store = facts.parent().and_then(Path::parent);
-        let store = store.ok_or_else(|| io::Error::other("the library has no directory"))?;
         let bound = std::mem::replace(&mut resources.environment, unbound);
         let made = make_library(&self.identity, python, &self.sdk, store, resources);
         resources.environment = bound;
@@ -878,12 +870,10 @@ fn build(
     // The rows hold each body of the program, so a build that gives them links
     // no library.
     let library = match rows {
-        None => toolchain.library(python, Arc::clone(&unbound), resources),
+        None => toolchain.library(python, unbound, resources),
         Some(_) => Ok(None),
     };
     let library = library.map_err(|error| BuildReply::failed(Stage::Toolchain, error))?;
-    let other_settings = (library.as_ref()).is_some_and(|found| !found.has_settings(&unbound));
-    let library = library.filter(|_| !other_settings);
     ended(&mut progress, StageEnd::Toolchain, None);
     let output = ImageDestination {
         object: program.as_ref().map(Staged::object),
@@ -925,9 +915,6 @@ fn build(
         return Err(BuildReply::refused(vec![BuildRefusal::Capabilities(cause)]));
     }
     let mut image = image?;
-    if other_settings {
-        image.library = Some(LibraryUse::OtherSettings);
-    }
     let provided = provided.or(chosen);
     let product = provided
         .as_ref()

@@ -42,8 +42,7 @@ impl<B, C> InFlight<B, C> {
 }
 
 impl<B, C> CodegenWindow<B, C> {
-    /// `room` is `None` for a process without a memory limit.
-    pub(super) fn new(bodies: Vec<B>, room: Option<u64>) -> Self {
+    pub(super) fn new(bodies: Vec<B>, room: u64) -> Self {
         Self {
             state: Mutex::new(InFlight {
                 unstarted: bodies.into_iter().enumerate(),
@@ -52,7 +51,7 @@ impl<B, C> CodegenWindow<B, C> {
                 waiting: 0,
                 largest: 0,
                 joined: 0,
-                room: room.unwrap_or(u64::MAX),
+                room,
             }),
             changed: Condvar::new(),
         }
@@ -132,7 +131,7 @@ mod tests {
     /// the one body that always runs. Each row reaches the writer in order.
     #[test]
     fn a_window_holds_its_room_and_ends_without_any() {
-        for (room, most) in [(Some(0), 1), (Some(120), 12), (None, 64)] {
+        for (room, most) in [(0, 1), (120, 12), (u64::MAX, 64)] {
             let bodies: Vec<usize> = (0..64).collect();
             let window = CodegenWindow::new(bodies, room);
             let held = AtomicU64::new(0);

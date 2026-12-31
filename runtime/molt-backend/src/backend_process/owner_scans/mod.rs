@@ -7,7 +7,7 @@ pub(super) use corpus::capture_request;
 pub(crate) use corpus::run_corpus;
 pub(crate) use image_program::run_image;
 pub(super) use image_program::{
-    ChosenRuntime, ImageDestination, Library, LibraryRequest, LibraryUse, Report as ImageReport,
+    ChosenRuntime, ImageDestination, Library, LibraryRequest, Report as ImageReport,
     Request as ImageRequest, Runtime as ImageRuntime, Stage as StageEnd, compile_request, ended,
     panic_message, write_library,
 };
