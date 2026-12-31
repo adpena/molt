@@ -1,6 +1,12 @@
 //! Build-record schema, its check and its Rust writer.
 
-#[cfg(unix)]
+/// The compiler cannot reuse this crate from a build of another source tree.
+const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_MOLT_BUILD_RECORD");
+
+/// The variable that names where a nested build puts the proof of its hit. It is
+/// for that build only: no step that the build starts takes it.
+pub const PUBLICATION_VARIABLE: &str = "MOLT_BUILD_RECORD_PUBLICATION";
+
 pub mod native_run;
 #[cfg(unix)]
 pub mod publication;
@@ -8,6 +14,7 @@ pub mod publication;
 pub mod reader;
 #[cfg(unix)]
 mod realpath;
+pub mod report;
 pub mod schema_generated;
 pub mod writer;
 

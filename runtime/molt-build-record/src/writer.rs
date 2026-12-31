@@ -154,6 +154,8 @@ pub fn generation(path: &Path) -> Option<StatToken> {
 }
 
 /// One published file of the build.
+// No record of a Windows build has a row yet (HF-1040).
+#[cfg_attr(not(unix), allow(dead_code))]
 pub struct Product {
     path: PathBuf,
     token: Option<StatToken>,
@@ -177,10 +179,23 @@ impl Product {
     }
 }
 
-#[cfg(not(unix))]
 impl Reads {
-    pub fn encode(self, _: &[u8; 32], _: &Path, _: &[Product]) -> Result<Vec<u8>, String> {
-        Err("Windows stat and realpath checks are pending (HF-1040)".into())
+    /// The record for `key`. Its first product is the output. A hit prints
+    /// `report`, if there is one.
+    pub fn encode(
+        self,
+        key: &[u8; 32],
+        cwd: &Path,
+        products: &[Product],
+        report: Option<String>,
+    ) -> Result<Vec<u8>, String> {
+        #[cfg(unix)]
+        return encoding::encode(self, key, cwd, products, report);
+        #[cfg(not(unix))]
+        {
+            let _ = (self, key, cwd, products, report);
+            Err("Windows stat and realpath checks are pending (HF-1040)".into())
+        }
     }
 }
 
@@ -248,77 +263,75 @@ mod encoding {
         rows.dedup();
     }
 
-    impl Reads {
-        /// The record for `key`. Its first product is the output.
-        pub fn encode(
-            self,
-            key: &[u8; 32],
-            cwd: &Path,
-            products: &[Product],
-        ) -> Result<Vec<u8>, String> {
-            if let Some(cause) = self.refusal {
-                return Err(cause);
-            }
-            let mut rows = Rows::default();
-            for step in &self.steps {
-                rows.step(step)?;
-            }
-            for (path, sha256) in &self.files {
-                rows.files.push(FileRow {
-                    path: rows.paths.intern(path.as_os_str().as_bytes()),
-                    token: generation(path).ok_or_else(|| changed(path))?,
-                    validation: FileValidation::Checksum,
-                    sha256: Some(ByteArray::new(*sha256)),
-                });
-            }
-            for (path, token) in self.directories {
-                let path = rows.paths.intern(path.as_os_str().as_bytes());
-                rows.directories.push(DirectoryRow { path, token });
-            }
-            rows.probes(&self.lookups, cwd)?;
-            let products = products
-                .iter()
-                .map(|product| {
-                    let token = product.token.clone();
-                    let path = &product.path;
-                    Ok(ProductRow {
-                        path: rows.paths.intern(path.as_os_str().as_bytes()),
-                        token: token.ok_or_else(|| format!("lost product {}", path.display()))?,
-                    })
-                })
-                .collect::<Result<Vec<_>, String>>()?;
-            let output = products.first().ok_or("the build has no product")?.clone();
-            unique(&mut rows.files, |row| row.path);
-            unique(&mut rows.directories, |row| row.path);
-            unique(&mut rows.probes, |row| row.path);
-            unique(&mut rows.listings, |row| row.path);
-            let record = BuildRecord {
-                schema_digest: ByteArray::new(SCHEMA_DIGEST),
-                key: ByteArray::new(*key),
-                paths: rows.paths.nodes,
-                output: output.path,
-                output_token: output.token,
-                consumer: output.path,
-                products,
-                files: rows.files,
-                directories: rows.directories,
-                probes: rows.probes,
-                listings: rows.listings,
-                use_stamp: rows.use_stamp,
-                maintained_at_ns: rows
-                    .maintained_at_ns
-                    .ok_or("the build names no toolchain step")?,
-                result_json: None,
-                late_tir: None,
-            };
-            let bytes = rmp_serde::to_vec(&record).map_err(|error| error.to_string())?;
-            if bytes.len() > MAX_BUILD_RECORD_BYTES as usize {
-                return Err(format!(
-                    "the record has more than {MAX_BUILD_RECORD_BYTES} bytes"
-                ));
-            }
-            Ok(bytes)
+    pub(super) fn encode(
+        reads: Reads,
+        key: &[u8; 32],
+        cwd: &Path,
+        products: &[Product],
+        report: Option<String>,
+    ) -> Result<Vec<u8>, String> {
+        if let Some(cause) = reads.refusal {
+            return Err(cause);
         }
+        let mut rows = Rows::default();
+        for step in &reads.steps {
+            rows.step(step)?;
+        }
+        for (path, sha256) in &reads.files {
+            rows.files.push(FileRow {
+                path: rows.paths.intern(path.as_os_str().as_bytes()),
+                token: generation(path).ok_or_else(|| changed(path))?,
+                validation: FileValidation::Checksum,
+                sha256: Some(ByteArray::new(*sha256)),
+            });
+        }
+        for (path, token) in reads.directories {
+            let path = rows.paths.intern(path.as_os_str().as_bytes());
+            rows.directories.push(DirectoryRow { path, token });
+        }
+        rows.probes(&reads.lookups, cwd)?;
+        let products = products
+            .iter()
+            .map(|product| {
+                let token = product.token.clone();
+                let path = &product.path;
+                Ok(ProductRow {
+                    path: rows.paths.intern(path.as_os_str().as_bytes()),
+                    token: token.ok_or_else(|| format!("lost product {}", path.display()))?,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let output = products.first().ok_or("the build has no product")?.clone();
+        unique(&mut rows.files, |row| row.path);
+        unique(&mut rows.directories, |row| row.path);
+        unique(&mut rows.probes, |row| row.path);
+        unique(&mut rows.listings, |row| row.path);
+        let record = BuildRecord {
+            schema_digest: ByteArray::new(SCHEMA_DIGEST),
+            key: ByteArray::new(*key),
+            paths: rows.paths.nodes,
+            output: output.path,
+            output_token: output.token,
+            consumer: output.path,
+            products,
+            files: rows.files,
+            directories: rows.directories,
+            probes: rows.probes,
+            listings: rows.listings,
+            use_stamp: rows.use_stamp,
+            maintained_at_ns: rows
+                .maintained_at_ns
+                .ok_or("the build names no toolchain step")?,
+            result_json: report,
+            late_tir: None,
+        };
+        let bytes = rmp_serde::to_vec(&record).map_err(|error| error.to_string())?;
+        if bytes.len() > MAX_BUILD_RECORD_BYTES as usize {
+            return Err(format!(
+                "the record has more than {MAX_BUILD_RECORD_BYTES} bytes"
+            ));
+        }
+        Ok(bytes)
     }
 
     impl Rows {

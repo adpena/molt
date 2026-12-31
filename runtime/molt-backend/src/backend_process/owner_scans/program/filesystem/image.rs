@@ -1,4 +1,5 @@
 //! The image solver borrows the product's source search one request at a time.
+use super::wire;
 use super::{
     AdmissionFacts, CapturedSource, Input, ModuleId, Observed, ProgramBinding, ProgramLeafKind,
     ProviderCheck, ProviderLookups, ProviderPathKind, ProviderUse, SourceAdmission, SourceAnalysis,
@@ -8,6 +9,7 @@ use crate::backend_process::syntax_facts::bind_image_source;
 use molt_build_record::writer::{Found, Reads};
 use molt_discovery::NodeId;
 use molt_discovery::closed_world::program::ProgramSource;
+use molt_discovery::filesystem::FilesystemProvider;
 use molt_discovery::flow::solve::{Access, Load, Loaded, SourceId, Sources, Use};
 use molt_discovery::pinned_class::PinnedClass;
 use std::path::{Path, PathBuf};
@@ -91,7 +93,11 @@ pub(crate) enum ImageProvider<'a> {
     NativeArtifact,
     Extension,
     ObservedAbsent,
-    Invalid,
+    /// The parser refuses the source. The path is there when it is not text.
+    Invalid {
+        source: Result<Box<wire::ProgramRefusedSource>, &'a Path>,
+        stdlib: bool,
+    },
     Excluded,
     /// The source is third-party code that neither the entry imports nor the
     /// request admits by its package.
@@ -105,6 +111,8 @@ pub(crate) enum ImageProvider<'a> {
 pub(crate) enum ProviderGap {
     /// The selected CPython release promises this file.
     MissingPinnedSource { release: String, path: String },
+    /// The file is there, and it is not the one that the release pins.
+    UnreadPinnedSource { release: String, error: String },
     /// The module supports a native artifact, which an image cannot hold.
     NativeSupport,
     /// The runtime or a native artifact provides the module.
@@ -147,6 +155,11 @@ where
 
     fn provider(&self, name: &str) -> Option<ImageProvider<'_>> {
         let stage = &self.stage;
+        let is_stdlib = |path: &Path| {
+            let upstream = stage.admission.upstream.as_ref();
+            (stage.sdk_sources.source_root()).is_some_and(|root| path.starts_with(root))
+                || upstream.is_some_and(|upstream| path.starts_with(&upstream.lib))
+        };
         if let Some((name, source)) = stage.sources.get_key_value(name) {
             let path = source.capture.path();
             return Some(ImageProvider::Source {
@@ -160,15 +173,7 @@ where
                 filename: source.view.logical_filename.as_deref().unwrap_or(path),
                 is_package: source.input.package,
                 pinned_classes: &source.pinned_classes,
-                stdlib: stage
-                    .sdk_sources
-                    .source_root()
-                    .is_some_and(|root| path.starts_with(root))
-                    || stage
-                        .admission
-                        .upstream
-                        .as_ref()
-                        .is_some_and(|upstream| path.starts_with(&upstream.lib)),
+                stdlib: is_stdlib(path),
             });
         }
         let selection = stage.resolved.get(name)?;
@@ -188,7 +193,16 @@ where
             SourceAdmission::Leaf(_, ProgramLeafKind::NativeArtifact) => {
                 ImageProvider::NativeArtifact
             }
-            SourceAdmission::Leaf(_, ProgramLeafKind::RefusedSource) => ImageProvider::Invalid,
+            SourceAdmission::Leaf(_, ProgramLeafKind::RefusedSource) => {
+                let refused = stage.refused.get(name)?;
+                let path = refused.capture.path();
+                ImageProvider::Invalid {
+                    source: super::refused_row(name, &refused.capture, &refused.diagnostic)
+                        .map(Box::new)
+                        .map_err(|_| path),
+                    stdlib: is_stdlib(path),
+                }
+            }
             SourceAdmission::Leaf(_, ProgramLeafKind::Namespace) => {
                 ImageProvider::Namespace(&stage.namespaces.get(name)?.1)
             }
@@ -268,7 +282,20 @@ where
                         _ => ProviderUse::Support,
                     },
                 )
-                .map_err(ProviderGap::Search)?
+                .map_err(|error| {
+                    let found = self.search.resolve(name);
+                    let upstream = stage.admission.upstream.as_ref().filter(|upstream| {
+                        matches!(&found, Ok(FilesystemProvider::Source { file, .. })
+                            if file.starts_with(&upstream.lib))
+                    });
+                    match upstream {
+                        Some(upstream) => ProviderGap::UnreadPinnedSource {
+                            release: upstream.release.to_string(),
+                            error,
+                        },
+                        None => ProviderGap::Search(error),
+                    }
+                })?
         };
         Ok(match selection {
             SourceAdmission::Admitted(id) => {

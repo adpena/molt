@@ -16,13 +16,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use molt_source_capture::{SourceCapture, open_regular_source};
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use super::native_run::{NativeRunHit, NativeRunPlan, PublishedBuildCertificate};
 use super::publication::publication_residue;
 use super::realpath::{ProbeMemo, ProbeOutcome, resolved_probe};
+use super::report::{BuildCacheTier, BuildReport, RecordedCommand};
 use super::schema_generated::{
     BuildRecord, EntryKind, FileValidation, ListingEntry, MAINTENANCE_INTERVAL_NS,
     MAX_BUILD_RECORD_BYTES, MissKind, NO_PATH, PathNode, ProbeKind, ProbeRow,
@@ -806,70 +806,6 @@ fn check_before_close(
     })
 }
 
-type ReportMetadata = serde_json::Map<String, Value>;
-
-#[derive(Deserialize, Serialize)]
-enum ReportVersion {
-    #[serde(rename = "1.0")]
-    V1,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(tag = "command", rename_all = "snake_case")]
-enum RecordedCommand {
-    Build(BuildReport),
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-enum BuildReport {
-    Ok {
-        schema_version: ReportVersion,
-        errors: [String; 0],
-        data: BuildReportData,
-        #[serde(flatten)]
-        metadata: ReportMetadata,
-    },
-}
-
-#[derive(Deserialize, Serialize)]
-struct BuildReportData {
-    output: PathBuf,
-    consumer_output: PathBuf,
-    artifacts: BTreeMap<String, PathBuf>,
-    cache: BuildReportCache,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    link: Option<BuildReportLink>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    native_run: Option<NativeRunPlan>,
-    #[serde(flatten)]
-    metadata: ReportMetadata,
-}
-
-#[derive(Deserialize, Serialize)]
-struct BuildReportCache {
-    hit: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    hit_tier: Option<BuildCacheTier>,
-    #[serde(flatten)]
-    metadata: ReportMetadata,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum BuildCacheTier {
-    Module,
-    Function,
-    BuildRecord,
-}
-
-#[derive(Deserialize, Serialize)]
-struct BuildReportLink {
-    skipped: bool,
-    #[serde(flatten)]
-    metadata: ReportMetadata,
-}
-
 /// Replay a complete build report after admitting its recorded products.
 fn render_build_result(
     text: &str,
@@ -898,22 +834,8 @@ fn render_build_result(
         link.skipped = true;
     }
     let native_run = data.native_run.take();
-    // Python's command readers split on Unicode line separators. Match the
-    // fresh JSON encoder's treatment of those code points.
-    let report = serde_json::to_string(&result).ok()?;
-    if !report.contains(['\u{85}', '\u{2028}', '\u{2029}']) {
-        return Some((report, native_run));
-    }
-    let mut escaped = String::with_capacity(report.len());
-    for character in report.chars() {
-        match character {
-            '\u{85}' => escaped.push_str(r"\u0085"),
-            '\u{2028}' => escaped.push_str(r"\u2028"),
-            '\u{2029}' => escaped.push_str(r"\u2029"),
-            _ => escaped.push(character),
-        }
-    }
-    Some((escaped, native_run))
+    let report = result.encode().ok()?;
+    Some((report, native_run))
 }
 
 #[cfg(test)]

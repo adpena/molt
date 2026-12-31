@@ -198,7 +198,9 @@ def _request(
         "entry": {"script": str(script)},
         "project_root": None,
         "module_roots": [
-            root for root in env.get("MOLT_MODULE_ROOTS", "").split(os.pathsep) if root
+            str(_REPO_ROOT / root)
+            for root in env.get("MOLT_MODULE_ROOTS", "").split(os.pathsep)
+            if root
         ],
         "lib_paths": [str(path) for path in external],
         "external_packages": sorted(packages),

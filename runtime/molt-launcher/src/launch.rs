@@ -41,7 +41,7 @@ pub(crate) mod control_socket;
 
 /// The variable that carries the handoff to the final compiler process.
 pub const HANDOFF_VARIABLE: &str = "MOLT_BUILD_RECORD_HANDOFF";
-pub const PUBLICATION_VARIABLE: &str = "MOLT_BUILD_RECORD_PUBLICATION";
+pub use molt_build_record::PUBLICATION_VARIABLE;
 
 // The release source is the only authored bootstrap. Embedding it avoids a
 // second, mutable executable copy under lib/molt in the installed bundle.
@@ -491,7 +491,8 @@ fn check_record(
         bundle_generation,
         cwd_override,
     )?;
-    if let Some(publication) = &hit.publication
+    if args[0] == "build"
+        && let Some(publication) = &hit.publication
         && let Some((_, destination)) = environment
             .iter()
             .find(|(name, _)| name == PUBLICATION_VARIABLE)

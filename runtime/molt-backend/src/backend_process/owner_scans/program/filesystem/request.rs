@@ -380,7 +380,7 @@ impl OwnerSession {
                     &diagnostic,
                 )?)));
             }
-            Err(DiscoveryError::Input(_)) if !undiagnosed.is_empty() => {
+            Err(DiscoveryError::Input(_)) if !image && !undiagnosed.is_empty() => {
                 return Ok(Admission::NeedsAssessment(undiagnosed));
             }
             Err(DiscoveryError::Input(message)) => return Err(message),

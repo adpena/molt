@@ -171,6 +171,7 @@ impl DiscoveredSources {
             let (diagnostic, codegen_refusal) = match provider.diagnostic.as_ref() {
                 SourceDiagnostic::Syntax(error) => (Some(error.into()), None),
                 SourceDiagnostic::Codegen(error) => (None, Some(error.into())),
+                SourceDiagnostic::Parser(error) => (None, Some(error.clone())),
             };
             rows.insert(
                 name.as_str(),
@@ -594,6 +595,66 @@ struct RefusedProvider {
 pub(super) enum SourceDiagnostic {
     Syntax(SyntaxDiagnostic),
     Codegen(CodegenRefusal),
+    /// The compiler's own parser refused the source. An image has no other
+    /// authority, so its text is not that of CPython.
+    Parser(wire::SyntaxRefusal),
+}
+
+/// What the parser refused, and where.
+fn parser_refusal(cause: &ProgramSourceRefusal, text: &str) -> wire::SyntaxRefusal {
+    use molt_discovery::ParseRefusal;
+    use molt_discovery::admission::AdmissionRule;
+    let (range, message) = match cause {
+        ProgramSourceRefusal::Parse(
+            ParseRefusal::Syntax { range, message }
+            | ParseRefusal::UnsupportedForTarget { range, message },
+        ) => (*range, message.as_str()),
+        ProgramSourceRefusal::Parse(ParseRefusal::Rule(refusal)) => (
+            refusal.range,
+            match refusal.rule {
+                AdmissionRule::TryElseWithoutExcept => "a try with an else needs an except clause",
+                AdmissionRule::TypeParamDefaultBefore313 => {
+                    "a type parameter has a default only from Python 3.13"
+                }
+                AdmissionRule::UnknownFutureFeature => "the __future__ feature is not defined",
+                AdmissionRule::LazyFutureImport => "an import from __future__ cannot be lazy",
+                AdmissionRule::UnknownCharacterName => "unknown Unicode character name",
+                AdmissionRule::InvalidFormatSpecifierEscape(message) => message,
+            },
+        ),
+        ProgramSourceRefusal::SymbolTable(error) => return error.into(),
+        ProgramSourceRefusal::Codegen(refusal) => return refusal.into(),
+        ProgramSourceRefusal::UnknownSupportRoots(roots) => {
+            return unlocated_refusal(format!("unknown support roots: {}", roots.join(", ")));
+        }
+    };
+    let place = |offset: usize| {
+        let before = &text[..offset.min(text.len())];
+        let line = before.rfind('\n').map_or(0, |end| end + 1);
+        let count = before.bytes().filter(|byte| *byte == b'\n').count();
+        (count as u32 + 1, (before.len() - line) as u32)
+    };
+    let (lineno, col_offset) = place(range.start().to_usize());
+    let (end_lineno, end_col_offset) = place(range.end().to_usize());
+    wire::SyntaxRefusal {
+        lineno,
+        col_offset,
+        end_lineno,
+        end_col_offset,
+        ..unlocated_refusal(message.to_owned())
+    }
+}
+
+fn unlocated_refusal(message: String) -> wire::SyntaxRefusal {
+    wire::SyntaxRefusal {
+        kind: wire::SyntaxRefusalKind::Parse,
+        message,
+        lineno: 0,
+        col_offset: 0,
+        end_lineno: 0,
+        end_col_offset: 0,
+        encoding_error: None,
+    }
 }
 
 /// The driver names a refused generation by its physical file; the path its
@@ -606,6 +667,7 @@ fn refused_row(
     let (diagnostic, codegen_refusal) = match diagnostic {
         SourceDiagnostic::Syntax(diagnostic) => (Some(diagnostic.into()), None),
         SourceDiagnostic::Codegen(refusal) => (None, Some(refusal.into())),
+        SourceDiagnostic::Parser(refusal) => (None, Some(refusal.clone())),
     };
     Ok(wire::ProgramRefusedSource {
         module: module.to_owned(),
@@ -1444,7 +1506,9 @@ impl<I: SourceDemand> DiscoveryStage<'_, I> {
         let decoded = match CapturedSource::decode(&mut bytes, capture.sha256()) {
             Ok(source) => Ok((source, None)),
             Err(cause) => match (self.diagnose)(&capture) {
-                Some(SourceAssessment::Refused(diagnostic)) => Err(diagnostic),
+                Some(SourceAssessment::Refused(diagnostic)) => {
+                    Err(SourceDiagnostic::Syntax(diagnostic))
+                }
                 Some(SourceAssessment::Decoded(text))
                     if cause.kind() == std::io::ErrorKind::Unsupported =>
                 {
@@ -1459,7 +1523,12 @@ impl<I: SourceDemand> DiscoveryStage<'_, I> {
                         path.display()
                     ));
                 }
-                None => return Err(format!("{}:1: {cause}", path.display())),
+                None if I::SETTLE_GRAPH => {
+                    return Err(format!("{}:1: {cause}", path.display()));
+                }
+                None => Err(SourceDiagnostic::Parser(unlocated_refusal(
+                    cause.to_string(),
+                ))),
             },
         };
         let diagnostic = match decoded {
@@ -1514,14 +1583,15 @@ impl<I: SourceDemand> DiscoveryStage<'_, I> {
                                 path.display()
                             ));
                         }
-                        None => {
+                        None if I::SETTLE_GRAPH => {
                             return Err(SourceInputError::Refused(cause).into_message(&name));
                         }
+                        None => SourceDiagnostic::Parser(parser_refusal(&cause, &captured.text)),
                     },
                     Err(error) => return Err(error.into_message(&name)),
                 }
             }
-            Err(diagnostic) => SourceDiagnostic::Syntax(diagnostic),
+            Err(diagnostic) => diagnostic,
         };
         if !capture.is_current() {
             return Err(format!(

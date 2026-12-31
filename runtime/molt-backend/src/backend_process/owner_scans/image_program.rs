@@ -110,6 +110,8 @@ enum Unsealed {
     Source { module: String, gap: ProviderGap },
     /// The program or the runtime needs this module, and it has no body.
     MissingRoot { module: String, state: &'static str },
+    /// The runtime needs this module, and the SDK has no source of it.
+    MissingStartup(String),
     /// A reached operation has no result, and no proof that it raises.
     NoResult {
         operation: &'static str,
@@ -121,7 +123,7 @@ enum Unsealed {
 }
 
 impl Unsealed {
-    fn new(refusal: ImageRefusal, sources: &mut ExecutionSources<'_>) -> Self {
+    fn new(refusal: ImageRefusal, sources: &mut ExecutionSources<'_>, starts: &[String]) -> Self {
         let fault = |rule: &str| Self::Fault(rule.to_owned());
         match refusal {
             ImageRefusal::SourceFailure { module, reason } => match sources.gap.take() {
@@ -132,6 +134,12 @@ impl Unsealed {
                 },
                 None => Self::Fault(format!("{module}: {reason}")),
             },
+            // The program names only its entry and the package of that entry.
+            ImageRefusal::MissingRoot(module, RootRefusal::Absent)
+                if *module != *MAIN && !starts.iter().any(|start| **start == *module) =>
+            {
+                Self::MissingStartup(module.into())
+            }
             ImageRefusal::MissingRoot(module, state) => Self::MissingRoot {
                 module: module.into(),
                 state: match state {
@@ -197,6 +205,8 @@ enum Refusal {
     /// The search has no answer for a module of the image, or its answer is
     /// for another source.
     Provider(String),
+    /// The runtime starts with this module, and the SDK has no source of it.
+    Startup(String),
     /// The module is a compiled extension that no manifest qualifies.
     CompiledExtension(String),
     /// Third-party code that is not the program's to compile.
@@ -207,8 +217,14 @@ enum Refusal {
     EntryModule(EntryGap),
     /// The first file is no program: its syntax, or a construct with no code.
     EntrySource(Box<wire::ProgramRefusedSource>),
-    /// The parser rejects these sources, and no diagnosis of them is known.
-    Undiagnosed(Vec<wire::ProgramUndiagnosedSource>),
+    /// As `EntrySource`, but only the compiler's own parser says so. Its text
+    /// is not that of CPython.
+    Undiagnosed(Box<wire::ProgramRefusedSource>),
+    /// An imported module does not parse, or has a construct with no code. The
+    /// registry has no row that can raise its error.
+    Source(Box<wire::ProgramRefusedSource>),
+    /// The compiler does not read a source of its own library.
+    PinnedSource(Box<wire::ProgramRefusedSource>),
     /// The program imports its first file by the name of the search. CPython
     /// runs that body again as a second module; no row here is that module.
     EntryImported(String),
@@ -306,16 +322,18 @@ impl From<RegistryPackError> for Refusal {
     }
 }
 
+/// What a panic said.
+pub(in crate::backend_process) fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
+    let text = panic.downcast_ref::<String>().map(String::as_str);
+    text.or_else(|| panic.downcast_ref::<&str>().copied())
+        .unwrap_or("non-string panic payload")
+}
+
 impl Refusal {
     fn unwound(module: Option<&str>, panic: &(dyn std::any::Any + Send)) -> Self {
         Self::InternalFault {
             module: module.map(str::to_owned),
-            message: panic
-                .downcast_ref::<&str>()
-                .copied()
-                .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
-                .unwrap_or("non-string panic payload")
-                .to_owned(),
+            message: panic_message(panic).to_owned(),
         }
     }
 
@@ -343,7 +361,23 @@ impl Refusal {
             Self::Unsealed(Unsealed::Fault(rule)) => {
                 Some(format!("the compiler solved no image: {rule}"))
             }
-            Self::Unsealed(_)
+            Self::Unsealed(Unsealed::Source { module, gap }) => match gap {
+                ProviderGap::MissingPinnedSource { release, path } => Some(format!(
+                    "the pinned CPython {release} has no source of {module}: {path}"
+                )),
+                ProviderGap::UnreadPinnedSource { release, error } => Some(format!(
+                    "the pinned CPython {release} gave no source of {module}: {error}"
+                )),
+                ProviderGap::Internal(rule) => Some(format!("{module}: {rule}")),
+                ProviderGap::NativeSupport | ProviderGap::NoSource | ProviderGap::Search(_) => None,
+            },
+            Self::PinnedSource(source) => {
+                Some(format!("the compiler does not read {}", source.path))
+            }
+            Self::Unsealed(Unsealed::MissingStartup(module)) | Self::Startup(module) => {
+                Some(format!("the SDK has no source of {module}"))
+            }
+            Self::Unsealed(Unsealed::MissingRoot { .. } | Unsealed::NoResult { .. })
             | Self::Changed(_)
             | Self::Provider(_)
             | Self::CompiledExtension(_)
@@ -352,6 +386,7 @@ impl Refusal {
             | Self::EntryModule(_)
             | Self::EntrySource(_)
             | Self::Undiagnosed(_)
+            | Self::Source(_)
             | Self::EntryImported(_)
             | Self::Path(_)
             | Self::Lowering { .. }
@@ -401,12 +436,7 @@ impl ExecutionSources<'_> {
     /// earlier answer is wrong, so the solve starts again with this search.
     fn superseded(&self) -> bool {
         let mut names = self.unadmitted.keys();
-        names.any(|name| {
-            matches!(
-                self.search.provider(name),
-                Some(ImageProvider::Source { .. })
-            )
-        })
+        names.any(|name| !matches!(self.search.provider(name), Some(ImageProvider::Unadmitted)))
     }
 
     /// One refusal for each package that the request can admit.
@@ -421,9 +451,7 @@ impl ExecutionSources<'_> {
             .map(|(package, (name, usage))| {
                 Refusal::UnadmittedPackage(Unadmitted {
                     importer: match usage {
-                        Use::Import(id) => {
-                            (self.search.origin(*id)).map(|(name, _)| name.to_owned())
-                        }
+                        Use::Import(id) => self.search.origin(*id).map(|(name, _)| name.to_owned()),
                         _ => None,
                     },
                     imported: name.clone(),
@@ -725,6 +753,11 @@ fn plan<'a>(
         let name = name.to_string();
         match search.provider(&name) {
             Some(ImageProvider::Extension) => Refusal::CompiledExtension(name),
+            Some(ImageProvider::Invalid { source, stdlib }) => match source {
+                Ok(source) if stdlib => Refusal::PinnedSource(source),
+                Ok(source) => Refusal::Source(source),
+                Err(path) => Refusal::Path(path.display().to_string()),
+            },
             _ => Refusal::Provider(name),
         }
     }));
@@ -1117,7 +1150,7 @@ pub(in crate::backend_process) struct Report {
     memory: Vec<Memory>,
     /// The end of the stage before this one, if the request asked for progress.
     #[serde(skip)]
-    progress: Option<Instant>,
+    pub(in crate::backend_process) progress: Option<Instant>,
     open_import_sites: usize,
     native_import_sites: usize,
     /// The imports whose names the build cannot list. They refuse nothing:
@@ -1151,23 +1184,7 @@ impl Report {
     }
 
     fn ended(&mut self, stage: Stage, solved: Option<Solved>) {
-        let kib = |bytes: Option<u64>| bytes.unwrap_or_default() / 1024;
-        let memory = Memory {
-            stage,
-            resident_kib: kib(molt_host_process::current_process_rss_bytes()),
-            peak_kib: kib(molt_host_process::current_process_peak_rss_bytes()),
-        };
-        if let Some(before) = &mut self.progress {
-            let now = Instant::now();
-            let seconds = now.duration_since(std::mem::replace(before, now));
-            Progress::Ended {
-                seconds: seconds.as_secs_f64(),
-                memory: &memory,
-                solved,
-            }
-            .write();
-        }
-        self.memory.push(memory);
+        self.memory.push(ended(&mut self.progress, stage, solved));
     }
 
     fn reject(&mut self, refusals: Vec<Refusal>) -> io::Error {
@@ -1210,10 +1227,41 @@ impl Report {
     }
 }
 
-/// A stage of one image. A stage that does not run has no row and no line.
+/// The end of a stage. `before` is the end of the one before it, if the caller
+/// asked for progress.
+pub(in crate::backend_process) fn ended(
+    before: &mut Option<Instant>,
+    stage: Stage,
+    solved: Option<Solved>,
+) -> Memory {
+    let kib = |bytes: Option<u64>| bytes.unwrap_or_default() / 1024;
+    let memory = Memory {
+        stage,
+        resident_kib: kib(molt_host_process::current_process_rss_bytes()),
+        peak_kib: kib(molt_host_process::current_process_peak_rss_bytes()),
+    };
+    if let Some(before) = before {
+        let now = Instant::now();
+        let seconds = now.duration_since(std::mem::replace(before, now));
+        Progress::Ended {
+            seconds: seconds.as_secs_f64(),
+            memory: &memory,
+            solved,
+        }
+        .write();
+    }
+    memory
+}
+
+/// A stage of one build. A stage that does not run has no row and no line. The
+/// first two and the last are of `--build` only, and no image has a row of them.
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Stage {
+pub(in crate::backend_process) enum Stage {
+    /// Reading the receipt, and then providing the runtime that the project's
+    /// config names.
+    Toolchain,
+    Sources,
     Admit,
     Bind,
     Seal,
@@ -1227,11 +1275,13 @@ enum Stage {
     Open,
     Write,
     Publish,
+    /// With the outputs in their places.
+    Link,
 }
 
 /// The memory of this process at the end of one stage.
 #[derive(Serialize)]
-struct Memory {
+pub(in crate::backend_process) struct Memory {
     stage: Stage,
     /// What is resident at that moment. It holds freed blocks that the
     /// allocator kept, so it is an upper limit of what stays.
@@ -1259,7 +1309,7 @@ enum Progress<'a> {
 
 /// What one solve counted for its own report.
 #[derive(Serialize)]
-struct Solved {
+pub(in crate::backend_process) struct Solved {
     round: usize,
     modules: usize,
     steps: usize,
@@ -1639,9 +1689,9 @@ pub(in crate::backend_process) fn compile_request(
                 };
                 report.ended(Stage::Bind, Some(solved));
                 let started = Instant::now();
-                let image = solver
-                    .seal_providers(sites)
-                    .map_err(|refusal| Refusal::Unsealed(Unsealed::new(refusal, &mut sources)));
+                let image = solver.seal_providers(sites).map_err(|refusal| {
+                    Refusal::Unsealed(Unsealed::new(refusal, &mut sources, &starts))
+                });
                 report.seal_us += micros(started.elapsed());
                 report.ended(Stage::Seal, None);
                 if !sources.superseded() {
@@ -1675,8 +1725,11 @@ pub(in crate::backend_process) fn compile_request(
             // A namespace suffices as a package prefix, but cannot
             // initialize a mandatory runtime provider.
             for name in startup.providers.iter().chain(&roots) {
-                if !matches!(search.provider(name), Some(ImageProvider::Source { .. })) {
-                    refusals.push(Refusal::Provider((*name).to_owned()));
+                match search.provider(name) {
+                    Some(ImageProvider::Source { .. }) => {}
+                    // The image lists it as invalid, with its cause.
+                    Some(ImageProvider::Invalid { .. } | ImageProvider::Extension) => {}
+                    _ => refusals.push(Refusal::Startup((*name).to_owned())),
                 }
             }
             let c_modules = filesystem
@@ -1727,11 +1780,21 @@ pub(in crate::backend_process) fn compile_request(
     let outcome = match outcome {
         Admission::Held(outcome) => outcome,
         Admission::NoEntry(gap) => Err(report.reject(vec![Refusal::EntryModule(gap)])),
-        Admission::Rejected(source) => Err(report.reject(vec![Refusal::EntrySource(source)])),
-        Admission::NeedsAssessment(sources) => {
-            Err(report.reject(vec![Refusal::Undiagnosed(sources)]))
+        Admission::Rejected(source) => {
+            use wire::SyntaxRefusalKind::{ModuleScopeNonlocal, Parse, SymbolTable};
+            let own = source.codegen_refusal.as_ref().is_some_and(|refusal| {
+                matches!(refusal.kind, Parse | SymbolTable | ModuleScopeNonlocal)
+            });
+            let cause = if own {
+                Refusal::Undiagnosed(source)
+            } else {
+                Refusal::EntrySource(source)
+            };
+            Err(report.reject(vec![cause]))
         }
-        Admission::Providers(_) => return Err(invalid("an image requires a source entry")),
+        Admission::NeedsAssessment(_) | Admission::Providers(_) => {
+            return Err(invalid("an image requires a source entry"));
+        }
     };
     Ok(Attempt { report, outcome })
 }
