@@ -232,6 +232,19 @@ impl BackendEnvironment {
         self.values.insert(key, value);
     }
 
+    /// The same settings with the runtime that a build chose for its program.
+    /// No observation of the first environment stays.
+    pub fn with_runtime(&self, callable_symbols: String, sha256: String) -> Self {
+        let mut chosen = Self {
+            values: self.values.clone(),
+            transport: self.transport,
+            ..Self::default()
+        };
+        chosen.bind(BackendEnv::MOLT_RUNTIME_CALLABLE_SYMBOLS, callable_symbols);
+        chosen.bind(BackendEnv::MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256, sha256);
+        chosen
+    }
+
     /// Repeat the same standalone invocation with fresh observations. A callable
     /// manifest can disappear or be repaired between builds. Neither a successful
     /// admission nor a refusal may outlive the request that observed it.

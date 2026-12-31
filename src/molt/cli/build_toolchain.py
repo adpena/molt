@@ -3,19 +3,28 @@
 ``molt-backend --build`` compiles and links each program. It needs a compiler,
 an SDK, a runtime and a link command, and none of them depends on the program.
 This resident step provides them and writes one receipt. It compiles no program.
+
+With the ``auto`` profile the program chooses the runtime. The first receipt then
+holds the command that the compiler calls with the entries its program reaches.
 """
 
 from __future__ import annotations
 
 import json
 import os
-from collections.abc import Sequence
+import sys
+from collections.abc import Collection, Sequence
 from pathlib import Path
 
 from molt._python_release_generated import (
     CPYTHON_C_MODULES,
     CPYTHON_RELEASES,
     STDLIB_PREPATH_BY_TARGET,
+)
+from molt._runtime_feature_gates import (
+    RUNTIME_SYMBOL_FEATURES,
+    feature_for_symbol,
+    runtime_symbol_available_on_target,
 )
 from molt.capability_manifest import (
     DEFAULT_CAPABILITY_TIER,
@@ -32,7 +41,10 @@ from molt.cli.build_inputs import (
 from molt.cli.cargo_profiles import _resolve_cargo_profile_name
 from molt.cli.command_runtime import _resolve_timeout_env
 from molt.cli.config_resolution import (
+    AUTO_STDLIB_PROFILE,
+    RUNTIME_STDLIB_PROFILE_TIERS,
     RuntimeStdlibProfile,
+    StdlibProfile,
     _select_codegen_backend,
 )
 from molt.cli.module_registry import RUNTIME_BUILTIN_MODULES
@@ -44,6 +56,7 @@ from molt.cli.runtime_build import _initialize_runtime_artifact_state
 from molt.cli.runtime_callable_symbols import (
     _stage_runtime_callable_symbols_for_native_codegen,
 )
+from molt.cli.runtime_features import profile_link_features
 from molt.cli.rust_cpu_policy import resolve_rust_cpu_policy
 from molt.compilation_target import native_target_spec
 from molt.compiler_distribution import installed_compiler
@@ -112,12 +125,62 @@ def _sdk(python_version: str, target: NativeTargetSpec) -> dict[str, object]:
     }
 
 
+def _profile_ladder(
+    target: NativeTargetSpec,
+) -> list[tuple[RuntimeStdlibProfile, frozenset[str]]]:
+    """Each profile with its features. A larger one has all of a smaller one."""
+    ladder = [
+        (tier, profile_link_features(tier, target=target))
+        for tier in RUNTIME_STDLIB_PROFILE_TIERS
+    ]
+    for (small, less), (large, more) in zip(ladder, ladder[1:]):
+        if not less <= more:
+            raise ValueError(
+                f"stdlib profiles {small} and {large} do not compare, so no least "
+                f"profile exists: {large} has no {', '.join(sorted(less - more))}"
+            )
+    return ladder
+
+
+def _chosen_profile(
+    entries: Collection[str], target: NativeTargetSpec
+) -> RuntimeStdlibProfile:
+    """The least profile with every feature that some profile can provide.
+
+    An entry that no profile provides chooses nothing. The compiler checks its
+    entries against the product and refuses the program with the cause.
+    """
+    ladder = _profile_ladder(target)
+    required = {feature_for_symbol(symbol) for symbol in entries} & ladder[-1][1]
+    return next(tier for tier, features in ladder if required <= features)
+
+
+def _least_profiles(
+    profile: RuntimeStdlibProfile, target: NativeTargetSpec
+) -> dict[str, RuntimeStdlibProfile]:
+    """Each entry that ``profile`` lacks, with the least profile that has it."""
+    ladder = _profile_ladder(target)
+    held = dict(ladder)[profile]
+    least = {
+        feature: tier for tier, features in reversed(ladder) for feature in features
+    }
+    return {
+        symbol: least[feature]
+        for symbol, feature in RUNTIME_SYMBOL_FEATURES.items()
+        if feature not in held
+        and feature in least
+        and runtime_symbol_available_on_target(symbol, target=target)
+    }
+
+
 def write_build_toolchain(
     *,
     outputs: Sequence[Path],
-    stdlib_profile: RuntimeStdlibProfile,
+    stdlib_profile: StdlibProfile,
     python_version: str,
     capabilities: Sequence[str] | None,
+    entries: Path | None,
+    main_stub: Path | None,
 ) -> int:
     """Write one receipt for each capability set, at the output in its place.
 
@@ -142,10 +205,17 @@ def write_build_toolchain(
     if error is not None:
         return fail(error, False, command=_COMMAND)
     try:
-        policies = [
-            _capability_policy(entry) for entry in capabilities or [None] * len(outputs)
+        stubs = [
+            main_stub.read_bytes()
+            if main_stub is not None
+            else _render_native_main_stub(
+                resolved_capability_policy=_capability_policy(entry)
+            ).encode()
+            for entry in capabilities or [None] * len(outputs)
         ]
         spec = native_target_spec(target)
+        if entries is not None:
+            stdlib_profile = _chosen_profile(json.loads(entries.read_bytes()), spec)
         sdk = _sdk(python_version, spec)
         rust_cpu, _warning = resolve_rust_cpu_policy(target, os.environ)
     except (OSError, RuntimeError, ValueError) as exc:
@@ -165,6 +235,36 @@ def write_build_toolchain(
     )
     if not compiler:
         return fail(compiler.message, False, command=_COMMAND)
+
+    version = CPYTHON_RELEASES[_parse_target_python_version(python_version).short]
+    receipt: dict[str, object] = {
+        "compiler": str(compiler.binary),
+        "stdlib_profile": stdlib_profile,
+        "python": {
+            "minor": version[1],
+            "micro": version[2],
+            "release": version[3],
+            "serial": version[4],
+            "sys_platform": _target_sys_platform(target),
+        },
+        "sdk": sdk,
+    }
+    written = []
+    for output, stub in zip(outputs, stubs, strict=True):
+        output = output.resolve()
+        output.parent.mkdir(parents=True, exist_ok=True)
+        path = output.with_name(output.name + ".main.c")
+        atomic_write_bytes(path, stub)
+        written.append((output, path))
+
+    if stdlib_profile == AUTO_STDLIB_PROFILE:
+        command = [sys.executable, "-P", "-m", "molt.cli", _COMMAND]
+        command += ["--stdlib-profile", AUTO_STDLIB_PROFILE]
+        command += ["--python-version", python_version]
+        for output, stub_path in written:
+            choose = [*command, "--main-stub", str(stub_path)]
+            _write_receipt(output, receipt, {"choose": choose})
+        return 0
 
     state = _initialize_runtime_artifact_state(
         is_wasm=False,
@@ -188,22 +288,20 @@ def write_build_toolchain(
         return failure
     binding = state.native_runtime_codegen_binding
     assert binding is not None
+    callables = {
+        "path": str(binding.callable_symbols.path),
+        "sha256": binding.callable_symbols.sha256,
+    }
 
-    version = CPYTHON_RELEASES[_parse_target_python_version(python_version).short]
-    for output, policy in zip(outputs, policies, strict=True):
-        output = output.resolve()
-        output.parent.mkdir(parents=True, exist_ok=True)
-        stub = output.with_name(output.name + ".main.c")
+    for output, stub_path in written:
         program = output.with_name(output.name + ".program")
         program_object = output.with_name(output.name + ".program.o")
-        atomic_write_bytes(
-            stub, _render_native_main_stub(resolved_capability_policy=policy).encode()
-        )
         try:
+            least_profiles = _least_profiles(stdlib_profile, spec)
             plan = _build_native_link_plan(
                 output_obj=program_object,
                 output_kind=NativeArtifactKind.OBJECT,
-                stub_path=stub,
+                stub_path=stub_path,
                 runtime_lib=binding.runtime_lib,
                 output_binary=program,
                 target=spec,
@@ -225,26 +323,20 @@ def write_build_toolchain(
                 return fail(
                     f"the link command does not name {place}", False, command=_COMMAND
                 )
-        receipt = {
-            "compiler": str(compiler.binary),
-            "stdlib_profile": stdlib_profile,
-            "python": {
-                "minor": version[1],
-                "micro": version[2],
-                "release": version[3],
-                "serial": version[4],
-                "sys_platform": _target_sys_platform(target),
-            },
-            "sdk": sdk,
-            "runtime_callables": {
-                "path": str(binding.callable_symbols.path),
-                "sha256": binding.callable_symbols.sha256,
-            },
+        product = {
+            "callables": callables,
             "link": {
                 "command": command,
                 "object": str(program_object),
                 "executable": str(program),
             },
+            "least_profiles": least_profiles,
         }
-        atomic_write_bytes(output, json.dumps(receipt).encode())
+        _write_receipt(output, receipt, {"product": product})
     return 0
+
+
+def _write_receipt(
+    output: Path, receipt: dict[str, object], runtime: dict[str, object]
+) -> None:
+    atomic_write_bytes(output, json.dumps({**receipt, "runtime": runtime}).encode())

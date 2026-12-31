@@ -18,8 +18,10 @@ mod reuse;
 mod texts;
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use molt_backend::module_registry::{ApplicationRegistryPacker, RegistryPackError};
@@ -46,7 +48,9 @@ use molt_discovery::flow::solve::{
 use molt_discovery::pinned_class::PinnedClass;
 use molt_discovery::{NodeId, TargetMinor};
 use molt_ir::FunctionIR;
-use molt_ir::addressed_program::{resolve_compiler_document, write_complete_lease};
+use molt_ir::addressed_program::{
+    AppCallableRequirements, FunctionCallableFacts, resolve_compiler_document, write_complete_lease,
+};
 use molt_ir::code_slots::{CodeSlotBindings, ProgramSlotKind};
 use molt_ir::content_digest::CompilationCacheKey;
 use molt_ir::ir::registry_catalog::{
@@ -54,6 +58,7 @@ use molt_ir::ir::registry_catalog::{
 };
 use molt_ir::ir::{BackendIrDocument, OpIR, SimpleIR};
 use molt_ir::python_builtin_callables_generated::PYTHON_BUILTIN_CALLABLES;
+use molt_ir::runtime_fn_generated::RuntimeFn;
 use serde::{Deserialize, Serialize};
 
 use super::program::{Admission, EntryGap, EntryGapCause, ImageProvider, ImageSearch, ProviderGap};
@@ -63,6 +68,7 @@ use super::{
     application_entries::{self, EntryPackage},
     wire,
 };
+use crate::backend_process::schedule::{LeastProfiles, StdlibProfile};
 use crate::backend_process::syntax_facts::source_key;
 use crate::backend_process::{
     BackendResources, BackendTarget, BackendTargetEmitRequest, NativeTargetOptions,
@@ -227,6 +233,30 @@ enum Refusal {
     Program(String),
     /// The linked runtime supplied no admitted set of callable entries.
     RuntimeEntries(String),
+    /// The program reaches entries that its runtime does not have.
+    RuntimeMissing(Vec<MissingEntry>),
+}
+
+#[derive(Serialize)]
+struct MissingEntry {
+    entry: RuntimeFn,
+    /// The smallest profile that has the entry. No profile of this target
+    /// may have it.
+    least_profile: Option<StdlibProfile>,
+}
+
+/// Where the runtime of a program comes from.
+pub(in crate::backend_process) enum Runtime<'a> {
+    /// The environment names it before the solve.
+    Bound(&'a LeastProfiles),
+    /// The entries that the program reaches choose it.
+    Chosen(&'a mut dyn FnMut(&BTreeSet<RuntimeFn>) -> io::Result<ChosenRuntime>),
+}
+
+pub(in crate::backend_process) struct ChosenRuntime {
+    pub(in crate::backend_process) callable_symbols: String,
+    pub(in crate::backend_process) sha256: String,
+    pub(in crate::backend_process) least_profiles: LeastProfiles,
 }
 
 /// A limit of the registry that the names of a program can pass.
@@ -287,7 +317,8 @@ impl Refusal {
             | Self::EntryImported(_)
             | Self::Path(_)
             | Self::Lowering { .. }
-            | Self::RegistryLimit(_) => None,
+            | Self::RegistryLimit(_)
+            | Self::RuntimeMissing(_) => None,
         }
     }
 }
@@ -1143,28 +1174,17 @@ fn prepare(
     output: &ImageDestination,
     target: &Target<'_>,
     report: &mut Report,
-    resources: &BackendResources,
+    resources: &mut BackendResources,
+    runtime: Runtime<'_>,
 ) -> io::Result<Prepared> {
     // Ask the runtime even on a hit. Diagnose a lowering refusal before
     // any associated runtime error, as for an uncached image.
-    let entries = plan.refusals.is_empty().then(|| {
-        let started = Instant::now();
-        let entries = RuntimeCallableSymbols::try_capture(&resources.environment)
-            .map_err(|error| error.to_string())
-            .and_then(|symbols| {
-                symbols
-                    .admitted()
-                    .filter(|set| !set.is_empty())
-                    .map(|set| set.len())
-                    .ok_or_else(|| "missing or empty admitted runtime callable symbols".to_owned())
-            });
-        report.entries_us = micros(started.elapsed());
-
-        entries
-    });
+    let bound = matches!(runtime, Runtime::Bound(_)) && plan.refusals.is_empty();
+    let entries = bound.then(|| runtime_entries(resources, report));
     let mut action = None;
     // A stored object has no document, so a build that writes rows lowers.
-    if let (None, Some(Ok(count))) = (&output.rows, &entries) {
+    // Only the lowered program chooses a runtime, so that build lowers too.
+    if let (None, Some(Ok(symbols))) = (&output.rows, &entries) {
         let started = Instant::now();
         action = reuse::Action::open(&plan, target, resources)?;
         let hit = action
@@ -1175,7 +1195,7 @@ fn prepare(
         report.restore_us = micros(started.elapsed());
         if let Some((object, shape)) = hit {
             report.shape = shape;
-            report.runtime_entries = *count;
+            report.runtime_entries = symbols.runtime_fn_set().len();
             report.memory.push(memory("restore"));
             return Ok(Prepared::Restored(object));
         }
@@ -1204,10 +1224,83 @@ fn prepare(
     report.open_us = micros(started.elapsed());
     report.memory.push(memory("open"));
 
-    report.runtime_entries = entries
-        .expect("only a clean plan produces a program")
-        .map_err(|error| report.reject(vec![Refusal::RuntimeEntries(error)]))?;
+    let reached = reached_entries(&document, resources);
+    let chosen;
+    let (entries, least_profiles) = match runtime {
+        Runtime::Bound(least_profiles) => (
+            entries.expect("only a clean plan produces a program"),
+            least_profiles,
+        ),
+        Runtime::Chosen(choose) => {
+            chosen = choose(&reached)
+                .map_err(|error| report.reject(vec![Refusal::RuntimeEntries(error.to_string())]))?;
+            resources.environment = Arc::new(
+                resources
+                    .environment
+                    .with_runtime(chosen.callable_symbols, chosen.sha256),
+            );
+            (runtime_entries(resources, report), &chosen.least_profiles)
+        }
+    };
+    let entries = entries.map_err(|error| report.reject(vec![Refusal::RuntimeEntries(error)]))?;
+    let admitted = entries.runtime_fn_set();
+    report.runtime_entries = admitted.len();
+    // An object that names an absent entry does not link, and a name that
+    // the program resolves later fails in the guest. Neither is a program.
+    let missing: Vec<_> = reached
+        .into_iter()
+        .filter(|&entry| !admitted.contains(entry))
+        .map(|entry| MissingEntry {
+            entry,
+            least_profile: least_profiles.get(&entry).copied(),
+        })
+        .collect();
+    if !missing.is_empty() {
+        return Err(report.reject(vec![Refusal::RuntimeMissing(missing)]));
+    }
     Ok(Prepared::Document(document, action.map(Box::new)))
+}
+
+fn runtime_entries(
+    resources: &BackendResources,
+    report: &mut Report,
+) -> Result<Arc<RuntimeCallableSymbols>, String> {
+    let started = Instant::now();
+    let entries = RuntimeCallableSymbols::try_capture(&resources.environment)
+        .map_err(|error| error.to_string())
+        .and_then(|symbols| {
+            if symbols.admitted().is_none_or(|set| set.is_empty()) {
+                return Err("missing or empty admitted runtime callable symbols".to_owned());
+            }
+            Ok(symbols)
+        });
+    report.entries_us = micros(started.elapsed());
+    entries
+}
+
+/// The runtime entries that the bodies of the program name. Code generation
+/// starts from the same roots, so a body that it drops asks for nothing.
+/// `builtins` publishes only what the runtime has, so that is no request.
+fn reached_entries(
+    document: &BackendIrDocument,
+    resources: &BackendResources,
+) -> BTreeSet<RuntimeFn> {
+    let functions = &document.ir.functions;
+    let ids = molt_ir::function_table::function_ids_by_symbol(functions);
+    let roots = document
+        .module_registry
+        .as_ref()
+        .map(|registry| registry.initializer_roots(|symbol| ids.get(symbol).copied()))
+        .unwrap_or_default();
+    let mut requirements = AppCallableRequirements::default();
+    let live = molt_backend::passes::reachable_functions(&resources.environment, functions, &roots);
+    for id in live.iter() {
+        FunctionCallableFacts::of(&functions[id.index()])
+            .contribute(&mut requirements, |name| ids.contains_key(name));
+    }
+    let mut entries = requirements.intrinsic_entries;
+    entries.extend(requirements.builtin_trampolines);
+    entries
 }
 
 /// The destination is visible even if updating the optional object index failed.
@@ -1287,8 +1380,9 @@ pub(in crate::backend_process) struct Attempt {
 /// from this request can answer a provider lookup in the next one.
 pub(in crate::backend_process) fn compile_request(
     request: Request,
-    resources: &BackendResources,
+    resources: &mut BackendResources,
     retained: Option<&LoadedBackendProduct>,
+    runtime: Runtime<'_>,
 ) -> io::Result<Attempt> {
     let invalid = |message: &str| io::Error::new(io::ErrorKind::InvalidInput, message.to_owned());
     let minor = TargetMinor::from_minor(request.target_minor)
@@ -1438,7 +1532,14 @@ pub(in crate::backend_process) fn compile_request(
                 &text_callers,
             );
             report.plan_us = micros(started.elapsed());
-            let prepared = prepare(inputs, &request.output, &target, &mut report, resources);
+            let prepared = prepare(
+                inputs,
+                &request.output,
+                &target,
+                &mut report,
+                resources,
+                runtime,
+            );
             drop(image);
             Ok(prepared.and_then(|product| {
                 let output = &request.output;
@@ -1460,12 +1561,18 @@ pub(in crate::backend_process) fn compile_request(
 
 fn compile_image(
     raw: Vec<u8>,
-    resources: &BackendResources,
+    resources: &mut BackendResources,
     retained: Option<&LoadedBackendProduct>,
 ) -> io::Result<Attempt> {
     let request = serde_json::from_slice(&raw)?;
     drop(raw);
-    compile_request(request, resources, retained)
+    let no_other_profile = LeastProfiles::default();
+    compile_request(
+        request,
+        resources,
+        retained,
+        Runtime::Bound(&no_other_profile),
+    )
 }
 
 #[derive(Serialize)]
@@ -1516,7 +1623,7 @@ pub(crate) fn run_image(mut resources: BackendResources, input: ImageInput) -> i
     let mut reader = io::stdin().lock();
     if input == ImageInput::Once {
         let raw = read_bounded_request_bytes(&mut reader, limit, "image")?;
-        let attempt = compile_image(raw, &resources, None)?;
+        let attempt = compile_image(raw, &mut resources, None)?;
         let mut out = io::stdout().lock();
         serde_json::to_writer(&mut out, &attempt.report)?;
         writeln!(out)?;
@@ -1540,7 +1647,7 @@ pub(crate) fn run_image(mut resources: BackendResources, input: ImageInput) -> i
             .map_err(io::Error::other)?
             .ok_or_else(|| io::Error::other("cannot establish image compiler identity"))?;
 
-        let reply = ImageReply::from(compile_image(raw, &resources, Some(&product)));
+        let reply = ImageReply::from(compile_image(raw, &mut resources, Some(&product)));
         product.verify_current().map_err(io::Error::other)?;
         std::sync::Arc::get_mut(&mut resources.environment)
             .ok_or_else(|| io::Error::other("image environment still in use"))?

@@ -113,6 +113,8 @@ def _dispatch_entrypoint_command(
             stdlib_profile=args.stdlib_profile,
             python_version=args.python_version,
             capabilities=args.capabilities,
+            entries=args.entries,
+            main_stub=args.main_stub,
         )
 
     if args.command == "internal-backend-build":
