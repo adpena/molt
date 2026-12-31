@@ -740,34 +740,34 @@ fn program(lowered: Lowered, target: &Target<'_>) -> Result<BackendIrDocument, R
 /// One program, as the build names it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Request {
-    target_minor: u8,
-    target_sys_platform: Option<String>,
-    version_micro: u8,
-    version_release: String,
-    version_serial: u8,
+pub(in crate::backend_process) struct Request {
+    pub(in crate::backend_process) target_minor: u8,
+    pub(in crate::backend_process) target_sys_platform: Option<String>,
+    pub(in crate::backend_process) version_micro: u8,
+    pub(in crate::backend_process) version_release: String,
+    pub(in crate::backend_process) version_serial: u8,
     /// The absolute directory in which the build keeps what it makes.
-    store: String,
-    filesystem: wire::ProgramFilesystemInputs,
-    output: ImageDestination,
+    pub(in crate::backend_process) store: String,
+    pub(in crate::backend_process) filesystem: wire::ProgramFilesystemInputs,
+    pub(in crate::backend_process) output: ImageDestination,
     /// Expand potential native and open dispatches to source locations.
     /// Required import failures are always located.
     #[serde(default)]
-    trace_imports: bool,
+    pub(in crate::backend_process) trace_imports: bool,
 }
 
 /// A build has exactly one publication. The judge can request a complete
 /// lease in place of native emission without a second commit or rollback.
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum ImageDestination {
+pub(in crate::backend_process) enum ImageDestination {
     Object(PathBuf),
     Rows(PathBuf),
 }
 
 /// What one run did, with the time of each stage in microseconds.
 #[derive(Default, Serialize)]
-struct Report {
+pub(in crate::backend_process) struct Report {
     entry: String,
     modules: usize,
     /// Names that the program asks for and that have no source here.
@@ -828,6 +828,11 @@ struct ImportSite {
 }
 
 impl Report {
+    /// The program was refused. An error with no refusal is a fault.
+    pub(in crate::backend_process) fn refused(&self) -> bool {
+        !self.refusals.is_empty()
+    }
+
     fn reject(&mut self, refusals: Vec<Refusal>) -> io::Error {
         self.refusals = refusals;
         io::Error::other(format!(
@@ -1002,7 +1007,7 @@ fn prepare(
 }
 
 /// The destination is visible even if updating the optional object index failed.
-struct Published(io::Result<()>);
+pub(in crate::backend_process) struct Published(pub(in crate::backend_process) io::Result<()>);
 
 fn publish(
     prepared: Prepared,
@@ -1070,20 +1075,18 @@ fn publish(
     Ok(published)
 }
 
-struct Attempt {
-    report: Report,
-    outcome: io::Result<Published>,
+pub(in crate::backend_process) struct Attempt {
+    pub(in crate::backend_process) report: Report,
+    pub(in crate::backend_process) outcome: io::Result<Published>,
 }
 
 /// Each image owns its source revision and all intermediate state. Nothing
 /// from this request can answer a provider lookup in the next one.
-fn compile_image(
-    raw: Vec<u8>,
+pub(in crate::backend_process) fn compile_request(
+    request: Request,
     resources: &BackendResources,
     retained: Option<&LoadedBackendProduct>,
 ) -> io::Result<Attempt> {
-    let request: Request = serde_json::from_slice(&raw)?;
-    drop(raw);
     let invalid = |message: &str| io::Error::new(io::ErrorKind::InvalidInput, message.to_owned());
     let minor = TargetMinor::from_minor(request.target_minor)
         .ok_or_else(|| invalid("unsupported image target"))?;
@@ -1201,6 +1204,16 @@ fn compile_image(
         })
         .map_err(io::Error::other)?;
     Ok(Attempt { report, outcome })
+}
+
+fn compile_image(
+    raw: Vec<u8>,
+    resources: &BackendResources,
+    retained: Option<&LoadedBackendProduct>,
+) -> io::Result<Attempt> {
+    let request = serde_json::from_slice(&raw)?;
+    drop(raw);
+    compile_request(request, resources, retained)
 }
 
 #[derive(Serialize)]
