@@ -28,7 +28,7 @@ pub(super) struct Roots {
 /// itself gave one of them.
 pub(super) fn roots(
     request: &BuildRequest,
-    settings: &Settings,
+    settings: &Settings<'_>,
     python: &TargetPython,
     refusals: &mut Vec<BuildRefusal>,
 ) -> io::Result<Option<Roots>> {
@@ -214,7 +214,11 @@ fn existing(path: &Path, refusals: &mut Vec<BuildRefusal>) -> io::Result<Option<
 }
 
 impl Roots {
-    pub(super) fn filesystem(&self, sdk: &Sdk) -> io::Result<wire::ProgramFilesystemInputs> {
+    pub(super) fn filesystem(
+        &self,
+        python: &TargetPython,
+        sdk: &Sdk,
+    ) -> io::Result<wire::ProgramFilesystemInputs> {
         use wire::ProgramRootKind::{Alias, External, Program, Search, Stdlib, Upstream};
         let toolchain = Path::new(&sdk.stdlib)
             .parent()
@@ -255,23 +259,23 @@ impl Roots {
             place(Search, &toolchain);
         }
         let alias = place(Alias, &sdk.stdlib);
-        let upstream = place(Upstream, &sdk.upstream);
+        let upstream = python.upstream.as_ref().map(|lib| wire::UpstreamStdlib {
+            release: python.version(),
+            root: place(Upstream, lib),
+        });
         Ok(wire::ProgramFilesystemInputs {
             cwd: self.cwd.clone(),
             selectors: vec![self.selector.clone()],
             roots,
             search,
-            sdk_search: Some(sdk.search.clone()),
+            sdk_search: Some(python.search.clone()),
             aliases: vec![wire::ProgramSourceAlias {
                 package: sdk.alias.clone(),
                 root: alias,
             }],
             external_packages: self.external_packages.clone(),
             stdlib_members: sdk.members.clone(),
-            upstream_stdlib: Some(wire::UpstreamStdlib {
-                release: sdk.upstream_release.clone(),
-                root: upstream,
-            }),
+            upstream_stdlib: upstream,
             explicit_roots: Vec::new(),
             core_roots: Vec::new(),
             spawn_root: None,

@@ -123,9 +123,7 @@ def _dispatch_entrypoint_command(
         return write_build_toolchain(
             outputs=args.output,
             stdlib_profile=args.stdlib_profile,
-            python_version=args.python_version,
             capabilities=args.capabilities,
-            entries=args.entries,
             main_stub=args.main_stub,
             recording=vars(args).get("recording"),
         )

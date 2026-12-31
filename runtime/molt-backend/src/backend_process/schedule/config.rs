@@ -16,7 +16,9 @@ use toml::{Table, Value};
 use super::{BuildRefusal, BuildRequest, Entry, StdlibProfile, TargetPython};
 
 /// The request and its project's config as one.
-pub(super) struct Settings {
+pub(super) struct Settings<'a> {
+    /// The Python of the program. None: a refusal says why.
+    pub(super) python: Option<&'a TargetPython>,
     pub(super) entry: Option<Entry>,
     pub(super) lib_paths: Vec<PathBuf>,
     /// None leaves the choice to the toolchain receipt.
@@ -40,8 +42,8 @@ enum ConfigCause {
     Value,
     /// The table answers one question twice.
     Repeated,
-    /// The project does not take the Python of this toolchain.
-    Python(String),
+    /// The project takes no Python of this toolchain, which has these.
+    Python(Vec<String>),
     /// This file is no source of the build. The key belongs in
     /// `pyproject.toml`, in the table of this name.
     Moved(&'static str),
@@ -74,17 +76,25 @@ struct Reader<'a> {
     refusals: &'a mut Vec<BuildRefusal>,
 }
 
-impl Settings {
+impl<'a> Settings<'a> {
     pub(super) fn read(
         request: &BuildRequest,
-        python: &TargetPython,
+        pythons: &'a [TargetPython],
         refusals: &mut Vec<BuildRefusal>,
     ) -> io::Result<Self> {
+        let named = |name: &String| pythons.iter().find(|python| python.is_named(name));
         let mut settings = Self {
+            python: match &request.python_version {
+                Some(name) => named(name),
+                None => pythons.first(),
+            },
             entry: request.entry.clone(),
             lib_paths: request.lib_paths.clone(),
             stdlib_profile: request.stdlib_profile,
         };
+        if let (Some(name), None) = (&request.python_version, settings.python) {
+            refusals.push(BuildRefusal::Python(name.clone()));
+        }
         if let Some(project) = &request.project_root {
             let project = request.cwd.join(project);
             Reader {
@@ -102,21 +112,29 @@ impl Settings {
                 .and_then(|tool| reader.section(tool, "molt"))
                 .map(|molt| reader.build(&project, molt))
                 .unwrap_or_default();
-            // The caller chose this toolchain for the Python that it names.
             if request.python_version.is_none() {
-                let other = || ConfigCause::Python(python.version());
-                if let Some(named) = &build.python_version {
-                    if !python.is_named(named) {
+                let other =
+                    || ConfigCause::Python(pythons.iter().map(TargetPython::version).collect());
+                if let Some(name) = &build.python_version {
+                    settings.python = named(name);
+                    if settings.python.is_none() {
                         reader.refuse("python-version", other());
                     }
                 } else if let Some(requires) = reader
                     .section(&table, "project")
                     .and_then(|project| project.get("requires-python"))
                 {
-                    match requires.as_str().and_then(|text| python.is_admitted(text)) {
-                        Some(true) => {}
-                        Some(false) => reader.refuse("requires-python", other()),
-                        None => reader.refuse("requires-python", ConfigCause::Value),
+                    // The first that the project admits.
+                    let admitted = requires.as_str().and_then(|text| {
+                        let answers = pythons.iter().map(|python| python.is_admitted(text));
+                        answers.collect::<Option<Vec<_>>>()
+                    });
+                    let first = |admitted: &Vec<bool>| admitted.iter().position(|admits| *admits);
+                    settings.python = admitted.as_ref().and_then(first).map(|at| &pythons[at]);
+                    if admitted.is_none() {
+                        reader.refuse("requires-python", ConfigCause::Value);
+                    } else if settings.python.is_none() {
+                        reader.refuse("requires-python", other());
                     }
                 }
             }
@@ -125,6 +143,11 @@ impl Settings {
                 .lib_paths
                 .extend(build.lib_paths.into_iter().flatten());
             settings.stdlib_profile = settings.stdlib_profile.or(build.stdlib_profile);
+        }
+        if let Some(python) = settings.python
+            && python.upstream.is_none()
+        {
+            refusals.push(BuildRefusal::PythonSources(python.version()));
         }
         if settings.entry.is_none() {
             refusals.push(BuildRefusal::NoEntry);

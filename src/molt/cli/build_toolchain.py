@@ -14,18 +14,13 @@ import hashlib
 import json
 import os
 import sys
-from collections.abc import Collection, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 
 from molt import input_report
-from molt._python_release_generated import (
-    CPYTHON_C_MODULES,
-    CPYTHON_RELEASES,
-    STDLIB_PREPATH_BY_TARGET,
-)
+from molt._python_release_generated import CPYTHON_C_MODULES, STDLIB_PREPATH_BY_TARGET
 from molt._runtime_feature_gates import (
     RUNTIME_SYMBOL_FEATURES,
-    feature_for_symbol,
     runtime_symbol_available_on_target,
 )
 from molt.build_output_selection import BuildOutputSelection
@@ -68,6 +63,7 @@ from molt.cli.runtime_callable_symbols import (
 )
 from molt.cli.runtime_features import profile_link_features
 from molt.cli.rust_cpu_policy import resolve_rust_cpu_policy
+from molt.cli.wrapper_build import _build_driver
 from molt.compilation_target import native_target_spec, target_name
 from molt.compiler_distribution import installed_compiler
 from molt.durable_file_identity import StatToken
@@ -76,7 +72,11 @@ from molt.file_publication import atomic_write_bytes
 from molt.native_target import NativeArtifactKind, NativeTargetSpec
 from molt.source_root import compiler_source_root
 from molt.stdlib_sources import upstream_lib
-from molt.target_python import _parse_target_python_version, extension_suffixes
+from molt.target_python import (
+    _DEFAULT_TARGET_PYTHON_VERSION,
+    _SUPPORTED_TARGET_PYTHON_VERSIONS,
+    extension_suffixes,
+)
 from molt.toolchain_identity import executable_content_identity
 
 _COMMAND = "internal-build-toolchain"
@@ -94,12 +94,7 @@ def _capability_policy(capabilities: str | None) -> ResolvedRuntimePolicy:
     return CapabilityManifest().resolve(parsed.policy, tier=tier.strip().casefold())
 
 
-def _sdk(python_version: str, target: NativeTargetSpec) -> dict[str, object]:
-    target_python = _parse_target_python_version(python_version)
-    release = ".".join(map(str, CPYTHON_RELEASES[target_python.short][:3]))
-    input_report.report_probe(compiler_source_root() / "src/molt/stdlib")
-    stdlib = _stdlib_root_path().resolve()
-    sources = stdlib.parent.parent
+def _sdk(stdlib: Path) -> dict[str, object]:
     installed = installed_compiler(compiler_source_root())
     members = None
     if installed is not None:
@@ -112,33 +107,59 @@ def _sdk(python_version: str, target: NativeTargetSpec) -> dict[str, object]:
             for entry in installed.files
             if entry["path"].startswith(prefix)
         ]
-    return {
-        "stdlib": str(stdlib),
-        "alias": "molt.stdlib",
-        "upstream": str(upstream_lib(compiler_source_root(), release)),
-        "upstream_release": release,
-        "members": members,
-        "search": {
+    return {"stdlib": str(stdlib), "alias": "molt.stdlib", "members": members}
+
+
+def _pythons(
+    stdlib: Path, target: NativeTargetSpec, sys_platform: str
+) -> list[dict[str, object]]:
+    """Each Python that a program can name: the default, then from the newest."""
+    pythons = sorted(
+        _SUPPORTED_TARGET_PYTHON_VERSIONS,
+        key=lambda python: (python == _DEFAULT_TARGET_PYTHON_VERSION, python.minor),
+        reverse=True,
+    )
+    guest_sources = [
+        ".".join(root.relative_to(stdlib.parent.parent).with_suffix("").parts)
+        for root in _runtime_owned_module_roots(stdlib)
+    ]
+    rows: list[dict[str, object]] = []
+    for python in pythons:
+        try:
+            release = f"{python.short}.{python.micro}"
+            upstream = str(upstream_lib(compiler_source_root(), release))
+        except RuntimeError:
+            # Not installed. The compiler refuses only a program that needs it.
+            upstream = None
+        search = {
             "stdlib_modules": sorted(
                 {
-                    *STDLIB_PREPATH_BY_TARGET[target_python.short],
+                    *STDLIB_PREPATH_BY_TARGET[python.short],
                     *RUNTIME_BUILTIN_MODULES,
                     "_intrinsics",
                     "test",
                 }
             ),
-            "extension_modules": sorted(CPYTHON_C_MODULES[target_python.short]),
-            "extension_suffixes": extension_suffixes(target_python, target),
+            "extension_modules": sorted(CPYTHON_C_MODULES[python.short]),
+            "extension_suffixes": extension_suffixes(python, target),
             "toolchain_package": "molt",
-            "guest_sources": [
-                ".".join(root.relative_to(sources).with_suffix("").parts)
-                for root in _runtime_owned_module_roots(stdlib)
-            ],
+            "guest_sources": guest_sources,
             "regression_package": "test",
             "regression_data": "test.tokenizedata",
             "use_checkout_tests": bool(os.environ.get("MOLT_REGRTEST_CPYTHON_DIR")),
-        },
-    }
+        }
+        rows.append(
+            {
+                "minor": python.minor,
+                "micro": python.micro,
+                "release": python.release,
+                "serial": python.serial,
+                "sys_platform": sys_platform,
+                "upstream": upstream,
+                "search": search,
+            }
+        )
+    return rows
 
 
 def _profile_ladder(
@@ -158,33 +179,17 @@ def _profile_ladder(
     return ladder
 
 
-def _chosen_profile(
-    entries: Collection[str], target: NativeTargetSpec
-) -> RuntimeStdlibProfile:
-    """The least profile with every feature that some profile can provide.
-
-    An entry that no profile provides chooses nothing. The compiler checks its
-    entries against the product and refuses the program with the cause.
-    """
-    ladder = _profile_ladder(target)
-    required = {feature_for_symbol(symbol) for symbol in entries} & ladder[-1][1]
-    return next(tier for tier, features in ladder if required <= features)
-
-
-def _least_profiles(
-    profile: RuntimeStdlibProfile, target: NativeTargetSpec
-) -> dict[str, RuntimeStdlibProfile]:
-    """Each entry that ``profile`` lacks, with the least profile that has it."""
-    ladder = _profile_ladder(target)
-    held = dict(ladder)[profile]
+def _least_profiles(target: NativeTargetSpec) -> dict[str, RuntimeStdlibProfile]:
+    """Each entry that depends on the profile, with the least one that has it."""
     least = {
-        feature: tier for tier, features in reversed(ladder) for feature in features
+        feature: tier
+        for tier, features in reversed(_profile_ladder(target))
+        for feature in features
     }
     return {
         symbol: least[feature]
         for symbol, feature in RUNTIME_SYMBOL_FEATURES.items()
-        if feature not in held
-        and feature in least
+        if feature in least
         and runtime_symbol_available_on_target(symbol, target=target)
     }
 
@@ -193,9 +198,7 @@ def write_build_toolchain(
     *,
     outputs: Sequence[Path],
     stdlib_profile: StdlibProfile,
-    python_version: str,
     capabilities: Sequence[str] | None,
-    entries: Path | None,
     main_stub: Path | None,
     recording: CommandRecording | None = None,
 ) -> int:
@@ -235,9 +238,11 @@ def write_build_toolchain(
             for entry in capabilities or [None] * len(outputs)
         ]
         spec = native_target_spec(target)
-        if entries is not None:
-            stdlib_profile = _chosen_profile(json.loads(entries.read_bytes()), spec)
-        sdk = _sdk(python_version, spec)
+        input_report.report_probe(compiler_source_root() / "src/molt/stdlib")
+        stdlib = _stdlib_root_path().resolve()
+        sdk = _sdk(stdlib)
+        pythons = _pythons(stdlib, spec, _target_sys_platform(target))
+        least_profiles = _least_profiles(spec)
         rust_cpu, _warning = resolve_rust_cpu_policy(target, os.environ)
     except (OSError, RuntimeError, ValueError) as exc:
         return fail(str(exc), False, command=_COMMAND)
@@ -267,18 +272,12 @@ def write_build_toolchain(
     except (OSError, ValueError) as exc:
         return fail(str(exc), False, command=_COMMAND)
 
-    version = CPYTHON_RELEASES[_parse_target_python_version(python_version).short]
     receipt: dict[str, object] = {
         "compiler": str(compiler.binary),
         "stdlib_profile": stdlib_profile,
-        "python": {
-            "minor": version[1],
-            "micro": version[2],
-            "release": version[3],
-            "serial": version[4],
-            "sys_platform": _target_sys_platform(target),
-        },
+        "pythons": pythons,
         "sdk": sdk,
+        "least_profiles": least_profiles,
         "identity": {
             "selected_profiles": {
                 "backend": "llvm" if codegen_backend == "llvm" else target_name(target),
@@ -302,12 +301,11 @@ def write_build_toolchain(
         written.append((output, path))
 
     if stdlib_profile == AUTO_STDLIB_PROFILE:
-        command = [sys.executable, "-P", "-m", "molt.cli", _COMMAND]
-        command += ["--stdlib-profile", AUTO_STDLIB_PROFILE]
-        command += ["--python-version", python_version]
+        # The compiler adds the profile that a program needs. The stub holds the
+        # capabilities, whose text can name a file that no longer exists.
         for output, stub_path in written:
-            choose = [*command, "--main-stub", str(stub_path)]
-            _write_receipt(published, output, receipt, {"choose": choose})
+            provide = [*_build_driver(), _COMMAND, "--main-stub", str(stub_path)]
+            _write_receipt(published, output, receipt, {"provide": provide})
         return _record(recording, written[0][0], published)
 
     state = _initialize_runtime_artifact_state(
@@ -344,7 +342,6 @@ def write_build_toolchain(
         program = output.with_name(output.name + ".program")
         program_object = output.with_name(output.name + ".program.o")
         try:
-            least_profiles = _least_profiles(stdlib_profile, spec)
             plan = _build_native_link_plan(
                 output_obj=program_object,
                 output_kind=NativeArtifactKind.OBJECT,
@@ -396,7 +393,6 @@ def write_build_toolchain(
                     [linked, [[tool["role"], tool["sha256"]] for tool in tools]]
                 ),
             },
-            "least_profiles": least_profiles,
             "identity": {
                 "target_triple": binding.build_identity.effective_target,
                 "runtime": {

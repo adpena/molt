@@ -171,17 +171,19 @@ struct MissingEntry {
 }
 
 /// Where the runtime of a program comes from.
-pub(in crate::backend_process) enum Runtime<'a> {
-    /// The environment names it before the solve.
-    Bound(&'a LeastProfiles),
-    /// The entries that the program reaches choose it.
-    Chosen(&'a mut dyn FnMut(&BTreeSet<RuntimeFn>) -> io::Result<ChosenRuntime>),
+pub(in crate::backend_process) struct Runtime<'a> {
+    pub(in crate::backend_process) least_profiles: &'a LeastProfiles,
+    /// The entries that the program reaches choose the runtime. Without this,
+    /// the environment names it before the solve.
+    pub(in crate::backend_process) choose: Option<ChooseRuntime<'a>>,
 }
+
+pub(in crate::backend_process) type ChooseRuntime<'a> =
+    &'a mut dyn FnMut(&BTreeSet<RuntimeFn>) -> io::Result<ChosenRuntime>;
 
 pub(in crate::backend_process) struct ChosenRuntime {
     pub(in crate::backend_process) callable_symbols: String,
     pub(in crate::backend_process) sha256: String,
-    pub(in crate::backend_process) least_profiles: LeastProfiles,
 }
 
 /// A limit of the registry that the names of a program can pass.
@@ -1120,7 +1122,7 @@ fn prepare(
 ) -> io::Result<Prepared> {
     // Ask the runtime even on a hit. Diagnose a lowering refusal before
     // any associated runtime error, as for an uncached image.
-    let bound = matches!(runtime, Runtime::Bound(_)) && plan.refusals.is_empty();
+    let bound = runtime.choose.is_none() && plan.refusals.is_empty();
     let entries = bound.then(|| runtime_entries(resources, report));
     let mut action = None;
     // A stored object has no document, so a build that writes rows lowers.
@@ -1165,21 +1167,17 @@ fn prepare(
     report.memory.push(memory("open"));
 
     let reached = reached_entries(&document, resources);
-    let chosen;
-    let (entries, least_profiles) = match runtime {
-        Runtime::Bound(least_profiles) => (
-            entries.expect("only a clean plan produces a program"),
-            least_profiles,
-        ),
-        Runtime::Chosen(choose) => {
-            chosen = choose(&reached)
+    let entries = match runtime.choose {
+        None => entries.expect("only a clean plan produces a program"),
+        Some(choose) => {
+            let chosen = choose(&reached)
                 .map_err(|error| report.reject(vec![Refusal::RuntimeEntries(error.to_string())]))?;
             resources.environment = Arc::new(
                 resources
                     .environment
                     .with_runtime(chosen.callable_symbols, chosen.sha256),
             );
-            (runtime_entries(resources, report), &chosen.least_profiles)
+            runtime_entries(resources, report)
         }
     };
     let entries = entries.map_err(|error| report.reject(vec![Refusal::RuntimeEntries(error)]))?;
@@ -1192,7 +1190,7 @@ fn prepare(
         .filter(|&entry| !admitted.contains(entry))
         .map(|entry| MissingEntry {
             entry,
-            least_profile: least_profiles.get(&entry).copied(),
+            least_profile: runtime.least_profiles.get(&entry).copied(),
         })
         .collect();
     if !missing.is_empty() {
@@ -1514,7 +1512,10 @@ fn compile_image(
         request,
         resources,
         retained,
-        Runtime::Bound(&no_other_profile),
+        Runtime {
+            least_profiles: &no_other_profile,
+            choose: None,
+        },
     )
 }
 
