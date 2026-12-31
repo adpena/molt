@@ -21,7 +21,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use molt_backend::module_registry::ApplicationRegistryPacker;
+use molt_backend::module_registry::{ApplicationRegistryPacker, RegistryPackError};
 use molt_backend::source_bodies::{
     ImportHook, ModuleEntry, ModuleImportPolicy, ModuleInitializerInput, emit_tuple_constants,
     lower_module_initializer, module_global_layout, reserve_code_symbols,
@@ -131,7 +131,9 @@ enum Refusal {
     InternalFault { module: String, message: String },
     /// An initializer used a fact that the program does not have.
     Initializer { module: String, message: String },
-    /// The rows do not pack into one registry.
+    /// The names of the program do not fit one registry image.
+    RegistryLimit(RegistryLimit),
+    /// The compiler wrote rows that contradict each other.
     Registry(String),
     /// The application entries, or the admission of the whole program.
     Program(String),
@@ -139,11 +141,63 @@ enum Refusal {
     RuntimeEntries(String),
 }
 
+/// A limit of the registry that the names of a program can pass.
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum RegistryLimit {
+    /// No seed gives each module name its own slot.
+    NameHash,
+    /// A table is larger than a 32-bit span.
+    Span,
+}
+
+impl From<RegistryPackError> for Refusal {
+    fn from(error: RegistryPackError) -> Self {
+        match error {
+            RegistryPackError::NoHashSeed => Self::RegistryLimit(RegistryLimit::NameHash),
+            RegistryPackError::SpanOverflow => Self::RegistryLimit(RegistryLimit::Span),
+            RegistryPackError::Layout(_)
+            | RegistryPackError::Structure(_)
+            | RegistryPackError::Schema(_)
+            | RegistryPackError::Digest
+            | RegistryPackError::RowNameOrder
+            | RegistryPackError::Kind { .. }
+            | RegistryPackError::Flags { .. }
+            | RegistryPackError::Ownership(_)
+            | RegistryPackError::AliasCycle(_)
+            | RegistryPackError::AliasTarget(_) => Self::Registry(error.to_string()),
+        }
+    }
+}
+
 impl Refusal {
-    /// Whether the compiler or its toolchain failed. No program can cause or
-    /// repair this, so a build that has one was not refused.
-    fn is_fault(&self) -> bool {
-        matches!(self, Self::InternalFault { .. } | Self::RuntimeEntries(_))
+    /// What failed, if it is the compiler or its toolchain. No program can
+    /// cause or repair this, so a build that has one was not refused.
+    fn fault(&self) -> Option<String> {
+        match self {
+            Self::InternalFault { module, message } | Self::Initializer { module, message } => {
+                Some(format!("the compiler failed on {module}: {message}"))
+            }
+            Self::Symbols(module) => Some(format!("the compiler named no code of {module}")),
+            Self::Registry(message) => Some(format!("the compiler wrote no registry: {message}")),
+            Self::Program(message) => Some(format!("the compiler wrote no program: {message}")),
+            Self::RuntimeEntries(message) => {
+                Some(format!("runtime callable admission failed: {message}"))
+            }
+            Self::Unsealed(_)
+            | Self::Changed(_)
+            | Self::Provider(_)
+            | Self::CompiledExtension(_)
+            | Self::UnlistableImport(_)
+            | Self::Entry(_)
+            | Self::EntryModule(_)
+            | Self::EntrySource(_)
+            | Self::Undiagnosed(_)
+            | Self::EntryImported(_)
+            | Self::Path(_)
+            | Self::Lowering { .. }
+            | Self::RegistryLimit(_) => None,
+        }
     }
 }
 
@@ -204,20 +258,9 @@ struct Row {
 }
 
 /// The symbol of a module's initializer and the prefix of the symbols of
-/// its code objects. A module name is a dotted run of identifiers, and an
-/// identifier can hold a character that no symbol can.
+/// its code objects. The name stays whole, so two modules never share one.
 fn symbols(module: &str) -> (String, String) {
-    let spelling: String = module
-        .chars()
-        .map(|ch| {
-            if ch.is_alphanumeric() || matches!(ch, '_' | '.') {
-                ch
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    (format!("pyinit.{spelling}"), format!("py.{spelling}."))
+    (format!("pyinit.{module}"), format!("py.{module}."))
 }
 
 fn text(path: &Path) -> Result<String, Refusal> {
@@ -765,8 +808,7 @@ fn program(lowered: Lowered, target: &Target<'_>) -> Result<BackendIrDocument, R
     )
     .map_err(Refusal::Program)?;
     functions.append(&mut bodies);
-    let registry = ApplicationRegistryPacker::pack(catalogue(rows))
-        .map_err(|error| Refusal::Registry(error.to_string()))?;
+    let registry = ApplicationRegistryPacker::pack(catalogue(rows))?;
     resolve_compiler_document(BackendIrDocument {
         ir: SimpleIR {
             functions,
@@ -871,19 +913,17 @@ struct ImportSite {
 impl Report {
     /// The program was refused, and no part of the compiler failed.
     pub(in crate::backend_process) fn refused(&self) -> bool {
-        !self.refusals.is_empty() && !self.refusals.iter().any(Refusal::is_fault)
+        !self.refusals.is_empty() && self.refusals.iter().all(|cause| cause.fault().is_none())
     }
 
     fn reject(&mut self, refusals: Vec<Refusal>) -> io::Error {
         self.refusals = refusals;
-        let fault = self.refusals.iter().find_map(|refusal| match refusal {
-            Refusal::InternalFault { module, message } => Some((module, message)),
-            _ => None,
-        });
-        io::Error::other(match fault {
-            Some((module, message)) => format!("the compiler failed on {module}: {message}"),
-            None => format!("{} refusals gave no image program", self.refusals.len()),
-        })
+        let fault = self.refusals.iter().find_map(Refusal::fault);
+        io::Error::other(
+            fault.unwrap_or_else(|| {
+                format!("{} refusals gave no image program", self.refusals.len())
+            }),
+        )
     }
     fn record_imports(&mut self, image: &Image<ProvidersOnly>) -> Vec<Refusal> {
         let mut refusals = Vec::new();
@@ -1041,11 +1081,7 @@ fn prepare(
 
     report.runtime_entries = entries
         .expect("only a clean plan produces a program")
-        .map_err(|error| {
-            let failure = format!("runtime callable admission failed: {error}");
-            report.refusals.push(Refusal::RuntimeEntries(error));
-            io::Error::other(failure)
-        })?;
+        .map_err(|error| report.reject(vec![Refusal::RuntimeEntries(error)]))?;
     Ok(Prepared::Document(document, action.map(Box::new)))
 }
 
@@ -1138,6 +1174,9 @@ pub(in crate::backend_process) fn compile_request(
     };
     if request.output.object.is_none() && request.output.rows.is_none() {
         return Err(invalid("an image request names no output"));
+    }
+    if !Path::new(&request.store).is_absolute() {
+        return Err(invalid("an image store is an absolute directory"));
     }
     if request.filesystem.upstream_stdlib.is_none() {
         return Err(invalid(

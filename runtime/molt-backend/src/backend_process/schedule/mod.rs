@@ -383,7 +383,8 @@ fn image_request(
     toolchain: &Toolchain,
     output: ImageDestination,
 ) -> io::Result<ImageRequest> {
-    std::fs::create_dir_all(&request.store)?;
+    let store = request.cwd.join(&request.store);
+    std::fs::create_dir_all(&store)?;
     let python = &toolchain.python;
     Ok(ImageRequest {
         target_minor: python.minor,
@@ -391,7 +392,7 @@ fn image_request(
         version_micro: python.micro,
         version_release: python.release.clone(),
         version_serial: python.serial,
-        store: sources::text(&request.store)?,
+        store: sources::text(&store.canonicalize()?)?,
         filesystem: roots.filesystem(&toolchain.sdk)?,
         output,
         trace_imports: false,
