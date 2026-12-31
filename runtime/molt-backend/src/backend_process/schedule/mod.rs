@@ -52,12 +52,13 @@ enum Entry {
     Module(String),
 }
 
+/// What one image gives. A request names one of the two, or both.
 #[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Output {
-    Executable(PathBuf),
+#[serde(deny_unknown_fields)]
+struct Output {
+    executable: Option<PathBuf>,
     /// The complete addressed rows, for the reference judge.
-    Rows(PathBuf),
+    rows: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -228,28 +229,20 @@ fn build(
     };
     let toolchain = Toolchain::admit(request, resources)
         .map_err(|error| BuildReply::failed(Stage::Toolchain, error))?;
-    let image = |output, resources: &BackendResources| {
-        let request = image_request(request, &roots, &toolchain, output)
-            .map_err(|error| BuildReply::failed(Stage::Sources, error))?;
-        compile_image(request, resources)
+    let rows = Staged::admit(request.output.rows.as_deref())?;
+    let program = Staged::admit(request.output.executable.as_deref())?;
+    let output = ImageDestination {
+        object: program.as_ref().map(Staged::object),
+        rows: rows.as_ref().map(|rows| rows.file.clone()),
     };
-    let executable = match &request.output {
-        Output::Rows(path) => {
-            let image = image(ImageDestination::Rows(path.clone()), resources)?;
-            return Ok(BuildReply::Built { image });
-        }
-        Output::Executable(path) => path,
-    };
-    let link_failed = |error: io::Error| BuildReply::failed(Stage::Link, error);
-    // The object and the new program stay in a directory beside the output,
-    // so publication is one rename in one file system.
-    let directory = executable
-        .parent()
-        .ok_or_else(|| link_failed(io::ErrorKind::InvalidInput.into()))?;
-    let staging = tempfile::tempdir_in(directory).map_err(link_failed)?;
-    let object = staging.path().join("program.o");
-    let image = image(ImageDestination::Object(object.clone()), resources)?;
-    match toolchain.link.run(&object, staging.path(), executable) {
+    let image = image_request(request, &roots, &toolchain, output)
+        .map_err(|error| BuildReply::failed(Stage::Sources, error))?;
+    let image = compile_image(image, resources)?;
+    let published = program
+        .as_ref()
+        .map_or(Ok(()), |program| toolchain.link.run(program))
+        .and_then(|()| Staged::publish(rows, program));
+    match published {
         Ok(()) => Ok(BuildReply::Built { image }),
         Err(error) => Err(BuildReply::Failed {
             stage: Stage::Link,
@@ -307,14 +300,61 @@ impl Toolchain {
     }
 }
 
+/// A file of this build before it is visible. It is in a directory beside its
+/// output, so publication is one rename in one file system.
+struct Staged<'a> {
+    directory: tempfile::TempDir,
+    file: PathBuf,
+    output: &'a Path,
+}
+
+impl<'a> Staged<'a> {
+    fn beside(output: &'a Path) -> io::Result<Self> {
+        let parent = output.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        let directory = tempfile::tempdir_in(parent)?;
+        Ok(Self {
+            file: directory.path().join("output"),
+            directory,
+            output,
+        })
+    }
+
+    fn admit(output: Option<&'a Path>) -> Result<Option<Self>, BuildReply> {
+        output
+            .map(Self::beside)
+            .transpose()
+            .map_err(|error| BuildReply::failed(Stage::Image, error))
+    }
+
+    fn object(&self) -> PathBuf {
+        self.directory.path().join("program.o")
+    }
+
+    /// Both outputs become visible only after every stage of the build. If the
+    /// program cannot, the rows of this build do not stay.
+    fn publish(rows: Option<Self>, program: Option<Self>) -> io::Result<()> {
+        let visible = |staged: &Self| {
+            tempfile::TempPath::try_from_path(&staged.file)?
+                .persist_noclobber(staged.output)
+                .map_err(|error| error.error)
+        };
+        rows.as_ref().map_or(Ok(()), visible)?;
+        program.as_ref().map_or(Ok(()), visible).inspect_err(|_| {
+            if let Some(rows) = &rows {
+                let _ = std::fs::remove_file(rows.output);
+            }
+        })
+    }
+}
+
 impl Link {
-    fn run(&self, object: &Path, staging: &Path, executable: &Path) -> io::Result<()> {
-        let staged = staging.join("program");
+    fn run(&self, program: &Staged<'_>) -> io::Result<()> {
+        let object = program.object();
         let mut arguments = self.command.iter().map(|argument| {
             if *argument == self.object {
                 object.as_os_str()
             } else if *argument == self.executable {
-                staged.as_os_str()
+                program.file.as_os_str()
             } else {
                 argument.as_ref()
             }
@@ -333,9 +373,7 @@ impl Link {
                 String::from_utf8_lossy(&result.stderr).trim_end()
             )));
         }
-        tempfile::TempPath::try_from_path(staged)?
-            .persist_noclobber(executable)
-            .map_err(|error| error.error)
+        Ok(())
     }
 }
 
