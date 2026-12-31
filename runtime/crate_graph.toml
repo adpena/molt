@@ -92,7 +92,7 @@ role = "host source file generation and rooted capture shared by records and dis
 name = "molt-build-record"
 runtime_layer = "outside"
 layer = 0
-role = "build-record schema and host input admission over stable source generations"
+role = "build-record schema and host input admission over stable source generations, read by the launcher and written by the compiler that schedules the build"
 
 [[crate]]
 name = "molt-python-identity"
