@@ -25,13 +25,14 @@
 //! the cache is advisory, and verification turns any crash residue into a
 //! miss. Opening a cache performs no I/O.
 
-use std::borrow::{Borrow, BorrowMut, Cow};
+use std::borrow::BorrowMut;
 use std::ffi::OsStr;
 use std::fs::{File, Metadata};
 use std::io::{self, Read, Write};
 use std::ops::{Deref, Range};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, PoisonError, RwLock, RwLockWriteGuard};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
@@ -112,7 +113,7 @@ pub struct CompilationCache {
     disposition: NamespaceDisposition,
     /// Whether the first write still has to tag `cache_dir`.
     tag_pending: bool,
-    staging: CacheStaging,
+    staging: Arc<CacheStaging>,
 
     /// Resident ownership: payloads, keys, quarantine paths and entry storage.
     resident: ResidentCache<Arc<str>, ResidentEntry>,
@@ -256,14 +257,169 @@ pub struct CompilationCacheRead<T> {
 
 #[derive(Default)]
 struct CacheStaging {
-    next_sequence: u64,
+    next_sequence: AtomicU64,
 }
 
 impl CacheStaging {
-    fn sequence(&mut self) -> u64 {
-        let sequence = self.next_sequence;
-        self.next_sequence = sequence.wrapping_add(1);
-        sequence
+    fn sequence(&self) -> u64 {
+        self.next_sequence.fetch_add(1, Ordering::Relaxed)
+    }
+}
+
+/// The files of one key. Their readers and writers in several processes and
+/// threads agree by the order of links and sidecars, so no use holds a lock.
+struct ArtifactFile {
+    artifact: PathBuf,
+    poison: PathBuf,
+    max_bytes: u64,
+}
+
+/// A write that has its space and is not on disk.
+struct PendingWrite {
+    file: ArtifactFile,
+    functions_dir: PathBuf,
+    staging: Arc<CacheStaging>,
+    quota: ledger::Quota,
+}
+
+enum BegunWrite {
+    Reuse(Option<CachedArtifact>),
+    Memory(PathBuf),
+    File(PendingWrite),
+}
+
+enum Linked {
+    Published,
+    Equal,
+    Poisoned,
+    Differs(Vec<u8>),
+}
+
+struct LinkedWrite {
+    corruptions: u64,
+    outcome: Result<Linked, String>,
+}
+
+impl BegunWrite {
+    fn link(&self, content_hash: &str, artifact: &[u8]) -> LinkedWrite {
+        let mut corruptions = 0;
+        let outcome = match self {
+            Self::File(write) => write.link(content_hash, artifact, &mut corruptions),
+            Self::Reuse(_) | Self::Memory(_) => Ok(Linked::Equal),
+        };
+        LinkedWrite {
+            corruptions,
+            outcome,
+        }
+    }
+}
+
+impl PendingWrite {
+    fn link(
+        &self,
+        content_hash: &str,
+        artifact: &[u8],
+        corruptions: &mut u64,
+    ) -> Result<Linked, String> {
+        let envelope = encode_cache_envelope(content_hash, CacheEnvelopeKind::Artifact, artifact);
+        let stem = format!("{content_hash}.bin");
+        let temp = write_unique_temp_file(&self.staging, &self.functions_dir, &stem, &envelope)
+            .map_err(|error| {
+                format!(
+                    "persistent compilation cache cannot stage {content_hash} in {}: {error}",
+                    self.functions_dir.display()
+                )
+            })?;
+        let linked = self.file.link(content_hash, &temp, artifact, corruptions);
+        let _ = std::fs::remove_file(&temp);
+        linked
+    }
+}
+
+impl ArtifactFile {
+    fn probe<T>(
+        &self,
+        content_hash: &str,
+        project: impl FnOnce(CachePayload) -> T,
+    ) -> DiskLookup<T> {
+        let Ok(Some(envelope)) = read_file_bounded(&self.artifact, self.max_bytes) else {
+            // A read budget or I/O failure is not evidence of corrupt bytes.
+            return DiskLookup::Miss;
+        };
+        // A quarantine names the poison sidecar before it retires the
+        // artifact, so a reader inside that window must still miss.
+        if !matches!(quarantine_probe(&self.poison), Ok(false)) {
+            return DiskLookup::Miss;
+        }
+        match decode_artifact_envelope(content_hash, &envelope.bytes) {
+            Ok(payload) => {
+                let payload_start = envelope.bytes.len() - payload.len();
+                refresh_recency(&self.artifact, envelope.modified, SystemTime::now());
+                DiskLookup::Hit(project(CachePayload {
+                    bytes: envelope.bytes,
+                    payload_start,
+                }))
+            }
+            Err(error) => DiskLookup::Corrupt {
+                path: self.artifact.clone(),
+                error,
+            },
+        }
+    }
+
+    /// Link the staged envelope into place without replacing an incumbent.
+    fn link(
+        &self,
+        content_hash: &str,
+        temp: &Path,
+        artifact: &[u8],
+        corruptions: &mut u64,
+    ) -> Result<Linked, String> {
+        // A corrupt incumbent is crash residue: retire it and link once more.
+        for _ in 0..2 {
+            match std::fs::hard_link(temp, &self.artifact) {
+                Ok(()) => {
+                    // A quarantine names its poison sidecar before it retires
+                    // the incumbent. A link that landed after that retirement
+                    // therefore sees the sidecar here and must not stand.
+                    if !matches!(quarantine_probe(&self.poison), Ok(false)) {
+                        if let Err(error) = retire_cache_file(&self.artifact) {
+                            eprintln!("MOLT_CACHE: {error}");
+                        }
+                        return Ok(Linked::Poisoned);
+                    }
+                    return Ok(Linked::Published);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => {
+                    return Err(format!(
+                        "cannot publish cache artifact {}: {error}",
+                        self.artifact.display()
+                    ));
+                }
+            }
+            let Some(incumbent) = read_file_bounded(&self.artifact, self.max_bytes)
+                .map_err(|error| error.to_string())?
+            else {
+                // Retired by a concurrent reader or trim: link again.
+                continue;
+            };
+            match decode_artifact_envelope(content_hash, &incumbent.bytes) {
+                Ok(existing) if existing == artifact => {
+                    refresh_recency(&self.artifact, incumbent.modified, SystemTime::now());
+                    return Ok(Linked::Equal);
+                }
+                Ok(existing) => return Ok(Linked::Differs(existing.to_vec())),
+                Err(_) => {
+                    *corruptions += 1;
+                    retire_cache_file(&self.artifact)?;
+                }
+            }
+        }
+        Err(format!(
+            "cache artifact {} changed during publication",
+            self.artifact.display()
+        ))
     }
 }
 
@@ -429,7 +585,7 @@ impl CompilationCache {
             functions_dir,
             disposition: NamespaceDisposition::Explicit,
             tag_pending: true,
-            staging: CacheStaging::default(),
+            staging: Arc::default(),
             resident: ResidentCache::new(Some(max_memory_bytes)),
             artifact_header: Vec::new(),
             max_entries,
@@ -479,7 +635,7 @@ impl CompilationCache {
                     layout,
                     &self.cache_dir,
                     self.max_entries,
-                    &mut self.staging,
+                    &self.staging,
                     unix_seconds(SystemTime::now()),
                 )?;
             }
@@ -508,9 +664,14 @@ impl CompilationCache {
 
     /// A refused reservation fails before copying or staging the payload.
     /// Report the same failure for later writes without retrying a full root.
-    fn reserve_managed(&mut self, envelope_bytes: u64) -> Result<(), CompilationCacheWriteError> {
+    /// The space that one write takes from the grant, until its file is there or
+    /// the write gives it back.
+    fn reserve_managed(
+        &mut self,
+        envelope_bytes: u64,
+    ) -> Result<ledger::Quota, CompilationCacheWriteError> {
         let NamespaceDisposition::Managed { .. } = self.disposition else {
-            return Ok(());
+            return Ok(ledger::Quota::default());
         };
         if let Some(refusal) = &self.refused {
             return Err(CompilationCacheWriteError::Unavailable(refusal.clone()));
@@ -520,9 +681,10 @@ impl CompilationCache {
             entries: 1,
         };
         if need.bytes <= self.reserved.bytes && need.entries <= self.reserved.entries {
-            return Ok(());
+            self.reserved = self.reserved.minus(need);
+            return Ok(need);
         }
-        let need = need.minus(self.reserved);
+        let missing = need.minus(self.reserved);
         let budget = ledger::Quota {
             bytes: self.max_persistent_bytes,
             entries: self.max_entries as u64,
@@ -532,9 +694,15 @@ impl CompilationCache {
             .parent()
             .expect("managed namespace has a layout");
         let now = unix_seconds(SystemTime::now());
-        match ledger::reserve(layout, namespace_name(&self.cache_dir), need, budget, now) {
+        match ledger::reserve(
+            layout,
+            namespace_name(&self.cache_dir),
+            missing,
+            budget,
+            now,
+        ) {
             Ok((grant, evicted)) => {
-                self.reserved = self.reserved.plus(grant);
+                self.reserved = self.reserved.plus(grant).minus(need);
                 self.telemetry.evicted_namespaces = self
                     .telemetry
                     .evicted_namespaces
@@ -543,7 +711,7 @@ impl CompilationCache {
                     .telemetry
                     .evicted_persistent_bytes
                     .saturating_add(evicted.quota.bytes);
-                Ok(())
+                Ok(need)
             }
             Err(refusal) => {
                 self.refused = Some(refusal.clone());
@@ -562,25 +730,52 @@ impl CompilationCache {
     }
 
     /// [`Self::get`] for bodies on several threads. The file read and its
-    /// checksum hold no exclusive access.
+    /// checksum hold no lock.
     pub fn get_shared<S: BorrowMut<Self>>(
-        store: &RwLock<S>,
+        store: &Mutex<S>,
         content_hash: &str,
     ) -> Option<CachedArtifact> {
-        let resident =
-            BorrowMut::<Self>::borrow_mut(&mut *Self::exclusive(store)).get_resident(content_hash);
-        if let Some(answer) = resident {
-            return answer;
-        }
-        let lookup = {
-            let store = store.read().unwrap_or_else(PoisonError::into_inner);
-            Borrow::<Self>::borrow(&*store).read_artifact(content_hash)
+        let file = {
+            let mut store = Self::exclusive(store);
+            let store = BorrowMut::<Self>::borrow_mut(&mut *store);
+            if let Some(answer) = store.get_resident(content_hash) {
+                return answer;
+            }
+            store.file(content_hash)
         };
+        let lookup = file.map_or(DiskLookup::Miss, |file| {
+            file.probe(content_hash, |payload| CachedArtifact(Arc::new(payload)))
+        });
         BorrowMut::<Self>::borrow_mut(&mut *Self::exclusive(store)).admit_read(content_hash, lookup)
     }
 
-    pub fn exclusive<S: BorrowMut<Self>>(store: &RwLock<S>) -> RwLockWriteGuard<'_, S> {
-        store.write().unwrap_or_else(PoisonError::into_inner)
+    /// [`Self::put_owned`] for bodies on several threads. The checksum, the
+    /// write and the link of the file hold no lock.
+    pub fn put_shared<S: BorrowMut<Self>>(
+        store: &Mutex<S>,
+        content_hash: &str,
+        artifact: Vec<u8>,
+    ) -> Result<Option<CachedArtifact>, CompilationCacheWriteError> {
+        let begun = {
+            let mut store = Self::exclusive(store);
+            BorrowMut::<Self>::borrow_mut(&mut *store).begin_put(content_hash, &artifact)?
+        };
+        let artifact = CachedArtifact::from_published_payload(artifact);
+        let linked = begun.link(content_hash, &artifact);
+        let mut store = Self::exclusive(store);
+        BorrowMut::<Self>::borrow_mut(&mut *store).finish_put(content_hash, artifact, begun, linked)
+    }
+
+    pub fn exclusive<S: BorrowMut<Self>>(store: &Mutex<S>) -> MutexGuard<'_, S> {
+        store.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn file(&self, content_hash: &str) -> Option<ArtifactFile> {
+        Some(ArtifactFile {
+            artifact: self.artifact_path(content_hash)?,
+            poison: self.poison_path(content_hash)?,
+            max_bytes: self.max_persistent_bytes,
+        })
     }
 
     /// The answer that needs no file read, or `None` when the file decides.
@@ -717,36 +912,8 @@ impl CompilationCache {
         content_hash: &str,
         project: impl FnOnce(CachePayload) -> T,
     ) -> DiskLookup<T> {
-        let Some(artifact_path) = self.artifact_path(content_hash) else {
-            return DiskLookup::Miss;
-        };
-        let Ok(Some(envelope)) = read_file_bounded(&artifact_path, self.max_persistent_bytes)
-        else {
-            // A read budget or I/O failure is not evidence of corrupt bytes.
-            return DiskLookup::Miss;
-        };
-        // A quarantine names the poison sidecar before it retires the
-        // artifact, so a reader inside that window must still miss.
-        let poison_path = self
-            .poison_path(content_hash)
-            .expect("validated cache hash has a canonical poison path");
-        if !matches!(quarantine_probe(&poison_path), Ok(false)) {
-            return DiskLookup::Miss;
-        }
-        match decode_artifact_envelope(content_hash, &envelope.bytes) {
-            Ok(payload) => {
-                let payload_start = envelope.bytes.len() - payload.len();
-                refresh_recency(&artifact_path, envelope.modified, SystemTime::now());
-                DiskLookup::Hit(project(CachePayload {
-                    bytes: envelope.bytes,
-                    payload_start,
-                }))
-            }
-            Err(error) => DiskLookup::Corrupt {
-                path: artifact_path,
-                error,
-            },
-        }
+        self.file(content_hash)
+            .map_or(DiskLookup::Miss, |file| file.probe(content_hash, project))
     }
 
     /// Store a compilation artifact in memory and on disk.
@@ -760,7 +927,10 @@ impl CompilationCache {
         content_hash: &str,
         artifact: &[u8],
     ) -> Result<(), CompilationCacheWriteError> {
-        self.put_payload(content_hash, Cow::Borrowed(artifact))
+        let begun = self.begin_put(content_hash, artifact)?;
+        let artifact = CachedArtifact::from_published_payload(artifact.to_vec());
+        let linked = begun.link(content_hash, &artifact);
+        self.finish_put(content_hash, artifact, begun, linked)
             .map(drop)
     }
 
@@ -772,15 +942,18 @@ impl CompilationCache {
         content_hash: &str,
         artifact: Vec<u8>,
     ) -> Result<Option<CachedArtifact>, CompilationCacheWriteError> {
-        self.put_payload(content_hash, Cow::Owned(artifact))
+        let begun = self.begin_put(content_hash, &artifact)?;
+        let artifact = CachedArtifact::from_published_payload(artifact);
+        let linked = begun.link(content_hash, &artifact);
+        self.finish_put(content_hash, artifact, begun, linked)
     }
 
-    fn put_payload(
+    /// Decide a write from what this cache knows, and take the space for it.
+    fn begin_put(
         &mut self,
         content_hash: &str,
-        payload: Cow<'_, [u8]>,
-    ) -> Result<Option<CachedArtifact>, CompilationCacheWriteError> {
-        let artifact = payload.as_ref();
+        artifact: &[u8],
+    ) -> Result<BegunWrite, CompilationCacheWriteError> {
         assert!(
             is_canonical_cache_hash(content_hash),
             "persistent compilation cache requires a canonical lowercase SHA-256 key"
@@ -840,7 +1013,7 @@ impl CompilationCache {
             }
             ResidentWrite::Reuse(published) => {
                 self.telemetry.reuses = self.telemetry.reuses.saturating_add(1);
-                return Ok(published);
+                return Ok(BegunWrite::Reuse(published));
             }
             ResidentWrite::Fenced => true,
             ResidentWrite::CheckDisk => false,
@@ -887,34 +1060,61 @@ impl CompilationCache {
                     self.max_persistent_bytes
                 )));
             }
-            self.store_memory_data(
-                content_hash,
-                CachedArtifact::from_published_payload(payload.into_owned()),
-                ResidentBacking::MemoryOnly(artifact_path),
-            );
-            return Ok(None);
+            return Ok(BegunWrite::Memory(artifact_path));
         }
-        self.reserve_managed(envelope_bytes)?;
-        let envelope = encode_cache_envelope(content_hash, CacheEnvelopeKind::Artifact, artifact);
-        let temp = write_unique_temp_file(
-            &mut self.staging,
-            &self.functions_dir,
-            &format!("{content_hash}.bin"),
-            &envelope,
-        )
-        .map_err(|error| {
-            CompilationCacheWriteError::Unavailable(format!(
-                "persistent compilation cache cannot stage {content_hash} in {}: {error}",
-                self.functions_dir.display()
-            ))
-        })?;
+        let quota = self.reserve_managed(envelope_bytes)?;
+        Ok(BegunWrite::File(PendingWrite {
+            file: ArtifactFile {
+                artifact: artifact_path,
+                poison: poison_path,
+                max_bytes: self.max_persistent_bytes,
+            },
+            functions_dir: self.functions_dir.clone(),
+            staging: Arc::clone(&self.staging),
+            quota,
+        }))
+    }
+
+    /// Record what the write left on disk.
+    fn finish_put(
+        &mut self,
+        content_hash: &str,
+        artifact: CachedArtifact,
+        begun: BegunWrite,
+        linked: LinkedWrite,
+    ) -> Result<Option<CachedArtifact>, CompilationCacheWriteError> {
+        let write = match begun {
+            BegunWrite::Reuse(published) => return Ok(published),
+            BegunWrite::Memory(path) => {
+                self.store_memory_data(content_hash, artifact, ResidentBacking::MemoryOnly(path));
+                return Ok(None);
+            }
+            BegunWrite::File(write) => write,
+        };
         self.tag_once();
-        let published = self.publish(content_hash, &temp, &artifact_path, &poison_path, artifact);
-        let _ = std::fs::remove_file(&temp);
-        published?;
-        let record = CachedArtifact::from_published_payload(payload.into_owned());
-        self.store_memory_data(content_hash, record.clone(), ResidentBacking::Published);
-        Ok(Some(record))
+        let LinkedWrite {
+            corruptions,
+            outcome,
+        } = linked;
+        self.telemetry.corruptions = self.telemetry.corruptions.saturating_add(corruptions);
+        // The space of a file that is not there serves a later write.
+        if !matches!(outcome, Ok(Linked::Published)) {
+            self.reserved = self.reserved.plus(write.quota);
+        }
+        match outcome.map_err(CompilationCacheWriteError::Unavailable)? {
+            Linked::Published => {
+                self.telemetry.writes = self.telemetry.writes.saturating_add(1);
+            }
+            Linked::Equal => {
+                self.telemetry.reuses = self.telemetry.reuses.saturating_add(1);
+            }
+            Linked::Poisoned => return Err(self.quarantined(content_hash, &write.file.poison)),
+            Linked::Differs(existing) => {
+                return Err(self.quarantine(content_hash, &existing, &artifact));
+            }
+        }
+        self.store_memory_data(content_hash, artifact.clone(), ResidentBacking::Published);
+        Ok(Some(artifact))
     }
 
     /// Tag this cache's own directory as a cache directory on its first
@@ -928,80 +1128,13 @@ impl CompilationCache {
         {
             return;
         }
-        if let Err(error) =
-            tag_cache_directory(&mut self.staging, &self.cache_dir, &self.functions_dir)
+        if let Err(error) = tag_cache_directory(&self.staging, &self.cache_dir, &self.functions_dir)
         {
             eprintln!(
                 "MOLT_CACHE: cannot tag cache directory {}: {error}",
                 self.cache_dir.display()
             );
         }
-    }
-
-    /// Link the staged envelope into place without replacing an incumbent.
-    fn publish(
-        &mut self,
-        content_hash: &str,
-        temp: &Path,
-        artifact_path: &Path,
-        poison_path: &Path,
-        artifact: &[u8],
-    ) -> Result<(), CompilationCacheWriteError> {
-        // A corrupt incumbent is crash residue: retire it and link once more.
-        for _ in 0..2 {
-            match std::fs::hard_link(temp, artifact_path) {
-                Ok(()) => {
-                    // A quarantine names its poison sidecar before it retires
-                    // the incumbent. A link that landed after that retirement
-                    // therefore sees the sidecar here and must not stand.
-                    if !matches!(quarantine_probe(poison_path), Ok(false)) {
-                        if let Err(error) = retire_cache_file(artifact_path) {
-                            eprintln!("MOLT_CACHE: {error}");
-                        }
-                        return Err(self.quarantined(content_hash, poison_path));
-                    }
-                    self.reserved = self.reserved.minus(ledger::Quota {
-                        bytes: (cache_artifact_header_bytes() + artifact.len()) as u64,
-                        entries: 1,
-                    });
-                    self.telemetry.writes = self.telemetry.writes.saturating_add(1);
-                    return Ok(());
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => {
-                    return Err(CompilationCacheWriteError::Unavailable(format!(
-                        "cannot publish cache artifact {}: {error}",
-                        artifact_path.display()
-                    )));
-                }
-            }
-            let Some(incumbent) = read_file_bounded(artifact_path, self.max_persistent_bytes)
-                .map_err(|error| CompilationCacheWriteError::Unavailable(error.to_string()))?
-            else {
-                // Retired by a concurrent reader or trim: link again.
-                continue;
-            };
-            match decode_artifact_envelope(content_hash, &incumbent.bytes) {
-                Ok(existing) if existing == artifact => {
-                    self.telemetry.reuses = self.telemetry.reuses.saturating_add(1);
-                    refresh_recency(artifact_path, incumbent.modified, SystemTime::now());
-                    return Ok(());
-                }
-                Ok(existing) => {
-                    let existing = existing.to_vec();
-                    return Err(self.quarantine(content_hash, &existing, artifact));
-                }
-                Err(_) => {
-                    self.telemetry.corruptions = self.telemetry.corruptions.saturating_add(1);
-                    retire_cache_file(artifact_path)
-                        .map_err(CompilationCacheWriteError::Unavailable)?;
-                }
-            }
-        }
-        Err(CompilationCacheWriteError::Unavailable(format!(
-            "cache artifact {} changed during publication",
-            artifact_path.display()
-        )))
     }
 
     /// Quarantine a key whose writers produced different payloads.
@@ -1029,7 +1162,7 @@ impl CompilationCache {
         let envelope =
             poison_envelope_for_limit(content_hash, existing, artifact, self.max_persistent_bytes);
         let poison = install_poison_sidecar(
-            &mut self.staging,
+            &self.staging,
             &self.functions_dir,
             &poison_path,
             content_hash,
@@ -1360,7 +1493,7 @@ fn quarantine_probe(poison_path: &Path) -> std::io::Result<bool> {
 }
 
 fn install_poison_sidecar(
-    staging: &mut CacheStaging,
+    staging: &CacheStaging,
     functions_dir: &Path,
     poison_path: &Path,
     content_hash: &str,
@@ -1398,7 +1531,7 @@ fn install_poison_sidecar(
 /// before publication leaves only a private stage. A competitor observes the
 /// complete winning namespace and must validate its tag like any other reader.
 fn publish_managed_namespace(
-    staging: &mut CacheStaging,
+    staging: &CacheStaging,
     layout: &Path,
     destination: &Path,
 ) -> std::io::Result<()> {
@@ -1512,7 +1645,7 @@ fn open_regular_member(path: &Path, access: MemberAccess) -> std::io::Result<(Fi
 
 /// Write `directory`'s `CACHEDIR.TAG` unless it has one.
 fn tag_cache_directory(
-    staging: &mut CacheStaging,
+    staging: &CacheStaging,
     directory: &Path,
     staging_dir: &Path,
 ) -> std::io::Result<()> {
@@ -1526,7 +1659,7 @@ fn tag_cache_directory(
 /// Install the tag without replacing one: a no-clobber hard link from a stage
 /// in `functions/` (whose trim retires a stage a crash leaves), as `publish`
 /// installs artifacts. A tag another writer installed first stays.
-fn install_tag(staging: &mut CacheStaging, staging_dir: &Path, tag: &Path) -> std::io::Result<()> {
+fn install_tag(staging: &CacheStaging, staging_dir: &Path, tag: &Path) -> std::io::Result<()> {
     let staged = write_unique_temp_file(staging, staging_dir, CACHEDIR_TAG_FILE, CACHEDIR_TAG)?;
     let linked = match std::fs::hard_link(&staged, tag) {
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
@@ -1537,7 +1670,7 @@ fn install_tag(staging: &mut CacheStaging, staging_dir: &Path, tag: &Path) -> st
 }
 
 fn write_unique_temp_file(
-    staging: &mut CacheStaging,
+    staging: &CacheStaging,
     directory: &Path,
     stem: &str,
     bytes: &[u8],

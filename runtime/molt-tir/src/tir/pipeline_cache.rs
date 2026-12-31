@@ -711,6 +711,37 @@ enum PreparationKey {
     NativeAuthored,
 }
 
+/// Write one optimized body to the store, on the worker that made it.
+fn persist_local_tir(
+    store: &Mutex<&mut CompilationCache>,
+    output: &TirOptimizationOutput,
+    summary: Option<LocalFunctionSummary>,
+    table: &molt_ir::FunctionTable,
+) -> Option<LocalTirAnswer> {
+    let name = &output.tir_func.name;
+    let mut bytes = super::serialize::serialize_tir_function(&output.tir_func, table)
+        .unwrap_or_else(|error| panic!("cached TIR serialization failed for '{name}': {error}"));
+    let local_answer = summary.map(|summary| {
+        let answer = LocalTirAnswer::of_wire(&bytes);
+        let offset = bytes.len() as u64;
+        rmp_serde::encode::write_named(&mut bytes, &summary)
+            .expect("local TIR summary serialization");
+        bytes.extend_from_slice(&offset.to_le_bytes());
+        answer.with_summary(summary)
+    });
+    bytes.extend_from_slice(&output.fired.bits().to_le_bytes());
+    match CompilationCache::put_shared(store, &output.content_hash, bytes) {
+        Ok(_) => {}
+        Err(CompilationCacheWriteError::Integrity(error)) => {
+            panic!("persistent TIR cache rejected artifact for '{name}': {error}")
+        }
+        Err(CompilationCacheWriteError::Unavailable(error)) => {
+            eprintln!("MOLT_CACHE: TIR cache unavailable for '{name}': {error}");
+        }
+    }
+    local_answer
+}
+
 fn run_cached_tir_pipeline_with_preparation<F>(
     functions: &[FunctionIR],
     options: TirPipelineRunOptions<'_>,
@@ -1008,6 +1039,11 @@ where
                     }
                 }
                 let optimization_start = report_admission.then(std::time::Instant::now);
+                let store = tir_cache.as_mut().map(Mutex::new);
+                let persist = |output: &_, summary| {
+                    let store = store.as_ref()?;
+                    persist_local_tir(store, output, summary, &table)
+                };
                 let results: Vec<_> = tir_pool.install(|| {
                     misses
                         .into_par_iter()
@@ -1037,54 +1073,18 @@ where
                             );
                             let summary = retain_local_inputs
                                 .then(|| LocalFunctionSummary::of_body(&output.tir_func, &table));
-                            (output, summary)
+                            let local_answer = persist(&output, summary);
+                            (output, local_answer)
                         })
                         .collect()
                 });
 
-                for (output, summary) in results {
+                for (output, local_answer) in results {
                     let func_ir = &functions[output.id.index()];
                     assert_eq!(
                         func_ir.return_abi, output.tir_func.return_abi,
                         "optimized TIR must preserve the authored function return ABI"
                     );
-                    let name = &func_ir.name;
-                    let local_answer = tir_cache.as_mut().and_then(|cache| {
-                        let mut bytes =
-                            super::serialize::serialize_tir_function(&output.tir_func, &table)
-                                .unwrap_or_else(|error| {
-                                    panic!(
-                                        "cached TIR serialization failed for '{}': {error}",
-                                        output.tir_func.name
-                                    )
-                                });
-                        let local_answer = summary.map(|summary| {
-                            let answer = LocalTirAnswer::of_wire(&bytes);
-                            let offset = bytes.len() as u64;
-                            rmp_serde::encode::write_named(&mut bytes, &summary)
-                                .expect("local TIR summary serialization");
-                            bytes.extend_from_slice(&offset.to_le_bytes());
-                            answer.with_summary(summary)
-                        });
-                        bytes.extend_from_slice(&output.fired.bits().to_le_bytes());
-                        if let Err(error) = cache.put_owned(&output.content_hash, bytes) {
-                            match error {
-                                CompilationCacheWriteError::Integrity(error) => {
-                                    panic!(
-                                        "persistent TIR cache rejected artifact for '{}': {error}",
-                                        name
-                                    )
-                                }
-                                CompilationCacheWriteError::Unavailable(error) => {
-                                    eprintln!(
-                                        "MOLT_CACHE: TIR cache unavailable for '{}': {error}",
-                                        name
-                                    );
-                                }
-                            }
-                        }
-                        local_answer
-                    });
                     cached_tir_custody.insert(
                         output.id,
                         output.tir_func,

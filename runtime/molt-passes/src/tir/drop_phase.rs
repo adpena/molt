@@ -54,7 +54,7 @@ use molt_ir::content_digest::CompilationCacheKey;
 use molt_ir::{FunctionId, FunctionSet, FunctionTable, linkage_abi::FunctionSignatures};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::RwLock;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
@@ -195,7 +195,7 @@ impl FinalizationCalls {
 /// bodies are mutable. The target digest comes from the shared pipeline's
 /// exhaustive TargetInfo fingerprint, never a second target projection.
 pub struct FinalizationCache<'a> {
-    store: RwLock<&'a mut super::cache::CompilationCache>,
+    store: Mutex<&'a mut super::cache::CompilationCache>,
     key_prefix: CompilationCacheKey,
     // Names have frozen archive linkage. A module writer revokes only the
     // local digest, since the freshly encoded body can still qualify the hit.
@@ -499,7 +499,7 @@ impl<'a> FinalizationCache<'a> {
             .as_ref()
             .and_then(|_| environment.var(BackendEnv::MOLT_DUMP_REWRITTEN_FUNC).ok());
         Self {
-            store: RwLock::new(store),
+            store: Mutex::new(store),
             key_prefix,
             archive_inputs: archive_inputs.map(|inputs| {
                 inputs
@@ -713,7 +713,7 @@ impl<'a> FinalizationCache<'a> {
                 .unwrap_or_else(|error| panic!("final TIR output serialization: {error}"));
             bytes
         };
-        let published = CompilationCache::exclusive(&self.store).put_owned(&key, bytes);
+        let published = CompilationCache::put_shared(&self.store, &key, bytes);
         let mut archived = None;
         match published {
             Ok(Some(record)) if may_keep_wire => {
