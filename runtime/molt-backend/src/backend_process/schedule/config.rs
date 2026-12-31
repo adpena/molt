@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
 use super::{
-    BuildProfile, BuildRefusal, BuildRequest, Entry, Inputs, Project, StdlibProfile, TargetPython,
+    BuildProfile, BuildRefusal, BuildRequest, Capabilities, Entry, Inputs, Project, StdlibProfile,
+    TargetPython,
 };
 
 /// The request and its project's config as one.
@@ -32,6 +33,8 @@ pub(super) struct Settings<'a> {
     /// The program's file, from `out_dir` or else from the project.
     pub(super) output: Option<PathBuf>,
     pub(super) out_dir: Option<PathBuf>,
+    /// None: those of the toolchain step.
+    pub(super) capabilities: Option<Capabilities>,
 }
 
 #[derive(Serialize)]
@@ -94,8 +97,8 @@ enum Key {
     BuildDiagnosticsFile,
     DiagnosticsVerbosity,
     BuildDiagnosticsVerbosity,
-    // The toolchain's.
     Capabilities,
+    // The toolchain's.
     Trusted,
     Sysroot,
     SysrootPath,
@@ -138,6 +141,7 @@ struct Build {
     build_profile: Option<BuildProfile>,
     output: Option<PathBuf>,
     out_dir: Option<PathBuf>,
+    capabilities: Option<Capabilities>,
 }
 
 /// One file while it is read, with the causes that it gives.
@@ -165,6 +169,8 @@ impl<'a> Settings<'a> {
             build_profile: request.build_profile,
             output: None,
             out_dir: None,
+            capabilities: (request.capabilities.as_ref())
+                .map(|text| Capabilities::named(text, &request.cwd, inputs)),
         };
         if let (Some(name), None) = (&request.python_version, settings.python) {
             inputs.refusals.push(BuildRefusal::Python(name.clone()));
@@ -221,6 +227,7 @@ impl<'a> Settings<'a> {
             settings.build_profile = settings.build_profile.or(build.build_profile);
             settings.output = build.output;
             settings.out_dir = build.out_dir;
+            settings.capabilities = settings.capabilities.or(build.capabilities);
         }
         if let Some(python) = settings.python
             && python.upstream.is_none()
@@ -307,10 +314,29 @@ impl Reader<'_> {
         for (name, value) in self.section(molt, "build").into_iter().flatten() {
             self.setting(&mut build, project, name, value);
         }
-        for name in unassigned(molt) {
+        // Those of each command. The build's own win over them.
+        let common = "capabilities";
+        if let Some(value) = molt.get(common) {
+            match self.capabilities(project, value) {
+                Some(held) => build.capabilities = build.capabilities.or(Some(held)),
+                None => self.refuse(common, ConfigCause::Value),
+            }
+        }
+        for name in unassigned(molt).filter(|name| *name != common) {
             self.refuse(name, ConfigCause::Unread);
         }
         build
+    }
+
+    /// The step of the runtime reads the names. Here is only the form.
+    fn capabilities(&mut self, project: &Path, value: &Value) -> Option<Capabilities> {
+        match value {
+            Value::String(text) => Some(Capabilities::named(text, project, self.inputs)),
+            Value::Array(_) | Value::Table(_) => {
+                serde_json::to_string(value).ok().map(Capabilities)
+            }
+            _ => None,
+        }
     }
 
     /// `molt.toml` had the build keys in `[build]`, in `[tool.molt.build]`, or
@@ -369,9 +395,11 @@ impl Reader<'_> {
             | Key::BuildDiagnosticsFile
             | Key::DiagnosticsVerbosity
             | Key::BuildDiagnosticsVerbosity => Err(ConfigCause::Caller),
-            Key::Capabilities | Key::Trusted | Key::Sysroot | Key::SysrootPath => {
-                Err(ConfigCause::Toolchain)
+            Key::Capabilities => {
+                let capabilities = self.capabilities(project, value);
+                store(&mut build.capabilities, capabilities)
             }
+            Key::Trusted | Key::Sysroot | Key::SysrootPath => Err(ConfigCause::Toolchain),
             Key::IncludeModules
             | Key::LinkedOutput
             | Key::EmitIr

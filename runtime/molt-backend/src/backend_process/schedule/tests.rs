@@ -166,11 +166,11 @@ fn a_config_key_that_no_build_reads_is_refused() {
             "pyproject.toml",
             format!(
                 "{build}target = 'native'\nemit = 'obj'\nout_dir = '~/x'\ncache = false\n\
-                 capabilities = ['fs']\ninclude-modules = ['a']\ntype_hints = 'trust'\n"
+                 capabilities = 1\ninclude-modules = ['a']\ntype_hints = 'trust'\n"
             ),
             &[
                 ("cache", "caller"),
-                ("capabilities", "toolchain"),
+                ("capabilities", "value"),
                 ("emit", "unwired"),
                 ("include-modules", "unwired"),
                 ("out_dir", "value"),
@@ -179,8 +179,9 @@ fn a_config_key_that_no_build_reads_is_refused() {
         ),
         (
             "pyproject.toml",
-            "[tool.molt.biuld]\nstdlib-profile = 'edge'\n[tool.molt.capabilities]\n".into(),
-            &[("biuld", "unread"), ("capabilities", "unread")],
+            "[tool.molt.biuld]\nstdlib-profile = 'edge'\n[tool.molt.capabilities]\nallow = []\n"
+                .into(),
+            &[("biuld", "unread")],
         ),
         ("pyproject.toml", "[tool.molt.deps]\ntier = 1\n".into(), &[]),
         (

@@ -15,7 +15,7 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output as ToolOutput, Stdio};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -28,6 +28,7 @@ use molt_ir::content_digest::{CompilationCacheKey, bytes_to_lower_hex};
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_source_capture::SourceCapture;
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::json;
 
 use super::owner_scans::{
     ChosenRuntime, ImageDestination, ImageReport, ImageRequest, ImageRuntime, StageEnd,
@@ -61,6 +62,9 @@ struct BuildRequest {
     build_profile: Option<BuildProfile>,
     /// Without one, the project's config or else the receipt names it.
     stdlib_profile: Option<StdlibProfile>,
+    /// The text that the caller's user gave: names, or the path of a manifest
+    /// from `cwd`. Without one, the project's config or else the receipt has them.
+    capabilities: Option<String>,
     /// The directory in which a build keeps what a later one can reuse.
     store: PathBuf,
     output: Output,
@@ -229,6 +233,41 @@ impl CodeGenerator {
             Self::Llvm => "llvm",
         };
         (BackendEnv::MOLT_BACKEND, name.to_owned())
+    }
+}
+
+/// What a program may do, as the step of the runtime takes it: the JSON of a
+/// list, of a table, or of the full path of a manifest.
+pub(super) struct Capabilities(String);
+
+impl Capabilities {
+    /// A text names a manifest only if a file is there. The record has the look.
+    fn named(text: &str, base: &Path, inputs: &mut Inputs) -> Self {
+        let path = base.join(text);
+        // No host has a file with a longer name, and a list of names can be one.
+        let parts = Path::new(text).components();
+        if !text.trim().is_empty() && parts.into_iter().all(|part| part.as_os_str().len() < 256) {
+            let found = if path.is_file() {
+                Found::File
+            } else if path.is_dir() {
+                Found::Directory
+            } else {
+                Found::Absent
+            };
+            inputs.reads.lookup(&path, false, found.clone());
+            if found == Found::File {
+                return Self(json!(path).to_string());
+            }
+        }
+        let names = text.split(|c: char| c == ',' || c.is_whitespace());
+        Self(json!(names.filter(|name| !name.is_empty()).collect::<Vec<_>>()).to_string())
+    }
+
+    /// The name of the receipts that have these.
+    fn digest(&self) -> String {
+        let mut key = CompilationCacheKey::new(b"molt-capabilities-v1");
+        key.field(b"input", self.0.as_bytes());
+        bytes_to_lower_hex(&key.finish_bytes()[..8])
     }
 }
 
@@ -498,6 +537,11 @@ enum BuildRefusal {
         requested: BuildProfile,
         receipt: BuildProfile,
     },
+    /// The receipt has a runtime and the capabilities of its step. Only one with
+    /// the step's command takes those of a request or a config.
+    FixedCapabilities,
+    /// The step of the runtime does not take them. It says why.
+    Capabilities(String),
     /// Neither the request nor the project's config names an entry.
     NoEntry,
     /// The toolchain has no Python of the version that the request names.
@@ -659,9 +703,7 @@ fn build(
     *stage = Stage::Sources;
     let settings = config::Settings::read(request, &toolchain.pythons, &mut inputs);
     let roots = sources::roots(request, &settings, &mut inputs);
-    inputs
-        .refusals
-        .extend(toolchain.conflicts(settings.build_profile, settings.stdlib_profile));
+    inputs.refusals.extend(toolchain.conflicts(&settings));
     let (rows, program) = outputs(request, &settings, &mut inputs)?;
     let Inputs {
         mut reads,
@@ -677,8 +719,13 @@ fn build(
     ended(&mut progress, StageEnd::Sources, None);
     *stage = Stage::Toolchain;
     let provided = toolchain
-        .bind(settings.stdlib_profile, resources)
-        .map_err(|error| BuildReply::failed(Stage::Toolchain, error))?;
+        .bind(&settings, resources)
+        .map_err(|error| match error {
+            StepError::Capabilities(cause) => {
+                BuildReply::refused(vec![BuildRefusal::Capabilities(cause)])
+            }
+            StepError::Fault(error) => BuildReply::failed(Stage::Toolchain, error),
+        })?;
     ended(&mut progress, StageEnd::Toolchain, None);
     let output = ImageDestination {
         object: program.as_ref().map(Staged::object),
@@ -687,8 +734,14 @@ fn build(
     let image = image_request(request, &roots, python, &toolchain.sdk, output)
         .map_err(|error| BuildReply::failed(Stage::Sources, error))?;
     let mut chosen = None;
+    let mut refused = None;
     let mut choose = |reached: &BTreeSet<RuntimeFn>| {
-        let receipt = toolchain.provide(toolchain.least_profile(reached))?;
+        let profile = toolchain.least_profile(reached);
+        let receipt = toolchain.provide(profile, settings.capabilities.as_ref());
+        let receipt = receipt.map_err(|error| match error {
+            StepError::Capabilities(cause) => io::Error::other(refused.insert(cause).clone()),
+            StepError::Fault(error) => error,
+        })?;
         let callables = &receipt.product()?.callables;
         let runtime = ChosenRuntime {
             callable_symbols: callables.path.clone(),
@@ -705,7 +758,11 @@ fn build(
         },
     };
     *stage = Stage::Image;
-    let mut image = compile_image(image, resources, runtime, &mut reads)?;
+    let image = compile_image(image, resources, runtime, &mut reads);
+    if let Some(cause) = refused {
+        return Err(BuildReply::refused(vec![BuildRefusal::Capabilities(cause)]));
+    }
+    let mut image = image?;
     let provided = provided.or(chosen);
     let product = provided
         .as_ref()
@@ -819,41 +876,41 @@ fn write_record(
 
 impl Toolchain {
     /// A receipt serves one build profile. One with a runtime also serves only
-    /// the stdlib profile of that runtime.
-    fn conflicts(
-        &self,
-        build: Option<BuildProfile>,
-        stdlib: Option<StdlibProfile>,
-    ) -> impl Iterator<Item = BuildRefusal> {
+    /// the stdlib profile and the capabilities of its step.
+    fn conflicts(&self, settings: &config::Settings<'_>) -> impl Iterator<Item = BuildRefusal> {
         let receipt = self.identity.selected_profiles.guest_profile;
-        let build = build
+        let build = settings
+            .build_profile
             .filter(|requested| *requested != receipt)
             .map(|requested| BuildRefusal::BuildProfile { requested, receipt });
         let receipt = self.stdlib_profile;
-        let stdlib = stdlib
-            .filter(|requested| *requested != receipt)
-            .filter(|_| matches!(self.runtime, RuntimeStep::Product(_)))
+        let is_fixed = matches!(self.runtime, RuntimeStep::Product(_));
+        let stdlib = settings
+            .stdlib_profile
+            .filter(|requested| is_fixed && *requested != receipt)
             .map(|requested| BuildRefusal::Profile { requested, receipt });
-        build.into_iter().chain(stdlib)
+        let capabilities = settings.capabilities.as_ref().filter(|_| is_fixed);
+        let capabilities = capabilities.map(|_| BuildRefusal::FixedCapabilities);
+        build.into_iter().chain(stdlib).chain(capabilities)
     }
 
     /// Bind the runtime that the build has before its image: that of
-    /// `profile`, or of the receipt without a name. The result is the receipt
+    /// the profile that `settings` name, or else of the receipt. The result is the receipt
     /// of that profile, if this one does not have the runtime. The program
     /// chooses the runtime of `auto`, which then neither receipt has.
     fn bind(
         &self,
-        profile: Option<StdlibProfile>,
+        settings: &config::Settings<'_>,
         resources: &mut BackendResources,
-    ) -> io::Result<Option<Self>> {
+    ) -> Result<Option<Self>, StepError> {
         // The receipt selects the code generator, and no caller's environment.
         let generator = self.identity.selected_profiles.backend.setting();
         resources.environment = Arc::new(resources.environment.with([generator]));
-        let profile = profile.unwrap_or(self.stdlib_profile);
+        let profile = settings.stdlib_profile.unwrap_or(self.stdlib_profile);
         let provided = match &self.runtime {
             RuntimeStep::Product(_) => None,
             RuntimeStep::Provide(_) if profile == StdlibProfile::Auto => return Ok(None),
-            RuntimeStep::Provide(_) => Some(self.provide(profile)?),
+            RuntimeStep::Provide(_) => Some(self.provide(profile, settings.capabilities.as_ref())?),
         };
         // Code generation admits this file against its digest.
         let receipt = provided.as_ref().unwrap_or(self);
@@ -898,16 +955,25 @@ impl Toolchain {
         least.copied().max().unwrap_or(StdlibProfile::Micro)
     }
 
-    /// Read the receipt with the runtime of `profile`. Its receipt has one place beside this
-    /// one, so an equal step finds its record.
-    fn provide(&self, profile: StdlibProfile) -> io::Result<Self> {
+    /// Read the receipt with the runtime of `profile`, and with `capabilities`
+    /// or else those of this one. It has one place beside this one, so an equal
+    /// step finds its record.
+    fn provide(
+        &self,
+        profile: StdlibProfile,
+        capabilities: Option<&Capabilities>,
+    ) -> Result<Self, StepError> {
         let RuntimeStep::Provide(command) = &self.runtime else {
-            return Err(io::Error::other("the toolchain receipt has one runtime"));
+            return Err(io::Error::other("the toolchain receipt has one runtime").into());
         };
-        let name = serde_json::to_value(profile)?;
+        let name = serde_json::to_value(profile).map_err(io::Error::from)?;
         let name = name.as_str().expect("a profile is a name");
         let mut receipt = self.receipt.clone().into_os_string();
-        receipt.push(format!(".{name}.json"));
+        receipt.push(format!(".{name}"));
+        if let Some(capabilities) = capabilities {
+            receipt.push(format!(".{}", capabilities.digest()));
+        }
+        receipt.push(".json");
         let (program, arguments) = command
             .split_first()
             .ok_or_else(|| io::Error::other("the toolchain receipt has no runtime command"))?;
@@ -916,14 +982,37 @@ impl Toolchain {
             .args(arguments)
             .args(["--stdlib-profile", name, "--output"])
             .arg(&receipt);
-        finish("the runtime step", &mut step)?;
-        Self::read(receipt.as_ref())
+        if let Some(Capabilities(input)) = capabilities {
+            step.arg("--capability-input").arg(input);
+        }
+        let result = step.stdin(Stdio::null()).output()?;
+        if result.status.code() == Some(REFUSED_CAPABILITIES) {
+            let cause = String::from_utf8_lossy(&result.stderr);
+            return Err(StepError::Capabilities(cause.trim_end().to_owned()));
+        }
+        finished("the runtime step", &result)?;
+        Ok(Self::read(receipt.as_ref())?)
     }
 }
 
-/// Run one tool to its end. Its messages are the error when it fails.
-fn finish(name: &str, command: &mut Command) -> io::Result<()> {
-    let result = command.stdin(Stdio::null()).output()?;
+/// The status by which the step says that the capabilities are the cause:
+/// `REFUSED_CAPABILITIES` in `src/molt/cli/build_toolchain.py`.
+const REFUSED_CAPABILITIES: i32 = 3;
+
+/// Why the step gave no runtime.
+enum StepError {
+    Capabilities(String),
+    Fault(io::Error),
+}
+
+impl From<io::Error> for StepError {
+    fn from(error: io::Error) -> Self {
+        Self::Fault(error)
+    }
+}
+
+/// The messages of a tool are the error when it fails.
+fn finished(name: &str, result: &ToolOutput) -> io::Result<()> {
     if !result.status.success() {
         return Err(io::Error::other(format!(
             "{name} failed ({}): {}",
@@ -1088,7 +1177,9 @@ impl Link {
         let linker = arguments
             .next()
             .ok_or_else(|| io::Error::other("the toolchain receipt has no link command"))?;
-        finish("the linker", Command::new(linker).args(arguments))
+        let mut command = Command::new(linker);
+        let result = command.args(arguments).stdin(Stdio::null()).output()?;
+        finished("the linker", &result)
     }
 }
 
