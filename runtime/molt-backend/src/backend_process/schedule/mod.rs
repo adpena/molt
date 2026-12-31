@@ -75,7 +75,7 @@ struct BuildRequest {
     capabilities: Option<String>,
     /// The directory in which a build keeps what a later one can reuse.
     store: PathBuf,
-    output: Output,
+    output: RequestedOutput,
     /// The record that the launcher did not find for this request. The launcher
     /// answers the next equal request from it, with no compiler and no linker.
     #[serde(skip_serializing)]
@@ -94,7 +94,7 @@ struct BuildRequest {
 
 impl BuildRequest {
     fn path_refusals(&self) -> Vec<BuildRefusal> {
-        let Output { executable, rows } = &self.output;
+        let RequestedOutput { executable, rows } = &self.output;
         let place = rows.as_ref().map(Rows::path);
         let (executable, directory, bin) = match executable {
             Some(Executable::At(path)) => (Some(path), None, None),
@@ -213,7 +213,7 @@ impl Entry {
 /// What one image gives. A request names one of the two, or both.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Output {
+struct RequestedOutput {
     executable: Option<Executable>,
     rows: Option<Rows>,
 }
