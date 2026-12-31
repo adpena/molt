@@ -1313,6 +1313,8 @@ pub(in crate::backend_process) struct Solved {
     round: usize,
     modules: usize,
     steps: usize,
+    /// The part that reads, parses and builds the extents of the sources.
+    load_seconds: f64,
 }
 
 impl Progress<'_> {
@@ -1686,6 +1688,7 @@ pub(in crate::backend_process) fn compile_request(
                     round,
                     modules: solver.report().modules.len(),
                     steps: solver.report().steps,
+                    load_seconds: solver.report().load.as_secs_f64(),
                 };
                 report.ended(Stage::Bind, Some(solved));
                 let started = Instant::now();
