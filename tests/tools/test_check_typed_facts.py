@@ -14,7 +14,7 @@ import pytest
 
 from tests.process_guard_common import run_guarded_test_process
 from tools import check_typed_facts
-from tools.check_typed_facts import Severity
+from tools.check_typed_facts import Finding, Severity
 
 OLD = "def old(value):\n    return value\n"
 
@@ -26,6 +26,26 @@ def _git(root: Path, *args: str) -> None:
         capture_output=True,
         text=True,
     )
+
+
+def _commit(root: Path) -> None:
+    _git(root, "add", "-A")
+    _git(
+        root,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "commit",
+        "-q",
+        "-m",
+        "base",
+    )
+
+
+def _findings(root: Path, path: str) -> tuple[Finding, ...]:
+    change = check_typed_facts.added_lines(root, "HEAD")
+    return check_typed_facts.check(root, change, (Path(path),))
 
 
 @pytest.fixture
@@ -40,18 +60,7 @@ def repo(tmp_path: Path) -> Path:
     )
     (root / "lib.py").write_text(OLD, encoding="utf-8")
     _git(root, "init", "-q", "-b", "main")
-    _git(root, "add", "-A")
-    _git(
-        root,
-        "-c",
-        "user.name=t",
-        "-c",
-        "user.email=t@example.invalid",
-        "commit",
-        "-q",
-        "-m",
-        "base",
-    )
+    _commit(root)
     return root
 
 
@@ -64,9 +73,35 @@ def test_a_new_untyped_signature_blocks_and_the_old_backlog_does_not(
         "    return value\n",
         encoding="utf-8",
     )
-    findings = check_typed_facts.check(repo, "HEAD", (Path("lib.py"),))
+    findings = _findings(repo, "lib.py")
     blocking = [f for f in findings if f.severity is Severity.BLOCKING]
     assert {(f.line, f.rule) for f in blocking} == {(5, "ANN001"), (5, "ANN201")}
+
+
+BODY = OLD + "".join(f"\n\nROW_{n} = {n}\n" for n in range(20))
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (BODY, set()),
+        (BODY + "\n\ndef new(value) -> int:\n    return 1\n", {(65, "ANN001")}),
+        (BODY.replace("old(value)", "old(other)"), {(1, "ANN001"), (1, "ANN201")}),
+    ],
+    ids=["moved", "one new line", "one edited line"],
+)
+def test_a_moved_line_is_old_and_a_line_that_the_move_adds_is_new(
+    repo: Path, text: str, expected: set[tuple[int, str]]
+) -> None:
+    # The switch moved the frozen front end; a diff of one path called each of
+    # its lines new, and 144 old signatures blocked the landing.
+    (repo / "lib.py").write_text(BODY, encoding="utf-8")
+    _commit(repo)
+    (repo / "donor").mkdir()
+    _git(repo, "mv", "lib.py", "donor/lib.py")
+    (repo / "donor" / "lib.py").write_text(text, encoding="utf-8")
+    findings = _findings(repo, "donor/lib.py")
+    assert {(f.line, f.rule) for f in findings} == expected
 
 
 def test_an_identity_shaped_str_is_advisory_and_other_strings_are_not(
@@ -77,7 +112,7 @@ def test_an_identity_shaped_str_is_advisory_and_other_strings_are_not(
         + "\n\nclass Row:\n    kind: str\n    reason: str\n    surface_kind: str | None\n",
         encoding="utf-8",
     )
-    findings = check_typed_facts.check(repo, "HEAD", (Path("lib.py"),))
+    findings = _findings(repo, "lib.py")
     advisory = {(f.line, f.rule) for f in findings if f.severity is Severity.ADVISORY}
     assert advisory == {(6, "TYPED-IDENTITY"), (8, "TYPED-IDENTITY")}
 
