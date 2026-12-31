@@ -363,7 +363,6 @@ mod tests {
                 &Default::default(),
                 &mut projected,
                 Some(&registry),
-                None,
                 &Default::default(),
                 true,
             )

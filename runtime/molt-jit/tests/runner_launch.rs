@@ -411,7 +411,6 @@ fn program(extra_import: Option<&str>, filler: usize) -> Vec<u8> {
         &Default::default(),
         &mut ir,
         Some(&registry),
-        None,
         &slots,
         false,
     )

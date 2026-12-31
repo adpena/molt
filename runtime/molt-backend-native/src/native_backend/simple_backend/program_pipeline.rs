@@ -204,11 +204,27 @@ impl SimpleBackend {
                     .collect();
             }
         });
-        let mut module_registry_roots = crate::application_ir::application_roots(
-            &ir.functions,
-            self.module_registry.as_ref(),
-            self.app_callable_manifest.as_ref(),
-        );
+        // Import bedrock: module init bodies are reachable only through the
+        // registry blob's MODULE_INIT_TABLE relocations (no call edges), so
+        // the registry's init symbols are dead-function-elimination roots.
+        let mut module_registry_roots = {
+            let ids = molt_ir::function_table::function_ids_by_symbol(&ir.functions);
+            let mut roots = self
+                .module_registry
+                .as_ref()
+                .map(|registry| registry.initializer_roots(|symbol| ids.get(symbol).copied()))
+                .unwrap_or_default();
+            if let Some(manifest) = &self.app_callable_manifest {
+                for id in manifest
+                    .compiled_bodies
+                    .iter()
+                    .filter_map(|symbol| ids.get(symbol.as_str()))
+                {
+                    roots.insert(*id);
+                }
+            }
+            roots
+        };
         // Whole-program reachability is the first backend custody boundary for
         // app objects. The frontend/stdlib transport may carry the full
         // importable stdlib graph, but TIR optimization and codegen must only
