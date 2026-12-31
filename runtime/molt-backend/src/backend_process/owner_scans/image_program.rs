@@ -133,6 +133,14 @@ enum Refusal {
     RuntimeEntries(String),
 }
 
+impl Refusal {
+    /// Whether the compiler or its toolchain failed. No program can cause or
+    /// repair this, so a build that has one was not refused.
+    fn is_fault(&self) -> bool {
+        matches!(self, Self::InternalFault { .. } | Self::RuntimeEntries(_))
+    }
+}
+
 /// Runtime startup publishes the selected callables on builtins. The
 /// defining module may differ from the owner of the public binding.
 struct Startup {
@@ -855,17 +863,21 @@ struct ImportSite {
 }
 
 impl Report {
-    /// The program was refused. An error with no refusal is a fault.
+    /// The program was refused, and no part of the compiler failed.
     pub(in crate::backend_process) fn refused(&self) -> bool {
-        !self.refusals.is_empty()
+        !self.refusals.is_empty() && !self.refusals.iter().any(Refusal::is_fault)
     }
 
     fn reject(&mut self, refusals: Vec<Refusal>) -> io::Error {
         self.refusals = refusals;
-        io::Error::other(format!(
-            "{} refusals gave no image program",
-            self.refusals.len()
-        ))
+        let fault = self.refusals.iter().find_map(|refusal| match refusal {
+            Refusal::InternalFault { module, message } => Some((module, message)),
+            _ => None,
+        });
+        io::Error::other(match fault {
+            Some((module, message)) => format!("the compiler failed on {module}: {message}"),
+            None => format!("{} refusals gave no image program", self.refusals.len()),
+        })
     }
     fn record_imports(&mut self, image: &Image<ProvidersOnly>) -> Vec<Refusal> {
         let mut refusals = Vec::new();
@@ -1024,8 +1036,9 @@ fn prepare(
     report.runtime_entries = entries
         .expect("only a clean plan produces a program")
         .map_err(|error| {
+            let failure = format!("runtime callable admission failed: {error}");
             report.refusals.push(Refusal::RuntimeEntries(error));
-            io::Error::other("runtime callable admission failed")
+            io::Error::other(failure)
         })?;
     Ok(match output {
         ImageDestination::Object(_) => Prepared::Object(document, action.map(Box::new)),
