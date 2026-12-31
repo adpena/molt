@@ -7,6 +7,7 @@ mod backend_child;
 
 use serde_json::{Value, json};
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 use std::process::{Output, Stdio};
 
@@ -106,6 +107,81 @@ fn startup_needs_pinned_lib_and_runtime_admission() {
         assert_eq!(reply["refusals"][0]["kind"], "runtime_entries", "{reply}");
         assert!(reply["registry_rows"].as_u64().unwrap() > 0);
     }
+}
+
+/// A caller of `--build` reads the status before the reply. Status 1 is a
+/// refusal of the program, so no fault can have it.
+#[test]
+fn each_build_fault_has_a_reply_and_its_own_status() {
+    let build = |arguments: &[&str], request: &str| {
+        let mut child = backend_child::backend_command(backend_child::backend_executable())
+            .arg("--build")
+            .args(arguments)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // A child that refuses its arguments does not read the request.
+        let _ = child.stdin.take().unwrap().write_all(request.as_bytes());
+        let output = child.wait_with_output().unwrap();
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output.status.code(), reply)
+    };
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path();
+    let request = |toolchain: &Path| {
+        json!({"toolchain": toolchain, "cwd": cwd, "store": cwd, "output": {"rows": cwd.join("rows")}})
+            .to_string()
+    };
+    for (arguments, request, stage) in [
+        (&[][..], "{".to_owned(), "request"),
+        (&[], r#"{"nosuch": 1}"#.to_owned(), "request"),
+        (&["--nosuch"], String::new(), "request"),
+        (&[], request(&cwd.join("none.json")), "toolchain"),
+    ] {
+        let (status, reply) = build(arguments, &request);
+        assert_eq!(status, Some(2), "{reply}");
+        assert_eq!(
+            (&reply["status"], &reply["stage"]),
+            (&json!("failed"), &json!(stage))
+        );
+    }
+    let (status, reply) = build(&[], &request(Path::new("toolchain.json")));
+    assert_eq!((status, &reply["status"]), (Some(1), &json!("refused")));
+    let relative = json!({"kind": "relative_path", "detail": "toolchain.json"});
+    assert_eq!(reply["refusals"], json!([relative]));
+}
+
+/// The file, the place and the cause of each source reach the caller, and one
+/// such source hides no other cause. A lost file of the pinned library is no
+/// refusal of the program.
+#[test]
+fn a_source_that_gives_no_code_is_named_with_its_place() {
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().canonicalize().unwrap();
+    let mut req = with_lib(request(&cwd, "import broken\nimport worse\n"));
+    fs::write(cwd.join("broken.py"), "x = 1\nif x\n").unwrap();
+    fs::write(cwd.join("worse.py"), "def f(:\n").unwrap();
+    let reply = report(&req);
+    let rows: Vec<_> = (reply["refusals"].as_array().unwrap().iter())
+        .map(|row| {
+            let detail = &row["detail"];
+            let line = detail["codegen_refusal"]["lineno"].clone();
+            (row["kind"].clone(), detail["path"].clone(), line)
+        })
+        .collect();
+    for (name, line) in [("broken.py", 2), ("worse.py", 1)] {
+        let row = (json!("source"), json!(cwd.join(name)), json!(line));
+        assert!(rows.contains(&row), "{row:?} in {rows:?}");
+    }
+    fs::write(cwd.join("app.py"), "def f(:\n").unwrap();
+    assert_eq!(report(&req)["refusals"][0]["kind"], "undiagnosed");
+    fs::write(cwd.join("app.py"), "import colorsys\n").unwrap();
+    req["output"] = json!({"rows": cwd.join("hello.rows")});
+    let lost = refuse(&req);
+    let message = String::from_utf8_lossy(&lost.stderr);
+    assert!(message.contains("has no source of colorsys"), "{message}");
 }
 
 #[test]
