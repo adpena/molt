@@ -110,6 +110,8 @@ enum Refusal {
     Provider(String),
     /// The module is a compiled extension that no manifest qualifies.
     CompiledExtension(String),
+    /// Third-party code that is not the program's to compile.
+    UnadmittedPackage(Unadmitted),
     /// An import needs a concrete target, anchor or export the solve cannot name.
     UnlistableImport(Unlistable),
     /// The entry is no module of the image, or it has no body.
@@ -147,6 +149,17 @@ enum Refusal {
     RuntimeEntries(String),
     /// The program reaches entries that its runtime does not have.
     RuntimeMissing(Vec<MissingEntry>),
+}
+
+/// The program compiles third-party code only for a direct import of its entry,
+/// or when the request admits the package.
+#[derive(Serialize)]
+struct Unadmitted {
+    /// The first module that asked. None: the runtime or unseen code did.
+    importer: Option<String>,
+    imported: String,
+    /// The value of the request's field of this name that admits the import.
+    external_packages: String,
 }
 
 #[derive(Serialize)]
@@ -218,6 +231,7 @@ impl Refusal {
             | Self::Changed(_)
             | Self::Provider(_)
             | Self::CompiledExtension(_)
+            | Self::UnadmittedPackage(_)
             | Self::UnlistableImport(_)
             | Self::Entry(_)
             | Self::EntryModule(_)
@@ -261,6 +275,44 @@ impl Startup {
 struct ExecutionSources<'a> {
     search: &'a mut dyn ImageSearch,
     entry: &'a str,
+    /// Each module that the search did not admit, and its first request.
+    unadmitted: BTreeMap<String, Use>,
+}
+
+impl ExecutionSources<'_> {
+    /// The entry admitted a module after another module was refused it. The
+    /// earlier answer is wrong, so the solve starts again with this search.
+    fn superseded(&self) -> bool {
+        let mut names = self.unadmitted.keys();
+        names.any(|name| {
+            matches!(
+                self.search.provider(name),
+                Some(ImageProvider::Source { .. })
+            )
+        })
+    }
+
+    /// One refusal for each package that the request can admit.
+    fn refusals(&self) -> Vec<Refusal> {
+        let mut packages = BTreeMap::new();
+        for (name, usage) in &self.unadmitted {
+            let package = name.split('.').next().unwrap_or(name);
+            packages.entry(package).or_insert((name, usage));
+        }
+        packages
+            .into_iter()
+            .map(|(package, (name, usage))| {
+                Refusal::UnadmittedPackage(Unadmitted {
+                    importer: match usage {
+                        Use::Import(id) => self.search.module(*id).map(str::to_owned),
+                        _ => None,
+                    },
+                    imported: name.clone(),
+                    external_packages: package.to_owned(),
+                })
+            })
+            .collect()
+    }
 }
 
 impl Sources for ExecutionSources<'_> {
@@ -269,8 +321,14 @@ impl Sources for ExecutionSources<'_> {
     }
 
     fn load(&mut self, name: &str, usage: Use) -> Load {
-        self.search
-            .load(if name == MAIN { self.entry } else { name }, usage)
+        let name = if name == MAIN { self.entry } else { name };
+        let answer = self.search.load(name, usage);
+        if matches!(answer, Load::Excluded)
+            && matches!(self.search.provider(name), Some(ImageProvider::Unadmitted))
+        {
+            self.unadmitted.entry(name.to_owned()).or_insert(usage);
+        }
+        answer
     }
 }
 
@@ -1325,15 +1383,7 @@ pub(in crate::backend_process) fn compile_request(
                 };
                 return Ok(Err(report.reject(vec![Refusal::EntryModule(gap)])));
             }
-            let started = Instant::now();
             let startup = Startup::new(minor);
-            let mut sources = ExecutionSources { search, entry };
-            let mut solver = Solver::new(&mut sources, &startup.members, SolveOptions::default());
-            solver.support(&startup.providers);
-            solver.import_system(ImportEntries {
-                search: RuntimeCallable::molt_importlib_import_transaction,
-                namespace: RuntimeCallable::molt_importlib_path_finder_get_spec,
-            });
             let filesystem = revision.filesystem.as_ref().expect("filesystem request");
             let roots: Vec<_> = filesystem
                 .explicit_roots
@@ -1341,7 +1391,6 @@ pub(in crate::backend_process) fn compile_request(
                 .chain(&filesystem.core_roots)
                 .map(String::as_str)
                 .collect();
-            solver.support(&roots);
             let package = match start {
                 Start::Module => entry
                     .rsplit_once('.')
@@ -1349,35 +1398,59 @@ pub(in crate::backend_process) fn compile_request(
                 Start::Script => None,
             };
             let starts: Vec<_> = package.into_iter().chain([MAIN.to_owned()]).collect();
-            solver.solve(&starts);
-            report.bind_us = micros(started.elapsed());
-            report.memory.push(memory("bind"));
-            let started = Instant::now();
             let sites = if request.trace_imports {
                 ImportSites::All
             } else {
                 ImportSites::Required
             };
-            let image = solver
-                .seal_providers(sites)
-                .map_err(|refusal| Refusal::Unsealed(format!("{refusal:?}")))
-                .and_then(|image| {
-                    search.unchanged().map_err(Refusal::Changed)?;
-                    Ok(image)
+            // Each new solve follows a new admission, so the last one comes.
+            let (image, unadmitted) = loop {
+                let started = Instant::now();
+                let mut sources = ExecutionSources {
+                    search: &mut *search,
+                    entry,
+                    unadmitted: BTreeMap::new(),
+                };
+                let mut solver =
+                    Solver::new(&mut sources, &startup.members, SolveOptions::default());
+                solver.support(&startup.providers);
+                solver.import_system(ImportEntries {
+                    search: RuntimeCallable::molt_importlib_import_transaction,
+                    namespace: RuntimeCallable::molt_importlib_path_finder_get_spec,
                 });
-            report.seal_us = micros(started.elapsed());
-            report.memory.push(memory("seal"));
+                solver.support(&roots);
+                solver.solve(&starts);
+                report.bind_us += micros(started.elapsed());
+                report.memory.push(memory("bind"));
+                let started = Instant::now();
+                let image = solver
+                    .seal_providers(sites)
+                    .map_err(|refusal| Refusal::Unsealed(format!("{refusal:?}")));
+                report.seal_us += micros(started.elapsed());
+                report.memory.push(memory("seal"));
+                if !sources.superseded() {
+                    break (image, sources.refusals());
+                }
+            };
+            let image = image.and_then(|image| {
+                search.unchanged().map_err(Refusal::Changed)?;
+                Ok(image)
+            });
             let started = Instant::now();
             let image = match image {
                 Ok(image) => image,
-                Err(refusal) => return Ok(Err(report.reject(vec![refusal]))),
+                Err(refusal) => {
+                    let refusals = unadmitted.into_iter().chain([refusal]).collect();
+                    return Ok(Err(report.reject(refusals)));
+                }
             };
             report.modules = image.modules().count();
             report.absent = image.absent().len();
             report.excluded = image.excluded().len();
             report.invalid = image.invalid().len();
             report.open_natives = image.open_natives().to_vec();
-            let mut refusals = report.record_imports(&image);
+            let mut refusals = unadmitted;
+            refusals.extend(report.record_imports(&image));
             // A namespace suffices as a package prefix, but cannot
             // initialize a mandatory runtime provider.
             for name in startup.providers.iter().chain(&roots) {
@@ -1579,6 +1652,10 @@ mod tests {
             })
         }
 
+        fn module(&self, id: SourceId) -> Option<&str> {
+            (id == SourceId(0)).then_some("app")
+        }
+
         fn unchanged(&self) -> Result<(), String> {
             Ok(())
         }
@@ -1589,6 +1666,7 @@ mod tests {
         let mut sources = ExecutionSources {
             search: app,
             entry: "app",
+            unadmitted: BTreeMap::new(),
         };
         let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
         solver.solve(&[MAIN.to_owned()]);

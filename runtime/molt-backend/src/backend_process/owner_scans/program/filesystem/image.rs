@@ -92,11 +92,17 @@ pub(crate) enum ImageProvider<'a> {
     ObservedAbsent,
     Invalid,
     Excluded,
+    /// The source is third-party code that neither the entry imports nor the
+    /// request admits by its package.
+    Unadmitted,
 }
 
 pub(crate) trait ImageSearch: Sources {
     /// Report the decision already made for this name. Never start another lookup.
     fn provider(&self, name: &str) -> Option<ImageProvider<'_>>;
+
+    /// The name under which the search found this source.
+    fn module(&self, id: SourceId) -> Option<&str>;
 
     /// Refuse a source or a provider that changed after its capture. The
     /// graph route has the same check. Both borrow the admitted captures.
@@ -137,6 +143,12 @@ where
         if matches!(selection, super::ProviderSelection::Extension(_)) {
             return Some(ImageProvider::Extension);
         }
+        if matches!(
+            selection,
+            super::ProviderSelection::ExcludedSource { external: true, .. }
+        ) {
+            return Some(ImageProvider::Unadmitted);
+        }
         Some(match selection.admission() {
             SourceAdmission::PolicyExcluded => ImageProvider::Excluded,
             SourceAdmission::ObservedAbsent => ImageProvider::ObservedAbsent,
@@ -150,6 +162,12 @@ where
             }
             SourceAdmission::Admitted(_) | SourceAdmission::RequiresResolver => return None,
         })
+    }
+
+    fn module(&self, id: SourceId) -> Option<&str> {
+        let slot = ModuleId(id.0 as usize);
+        let mut sources = self.stage.sources.iter();
+        sources.find_map(|(name, source)| (source.input.id == slot).then_some(name.as_str()))
     }
 
     fn unchanged(&self) -> Result<(), String> {
@@ -176,7 +194,7 @@ impl<P> SourceSearch<'_, P, ImageInput>
 where
     P: FnMut(&str, &Path, bool) -> Result<Option<SourceBinding>, String>,
 {
-    fn select(&mut self, name: &str) -> Result<Load, DiscoveryError> {
+    fn select(&mut self, name: &str, usage: Use) -> Result<Load, DiscoveryError> {
         let stage = &mut self.stage;
         stage.admission.native.require_image_source(name)?;
         // File selectors and package entry points have already been
@@ -192,10 +210,14 @@ where
                 self.target,
                 &mut self.source_policy,
                 name,
-                // Direct-entry-only external upgrades need a settled importer
-                // graph. The image admits explicitly declared external packages
-                // uniformly and refuses provisional ones, whichever site asks first.
-                ProviderUse::Support,
+                // Only live code asks, so an import of the entry is a reached one.
+                match usage {
+                    Use::Import(id) => ProviderUse::Import {
+                        importer: ModuleId(id.0 as usize),
+                        reached: true,
+                    },
+                    _ => ProviderUse::Support,
+                },
             )?
         };
         Ok(match selection {
@@ -215,21 +237,7 @@ where
                     is_package: input.package,
                 })
             }
-            SourceAdmission::PolicyExcluded => {
-                if let Some(super::ProviderSelection::ExcludedSource {
-                    external: true,
-                    file,
-                    ..
-                }) = stage.resolved.get(name)
-                {
-                    return Err(format!(
-                        "image import {name:?} ({}) outside every admitted external package",
-                        file.display()
-                    )
-                    .into());
-                }
-                Load::Excluded
-            }
+            SourceAdmission::PolicyExcluded => Load::Excluded,
             SourceAdmission::ObservedAbsent => {
                 // A missing file promised by the selected release is a
                 // provisioning failure. An ordinary absent module remains
@@ -273,11 +281,17 @@ impl<P> Sources for SourceSearch<'_, P, ImageInput>
 where
     P: FnMut(&str, &Path, bool) -> Result<Option<SourceBinding>, String>,
 {
-    fn access(&self, _: Use) -> Access {
-        Access::Independent
+    /// An import of the entry can admit third-party code. No other use can.
+    fn access(&self, usage: Use) -> Access {
+        match usage {
+            Use::Import(id) if self.stage.entry_slots.contains(&ModuleId(id.0 as usize)) => {
+                Access::Specific(usage)
+            }
+            _ => Access::Independent,
+        }
     }
-    fn load(&mut self, name: &str, _: Use) -> Load {
-        self.select(name)
+    fn load(&mut self, name: &str, usage: Use) -> Load {
+        self.select(name, usage)
             .unwrap_or_else(|error| Load::Failed(error.to_string().into_boxed_str()))
     }
 }
