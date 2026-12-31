@@ -4,10 +4,9 @@
 //! of the module registry and its initializer, adds the application entries,
 //! numbers the code slots and admits the result as one program.
 //!
-//! Each global and each builtin is read by its name through the namespace of
-//! its module. No module has a slot layout here, so no body reads a cell.
-//! The image decides which modules exist and nothing else: no answer of
-//! [`Image::read`] reaches a body yet.
+//! The module symbol table supplies guarded global slots. The runtime
+//! still owns binding, invalidation and builtin lookup. No value from
+//! [`Image::read`] establishes a static cell or a fixed import here.
 //!
 //! Each request admits, binds and seals one program. An exact input hit
 //! recovers the previously admitted native object before body generation.
@@ -25,7 +24,7 @@ use std::time::{Duration, Instant};
 use molt_backend::module_registry::ApplicationRegistryPacker;
 use molt_backend::source_bodies::{
     ImportHook, ModuleEntry, ModuleImportPolicy, ModuleInitializerInput, emit_tuple_constants,
-    lower_module_initializer, reserve_code_symbols,
+    lower_module_initializer, module_global_layout, reserve_code_symbols,
 };
 use molt_codegen_abi::module_registry::{
     MODULE_REGISTRY_SCHEMA_VERSION, RegistryFlag, RegistryKind,
@@ -169,6 +168,7 @@ impl Sources for ExecutionSources<'_> {
 /// One row of the registry before the rows have their places.
 struct Row {
     name: String,
+    globals: Vec<String>,
     init_symbol: Option<String>,
     /// The module that `__main__` runs by name (`-m`). Its row gives
     /// `__main__` its spec. A script has none.
@@ -229,8 +229,14 @@ struct Unit<'a> {
     start: Option<Start>,
 }
 
-/// Bind: lower the initializer of one module with each global by name.
-fn lower(unit: &Unit<'_>, target: &Target<'_>) -> Result<(String, Vec<FunctionIR>), Refusal> {
+struct BoundModule {
+    symbol: String,
+    functions: Vec<FunctionIR>,
+    globals: Vec<String>,
+}
+
+/// One spelling order binds the body, its nested code and its registry row.
+fn lower(unit: &Unit<'_>, target: &Target<'_>) -> Result<BoundModule, Refusal> {
     let Unit {
         name,
         source,
@@ -253,8 +259,13 @@ fn lower(unit: &Unit<'_>, target: &Target<'_>) -> Result<(String, Vec<FunctionIR
         fixed_rows: &fixed_rows,
         hook: ImportHook::ObserveFrame,
     };
-    // No fact of the image reaches the body: no slot layout, a writer of
-    // the frame locals is possible, and no delete of an own name is proved.
+    // A native provider owns its namespace. A source layout alone proves
+    // neither absence of writers nor initialization before a read.
+    let globals = if unit.builtin {
+        Vec::new()
+    } else {
+        module_global_layout(source)
+    };
     let frame_locals_may_be_written = true;
     let initializer = lower_module_initializer(
         source,
@@ -270,7 +281,7 @@ fn lower(unit: &Unit<'_>, target: &Target<'_>) -> Result<(String, Vec<FunctionIR
             },
             code_symbols: &code_symbols,
             imports,
-            global_layout: &[],
+            global_layout: &globals,
             frame_locals_may_be_written,
             own_namespace_deletes: &[],
             pinned_classes,
@@ -281,12 +292,16 @@ fn lower(unit: &Unit<'_>, target: &Target<'_>) -> Result<(String, Vec<FunctionIR
         sites: lowering_sites(source, &refusal),
     })?;
     let (document, _) = initializer
-        .into_document(imports, &[], frame_locals_may_be_written)
+        .into_document(imports, &globals, frame_locals_may_be_written)
         .map_err(|refusal| Refusal::Initializer {
             module: name.to_owned(),
             message: format!("{refusal:?}"),
         })?;
-    Ok((symbol, document.ir.functions))
+    Ok(BoundModule {
+        symbol,
+        functions: document.ir.functions,
+        globals,
+    })
 }
 
 /// The symbols that own a slot of the program's code table, in the order of
@@ -361,6 +376,9 @@ fn catalogue(mut rows: Vec<Row>) -> ModuleRegistryCatalog {
             for portion in &row.portions {
                 digest.field(b"portion", portion.as_bytes());
             }
+            for global in &row.globals {
+                digest.field(b"global", global.as_bytes());
+            }
             ModuleRegistryCatalogRow {
                 name: row.name,
                 init_symbol: row.init_symbol,
@@ -371,9 +389,7 @@ fn catalogue(mut rows: Vec<Row>) -> ModuleRegistryCatalog {
                 runtime_root,
                 origin: row.origin,
                 portions: row.portions,
-                // By name: no module has a slot layout, a cell block or a
-                // builtin that its loads are proved to find.
-                globals: Vec::new(),
+                globals: row.globals,
                 static_cells: None,
                 builtins: [0; 4],
             }
@@ -582,7 +598,15 @@ fn lower_modules(
         *attempted += answers.len();
         for (unit, answer) in wave.iter().zip(answers) {
             attempt_source(&mut assembly, unit.name, |output| {
-                let (Some(output), Some((symbol, functions))) = (output, answer?) else {
+                let (
+                    Some(output),
+                    Some(BoundModule {
+                        symbol,
+                        functions,
+                        globals,
+                    }),
+                ) = (output, answer?)
+                else {
                     return Ok(());
                 };
                 emit_tuple_constants(
@@ -610,6 +634,7 @@ fn lower_modules(
                     Some(Start::Module) if unit.found != unit.name => {
                         output.rows.push(Row {
                             name: unit.found.to_owned(),
+                            globals: Vec::new(),
                             init_symbol: None,
                             runs: None,
                             flags: flags & !RegistryFlag::HasBody.mask(),
@@ -623,6 +648,7 @@ fn lower_modules(
                 };
                 output.rows.push(Row {
                     name: unit.name.to_owned(),
+                    globals,
                     init_symbol: Some(symbol),
                     runs,
                     flags,
@@ -643,6 +669,7 @@ fn lower_modules(
         .rows
         .extend(plan.namespaces.into_iter().map(|namespace| Row {
             name: namespace.name.to_owned(),
+            globals: Vec::new(),
             init_symbol: None,
             runs: None,
             flags: RegistryFlag::Package.mask(),
@@ -1400,8 +1427,27 @@ mod tests {
     #[test]
     fn the_main_row_of_a_module_entry_names_the_row_of_its_spec() {
         for (start, expected) in [(Start::Script, None), (Start::Module, Some("app"))] {
-            let rows = catalogue(lowered(&mut app("x = 1\n"), start).rows).catalog_rows;
+            let program = lowered(
+                &mut app("z = 1\n__doc__ = 'test'\ndef a(): return z\n"),
+                start,
+            );
+            let rows = catalogue(program.rows).catalog_rows;
+            assert!(
+                rows.iter()
+                    .filter(|row| row.name != MAIN)
+                    .all(|row| row.globals.is_empty())
+            );
+            let reads: Vec<_> = program
+                .bodies
+                .iter()
+                .flat_map(|body| &body.ops)
+                .filter(|op| op.kind == molt_ir::OpKind::ModuleGetGlobal)
+                .filter_map(|op| op.cold().global_slot.as_ref())
+                .map(|slot| (slot.module.as_str(), slot.index, slot.cell, slot.init_once))
+                .collect();
+            assert_eq!(reads, [(MAIN, 1, false, false)]);
             let main = rows.iter().find(|row| row.name == MAIN).expect("main row");
+            assert_eq!(main.globals, ["a", "z"]);
             let target = main
                 .alias_target
                 .map(|index| rows[index as usize].name.as_str());

@@ -45,6 +45,10 @@ impl PartialEq for TirNameInterner {
     }
 }
 
+// Ordered spellings define every ID. The index only accelerates lookup.
+// This equivalence lets Arc compare a shared module table by identity.
+impl Eq for TirNameInterner {}
+
 impl TirNameInterner {
     pub fn is_empty(&self) -> bool {
         self.spellings.is_empty()
@@ -97,7 +101,13 @@ impl TirNameRemap {
         source: &Arc<TirNameInterner>,
         destination: &mut Arc<TirNameInterner>,
     ) -> Option<Self> {
-        if Arc::ptr_eq(source, destination) || source.spellings.is_empty() {
+        // A private extension preserves every index of its original pool.
+        if Arc::ptr_eq(source, destination) || destination.spellings.starts_with(&source.spellings)
+        {
+            return None;
+        }
+        if source.spellings.starts_with(&destination.spellings) {
+            *destination = Arc::clone(source);
             return None;
         }
         Some(Arc::make_mut(destination).import(source))

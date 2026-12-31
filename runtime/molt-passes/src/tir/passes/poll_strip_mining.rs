@@ -40,7 +40,7 @@ use molt_ir::deterministic_hash::{HashMap, HashSet};
 
 use crate::tir::analysis::{AnalysisManager, LoopForest, LoopForestResult};
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
-use crate::tir::exception_regions::{ExceptionOpPosition, ExceptionRegionFacts, ExceptionRegions};
+use crate::tir::exception_regions::{ExceptionOpPosition, ExceptionRegions};
 use crate::tir::function::TirFunction;
 use crate::tir::numeric_facts::{IntRange, ScevExpr};
 use crate::tir::ops::{OpCode, TirOp};
@@ -52,7 +52,7 @@ use super::async_work_poll::{is_call_return_poll, latch_check_site, reachable_le
 use super::check_exception_elim::classify::RaiseFacts;
 use super::counted_loop::loop_guard_path;
 use super::frame_home_placement::is_home_store;
-use super::scev::{ScalarEvolution, ScevResult};
+use super::scev::ScalarEvolution;
 use super::value_identity::{forwarded_python_value_source, no_heap_alias_source};
 
 /// Iterations between polls. At a few instructions per call-free iteration
@@ -103,7 +103,7 @@ fn plans(
     func: &TirFunction,
     am: &mut AnalysisManager,
 ) -> Vec<(BlockId, Result<Plan, Refusal>)> {
-    let loops = am.get::<LoopForest>(func).clone();
+    let loops = am.get::<LoopForest>(func);
     // A resumable body keeps a poll on every back edge: its loop state lives
     // in the frame across suspensions, and no measurement asks for more.
     if func
@@ -119,18 +119,12 @@ fn plans(
     if loops.headers.is_empty() {
         return Vec::new();
     }
-    let scev = am.get::<ScalarEvolution>(func).clone();
-    let regions = am.get::<ExceptionRegions>(func).clone();
+    let loops = loops.clone();
     let context = Context::new(func);
     loops
         .headers
         .iter()
-        .map(|&header| {
-            (
-                header,
-                context.plan(environment, func, &loops, &scev, &regions, header),
-            )
-        })
+        .map(|&header| (header, context.plan(environment, func, &loops, am, header)))
         .collect()
 }
 
@@ -160,7 +154,7 @@ pub fn run(
 
 struct Context {
     predecessors: HashMap<BlockId, Vec<BlockId>>,
-    raise: RaiseFacts,
+    raise: std::cell::OnceCell<RaiseFacts>,
     definitions: HashMap<ValueId, (BlockId, usize)>,
 }
 
@@ -176,7 +170,7 @@ impl Context {
         }
         Self {
             predecessors: crate::tir::dominators::build_pred_map(func),
-            raise: RaiseFacts::of(func),
+            raise: std::cell::OnceCell::new(),
             definitions,
         }
     }
@@ -201,8 +195,7 @@ impl Context {
         environment: &BackendEnvironment,
         func: &TirFunction,
         loops: &LoopForestResult,
-        scev: &ScevResult,
-        regions: &ExceptionRegionFacts,
+        am: &mut AnalysisManager,
         header: BlockId,
     ) -> Result<Plan, Refusal> {
         let body = loops.bodies.get(&header).ok_or(Refusal::NoBody)?;
@@ -282,7 +275,7 @@ impl Context {
             return Err(Refusal::VariantBound);
         }
         // Progress: `x` rises by a constant of at least one per iteration.
-        match scev.scev_of(induction) {
+        match am.get::<ScalarEvolution>(func).scev_of(induction) {
             ScevExpr::AddRec {
                 step, loop_header, ..
             } if loop_header == header && matches!(*step, ScevExpr::Constant(c) if c >= 1) => {}
@@ -327,6 +320,7 @@ impl Context {
             return Err(Refusal::LaggedBinding);
         }
         // The boundary sits in the poll's lexical region.
+        let regions = am.get::<ExceptionRegions>(func);
         let handler = |block, op_index| {
             reachable_lexical_handler(
                 environment,
@@ -396,9 +390,14 @@ impl Context {
             }
         }
         let poll = found.ok_or(Refusal::NoLatchPoll)?;
-        (latch_check_site(func, latch, &self.predecessors, &self.raise) == Some(poll))
-            .then_some(poll)
-            .ok_or(Refusal::NoLatchPoll)
+        (latch_check_site(
+            func,
+            latch,
+            &self.predecessors,
+            self.raise.get_or_init(|| RaiseFacts::of(func)),
+        ) == Some(poll))
+        .then_some(poll)
+        .ok_or(Refusal::NoLatchPoll)
     }
 
     /// The scalar value `value` forwards, through copies and publications.

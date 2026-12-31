@@ -655,6 +655,26 @@ fn is_dunder_name(name: &str) -> bool {
     name.len() > 4 && name.starts_with("__") && name.ends_with("__")
 }
 
+/// Addressable names, without any assertion about their current values.
+/// Even a conditional binding gets a slot. An unbound read still checks
+/// builtins and a mapping change can still invalidate the indexed path.
+pub fn module_global_layout(source: &ProgramSource) -> Vec<String> {
+    use molt_discovery::symtable::{Scope, SymbolTable};
+    let mut names: Vec<_> = source
+        .lexical_scopes()
+        .symbols()
+        .symbol_scopes(SymbolTable::TOP)
+        .filter(|(name, scope)| {
+            matches!(scope, Some(Scope::Local | Scope::GlobalExplicit))
+                && !name.is_empty()
+                && !is_dunder_name(name)
+        })
+        .map(|(name, _)| name.to_owned())
+        .collect();
+    names.sort_unstable();
+    names
+}
+
 pub fn valid_global_layout(layout: &[String]) -> bool {
     u32::try_from(layout.len()).is_ok()
         && layout.windows(2).all(|pair| pair[0] < pair[1])
