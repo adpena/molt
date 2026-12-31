@@ -391,6 +391,7 @@ pub(in crate::backend_process) fn write_library(
                     stdlib,
                     pinned_classes,
                     sha256,
+                    text_is_bytes,
                     ..
                 } => Some(Unit {
                     name: *name,
@@ -398,6 +399,7 @@ pub(in crate::backend_process) fn write_library(
                     id,
                     source: &**source,
                     sha256,
+                    text_is_bytes,
                     stdlib,
                     builtin: is_builtin(name, stdlib, c_modules),
                     filename: filename.to_str()?,

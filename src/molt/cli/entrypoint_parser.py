@@ -1016,6 +1016,10 @@ def _build_entrypoint_parser() -> argparse.ArgumentParser:
     toolchain_parser.add_argument(
         "--main-stub", type=Path, default=None, help=argparse.SUPPRESS
     )
+    # What the capabilities of that C main say of the program's source lines.
+    toolchain_parser.add_argument(
+        "--hides-source-lines", action="store_true", help=argparse.SUPPRESS
+    )
     # The capabilities of a request or a project, as JSON. The stub that they
     # make takes the place of `--main-stub`.
     toolchain_parser.add_argument(

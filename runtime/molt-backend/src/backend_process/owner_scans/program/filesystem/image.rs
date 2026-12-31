@@ -87,6 +87,7 @@ pub(crate) enum ImageProvider<'a> {
         pinned_classes: &'a [(NodeId, PinnedClass)],
         /// Of the bytes of the source.
         sha256: &'a [u8; 32],
+        text_is_bytes: bool,
     },
     Namespace(&'a [PathBuf]),
     RuntimeOnly,
@@ -202,6 +203,7 @@ where
                 pinned_classes: &source.pinned_classes,
                 stdlib: is_stdlib(path),
                 sha256: source.capture.sha256(),
+                text_is_bytes: source.text_is_bytes,
             });
         }
         let selection = stage.resolved.get(name)?;

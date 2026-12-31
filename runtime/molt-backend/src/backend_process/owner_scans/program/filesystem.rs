@@ -547,6 +547,8 @@ struct AdmittedSource<I = Input> {
     capture: Arc<SourceCapture>,
     view: SourceAcquisition,
     codec_authority: Option<[u8; 32]>,
+    /// As [`CapturedSource::text_is_bytes`].
+    text_is_bytes: bool,
     /// The class statements of a pinned Lib member whose class the runtime owns.
     pinned_classes: super::super::PinnedClasses,
 }
@@ -1298,6 +1300,7 @@ impl<I: SourceDemand> DiscoveryStage<'_, I> {
                             capture: Arc::clone(&prior.capture),
                             view,
                             codec_authority: prior.codec_authority,
+                            text_is_bytes: prior.text_is_bytes,
                             pinned_classes: Arc::clone(&prior.pinned_classes),
                         },
                     );
@@ -1391,6 +1394,7 @@ impl<I: SourceDemand> DiscoveryStage<'_, I> {
                                 capture: Arc::new(capture),
                                 view,
                                 codec_authority,
+                                text_is_bytes: captured.text_is_bytes,
                                 pinned_classes,
                             },
                         );

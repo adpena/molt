@@ -52,10 +52,13 @@ static void molt_set_capability_policy() {{
     )
 
 
-def _source_digests_snippet(source_digests: bytes) -> str:
-    """The digests of the program's source files as a C data object. They stay in
-    this stub, which is a link input of its own: another comment text gives other
-    digests, and it compiles no application code again."""
+def _source_digests_snippet(source_digests: bytes | None) -> str:
+    """The digests of the program's source files as a C data object, or its
+    declaration when the build of the program links it (`source_digests_object` in
+    `backend_process/schedule/link.rs`). Another comment text gives other digests,
+    and it compiles no application code again."""
+    if source_digests is None:
+        return f"extern const unsigned char {MODULE_SOURCE_DIGESTS_SYMBOL}[];\n"
     rows = "".join(
         f"\n    {', '.join(map(str, source_digests[start : start + 16]))},"
         for start in range(0, len(source_digests), 16)
@@ -68,14 +71,14 @@ def _source_digests_snippet(source_digests: bytes) -> str:
 def _render_native_main_stub(
     *,
     resolved_capability_policy: ResolvedRuntimePolicy,
-    source_digests: bytes,
+    source_digests: bytes | None,
     runtime_module_roots: Sequence[Path] = (),
     image_generation_witnesses: Sequence[str] = (),
 ) -> str:
     """Render the program's ``NativeLaunchPlan`` as an AOT executable's C main."""
     plan = NativeLaunchPlan.for_program(
         resolved_capability_policy=resolved_capability_policy,
-        source_digests=source_digests,
+        source_digests=source_digests or b"",
         runtime_module_roots=runtime_module_roots,
     )
     runtime_module_roots_literals = tuple(
@@ -276,7 +279,7 @@ int main(int argc, char** argv) {
     )
     main_c_content = main_c_content.replace(
         "/* MOLT_SOURCE_DIGESTS_SNIPPET */",
-        _source_digests_snippet(plan.source_digests),
+        _source_digests_snippet(source_digests),
     )
     if image_generation_witnesses:
         start = "int main(int argc, char** argv) {\n"

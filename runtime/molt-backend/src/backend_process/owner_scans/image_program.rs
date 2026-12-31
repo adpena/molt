@@ -33,7 +33,8 @@ use molt_backend::source_bodies::{
 };
 use molt_build_record::writer::Reads;
 use molt_codegen_abi::module_registry::{
-    MODULE_REGISTRY_SCHEMA_VERSION, RegistryFlag, RegistryKind,
+    self, MODULE_REGISTRY_SCHEMA_VERSION, RegistryFlag, RegistryKind, RegistryWireSourceDigest,
+    RegistryWireSourceDigests,
 };
 use molt_codegen_abi::{
     INTRINSIC_MANIFEST_FINGERPRINT, RUNTIME_ROOTS_FINGERPRINT, RuntimeCallable, RuntimeRoot,
@@ -584,6 +585,17 @@ struct Row {
     kind: RegistryKind,
     origin: String,
     portions: Vec<String>,
+    /// The source file that this row names. A module of the library reports a
+    /// fixed path that is no file, so it has none.
+    file: Option<SourceFile>,
+}
+
+/// What the program carries of one source file, so that a traceback shows its
+/// lines with no grant to read files.
+#[derive(Clone, Copy)]
+struct SourceFile {
+    sha256: [u8; 32],
+    text_is_bytes: bool,
 }
 
 /// The symbol of a module's initializer and the prefix of the symbols of
@@ -608,6 +620,7 @@ struct Unit<'a> {
     source: &'a ProgramSource,
     /// Of the bytes of the source.
     sha256: &'a [u8; 32],
+    text_is_bytes: bool,
     stdlib: bool,
     /// CPython implements the module in C. Its spec and its attributes are
     /// those of a built-in module.
@@ -749,6 +762,10 @@ fn source_row(unit: &Unit<'_>, globals: Vec<String>, symbol: Option<String>) -> 
         },
         origin: unit.filename.to_owned(),
         portions: Vec::new(),
+        file: (!unit.stdlib).then(|| SourceFile {
+            sha256: *unit.sha256,
+            text_is_bytes: unit.text_is_bytes,
+        }),
     }
 }
 
@@ -914,6 +931,7 @@ fn plan<'a>(
                     stdlib,
                     pinned_classes,
                     sha256,
+                    text_is_bytes,
                 }),
                 Some(source),
             ) if image.source_id(module) == Some(id) && provided == found => {
@@ -924,6 +942,7 @@ fn plan<'a>(
                         found,
                         source,
                         sha256,
+                        text_is_bytes,
                         filename,
                         is_package,
                         stdlib,
@@ -1105,6 +1124,7 @@ fn lower_modules<'l>(
             kind: RegistryKind::NamespaceParent,
             origin: String::new(),
             portions: namespace.portions,
+            file: None,
         }));
     texts::install(&plan.sources, &plan.texts, target.minor, &mut lowered)
         .map_err(|fault| vec![fault])?;
@@ -1117,7 +1137,7 @@ fn lower_modules<'l>(
 fn program(
     lowered: Lowered<'_>,
     target: &Target<'_>,
-) -> Result<(BackendIrDocument, Vec<FunctionCallableFacts>), Refusal> {
+) -> Result<(BackendIrDocument, Vec<FunctionCallableFacts>, SourceDigests), Refusal> {
     let Lowered {
         rows,
         bodies,
@@ -1195,7 +1215,12 @@ fn program(
     let mut program = CompilerBodies::admit(entries).map_err(Refusal::Program)?;
     program.append(bodies);
     program.append(CompilerBodies::admit(called).map_err(Refusal::Program)?);
+    let files: Vec<_> = rows
+        .iter()
+        .filter_map(|row| Some((row.name.clone(), row.file?)))
+        .collect();
     let registry = ApplicationRegistryPacker::pack(catalogue(rows))?;
+    let digests = SourceDigests::of(&registry, &files);
     let imports = linked
         .iter()
         .flat_map(|body| body.module_slots.iter().map(move |module| (body, module)));
@@ -1211,7 +1236,50 @@ fn program(
     let document = program
         .bind(Some(registry), slots)
         .map_err(Refusal::Program)?;
-    Ok((document, callables))
+    Ok((document, callables, digests))
+}
+
+/// The data object of a program's source digests
+/// (`molt_codegen_abi::MODULE_SOURCE_DIGESTS_SYMBOL`). It is an input of the
+/// link and no part of the program's object.
+#[derive(Clone, Default)]
+pub(in crate::backend_process) struct SourceDigests {
+    registry: [u8; 16],
+    rows: Vec<u8>,
+}
+
+impl SourceDigests {
+    fn of(registry: &molt_ir::ModuleRegistryIR, files: &[(String, SourceFile)]) -> Self {
+        let layout = module_registry::RegistryLayout::read(&registry.blob);
+        let mut rows = Vec::with_capacity(files.len() * RegistryWireSourceDigest::BYTES);
+        for (name, file) in files {
+            let row = registry.module_id(name).expect("the registry has each row");
+            let digest = RegistryWireSourceDigest {
+                row: row.index() as u32,
+                sha256: file.sha256,
+                text_is_bytes: file.text_is_bytes.into(),
+            };
+            rows.extend(digest.encode());
+        }
+        Self {
+            registry: layout.expect("the packer wrote a registry").digest,
+            rows,
+        }
+    }
+
+    /// The object. A program that may not show its source lines has no row.
+    pub(in crate::backend_process) fn image(&self, hides_source_lines: bool) -> Vec<u8> {
+        let rows = if hides_source_lines {
+            &[][..]
+        } else {
+            &self.rows
+        };
+        let header = RegistryWireSourceDigests {
+            registry: self.registry,
+            count: (rows.len() / RegistryWireSourceDigest::BYTES) as u32,
+        };
+        [&header.encode()[..], rows].concat()
+    }
 }
 
 /// One program, as the build names it.
@@ -1329,6 +1397,9 @@ pub(in crate::backend_process) struct Report {
     /// The object that the link reads.
     #[serde(skip)]
     pub(in crate::backend_process) object: Option<crate::backend_process::input::ContentIdentity>,
+    /// The link reads them beside the object.
+    #[serde(skip)]
+    pub(in crate::backend_process) source_digests: SourceDigests,
     /// The memory of this process at the end of each stage.
     memory: Vec<Memory>,
     /// The end of the stage before this one, if the request asked for progress.
@@ -1675,7 +1746,8 @@ fn prepare(
     let program = program(lowered, target);
     report.program_us = micros(started.elapsed());
     report.ended(Stage::Program, None);
-    let (document, callables) = program.map_err(|refusal| report.reject(vec![refusal]))?;
+    let (document, callables, digests) = program.map_err(|refusal| report.reject(vec![refusal]))?;
+    report.source_digests = digests;
     let started = Instant::now();
     report.functions = document.ir.functions.len();
     report.operations = document
@@ -2280,6 +2352,7 @@ mod tests {
                 stdlib: false,
                 pinned_classes: &self.pinned_classes,
                 sha256: &[0; 32],
+                text_is_bytes: true,
             })
         }
 
