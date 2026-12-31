@@ -696,7 +696,7 @@ def test_pre_recording_module_bytecode_remains_an_executed_input(
 ) -> None:
     import marshal
 
-    from molt.cli import build_command
+    from molt.cli import command_record
     from tests.process_guard_common import install_module_view
 
     source = tmp_path / "compiler.py"
@@ -743,7 +743,7 @@ def test_pre_recording_module_bytecode_remains_an_executed_input(
         monkeypatch,
         "sys",
         sys,
-        build_command,
+        command_record,
         modules={
             "early_compiler": module,
             "rewritten": rewritten,
@@ -752,7 +752,7 @@ def test_pre_recording_module_bytecode_remains_an_executed_input(
         },
     )
     ledger = _future_ledger()
-    build_command._report_executed_code(ledger)
+    command_record.report_executed_code(ledger)
     output = tmp_path / "app"
     output.write_bytes(b"compiled")
     record, reason = _write(tmp_path, ledger, output)
@@ -2270,7 +2270,7 @@ def _check_own_bytecode_write(tmp_path: Path) -> None:
     # HF-1117: a first import read an absent cache (a lookup), compiled the
     # source and wrote the cache, and the record refused it twice over: the
     # lookup changed, and the cache changed after the recording started.
-    from molt.cli import build_command
+    from molt.cli import command_record
 
     sys.dont_write_bytecode = False
     sys.pycache_prefix = str(tmp_path / "cache")
@@ -2293,7 +2293,7 @@ def _check_own_bytecode_write(tmp_path: Path) -> None:
     written = (source.stat().st_ctime_ns, cache.stat().st_ctime_ns)
     assert written[0] < written[1]
     ledger.started_ns = sum(written) // 2 + build_record.DIGEST_RACY_WINDOW_NS
-    build_command._report_executed_code(ledger)
+    command_record.report_executed_code(ledger)
     build_record.resolve_observed(ledger, ())
     output = tmp_path / "app"
     output.write_bytes(b"11")
