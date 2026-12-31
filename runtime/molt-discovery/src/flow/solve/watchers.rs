@@ -1,7 +1,7 @@
 //! A rule keeps its insertion ID and registration receiver across merges.
 //! Only delivery resolves the receiver's current representative.
 
-use super::{CallSiteId, Constraint, Invocation};
+use super::{CallSiteId, Constraint, IntMap, Invocation};
 use crate::flow::IntHasher;
 use crate::flow::room::{Table, admit, buckets, room};
 use hashbrown::HashTable;
@@ -317,24 +317,120 @@ pub(super) struct Watchers {
     rows: Column<Watcher>,
     operands: Operands,
     index: HashTable<WatchSlot>,
-    /// One bit per ID: an equal rule on the same value does the work.
-    joined: Vec<u64>,
+    /// The rules that no delivery feeds: a twin does the work, or it is done.
+    idle: Bits,
     twins: usize,
+    /// The idle rules that did all of their work.
+    finished: Bits,
+    /// The finished rules that the open marker has not reached.
+    waiting: Bits,
+    finishes: usize,
+    /// How many finished rules a finished rule on a list stands for.
+    stands_for: IntMap<u32, u32>,
+    unfed: u64,
+}
+
+/// What a delivery still owes a rule that is idle.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Idle {
+    /// An equal rule of the same value has the work.
+    Joined,
+    /// Each object is known to change nothing.
+    Finished,
+    /// As `Finished`, but the open marker still has its effect.
+    Waiting,
+}
+
+/// One bit per registration ID.
+#[derive(Default)]
+struct Bits(Vec<u64>);
+
+impl Bits {
+    fn has(&self, id: u32) -> bool {
+        (self.0.get(id as usize / 64)).is_some_and(|word| word >> (id % 64) & 1 != 0)
+    }
+
+    /// Return whether the bit was new.
+    fn insert(&mut self, id: u32) -> bool {
+        let (word, bit) = (id as usize / 64, 1u64 << (id % 64));
+        if self.0.len() <= word {
+            self.0.resize(word + 1, 0);
+        }
+        let fresh = self.0[word] & bit == 0;
+        self.0[word] |= bit;
+        fresh
+    }
+
+    fn remove(&mut self, id: u32) {
+        if let Some(word) = self.0.get_mut(id as usize / 64) {
+            *word &= !(1 << (id % 64));
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        self.0.capacity() * size_of::<u64>()
+    }
 }
 
 impl Watchers {
     /// The rule never runs again. Its twin stays on the list of the value.
     pub(super) fn join(&mut self, id: u32) {
-        let (word, bit) = (id as usize / 64, 1u64 << (id % 64));
-        if self.joined.len() <= word {
-            self.joined.resize(word + 1, 0);
-        }
-        self.twins += usize::from(self.joined[word] & bit == 0);
-        self.joined[word] |= bit;
+        self.twins += usize::from(self.idle.insert(id));
     }
 
-    pub(super) fn is_joined(&self, id: u32) -> bool {
-        (self.joined.get(id as usize / 64)).is_some_and(|word| word >> (id % 64) & 1 != 0)
+    /// The rule did all of its work: no later object can add to it. `marker`:
+    /// the open marker reached it. Without that the rule stays on its list,
+    /// because the marker has an effect of its own. Call this before the last
+    /// work, which can reenter. Return whether the rule was not done before.
+    pub(super) fn finish(&mut self, id: u32, marker: bool) -> bool {
+        let fresh = self.finished.insert(id);
+        if fresh {
+            self.idle.insert(id);
+            self.finishes += 1;
+        }
+        if marker {
+            self.waiting.remove(id);
+        } else if fresh {
+            self.waiting.insert(id);
+        }
+        fresh
+    }
+
+    pub(super) fn idle(&self, id: u32) -> Option<Idle> {
+        if !self.idle.has(id) {
+            None
+        } else if !self.finished.has(id) {
+            Some(Idle::Joined)
+        } else if self.waiting.has(id) {
+            Some(Idle::Waiting)
+        } else {
+            Some(Idle::Finished)
+        }
+    }
+
+    pub(super) fn is_finished(&self, id: u32) -> bool {
+        self.finished.has(id)
+    }
+
+    /// Rules that finished. Observation, and a cheap sign of a new one.
+    pub(super) fn finishes(&self) -> usize {
+        self.finishes
+    }
+
+    /// Objects that finished rules did not get.
+    pub(super) fn unfed(&self) -> u64 {
+        self.unfed
+    }
+
+    pub(super) fn spare(&mut self, id: u32, objects: u64) {
+        let rules = self.stands_for.get(&id).copied().unwrap_or(1);
+        self.unfed += u64::from(rules) * objects;
+    }
+
+    /// `gone` leaves its list, and `kept` counts for both from here on.
+    pub(super) fn stand_for(&mut self, kept: u32, gone: u32) {
+        let more = self.stands_for.remove(&gone).unwrap_or(1);
+        *self.stands_for.entry(kept).or_insert(1) += more;
     }
 
     pub(super) fn twins(&self) -> usize {
@@ -421,8 +517,7 @@ impl Watchers {
     }
 
     /// Join newly discharged sorts into the current mask. A nested
-    /// transfer can already have made progress since the caller read
-    /// it. Marking all bits claims a one-shot operation before reentry.
+    /// transfer can already have made progress since the caller read it.
     /// Return whether any bit was new.
     pub(super) fn mark(&mut self, id: u32, sorts: u64) -> bool {
         if sorts == 0 {
@@ -446,7 +541,10 @@ impl Watchers {
             + self.progress.capacity() * size_of::<Option<Box<Progress>>>()
             + self.progress.iter().flatten().count() * size_of::<Progress>()
             + self.index.allocation_size()
-            + self.joined.capacity() * size_of::<u64>()
+            + self.idle.bytes()
+            + self.finished.bytes()
+            + self.waiting.bytes()
+            + self.stands_for.capacity() * (size_of::<(u32, u32)>() + 1)
     }
 
     #[cfg(test)]

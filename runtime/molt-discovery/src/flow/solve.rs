@@ -137,6 +137,9 @@ pub struct Pulse {
     pub missed: usize,
     /// Rules that a merge made equal to another rule of the same value.
     pub twins: usize,
+    /// Rules that did all of their work, and the objects not fed to them.
+    pub finished: usize,
+    pub unfed: u64,
     pub set_bytes: usize,
     pub edge_bytes: usize,
     pub watcher_bytes: usize,
@@ -1900,6 +1903,8 @@ impl<'a> Solver<'a> {
             queued: self.queue.len() + self.escapes.len(),
             missed: self.missed.len(),
             twins: self.constraints.twins(),
+            finished: self.constraints.finishes(),
+            unfed: self.constraints.unfed(),
             set_bytes: self.sets.bytes(),
             edge_bytes: self.edges.bytes(),
             watcher_bytes: self.constraints.bytes() + self.links.bytes(),

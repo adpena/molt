@@ -76,7 +76,7 @@ pub(super) enum Selection {
 #[derive(Clone, Copy)]
 pub(super) struct Inputs {
     pub(super) selection: Selection,
-    spellings: bool,
+    pub(super) spellings: bool,
 }
 
 impl Inputs {
@@ -836,8 +836,9 @@ impl Solver<'_> {
             },
             Constraint::ImportPack(cursor, pack) => {
                 // Only existence is needed. The head's value edge carries
-                // further contributions from this or any later call.
-                if !self.constraints.mark(id, u64::MAX) {
+                // further contributions from this or any later call. The
+                // open marker has no effect of its own here.
+                if !self.constraints.finish(id, true) {
                     return Flow::Before;
                 }
                 self.resume_import(cursor, pack);
@@ -1062,8 +1063,10 @@ impl Solver<'_> {
                 self.typed = kind != Kind::Constant
                     && (matches!(kind, Kind::Any | Kind::Native)
                         || matches!(row.operator, Operator::Compare { .. }));
+                // Every possible result is there. No operand can add one.
                 if row.given == [true; 3] {
-                    self.constraints.mark(id, u64::MAX);
+                    let marker = row.sorts[side as usize] & OPEN != 0;
+                    self.constraints.finish(id, marker);
                 }
                 Flow::Effect
             }
@@ -1218,7 +1221,7 @@ impl Solver<'_> {
             Constraint::Rebind(call) => {
                 // The first default rechecks the next missing slot. Later
                 // values reach existing edges without dispatching again.
-                if !self.constraints.mark(id, u64::MAX) {
+                if !self.constraints.finish(id, kind == Kind::Star) {
                     return Flow::Before;
                 }
                 self.invoke(call, BindingPhase::Replacement)

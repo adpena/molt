@@ -2,6 +2,7 @@
 
 use super::*;
 use sets::Growth;
+use watchers::Idle;
 
 /// Many members of a contracted cycle can have missed the very same
 /// deliveries. Keep a witness for one run of equal pending rows only.
@@ -28,6 +29,10 @@ fn take_window(bits: &mut u64, remaining: &mut u32) -> u64 {
         *remaining = 0;
     }
     before ^ *bits
+}
+
+fn count(chunks: &[Chunk]) -> u64 {
+    chunks.iter().map(|row| u64::from(row.1.count_ones())).sum()
 }
 
 /// One partition per delivered delta. The result and effects still belong
@@ -919,15 +924,22 @@ impl Solver<'_> {
         // A nested subscription gets its own partition until its parent
         // has consumed this snapshot. Only binding readers acquire one.
         let mut bindings = None;
+        let mut objects = None;
+        let mut finished = 0;
         if let &[id] = watchers {
-            if !self.constraints.is_joined(id) && self.admit_delivery(chunks.len()) {
+            if let Some(idle) = self.constraints.idle(id) {
+                self.spare(id, idle, chunks, &mut objects);
+            } else if self.admit_delivery(chunks.len()) {
                 self.feed(id, chunks, None, &mut bindings, shared);
             }
+            finished += usize::from(self.constraints.idle(id) == Some(Idle::Finished));
         } else {
             let mut members = std::mem::take(&mut self.members);
             members.clear();
             for &id in watchers {
-                if self.constraints.is_joined(id) {
+                if let Some(idle) = self.constraints.idle(id) {
+                    finished += usize::from(idle != Idle::Joined);
+                    self.spare(id, idle, chunks, &mut objects);
                     continue;
                 }
                 if !self.admit_delivery(chunks.len()) {
@@ -945,6 +957,64 @@ impl Solver<'_> {
         }
         if let Some(rows) = bindings {
             self.binding_rows = rows;
+        }
+        if finished != 0 {
+            self.unlink_finished(watchers[0], 2 * watchers.len());
+        }
+    }
+
+    /// The rule is idle, so this delivery costs it no scan. A finished rule
+    /// still takes the open marker, whose effect does not depend on its work.
+    fn spare(&mut self, id: u32, idle: Idle, chunks: &[Chunk], objects: &mut Option<u64>) {
+        if idle == Idle::Joined {
+            return;
+        }
+        let (receiver, constraint) = self.constraints.key(id);
+        let open = self.projects(self.root(receiver));
+        let transfer::Delivery::Members(inputs) = self.inputs(constraint, open) else {
+            unreachable!("a rule that finishes reads single objects");
+        };
+        let marker = sets::opens(chunks[0]);
+        let mut spared = if matches!(inputs.selection, transfer::Selection::Marker) {
+            u64::from(marker)
+        } else {
+            *objects.get_or_insert_with(|| count(chunks))
+        };
+        if idle == Idle::Waiting && marker {
+            self.apply(id, constraint, STAR, false, inputs);
+            self.charge(1);
+            spared -= 1;
+        }
+        self.constraints.spare(id, spared);
+    }
+
+    /// Take finished rules off the list of the value that `reader` waits on.
+    /// One of them stays and counts for the others. A rule that also reads
+    /// rows of spellings is on more than one list, so it stays. The walk is
+    /// at most twice as long as the delivery that found a finished rule.
+    fn unlink_finished(&mut self, reader: u32, most: usize) {
+        let value = self.root(self.constraints.key(reader).0);
+        let (mut kept, mut before) = (None, NONE);
+        let mut at = self.watchers[value as usize];
+        for _ in 0..most {
+            if at == NONE {
+                break;
+            }
+            let (id, next) = self.links.get(at);
+            if self.constraints.idle(id) == Some(Idle::Finished)
+                && matches!(self.inputs(self.constraints.key(id).1, false),
+                    transfer::Delivery::Members(inputs) if !inputs.spellings)
+            {
+                if let Some(kept) = kept {
+                    self.constraints.stand_for(kept, id);
+                    self.links.relink(before, next);
+                    at = next;
+                    continue;
+                }
+                kept = Some(id);
+            }
+            before = at;
+            at = next;
         }
     }
 
@@ -964,8 +1034,7 @@ impl Solver<'_> {
         if self.rooted != NONE || most(chunks.len() as u64 * u64::from(u64::BITS)) < 2 {
             return;
         }
-        let objects = chunks.iter().map(|row| u64::from(row.1.count_ones()));
-        let most = most(objects.sum());
+        let most = most(count(chunks));
         let value = self.root(self.constraints.key(watchers[0]).0);
         let mut links = Vec::new();
         let mut at = self.watchers[value as usize];
@@ -990,7 +1059,7 @@ impl Solver<'_> {
                 let (receiver, rule) = self.constraints.key(id);
                 // A private row of spellings also lists rules of other values.
                 if delivered.contains(&id) != now
-                    || self.constraints.is_joined(id)
+                    || self.constraints.idle(id).is_some()
                     || self.root(receiver) != value
                 {
                     continue;
@@ -1009,7 +1078,7 @@ impl Solver<'_> {
         if self.constraints.twins() != before {
             let mut head = NONE;
             for &at in links.iter().rev() {
-                if !self.constraints.is_joined(self.links.get(at).0) {
+                if self.constraints.idle(self.links.get(at).0) != Some(Idle::Joined) {
                     self.links.relink(at, head);
                     head = at;
                 }
@@ -1138,13 +1207,16 @@ impl Solver<'_> {
         }
         // Do not decode a row until a concrete reader survives both
         // sharing and the marker projection.
-        if let Some(members) = decoded {
+        let fed = if let Some(members) = decoded {
             if members.is_empty() {
                 sets::members(chunks, members);
             }
-            self.transfer_members(id, constraint, open, inputs, members.iter().copied());
+            self.transfer_members(id, constraint, open, inputs, members.iter().copied())
         } else {
-            self.transfer_members(id, constraint, open, inputs, sets::objects(chunks));
+            self.transfer_members(id, constraint, open, inputs, sets::objects(chunks))
+        };
+        if self.constraints.is_finished(id) {
+            self.constraints.spare(id, count(chunks) - fed);
         }
     }
 
@@ -1155,8 +1227,9 @@ impl Solver<'_> {
         open: bool,
         inputs: transfer::Inputs,
         members: impl Iterator<Item = u32>,
-    ) {
+    ) -> u64 {
         let mut count = 0u64;
+        let finishes = self.constraints.finishes();
         // A single large row also needs polls inside the scan. Rejected
         // inputs still cost work, but never contribute to the fed total.
         for (i, object) in members.enumerate() {
@@ -1171,8 +1244,13 @@ impl Solver<'_> {
             if self.report.unfinished {
                 break;
             }
+            // The marker is the first object of a row, so it is not behind.
+            if self.constraints.finishes() != finishes && self.constraints.is_finished(id) {
+                break;
+            }
         }
         self.charge(count);
+        count
     }
 
     /// Count the objects that a reader took. One delivery can feed more
@@ -1385,6 +1463,71 @@ mod tests {
             assert!(reached(0, ImportCause::Target) && reached(1, ImportCause::Anchor));
             assert_eq!(reached(1, ImportCause::Target), joined);
             assert!(!reached(0, ImportCause::Anchor));
+        }
+    }
+
+    /// The rule that waited for a default needs one object. The later ones
+    /// reach the call by the edge of the default, and only the open marker
+    /// still has an effect of its own.
+    #[test]
+    fn a_finished_rule_takes_no_more_objects_and_loses_no_result() {
+        use crate::flow::solve::image::tests::Program;
+        const OBJECTS: u64 = 600;
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Program("def pick(x): return x\n");
+            let mut solver = Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+            solver.solve(&["__main__".to_owned()]);
+            let module = (solver.modules.iter())
+                .position(|module| solver.names.text(module.name) == "__main__")
+                .unwrap();
+            let function = (solver.kind.iter())
+                .position(|&kind| kind == Kind::Function)
+                .unwrap() as u32;
+            let (callee, dst, other) = (solver.value(), solver.value(), solver.value());
+            solver.add(callee, function);
+            (solver.now, solver.site) = (solver.modules[module].region, 0);
+            solver.call(callee, Run::default(), dst, NONE);
+            (solver.now, solver.site) = (NONE, NONE);
+            solver.settle();
+            let default = (solver.constraints.iter())
+                .find_map(|(value, rule)| {
+                    matches!(rule, Constraint::Rebind(call)
+                        if solver.call_sites.operands(call.site).dst == dst)
+                    .then_some(value)
+                })
+                .expect("the call waits for a default");
+            let list = solver.words.list;
+            let object = |solver: &mut Solver<'_>, value| {
+                let object = solver.object(Kind::Container, list, NONE);
+                solver.add(value, object);
+                object
+            };
+            let (finishes, unfed) = (solver.constraints.finishes(), solver.constraints.unfed());
+            object(&mut solver, default);
+            solver.settle();
+            assert_eq!(solver.constraints.finishes(), finishes + 1);
+            assert_eq!(solver.constraints.unfed(), unfed);
+            // Defaults bound after the call, then a merge of the parameter.
+            let late: Vec<_> = (0..OBJECTS).map(|_| object(&mut solver, default)).collect();
+            solver.settle();
+            assert_eq!(solver.constraints.unfed(), unfed + OBJECTS);
+            let merged = object(&mut solver, other);
+            solver.settle();
+            solver.merge(default, other);
+            solver.settle();
+            assert_eq!(solver.constraints.unfed(), unfed + OBJECTS + 1);
+            for object in late.into_iter().chain([merged]) {
+                assert!(solver.sets.contains(solver.root(dst), object), "{order:?}");
+            }
+            let open = |solver: &Solver<'_>| {
+                (solver.effects.sites())
+                    .any(|(at, cause)| at == Some((module as u32, 0)) && cause == ImportCause::Open)
+            };
+            assert!(!open(&solver), "{order:?}");
+            solver.open(default);
+            solver.settle();
+            assert!(open(&solver), "{order:?}");
+            assert_eq!(solver.constraints.finishes(), finishes + 1);
         }
     }
 
