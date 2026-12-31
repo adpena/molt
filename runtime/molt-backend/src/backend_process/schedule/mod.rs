@@ -841,7 +841,7 @@ fn compile_image(
     let attempt = compile_request(request, resources, None, runtime, Some(reads))
         .map_err(|error| BuildReply::failed(Stage::Image, error))?;
     let image = Box::new(attempt.report);
-    match attempt.outcome.and_then(|published| published.0) {
+    match attempt.outcome {
         Ok(()) => Ok(image),
         Err(_) if image.refused() => Err(BuildReply::Refused {
             refusals: vec![BuildRefusal::Image],

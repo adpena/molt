@@ -382,7 +382,7 @@ fn external_source_needs_an_import_of_the_entry_or_its_package() {
 
 #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
 #[test]
-fn sealed_object_needs_the_exact_provider_and_an_admissible_request() {
+fn stored_bodies_give_the_object_of_a_fresh_build() {
     #[path = "support/calling_program.rs"]
     mod calling_program;
     use molt_ir::runtime_fn_generated::RuntimeFn;
@@ -444,22 +444,22 @@ fn sealed_object_needs_the_exact_provider_and_an_admissible_request() {
     let (_, uncached) = run(&req, "full.o", Mode::NoCapacity, true);
     let (cold, bytes) = run(&req, "cold.o", Mode::Managed, true);
     assert_eq!(uncached, bytes);
-    let (warm, reused) = run(&req, "warm.o", Mode::Managed, true);
-    assert_eq!(bytes, reused);
-    assert_eq!(cold["codegen"]["kind"], "in-process");
-    assert_eq!(warm["codegen"]["kind"], "cached-object");
-    assert_eq!(cold["source_attempts"], 5);
-    assert_eq!(warm["source_attempts"], 0);
-    assert!(
-        warm["memory"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|s| s["stage"] == "restore")
-    );
-    for field in ["functions", "registry_rows", "code_slots", "operations"] {
-        assert_eq!(cold[field], warm[field]);
+    let (warm, stored) = run(&req, "warm.o", Mode::Managed, true);
+    assert_eq!(bytes, stored);
+    for field in [
+        "late_tir",
+        "source_attempts",
+        "functions",
+        "registry_rows",
+        "code_slots",
+        "operations",
+    ] {
+        assert_eq!(cold[field], warm[field], "{field}");
     }
+    for row in [&cold, &warm] {
+        assert_eq!(row["codegen"]["kind"], "in-process");
+    }
+    assert_eq!(cold["source_attempts"], 5);
     let mut invalid = req.clone();
     invalid["store"] = json!("relative");
     assert_eq!(
@@ -471,27 +471,20 @@ fn sealed_object_needs_the_exact_provider_and_an_admissible_request() {
     assert_ne!(bytes, edited);
     let (_, forced) = run(&req, "forced.o", Mode::Fresh, true);
     assert_eq!(edited, forced);
-    // A cache probe runs before user-facing lowering diagnostics. It must
-    // never select or configure a backend that the program cannot reach.
+    // A program that does not lower never configures a backend.
     fs::write(cwd.join("app.py"), "yield 3\n").unwrap();
-    let refusal = |cached: bool| {
-        let mut cmd = backend_child::backend_command(backend_child::backend_executable());
-        if cached {
-            cmd.env("MOLT_CACHE", cwd.join("cache"));
-        }
-        let result = invoke(
-            cmd.env("MOLT_RUNTIME_CALLABLE_SYMBOLS", &symbols)
-                .env("MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256", &digest)
-                .env("MOLT_BACKEND_OPT_LEVEL", "invalid"),
-            &req,
-        );
-        assert!(!result.status.success());
-        assert!(!cwd.join("hello.o").exists());
-        let row: Value = serde_json::from_slice(&result.stdout).unwrap();
-        assert_eq!(row["refusals"][0]["kind"], "lowering");
-        row
-    };
-    assert_eq!(refusal(false)["refusals"], refusal(true)["refusals"]);
+    let mut cmd = backend_child::backend_command(backend_child::backend_executable());
+    let result = invoke(
+        cmd.env("MOLT_CACHE", cwd.join("cache"))
+            .env("MOLT_RUNTIME_CALLABLE_SYMBOLS", &symbols)
+            .env("MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256", &digest)
+            .env("MOLT_BACKEND_OPT_LEVEL", "invalid"),
+        &req,
+    );
+    assert!(!result.status.success());
+    assert!(!cwd.join("hello.o").exists());
+    let row: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(row["refusals"][0]["kind"], "lowering");
     fs::write(cwd.join("app.py"), "import helper\nprint(helper.x)\n").unwrap();
     let manifest = fs::read(&symbols).unwrap();
     fs::write(&symbols, "changed").unwrap();
@@ -556,7 +549,6 @@ fn check_image_session(
     assert_eq!(report["source_attempts"], 5);
     for field in [
         "entries_us",
-        "restore_us",
         "program_us",
         "runtime_entries",
         "registry_rows",
@@ -565,9 +557,8 @@ fn check_image_session(
     }
     assert!(!object.exists());
     fs::write(cwd.join("helper.py"), "x=47\n").unwrap();
-    let hit = send(request);
-    assert_eq!(hit["status"], "published", "{hit}");
-    assert_eq!(hit["report"]["codegen"]["kind"], "cached-object");
+    let built = send(request);
+    assert_eq!(built["status"], "published", "{built}");
     assert_eq!(fs::read(&object).unwrap(), edited);
     fs::write(cwd.join("helper.py"), "x=42\n").unwrap();
     assert_eq!(

@@ -899,53 +899,17 @@ and reuses its path buffer when walking a lookup's components.
 
 ## Sealed native image reuse (HF-908)
 
-The Rust `--image` object path can now stop at the current provider image.
-Resolve and seal on every invocation. The plan that supplies the lowerer also
-supplies the key, including capture digests, module roles and paths, absent
-and excluded names, entry, store and target version. External text decoders
-without a bound capture, incomplete plans, relative stores and incompatible
-emission modes take the ordinary path. This assumes lowering consumes only
-the selected providers. If a solver answer influences a body, bind that
-answer before admitting reuse.
+**Removed on 2026-12-30** with the
+[standalone object](discovery_value_flow.md#standalone-object-reuse-hf-908)
+to which it pointed. The build record above owns the answer for an equal
+program. An image request always lowers its program, and code generation
+takes each body that its stores hold.
 
-The speculative lookup never constructs a compiler. The semantic request
-binds raw native settings. Only a successful standalone build can record an
-answer for them. For native tuning, the key also binds Cranelift's detected
-host features. Invalid codegen settings must leave earlier source refusals
-intact. A valid program still reaches ordinary codegen validation on a miss.
-
-The existing [standalone object](discovery_value_flow.md#standalone-object-reuse-hf-908)
-producer owns both compiler identity and object validity. A small record in
-the same bounded store points to its object and carries four reporting counts.
-Eviction of either entry requires ordinary work. A hit avoids lowering, program
-assembly and the function walk. Both paths validate runtime inputs, stage
-output, recheck the search and publish exclusively. Only successful publication
-can create the record. The [independent reader](optimization_evidence_registry.md#zerolang-as-an-independent-reader)
-still consumes actual addressed bodies. A native hit cannot answer a request
-for those bodies. This implementation uses Molt's own types and store.
-
-On Apple arm64, 40 interleaved warm pairs against `5cb6e5c54f` had a pooled
-median of 118.02 → 69.63 ms and p90 of 127.35 → 73.96 ms from backend
-process start to exit while other tests ran. Each program
-had one priming run, one warmup and eight measured runs per arm with separate
-managed stores. Both arms hit the object cache. Every object matched byte for
-byte. Median peak RSS fell from 35,640 to 23,200 KiB. The new
-restore phase includes checking
-the loaded compiler and reading the object, about 41 ms on these inputs.
-
-| Program | Median ms before → after | p90 ms before → after |
-| --- | ---: | ---: |
-| hello | 116.19 → 69.09 | 117.76 → 73.39 |
-| imported function | 117.23 → 69.39 | 120.13 → 72.39 |
-| loop | 117.45 → 69.19 | 121.37 → 73.16 |
-| bench_fib | 119.07 → 68.46 | 124.93 → 77.25 |
-| import chain | 126.71 → 72.64 | 134.37 → 74.06 |
-
-These are small dev-fast backend runs. Compiler build, link and guest time
-are excluded. Separately, twelve linked native executions matched CPython
-3.15.2 on status, stdout and stderr, including provider replacement, removal,
-package shadowing, recovery and damaged store entries. General CLI builds,
-changed-image partial reuse, larger applications and Wasm remain open.
+What it gave: on Apple arm64, 40 interleaved warm pairs of equal programs
+against `5cb6e5c54f` went from 118.02 to 69.63 ms median and from 127.35 to
+73.96 ms p90, from backend process start to exit. Median peak RSS fell from
+35,640 to 23,200 KiB. About 41 ms of the rest was the check of the loaded
+compiler and the read of the object.
 
 ### Retain the verified compiler across independent image builds (HF-908)
 
@@ -958,14 +922,13 @@ ends the session. A partial or oversized frame ends it with an error.
 
 The reply's `status` identifies the publication boundary. `published` carries
 the build report. `failed` carries an error and a report when available.
-`published_with_error` means the exclusive output already exists but a later
-step failed. A client that loses the reply must check output custody before
+A client that loses the reply must check output custody before
 retrying. It cannot assume that nothing was published.
 
 The process owns the verified producer, worker resources and captured settings.
 Change settings by starting a new process. Every request has its own source
 session and solver. It rechecks runtime callable inputs, including after
-a previous failure. Even a cache hit must pass the source and provider fences.
+a previous failure. Every request must pass the source and provider fences.
 The first observed change to the loaded compiler retires it for every reader.
 There is no second graph or history of previous applications to invalidate.
 
@@ -994,14 +957,13 @@ specialization that consumes a solver fact must establish that dependency
 before lowering the affected body.
 
 The plan keeps source units in provider order, apart from namespace
-portions and refusals. A clean object hit skips the entire source pass.
-On a miss the compiler pool uses the existing CPU and memory budget.
+portions and refusals. The compiler pool uses the existing CPU and memory budget.
 Workers lower independent sources. One ordered fold assigns tuple
 temporaries and appends functions. The first failure discards the provisional
 assembly. Subsequent workers can check the full remaining range, dropping
 successful bodies immediately. An unwind during source work becomes a
 module-attributed `internal_fault` on unwind-enabled builds. A blocked plan
-cannot restore an object or publish rows. `source_attempts` counts actual
+cannot publish an object or rows. `source_attempts` counts actual
 source visits, including failures. Namespaces count only toward `modules`.
 
 On Apple arm64 with the dev-fast compiler at parent `902829aca8`, the

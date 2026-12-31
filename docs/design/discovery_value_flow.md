@@ -3519,52 +3519,28 @@ planning. The next measurement isolates that work on a whole object.
 
 ## Standalone object reuse (HF-908)
 
-The Rust image and one-shot native object owners now consume the
-same emission result. A successful emission always returns an artifact
-with its producer and late TIR facts. Only the request chooses whether
-to write an origin file.
+**Removed on 2026-12-30.** The native Cranelift object route keeps no whole
+object. Such an object answers only an equal program, and the
+[build record](build_early_cutoff.md) answers that before a compiler starts.
+One object per program also filled the store that holds the bodies, and a full
+store refuses new ones. The compiled bodies of local TIR, terminal TIR and
+machine code are the reuse of this route. LLVM still keeps its own objects.
+
+What it gave on 2026-12-27, arm64 macOS, dev-fast, against `ad5ed0a38a`: an
+equal program of one helper went from 450.04 to 126.44 ms and from 69.92 to
+36.09 MiB peak. A second one went from 440.42 to 124.60 ms. An edited program
+gained nothing.
+
+The admission that it required stays:
 
 1. Resolve the complete application before pruning. Reject duplicate
    targets on one call, out-of-document IDs and non-reference callees
-   before committing bindings. Projecting a typed call back to a name
-   must also reject a second spelling. Otherwise the projection overwrites
-   it and produces the key of a valid program.
+   before committing bindings.
 2. Admit the remaining program, declarations, slots and runtime symbols
-   before lookup. A failed runtime selection stays failed for that
+   before emission. A failed runtime selection stays failed for that
    request. A new request can admit repaired bytes.
-3. For a complete standalone Cranelift object, bind the loaded compiler,
-   target and semantic settings, callable digest, full ordered profile,
-   registry, slots and ordered resolved function contracts. Use the
-   existing managed backend store. A hit returns the object and its
-   late TIR facts before IR passes. Supervised emission, timing and
-   diagnostic requests still do the work. Archives and LLVM retain
-   their own policies.
-4. The image owner rechecks held sources and publishes exclusively,
-   including after a hit. Rows never claim an object producer.
-
-On 2026-12-27, arm64 macOS, dev-fast, against `ad5ed0a38a`, two
-independent empty stores per arm and program gave cold times from
-1.46 to 1.54 s. The second store then served seven alternating warm
-pairs in fresh processes. Wall time covers `--image` from process
-launch through object publication and exit. It excludes compiler
-build, link and guest execution. Peak memory is the backend process.
-
-| Input | Warm median ms before / after | Warm maximum ms before / after | Publication median ms before / after | Median peak MiB before / after |
-| --- | ---: | ---: | ---: | ---: |
-| Running module and local helper | 450.04 / 126.44 | 451.51 / 128.31 | 382.88 / 58.64 | 69.92 / 36.09 |
-| Local square function called with 7 | 440.42 / 124.60 | 446.48 / 131.64 | 375.03 / 58.04 | 69.03 / 36.03 |
-
-All 18 objects per program had identical bytes. Sixteen links and
-executions matched CPython 3.15.2. Editing the helper changed the object
-and output, reverting restored both, and a corrupted entry forced a
-rebuild. A separate rows-to-object run matched input, output and late
-TIR facts across cold, warm and supervised emission. The uncaptured
-run produced the same bytes. All four linked runs matched CPython.
-
-This saves unchanged object preparation. It still builds the admitted
-document and hashes its functions. The installed native executable
-uses archives. Output-changing application edits, cold build speed,
-Wasm and the installed frontend switch remain unqualified.
+3. The image owner rechecks held sources and publishes exclusively.
+   Rows never claim an object producer.
 
 ### Reuse before body decoding
 
@@ -3661,8 +3637,7 @@ another copy of every function.
 3. On missing evidence, a changed answer or unknown effects, replan the
    affected unit and its conservative dependency closure. Propagate further
    only when observable answers change. Preserve the full existing key
-   until the summary proves every omitted dependency. Never splice bytes
-   into the whole-object entry. Reuse parts only at existing independently
+   until the summary proves every omitted dependency. Reuse parts only at existing independently
    emitted boundaries.
 4. Restore code and late facts together. Recheck held inputs before
    publication. Rebinding a relocated symbol can invalidate linked evidence

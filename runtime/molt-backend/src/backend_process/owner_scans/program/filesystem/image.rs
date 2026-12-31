@@ -82,8 +82,6 @@ pub(crate) enum ImageProvider<'a> {
         id: SourceId,
         name: &'a str,
         filename: &'a Path,
-        capture: Option<&'a [u8; 32]>,
-        support_roots: &'a [String],
         is_package: bool,
         stdlib: bool,
         pinned_classes: &'a [(NodeId, PinnedClass)],
@@ -165,11 +163,6 @@ where
             return Some(ImageProvider::Source {
                 id: source_id(source.input.id).ok()?,
                 name,
-                capture: source
-                    .codec_authority
-                    .is_none()
-                    .then_some(source.capture.sha256()),
-                support_roots: &source.view.support_roots,
                 filename: source.view.logical_filename.as_deref().unwrap_or(path),
                 is_package: source.input.package,
                 pinned_classes: &source.pinned_classes,
