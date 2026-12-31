@@ -106,7 +106,8 @@ struct Directories<'a> {
     expected: Vec<String>,
     literals: OnceCell<BTreeSet<String>>,
     refused: Vec<String>,
-    given: u32,
+    /// The module of each source, by its id.
+    given: Vec<String>,
 }
 
 impl Sources for Directories<'_> {
@@ -114,7 +115,15 @@ impl Sources for Directories<'_> {
         molt_discovery::flow::solve::Access::Independent
     }
 
-    fn load(&mut self, name: &str, _: Use) -> Load {
+    fn load(&mut self, name: &str, usage: Use) -> Load {
+        if std::env::var_os("VALUE_FLOW_MODULES").is_some() {
+            match usage {
+                Use::Import(SourceId(id)) => {
+                    println!("  ASKED {name:?} by {:?}", self.given[id as usize]);
+                }
+                _ => println!("  ASKED {name:?} by {usage:?}"),
+            }
+        }
         match self.resolve(name) {
             Ok(FilesystemProvider::Source { file, is_package }) => {
                 self.parse(name, file, is_package)
@@ -154,12 +163,13 @@ impl Directories<'_> {
             Err(reason) => Load::Failed(reason),
             Ok(Some(source)) => {
                 // This search admits each source for each use.
-                self.given += 1;
+                let id = SourceId(self.given.len() as u32);
+                self.given.push(name.to_owned());
                 Load::Source(Loaded {
                     runtime_imports: &[],
                     source,
                     is_package,
-                    id: SourceId(self.given),
+                    id,
                 })
             }
             Ok(None) => {
@@ -228,7 +238,7 @@ fn bind(
         sdk: &sdk,
         entry,
         refused: Vec::new(),
-        given: 0,
+        given: Vec::new(),
     };
     let start = std::time::Instant::now();
     let mut solver = Solver::new(&mut sources, members, options);
