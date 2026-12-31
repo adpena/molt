@@ -1,6 +1,5 @@
 //! Build-record schema, its check and its Rust writer.
 
-#[cfg(unix)]
 pub mod native_run;
 #[cfg(unix)]
 pub mod publication;
@@ -8,6 +7,7 @@ pub mod publication;
 pub mod reader;
 #[cfg(unix)]
 mod realpath;
+pub mod report;
 pub mod schema_generated;
 pub mod writer;
 

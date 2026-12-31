@@ -249,12 +249,14 @@ mod encoding {
     }
 
     impl Reads {
-        /// The record for `key`. Its first product is the output.
+        /// The record for `key`. Its first product is the output. A hit prints
+        /// `report`, if there is one.
         pub fn encode(
             self,
             key: &[u8; 32],
             cwd: &Path,
             products: &[Product],
+            report: Option<String>,
         ) -> Result<Vec<u8>, String> {
             if let Some(cause) = self.refusal {
                 return Err(cause);
@@ -308,7 +310,7 @@ mod encoding {
                 maintained_at_ns: rows
                     .maintained_at_ns
                     .ok_or("the build names no toolchain step")?,
-                result_json: None,
+                result_json: report,
                 late_tir: None,
             };
             let bytes = rmp_serde::to_vec(&record).map_err(|error| error.to_string())?;

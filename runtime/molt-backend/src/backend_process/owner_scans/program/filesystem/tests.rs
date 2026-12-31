@@ -287,10 +287,13 @@ fn the_record_of_an_image_misses_each_changed_input() {
     fs::write(&program, "program").unwrap();
     let product = Product::new(program.clone(), stat_token(&program));
     let (record, key) = (root.join("record"), [2; 32]);
-    fs::write(&record, reads.encode(&key, &cwd, &[product]).unwrap()).unwrap();
+    let report = molt_build_record::report::built(Some(&program), None, &()).unwrap();
+    let held = reads.encode(&key, &cwd, &[product], Some(report)).unwrap();
+    fs::write(&record, held).unwrap();
     let miss = || match check(&record, &key, &cwd) {
         Verdict::Hit(hit) => {
             assert_eq!(hit.consumer, program);
+            assert!(hit.result_json.is_some());
             None
         }
         Verdict::Miss(miss) => Some((miss.kind, miss.path.unwrap())),

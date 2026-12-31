@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
+use molt_build_record::report;
 use molt_build_record::writer::{Product, Reads, RecordName, generation};
 use molt_ir::content_digest::{CompilationCacheKey, bytes_to_lower_hex};
 use molt_ir::runtime_fn_generated::RuntimeFn;
@@ -57,6 +58,10 @@ struct BuildRequest {
     /// The record that the launcher did not find for this request. The launcher
     /// answers the next equal request from it, with no compiler and no linker.
     record: Option<RecordName>,
+    /// The caller asked for the structured report (`--json`). The reply and the
+    /// record have the same text.
+    #[serde(default)]
+    report: bool,
 }
 
 #[derive(Clone, Deserialize)]
@@ -262,6 +267,9 @@ enum BuildReply {
         /// The link that made the executable, if the request asked for one.
         #[serde(skip_serializing_if = "Option::is_none")]
         link_fingerprint_sha256: Option<String>,
+        /// The line that the caller prints, if the request asked for it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        report: Option<String>,
     },
     Refused {
         refusals: Vec<BuildRefusal>,
@@ -415,13 +423,28 @@ fn build(
         .and_then(|()| Staged::publish(rows, program));
     match published {
         Ok(products) => {
+            let toolchain_identity = Box::new(ToolchainIdentity {
+                compiler: toolchain.identity.clone(),
+                product: product.identity.clone(),
+            });
+            let output = &request.output;
+            let report = request
+                .report
+                .then(|| {
+                    let (executable, rows) = (output.executable.as_deref(), output.rows.as_deref());
+                    report::built(executable, rows, &toolchain_identity)
+                })
+                .transpose()
+                .expect("the paths and the identity came from JSON");
             if let Some(record) = &request.record {
                 for receipt in [Some(&toolchain), provided.as_ref()].into_iter().flatten() {
                     reads.file(&receipt.receipt, receipt.receipt_sha256);
                     reads.step(receipt.record.clone());
                 }
                 // The program is complete, so its build did not fail.
-                if let Err(cause) = write_record(record, &request.cwd, reads, &products) {
+                if let Err(cause) =
+                    write_record(record, &request.cwd, reads, &products, report.clone())
+                {
                     eprintln!("Build record not written: {cause}");
                 }
             }
@@ -431,10 +454,8 @@ fn build(
                     .as_ref()
                     .map(|object| link.fingerprint(&object.sha256)),
                 image,
-                toolchain: Box::new(ToolchainIdentity {
-                    compiler: toolchain.identity.clone(),
-                    product: product.identity.clone(),
-                }),
+                toolchain: toolchain_identity,
+                report,
             })
         }
         Err(error) => Err(BuildReply::Failed {
@@ -474,8 +495,9 @@ fn write_record(
     cwd: &Path,
     reads: Reads,
     products: &[Product],
+    report: Option<String>,
 ) -> Result<(), String> {
-    let bytes = reads.encode(&record.key, cwd, products)?;
+    let bytes = reads.encode(&record.key, cwd, products, report)?;
     let publish = || {
         let shard = record.record_path.parent();
         let shard = shard.ok_or(io::ErrorKind::InvalidInput)?;
