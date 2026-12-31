@@ -44,6 +44,18 @@ impl TextSite {
         }
     }
 
+    /// The text that the call spells, or `None` if the program computes it.
+    pub fn literal(&self, results: &mut Results, tree: &Tree) -> Option<PythonString> {
+        let Node::Call { args, .. } = tree.node(self.call) else {
+            unreachable!("a text site is a call")
+        };
+        let text = results.expression(tree, *args.first()?, None);
+        match results.get(text).value.as_ref().map(|text| &text.0) {
+            Some(Scalar::Str(text)) => Some(text.clone()),
+            _ => None,
+        }
+    }
+
     /// Why the build evaluates nothing for a call whose text is no literal.
     fn unevaluated(&self, origin: SourceOrigin) -> Option<MissCause> {
         match (self.owner, origin) {
@@ -271,16 +283,7 @@ impl ProgramTexts {
                     texts: BTreeSet::new(),
                     misses: BTreeSet::new(),
                 };
-                let Node::Call { args, .. } = tree.node(site.call) else {
-                    unreachable!("a text site is a call")
-                };
-                let literal = args.first().and_then(|&text| {
-                    let text = results.expression(tree, text, None);
-                    match results.get(text).value.as_ref().map(|text| &text.0) {
-                        Some(Scalar::Str(text)) => Some(text.clone()),
-                        _ => None,
-                    }
-                });
+                let literal = site.literal(&mut results, tree);
                 let cause = match (identity, literal) {
                     // Every text has the file name `<string>`, so the runtime
                     // cannot tell the calls of two texts apart.

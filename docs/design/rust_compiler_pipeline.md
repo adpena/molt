@@ -3833,6 +3833,12 @@ The compiled body is open. It assumes nothing about the mapping, and it takes th
   `closed_world_binding_fallbacks`, only when build diagnostics are on.
 - **Open gap (HF-1408 item 5):** a text that is not valid Python must raise `SyntaxError`, as in CPython. Today it gets no body, so it is a miss and raises `NotImplementedError`. The fix waits for the target's own parser (HF-1416).
 
+### The image route
+
+`image_program/texts.rs` compiles the literal texts of every module in the image and installs one table. A computed text has no
+body there yet. The solve does not read texts, so a text gets a body only if the registry rows answer each of its imports: a module that
+only a text imports is a miss, not a false `ModuleNotFoundError`. The image report lists each miss as `text_misses`.
+
 ### What the solver must know
 
 - **A source kind:** `Source = Module(ModuleId) | Text(TextId)`. A text has no module name, no module slot, no import entry and no initializer row. An invented name cannot be written.

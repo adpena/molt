@@ -15,6 +15,7 @@
 //! use the same final provider fence and exclusive publication.
 
 mod reuse;
+mod texts;
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -578,6 +579,8 @@ struct Lowered {
     entry: Option<String>,
     /// The initializer of `sys`, when the image has that module.
     system: Option<String>,
+    /// The calls of `eval` and `exec` that find no compiled text.
+    text_misses: Vec<texts::Miss>,
 }
 
 /// The catalogue sorts rows by name. Only sources have an initializer,
@@ -840,6 +843,7 @@ fn lower_modules(
             origin: String::new(),
             portions: namespace.portions,
         }));
+    texts::install(&plan.sources, target.minor, &mut lowered).map_err(|fault| vec![fault])?;
     Ok(lowered)
 }
 
@@ -1000,6 +1004,10 @@ pub(in crate::backend_process) struct Report {
     /// Omit the trace entirely when the caller only requested counts.
     #[serde(skip_serializing_if = "Option::is_none")]
     unlistable: Option<Vec<Unlistable>>,
+    /// The calls of `eval` and `exec` that refuse when they run. A restored
+    /// object names none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    text_misses: Vec<texts::Miss>,
     refusals: Vec<Refusal>,
 }
 
@@ -1167,7 +1175,8 @@ fn prepare(
     let lowered = lower_modules(plan, target, &mut report.source_attempts, resources);
     report.lower_us = micros(started.elapsed());
     report.memory.push(memory("lower"));
-    let lowered = lowered.map_err(|refusals| report.reject(refusals))?;
+    let mut lowered = lowered.map_err(|refusals| report.reject(refusals))?;
+    report.text_misses = std::mem::take(&mut lowered.text_misses);
     let started = Instant::now();
     report.shape.registry_rows = lowered.rows.len();
     let program = program(lowered, target);
