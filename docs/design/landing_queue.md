@@ -347,35 +347,59 @@ nothing.
 The same cap holds for a try on the whole host. Total memory less the reserve is
 never all free on an idle host (molt-gate: 23.7 GB, and no grant above 22.4 GB).
 So a demand for the whole class waits for every peer and then starts with what
-the live sample leaves (`host_capacity.admit`, HF-1455).
+the live sample leaves (`host_capacity.admit`, HF-1455). It never starts below
+its declared floor, which the demand carries (`Demand.declared_floor_bytes`):
 
-**A memory stop measures the class.** After a stop beside other gates, the gate
-runs once more, alone with the whole class. A stop of a gate that is alone with
-the class is final at once: a second run would repeat it. At b59fcaec93 the LLVM
+| Gate | Declared floor |
+| --- | --- |
+| Cargo | 8 GiB for the whole tree, whatever its CPU count |
+| Differential | 14 GiB, one compiler tree |
+| Pytest | one worker at its declared size (at least 1 GiB), 8 GiB if it builds, or the grant of an exact replay |
+| Any other | 1 GiB |
+
+The placement and the worker's entry check use the same two sizes. A demand that
+names no declared floor starts with nothing less than it asks for.
+
+**A memory stop measures the class.** After a stop, the gate runs once more, alone
+with one worker and the whole class. A first stop is final only if the gate
+already ran that way: a pytest session alone with 12 workers can still pass with
+one. A gate that has only one job has no narrower run. At b59fcaec93 the LLVM
 differential (gate 130) was alone both times, and it was stopped at
 15,188,602,880 and at 15,119,917,056 bytes.
 
-| Run | A memory stop of a gate that is alone |
+| Run | The final memory stop of a gate that is alone |
 | --- | --- |
-| Post-submit | not run, with the bytes at the stop, the grant and the class. The run is `unproven`. |
+| Post-submit, and the gate has a recorded pass on this host whose peak is within the grant | red. The gate fitted before, so the product grew. |
+| Post-submit, and it has none | not run, with the bytes at the stop, the grant and the class. The run is `unproven`. |
 | Try | refuses the landing |
 
-The reason for the difference: a try has the whole host, so its stop speaks about
-the candidate. The post-submit class is the host less a reserve that the owner
-holds. Whether a gate fits in that part is a fact about the reserve. After one
-measured stop it goes to the owner with the number. Until 2026-12-30 such a stop
-made main red (`GateMemoryStop`, now deleted).
+A try has the whole host, so its stop speaks about the candidate. The post-submit
+class is the host less a reserve that the owner holds. Whether a gate that never
+passed there fits in that part is a fact about the reserve. After one measured
+stop it goes to the owner with the number. HF-1602 owns that state and its
+closing test.
+
+A pass is a fact about one command on one host (`passed_peaks`). It is the least
+whole-tree peak of every kept receipt, the later batches of a run included. It
+sizes nothing. The farm run gets it in its request (`gate_passes`), and the
+controller's own share reads its own receipts. If the last receipt with a pass is
+retired, a stop is `unproven` again. A gate whose command names a commit matches
+only a run of that same command.
+
+The red verdict names the whole gate (`GateMemoryStop`), even when another gate
+has failing tests. Only a pass of the same gate on the same cell repairs it, and a
+pytest or differential gate needs at least one passing case.
 
 A differential has a guard of its own inside the grant, with a slightly lower
-limit. If every failed program of the gate was stopped by that guard, post-submit
-reads it as the same memory stop. If one program failed for another reason, the
-gate failed and main is red.
+limit. Post-submit reads its stop as the same memory stop only if each backend
+result of each failed program that is no pass is that guard's typed stop
+(`rss_limit_exceeded`). A wrong answer on native beside a memory stop on WASM, a
+failed allocation, and a program that prints the guard's words all stay red.
 
-This cannot hide a memory regression from a landing that runs the gate: the try
-still refuses on a stop. Two cases do not refuse a landing. A gate can grow and
-still fit the whole host but not the class. A landing can also not select the
-gate. Post-submit then names the gate as not run, and last green does not move.
-Main does not go red.
+A landing that runs the gate still refuses on a stop. Two cases do not refuse a
+landing. A gate can grow and still fit the whole host but not the class. A
+landing can also not select the gate. Post-submit then goes red if the gate ever
+passed in the class.
 
 **Expected first run of the regex differential in the class.** Its only x86 peak
 is 15,519,776,768 bytes with a grant of 22,032,249,856. The class is
