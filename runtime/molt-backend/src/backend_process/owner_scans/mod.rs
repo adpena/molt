@@ -6,6 +6,9 @@ mod image_program;
 pub(super) use corpus::capture_request;
 pub(crate) use corpus::run_corpus;
 pub(crate) use image_program::run_image;
+pub(super) use image_program::{
+    ImageDestination, Report as ImageReport, Request as ImageRequest, compile_request,
+};
 mod builtin_bindings;
 mod initializers;
 mod program;

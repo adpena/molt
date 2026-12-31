@@ -226,6 +226,12 @@ impl BackendEnvironment {
         })
     }
 
+    /// Set one input that a typed request names. It replaces an ambient value,
+    /// and it comes before the first observation of the environment.
+    pub fn bind(&mut self, key: BackendEnv, value: String) {
+        self.values.insert(key, value);
+    }
+
     /// Repeat the same standalone invocation with fresh observations. A callable
     /// manifest can disappear or be repaired between builds. Neither a successful
     /// admission nor a refusal may outlive the request that observed it.
