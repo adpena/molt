@@ -778,8 +778,8 @@ Compare the combined changes with `2bbfefff9e` on macOS arm64 using
 3.15.2 library and runtime callable inventory. Each process gets a fresh
 destination. Within each pair the helper starts with a fresh cache,
 runs unchanged and then changes a sibling's value from 42 to 47. A
-defining-scope closure then runs twice with that cache. Cache hits must
-report a cached object. Fresh compilations must identify the running
+defining-scope closure then runs twice with that cache. Equal requests
+reported a cached object from a store that ended on 2026-12-30. Fresh compilations must identify the running
 compiler process. Compare object bytes and all other answer fields except
 timing and memory. The edit must change the object.
 

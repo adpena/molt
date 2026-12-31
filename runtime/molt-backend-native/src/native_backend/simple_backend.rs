@@ -37,7 +37,6 @@ mod deferred_codegen;
 #[cfg(feature = "jit")]
 pub use deferred_codegen::AssemblyError;
 mod machine_code_cache;
-mod standalone;
 mod thread_record;
 pub(in crate::native_backend) use deferred_codegen::inspect_native_cfg;
 #[cfg(test)]

@@ -168,94 +168,36 @@ fn native_application_archive_publication_failure_cleans_batches() {
 }
 
 #[test]
-#[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
-fn standalone_object_reuse_keeps_admission_relocations_and_late_facts() {
-    use crate::backend_process::origin::CodegenOrigin;
+fn an_object_that_admission_refuses_is_not_written() {
     let dir = tempfile::tempdir().unwrap();
     let symbols = dir.path().join("symbols");
-    let service = molt_ir::backend_environment::BackendEnvironment::from_process_settings([(
-        "MOLT_CACHE".into(),
-        dir.path().as_os_str().to_owned(),
-    )])
-    .unwrap();
     let settings = serde_json::json!({
         "MOLT_RUNTIME_CALLABLE_SYMBOLS": symbols,
         "MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256": calling_program::write_symbols(&symbols, &[]),
     });
-    let emit =
-        |settings: &serde_json::Value, name: &str, ir, slot, registry, scope: Option<&str>| {
-            let mut resources = crate::BackendResources::default();
-            resources.environment = service
-                .from_request(settings.as_object().unwrap())
-                .unwrap()
-                .into();
-            resources.emission_scope =
-                crate::backend_process::origin::EmissionScope::parse(scope).unwrap();
-            let path = dir.path().join(name);
-            let mut options = native_artifact_test_options(&resources, NativeArtifactKind::Object);
-            options.code_slots = molt_ir::code_slots::CodeSlotBindings::try_from(
-                std::collections::BTreeMap::from([
-                    ("molt_main".to_owned(), slot),
-                    ("helper".to_owned(), 1 - slot),
-                ]),
-            )
+    let compile = |name: &str, ir| {
+        let mut resources = crate::BackendResources::default();
+        resources.environment = molt_ir::backend_environment::BackendEnvironment::default()
+            .from_request(settings.as_object().unwrap())
+            .unwrap()
+            .into();
+        let mut options = native_artifact_test_options(&resources, NativeArtifactKind::Object);
+        options.code_slots =
+            molt_ir::code_slots::CodeSlotBindings::try_from(std::collections::BTreeMap::from([
+                ("molt_main".to_owned(), 0),
+                ("helper".to_owned(), 1),
+            ]))
             .unwrap();
-            options.module_registry = Some(molt_ir::ModuleRegistryIR {
-                blob: vec![registry],
-                ..Default::default()
-            });
-            let result = compile_native_application_artifact_to_path(ir, &path, options)?;
-            let bytes = std::fs::read(&path)?;
-            Ok::<_, std::io::Error>((result, bytes))
-        };
-    let compile = |name: &str, ir, slot, registry, scope: Option<&str>| {
-        emit(&settings, name, ir, slot, registry, scope)
-    };
-    let program = native_artifact_test_ir;
-    let (cold, first) = compile("cold.o", program(), 0, 0, None).unwrap();
-    assert!(matches!(cold.codegen, CodegenOrigin::InProcess { .. }));
-    let (warm, second) = compile("warm.o", program(), 0, 0, None).unwrap();
-    assert!(matches!(warm.codegen, CodegenOrigin::CachedObject { .. }));
-    assert!(cold.standalone_key.is_some());
-    assert_eq!(cold.standalone_key, warm.standalone_key);
-    assert_eq!(cold.output, warm.output);
-    assert_eq!(cold.late_tir, warm.late_tir);
-    assert_eq!(first, second);
-    for (name, slot, registry) in [("slots.o", 1, 0), ("registry.o", 0, 1)] {
-        let (miss, bytes) = compile(name, program(), slot, registry, None).unwrap();
-        assert!(
-            matches!(miss.codegen, CodegenOrigin::InProcess { .. }),
-            "{name}"
-        );
-        assert_ne!(first, bytes, "{name}");
-    }
-    let (forced, fresh) = compile("forced.o", program(), 0, 0, Some(&"b".repeat(64))).unwrap();
-    assert!(matches!(forced.codegen, CodegenOrigin::InProcess { .. }));
-    assert_eq!(fresh, first);
-    assert_eq!(forced.late_tir, cold.late_tir);
-    assert!(forced.standalone_key.is_none());
-    let mut timed = settings.clone();
-    timed["MOLT_BACKEND_TIMING"] = "1".into();
-    let (observed, _) = emit(&timed, "timed.o", program(), 0, 0, None).unwrap();
-    assert!(matches!(observed.codegen, CodegenOrigin::InProcess { .. }));
-    let mut relocated = program();
-    relocated.functions[1].source_file = Some("moved/helper.py".into());
-    let (miss, _) = compile("moved.o", relocated, 0, 0, None).unwrap();
-    assert!(matches!(miss.codegen, CodegenOrigin::InProcess { .. }));
-
-    // Neither the optional hash nor the set of hot symbols identifies a
-    // profile. The ordered hot list affects function placement.
-    for hot in [["helper", "molt_main"], ["molt_main", "helper"]] {
-        let mut changed = program();
-        changed.profile = Some(molt_ir::ir::PgoProfileIR {
-            hot_functions: hot.map(str::to_owned).into(),
+        options.module_registry = Some(molt_ir::ModuleRegistryIR {
+            blob: vec![0],
             ..Default::default()
         });
-        let (miss, _) = compile(hot[0], changed, 0, 0, None).unwrap();
-        assert!(matches!(miss.codegen, CodegenOrigin::InProcess { .. }));
-    }
+        compile_native_application_artifact_to_path(ir, &dir.path().join(name), options)
+    };
+    let program = native_artifact_test_ir;
+    compile("valid.o", program()).unwrap();
 
-    // Pruning would produce exactly the cached program. Admission must
+    // Pruning would produce exactly the valid program. Admission must
     // still reject a bad reference in a function the program cannot reach.
     let mut invalid = program();
     let mut unbound = OpIR::new(molt_ir::OpKind::CodeSlotSet);
@@ -265,7 +207,7 @@ fn standalone_object_reuse_keeps_admission_relocations_and_late_facts() {
         ops: vec![unbound, OpIR::new(molt_ir::OpKind::RetVoid)],
         ..Default::default()
     });
-    let error = compile("invalid.o", invalid, 0, 0, None).expect_err("unbound slot");
+    let error = compile("invalid.o", invalid).expect_err("unbound slot");
     let diagnostic = error
         .get_ref()
         .and_then(|err| err.downcast_ref::<molt_backend::NativeApplicationError>());
@@ -276,14 +218,13 @@ fn standalone_object_reuse_keeps_admission_relocations_and_late_facts() {
     assert!(!dir.path().join("invalid.o").exists());
 
     // Projecting a typed call back to its symbol would silently overwrite
-    // the second target and alias the warm object.
+    // the second target.
     let mut conflict = program();
     conflict.resolve_function_references().unwrap();
     conflict.functions[0].ops[0].s_value = Some("other".into());
     let table = molt_ir::FunctionTable::of(&conflict.functions);
     assert!(molt_ir::ir::ResolvedFunctionIrContract::of(&conflict.functions[0], &table).is_err());
-    let error =
-        compile("conflict.o", conflict, 0, 0, None).expect_err("dual target reached emission");
+    let error = compile("conflict.o", conflict).expect_err("dual target reached emission");
     use molt_ir::function_table::{CalleeViolation, FunctionReferenceError};
     assert!(
         matches!(
@@ -303,7 +244,7 @@ fn standalone_object_reuse_keeps_admission_relocations_and_late_facts() {
     assert!(!dir.path().join("conflict.o").exists());
 
     std::fs::remove_file(&symbols).unwrap();
-    let error = compile("stale.o", program(), 0, 0, None).expect_err("withdrawn runtime");
+    let error = compile("stale.o", program()).expect_err("withdrawn runtime");
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     assert!(!dir.path().join("stale.o").exists());
 }

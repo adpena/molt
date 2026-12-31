@@ -153,18 +153,6 @@ fn evaluate(
         .collect()
 }
 
-/// The facts of the solve that reach a body, for the identity of the image.
-/// A text without a UTF-8 form never has one.
-pub(super) fn key(sites: &[Site]) -> Vec<(usize, wire::SourceKey, &str, Vec<&str>)> {
-    (sites.iter())
-        .map(|site| {
-            let texts = site.texts.iter().filter_map(PythonString::as_utf8);
-            let call = source_key(site.call);
-            (site.unit, call, site.mode.name(), texts.collect())
-        })
-        .collect()
-}
-
 /// Compile each text once and give each call its rows. The rows of the
 /// registry are complete here, so they answer the imports of a text.
 pub(super) fn install(

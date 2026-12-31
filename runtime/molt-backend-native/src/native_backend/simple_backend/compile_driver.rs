@@ -258,10 +258,7 @@ impl SimpleBackend {
         self.compile_selected(ir, backend)
     }
 
-    pub(super) fn resolve_and_admit(
-        &self,
-        ir: &mut SimpleIR,
-    ) -> Result<(), crate::NativeApplicationError> {
+    fn resolve_and_admit(&self, ir: &mut SimpleIR) -> Result<(), crate::NativeApplicationError> {
         // Single linked Wasm objects and source constituents can receive a
         // projected document with the complete program's frozen linkage.
         if !self.skip_shared_stdlib_partition || self.module_context.is_none() {
@@ -294,7 +291,7 @@ impl SimpleBackend {
         Ok(())
     }
 
-    pub(super) fn compile_selected(
+    fn compile_selected(
         mut self,
         ir: SimpleIR,
         backend: NativeCodegenBackend,

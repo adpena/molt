@@ -8,13 +8,12 @@
 //! still owns binding, invalidation and builtin lookup. No value from
 //! [`Image::read`] establishes a static cell or a fixed import here.
 //!
-//! Each request admits, binds and seals one program. An exact input hit
-//! recovers the previously admitted native object before body generation.
-//! Otherwise the plan supplies every module to lowering and assembly.
+//! Each request admits, binds and seals one program, and the plan supplies
+//! every module to lowering and assembly. The stores of code generation keep
+//! bodies. The build record answers a program that did not change.
 //! The judge always receives the complete addressed rows. Both destinations
 //! use the same final provider fence and exclusive publication.
 
-mod reuse;
 mod texts;
 
 use std::collections::BTreeMap;
@@ -84,7 +83,7 @@ use tempfile::NamedTempFile;
 const MAIN: &str = "__main__";
 
 /// How the program starts its first module.
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy)]
 enum Start {
     /// A file: its body runs as `__main__` with no spec.
     Script,
@@ -509,20 +508,13 @@ fn text(path: &Path) -> Result<String, Refusal> {
 }
 
 /// One module of the image, as its row names it.
-#[derive(Serialize)]
 struct Unit<'a> {
     /// The name of the row. The first module of a program is `__main__`.
     name: &'a str,
     /// The name under which the search found the source.
     found: &'a str,
-    #[serde(skip)]
     id: SourceId,
-    /// The byte capture and binding roots identify this parse. Externally
-    /// decoded text is ineligible for reuse.
-    #[serde(skip)]
     source: &'a ProgramSource,
-    capture: Option<&'a [u8; 32]>,
-    support_roots: &'a [String],
     stdlib: bool,
     /// CPython implements the module in C. Its spec and its attributes are
     /// those of a built-in module.
@@ -531,7 +523,6 @@ struct Unit<'a> {
     is_package: bool,
     /// Class statements that bind a class the runtime already owns. The
     /// capture, the name and the pinned release select them.
-    #[serde(skip)]
     pinned_classes: &'a [(NodeId, PinnedClass)],
     /// How the program starts this module, when it is the first one.
     start: Option<Start>,
@@ -722,7 +713,6 @@ struct Lowered {
 
 /// The catalogue sorts rows by name. Only sources have an initializer,
 /// and their relative order determines constants and function order.
-#[derive(Serialize)]
 struct Namespace<'a> {
     name: &'a str,
     portions: Vec<String>,
@@ -734,9 +724,6 @@ struct Plan<'a> {
     /// What each `eval` and `exec` call can run.
     texts: Vec<texts::Site>,
     refusals: Vec<Refusal>,
-    absent: &'a [Box<str>],
-    excluded: &'a [Box<str>],
-    entry: &'a str,
 }
 
 fn plan<'a>(
@@ -783,8 +770,6 @@ fn plan<'a>(
                     is_package,
                     stdlib,
                     pinned_classes,
-                    capture,
-                    support_roots,
                 }),
                 Some(source),
             ) if image.source_id(module) == Some(id) && provided == found => {
@@ -802,8 +787,6 @@ fn plan<'a>(
                             || stdlib && c_modules.iter().any(|module| module == name),
                         pinned_classes,
                         start,
-                        capture,
-                        support_roots,
                     });
                 } else {
                     refusals.push(Refusal::Path(filename.display().to_string()));
@@ -829,9 +812,6 @@ fn plan<'a>(
         sources,
         namespaces,
         refusals,
-        absent: image.absent(),
-        excluded: image.excluded(),
-        entry,
     }
 }
 
@@ -1110,19 +1090,19 @@ pub(in crate::backend_process) struct Report {
     absent: usize,
     excluded: usize,
     invalid: usize,
-    #[serde(flatten)]
-    shape: reuse::Shape,
+    functions: usize,
+    operations: usize,
+    code_slots: usize,
+    registry_rows: usize,
     /// Projection of the solved graph, including required import checks.
     plan_us: u64,
-    /// Eligibility, product and input validation, and both cache reads.
-    restore_us: u64,
     open_natives: Vec<Box<str>>,
     /// The search of the roots, before the solve.
     admit_us: u64,
     /// The solve. It asks the search for each module that it reaches.
     bind_us: u64,
     seal_us: u64,
-    /// Sources actually visited, including failed attempts, never restored objects.
+    /// Sources actually visited, including failed attempts.
     source_attempts: usize,
     lower_us: u64,
     /// The entries, the code slots, the registry and the admission.
@@ -1139,8 +1119,7 @@ pub(in crate::backend_process) struct Report {
     /// Actual object producer. Rows and failed admission have no producer.
     #[serde(skip_serializing_if = "Option::is_none")]
     codegen: Option<crate::backend_process::origin::CodegenOrigin>,
-    /// The program that the object holds. A restored object keeps the facts of
-    /// the compile that made it.
+    /// The program that the object holds.
     #[serde(skip_serializing_if = "Option::is_none")]
     late_tir: Option<crate::backend_process::origin::LateTirOrigin>,
     /// The object that the link reads.
@@ -1156,8 +1135,7 @@ pub(in crate::backend_process) struct Report {
     /// The imports whose names the build cannot list. They refuse nothing:
     /// the run time resolves them among the modules of the image.
     unlistable: Vec<Unlistable>,
-    /// The calls of `eval` and `exec` that refuse when they run. A restored
-    /// object names none.
+    /// The calls of `eval` and `exec` that refuse when they run.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     text_misses: Vec<texts::Miss>,
     refusals: Vec<Refusal>,
@@ -1268,8 +1246,6 @@ pub(in crate::backend_process) enum Stage {
     Plan,
     /// The runtime's entries, with the step that makes the runtime.
     Entries,
-    /// Only a stored object that answers the request ends this stage.
-    Restore,
     Lower,
     Program,
     Open,
@@ -1346,44 +1322,16 @@ fn stage(path: &Path) -> io::Result<NamedTempFile> {
     NamedTempFile::new_in(directory)
 }
 
-/// Preparation either keeps the original admitted object or owns the
-/// complete new document until its destinations consume it.
-enum Prepared {
-    Restored(molt_backend::CompileOutput),
-    Document(BackendIrDocument, Option<Box<reuse::Action>>),
-}
-
 fn prepare(
     plan: Plan<'_>,
-    output: &ImageDestination,
     target: &Target<'_>,
     report: &mut Report,
     resources: &mut BackendResources,
     runtime: Runtime<'_>,
-) -> io::Result<Prepared> {
-    // Ask the runtime even on a hit. Diagnose a lowering refusal before
-    // any associated runtime error, as for an uncached image.
+) -> io::Result<BackendIrDocument> {
+    // Diagnose a lowering refusal before any associated runtime error.
     let bound = runtime.choose.is_none() && plan.refusals.is_empty();
     let entries = bound.then(|| runtime_entries(resources, report));
-    let mut action = None;
-    // A stored object has no document, so a build that writes rows lowers.
-    // Only the lowered program chooses a runtime, so that build lowers too.
-    if let (None, Some(Ok(symbols))) = (&output.rows, &entries) {
-        let started = Instant::now();
-        action = reuse::Action::open(&plan, target, resources)?;
-        let hit = action
-            .as_mut()
-            .map(reuse::Action::restore)
-            .transpose()?
-            .flatten();
-        report.restore_us = micros(started.elapsed());
-        if let Some((object, shape)) = hit {
-            report.shape = shape;
-            report.runtime_entries = symbols.runtime_fn_set().len();
-            report.ended(Stage::Restore, None);
-            return Ok(Prepared::Restored(object));
-        }
-    }
     let started = Instant::now();
     let lowered = lower_modules(plan, target, &mut report.source_attempts, resources);
     report.lower_us = micros(started.elapsed());
@@ -1391,20 +1339,20 @@ fn prepare(
     let mut lowered = lowered.map_err(|refusals| report.reject(refusals))?;
     report.text_misses = std::mem::take(&mut lowered.text_misses);
     let started = Instant::now();
-    report.shape.registry_rows = lowered.rows.len();
+    report.registry_rows = lowered.rows.len();
     let program = program(lowered, target);
     report.program_us = micros(started.elapsed());
     report.ended(Stage::Program, None);
     let document = program.map_err(|refusal| report.reject(vec![refusal]))?;
     let started = Instant::now();
-    report.shape.functions = document.ir.functions.len();
-    report.shape.operations = document
+    report.functions = document.ir.functions.len();
+    report.operations = document
         .ir
         .functions
         .iter()
         .map(|function| function.ops.len())
         .sum();
-    report.shape.code_slots = document.code_slots.len();
+    report.code_slots = document.code_slots.len();
     report.open_us = micros(started.elapsed());
     report.ended(Stage::Open, None);
 
@@ -1438,7 +1386,7 @@ fn prepare(
     if !missing.is_empty() {
         return Err(report.reject(vec![Refusal::RuntimeMissing(missing)]));
     }
-    Ok(Prepared::Document(document, action.map(Box::new)))
+    Ok(document)
 }
 
 fn runtime_entries(
@@ -1484,24 +1432,20 @@ fn reached_entries(
     entries
 }
 
-/// The destination is visible even if updating the optional object index failed.
-pub(in crate::backend_process) struct Published(pub(in crate::backend_process) io::Result<()>);
-
 fn publish(
-    prepared: Prepared,
+    document: BackendIrDocument,
     search: &dyn ImageSearch,
     output: &ImageDestination,
     report: &mut Report,
     resources: &BackendResources,
     retained: Option<&LoadedBackendProduct>,
     reads: Option<&mut Reads>,
-) -> io::Result<Published> {
+) -> io::Result<()> {
     let mut staged = Vec::with_capacity(2);
-    let mut pending = None;
-    if let (Prepared::Document(document, _), Some(path)) = (&prepared, &output.rows) {
+    if let Some(path) = &output.rows {
         let started = Instant::now();
         let mut file = stage(path)?;
-        write_complete_lease(document, &mut file)?;
+        write_complete_lease(&document, &mut file)?;
         staged.push((file.into_temp_path(), path));
         report.write_us = micros(started.elapsed());
         report.ended(Stage::Write, None);
@@ -1509,29 +1453,20 @@ fn publish(
     let started = Instant::now();
     if let Some(path) = &output.object {
         let file = stage(path)?.into_temp_path();
-        let artifact = match prepared {
-            Prepared::Restored(object) => {
-                crate::backend_process::origin::EmittedArtifact::write_object(&file, object, None)?
-            }
-            Prepared::Document(document, action) => {
-                let artifact = emit_backend_target(
-                    BackendTargetEmitRequest {
-                        document,
-                        output_path: Some(
-                            file.to_str()
-                                .ok_or_else(|| io::Error::other("invalid staging path"))?,
-                        ),
-                        target: BackendTarget::Native(NativeTargetOptions {
-                            target_triple: None,
-                            output_kind: crate::backend_process::NativeArtifactKind::Object,
-                        }),
-                    },
-                    resources,
-                )?;
-                pending = action.zip(artifact.standalone_key.clone());
-                artifact
-            }
-        };
+        let artifact = emit_backend_target(
+            BackendTargetEmitRequest {
+                document,
+                output_path: Some(
+                    file.to_str()
+                        .ok_or_else(|| io::Error::other("invalid staging path"))?,
+                ),
+                target: BackendTarget::Native(NativeTargetOptions {
+                    target_triple: None,
+                    output_kind: crate::backend_process::NativeArtifactKind::Object,
+                }),
+            },
+            resources,
+        )?;
         report.codegen = Some(artifact.codegen);
         report.late_tir = Some(crate::backend_process::origin::LateTirOrigin(
             artifact.late_tir,
@@ -1550,16 +1485,14 @@ fn publish(
         file.persist_noclobber(path).map_err(|error| error.error)?;
     }
     report.reached = Reached::Published;
-    let published =
-        Published(pending.map_or(Ok(()), |(action, key)| action.remember(key, report.shape)));
     report.publish_us = micros(started.elapsed());
     report.ended(Stage::Publish, None);
-    Ok(published)
+    Ok(())
 }
 
 pub(in crate::backend_process) struct Attempt {
     pub(in crate::backend_process) report: Report,
-    pub(in crate::backend_process) outcome: io::Result<Published>,
+    pub(in crate::backend_process) outcome: io::Result<()>,
 }
 
 /// Each image owns its source revision and all intermediate state. Nothing
@@ -1750,19 +1683,12 @@ pub(in crate::backend_process) fn compile_request(
             );
             report.plan_us = micros(started.elapsed());
             report.ended(Stage::Plan, None);
-            let prepared = prepare(
-                inputs,
-                &request.output,
-                &target,
-                &mut report,
-                resources,
-                runtime,
-            );
+            let document = prepare(inputs, &target, &mut report, resources, runtime);
             drop(image);
-            Ok(prepared.and_then(|product| {
+            Ok(document.and_then(|document| {
                 let output = &request.output;
                 publish(
-                    product,
+                    document,
                     &*search,
                     output,
                     &mut report,
@@ -1828,10 +1754,6 @@ enum ImageReply {
     Published {
         report: Report,
     },
-    PublishedWithError {
-        report: Report,
-        error: String,
-    },
     Failed {
         report: Option<Report>,
         error: String,
@@ -1850,11 +1772,7 @@ impl From<io::Result<Attempt>> for ImageReply {
             }
         };
         match outcome {
-            Ok(Published(Ok(()))) => Self::Published { report },
-            Ok(Published(Err(error))) => Self::PublishedWithError {
-                report,
-                error: error.to_string(),
-            },
+            Ok(()) => Self::Published { report },
             Err(error) => Self::Failed {
                 report: Some(report),
                 error: error.to_string(),
@@ -1874,7 +1792,7 @@ pub(crate) fn run_image(mut resources: BackendResources, input: ImageInput) -> i
         let mut out = io::stdout().lock();
         serde_json::to_writer(&mut out, &attempt.report)?;
         writeln!(out)?;
-        return attempt.outcome?.0;
+        return attempt.outcome;
     }
 
     loop {
@@ -1968,8 +1886,6 @@ mod tests {
                 id: SourceId(0),
                 name: "app",
                 filename: Path::new("app.py"),
-                capture: None,
-                support_roots: &[],
                 is_package: false,
                 stdlib: false,
                 pinned_classes: &self.pinned_classes,

@@ -138,7 +138,6 @@ impl ApplicationPlanRecord {
             keys.len()
         );
         Ok(Some(EmittedArtifact {
-            standalone_key: None,
             codegen: crate::backend_process::origin::CodegenOrigin::NativeWorkers {
                 workers: origins,
             },
