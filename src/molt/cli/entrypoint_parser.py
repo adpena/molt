@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 from typing import Never, get_args
 from molt.cli.build_request import BuildProfile, TypeHintPolicy, EmitMode
 from molt.cli.run_tier import RunTier
@@ -19,7 +20,10 @@ from molt.cli.build_output_layout import (
     _BUILD_PROFILE_CHOICES,
     _DEPLOY_PROFILE_CHOICES,
 )
-from molt.cli.config_resolution import STDLIB_PROFILE_CHOICES
+from molt.cli.config_resolution import (
+    RUNTIME_STDLIB_PROFILE_TIERS,
+    STDLIB_PROFILE_CHOICES,
+)
 from molt.cli.dx_cli import add_dx_parser
 from molt.cli.product_kinds import PRODUCT_KINDS
 from molt.cli.source_extension_invocation import (
@@ -980,6 +984,27 @@ def _build_entrypoint_parser() -> argparse.ArgumentParser:
         "--verbose",
         action="store_true",
         help=argparse.SUPPRESS,
+    )
+
+    # The program-independent inputs of `molt-backend --build`.
+    toolchain_parser = subparsers.add_parser(
+        "internal-build-toolchain",
+        help=argparse.SUPPRESS,
+    )
+    toolchain_parser.add_argument(
+        "--output", type=Path, required=True, help=argparse.SUPPRESS
+    )
+    toolchain_parser.add_argument(
+        "--stdlib-profile",
+        choices=list(RUNTIME_STDLIB_PROFILE_TIERS),
+        required=True,
+        help=argparse.SUPPRESS,
+    )
+    toolchain_parser.add_argument(
+        "--python-version", default="3.15", help=argparse.SUPPRESS
+    )
+    toolchain_parser.add_argument(
+        "--capabilities", default=None, help=argparse.SUPPRESS
     )
 
     # Prewarms the backend compiler `molt build --target/--backend` admits.

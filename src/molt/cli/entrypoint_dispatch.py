@@ -105,6 +105,16 @@ def _dispatch_entrypoint_command(
             verbose=args.verbose,
         )
 
+    if args.command == "internal-build-toolchain":
+        from molt.cli.build_toolchain import write_build_toolchain
+
+        return write_build_toolchain(
+            output=args.output,
+            stdlib_profile=args.stdlib_profile,
+            python_version=args.python_version,
+            capabilities=args.capabilities,
+        )
+
     if args.command == "internal-backend-build":
         target, codegen_backend, backend_error = _select_codegen_backend(
             _configured_build_target(args.target, build_cfg),

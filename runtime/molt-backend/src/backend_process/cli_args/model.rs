@@ -26,6 +26,8 @@ pub(crate) enum BackendCommand<'a> {
     Stdio,
     /// One typed input with independent program selectors and a shared host policy.
     Corpus,
+    /// `--build`: one typed request in, one linked program or every refusal out.
+    Build,
     /// Independent source images with one process-owned compiler.
     Image(ImageInput),
     /// `--daemon --socket PATH`: serve compile jobs on a Unix socket.

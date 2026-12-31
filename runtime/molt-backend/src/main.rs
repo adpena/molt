@@ -73,6 +73,12 @@ fn main() -> io::Result<()> {
             Ok(())
         }
         BackendCommand::Corpus => run_corpus(&environment),
+        BackendCommand::Build => {
+            // SAFETY: this command creates its sole compiler owner at process entry.
+            let resources =
+                unsafe { BackendResources::at_process_entry(Default::default(), environment) };
+            std::process::exit(run_build(resources)?)
+        }
         BackendCommand::Image(input) => {
             // SAFETY: this command creates its sole compiler owner at process entry.
             let resources =
