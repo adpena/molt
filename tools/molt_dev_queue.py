@@ -1385,10 +1385,11 @@ def _unproven_stands(
 ) -> bool:
     """Whether ``head`` already has the only answer that a new run could give.
 
-    Its newest verdict names nothing but gates that their class can never hold.
+    Its newest verdict names nothing but gates that their class cannot hold.
     That answer is a function of the tip, last green (which selects the gates),
-    each gate's floor and each class. All four are in the verdict. A lost farm
-    or any other stop names no such gate, so its retry stays.
+    each class, and each gate's declared floor or its measured stop. All are in
+    the verdict. A lost farm or any other stop names no such gate, so its retry
+    stays.
     """
     from tools.trunk_landing import postsubmit_fit
 
@@ -1397,8 +1398,10 @@ def _unproven_stands(
         return False
     try:
         for item in map(NotRun.from_record, newest["not_run"]):
-            now = postsubmit_fit(repo, head, item.gate, item.host)
-            if now != (item.floor_bytes, item.class_bytes):
+            floor, held = postsubmit_fit(repo, head, item.gate, item.host)
+            # A stop measures the class only if the gate held all of it.
+            needed = floor if item.stopped_bytes is None else held
+            if (needed, held) != (item.floor_bytes, item.class_bytes):
                 return False
     except (DriverError, OSError, RuntimeError, ValueError) as exc:
         _warn(f"cannot read the class of an unproven gate, so main runs again: {exc}")
@@ -1457,24 +1460,12 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
     hold: PostsubmitHold | None = None
 
     def run_failures() -> tuple[MainFailure, ...]:
-        from tools.landing_verdicts import GateMemoryStop, recorded_units
         from tools.molt_dev_gates import gate_runs_pytest
 
-        tests = _postsubmit_failures(output)
-        whole_gates = (
-            {
-                unit.gate
-                for unit in recorded_units(output, head)
-                if any(isinstance(f.observation, GateMemoryStop) for f in unit.failures)
-            }
-            if failed_gates and tests
-            else set()
-        )
         return main_failures(
-            tests,
+            _postsubmit_failures(output),
             failed_gates,
             runs_pytest=lambda gate: gate_runs_pytest(gate, repo=sandbox_path),
-            whole_gates=whole_gates,
         )
 
     def read_deferred() -> list[dict]:

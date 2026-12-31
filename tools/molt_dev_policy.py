@@ -538,24 +538,33 @@ class Deferred:
 
 @dataclass(frozen=True)
 class NotRun:
-    """A gate that its post-submit class can never hold, so no verdict exists.
+    """A gate that its post-submit class cannot hold, so no verdict exists.
 
-    The three facts decide it: the gate's least memory, all that the class
-    holds, and the farm host (None: the controller's own). While they stay the
-    same, so does the answer."""
+    Its declared least memory is more than all that the class holds, or the
+    guard stopped it at ``stopped_bytes`` while it ran alone with the class.
+    ``floor_bytes`` is that least memory, or the grant that it ran with.
+    ``host`` is the farm host (None: the controller's own). While these facts
+    stay the same, so does the answer for one commit."""
 
     gate: SelectedGate
     floor_bytes: int
     class_bytes: int | None
     host: str | None = None
+    stopped_bytes: int | None = None
 
     def diagnostic(self) -> str:
         command = self.gate.command
         display = shlex.join(command) if isinstance(command, tuple) else command
         where = f" on {self.host}" if self.host else ""
+        cause = (
+            f"it needs at least {self.floor_bytes} bytes"
+            if self.stopped_bytes is None
+            else f"alone, it was stopped at {self.stopped_bytes} bytes with a "
+            f"grant of {self.floor_bytes} bytes"
+        )
         return (
-            f"not run (unproven): {display}; it needs at least {self.floor_bytes} "
-            f"bytes; its class{where} holds {self.class_bytes} bytes"
+            f"not run (unproven): {display}; {cause}; its class{where} holds "
+            f"{self.class_bytes} bytes"
         )
 
     def record(self) -> dict[str, object]:
@@ -564,6 +573,7 @@ class NotRun:
             "floor_bytes": self.floor_bytes,
             "class_bytes": self.class_bytes,
             "host": self.host,
+            "stopped_bytes": self.stopped_bytes,
         }
 
     @classmethod
@@ -573,6 +583,7 @@ class NotRun:
             record["floor_bytes"],
             record["class_bytes"],
             record["host"],
+            record.get("stopped_bytes"),
         )
 
 
@@ -2027,19 +2038,13 @@ def main_failures(
     gates: Sequence[SelectedGate],
     *,
     runs_pytest: Callable[[SelectedGate], bool],
-    whole_gates: Collection[SelectedGate] = (),
 ) -> tuple[MainFailure, ...]:
     """A postsubmit run's failures: each failing test its JUnit names, then
     each failed gate. A failed pytest gate is its failing tests; it is named
-    itself if no test failed or a whole-gate obligation survived a stop,
-    even when another gate supplied failing nodes."""
+    itself if no test failed."""
     return (
         *(MainFailure(FailureKind.TEST, test) for test in tests),
-        *(
-            failed_gate(gate)
-            for gate in gates
-            if gate in whole_gates or not (tests and runs_pytest(gate))
-        ),
+        *(failed_gate(gate) for gate in gates if not (tests and runs_pytest(gate))),
     )
 
 

@@ -1056,6 +1056,22 @@ def test_a_compiler_tree_memory_floor_does_not_cap_pytest_cpus() -> None:
     )
 
 
+def test_a_demand_for_the_whole_class_starts_on_an_idle_host() -> None:
+    """HF-1455: an idle host never shows its whole budget free, so such a
+    demand waited without end. It still waits for every peer."""
+    gib = _GIB_BYTES
+    budget = host_capacity.HostBudget(8, 24 * gib, 22 * gib)
+    demand = host_capacity.Demand(1, 8 * gib, memory_floor_bytes=24 * gib)
+    lease = host_capacity.admit(budget, demand, ())
+    assert _share(lease) == (1, 22 * gib)
+    peer = host_capacity.Lease(1, gib, gib)
+    low = host_capacity.HostBudget(8, 24 * gib, 7 * gib)
+    for observed, held in ((budget, (peer,)), (low, ())):
+        assert isinstance(
+            host_capacity.admit(observed, demand, held), host_capacity.Refusal
+        )
+
+
 def test_impossible_live_memory_admission_refuses_before_waiting() -> None:
     budget = host_capacity.HostBudget(8, 4 * _GIB_BYTES, 3 * _GIB_BYTES)
     demand = host_capacity.Demand(1, 5 * _GIB_BYTES)

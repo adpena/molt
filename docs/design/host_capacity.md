@@ -582,8 +582,8 @@ memory do not fit. `memory.oom.group=1` on the gate's leaf makes it stop that
 gate whole. The other gates of the block and the other jobs run on. The unit
 needs `OOMPolicy=continue`, or systemd stops the whole unit for one gate.
 The worker reads `oom_kill` in the leaf's `memory.events` and `memory.peak`,
-and reports the memory stop that the guard reports today. The existing single
-replay with the recorded peak then applies. No new status exists.
+and reports the memory stop that the guard reports today. The single replay
+with the whole class (landing_queue.md, HF-1602) then applies. No new status exists.
 
 The kernel counts `oom_kill` for a host that runs out too. So the worker calls
 it a memory stop only if the lease's own `memory.events` counts an `oom`.

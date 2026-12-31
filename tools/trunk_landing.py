@@ -569,8 +569,9 @@ def postsubmit_fit(
         (seen,) = _observations(
             repo, [gate], FarmPurpose.POSTSUBMIT, _farm_history(repo, host, commit)
         )
-    needed = _gate_work_demand(gate, repo, 1, seen).memory_for(1)
-    return needed, postsubmit_class(budget).memory_bytes
+    held = postsubmit_class(budget).memory_bytes
+    demand = _gate_work_demand(gate, repo, 1, seen, class_bytes=held)
+    return demand.memory_for(1), held
 
 
 def place_run(
@@ -598,6 +599,7 @@ def place_run(
     from tools.molt_dev_gates import (
         _gate_work_demand,
         farm_worker_limit,
+        postsubmit_class,
         widest_batch,
     )
     from molt.dx import artifact_root
@@ -725,8 +727,11 @@ def place_run(
                     backing = host.wsl_disk_gb * 1024**3 - state.used_bytes - growth
             # Peak minimum of independent phases. Actual groups size to
             # the live worker lease, including the pytest worker limit.
+            budget = state.budget()
+            if purpose is FarmPurpose.POSTSUBMIT:
+                budget = postsubmit_class(budget)
             work = [
-                _gate_work_demand(g, repo, 1, seen)
+                _gate_work_demand(g, repo, 1, seen, class_bytes=budget.memory_bytes)
                 for g, seen in zip(gates, observed, strict=True)
             ]
             memory = max((w.memory_for(1) for w in work), default=0)
@@ -736,7 +741,14 @@ def place_run(
             # the most, whatever this controller's own host can read.
             widest = widest_batch(
                 [
-                    _gate_work_demand(g, repo, limit, seen, starvation_read=True)
+                    _gate_work_demand(
+                        g,
+                        repo,
+                        limit,
+                        seen,
+                        starvation_read=True,
+                        class_bytes=budget.memory_bytes,
+                    )
                     for g, seen in zip(gates, observed, strict=True)
                 ],
                 limit,
@@ -1817,6 +1829,7 @@ def execute(
                 "gate": gates.index(item.gate),
                 "floor_bytes": item.floor_bytes,
                 "class_bytes": item.class_bytes,
+                "stopped_bytes": item.stopped_bytes,
             }
             for item in runtime.not_run
         ]

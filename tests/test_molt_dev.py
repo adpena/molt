@@ -479,22 +479,18 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
             # preserves GateFailure, but cannot qualify main as red.
             raise GateFailure("candidate trigger with unresolved sibling custody")
         if outcome == "memory-plus-test":
-            from tools.landing_verdicts import GateMemoryStop, record_memory_stop
-            from tools.landing_receipt import LandingBackendCargoProfile
-
             gate = SelectedGate(
-                ("python", "-m", "pytest", "tests/pressure.py"),
-                ("python",),
-                pytest=True,
-            ).bind_backend_profile(LandingBackendCargoProfile.RELEASE)
-            farm = output / molt_dev_gates.FARM_EVIDENCE_DIRECTORY
-            farm.mkdir()
-            record_memory_stop(gate, 1, farm, head, GateMemoryStop(1024, 2048, True))
+                ("python", "-m", "pytest", "tests/other.py"), ("python",), pytest=True
+            )
             _junit_report(
                 output / "gate-002.junit.xml", {"tests/other.py::test_value": "failed"}
             )
-            failure = CandidateFailure("isolated memory replay stopped")
+            stop = NotRun(
+                SelectedGate("echo pressure", ()), 2048, 2048, stopped_bytes=4096
+            )
+            failure = CandidateFailure(f"another gate failed\n{stop.diagnostic()}")
             failure.failed_gates = (gate.record(),)
+            failure.incomplete = True
             raise failure
         if outcome == "memory-pressure":
             raise molt_dev_gates.GateMemoryPressure(
@@ -647,17 +643,12 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
         assert record["error"]
         assert queue.recent_postsubmit_failures(paths) == ()
     if outcome == "memory-plus-test":
-        from tools.landing_verdicts import GateMemoryStop
-
+        # The stop measures the class. Only the failed test is main's.
         verdict = queue.main_red_verdict(paths)
         assert verdict is not None
-        assert [item.kind for item in verdict.failures] == [
-            FailureKind.TEST,
-            FailureKind.GATE,
-        ]
-        (pressure,) = verdict.observations
-        assert pressure.kind is FailureKind.GATE
-        assert pressure.observation == GateMemoryStop(1024, 2048, True)
+        assert [item.kind for item in verdict.failures] == [FailureKind.TEST]
+        assert record["failures_complete"] is False
+        assert "stopped at 4096 bytes" in record["error"]
     if outcome == "passing-gate-failing-junit":
         assert record["failures"] == [
             {"kind": "test", "name": "tests/test_value.py::test_value"}
@@ -4767,10 +4758,10 @@ def test_postsubmit_terminal_memory_pressure_preserves_identity_and_stops(
 def test_postsubmit_memory_replay_requires_a_same_cell_pass(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, closed_replay: bool
 ) -> None:
-    """A raw exit 137 cannot turn a stopped run into evidence against main."""
+    """No stop of a gate alone in its class is evidence against main. A closed
+    stop measures the class at once; a raw exit 137 measures nothing."""
     from dataclasses import replace
-    from tools import landing_verdicts as admission, molt_dev_queue as queue
-    from tools.molt_dev_policy import failed_gate
+    from tools import landing_verdicts as admission
     from molt import host_capacity
 
     # A real block used 15,152,074,752 bytes against a 15,096,453,120
@@ -4804,7 +4795,7 @@ def test_postsubmit_memory_replay_requires_a_same_cell_pass(
         assert environment.memory_lease is not None
         assert environment.memory_lease.ledger.budget_kb * 1024 <= 15_096_453_120
         launches.append("pressure")
-        if not closed_replay and launches.count("pressure") == 2:
+        if not closed_replay:
             return _gate_outcome(137, "", "")
         return _gate_outcome(
             137,
@@ -4822,57 +4813,17 @@ def test_postsubmit_memory_replay_requires_a_same_cell_pass(
         molt_dev_gates.run_selected_gates(
             [gate, sibling], runtime, [], host_limit=lambda: 1, keep_going=True
         )
-    assert launches.count("pressure") == 2
-    units = tuple(admission.recorded_units(runtime.output_dir, base))
-    if not closed_replay:
-        assert not isinstance(stopped.value, CandidateFailure)
-        assert not units
-        return
-    assert isinstance(stopped.value, CandidateFailure)
-    assert stopped.value.shown == (molt_dev_gates.display(gate.command),)
-    assert runtime.passed == [sibling]
-    (unit,) = units
-    (failure,) = unit.failures
-    verdict = queue.RedVerdict(base, (failed_gate(gate),), (failure,))
-    assert not unit.covers(failure)
-    case = "tests/pressure.py::test_value"
-    candidate = tmp_path / "candidate"
-    candidate.mkdir()
-    _junit_report(molt_dev_gates.junit_path(candidate, 0), {case: "passed"})
-    admission.record_unit(
-        gate,
-        0,
-        candidate,
-        repo=tmp_path,
-        output=candidate,
-        commit="candidate",
-        passed=True,
-        returncode=0,
-        pytest=True,
-        mode=LandingMode.PRESUBMIT,
-    )
-    (passed,) = admission.recorded_units(candidate, "candidate")
-    for evidence in (
-        (),
-        (unit,),
-        (replace(passed, cell="other"),),
-        (replace(passed, gate=sibling),),
-        (replace(passed, passed_tests=frozenset()),),
-        (passed,),
-    ):
-        decision = admission.decide(
-            base=base,
-            verdict=verdict,
-            failed=(gate,) if evidence == (unit,) else (),
-            uncovered=(),
-            observations=evidence,
-            absent={},
-        )
-        assert decision.outcome is (
-            admission.Outcome.LANDED
-            if evidence == (passed,)
-            else admission.Outcome.UNDECIDED
-        )
+    # The gate held the whole class, so a second run would only repeat it.
+    assert launches.count("pressure") == 1
+    assert not tuple(admission.recorded_units(runtime.output_dir, base))
+    assert not isinstance(stopped.value, CandidateFailure)
+    assert isinstance(stopped.value, molt_dev_gates.GatesNotRun) is closed_replay
+    if closed_replay:
+        assert runtime.passed == [sibling]
+        held = molt_dev_gates.postsubmit_class(budget).memory_bytes
+        assert held is not None
+        (stop,) = runtime.not_run
+        assert stop == NotRun(gate, held, held, stopped_bytes=14_796_948 * 1024)
 
 
 @pytest.mark.parametrize("postsubmit", [True, False])
@@ -4887,7 +4838,20 @@ def test_a_gate_that_its_class_can_never_hold_does_not_end_postsubmit(
     gib = 1 << 30
     host = host_capacity.HostBudget(24, 22 * gib)
     monkeypatch.setattr(host_capacity.HostBudget, "observe", staticmethod(lambda: host))
-    wide = SelectedGate(("cargo", "wide"), ("cargo",))
+    # A declared size is refused. A measured peak from a larger grant is not:
+    # it asks for the whole class, and the run there decides.
+    floor = (18 if postsubmit else 25) * gib
+    wide = SelectedGate(
+        (
+            "python",
+            "-m",
+            "pytest",
+            f"--molt-worker-memory-gb={floor // gib}",
+            "tests/wide.py",
+        ),
+        ("python",),
+        pytest=True,
+    )
     narrow = SelectedGate(("cargo", "narrow"), ("cargo",))
     launches: list[object] = []
 
@@ -4903,16 +4867,13 @@ def test_a_gate_that_its_class_can_never_hold_does_not_end_postsubmit(
         launches.append(command)
         return _gate_outcome(0, "", "")
 
-    # With the 25 % margin: 20 GiB against a post-submit class of 14 GiB, and
-    # 25 GiB against a try's 22 GiB.
-    peak = (16 if postsubmit else 20) * gib
+    # The post-submit class holds 14 GiB and a try 22 GiB.
     runtime = replace(
         _heavy_runtime(molt_dev_gates, tmp_path, [wide, narrow], run),
         mode=LandingMode.POSTSUBMIT if postsubmit else LandingMode.PRESUBMIT,
         try_run=None if postsubmit else TryRunClock("try run", 60.0),
-        observations={wide: molt_dev_gates.GateObservation(peak, None)},
+        observations={narrow: molt_dev_gates.GateObservation(20 * gib, None)},
     )
-    floor = runtime.observations[wide].budget_bytes
     refusal = molt_dev_gates.GatesNotRun if postsubmit else molt_dev_gates.GateStopped
     with pytest.raises(refusal, match=f"needs at least 1 CPUs and {floor} bytes"):
         molt_dev_gates.run_selected_gates(

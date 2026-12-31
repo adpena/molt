@@ -1000,6 +1000,10 @@ def admit(
     The class caps a demand: a job asking for more CPUs or memory than the
     class holds gets the class. A demand whose minimum the class can never
     hold raises at once rather than wait without end.
+
+    A demand for the whole class waits for every peer. Then it starts with
+    what the live sample leaves, down to one worker's memory: an idle host
+    never shows its whole budget free, so no longer wait gives it more.
     """
     if (refusal := budget.never_fits(demand)) is not None:
         raise refusal
@@ -1026,20 +1030,29 @@ def admit(
         # Memory that no lease owns is the live sample's: it can lower this
         # grant a little, as it does for a job alone.
         squeezed = whole is not None and left is not None and left < whole
+    least = demand.memory_floor_bytes
+    if (
+        free_memory is not None
+        and budget.memory_bytes is not None
+        and not held
+        and not reserved
+        and demand.memory_for(floor) >= budget.memory_bytes
+    ):
+        least = 0
+        if unit >= budget.memory_bytes:
+            unit = max(1, free_memory)
     cpus = min(top, free_cpus)
     if free_memory is not None:
         cpus = min(cpus, free_memory // unit)
-    if (
-        squeezed
-        or cpus < floor
-        or (free_memory is not None and free_memory < demand.memory_floor_bytes)
-    ):
+    if squeezed or cpus < floor or (free_memory is not None and free_memory < least):
         return Refusal(demand, free_cpus, free_memory, tuple(held))
     if budget.enforcement is MemoryEnforcement.GUARD and any(
         work.conflicts_with(peer.work) for peer in held
     ):
         return Refusal(demand, free_cpus, free_memory, tuple(held))
     share = demand.memory_for(cpus)
+    if free_memory is not None:
+        share = min(share, free_memory)
     return Lease(cpus, share, budget.grant(cpus, share, free_memory), holder, work)
 
 

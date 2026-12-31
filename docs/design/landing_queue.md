@@ -309,9 +309,8 @@ at each batch boundary so a waiting build can acquire capacity that later
 gates do not need.
 
 **A gate that its class can never hold (2026-12-30, HF-1602).** A class is a
-fixed part of the host. A gate's least demand (its CPUs, and the larger of its
-declared share and its measured peak with margin) can be more than the whole
-class. No wait helps such a gate. Until HF-1602 the first one ended the run: at
+fixed part of the host. A gate's declared least demand can be more than the
+whole class. No wait helps such a gate. Until HF-1602 the first one ended the run: at
 b59fcaec93 the x86 run stopped after 8,853 s, and no gate got a verdict.
 
 The executor compares every heavy batch with the class once, before the first
@@ -324,14 +323,74 @@ What happens next depends on the run:
 | Try, or any other run that takes a share | stops the run before its first heavy gate. The landing is refused. |
 | Landing on the integration slot | takes no share, so no class bounds it |
 
-A later gate can read the build of an earlier one: the backend prebuild, or an
-earlier gate of the same rule. If such a producer cannot fit, a post-submit run
-stops too, with the same message, because its readers cannot run. A pytest
-session on the shared target waits for every earlier build. That is an order
-between writers, so it makes no producer.
+Later gates read the backend prebuild. If it cannot fit and a selected gate
+reads it, a post-submit run stops too, with the same message. No other build has
+declared readers. The order of a rule's gates, and the order on a shared target,
+are orders between writers, so they stop nothing. One rule has a reader that is
+not declared: the second gate of `runtime-wasm-signatures` compares the pair that
+its first gate builds. If the first gate does not run, the second fails by name.
 
-The gate is recorded as not run (`NotRun`: the gate, its floor and its class in
-bytes, and the farm host). Not run is never a pass:
+**A measured peak never bars a gate (slice 2).** A recorded peak is a fact of the
+gate and of the grant that it ran with. The backend sizes its work to its grant,
+so a peak from a larger grant does not say what the gate needs in the class. It
+also kept the gate out of the class, so no run could ever correct it. One
+function (`_gate_work_demand`) therefore caps the measured floor (peak and 25 %)
+at the class: such a gate asks for the whole class and runs alone with it. A
+declared floor is not capped, so `NeverFits` means only a declared size above
+the class. No other admission value changes: only a floor above the class moves,
+and no such gate could start before. Dropping the larger record instead would
+lower floors that the class can meet: the changed-crate gate peaked at 10.5 GB
+with 22.0 GB, and its floor would fall from 13.1 GB to the declared 8.6 GB. The
+peak of a run that failed by itself counts as before. A killed run counts for
+nothing.
+
+The same cap holds for a try on the whole host. Total memory less the reserve is
+never all free on an idle host (molt-gate: 23.7 GB, and no grant above 22.4 GB).
+So a demand for the whole class waits for every peer and then starts with what
+the live sample leaves (`host_capacity.admit`, HF-1455).
+
+**A memory stop measures the class.** After a stop beside other gates, the gate
+runs once more, alone with the whole class. A stop of a gate that is alone with
+the class is final at once: a second run would repeat it. At b59fcaec93 the LLVM
+differential (gate 130) was alone both times, and it was stopped at
+15,188,602,880 and at 15,119,917,056 bytes.
+
+| Run | A memory stop of a gate that is alone |
+| --- | --- |
+| Post-submit | not run, with the bytes at the stop, the grant and the class. The run is `unproven`. |
+| Try | refuses the landing |
+
+The reason for the difference: a try has the whole host, so its stop speaks about
+the candidate. The post-submit class is the host less a reserve that the owner
+holds. Whether a gate fits in that part is a fact about the reserve. After one
+measured stop it goes to the owner with the number. Until 2026-12-30 such a stop
+made main red (`GateMemoryStop`, now deleted).
+
+A differential has a guard of its own inside the grant, with a slightly lower
+limit. If every failed program of the gate was stopped by that guard, post-submit
+reads it as the same memory stop. If one program failed for another reason, the
+gate failed and main is red.
+
+This cannot hide a memory regression from a landing that runs the gate: the try
+still refuses on a stop. Two cases do not refuse a landing. A gate can grow and
+still fit the whole host but not the class. A landing can also not select the
+gate. Post-submit then names the gate as not run, and last green does not move.
+Main does not go red.
+
+**Expected first run of the regex differential in the class.** Its only x86 peak
+is 15,519,776,768 bytes with a grant of 22,032,249,856. The class is
+15,096,456,971, so the same peak is 423,319,797 bytes too high. The backend does
+not shrink enough to rely on. It admits a batch worker while the expected peaks
+fit in the grant less the backend's own memory. The first expected peak is
+512 MiB. A grant of 22.0 GB has room for 41 such workers and one of 15.1 GB for
+28, less two for each GiB that the build itself holds. Both can be above the 24
+CPUs, so the number of workers can be the same. The main backend process does not
+shrink. The expected result is a memory stop. If the gate is not stopped, it is
+red: in the measured run three of its four programs failed by themselves
+(a build timeout after 602 s and two mismatches; HF-1350 and HF-1336 are open).
+
+The gate is recorded as not run (`NotRun`: the gate, its floor or its grant, its
+class and its stop in bytes, and the farm host). Not run is never a pass:
 
 | Record | Every gate that ran passed | A gate failed |
 | --- | --- | --- |
@@ -346,10 +405,11 @@ post-submit run only. A landing prints the gate, its floor and its class.
 
 The same tip gets the same answer, so it does not run again. The verdict in the
 evidence store is the key: its commit, its `last_green` (which selects the
-gates) and, for each gate of `not_run`, the floor and the class. Before a run,
-the queue reads each floor from the demand history and each class from one host
-probe (`trunk_landing.postsubmit_fit`). If one of them changed, or cannot be
-read, main runs again. A lost farm or any other stop leaves `not_run` empty and
+gates) and, for each gate of `not_run`, the class and the floor or the measured
+stop. Before a run, the queue reads each floor from the demand history and each
+class from one host probe (`trunk_landing.postsubmit_fit`). If one of them
+changed, or cannot be read, main runs again. A stop with less than the whole
+class free is not final, so main runs again after it too. A lost farm or any other stop leaves `not_run` empty and
 keeps its retry. On 2026-12-30 the tip 2a48f9991e ran twice.
 
 **Native corpus (2026-12-16).** The full corpus is a separate keyed action.
@@ -996,15 +1056,11 @@ also treats an exceeded deadline as a failed test. Molt uses its own
 differential records and imports no external code.
 
 A postsubmit gate that exceeds its own process or process-tree RSS grant
-runs alone once under a fresh grant. The replay requests the declared
-one-worker minimum plus headroom up to the earlier grant. A sampled
-overshoot cannot raise the minimum past the class ceiling. If the guard confirms the same
-resource stop and clean closure on both attempts, postsubmit records both
-peaks against the whole gate and continues the other gates. Failing tests
-from another gate cannot replace this obligation. A repair must pass the
-same gate on the same cell. A test gate must report a passing case.
-An exit code alone, a cancelled run, an unresolved cleanup or a missing
-replay supplies no such evidence. A candidate memory stop never qualifies.
+beside other gates runs alone once, with the whole class. A stop there, with
+clean closure, is no failure of main: the gate is recorded as not run ("A memory
+stop measures the class", HF-1602), and the other gates continue. An exit code
+alone, a cancelled run or an unresolved cleanup supplies no such measurement and
+stops the run. A candidate memory stop never qualifies.
 
 The pre-push check validates the exact base, both failure lists and their
 recorded relation in a `passed-on-red` receipt. Even a full repair of this selection cannot

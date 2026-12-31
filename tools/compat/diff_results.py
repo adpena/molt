@@ -61,12 +61,14 @@ RERUN_ENV = "MOLT_DIFF_RERUN_WITHIN_S"
 # CPython and Molt both ended by themselves, and their results differ. Nothing
 # else has this reason, so nothing else runs again.
 MISMATCH = "mismatch"
+# A memory guard inside the run stopped the program.
+RESOURCES = "resources"
 
 
 def decides(status: object, reason: str | None) -> bool:
     """Whether the run at one job replaces the first result: it compared the two."""
     return status == "pass" or (
-        status == "fail" and reason not in {"timeout", "infrastructure", "resources"}
+        status == "fail" and reason not in {"timeout", "infrastructure", RESOURCES}
     )
 
 
@@ -90,7 +92,7 @@ def failure_reason(test: Mapping[str, Any], backends: list[Mapping[str, Any]]) -
     if test.get("resolved_status") == "oom" or any(
         row.get("resource_failure") or row.get("rss_limit_exceeded") for row in backends
     ):
-        return "resources"
+        return RESOURCES
     if any(row.get("build_failed") for row in backends):
         return "build"
     if isinstance(tag, str):
