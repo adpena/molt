@@ -11,6 +11,18 @@
           }
         ]
       }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Agent|SendMessage",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -f \"${CLAUDE_PROJECT_DIR}/tools/hooks/run.sh\" ] || { echo \"molt hook order_records did not run: no tools/hooks/run.sh in ${CLAUDE_PROJECT_DIR}\" >&2; exit 1; }; sh \"${CLAUDE_PROJECT_DIR}/tools/hooks/run.sh\" order_records",
+            "timeout": 30
+          }
+        ]
+      }
     ]
   },
   "permissions": {
