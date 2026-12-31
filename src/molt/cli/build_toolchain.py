@@ -10,6 +10,7 @@ holds the command that the compiler calls with the entries its program reaches.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -51,6 +52,7 @@ from molt.cli.config_resolution import (
 from molt.cli.module_registry import RUNTIME_BUILTIN_MODULES
 from molt.cli.module_resolution import _runtime_owned_module_roots, _stdlib_root_path
 from molt.cli.native_link_command import _build_native_link_plan
+from molt.cli.native_link_tool_identity import native_link_tool_facts
 from molt.cli.native_main_stub import _render_native_main_stub
 from molt.cli.output import fail
 from molt.cli.runtime_build import _initialize_runtime_artifact_state
@@ -61,6 +63,7 @@ from molt.cli.runtime_features import profile_link_features
 from molt.cli.rust_cpu_policy import resolve_rust_cpu_policy
 from molt.compilation_target import native_target_spec, target_name
 from molt.compiler_distribution import installed_compiler
+from molt.exact_json import canonical_json_sha256
 from molt.file_publication import atomic_write_bytes
 from molt.native_target import NativeArtifactKind, NativeTargetSpec
 from molt.source_root import compiler_source_root
@@ -316,7 +319,7 @@ def write_build_toolchain(
         "sha256": binding.callable_symbols.sha256,
     }
 
-    for output, stub_path in written:
+    for (output, stub_path), stub in zip(written, stubs, strict=True):
         program = output.with_name(output.name + ".program")
         program_object = output.with_name(output.name + ".program.o")
         try:
@@ -335,14 +338,25 @@ def write_build_toolchain(
             )
             linker = Path(shutil.which(plan.command[0]) or plan.command[0])
             linker_content = executable_content_identity(linker, label="build linker")
+            tools = native_link_tool_facts(plan)
         except (OSError, RuntimeError, ValueError) as exc:
             return fail(str(exc), False, command=_COMMAND)
         command = [str(part) for part in plan.command]
+        # The same command by content: a path of this receipt selects nothing.
+        content = {
+            str(program_object): "object",
+            str(program): "executable",
+            str(stub_path): hashlib.sha256(stub).hexdigest(),
+            str(binding.runtime_lib): binding.archive.sha256,
+        }
+        linked = [content.get(part, part) for part in command[1:]]
         for sidecar in plan.sidecars:
             # The planned names are fixed, and two receipts can share a directory.
             path = output.with_name(f"{output.name}.{sidecar.role}")
             atomic_write_bytes(path, sidecar.content)
             command[sidecar.command_index] = f"{sidecar.operand_prefix}{path}"
+            digest = hashlib.sha256(sidecar.content).hexdigest()
+            linked[sidecar.command_index - 1] = f"{sidecar.operand_prefix}{digest}"
         for place in (program_object, program):
             if str(place) not in command:
                 return fail(
@@ -354,6 +368,9 @@ def write_build_toolchain(
                 "command": command,
                 "object": str(program_object),
                 "executable": str(program),
+                "sha256": canonical_json_sha256(
+                    [linked, [[tool["role"], tool["sha256"]] for tool in tools]]
+                ),
             },
             "least_profiles": least_profiles,
             "identity": {

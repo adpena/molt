@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
+use molt_ir::content_digest::{CompilationCacheKey, bytes_to_lower_hex};
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -167,6 +168,10 @@ struct Link {
     command: Vec<String>,
     object: String,
     executable: String,
+    /// The link without the object of a build: the arguments, with the content
+    /// of the stub, the sidecars and the runtime in the place of their paths,
+    /// and the content of each tool.
+    sha256: String,
 }
 
 /// What the receipt step observed of a file, by the names that the readers of
@@ -243,6 +248,9 @@ enum BuildReply {
     Built {
         image: Box<ImageReport>,
         toolchain: Box<ToolchainIdentity>,
+        /// The link that made the executable, if the request asked for one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        link_fingerprint_sha256: Option<String>,
     },
     Refused {
         refusals: Vec<BuildRefusal>,
@@ -381,6 +389,10 @@ fn build(
         .and_then(|()| Staged::publish(rows, program));
     match published {
         Ok(()) => Ok(BuildReply::Built {
+            link_fingerprint_sha256: image
+                .object
+                .as_ref()
+                .map(|object| link.fingerprint(&object.sha256)),
             image,
             toolchain: Box::new(ToolchainIdentity {
                 compiler: toolchain.identity.clone(),
@@ -580,6 +592,14 @@ impl<'a> Staged<'a> {
 }
 
 impl Link {
+    /// Every input of one link, by content.
+    fn fingerprint(&self, object_sha256: &str) -> String {
+        let mut key = CompilationCacheKey::new(b"molt-program-link-v1");
+        key.field(b"link", self.sha256.as_bytes());
+        key.field(b"object", object_sha256.as_bytes());
+        bytes_to_lower_hex(&key.finish_bytes())
+    }
+
     fn run(&self, program: &Staged<'_>) -> io::Result<()> {
         let object = program.object();
         let mut arguments = self.command.iter().map(|argument| {

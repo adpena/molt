@@ -975,6 +975,13 @@ pub(in crate::backend_process) struct Report {
     /// Actual object producer. Rows and failed admission have no producer.
     #[serde(skip_serializing_if = "Option::is_none")]
     codegen: Option<crate::backend_process::origin::CodegenOrigin>,
+    /// The program that the object holds. A restored object keeps the facts of
+    /// the compile that made it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    late_tir: Option<crate::backend_process::origin::LateTirOrigin>,
+    /// The object that the link reads.
+    #[serde(skip)]
+    pub(in crate::backend_process) object: Option<crate::backend_process::input::ContentIdentity>,
     /// The memory of this process at the end of each stage.
     memory: Vec<Memory>,
     open_import_sites: usize,
@@ -1284,6 +1291,10 @@ fn publish(
             }
         };
         report.codegen = Some(artifact.codegen);
+        report.late_tir = Some(crate::backend_process::origin::LateTirOrigin(
+            artifact.late_tir,
+        ));
+        report.object = Some(artifact.output);
         staged.push((file, path));
     }
     if let Err(cause) = search.unchanged() {
