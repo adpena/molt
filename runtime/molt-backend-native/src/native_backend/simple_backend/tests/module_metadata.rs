@@ -117,6 +117,37 @@ fn frozen_provider_linkage_leaves_local_carrier_analysis_unforced() {
 }
 
 #[test]
+fn a_declaration_without_carriers_has_the_abi_of_its_provider() {
+    let id = molt_ir::FunctionId::from_index(0);
+    let rows = |function: FunctionIR| {
+        NativeFinalFunctions::from_codegen_fixtures(SimpleIR {
+            functions: vec![function],
+            profile: None,
+        })
+    };
+    let initializer = FunctionIR {
+        name: "pyinit.linked".into(),
+        return_abi: molt_ir::FunctionReturnAbi::Void,
+        execution_context: molt_ir::ExecutionContextPolicy::Local,
+        ops: vec![OpIR::new(OpKind::RetVoid)],
+        ..FunctionIR::default()
+    };
+    let declaration = initializer.extern_declaration().unwrap();
+    let returns_value = FunctionIR {
+        return_abi: molt_ir::FunctionReturnAbi::Value,
+        ..declaration.clone()
+    };
+    let program = rows(declaration);
+    assert_eq!(
+        program.linkage(id, None),
+        rows(initializer).linkage(id, None)
+    );
+    // The provider chooses the carrier of a result, so no ABI is guessed.
+    use molt_ir::linkage_abi::NativeFunctionLinkageAbi;
+    assert!(NativeFunctionLinkageAbi::of_declaration(&returns_value).is_none());
+}
+
+#[test]
 fn object_context_closes_indirect_callable_task_and_partition_dependencies() {
     let function = FunctionIR {
         name: "caller".into(),
