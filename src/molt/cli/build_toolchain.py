@@ -4,7 +4,11 @@
 an SDK, a runtime and a link command, and none of them depends on the program.
 This resident step provides them and writes one receipt. It compiles no program.
 
-With the ``auto`` profile the program chooses the runtime. The first receipt then
+The build profile (``dev`` or ``release``) selects the code generator, the runtime
+and the link together. It is a fact of the receipt, so nothing after this step
+selects one of them again.
+
+With the ``auto`` stdlib profile the program chooses the runtime. The first receipt then
 holds the command that the compiler calls with the entries its program reaches.
 """
 
@@ -33,6 +37,7 @@ from molt.capability_manifest import (
 )
 from molt.capability_policy import parse_capability_input
 from molt.cli import backend_compile as _backend_compile
+from molt.cli.build_request import BuildProfile
 from molt.cli.build_inputs import (
     _resolve_backend_compiler_profile,
     _target_sys_platform,
@@ -197,6 +202,7 @@ def _least_profiles(target: NativeTargetSpec) -> dict[str, RuntimeStdlibProfile]
 def write_build_toolchain(
     *,
     outputs: Sequence[Path],
+    build_profile: BuildProfile,
     stdlib_profile: StdlibProfile,
     capabilities: Sequence[str] | None,
     main_stub: Path | None,
@@ -220,10 +226,10 @@ def write_build_toolchain(
         )
     molt_root = compiler_source_root()
     target, codegen_backend, error = _select_codegen_backend(
-        "native", "auto", build_profile="dev"
+        "native", "auto", build_profile=build_profile
     )
     _, backend_cargo_profile, backend_error = _resolve_backend_compiler_profile()
-    runtime_cargo_profile, runtime_error = _resolve_cargo_profile_name("dev")
+    runtime_cargo_profile, runtime_error = _resolve_cargo_profile_name(build_profile)
     cargo_timeout, timeout_error = _resolve_timeout_env("MOLT_CARGO_TIMEOUT")
     error = error or backend_error or runtime_error or timeout_error
     if error is not None:
@@ -289,7 +295,7 @@ def write_build_toolchain(
             "selected_profiles": {
                 "backend": "llvm" if codegen_backend == "llvm" else target_name(target),
                 "target": target_name(target),
-                "guest_profile": "dev",
+                "guest_profile": build_profile,
                 "compiler_profile": backend_cargo_profile,
                 "runtime_profile": runtime_cargo_profile,
             },
@@ -311,7 +317,14 @@ def write_build_toolchain(
         # The compiler adds the profile that a program needs. The stub holds the
         # capabilities, whose text can name a file that no longer exists.
         for output, stub_path in written:
-            provide = [*_build_driver(), _COMMAND, "--main-stub", str(stub_path)]
+            provide = [
+                *_build_driver(),
+                _COMMAND,
+                "--build-profile",
+                build_profile,
+                "--main-stub",
+                str(stub_path),
+            ]
             _write_receipt(published, output, receipt, {"provide": provide})
         return _record(recording, written[0][0], published)
 
@@ -357,7 +370,7 @@ def write_build_toolchain(
                 output_binary=program,
                 target=spec,
                 sysroot_path=None,
-                profile="dev",
+                profile=build_profile,
                 runtime_build_identity=binding.build_identity,
                 runtime_codegen_binding=binding,
             )

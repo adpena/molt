@@ -181,6 +181,11 @@ fn a_config_key_that_no_build_reads_is_refused() {
         ),
         (
             "pyproject.toml",
+            format!("{build}build_profile = 'dev'\nprofile = 'dev'\n"),
+            &[("profile", "repeated")],
+        ),
+        (
+            "pyproject.toml",
             format!("{build}python-version = '3.11'\n"),
             &[("python-version", "python")],
         ),

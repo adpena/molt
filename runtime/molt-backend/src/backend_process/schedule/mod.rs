@@ -21,6 +21,7 @@ use std::time::Instant;
 
 use molt_build_record::report;
 use molt_build_record::writer::{Product, Reads, RecordName, generation};
+use molt_ir::backend_environment::BackendEnv;
 use molt_ir::content_digest::{CompilationCacheKey, bytes_to_lower_hex};
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -54,6 +55,8 @@ struct BuildRequest {
     external_packages: Vec<String>,
     /// The Python that the caller asked for, if it did.
     python_version: Option<String>,
+    /// The caller took the receipt of this profile. Another one is refused.
+    build_profile: Option<BuildProfile>,
     /// Without one, the project's config or else the receipt names it.
     stdlib_profile: Option<StdlibProfile>,
     /// The directory in which a build keeps what a later one can reuse.
@@ -147,6 +150,35 @@ struct Output {
     executable: Option<PathBuf>,
     /// The complete addressed rows, for the reference judge.
     rows: Option<PathBuf>,
+}
+
+/// How a program is made. The receipt step selects the code generator, the
+/// runtime and the link from it, so a receipt has one.
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum BuildProfile {
+    Dev,
+    Release,
+}
+
+/// The code generator of a receipt.
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CodeGenerator {
+    /// Cranelift.
+    Native,
+    Llvm,
+}
+
+impl CodeGenerator {
+    /// The setting that the emitter reads.
+    fn setting(self) -> (BackendEnv, String) {
+        let name = match self {
+            Self::Native => "cranelift",
+            Self::Llvm => "llvm",
+        };
+        (BackendEnv::MOLT_BACKEND, name.to_owned())
+    }
 }
 
 /// In the order of the ladder: a larger profile has each entry of a smaller one.
@@ -296,9 +328,9 @@ struct ExecutableContent {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct SelectedProfiles {
-    backend: String,
+    backend: CodeGenerator,
     target: String,
-    guest_profile: String,
+    guest_profile: BuildProfile,
     compiler_profile: String,
     runtime_profile: String,
 }
@@ -394,6 +426,12 @@ enum BuildRefusal {
     Profile {
         requested: StdlibProfile,
         receipt: StdlibProfile,
+    },
+    /// The request or the config asks for a build profile that is not the
+    /// receipt's. The caller has to take the receipt of that one.
+    BuildProfile {
+        requested: BuildProfile,
+        receipt: BuildProfile,
     },
     /// Neither the request nor the project's config names an entry.
     NoEntry,
@@ -558,7 +596,7 @@ fn build(
     let roots = sources::roots(request, &settings, &mut inputs);
     inputs
         .refusals
-        .extend(toolchain.conflict(settings.stdlib_profile));
+        .extend(toolchain.conflicts(settings.build_profile, settings.stdlib_profile));
     let rows = Staged::admit(request.output.rows.as_deref(), &mut inputs)?;
     let program = Staged::admit(request.output.executable.as_deref(), &mut inputs)?;
     let Inputs {
@@ -707,12 +745,23 @@ fn write_record(
 }
 
 impl Toolchain {
-    /// A receipt with a runtime serves only the profile of that runtime.
-    fn conflict(&self, profile: Option<StdlibProfile>) -> Option<BuildRefusal> {
+    /// A receipt serves one build profile. One with a runtime also serves only
+    /// the stdlib profile of that runtime.
+    fn conflicts(
+        &self,
+        build: Option<BuildProfile>,
+        stdlib: Option<StdlibProfile>,
+    ) -> impl Iterator<Item = BuildRefusal> {
+        let receipt = self.identity.selected_profiles.guest_profile;
+        let build = build
+            .filter(|requested| *requested != receipt)
+            .map(|requested| BuildRefusal::BuildProfile { requested, receipt });
         let receipt = self.stdlib_profile;
-        let requested = profile.filter(|profile| *profile != receipt)?;
-        matches!(self.runtime, RuntimeStep::Product(_))
-            .then_some(BuildRefusal::Profile { requested, receipt })
+        let stdlib = stdlib
+            .filter(|requested| *requested != receipt)
+            .filter(|_| matches!(self.runtime, RuntimeStep::Product(_)))
+            .map(|requested| BuildRefusal::Profile { requested, receipt });
+        build.into_iter().chain(stdlib)
     }
 
     /// Bind the runtime that the build has before its image: that of
@@ -724,6 +773,9 @@ impl Toolchain {
         profile: Option<StdlibProfile>,
         resources: &mut BackendResources,
     ) -> io::Result<Option<Self>> {
+        // The receipt selects the code generator, and no caller's environment.
+        let generator = self.identity.selected_profiles.backend.setting();
+        resources.environment = Arc::new(resources.environment.with([generator]));
         let profile = profile.unwrap_or(self.stdlib_profile);
         let provided = match &self.runtime {
             RuntimeStep::Product(_) => None,

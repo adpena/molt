@@ -232,17 +232,24 @@ impl BackendEnvironment {
         self.values.insert(key, value);
     }
 
-    /// The same settings with the runtime that a build chose for its program.
-    /// No observation of the first environment stays.
-    pub fn with_runtime(&self, callable_symbols: String, sha256: String) -> Self {
-        let mut chosen = Self {
-            values: self.values.clone(),
+    /// The same settings with those that a build chose. No observation of the
+    /// first environment stays.
+    pub fn with(&self, chosen: impl IntoIterator<Item = (BackendEnv, String)>) -> Self {
+        let mut values = self.values.clone();
+        values.extend(chosen);
+        Self {
+            values,
             transport: self.transport,
             ..Self::default()
-        };
-        chosen.bind(BackendEnv::MOLT_RUNTIME_CALLABLE_SYMBOLS, callable_symbols);
-        chosen.bind(BackendEnv::MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256, sha256);
-        chosen
+        }
+    }
+
+    /// The settings with the runtime that a build chose for its program.
+    pub fn with_runtime(&self, callable_symbols: String, sha256: String) -> Self {
+        self.with([
+            (BackendEnv::MOLT_RUNTIME_CALLABLE_SYMBOLS, callable_symbols),
+            (BackendEnv::MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256, sha256),
+        ])
     }
 
     /// Repeat the same standalone invocation with fresh observations. A callable
