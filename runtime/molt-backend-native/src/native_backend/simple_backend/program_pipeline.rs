@@ -50,8 +50,10 @@ impl SimpleBackend {
         sources: NativeSourceInputs<'_>,
         backend: NativeCodegenBackend,
         owns_cell_layout: bool,
+        phases: &mut crate::EmitPhases,
         mark: &mut impl FnMut(&str, usize),
     ) -> (NativeFinalFunctions, molt_tir::tir::PassSet, String) {
+        use crate::tir::function::ModuleReach;
         use crate::tir::pipeline_cache::{
             TirOwnedModulePipelineMode, TirOwnedModulePipelineOptions, TirPipelineCacheFlavor,
             TirPipelineRunOptions, run_cached_addressed_native_archive_tir_pipeline,
@@ -93,6 +95,8 @@ impl SimpleBackend {
             progress_prefix: Some(progress),
             resource_plan: tir_optimization_resource_plan(&self.environment),
         };
+        phases.functions = ir.functions.iter().filter(|row| !row.is_extern).count();
+        let started = std::time::Instant::now();
         let run = if application_archive {
             run_cached_addressed_native_archive_tir_pipeline(
                 &ir.functions,
@@ -125,6 +129,7 @@ impl SimpleBackend {
                     .is_some()
             })
         });
+        phases.function_passes = started.elapsed();
         mark("cached TIR pipeline", ir.functions.len());
 
         // Source partitioning is complete before the lift. Both native
@@ -132,7 +137,7 @@ impl SimpleBackend {
         for source in ir.functions.iter_mut().filter(|source| !source.is_extern) {
             source.ops = Vec::new();
         }
-        let non_inlinable = if backend.uses_llvm() || self.skip_shared_stdlib_partition {
+        let non_inlinable = if self.skip_shared_stdlib_partition {
             HashSet::default()
         } else {
             shared_stdlib_external_symbols(&self.environment, ir)
@@ -141,6 +146,7 @@ impl SimpleBackend {
         };
         mark("retire source operations", ir.functions.len());
         let signatures = molt_ir::linkage_abi::document_signatures(&ir.functions);
+        let started = std::time::Instant::now();
         let typed = run_owned_module_pipeline_from_cached_tir(
             &ir.functions,
             &mut cached,
@@ -148,15 +154,22 @@ impl SimpleBackend {
                 module_name,
                 non_inlinable: &non_inlinable,
                 missing_tir_context: "final TIR preparation",
-                mode: if self.program_scope == NativeProgramScope::ObjectConstituent {
-                    TirOwnedModulePipelineMode::ObjectConstituent
-                } else {
-                    TirOwnedModulePipelineMode::ModulePhase
+                mode: match self.program_scope {
+                    NativeProgramScope::ObjectConstituent => {
+                        TirOwnedModulePipelineMode::ObjectConstituent
+                    }
+                    NativeProgramScope::LibraryModule => {
+                        TirOwnedModulePipelineMode::ModulePhase(ModuleReach::Open)
+                    }
+                    NativeProgramScope::WholeProgram | NativeProgramScope::ApplicationArchive => {
+                        TirOwnedModulePipelineMode::ModulePhase(ModuleReach::Program)
+                    }
                 },
                 linkage: Some(&signatures),
                 cell_registry: self.mutable_cell_layout(owns_cell_layout),
             },
         );
+        phases.module_passes = started.elapsed();
         mark("module pipeline", ir.functions.len());
         typed.append_clone_rows(&mut ir.functions);
         let mut finalized = NativeFinalFunctions::from_final_tir_with_archive_bodies(
@@ -180,8 +193,7 @@ impl SimpleBackend {
         owns_cell_layout: bool,
         timing: bool,
         compile_start: &std::time::Instant,
-    ) -> Result<NativeCodegenProgram, molt_ir::function_table::FunctionReferenceError> {
-        let use_llvm = backend.uses_llvm();
+    ) -> Result<NativeCodegenProgram, crate::NativeApplicationError> {
         assert!(
             source_facts.is_none()
                 || (self.program_scope == NativeProgramScope::ApplicationArchive
@@ -272,7 +284,7 @@ impl SimpleBackend {
         // Inlining may erase a descriptor's publisher or move a lookup into
         // another body. Capture app resolver and embedded GPU identities on
         // the reachable source graph, where their transport is authoritative.
-        let native_manifest = (!use_llvm).then(|| {
+        let app_callable_manifest = {
             let manifest = self.take_app_callable_manifest(ir);
             let ids = molt_ir::function_table::function_ids_by_symbol(&ir.functions);
             let mut bind = |symbol: &str| {
@@ -290,7 +302,7 @@ impl SimpleBackend {
                 }
             }
             manifest
-        });
+        };
         // Capture task/closure custody from the unsplit body exactly once.
         // The first TIR lift must see bounded bodies, including the LLVM lane.
         mark("callable metadata", ir.functions.len());
@@ -342,23 +354,8 @@ impl SimpleBackend {
         detect_gpu_kernels(&ir.functions);
         dump_raw_ir_if_requested(&self.environment, &ir.functions);
 
-        // LLVM consumes the shared image's external declarations before its
-        // target-specific module phase. Cranelift retains those bodies for
-        // type flow until its terminal rows have been assembled.
-        if use_llvm && self.program_scope == NativeProgramScope::WholeProgram {
-            let map =
-                eliminate_dead_functions_with_roots(&self.environment, ir, &module_registry_roots);
-            module_registry_roots = module_registry_roots
-                .iter()
-                .filter_map(|id| map[id.index()])
-                .collect();
-        }
         let emit_resolver_here = self.emit_app_callable_resolver;
-        let app_callable_manifest =
-            native_manifest.unwrap_or_else(|| self.take_app_callable_manifest(ir));
-        if use_llvm && !self.skip_shared_stdlib_partition {
-            externalize_shared_stdlib_partition(&self.environment, ir, &module_registry_roots)?;
-        }
+        let mut phases = crate::EmitPhases::default();
         let (mut final_functions, passes_fired, target_contract) = self.prepare_final_tir(
             ir,
             NativeSourceInputs {
@@ -368,14 +365,16 @@ impl SimpleBackend {
             },
             backend,
             owns_cell_layout,
+            &mut phases,
             &mut mark,
         );
-        if !use_llvm && self.program_scope == NativeProgramScope::WholeProgram {
+        if self.program_scope == NativeProgramScope::WholeProgram {
             final_functions.retain_reachable(&self.environment, &module_registry_roots);
         }
         mark("final functions", final_functions.ir().functions.len());
         dump_rewritten_tir_if_requested(&self.environment, final_functions.bodies());
-        if !use_llvm && !self.skip_shared_stdlib_partition {
+        // The bodies of the shared image stay for type flow until here.
+        if !self.skip_shared_stdlib_partition {
             final_functions.externalize_partition(
                 &self.environment,
                 self.program_scope != NativeProgramScope::WholeProgram,
@@ -383,8 +382,22 @@ impl SimpleBackend {
             );
         }
         mark("manifest and partition", 0);
+        let started = std::time::Instant::now();
+        let mut output = std::mem::take(&mut self.final_program);
+        let digest = final_functions
+            .write_final_program(
+                molt_ir::tir::final_program::ProgramFacts {
+                    target_plan: &target_contract,
+                    module_registry: self.module_registry.as_ref(),
+                    code_slots: self.code_slots.as_ref(),
+                    library: output.library.as_ref(),
+                },
+                (output.sink.as_mut()).map(|file| file as &mut dyn std::io::Write),
+            )
+            .map_err(crate::NativeApplicationError::FinalProgram)?;
+        phases.final_tir = started.elapsed();
         let late_tir = Some(crate::tir::pipeline_cache::LateTirFacts {
-            digest: final_functions.late_tir_digest(self.late_tir_context(&target_contract)),
+            digest,
             passes_fired,
         });
         mark("late TIR digest", final_functions.ir().functions.len());
@@ -398,34 +411,8 @@ impl SimpleBackend {
             app_callable_manifest,
             final_functions,
             late_tir,
+            phases: Some(phases),
         })
-    }
-
-    /// The program facts the late-TIR digest binds outside the bodies: the
-    /// target plan, the module registry (initialization order and slot
-    /// tables) and the program-slot bindings. Runtime-function identity is in
-    /// the bodies as typed ids; the runtime ABI revision is a link input.
-    fn late_tir_context(
-        &self,
-        target_contract: &str,
-    ) -> molt_ir::content_digest::CompilationCacheKey {
-        let mut context = molt_ir::content_digest::CompilationCacheKey::new(b"molt-late-tir-v1");
-        context.field(b"target-plan", target_contract.as_bytes());
-        for (label, facts) in [
-            (
-                &b"module-registry"[..],
-                self.module_registry.as_ref().map(serde_json::to_vec),
-            ),
-            (
-                &b"code-slots"[..],
-                self.code_slots.as_ref().map(serde_json::to_vec),
-            ),
-        ] {
-            if let Some(facts) = facts {
-                context.field(label, &facts.expect("serializable program facts"));
-            }
-        }
-        context
     }
 }
 

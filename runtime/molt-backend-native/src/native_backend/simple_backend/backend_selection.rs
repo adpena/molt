@@ -5,19 +5,6 @@ pub(in crate::native_backend::simple_backend) enum NativeCodegenBackend {
     Llvm,
 }
 
-impl NativeCodegenBackend {
-    pub(in crate::native_backend::simple_backend) const fn uses_llvm(self) -> bool {
-        #[cfg(feature = "llvm")]
-        {
-            matches!(self, Self::Llvm)
-        }
-        #[cfg(not(feature = "llvm"))]
-        {
-            false
-        }
-    }
-}
-
 /// Resolve the requested native code generator against compiled capabilities.
 ///
 /// Backend selection and feature admission are one transaction: callers never

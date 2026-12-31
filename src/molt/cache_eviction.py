@@ -32,6 +32,7 @@ from molt.default_paths import (
     RETIRED_LOCK_MIN_IDLE_S,
     hot_state,
     build_artifacts_entry,
+    COMPILED_LIBRARY_CACHE_DIRECTORY,
     CACHE_MAINTENANCE_INTERVAL_SECONDS as AUTOMATIC_PRUNE_INTERVAL_SECONDS,
     NATIVE_STDLIB_ARCHIVE_CACHE_DIRECTORY,
     NATIVE_STDLIB_OBJECT_CACHE_DIRECTORY,
@@ -137,6 +138,8 @@ def _hot_volume_free(root: Path) -> int:
 
 _HEX2 = re.compile(r"[0-9a-f]{2}")
 _HEX64 = re.compile(r"[0-9a-f]{64}")
+# A compiled library, or the stage of one.
+_COMPILED_LIBRARY = re.compile(r"[0-9a-f]{64}-[0-9a-f]{64}|\.library-\w+")
 _PY3_MINOR = re.compile(r"py3[0-9]{2}")
 # A syntax facts record: its text key, then whether it names a package and
 # the digest of its package and native support selection.
@@ -407,6 +410,19 @@ def _collect_entries(
             for leaf in _children(child):
                 if leaf.suffix == ".json" and leaf.is_file() and not leaf.is_symlink():
                     append(leaf)
+            continue
+        if child.name == COMPILED_LIBRARY_CACHE_DIRECTORY and _is_direct_directory(
+            child
+        ):
+            # No step changes a library that is there, so it needs no lock. Each
+            # build that links one refreshes its time.
+            from molt.cli.generation_store import GENERATION_STORE_IDLE_SECONDS
+
+            for library in _children(child):
+                if _COMPILED_LIBRARY.fullmatch(library.name) and _is_direct_directory(
+                    library
+                ):
+                    append(library, minimum_idle_seconds=GENERATION_STORE_IDLE_SECONDS)
             continue
         if child.name == RUNTIME_WASM_CACHE_DIRECTORY and _is_direct_directory(child):
             from molt.cli.generation_store import GENERATION_STORE_IDLE_SECONDS

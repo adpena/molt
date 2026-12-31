@@ -1429,6 +1429,7 @@ def test_native_identity_flags_are_driver_ready(
 
 
 _AT_LINK = native_link_plan.NativeSymbolStrip.AT_LINK
+_DEBUG_AT_LINK = native_link_plan.NativeSymbolStrip.DEBUG_AT_LINK
 _AFTER_LINK = native_link_plan.NativeSymbolStrip.AFTER_LINK
 _NO_STRIP = native_link_plan.NativeSymbolStrip.NONE
 
@@ -1444,7 +1445,8 @@ _NO_STRIP = native_link_plan.NativeSymbolStrip.NONE
         ("linux", ("clang", "-fuse-ld=mold"), "release", False, False, _AT_LINK),
         ("linux", ("zig", "cc"), "release", False, False, _AT_LINK),
         ("linux", ("clang",), "release", False, True, _NO_STRIP),
-        ("darwin", ("clang",), "dev", False, False, _NO_STRIP),
+        ("darwin", ("clang",), "dev", False, False, _DEBUG_AT_LINK),
+        ("linux", ("clang",), "dev", True, False, _NO_STRIP),
         ("darwin", ("clang",), "release", True, False, _NO_STRIP),
         ("win32", ("clang-cl",), "release", False, False, _NO_STRIP),
     ],

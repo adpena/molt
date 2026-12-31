@@ -173,10 +173,10 @@ fn image_admits_sources_without_graph_revisions() {
                 search.load("late", Use::Import(app.id)),
                 Load::Absent
             ));
-            search.unchanged()?;
+            search.unchanged(None)?;
             fs::write(cwd.join("late.py"), "pass\n").unwrap();
             assert_eq!(
-                search.unchanged().unwrap_err(),
+                search.unchanged(None).unwrap_err(),
                 "filesystem provider changed during build: late"
             );
             Ok(())
@@ -185,6 +185,176 @@ fn image_admits_sources_without_graph_revisions() {
     .unwrap();
     assert_eq!(session.revisions.parses, 2);
     assert!(session.revisions.slots.is_empty());
+}
+
+/// A host path in a library module gives each checkout its own library.
+#[test]
+fn a_toolchain_module_reports_one_path_in_each_checkout() {
+    for checkout in ["/work/a", "/work/b"] {
+        let package = Path::new(checkout).join("src/molt");
+        let (stdlib, lib) = (package.join("stdlib"), Path::new(checkout).join("Lib"));
+        let paths = |package| ToolchainPaths {
+            stdlib: Some(&stdlib),
+            upstream: Some(&lib),
+            package: Some(package),
+        };
+        let logical = |path: PathBuf| paths("molt").logical(&path);
+        let reported = |path: &str| Some(PathBuf::from(path));
+        assert_eq!(
+            logical(lib.join("json/__init__.py")),
+            reported("/__molt__/stdlib/json/__init__.py")
+        );
+        assert_eq!(
+            logical(stdlib.join("_intrinsics.py")),
+            reported("/__molt__/stdlib/_intrinsics.py")
+        );
+        assert_eq!(
+            logical(package.join("gpu/__init__.py")),
+            reported("/__molt__/gpu/__init__.py")
+        );
+        assert_eq!(logical(Path::new(checkout).join("app.py")), None);
+        // The directory above the SDK is the toolchain only by its name.
+        assert_eq!(paths("other").logical(&package.join("app.py")), None);
+    }
+}
+
+/// What an image read, with the record of its toolchain step, is what its own
+/// record holds. Each input that changes the program must then be a miss.
+#[cfg(unix)]
+#[test]
+fn the_record_of_an_image_misses_each_changed_input() {
+    use image::ImageSearch;
+    use molt_build_record::reader::{Verdict, check, stat_token};
+    use molt_build_record::schema_generated::{
+        BuildRecord, MissKind, NO_PATH, PathNode, ProductRow, SCHEMA_DIGEST,
+    };
+    use molt_build_record::writer::{Product, Reads, RecordName};
+    use molt_discovery::flow::solve::{Load, Sources, Use};
+
+    let scratch = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(scratch.path()).unwrap();
+    let cwd = root.join("project");
+    fs::create_dir(&cwd).unwrap();
+    let (entry, dep) = (cwd.join("app.py"), cwd.join("dep.py"));
+    fs::write(&entry, "import dep\n").unwrap();
+    fs::write(&dep, "value = 1\n").unwrap();
+
+    // The step published a compiler.
+    let compiler = root.join("compiler");
+    fs::write(&compiler, "old").unwrap();
+    let mut paths: Vec<PathNode> = Vec::new();
+    for name in compiler.to_str().unwrap().split('/') {
+        paths.push(PathNode {
+            parent: paths.len().checked_sub(1).map_or(NO_PATH, |at| at as u32),
+            name: name.as_bytes().to_vec().into(),
+        });
+    }
+    let step = RecordName {
+        record_path: root.join("step.record"),
+        key: [1; 32],
+    };
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos() as i64;
+    let (output, output_token) = (paths.len() as u32 - 1, stat_token(&compiler).unwrap());
+    let published = BuildRecord {
+        schema_digest: SCHEMA_DIGEST.into(),
+        key: step.key.into(),
+        paths,
+        output,
+        output_token: output_token.clone(),
+        consumer: output,
+        products: vec![ProductRow {
+            path: output,
+            token: output_token,
+        }],
+        files: Vec::new(),
+        directories: Vec::new(),
+        probes: Vec::new(),
+        listings: Vec::new(),
+        use_stamp: None,
+        maintained_at_ns: now,
+        result_json: None,
+        warnings: Vec::new(),
+        late_tir: None,
+    };
+    fs::write(&step.record_path, rmp_serde::to_vec(&published).unwrap()).unwrap();
+
+    let mut plan = SearchPlan::new(vec![cwd.clone()]);
+    plan.find_extensions(vec![".abi3.so".into(), ".so".into()]);
+    let target = TargetMinor::Py315;
+    let mut resolver = FilesystemResolver::new(&cwd, target).unwrap();
+    let mut reads = Reads::default();
+    with_sources(
+        &mut OwnerSession::default(),
+        &mut resolver,
+        DiscoveryRequest {
+            plan: &plan,
+            entries: vec![DiscoveryEntry::File(entry.clone())],
+            support: SupportRoots::default(),
+            target,
+            platform: None,
+            prior: None,
+            fixed: &BTreeMap::new(),
+            admission: &SourceAdmissionPolicy::default(),
+            sdk_sources: SdkSources::Checkout(None),
+            plan_lowering: true,
+            diagnostic_authority: [0; 32],
+        },
+        |name, _, _| Ok(Some(unsealed(name))),
+        |_| panic!("valid sources"),
+        |mut search: SourceSearch<'_, _, image::ImageInput>, roots| {
+            let Load::Source(app) = search.load(&roots.entry_names[0], Use::Root) else {
+                panic!("missing entry");
+            };
+            for name in ["dep", "late"] {
+                search.load(name, Use::Import(app.id));
+            }
+            search.unchanged(Some(&mut reads))?;
+            Ok(())
+        },
+    )
+    .unwrap();
+    reads.step(Some(step));
+
+    let program = root.join("program");
+    fs::write(&program, "program").unwrap();
+    let product = Product::new(program.clone(), stat_token(&program));
+    let (record, key) = (root.join("record"), [2; 32]);
+    let report = molt_build_record::report::built(Some(&program), None, &[], &()).unwrap();
+    let warnings = ["app.py:1: a warning".to_owned()];
+    let held = reads.encode(&key, &cwd, &[product], Some(report), &warnings);
+    let held = held.unwrap();
+    fs::write(&record, held).unwrap();
+    let miss = || match check(&record, &key, &cwd) {
+        Verdict::Hit(hit) => {
+            assert_eq!(hit.consumer, program);
+            assert!(hit.result_json.is_some());
+            assert_eq!(hit.warnings, warnings);
+            None
+        }
+        Verdict::Miss(miss) => Some((miss.kind, miss.path.unwrap())),
+    };
+    assert_eq!(miss(), None);
+    for (path, held, kind) in [
+        (&dep, Some("value = 1\n"), MissKind::FileChanged),
+        (&entry, Some("import dep\n"), MissKind::FileChanged),
+        (&cwd.join("late.py"), None, MissKind::LookupChanged),
+        (&cwd.join("dep/__init__.py"), None, MissKind::LookupChanged),
+        (&cwd.join("dep.so"), None, MissKind::LookupChanged),
+    ] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "value = 2\n").unwrap();
+        let (found, at) = miss().expect("a changed input");
+        assert_eq!(found, kind, "{}", path.display());
+        assert!(path.starts_with(&at), "{}", at.display());
+        match held {
+            Some(content) => fs::write(path, content).unwrap(),
+            None if path.parent() == Some(&cwd) => fs::remove_file(path).unwrap(),
+            None => fs::remove_dir_all(path.parent().unwrap()).unwrap(),
+        }
+        assert_eq!(miss(), None, "{}", path.display());
+    }
+    fs::write(&compiler, "new").unwrap();
+    assert_eq!(miss(), Some((MissKind::FileChanged, compiler)));
 }
 
 #[test]
@@ -1489,6 +1659,7 @@ fn selected_sdk_package_keeps_one_root_and_validates_only_that_scope() {
     let policy = wire::ProgramSdkSearch {
         stdlib_modules: vec!["sealed".into()],
         extension_modules: vec!["optional".into()],
+        extension_suffixes: Vec::new(),
         toolchain_package: "distribution".into(),
         guest_sources: vec!["distribution.public".into(), "library".into()],
         regression_package: "suite".into(),

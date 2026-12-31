@@ -472,6 +472,7 @@ mod tests {
                 module_registry: backend.module_registry.take(),
                 module_context: None,
                 source_facts: None,
+                final_program: Default::default(),
             };
             let prepared = materialize_native_application_batch_jobs(
                 directory,

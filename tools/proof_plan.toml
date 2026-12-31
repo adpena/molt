@@ -5533,6 +5533,7 @@ globs = [
   "src/molt/cli/build_command.py",
   "src/molt/cli/build_output_layout.py",
   "src/molt/cli/config_resolution.py",
+  "src/molt/cli/command_record.py",
   "src/molt/cli/project_roots.py",
   "tests/build_record_launcher.py",
   "tests/test_build_record.py",
@@ -7624,7 +7625,7 @@ timeout_budget = "shipping"
 cache_domain = "cargo-workspace"
 dependencies = []
 evidence_outputs = ["proof-receipts/evidence/tir-corpus.json"]
-# One retained compiler and judge per shard plus the active build.
+# One retained judge per shard plus the active image build.
 # Account for both in the existing process-tree scheduler (design 25).
 env = { MOLT_DIFF_MEM_PER_JOB_GB = "8", MOLT_DIFF_TIMEOUT = "300", MOLT_DIFF_BUILD_TIMEOUT = "900" }
 argv = ["python", "tests/molt_diff.py", "--compiler-profile", "dev", "--tir-reference", "--tir-scope", "final", "--jobs", "10", "--target", "native", "--build-profile", "dev", "--deadline-s", "8400", "--json-output", "proof-receipts/evidence/tir-corpus.json", "--files-from", "tests/differential/tir_suites.txt"]
@@ -7649,7 +7650,7 @@ timeout_budget = "shipping"
 cache_domain = "cargo-workspace"
 dependencies = []
 evidence_outputs = ["proof-receipts/evidence/tir-sample.json"]
-# One retained compiler and judge per shard plus the active build.
+# One retained judge per shard plus the active image build.
 # Account for both in the existing process-tree scheduler (design 25).
 env = { MOLT_DIFF_MEM_PER_JOB_GB = "8", MOLT_DIFF_TIMEOUT = "300", MOLT_DIFF_BUILD_TIMEOUT = "900" }
 # Reserve the same final item and teardown as the full cell. A 3600 s

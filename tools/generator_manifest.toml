@@ -870,6 +870,7 @@ outputs = [
   "src/molt/_stdlib_members_generated.py",
   "src/molt/_stdlib_reference_pins_generated.py",
   "runtime/molt-backend/src/backend_process/stdlib_members_generated.rs",
+  "runtime/molt-discovery/src/filesystem/frozen_sources_generated.rs",
   "runtime/molt-runtime/src/builtins/stdlib_roots_generated.rs",
 ]
 source = "config/cpython_stdlib_members.json + config/cpython_stdlib_snapshot.json + src/molt/stdlib + tools/gen_stdlib_module_union.py + tools/generator_io.py"
@@ -1194,6 +1195,7 @@ outputs = [
   "docs/environment-variables.generated.md",
   "runtime/molt-runtime/src/runtime_flags_generated.rs",
   "runtime/molt-host-process/src/host_process_environment_generated.rs",
+  "runtime/molt-build-record/src/environment_generated.rs",
   "runtime/molt-launcher/src/selection_generated.rs",
 ]
 source = "src/molt/environment_registry.toml + src/molt/environment_registry.py + src/molt/dx.py + src/molt/custody_layout.py + src/molt/checkout_state.py + src/molt/disk_capacity.py + src/molt/durable_file_identity.py + src/molt/cli/entrypoint_parser.py + tools/generator_io.py"

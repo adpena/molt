@@ -629,11 +629,11 @@ impl<'a> Evaluator<'a> {
                 fields.release_may_call = false;
                 return results.make(fields);
             }
-            TargetProperty::SysPlatform => self.policy.target_sys_platform.map(str::to_owned),
-            TargetProperty::OsName => self
+            TargetProperty::SysPlatform | TargetProperty::OsName => self
                 .policy
                 .target_sys_platform
-                .map(|platform| if platform == "win32" { "nt" } else { "posix" }.to_owned()),
+                .and_then(|platform| property.text(platform))
+                .map(str::to_owned),
         };
         match value {
             Some(value) => results.scalar(Scalar::Str(value.into()), true),

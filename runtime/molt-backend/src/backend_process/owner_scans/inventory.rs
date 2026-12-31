@@ -1,7 +1,7 @@
 //! Project import evidence from the same held revisions used for source discovery.
 //! A miss asks for the admitted bytes. Package topology stays out of these facts.
 
-use super::super::syntax_facts::{source_key, source_wave};
+use super::super::syntax_facts::{source_key, source_wave, syntax_refusal};
 use super::*;
 use molt_discovery::closed_world::scan::{self, ImportRequestKind, SourceAllExports};
 
@@ -225,7 +225,6 @@ impl OwnerSession {
         {
             return Err("inventory source text does not match its key".into());
         }
-        use molt_discovery::closed_world::program::ProgramSourceRefusal;
         let revision =
             match self
                 .revisions
@@ -235,14 +234,8 @@ impl OwnerSession {
                 Ok(Some((revision, _))) => revision,
                 Ok(None) => return Ok(InventoryInput::Missing),
                 Err(error) => {
-                    let refusal = match error {
-                        ProgramSourceRefusal::Parse(e) => (&e).into(),
-                        ProgramSourceRefusal::SymbolTable(e) => (&e).into(),
-                        ProgramSourceRefusal::Codegen(e) => (&e).into(),
-                        ProgramSourceRefusal::UnknownSupportRoots(_) => {
-                            return Err("unexpected support roots in import inventory".into());
-                        }
-                    };
+                    let refusal = syntax_refusal(&error)
+                        .ok_or("unexpected support roots in import inventory")?;
                     return Ok(InventoryInput::Refused(refusal));
                 }
             };

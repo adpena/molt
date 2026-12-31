@@ -39,6 +39,12 @@ fn document(functions: Vec<FunctionIR>) -> BackendIrDocument {
     }
 }
 
+/// The image route: admit the bodies alone, then bind them as one program.
+fn resolve_compiler_document(document: BackendIrDocument) -> Result<BackendIrDocument, String> {
+    CompilerBodies::admit(document.ir.functions)?
+        .bind(document.module_registry, document.code_slots)
+}
+
 fn three_functions() -> BackendIrDocument {
     document(vec![
         function("molt_main", vec![op(crate::OpKind::RetVoid)]),
@@ -493,6 +499,26 @@ fn a_body_that_fails_its_contract_never_becomes_wire_to_keep() {
         .err()
         .unwrap();
     assert!(error.contains("invalid SimpleIR contract"), "{error}");
+}
+
+#[test]
+fn a_module_bound_alone_imports_the_slots_of_other_modules() {
+    let slot = |module: &str, out: &str| OpIR {
+        s_value: Some(module.to_owned()),
+        out: Some(out.to_owned()),
+        ..op(crate::OpKind::ModuleSlot)
+    };
+    let ops = vec![
+        slot("own", "a"),
+        slot("typing", "b"),
+        op(crate::OpKind::RetVoid),
+    ];
+    let mut bodies = CompilerBodies::admit(vec![function("only", ops)]).unwrap();
+    let imports = bodies.take_module_imports("own");
+    assert_eq!(imports.into_iter().collect::<Vec<_>>(), ["typing"]);
+    // Its own slot stays a claim on the registry that binds it.
+    let error = bodies.bind(None, CodeSlotBindings::default()).unwrap_err();
+    assert!(error.contains("op#0"), "{error}");
 }
 
 #[test]

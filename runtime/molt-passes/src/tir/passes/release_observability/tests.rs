@@ -88,6 +88,12 @@ fn quiet_fields_hold_builtin_scalars_or_quiet_instances() {
     assert!(!quiet(&module, &class_fields, "class:m:Opaque"));
     assert!(!quiet(&module, &class_fields, "class:m:Holder"));
     assert!(!quiet(&module, &class_fields, "class:m:Boxed"));
+    let mut open = module;
+    open.reach = ModuleReach::Open;
+    assert!(
+        !quiet(&open, &class_fields, POINT),
+        "a program that links the module can observe the release"
+    );
 }
 
 #[test]

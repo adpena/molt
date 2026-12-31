@@ -1,11 +1,71 @@
 //! The refusals that the front end and code generation report for one source,
 //! and their wire rows.
-use super::{CodegenRefusal, SourceCapture, bytes_to_lower_hex, wire};
+use super::{CodegenRefusal, ProgramSourceRefusal, SourceCapture, bytes_to_lower_hex, wire};
 
 #[derive(Debug, Eq, PartialEq)]
 pub(in super::super) enum SourceDiagnostic {
     Syntax(SyntaxDiagnostic),
     Codegen(CodegenRefusal),
+    /// The compiler's own parser refused the source. An image has no other
+    /// authority, so its text is not that of CPython.
+    Parser(wire::SyntaxRefusal),
+}
+
+/// What the parser refused, and where.
+pub(super) fn parser_refusal(cause: &ProgramSourceRefusal, text: &str) -> wire::SyntaxRefusal {
+    use molt_discovery::ParseRefusal;
+    use molt_discovery::admission::AdmissionRule;
+    let (range, message) = match cause {
+        ProgramSourceRefusal::Parse(
+            ParseRefusal::Syntax { range, message }
+            | ParseRefusal::UnsupportedForTarget { range, message },
+        ) => (*range, message.as_str()),
+        ProgramSourceRefusal::Parse(ParseRefusal::Rule(refusal)) => (
+            refusal.range,
+            match refusal.rule {
+                AdmissionRule::TryElseWithoutExcept => "a try with an else needs an except clause",
+                AdmissionRule::TypeParamDefaultBefore313 => {
+                    "a type parameter has a default only from Python 3.13"
+                }
+                AdmissionRule::UnknownFutureFeature => "the __future__ feature is not defined",
+                AdmissionRule::LazyFutureImport => "an import from __future__ cannot be lazy",
+                AdmissionRule::UnknownCharacterName => "unknown Unicode character name",
+                AdmissionRule::InvalidFormatSpecifierEscape(message) => message,
+            },
+        ),
+        ProgramSourceRefusal::SymbolTable(error) => return error.into(),
+        ProgramSourceRefusal::Codegen(refusal) => return refusal.into(),
+        ProgramSourceRefusal::UnknownSupportRoots(roots) => {
+            return unlocated_refusal(format!("unknown support roots: {}", roots.join(", ")));
+        }
+    };
+    let place = |offset: usize| {
+        let before = &text[..offset.min(text.len())];
+        let line = before.rfind('\n').map_or(0, |end| end + 1);
+        let count = before.bytes().filter(|byte| *byte == b'\n').count();
+        (count as u32 + 1, (before.len() - line) as u32)
+    };
+    let (lineno, col_offset) = place(range.start().to_usize());
+    let (end_lineno, end_col_offset) = place(range.end().to_usize());
+    wire::SyntaxRefusal {
+        lineno,
+        col_offset,
+        end_lineno,
+        end_col_offset,
+        ..unlocated_refusal(message.to_owned())
+    }
+}
+
+pub(super) fn unlocated_refusal(message: String) -> wire::SyntaxRefusal {
+    wire::SyntaxRefusal {
+        kind: wire::SyntaxRefusalKind::Parse,
+        message,
+        lineno: 0,
+        col_offset: 0,
+        end_lineno: 0,
+        end_col_offset: 0,
+        encoding_error: None,
+    }
 }
 
 /// The driver names a refused generation by its physical file; the path its
@@ -18,6 +78,7 @@ pub(super) fn refused_row(
     let (diagnostic, codegen_refusal) = match diagnostic {
         SourceDiagnostic::Syntax(diagnostic) => (Some(diagnostic.into()), None),
         SourceDiagnostic::Codegen(refusal) => (None, Some(refusal.into())),
+        SourceDiagnostic::Parser(refusal) => (None, Some(refusal.clone())),
     };
     Ok(wire::ProgramRefusedSource {
         module: module.to_owned(),

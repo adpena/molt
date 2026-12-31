@@ -24,6 +24,8 @@ use super::Minors;
 pub enum Phase {
     /// The grammar of one target minor rejects syntax a later minor accepts.
     Grammar,
+    /// `Python/ast_preprocess.c` (3.14+), before the symbol table.
+    Preprocess,
     /// `Python/symtable.c`.
     Symtable,
     /// `Python/codegen.c` (3.13+) / `Python/compile.c` (3.12).
@@ -129,6 +131,7 @@ impl RefusalKind {
             | K::UnparenthesizedExceptTypesBefore314
             | K::TemplateStringBefore314
             | K::ComprehensionUnpackingBefore315 => Phase::Grammar,
+            K::FinallyControlFlow => Phase::Preprocess,
             K::NonlocalAtModuleLevel
             | K::ParameterAndGlobal
             | K::ParameterAndNonlocal
@@ -167,7 +170,6 @@ impl RefusalKind {
             | K::ExceptStarBreak
             | K::ExceptStarContinue
             | K::ExceptStarReturn
-            | K::FinallyControlFlow
             | K::MultipleStarredTargets
             | K::StarredTargetOutsideSequence
             | K::StarredExpressionHere

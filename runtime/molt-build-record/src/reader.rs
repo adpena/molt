@@ -1,7 +1,7 @@
 //! The build-record check: "this invocation's record still holds" (HF-250).
 //!
-//! This is the one implementation of the check (invariant I1). Python writes a
-//! record after an eligible build; the native launcher reads it here before any
+//! This is the one implementation of the check (invariant I1). Python or the
+//! compiler (`writer`) writes a record after a build; the native launcher reads it here before any
 //! Python process starts. A hit needs every row to hold; the lowest changed row
 //! decides the miss, independent of thread timing (I5).
 
@@ -16,18 +16,19 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use molt_source_capture::{SourceCapture, open_regular_source};
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use super::native_run::{NativeRunHit, NativeRunPlan, PublishedBuildCertificate};
 use super::publication::publication_residue;
 use super::realpath::{ProbeMemo, ProbeOutcome, resolved_probe};
+use super::report::{BuildCacheTier, BuildReport, RecordedCommand};
 use super::schema_generated::{
     BuildRecord, EntryKind, FileValidation, ListingEntry, MAINTENANCE_INTERVAL_NS,
     MAX_BUILD_RECORD_BYTES, MissKind, NO_PATH, PathNode, ProbeKind, ProbeRow,
     RECORD_REFRESH_INTERVAL_NS, SCHEMA_DIGEST, StatToken,
 };
+use super::writer::Answer;
 
 /// A current record: what the success line names, and the environment stamp
 /// a hit renews.
@@ -35,6 +36,8 @@ use super::schema_generated::{
 pub struct Hit {
     pub consumer: PathBuf,
     pub result_json: Option<String>,
+    /// What the build printed to stderr, for each hit to print again.
+    pub warnings: Vec<String>,
     pub use_stamp: Option<PathBuf>,
     pub native_run: Option<Box<NativeRunHit>>,
     pub publication: Option<Box<PublishedBuildCertificate>>,
@@ -88,6 +91,19 @@ fn metadata_token(metadata: &Metadata) -> Option<StatToken> {
         size: metadata.size(),
         mtime_ns: stat_ns(metadata.mtime(), metadata.mtime_nsec())?,
         ctime_ns: stat_ns(metadata.ctime(), metadata.ctime_nsec())?,
+    })
+}
+
+/// The token of the bytes that `capture` read.
+pub(crate) fn capture_token(capture: &SourceCapture) -> Option<StatToken> {
+    let held = capture.generation();
+    Some(StatToken {
+        inode_hi: 0,
+        inode_lo: held.inode,
+        mode: held.mode,
+        size: held.size,
+        mtime_ns: stat_ns(held.mtime.0, held.mtime.1)?,
+        ctime_ns: stat_ns(held.ctime.0, held.ctime.1)?,
     })
 }
 
@@ -191,10 +207,10 @@ struct RowScratch {
 /// filesystem. Read each demanded parent at most once per checking worker.
 /// An unsuccessful enumeration cannot certify either presence or absence.
 #[derive(Default)]
-struct EntryNames(BTreeMap<u32, BTreeSet<OsString>>);
+pub(super) struct EntryNames(BTreeMap<u32, BTreeSet<OsString>>);
 
 impl EntryNames {
-    fn contains(&mut self, parent: u32, path: &Path) -> Option<bool> {
+    pub(super) fn contains(&mut self, parent: u32, path: &Path) -> Option<bool> {
         use std::collections::btree_map::Entry;
         let names = match self.0.entry(parent) {
             Entry::Occupied(entry) => entry.into_mut(),
@@ -327,7 +343,7 @@ impl Row<'_> {
 
 const WORKERS: usize = 8;
 
-fn now_ns() -> i64 {
+pub(super) fn now_ns() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos() as i64)
@@ -335,18 +351,44 @@ fn now_ns() -> i64 {
 
 /// The one build-record check (I1, I5, I6). Never panics.
 pub fn check(record_path: &Path, key: &[u8; 32], cwd: &Path) -> Verdict {
-    check_before_close(record_path, key, cwd, false, || {})
+    check_before_close(record_path, key, cwd, Asker::Launcher, || {})
 }
 
 pub fn check_with_publication(record_path: &Path, key: &[u8; 32], cwd: &Path) -> Verdict {
-    check_before_close(record_path, key, cwd, true, || {})
+    check_before_close(record_path, key, cwd, Asker::Publication, || {})
+}
+
+/// Who asks, and so what a hit gives.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asker {
+    /// It prints the report of the build, and it starts the maintenance that is
+    /// due by a miss.
+    Launcher,
+    /// Also the proof of the hit, for the build that started this one.
+    Publication,
+    /// The compiler, whose own report the record has. It maintains nothing.
+    Compiler,
+}
+
+/// The report in a record that the compiler wrote for itself.
+pub(super) fn check_own(record_path: &Path, key: &[u8; 32], cwd: &Path) -> Result<Answer, Miss> {
+    match check_before_close(record_path, key, cwd, Asker::Compiler, || {}) {
+        Verdict::Hit(hit) => match hit.result_json {
+            Some(reply) => Ok(Answer {
+                reply,
+                warnings: hit.warnings,
+            }),
+            None => Err(Miss::at(MissKind::Unreadable, Some(record_path))),
+        },
+        Verdict::Miss(miss) => Err(miss),
+    }
 }
 
 /// The input observations of a build record admitted under the exact request
 /// key. A compiler can validate those observations even if the executable
 /// has been removed or replaced.
 pub struct BuildInputCertificate {
-    record: BuildRecord,
+    pub(super) record: BuildRecord,
     path_lengths: Vec<u16>,
     publication_sha256: Option<[u8; 32]>,
 }
@@ -554,7 +596,7 @@ impl BuildInputCertificate {
     }
 }
 
-fn open_record(
+pub(super) fn open_record(
     record_path: &Path,
     key: &[u8; 32],
     publication_sha256: Option<&[u8; 32]>,
@@ -640,11 +682,11 @@ fn check_before_close(
     record_path: &Path,
     key: &[u8; 32],
     cwd: &Path,
-    capture_publication: bool,
+    asker: Asker,
     before_close: impl FnOnce(),
 ) -> Verdict {
     let (certificate, record_file, metadata) =
-        match open_record(record_path, key, None, capture_publication) {
+        match open_record(record_path, key, None, asker == Asker::Publication) {
             Ok(opened) => opened,
             Err(reason) => return Verdict::Miss(reason),
         };
@@ -711,10 +753,13 @@ fn check_before_close(
     // more than one period ahead is a wrong clock at write time; it would
     // otherwise never come due, so it is due (HF-1118).
     let age = now_ns().saturating_sub(record.maintained_at_ns);
-    if !(-MAINTENANCE_INTERVAL_NS..MAINTENANCE_INTERVAL_NS).contains(&age) {
+    if asker != Asker::Compiler
+        && !(-MAINTENANCE_INTERVAL_NS..MAINTENANCE_INTERVAL_NS).contains(&age)
+    {
         return miss(MissKind::MaintenanceDue, None);
     }
     let (result_json, native_plan) = match record.result_json.as_deref() {
+        Some(text) if asker == Asker::Compiler => (Some(text.to_owned()), None),
         Some(text) => {
             let Some((rendered, native_plan)) =
                 render_build_result(text, &output, &consumer, &products)
@@ -791,6 +836,7 @@ fn check_before_close(
     Verdict::Hit(Hit {
         consumer,
         result_json,
+        warnings: record.warnings.clone(),
         use_stamp: record
             .use_stamp
             .as_ref()
@@ -804,70 +850,6 @@ fn check_before_close(
             })
         }),
     })
-}
-
-type ReportMetadata = serde_json::Map<String, Value>;
-
-#[derive(Deserialize, Serialize)]
-enum ReportVersion {
-    #[serde(rename = "1.0")]
-    V1,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(tag = "command", rename_all = "snake_case")]
-enum RecordedCommand {
-    Build(BuildReport),
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-enum BuildReport {
-    Ok {
-        schema_version: ReportVersion,
-        errors: [String; 0],
-        data: BuildReportData,
-        #[serde(flatten)]
-        metadata: ReportMetadata,
-    },
-}
-
-#[derive(Deserialize, Serialize)]
-struct BuildReportData {
-    output: PathBuf,
-    consumer_output: PathBuf,
-    artifacts: BTreeMap<String, PathBuf>,
-    cache: BuildReportCache,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    link: Option<BuildReportLink>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    native_run: Option<NativeRunPlan>,
-    #[serde(flatten)]
-    metadata: ReportMetadata,
-}
-
-#[derive(Deserialize, Serialize)]
-struct BuildReportCache {
-    hit: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    hit_tier: Option<BuildCacheTier>,
-    #[serde(flatten)]
-    metadata: ReportMetadata,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum BuildCacheTier {
-    Module,
-    Function,
-    BuildRecord,
-}
-
-#[derive(Deserialize, Serialize)]
-struct BuildReportLink {
-    skipped: bool,
-    #[serde(flatten)]
-    metadata: ReportMetadata,
 }
 
 /// Replay a complete build report after admitting its recorded products.
@@ -898,22 +880,8 @@ fn render_build_result(
         link.skipped = true;
     }
     let native_run = data.native_run.take();
-    // Python's command readers split on Unicode line separators. Match the
-    // fresh JSON encoder's treatment of those code points.
-    let report = serde_json::to_string(&result).ok()?;
-    if !report.contains(['\u{85}', '\u{2028}', '\u{2029}']) {
-        return Some((report, native_run));
-    }
-    let mut escaped = String::with_capacity(report.len());
-    for character in report.chars() {
-        match character {
-            '\u{85}' => escaped.push_str(r"\u0085"),
-            '\u{2028}' => escaped.push_str(r"\u2028"),
-            '\u{2029}' => escaped.push_str(r"\u2029"),
-            _ => escaped.push(character),
-        }
-    }
-    Some((escaped, native_run))
+    let report = result.encode().ok()?;
+    Some((report, native_run))
 }
 
 #[cfg(test)]
@@ -976,6 +944,7 @@ mod tests {
             output_token: stat_token(output).expect("output token"),
             consumer: output_id,
             result_json: None,
+            warnings: Vec::new(),
             late_tir: None,
             products: Vec::<ProductRow>::new(),
             files: vec![FileRow {
@@ -1210,6 +1179,7 @@ mod tests {
             Verdict::Hit(Hit {
                 consumer: output.clone(),
                 result_json: None,
+                warnings: Vec::new(),
                 use_stamp: None,
                 native_run: None,
                 publication: None,
@@ -1456,13 +1426,14 @@ mod tests {
             }
             fs::write(&record_path, rmp_serde::to_vec(&record).expect("encode")).expect("record");
             let replaced = if additional { &product } else { &output };
-            let verdict = check_before_close(&record_path, &key, &scratch.path, false, || {
-                // A legal single-output publisher can atomically replace its
-                // destination without leaving a multi-product journal.
-                let stage = scratch.path.join("replacement");
-                fs::write(&stage, b"another build's binary").expect("stage");
-                fs::rename(stage, replaced).expect("publish");
-            });
+            let verdict =
+                check_before_close(&record_path, &key, &scratch.path, Asker::Launcher, || {
+                    // A legal single-output publisher can atomically replace its
+                    // destination without leaving a multi-product journal.
+                    let stage = scratch.path.join("replacement");
+                    fs::write(&stage, b"another build's binary").expect("stage");
+                    fs::rename(stage, replaced).expect("publish");
+                });
             let Verdict::Miss(reason) = verdict else {
                 panic!("replaced product replayed");
             };
@@ -1511,9 +1482,9 @@ mod tests {
         let stage = sidecars.join(".molt-artifact-publication-v3-0123456789abcdef0123456789abcdef.json.stage-0123456789abcdef0123456789abcdef.tmp");
         let file = File::create(&record_path).unwrap();
         fs::write(&record_path, rmp_serde::to_vec(&record).unwrap()).unwrap();
-        for (capture, residue) in [(true, &stage), (false, &journal)] {
+        for (asker, residue) in [(Asker::Publication, &stage), (Asker::Launcher, &journal)] {
             file.set_modified(UNIX_EPOCH).unwrap();
-            let verdict = check_before_close(&record_path, &key, &scratch.path, capture, || {
+            let verdict = check_before_close(&record_path, &key, &scratch.path, asker, || {
                 fs::write(residue, b"{}").unwrap();
             });
             assert_eq!(verdict, miss(MissKind::PublicationResidue, Some(residue)));

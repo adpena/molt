@@ -1071,6 +1071,7 @@ pub(crate) struct ProgramEntrySelector {
 pub(crate) struct ProgramSdkSearch {
     pub(crate) stdlib_modules: Vec<String>,
     pub(crate) extension_modules: Vec<String>,
+    pub(crate) extension_suffixes: Vec<String>,
     pub(crate) toolchain_package: String,
     pub(crate) guest_sources: Vec<String>,
     pub(crate) regression_package: String,

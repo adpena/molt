@@ -11,9 +11,9 @@ use crate::object::list_storage::ListStorage;
 use crate::object::ops_format::{string_obj_bytes, string_storage, with_string_bytes};
 use crate::object::ops_sys::runtime_target_minor;
 use crate::object::seq_access::{pin_item, with_immutable_tuple_slice};
+use molt_obj_model::float_repr::write_float;
 use molt_obj_model::text_storage;
 use molt_runtime_core::OwnedRuntimeValue as Owned;
-use molt_runtime_core::float_repr::write_float;
 use std::io::Write as _;
 
 /// An exception is pending.

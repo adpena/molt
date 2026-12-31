@@ -56,7 +56,13 @@ class NativeLinkOutput(str, Enum):
 
 
 class NativeSymbolStrip(str, Enum):
-    """Where a release plan removes non-global symbols from the image.
+    """What a plan leaves out of the image, and where.
+
+    ``DEBUG_AT_LINK`` has the linker read no debug section (ld64 ``-S``, ELF
+    ``--strip-debug``). A dev plan does so: the debug sections of the runtime's
+    own crates are a third of a small program and most of its link, and no tool
+    reads them from a program. The symbols stay, for a crash report and for
+    profilers. A release plan removes the non-global symbols too.
 
     ``AT_LINK`` passes the strip to the linker (ld64 ``-x -S``, ELF
     ``--strip-all``), as Go's ``-ldflags=-s -w`` and rustc's ELF
@@ -66,6 +72,7 @@ class NativeSymbolStrip(str, Enum):
     """
 
     NONE = "none"
+    DEBUG_AT_LINK = "debug-at-link"
     AT_LINK = "at-link"
     AFTER_LINK = "after-link"
 
@@ -413,13 +420,13 @@ def native_link_policy(
     # A BOLT plan keeps symbols and relocations; its executor strips the
     # optimized image.
     if (
-        profile != "release"
-        or target.object_format
-        not in {NativeObjectFormat.ELF, NativeObjectFormat.MACHO}
+        target.object_format not in {NativeObjectFormat.ELF, NativeObjectFormat.MACHO}
         or keep_symbols
         or bolt_requested
     ):
         symbol_strip = NativeSymbolStrip.NONE
+    elif profile != "release":
+        symbol_strip = NativeSymbolStrip.DEBUG_AT_LINK
     elif capabilities.strips_local_symbols:
         symbol_strip = NativeSymbolStrip.AT_LINK
     else:
@@ -431,6 +438,38 @@ def native_link_policy(
         symbol_strip=symbol_strip,
         bolt_requested=bolt_requested,
     )
+
+
+def native_link_debug_strip_flags(target: NativeTargetSpec) -> tuple[str, ...]:
+    """Return the driver flags of a ``DEBUG_AT_LINK`` strip."""
+    if target.object_format is NativeObjectFormat.MACHO:
+        return ("-Wl,-S",)
+    if target.object_format is NativeObjectFormat.ELF:
+        return ("-Wl,--strip-debug",)
+    raise RuntimeError(
+        "Link-time stripping has no policy for object format "
+        f"{target.object_format.value!r}."
+    )
+
+
+def native_link_read_list(
+    plan: NativeLinkPlan, path: Path
+) -> tuple[str, tuple[str, ...]] | None:
+    """The format of the list of files that the linker read, and the flags that
+    write it to ``path``. None: this linker is not known to have such a list
+    (GNU ld has one from 2.35)."""
+    if plan.capabilities.linker is NativeLinkerKind.ZIG:
+        return None
+    if plan.target.object_format is NativeObjectFormat.MACHO:
+        option, form = "-dependency_info", "darwin"
+    elif (
+        plan.target.object_format is NativeObjectFormat.ELF
+        and plan.capabilities.linker in {NativeLinkerKind.LLD, NativeLinkerKind.MOLD}
+    ):
+        option, form = "--dependency-file", "make"
+    else:
+        return None
+    return form, ("-Xlinker", option, "-Xlinker", str(path))
 
 
 def native_link_strip_flags(target: NativeTargetSpec) -> tuple[str, ...]:

@@ -68,6 +68,8 @@ impl ApplicationPlanRecord {
             module_registry,
             module_context,
             source_facts,
+            // The route of the archive refuses it.
+            final_program: _,
         } = options;
         let table = molt_ir::FunctionTable::of(&ir.functions);
         let source_rows = ir
@@ -138,12 +140,12 @@ impl ApplicationPlanRecord {
             keys.len()
         );
         Ok(Some(EmittedArtifact {
-            standalone_key: None,
             codegen: crate::backend_process::origin::CodegenOrigin::NativeWorkers {
                 workers: origins,
             },
             output,
             late_tir,
+            phases: None,
         }))
     }
 

@@ -77,6 +77,12 @@ owns the current work and evidence.
   provider and the retained function through the SQLGlot loader.
   [Caller-specific results](docs/design/discovery_value_flow.md#caller-specific-results-hf-1445)
   preserve the selected provider through copies and one-field formats.
+  [Shared discovery work](docs/design/discovery_value_flow.md#shared-discovery-work-hf-1445)
+  reduces repeated set scans and records the first process exposure.
+  Prove which values escape before narrowing process effects. Complete
+  JSON, functools and SQLGlot discovery in both work
+  orders. Check peak memory at completion, then measure cold
+  builds and edits through the product entry point.
   [Copy cycle discovery](docs/design/discovery_value_flow.md#copy-cycles-in-a-region-hf-1445)
   now checks endpoint order before building a region graph. Measure
   the cost through the product entry point when it consumes these facts.

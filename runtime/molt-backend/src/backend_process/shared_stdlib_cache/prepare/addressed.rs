@@ -888,6 +888,7 @@ fn prepare_application<'a>(
         code_slots: request.code_slots,
         module_context: Some(context),
         source_facts: Some(body_facts),
+        final_program: Default::default(),
     };
     publish_application_sources(&ir, &mut options, keys, resident);
     Ok((ir, options))

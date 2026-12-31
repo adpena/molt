@@ -193,7 +193,7 @@ def test_settings_hooks_run_without_python_on_path(tmp_path, checkout_run_contex
     127 there. The digest's header proves the hook itself ran, not a shell.
     """
     commands = _settings_hook_commands()
-    assert set(commands) == {"SessionStart"}
+    assert set(commands) == {"SessionStart", "PreToolUse"}
     (digest,) = commands["SessionStart"]
     checkout = _hook_checkout(tmp_path, environment=Path(sys.prefix))
     started = _run_settings_command(
@@ -296,3 +296,54 @@ def test_launcher_refuses_an_unknown_hook(tmp_path, checkout_run_context):
     )
     assert completed.returncode == 1
     assert "no tools/hooks/no_such_hook.py" in completed.stderr
+
+
+@_NEEDS_POSIX_CHECKOUT
+def test_an_order_that_names_a_finding_carries_its_records(
+    tmp_path: Path, checkout_run_context: dict[str, str]
+) -> None:
+    """A worker order names a finding; the hook appends the notes that name it.
+
+    On 2026-12-31 an order on a finding went out without the notes on its
+    earlier work. The hook adds them to the order and to the caller's
+    context, gives no permission decision, and leaves every other call alone.
+    """
+    (order_hook,) = _settings_hook_commands()["PreToolUse"]
+    checkout = _hook_checkout(tmp_path, environment=Path(sys.prefix))
+    _git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=checkout)
+    memory = tmp_path / "sessions" / "memory"
+    memory.mkdir(parents=True)
+    (memory / "work_map.md").write_text(
+        "Read before a ruling on HF-90001.\n", encoding="utf-8"
+    )
+
+    def answer(tool: str, tool_input: dict[str, str], **more: str) -> str:
+        ran = _run_settings_command(
+            order_hook,
+            checkout,
+            tmp_path,
+            {
+                "hook_event_name": "PreToolUse",
+                "tool_name": tool,
+                "tool_input": tool_input,
+                "transcript_path": str(memory.parent / "session.jsonl"),
+                **more,
+            },
+            run_context=checkout_run_context,
+        )
+        assert (ran.returncode, ran.stderr) == (0, "")
+        return ran.stdout
+
+    order = {"to": "worker", "summary": "s", "message": "Start slice 2 of HF-90001."}
+    output = json.loads(answer("SendMessage", order))["hookSpecificOutput"]
+    block = output["additionalContext"]
+    assert "work_map.md (1): Read before a ruling on HF-90001." in block
+    assert output["updatedInput"] == {
+        **order,
+        "message": f"{order['message']}\n\n{block}",
+    }
+    assert set(output) == {"hookEventName", "updatedInput", "additionalContext"}
+    # No key, a worker's own message, and an order that already has its block.
+    assert answer("SendMessage", {"to": "worker", "message": "No key here."}) == ""
+    assert answer("Agent", {"prompt": "HF-90001"}, agent_id="worker-1") == ""
+    assert answer("SendMessage", output["updatedInput"]) == ""

@@ -2072,7 +2072,7 @@ def _frontend_axis(
         if (
             row["selector"] != selector
             or row["through"] != "frontend"
-            or row["outcome"] not in {"partial", "complete"}
+            or row["outcome"] not in {"partial", "verified"}
             or entry.read_bytes() != expected
         ):
             raise RuntimeError("compiler measurement lost the admitted program")

@@ -1,0 +1,215 @@
+//! The link of one program, and what the linker read.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use molt_build_record::writer::{Found, Reads, Unrecorded, generation};
+use molt_ir::content_digest::{CompilationCacheKey, bytes_to_lower_hex};
+use serde::Deserialize;
+
+use super::{Library, Link, Staged, finished};
+
+/// Where the linker writes the files that it read.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ReadList {
+    /// The argument that stands for the list of one build.
+    path: String,
+    format: ReadFormat,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ReadFormat {
+    /// One rule of Make: `--dependency-file` of the ELF linkers.
+    Make,
+    /// A byte that says what the path is, the path and a zero:
+    /// `-dependency_info` of the Mach-O linkers.
+    Darwin,
+}
+
+impl ReadFormat {
+    /// Each path that the linker looked for, and if it found a file.
+    fn parse(self, list: &[u8]) -> io::Result<Vec<(PathBuf, bool)>> {
+        let rows = match self {
+            Self::Make => make_inputs(list)
+                .into_iter()
+                .map(|path| (path, true))
+                .collect(),
+            Self::Darwin => list
+                .split(|&byte| byte == 0)
+                // The first record names the linker's version, and its kind is
+                // also a zero.
+                .skip(2)
+                .filter_map(|row| match row.split_first()? {
+                    (0x10, path) => Some((path.to_vec(), true)),
+                    (0x11, path) => Some((path.to_vec(), false)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+        };
+        rows.into_iter()
+            .map(|(path, found)| Ok((host_path(path)?, found)))
+            .collect()
+    }
+}
+
+#[cfg(unix)]
+fn host_path(bytes: Vec<u8>) -> io::Result<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    Ok(std::ffi::OsString::from_vec(bytes).into())
+}
+
+#[cfg(not(unix))]
+fn host_path(bytes: Vec<u8>) -> io::Result<PathBuf> {
+    String::from_utf8(bytes)
+        .map(PathBuf::from)
+        .map_err(io::Error::other)
+}
+
+/// The prerequisites of the first rule. A backslash hides a space, a `#` and a
+/// backslash before one of them, and it joins two lines. `$$` is one `$`.
+fn make_inputs(list: &[u8]) -> Vec<Vec<u8>> {
+    let mut words = vec![Vec::new()];
+    let mut bytes = list.iter().copied().peekable();
+    while let Some(byte) = bytes.next() {
+        let word = words.last_mut().expect("one word is open");
+        match (byte, bytes.peek()) {
+            (b'\\', Some(b'\n')) => {
+                bytes.next();
+                words.push(Vec::new());
+            }
+            (b'\\', Some(&next @ (b' ' | b'#' | b'\\'))) | (b'$', Some(&next @ b'$')) => {
+                bytes.next();
+                word.push(next);
+            }
+            (b' ', _) => words.push(Vec::new()),
+            (b'\n', _) => break,
+            _ => word.push(byte),
+        }
+    }
+    words.retain(|word| !word.is_empty());
+    // The target, which ends with the colon of the rule.
+    let target = words.iter().position(|word| word.ends_with(b":"));
+    words.split_off(target.map_or(words.len(), |target| target + 1))
+}
+
+impl Link {
+    /// Every input of one link, by content.
+    pub(super) fn fingerprint(&self, object_sha256: &str, library: Option<&Library>) -> String {
+        let mut key = CompilationCacheKey::new(b"molt-program-link-v1");
+        key.field(b"link", self.sha256.as_bytes());
+        key.field(b"object", object_sha256.as_bytes());
+        if let Some(library) = library {
+            key.field(b"library", library.content.sha256.as_bytes());
+        }
+        bytes_to_lower_hex(&key.finish_bytes())
+    }
+
+    /// The library comes after the object, which asks for its members, and
+    /// before the runtime, which they ask for theirs. `reads` takes each file
+    /// that the linker read.
+    pub(super) fn run(
+        &self,
+        program: &Staged,
+        library: Option<&Library>,
+        reads: &mut Reads,
+    ) -> io::Result<()> {
+        let object = program.object();
+        let list = program.directory.path().join("reads");
+        let before: BTreeMap<_, _> = self
+            .command
+            .iter()
+            // An option and its path can be one argument.
+            .filter_map(|argument| Some(Path::new(&argument[argument.find('/')?..])))
+            .filter_map(|path| Some((path, generation(path)?)))
+            .collect();
+        let mut arguments = self.command.iter().flat_map(|argument| {
+            let (argument, library) = if *argument == self.object {
+                (object.as_os_str(), library)
+            } else if *argument == self.executable {
+                (program.file.as_os_str(), None)
+            } else if self
+                .reads
+                .as_ref()
+                .is_some_and(|reads| reads.path == *argument)
+            {
+                (list.as_os_str(), None)
+            } else {
+                (argument.as_ref(), None)
+            };
+            [argument]
+                .into_iter()
+                .chain(library.map(|library| library.archive.as_os_str()))
+        });
+        let linker = arguments
+            .next()
+            .ok_or_else(|| io::Error::other("the toolchain receipt has no link command"))?;
+        let mut command = Command::new(linker);
+        let result = command.args(arguments).stdin(Stdio::null()).output()?;
+        finished("the linker", &result)?;
+        for tool in &self.tools {
+            reads.tool_file(tool, None);
+        }
+        let Some(format) = self.reads.as_ref().map(|reads| reads.format) else {
+            reads.refuse(Unrecorded::Linker);
+            return Ok(());
+        };
+        let rows = format.parse(&std::fs::read(&list)?)?;
+        // The linker can spell a directory in another way than this build does.
+        let made = object.canonicalize()?;
+        let archive = library
+            .map(|library| library.archive.canonicalize())
+            .transpose()?;
+        let mut has_object = false;
+        for (path, found) in rows {
+            let path = std::path::absolute(path)?;
+            if !found {
+                reads.lookup(&path, false, Found::Absent);
+                continue;
+            }
+            let physical = path.canonicalize()?;
+            if physical == made {
+                has_object = true;
+            } else if Some(&physical) != archive.as_ref() {
+                // The object and the library are what this compiler makes from
+                // inputs that the record has.
+                reads.tool_file(&path, before.get(path.as_path()));
+            }
+        }
+        if !has_object {
+            return Err(io::Error::other(
+                "the linker's list of the files that it read lacks the program's object",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ReadFormat;
+
+    /// The lists that `ld.lld` 23.1.7 and Apple `ld` 1267 wrote.
+    #[test]
+    fn a_list_gives_the_files_that_the_linker_read() {
+        let make = b"out: \\\n a\\ b/m\\#.o \\\n a.a\n\na\\ b/m\\#.o:\n\na.a:\n";
+        let darwin = b"\0ld-1267\n\0\x10/lib/a.tbd\0\x11/no/b.tbd\0\x40/out\0";
+        let rows = |format: ReadFormat, list: &[u8]| {
+            let rows = format.parse(list).unwrap().into_iter();
+            rows.map(|(path, found)| (path.to_str().unwrap().to_owned(), found))
+                .collect::<Vec<_>>()
+        };
+        let row = |path: &str, found| (path.to_owned(), found);
+        assert_eq!(
+            rows(ReadFormat::Make, make),
+            [row("a b/m#.o", true), row("a.a", true)]
+        );
+        assert_eq!(
+            rows(ReadFormat::Darwin, darwin),
+            [row("/lib/a.tbd", true), row("/no/b.tbd", false)]
+        );
+    }
+}

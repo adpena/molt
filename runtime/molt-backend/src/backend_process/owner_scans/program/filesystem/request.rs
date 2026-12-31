@@ -53,19 +53,14 @@ impl OwnerSession {
         &mut self,
         request: &wire::ProgramRevisionRequest,
         bind: impl FnOnce(&mut dyn ImageSearch, &[String]) -> Result<T, String>,
-    ) -> Result<T, String> {
+    ) -> Result<Admission<T>, String> {
         let input = request
             .filesystem
             .as_ref()
             .ok_or("an image needs filesystem inputs")?;
         let target =
             TargetMinor::from_minor(request.target_minor).ok_or("unsupported discovery target")?;
-        match self.admit_filesystem(request, input, target, Consume::Image(Box::new(bind)))? {
-            Admission::Held(image) => Ok(image),
-            Admission::Providers(_) => Err("an image requires a source entry".into()),
-            Admission::Rejected(row) => Err(format!("rejected image entry: {row:?}")),
-            Admission::NeedsAssessment(rows) => Err(format!("unassessed image sources: {rows:?}")),
-        }
+        self.admit_filesystem(request, input, target, Consume::Image(Box::new(bind)))
     }
 
     pub(super) fn prepare_filesystem<T>(
@@ -196,7 +191,7 @@ impl OwnerSession {
                         FilesystemProvider::Namespace(portions) => {
                             Some(roots.namespace_location(&portions)?)
                         }
-                        FilesystemProvider::Absent => None,
+                        FilesystemProvider::Extension(_) | FilesystemProvider::Absent => None,
                     },
                 };
                 let (module, refusal) = if let Some(location) = location {
@@ -235,6 +230,15 @@ impl OwnerSession {
                 },
             )));
         }
+        if let Some(row) = input.selectors.iter().find(|row| {
+            row.kind == wire::ProgramEntrySelectorKind::Module
+                && ModuleName::new(&row.value).is_none()
+        }) {
+            let cause = EntryGapCause::Name;
+            return Ok(Admission::NoEntry(EntryGap::new(
+                &row.value, &row.value, cause,
+            )));
+        }
         let selectors = input
             .selectors
             .iter()
@@ -271,6 +275,14 @@ impl OwnerSession {
         let mut undiagnosed = Vec::new();
         let base = self.filesystem.admitted.clone();
         let image = matches!(consumer, Consume::Image(_));
+        let toolchain = image.then(|| ToolchainPaths {
+            stdlib: root,
+            upstream: admission.upstream.as_ref().map(|held| held.lib.as_path()),
+            package: input
+                .sdk_search
+                .as_ref()
+                .map(|policy| &*policy.toolchain_package),
+        });
         let native = &admission.native;
         let revision = FilesystemRevisionRequest {
             operation: request.operation,
@@ -308,7 +320,7 @@ impl OwnerSession {
                     native_support::NativeBinding::Excluded => return Ok(None),
                 };
                 Ok(Some(SourceBinding {
-                    logical_filename: None,
+                    logical_filename: toolchain.as_ref().and_then(|paths| paths.logical(path)),
                     support_roots,
                     pinned,
                     analysis: SourceAnalysis {
@@ -371,10 +383,11 @@ impl OwnerSession {
                     &diagnostic,
                 )?)));
             }
-            Err(DiscoveryError::Input(_)) if !undiagnosed.is_empty() => {
+            Err(DiscoveryError::Input(_)) if !image && !undiagnosed.is_empty() => {
                 return Ok(Admission::NeedsAssessment(undiagnosed));
             }
             Err(DiscoveryError::Input(message)) => return Err(message),
+            Err(DiscoveryError::NoEntry(gap)) => return Ok(Admission::NoEntry(gap)),
         };
         Ok(match graph {
             Some(sources) => self.hold_graph(
@@ -442,6 +455,7 @@ impl OwnerSession {
             Admission::Providers(selection) => (*selection, None),
             Admission::Rejected(entry) => diagnostic(Some(*entry), Vec::new()),
             Admission::NeedsAssessment(rows) => diagnostic(None, rows),
+            Admission::NoEntry(gap) => return Err(gap.to_string()),
         };
         Ok(wire::ProgramRevisionResponse {
             revision: request.revision,

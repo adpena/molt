@@ -133,13 +133,9 @@ impl Solver<'_> {
 
     pub(super) fn object(&mut self, kind: Kind, a: u32, b: u32) -> u32 {
         let next = self.kind.len();
-        self.plain.resize(next / 64 + 1, 0);
-        if !matches!(
-            kind,
-            Kind::Star | Kind::Function | Kind::Native | Kind::Instance
-        ) {
-            self.plain[next / 64] |= 1 << (next % 64);
-        }
+        self.operand_masks
+            .resize(next / 64 + 1, transfer::OperandMask::default());
+        self.operand_masks[next / 64].register(next, kind, b);
         self.kind.push(kind);
         self.sorts.push(UNSORTED);
         self.a.push(a);
@@ -157,6 +153,7 @@ impl Solver<'_> {
             return object;
         }
         let object = self.object(kind, a, b);
+        room(Table::Objects, &mut self.made, 1);
         self.made.insert((kind as u8, a, b), object);
         object
     }
@@ -193,6 +190,8 @@ impl Solver<'_> {
             return value;
         }
         let value = binding.unwrap_or_else(|| self.value());
+        room(Table::Cells, &mut self.cells, 1);
+        room(Table::Cells, &mut self.cell_rows, 1);
         self.cells.insert((object, name), value);
         self.cell_rows
             .push((name, value, self.object_cells[object as usize]));
@@ -223,9 +222,12 @@ impl Solver<'_> {
         value
     }
 
-    /// Code reads the binding, so a lazy import behind it runs.
+    /// Lazy imports belong to module globals. Record reads even before
+    /// the import is registered, but only for a possible binding owner.
     fn demand(&mut self, object: u32, name: u32) {
-        if self.names_read.insert((object, name))
+        room(Table::NamesRead, &mut self.names_read, 1);
+        if self.kind[object as usize] == Kind::Module
+            && self.names_read.insert((object, name))
             && let Some(rows) = self.lazies.remove(&(object, name))
         {
             for row in rows {
@@ -235,8 +237,9 @@ impl Solver<'_> {
     }
 
     pub(super) fn demand_all(&mut self, object: u32) {
+        room(Table::NamesRead, &mut self.names_read, 1);
         let rest = self.words.rest;
-        if self.names_read.insert((object, rest)) {
+        if self.kind[object as usize] == Kind::Module && self.names_read.insert((object, rest)) {
             let names: Vec<u32> = self
                 .lazies
                 .keys()
@@ -250,6 +253,7 @@ impl Solver<'_> {
     }
 
     pub(super) fn lazy(&mut self, globals: u32, binding: u32, row: Lazy) {
+        assert_eq!(self.kind[globals as usize], Kind::Module);
         let rest = self.words.rest;
         if self.names_read.contains(&(globals, binding))
             || self.names_read.contains(&(globals, rest))
@@ -283,9 +287,13 @@ impl Solver<'_> {
     }
 
     fn published(&mut self, object: u32, name: u32, cell: u32) {
+        // Runtime namespace publishers supply only named bindings.
+        let Some(text) = self.names.spelling(name) else {
+            return;
+        };
         match self.publisher(object) {
             Some(Publisher::Builtins) => {
-                if self.names.text(name) == spelling(sym::DUNDER_DEBUG) {
+                if text == spelling(sym::DUNDER_DEBUG) {
                     self.add(cell, ANY);
                 } else if let Some(binding) = self.published.get(&name) {
                     let object = match binding {
@@ -296,7 +304,7 @@ impl Solver<'_> {
                 }
             }
             Some(Publisher::System)
-                if canonical_member_identities(self.names.text(name))
+                if canonical_member_identities(text)
                     .iter()
                     .any(|row| row.1 == PythonIdentity::SYS_MODULES) =>
             {
@@ -304,13 +312,26 @@ impl Solver<'_> {
                 let space = self.unique(Kind::Space, registry, NONE);
                 self.add(cell, space);
             }
+            // The runtime stores it before any code runs. Later stores join.
+            Some(Publisher::System) if text == molt_codegen_abi::NameId::Platform.as_str() => {
+                if let Some(platform) = self.target_text(TargetProperty::SysPlatform) {
+                    self.add(cell, platform);
+                }
+            }
             _ => {}
         }
     }
 
+    /// The constant of a target fact, if the request names the target.
+    pub(super) fn target_text(&mut self, property: TargetProperty) -> Option<u32> {
+        let text = property.text(self.platform.as_deref()?)?.into();
+        Some(self.scalar(Scalar::Str(text)))
+    }
+
     /// One cell of a star import or of the globals of any frame.
     pub(super) fn star(&mut self, value: u32, name: u32, target: u32) {
-        let slot = |symbol: &crate::symbol::Symbol| self.names.text(name) == spelling(*symbol);
+        let slot =
+            |symbol: &crate::symbol::Symbol| self.names.spelling(name) == Some(spelling(*symbol));
         if target == self.every_globals || !sym::IMPLICIT_MODULE.iter().any(slot) {
             let cell = self.cell(target, name);
             self.edge(value, cell, STORE);
@@ -518,6 +539,42 @@ impl Solver<'_> {
 mod global_tests {
     use super::super::image::tests::Program;
     use super::*;
+
+    #[test]
+    fn empty_key_and_aggregate_have_separate_readers() {
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Program("");
+            let mut s = Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+            let space = s.registry;
+            let empty = s.names.id("");
+            let other = s.names.id("other");
+            let rest = s.words.rest;
+            assert_eq!(s.names.find(""), Some(empty));
+            assert_eq!(s.names.spelling(rest), None);
+            assert_eq!(s.names.text(empty), "");
+            let exact = s.value();
+            let unrelated = s.value();
+            s.read(space, empty, exact);
+            s.read(space, other, unrelated);
+            let item = s.scalar(Scalar::Str("exact".into()));
+            let src = s.only(item);
+            s.write(space, empty, src);
+            s.settle();
+            assert!(s.sets.contains(s.root(exact), item));
+            assert!(!s.sets.contains(s.root(unrelated), item));
+            let wildcard = s.scalar(Scalar::Str("any".into()));
+            let src = s.only(wildcard);
+            s.write(space, rest, src);
+            s.settle();
+            for dst in [exact, unrelated] {
+                assert!(s.sets.contains(s.root(dst), wildcard));
+            }
+            assert!(!s.sets.contains(s.root(unrelated), item));
+            let named = s.cells[&(space, empty)];
+            let aggregate = s.cells[&(space, rest)];
+            assert_ne!(s.origin(named), s.origin(aggregate));
+        }
+    }
 
     #[test]
     fn enumeration_observes_frame_writes_without_choosing_a_module_to_own_them() {

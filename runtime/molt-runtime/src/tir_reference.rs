@@ -3416,33 +3416,15 @@ fn length_after_alias_append_observes_the_writer() {
 }
 
 #[cfg(unix)]
-fn read_subject(
-    subject: molt_passes::tir::ReplaySubject,
-) -> Result<molt_ir::BackendIrDocument, String> {
+fn read_source_rows(path: &std::path::Path) -> Result<molt_ir::BackendIrDocument, String> {
     use molt_backend::module_registry::ApplicationRegistryPacker;
     use molt_ir::addressed_program::AddressedProgram;
-    use molt_passes::tir::ReplaySubject;
 
-    match subject {
-        ReplaySubject::Document(path) => {
-            let input = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-            let mut decoder = serde_json::Deserializer::from_str(&input);
-            let document = molt_ir::BackendIrDocument::deserialize_with_registry::<
-                ApplicationRegistryPacker,
-                _,
-            >(&mut decoder)
-            .map_err(|e| e.to_string())?;
-            decoder.end().map_err(|e| e.to_string())?;
-            Ok(document)
-        }
-        ReplaySubject::Rows(path) => {
-            let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-            AddressedProgram::from_msgpack_reader_with_registry::<ApplicationRegistryPacker>(
-                &mut file, false,
-            )?
-            .into_complete_document()
-        }
-    }
+    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    AddressedProgram::from_msgpack_reader_with_registry::<ApplicationRegistryPacker>(
+        &mut file, false,
+    )?
+    .into_complete_document()
 }
 
 #[cfg(all(unix, feature = "stdlib_fs_extra"))]
@@ -3451,20 +3433,92 @@ fn replay_requires_the_declared_format_and_all_bodies() {
     use molt_ir::addressed_program::{encode_complete_lease, encode_lease};
     let file = tempfile::NamedTempFile::new().unwrap();
     let path = file.path();
-    let read = |kind: &str| {
-        read_subject(serde_json::from_value(serde_json::json!({(kind): path})).unwrap())
-    };
-    std::fs::write(path, br#"{"functions":[{"name":"molt_main","params":[],"return_abi":"void","ops":[{"kind":"ret_void"}]}]}"#).unwrap();
-    let document = read("document").unwrap();
-    assert!(read("rows").is_err());
+    let read = || read_source_rows(path);
+    let json = br#"{"functions":[{"name":"molt_main","params":[],"return_abi":"void","ops":[{"kind":"ret_void"}]}]}"#;
+    std::fs::write(path, json).unwrap();
+    assert!(read().is_err());
+    let document = molt_ir::BackendIrDocument::deserialize_with_registry::<
+        molt_backend::module_registry::ApplicationRegistryPacker,
+        _,
+    >(&mut serde_json::Deserializer::from_slice(json))
+    .unwrap();
 
     // A daemon could fill this hole from its store. A judge cannot.
     std::fs::write(path, encode_lease(&document, |_| false).unwrap()).unwrap();
-    assert!(read("rows").is_err());
+    assert!(read().is_err());
     std::fs::write(path, encode_complete_lease(&document).unwrap()).unwrap();
-    assert!(read("document").is_err());
-    let rows = read("rows").unwrap();
+    let rows = read().unwrap();
     assert_eq!(rows.ir.functions[0].name, molt_ir::PROGRAM_ENTRY_SYMBOL);
+}
+
+/// Admit a final file. The map reads no body before a program enters it.
+#[cfg(unix)]
+fn open_final(
+    path: &std::path::Path,
+    digest: &[u8; 32],
+) -> Result<molt_ir::tir::final_program::FinalProgram, String> {
+    let admit = || {
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        // SAFETY: a writer gives a complete file its name and never writes it
+        // again. A replacement is another file.
+        let map = unsafe { memmap2::Mmap::map(&file) }.map_err(|e| e.to_string())?;
+        molt_ir::tir::final_program::FinalProgram::read(map, digest)
+    };
+    admit().map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// The time of one replay by phase. A caller that stops this process gets no
+/// report, so the channel also gets a line when a phase begins.
+#[cfg(unix)]
+struct Effort {
+    row: usize,
+    channel: std::os::unix::net::UnixStream,
+    now: molt_passes::tir::ReplayPhase,
+    since: std::time::Instant,
+    seconds: std::collections::BTreeMap<molt_passes::tir::ReplayPhase, f64>,
+    functions: usize,
+    steps: usize,
+}
+
+#[cfg(unix)]
+impl Effort {
+    /// End the present phase and return it, so that a nested one can go back.
+    fn enter(&mut self, phase: molt_passes::tir::ReplayPhase) -> molt_passes::tir::ReplayPhase {
+        use std::io::Write;
+        let first = !self.seconds.contains_key(&phase);
+        let now = std::time::Instant::now();
+        let spent = now.duration_since(std::mem::replace(&mut self.since, now));
+        *self.seconds.entry(self.now).or_default() += spent.as_secs_f64();
+        let before = std::mem::replace(&mut self.now, phase);
+        if first {
+            self.seconds.entry(phase).or_default();
+            let line = serde_json::json!({
+                "row": self.row, "running": phase, "effort": self.report(),
+            });
+            // The report fails on the same channel if its reader has gone.
+            let _ = writeln!(self.channel, "{line}");
+        }
+        before
+    }
+
+    /// The verifier runs inside the execution, which gives up that time.
+    fn executed(&mut self, verified: std::time::Duration, steps: usize) {
+        use molt_passes::tir::ReplayPhase::{Execute, Verify};
+        *self.seconds.entry(Execute).or_default() -= verified.as_secs_f64();
+        *self.seconds.entry(Verify).or_default() += verified.as_secs_f64();
+        self.steps += steps;
+    }
+
+    fn end(&mut self) -> serde_json::Value {
+        self.enter(self.now);
+        self.report()
+    }
+
+    fn report(&self) -> serde_json::Value {
+        serde_json::json!({
+            "seconds": self.seconds, "functions": self.functions, "steps": self.steps,
+        })
+    }
 }
 
 // HF-204 (95ef454b96). A correct pre-pass pair of lengths cannot rule out
@@ -3476,11 +3530,19 @@ fn replay_requires_the_declared_format_and_all_bodies() {
 #[test]
 #[ignore = "tests/molt_diff supplies the backend input and owns both output streams"]
 fn guest_output_survives_optimization() -> Result<(), String> {
-    use molt_passes::tir::{ReplaySubject, TargetInfo, replay_document};
+    use molt_ir::tir::final_program::{FinalBodies, FinalProgram};
+    use molt_passes::tir::{
+        ProgramStage, ProgramView, ReplayPhase, ReplaySubject, TargetInfo, replay_document,
+    };
     use std::fs::File;
     use std::io::{self, BufRead, Read, Seek, Write};
     use std::os::fd::AsFd;
     use std::os::unix::fs::{FileExt, MetadataExt};
+
+    enum Judged<'a> {
+        Source(molt_ir::BackendIrDocument),
+        Final(FinalBodies<'a>),
+    }
 
     // The memory guard already provides two seekable anonymous files.
     // Positional reads leave their write offsets alone. Neither libtest
@@ -3493,6 +3555,20 @@ fn guest_output_survives_optimization() -> Result<(), String> {
     }
 
     use sha2::{Digest, Sha256};
+
+    fn sha256(text: &str) -> Result<[u8; 32], String> {
+        let mut digest = [0; 32];
+        let (digits, rest) = text.as_bytes().as_chunks::<2>();
+        let hex = |digit: u8| char::from(digit).to_digit(16);
+        if !rest.is_empty() || digits.len() != digest.len() {
+            return Err("invalid digest of a final program".into());
+        }
+        for (byte, &[high, low]) in digest.iter_mut().zip(digits) {
+            let value = hex(high).zip(hex(low)).map(|(high, low)| high * 16 + low);
+            *byte = value.ok_or("invalid digest of a final program")? as u8;
+        }
+        Ok(digest)
+    }
 
     // The same pass over the anonymous file checks the oracle, compares the
     // compiled guest when available and fingerprints the full observation.
@@ -3572,6 +3648,9 @@ fn guest_output_survives_optimization() -> Result<(), String> {
     let channel = UnixStream::connect(endpoint.trim_end()).map_err(|e| e.to_string())?;
     let mut stream = io::BufReader::new(channel);
     let mut row = 0usize;
+    // The library of the last program that links one, with the verdict on each
+    // of its bodies. The next program that links it does not check them again.
+    let mut library: Option<FinalProgram> = None;
     loop {
         let mut header = String::new();
         if stream.read_line(&mut header).map_err(|e| e.to_string())? == 0 {
@@ -3585,10 +3664,10 @@ fn guest_output_survives_optimization() -> Result<(), String> {
             String,
             molt_passes::tir::ReplayInputs,
             ObservationHeader,
-            (molt_passes::tir::ReplayScope, std::num::NonZeroU32),
+            std::num::NonZeroU32,
             Option<ObservationHeader>,
         );
-        let (subject, pipeline, inputs, (exit, stdout_len, stderr_len), (scope, steps), compiled): Request =
+        let (subject, pipeline, inputs, (exit, stdout_len, stderr_len), steps, compiled): Request =
             serde_json::from_str(&header).map_err(|e| e.to_string())?;
         let mut expected = vec![
             0;
@@ -3622,6 +3701,17 @@ fn guest_output_survives_optimization() -> Result<(), String> {
         let mut limited = false;
         let mut checks = 0usize;
         let mut unchecked = 0usize;
+        let effort = std::cell::RefCell::new(Effort {
+            row,
+            channel: stream.get_ref().try_clone().map_err(|e| e.to_string())?,
+            now: ReplayPhase::Read,
+            since: std::time::Instant::now(),
+            seconds: Default::default(),
+            functions: 0,
+            steps: 0,
+        });
+        let enter = |phase| effort.borrow_mut().enter(phase);
+        enter(ReplayPhase::Read);
         let verdict = (|| -> Result<(), String> {
             let target = [
                 TargetInfo::native_release_fast(),
@@ -3632,22 +3722,64 @@ fn guest_output_survives_optimization() -> Result<(), String> {
             .ok_or("unknown target pipeline")?;
             // Read inside the verdict after both output frames. Bad input
             // refuses just this row without losing the following request.
-            let mut document = read_subject(subject)?;
-            // The backend resolves structured merge operands on their
-            // incoming edges before constructing SSA. An uninterpreted Phi
-            // cannot be forwarded as a Copy of its first input.
-            let environment = molt_ir::backend_environment::BackendEnvironment::default();
-            for function in &mut document.ir.functions {
-                let mut input = std::borrow::Cow::Owned(std::mem::take(function));
-                molt_backend::tir::pipeline_cache::preprocess_native_tir_input(
-                    &environment,
-                    &mut input,
-                );
-                *function = input.into_owned();
-            }
-            let initializers = crate::builtins::module_table::install_document(&document)?;
+            let opened;
+            let program = match subject {
+                ReplaySubject::Source(path) => {
+                    let mut document = read_source_rows(&path)?;
+                    // The backend resolves structured merge operands on their
+                    // incoming edges before constructing SSA. An uninterpreted Phi
+                    // cannot be forwarded as a Copy of its first input.
+                    let environment = molt_ir::backend_environment::BackendEnvironment::default();
+                    for function in &mut document.ir.functions {
+                        let mut input = std::borrow::Cow::Owned(std::mem::take(function));
+                        molt_backend::tir::pipeline_cache::preprocess_native_tir_input(
+                            &environment,
+                            &mut input,
+                        );
+                        *function = input.into_owned();
+                    }
+                    Judged::Source(document)
+                }
+                ReplaySubject::Final { path, digest } => {
+                    opened = open_final(&path, &sha256(&digest)?)?;
+                    if let Some(named) = &opened.library
+                        && library.as_ref().map(FinalProgram::digest) != Some(&named.digest)
+                    {
+                        library = None;
+                        library = Some(open_final(named.path.as_ref(), &named.digest)?);
+                    }
+                    let library = library.as_ref().filter(|_| opened.library.is_some());
+                    Judged::Final(FinalBodies::of(&opened, library)?)
+                }
+            };
+            use crate::builtins::module_table::install_document;
+            let (declarations, initializers) = match &program {
+                Judged::Source(document) => {
+                    let functions = &document.ir.functions;
+                    let ids = molt_ir::function_table::function_ids_by_symbol(functions);
+                    let body = |symbol: &str| ids.get(symbol).copied();
+                    let registry = document.module_registry.as_ref();
+                    (functions, install_document(body, registry)?)
+                }
+                Judged::Final(bodies) => {
+                    let own = bodies.program();
+                    let body = |symbol: &str| bodies.id(symbol);
+                    let registry = own.module_registry.as_ref();
+                    (&own.declarations, install_document(body, registry)?)
+                }
+            };
             let mut reads = molt_ir::deterministic_hash::HashSet::default();
-            replay_document(document, &target, scope, |stage, program, slots, layout| {
+            effort.borrow_mut().functions = declarations.iter().filter(|f| !f.is_extern).count();
+            // Only a program that runs once has a whole observation to compare
+            // with another build's.
+            let whole = matches!(program, Judged::Final(_));
+            let begin = |phase| {
+                enter(phase);
+            };
+            let mut observe = |stage: ProgramStage,
+                               program: ProgramView<'_>,
+                               slots: &_,
+                               layout: &_| {
                 if program.changed_row().is_some_and(|id| !reads.contains(&id)) {
                     // Until a previously read row changes, execution makes the
                     // same selections. Keep the last real observation's read set.
@@ -3704,6 +3836,10 @@ fn guest_output_survives_optimization() -> Result<(), String> {
                     });
                 });
                 limited = image.exhausted.load(Ordering::Relaxed);
+                effort.borrow_mut().executed(
+                    image.program.verify_time(),
+                    steps.get() as usize - image.fuel.load(Ordering::Relaxed),
+                );
                 let retirement = crate::builtins::module_table::check_document_retired()
                     .and_then(|()| image.check_retired());
                 if let Err(retirement) = retirement {
@@ -3717,9 +3853,10 @@ fn guest_output_survives_optimization() -> Result<(), String> {
                 reads.extend(image.program.into_reads());
                 if matches!(
                     stage,
-                    molt_passes::tir::ProgramStage::Module(
-                        molt_passes::tir::module_phase::ModuleBoundary::FinalizeDrops
-                    )
+                    ProgramStage::Final
+                        | ProgramStage::Module(
+                            molt_passes::tir::module_phase::ModuleBoundary::FinalizeDrops
+                        )
                 ) {
                     reached.extend(image.reached.into_inner());
                 }
@@ -3745,7 +3882,7 @@ fn guest_output_survives_optimization() -> Result<(), String> {
                 io::stdout().flush().map_err(|e| e.to_string())?;
                 io::stderr().flush().map_err(|e| e.to_string())?;
                 let guest = compiled.as_ref().map(|(_, n, bytes)| bytes.split_at(*n));
-                let mut digest = (scope == molt_passes::tir::ReplayScope::Final).then(Sha256::new);
+                let mut digest = whole.then(Sha256::new);
                 let (first, out_equal) =
                     compare(out, stdout, "stdout", guest.map(|g| g.0), digest.as_mut())?;
                 let (second, err_equal) =
@@ -3779,7 +3916,26 @@ fn guest_output_survives_optimization() -> Result<(), String> {
                 }
                 observations += 1;
                 Ok(())
-            })
+            };
+            let mut compare = |stage, view: ProgramView<'_>, slots: &_, layout: &[Option<u32>]| {
+                let before = enter(ReplayPhase::Execute);
+                let outcome = observe(stage, view, slots, layout);
+                enter(before);
+                outcome
+            };
+            match program {
+                Judged::Source(document) => replay_document(document, &target, begin, compare),
+                Judged::Final(bodies) => {
+                    let program = bodies.program();
+                    let layout: Vec<_> = (program.module_registry.iter())
+                        .flat_map(|registry| &registry.rows)
+                        .map(|row| row.static_cells)
+                        .collect();
+                    let view = ProgramView::of_final(&bodies)?;
+                    compare(ProgramStage::Final, view, &program.code_slots, &layout)
+                        .map_err(|reason| format!("{:?}: {reason}", ProgramStage::Final))
+                }
+            }
         })();
         let mut opcodes: Vec<_> = reached.iter().map(|op| format!("{op:?}")).collect();
         opcodes.sort_unstable();
@@ -3787,6 +3943,7 @@ fn guest_output_survives_optimization() -> Result<(), String> {
             "row": row, "limited": limited, "checks": checks, "unchecked": unchecked, "observations": observations, "opcodes": opcodes,
             "difference": difference, "error": verdict.as_ref().err(),
             "compiled_match": compiled_match, "fingerprint": fingerprint,
+            "effort": effort.borrow_mut().end(),
         });
         writeln!(stream.get_mut(), "{report}").map_err(|e| e.to_string())?;
         row += 1;

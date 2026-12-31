@@ -27,6 +27,13 @@ pub(crate) fn install_process_memory_guard(environment: &BackendEnvironment) {
     install_limit(backend_max_rss_bytes(environment));
 }
 
+/// What the tables of one solve may hold. The last eighth of the process limit
+/// is for the sources, the reply and the growth between two counts.
+pub(crate) fn solve_memory_budget(environment: &BackendEnvironment) -> usize {
+    let limit = backend_max_rss_bytes(environment);
+    usize::try_from(limit - limit / 8).unwrap_or(usize::MAX)
+}
+
 /// A daemon widens only its process envelope before serving concurrent jobs;
 /// each compile retains the admitted request budget through BackendEnv.
 #[cfg(molt_backend_daemon)]

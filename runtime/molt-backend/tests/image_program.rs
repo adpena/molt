@@ -7,6 +7,7 @@ mod backend_child;
 
 use serde_json::{Value, json};
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 use std::process::{Output, Stdio};
 
@@ -98,13 +99,88 @@ fn startup_needs_pinned_lib_and_runtime_admission() {
     let mut ready = with_lib(req);
     for output in [
         json!({"object":cwd.join("hello.o")}),
-        json!({"rows":cwd.join("hello.rows")}),
+        json!({"rows": {"source": cwd.join("hello.rows")}}),
     ] {
         ready["output"] = output;
         let reply = report(&ready);
         assert_eq!(reply["refusals"][0]["kind"], "runtime_entries", "{reply}");
         assert!(reply["registry_rows"].as_u64().unwrap() > 0);
     }
+}
+
+/// A caller of `--build` reads the status before the reply. Status 1 is a
+/// refusal of the program, so no fault can have it.
+#[test]
+fn each_build_fault_has_a_reply_and_its_own_status() {
+    let build = |arguments: &[&str], request: &str| {
+        let mut child = backend_child::backend_command(backend_child::backend_executable())
+            .arg("--build")
+            .args(arguments)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // A child that refuses its arguments does not read the request.
+        let _ = child.stdin.take().unwrap().write_all(request.as_bytes());
+        let output = child.wait_with_output().unwrap();
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output.status.code(), reply)
+    };
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path();
+    let request = |toolchain: &Path| {
+        json!({"toolchain": toolchain, "cwd": cwd, "store": cwd, "output": {"rows": {"source": cwd.join("rows")}}})
+            .to_string()
+    };
+    for (arguments, request, stage) in [
+        (&[][..], "{".to_owned(), "request"),
+        (&[], r#"{"nosuch": 1}"#.to_owned(), "request"),
+        (&["--nosuch"], String::new(), "request"),
+        (&[], request(&cwd.join("none.json")), "toolchain"),
+    ] {
+        let (status, reply) = build(arguments, &request);
+        assert_eq!(status, Some(2), "{reply}");
+        assert_eq!(
+            (&reply["status"], &reply["stage"]),
+            (&json!("failed"), &json!(stage))
+        );
+    }
+    let (status, reply) = build(&[], &request(Path::new("toolchain.json")));
+    assert_eq!((status, &reply["status"]), (Some(1), &json!("refused")));
+    let relative = json!({"kind": "relative_path", "detail": "toolchain.json"});
+    assert_eq!(reply["refusals"], json!([relative]));
+}
+
+/// The file, the place and the cause of each source reach the caller, and one
+/// such source hides no other cause. A lost file of the pinned library is no
+/// refusal of the program.
+#[test]
+fn a_source_that_gives_no_code_is_named_with_its_place() {
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().canonicalize().unwrap();
+    let mut req = with_lib(request(&cwd, "import broken\nimport worse\n"));
+    fs::write(cwd.join("broken.py"), "x = 1\nif x\n").unwrap();
+    fs::write(cwd.join("worse.py"), "def f(:\n").unwrap();
+    let reply = report(&req);
+    let rows: Vec<_> = (reply["refusals"].as_array().unwrap().iter())
+        .map(|row| {
+            let detail = &row["detail"];
+            let line = detail["codegen_refusal"]["lineno"].clone();
+            (row["kind"].clone(), detail["path"].clone(), line)
+        })
+        .collect();
+    for (name, line) in [("broken.py", 2), ("worse.py", 1)] {
+        let row = (json!("source"), json!(cwd.join(name)), json!(line));
+        assert!(rows.contains(&row), "{row:?} in {rows:?}");
+    }
+    fs::write(cwd.join("app.py"), "def f(:\n").unwrap();
+    assert_eq!(report(&req)["refusals"][0]["kind"], "undiagnosed");
+    fs::write(cwd.join("app.py"), "import colorsys\n").unwrap();
+    req["output"] = json!({"rows": {"source": cwd.join("hello.rows")}});
+    let lost = refuse(&req);
+    let message = String::from_utf8_lossy(&lost.stderr);
+    assert!(message.contains("has no source of colorsys"), "{message}");
 }
 
 #[test]
@@ -128,7 +204,7 @@ fn image_admits_only_dormant_native_support() {
     // runtime-entry gate without providing the native artifact.
     for output in [
         json!({"object":cwd.join("hello.o")}),
-        json!({"rows":cwd.join("hello.rows")}),
+        json!({"rows": {"source": cwd.join("hello.rows")}}),
     ] {
         req["output"] = output;
         assert_eq!(report(&req)["refusals"][0]["kind"], "runtime_entries");
@@ -143,11 +219,11 @@ fn image_admits_only_dormant_native_support() {
         assert!(reply.contains(expected), "{reply}");
     };
     fs::write(cwd.join("app.py"), "import native_ext\n").unwrap();
-    check("image needs an admitted source or namespace for native_ext");
+    check(r#"{"module":"native_ext","gap":{"gap":"no_source"}}"#);
     fs::write(cwd.join("app.py"), "import helper\n").unwrap();
-    check("image does not support native support source helper");
+    check(r#"{"module":"helper","gap":{"gap":"native_support"}}"#);
     fs::create_dir(cwd.join("helper")).unwrap();
-    check("image does not support native support source helper");
+    check(r#"{"module":"helper","gap":{"gap":"native_support"}}"#);
     fs::write(&support, "value = 1\n").unwrap();
     req["filesystem"]["selectors"] = json!([{"kind":"file","value":"helper.py"}]);
     let output = refuse(&req);
@@ -174,53 +250,47 @@ fn script_imports_identify_the_running_module_before_lowering() {
 }
 
 #[test]
-fn computed_import_requires_a_source_located_target() {
+fn computed_import_is_listed_and_refuses_nothing() {
     let root = tempfile::tempdir().unwrap();
     let cwd = root.path().canonicalize().unwrap();
-    // A required target in one source must not hide an independent
-    // module-scope yield. Both errors belong to this single invocation.
+    // The run time resolves the computed name. Only the module-scope yield
+    // stops this build.
     fs::write(cwd.join("helper.py"), "x = 1\nyield x\n").unwrap();
     let mut input = with_lib(request(&cwd, "__import__(__file__)\nimport helper\n"));
+    // The import can miss, so the image holds what the search of the run time needs.
+    let search = ["_frozen_importlib_external", "_warnings", "zipimport"];
+    for name in search {
+        fs::write(cwd.join(format!("sdk/{name}.py")), "").unwrap();
+    }
     let summary = report(&input);
-    assert!(summary.get("unlistable").is_none());
     input["trace_imports"] = json!(true);
-    input["output"] = json!({"rows": cwd.join("refused.rows")});
+    input["output"] = json!({"rows": {"source": cwd.join("refused.rows")}});
     let reply = report(&input);
     assert_eq!(summary["refusals"], reply["refusals"]);
     let refusals = reply["refusals"].as_array().unwrap();
-    assert_eq!(refusals.len(), 2, "{refusals:?}");
-    assert_eq!(refusals[1]["kind"], "lowering");
-    assert_eq!(refusals[1]["detail"]["module"], "helper");
-    assert_eq!(refusals[1]["detail"]["sites"][0]["site"]["line"], 2);
-    assert_eq!(reply["source_attempts"], 5);
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    assert_eq!(refusals[0]["kind"], "lowering");
+    assert_eq!(refusals[0]["detail"]["module"], "helper");
+    assert_eq!(refusals[0]["detail"]["sites"][0]["site"]["line"], 2);
+    assert_eq!(reply["source_attempts"], 5 + search.len());
     assert_eq!(reply["registry_rows"], 0);
+    let mut rows = reply["unlistable"].as_array().unwrap().clone();
     for (cause, key) in [
         ("native", "native_import_sites"),
         ("open", "open_import_sites"),
     ] {
-        let count = reply["unlistable"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|row| row["cause"] == cause)
-            .count();
+        let count = rows.iter().filter(|row| row["cause"] == cause).count();
         assert_eq!(summary[key], count);
     }
+    rows.retain(|row| row["cause"] != "native" && row["cause"] != "open");
+    assert_eq!(summary["unlistable"], json!(rows));
     assert!(
-        reply["refusals"].as_array().unwrap().iter().any(|row| {
-            row["kind"] == "unlistable_import"
-                && row["detail"]["cause"] == "target"
-                && row["detail"]["site"]["module"] == "__main__"
-                && row["detail"]["site"]["source"]["line"] == 1
+        rows.iter().any(|row| {
+            row["cause"] == "target"
+                && row["site"]["module"] == "__main__"
+                && row["site"]["source"]["line"] == 1
         }),
-        "refusals {} app sites {:?}",
-        reply["refusals"],
-        reply["unlistable"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|row| row["site"]["module"] == "__main__")
-            .collect::<Vec<_>>()
+        "{rows:?}"
     );
 }
 
@@ -264,14 +334,18 @@ fn a_module_selector_adds_one_row() {
 }
 
 #[test]
-fn external_import_requires_the_same_admission_in_either_order() {
+fn external_source_needs_an_import_of_the_entry_or_its_package() {
     let root = tempfile::tempdir().unwrap();
     let external = tempfile::tempdir().unwrap();
     let cwd = root.path().canonicalize().unwrap();
     let outside = external.path().canonicalize().unwrap();
     fs::write(cwd.join("local.py"), "import third_party\n").unwrap();
     fs::write(outside.join("third_party.py"), "value = 7\n").unwrap();
-    for program in ["import local, third_party\n", "import third_party, local\n"] {
+    for (program, direct) in [
+        ("import local, third_party\n", true),
+        ("import third_party, local\n", true),
+        ("import local\n", false),
+    ] {
         let mut req = with_lib(request(&cwd, program));
         let fs = &mut req["filesystem"];
         fs["roots"]
@@ -279,15 +353,17 @@ fn external_import_requires_the_same_admission_in_either_order() {
             .unwrap()
             .push(json!({"kind":"external","path":outside}));
         fs["search"] = json!([0, 3, 1]);
-        let denied = report(&req);
-        assert!(
-            denied["refusals"]
-                .to_string()
-                .contains("outside every admitted external package"),
-            "{}",
-            denied["refusals"]
-        );
-        req["filesystem"]["external_packages"] = json!(["third_party"]);
+        if !direct {
+            let denied = report(&req);
+            assert_eq!(
+                denied["refusals"][0],
+                json!({"kind": "unadmitted_package", "detail": {
+                    "importer": "local", "imported": "third_party",
+                    "external_packages": "third_party",
+                }})
+            );
+            req["filesystem"]["external_packages"] = json!(["third_party"]);
+        }
         let admitted = report(&req);
         assert_eq!(
             admitted["refusals"][0]["kind"], "runtime_entries",
@@ -299,7 +375,7 @@ fn external_import_requires_the_same_admission_in_either_order() {
 
 #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
 #[test]
-fn sealed_object_needs_the_exact_provider_and_an_admissible_request() {
+fn stored_bodies_give_the_object_of_a_fresh_build() {
     #[path = "support/calling_program.rs"]
     mod calling_program;
     use molt_ir::runtime_fn_generated::RuntimeFn;
@@ -361,22 +437,22 @@ fn sealed_object_needs_the_exact_provider_and_an_admissible_request() {
     let (_, uncached) = run(&req, "full.o", Mode::NoCapacity, true);
     let (cold, bytes) = run(&req, "cold.o", Mode::Managed, true);
     assert_eq!(uncached, bytes);
-    let (warm, reused) = run(&req, "warm.o", Mode::Managed, true);
-    assert_eq!(bytes, reused);
-    assert_eq!(cold["codegen"]["kind"], "in-process");
-    assert_eq!(warm["codegen"]["kind"], "cached-object");
-    assert_eq!(cold["source_attempts"], 5);
-    assert_eq!(warm["source_attempts"], 0);
-    assert!(
-        warm["memory"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|s| s["stage"] == "restore")
-    );
-    for field in ["functions", "registry_rows", "code_slots", "operations"] {
-        assert_eq!(cold[field], warm[field]);
+    let (warm, stored) = run(&req, "warm.o", Mode::Managed, true);
+    assert_eq!(bytes, stored);
+    for field in [
+        "late_tir",
+        "source_attempts",
+        "functions",
+        "registry_rows",
+        "code_slots",
+        "operations",
+    ] {
+        assert_eq!(cold[field], warm[field], "{field}");
     }
+    for row in [&cold, &warm] {
+        assert_eq!(row["codegen"]["kind"], "in-process");
+    }
+    assert_eq!(cold["source_attempts"], 5);
     let mut invalid = req.clone();
     invalid["store"] = json!("relative");
     assert_eq!(
@@ -388,27 +464,20 @@ fn sealed_object_needs_the_exact_provider_and_an_admissible_request() {
     assert_ne!(bytes, edited);
     let (_, forced) = run(&req, "forced.o", Mode::Fresh, true);
     assert_eq!(edited, forced);
-    // A cache probe runs before user-facing lowering diagnostics. It must
-    // never select or configure a backend that the program cannot reach.
+    // A program that does not lower never configures a backend.
     fs::write(cwd.join("app.py"), "yield 3\n").unwrap();
-    let refusal = |cached: bool| {
-        let mut cmd = backend_child::backend_command(backend_child::backend_executable());
-        if cached {
-            cmd.env("MOLT_CACHE", cwd.join("cache"));
-        }
-        let result = invoke(
-            cmd.env("MOLT_RUNTIME_CALLABLE_SYMBOLS", &symbols)
-                .env("MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256", &digest)
-                .env("MOLT_BACKEND_OPT_LEVEL", "invalid"),
-            &req,
-        );
-        assert!(!result.status.success());
-        assert!(!cwd.join("hello.o").exists());
-        let row: Value = serde_json::from_slice(&result.stdout).unwrap();
-        assert_eq!(row["refusals"][0]["kind"], "lowering");
-        row
-    };
-    assert_eq!(refusal(false)["refusals"], refusal(true)["refusals"]);
+    let mut cmd = backend_child::backend_command(backend_child::backend_executable());
+    let result = invoke(
+        cmd.env("MOLT_CACHE", cwd.join("cache"))
+            .env("MOLT_RUNTIME_CALLABLE_SYMBOLS", &symbols)
+            .env("MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256", &digest)
+            .env("MOLT_BACKEND_OPT_LEVEL", "invalid"),
+        &req,
+    );
+    assert!(!result.status.success());
+    assert!(!cwd.join("hello.o").exists());
+    let row: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(row["refusals"][0]["kind"], "lowering");
     fs::write(cwd.join("app.py"), "import helper\nprint(helper.x)\n").unwrap();
     let manifest = fs::read(&symbols).unwrap();
     fs::write(&symbols, "changed").unwrap();
@@ -465,15 +534,14 @@ fn check_image_session(
     );
     assert!(!object.exists());
     fs::write(symbols, manifest).unwrap();
-    fs::write(cwd.join("helper.py"), "__import__(__file__)\n").unwrap();
+    fs::write(cwd.join("helper.py"), "import app\n").unwrap();
     let blocked = send(request);
     assert_eq!(blocked["status"], "failed");
     let report = &blocked["report"];
-    assert_eq!(report["refusals"][0]["kind"], "unlistable_import");
+    assert_eq!(report["refusals"][0]["kind"], "entry_imported");
     assert_eq!(report["source_attempts"], 5);
     for field in [
         "entries_us",
-        "restore_us",
         "program_us",
         "runtime_entries",
         "registry_rows",
@@ -482,9 +550,8 @@ fn check_image_session(
     }
     assert!(!object.exists());
     fs::write(cwd.join("helper.py"), "x=47\n").unwrap();
-    let hit = send(request);
-    assert_eq!(hit["status"], "published", "{hit}");
-    assert_eq!(hit["report"]["codegen"]["kind"], "cached-object");
+    let built = send(request);
+    assert_eq!(built["status"], "published", "{built}");
     assert_eq!(fs::read(&object).unwrap(), edited);
     fs::write(cwd.join("helper.py"), "x=42\n").unwrap();
     assert_eq!(

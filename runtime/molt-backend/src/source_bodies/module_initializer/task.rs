@@ -9,6 +9,7 @@ use molt_ir::tir::op_kinds_generated::{ExceptionEdgeKind, kind_defers_source_exc
 use molt_ir::{OpIR, OpKind};
 use std::collections::BTreeSet;
 
+#[derive(Clone)]
 pub struct TaskLocal {
     pub name: String,
     pub offset: u64,
@@ -22,6 +23,7 @@ pub(super) struct TaskLocals {
     pub prepared_iterator: Option<i64>,
 }
 
+#[derive(Clone)]
 pub(super) struct TaskLayout {
     pub prepared_iterator: Option<i64>,
     pub kind: CodeExecutionKind,

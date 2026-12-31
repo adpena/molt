@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+from pathlib import Path
 from typing import Never, get_args
 from molt.cli.build_request import BuildProfile, TypeHintPolicy, EmitMode
 from molt.cli.run_tier import RunTier
@@ -19,7 +21,9 @@ from molt.cli.build_output_layout import (
     _BUILD_PROFILE_CHOICES,
     _DEPLOY_PROFILE_CHOICES,
 )
-from molt.cli.config_resolution import STDLIB_PROFILE_CHOICES
+from molt.cli.config_resolution import (
+    STDLIB_PROFILE_CHOICES,
+)
 from molt.cli.dx_cli import add_dx_parser
 from molt.cli.product_kinds import PRODUCT_KINDS
 from molt.cli.source_extension_invocation import (
@@ -980,6 +984,42 @@ def _build_entrypoint_parser() -> argparse.ArgumentParser:
         "--verbose",
         action="store_true",
         help=argparse.SUPPRESS,
+    )
+
+    # The program-independent inputs of `molt-backend --build`.
+    toolchain_parser = subparsers.add_parser(
+        "internal-build-toolchain",
+        help=argparse.SUPPRESS,
+    )
+    toolchain_parser.add_argument(
+        "--output", type=Path, action="append", required=True, help=argparse.SUPPRESS
+    )
+    toolchain_parser.add_argument(
+        "--stdlib-profile",
+        choices=list(STDLIB_PROFILE_CHOICES),
+        required=True,
+        help=argparse.SUPPRESS,
+    )
+    toolchain_parser.add_argument(
+        "--build-profile",
+        choices=_BUILD_PROFILE_CHOICES,
+        default="dev",
+        help=argparse.SUPPRESS,
+    )
+    # One for each --output, in the same order, or none at all.
+    toolchain_parser.add_argument(
+        "--capabilities", action="append", default=None, help=argparse.SUPPRESS
+    )
+
+    # `molt-backend --build` sends the C main that an `auto` receipt made, for
+    # the runtime of the profile that a program needs.
+    toolchain_parser.add_argument(
+        "--main-stub", type=Path, default=None, help=argparse.SUPPRESS
+    )
+    # The capabilities of a request or a project, as JSON. The stub that they
+    # make takes the place of `--main-stub`.
+    toolchain_parser.add_argument(
+        "--capability-input", type=json.loads, default=None, help=argparse.SUPPRESS
     )
 
     # Prewarms the backend compiler `molt build --target/--backend` admits.

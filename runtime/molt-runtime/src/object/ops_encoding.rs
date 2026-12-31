@@ -167,10 +167,6 @@ pub(crate) fn unicode_name_escape(code: u32) -> String {
     unicode_escape_codepoint(code)
 }
 
-pub(crate) fn unicode_escape(ch: char) -> String {
-    unicode_escape_codepoint(ch as u32)
-}
-
 pub(crate) fn push_hex_escape(out: &mut Vec<u8>, prefix: u8, code: u32, width: usize) {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     out.push(b'\\');

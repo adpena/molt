@@ -402,7 +402,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `guard-wiring-source-observation` | 3 | 0 |
 | `rust-source-scan-consumers` | 2 | 0 |
 | `backend-daemon-custody` | 11 | 0 |
-| `build-early-cutoff` | 17 | 0 |
+| `build-early-cutoff` | 18 | 0 |
 | `runtime-wasm-signatures` | 12 | 2 |
 | `wasm-split-runtime-bootstrap` | 3 | 1 |
 | `runtime-cargo-input-custody` | 63 | 0 |

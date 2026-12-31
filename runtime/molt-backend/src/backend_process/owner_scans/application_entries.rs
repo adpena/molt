@@ -218,11 +218,47 @@ pub(super) enum EntrySlots<'a> {
     AddText(&'a [FunctionIR]),
 }
 
+/// The package of a module that the program runs by name. `runpy` imports it
+/// before the first statement of that module.
+#[derive(Clone, Copy)]
+pub(super) enum EntryPackage<'a> {
+    /// A registry row with an initializer. The row starts its own parents.
+    Source(&'a str),
+    /// A namespace has no initializer. The import system makes the module.
+    Namespace(&'a str),
+}
+
+impl EntryPackage<'_> {
+    fn import(self) -> Vec<OpIR> {
+        use molt_ir::runtime_fn_generated::RuntimeFn;
+        const NAME: &str = "package";
+        const MODULE: &str = "package_module";
+        match self {
+            Self::Source(name) => {
+                const SLOT: &str = "package_slot";
+                let mut slot = OpIR::new(OpKind::ModuleSlot);
+                slot.s_value = Some(name.to_owned());
+                slot.out = Some(SLOT.to_owned());
+                vec![
+                    slot,
+                    operands(OpKind::Box, &[SLOT], Some(NAME)),
+                    call(RuntimeFn::ModuleEnsure.symbol(), &[NAME], MODULE),
+                ]
+            }
+            Self::Namespace(name) => vec![
+                text(name, NAME),
+                call(RuntimeFn::ModuleImport.symbol(), &[NAME], MODULE),
+            ],
+        }
+    }
+}
+
 pub(super) fn build(
     input: &wire::ProgramApplicationEntries,
     minor: TargetMinor,
     constants: Vec<OpIR>,
     source_slots: EntrySlots<'_>,
+    package: Option<EntryPackage<'_>>,
 ) -> Result<Vec<FunctionIR>, String> {
     let slots =
         i64::try_from(input.code_slots).map_err(|_| "invalid application code-slot count")?;
@@ -290,6 +326,7 @@ pub(super) fn build(
     if let Some(symbol) = &input.sys_initializer {
         attached.push(call(symbol, &[], "v9"));
     }
+    attached.extend(package.into_iter().flat_map(EntryPackage::import));
     let mut host = attached.clone();
     host.extend([
         call(&input.entry_symbol, &[], "v1"),
@@ -369,6 +406,7 @@ impl super::OwnerSession {
             minor,
             constants,
             EntrySlots::AddText(&texts.functions),
+            None,
         )?;
         let entries = functions.len();
         functions.extend(texts.functions);
@@ -453,7 +491,14 @@ mod tests {
     fn each_application_entry_matches_the_previous_operation_stream() {
         for (name, baseline) in baselines() {
             let minor = TargetMinor::from_minor(baseline.minor).unwrap();
-            let actual = build(&baseline.request, minor, Vec::new(), EntrySlots::Complete).unwrap();
+            let actual = build(
+                &baseline.request,
+                minor,
+                Vec::new(),
+                EntrySlots::Complete,
+                None,
+            )
+            .unwrap();
             assert_eq!(
                 rmp_serde::to_vec_named(&actual).unwrap(),
                 rmp_serde::to_vec_named(&baseline.functions).unwrap(),
@@ -530,7 +575,14 @@ mod tests {
             ..Default::default()
         };
         let slots = |request: &wire::ProgramApplicationEntries, mode| {
-            build(request, minor, vec![set("text")], mode).map(|functions| {
+            build(
+                request,
+                minor,
+                vec![OpIR::new(OpKind::CodeSlotSet)],
+                mode,
+                None,
+            )
+            .map(|functions| {
                 functions
                     .into_iter()
                     .flat_map(|f| f.ops)
@@ -561,7 +613,8 @@ mod tests {
                 &source,
                 TargetMinor::from_minor(13).unwrap(),
                 Vec::new(),
-                EntrySlots::Complete
+                EntrySlots::Complete,
+                None,
             )
             .is_err()
         );
@@ -572,7 +625,8 @@ mod tests {
                 &compiled,
                 TargetMinor::from_minor(14).unwrap(),
                 Vec::new(),
-                EntrySlots::Complete
+                EntrySlots::Complete,
+                None,
             )
             .is_err()
         );

@@ -318,6 +318,60 @@ pub const CLASS_ANNOTATE: &str = "__annotate_func__";
 pub const CONDITIONAL_ANNOTATIONS: &str = "__conditional_annotations__";
 pub const CLASS_MAPPING_CELL: &str = "__classdict__";
 
+/// A name that the compiler itself loads or stores. Its scope can declare it
+/// `global` or `nonlocal`, as it can any name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImplicitName {
+    /// The only load: the value of `__module__`.
+    Name,
+    Module,
+    Qualname,
+    FirstLine,
+    TypeParameters,
+    Doc,
+    Annotate,
+    StaticAttributes,
+    ClassDictCell,
+    ClassCell,
+    /// `__class__`, which a zero-argument `super()` reads in its function.
+    Class,
+    /// `super`: a module that names it can replace it.
+    Super,
+}
+
+impl ImplicitName {
+    /// The stores of a class body.
+    pub const CLASS_STORES: [Self; 9] = [
+        Self::Module,
+        Self::Qualname,
+        Self::FirstLine,
+        Self::TypeParameters,
+        Self::Doc,
+        Self::Annotate,
+        Self::StaticAttributes,
+        Self::ClassDictCell,
+        Self::ClassCell,
+    ];
+
+    pub fn text(self) -> &'static str {
+        use molt_codegen_abi::NameId;
+        match self {
+            Self::Name => NameId::DunderName.as_str(),
+            Self::Module => NameId::DunderModule.as_str(),
+            Self::Qualname => NameId::DunderQualname.as_str(),
+            Self::FirstLine => NameId::DunderFirstlineno.as_str(),
+            Self::TypeParameters => crate::catalog_generated::TYPE_PARAMETERS,
+            Self::Doc => NameId::DunderDoc.as_str(),
+            Self::Annotate => CLASS_ANNOTATE,
+            Self::StaticAttributes => NameId::DunderStaticAttributes.as_str(),
+            Self::ClassDictCell => NameId::DunderClassdictcell.as_str(),
+            Self::ClassCell => NameId::DunderClasscell.as_str(),
+            Self::Class => NameId::DunderClass.as_str(),
+            Self::Super => "super",
+        }
+    }
+}
+
 /// A module symbol can be written by a nested explicit global import.
 /// Only module-level imports count for CPython stack-call selection, but
 /// every possible imported member contributes to acquisition requirements.
@@ -768,6 +822,20 @@ impl SymbolTable {
     pub fn binding_id(&self, node: NodeId) -> Option<BindingId> {
         let &(block, symbol, _) = self.site(node)?;
         Some(BindingId(self.entry(block).access(symbol)?.owner?, symbol))
+    }
+
+    /// Where an implicit name of this scope lives, and its binding if a scope
+    /// owns it. None if the scope never names it. The namespace of a class
+    /// then holds it.
+    pub fn implicit(
+        &self,
+        scope: NodeId,
+        name: ImplicitName,
+    ) -> Option<(NameAccess, Option<BindingId>)> {
+        let block = self.block_for(scope, false)?;
+        let symbol = self.writes.names.find(name.text())?;
+        let access = self.entry(block).access(symbol)?;
+        Some((access, access.owner.map(|owner| BindingId(owner, symbol))))
     }
 
     /// Bindings in the exact order of the PEP 709 save/restore region.

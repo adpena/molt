@@ -2,6 +2,44 @@
 
 use super::*;
 
+/// Tail of a private ring of names waiting for base lookup. Links share
+/// storage with ordinary subscriptions but never their heads or tails.
+pub(super) struct PendingNames(u32);
+
+impl Default for PendingNames {
+    fn default() -> Self {
+        Self(NONE)
+    }
+}
+
+impl PendingNames {
+    fn push(&mut self, links: &mut watchers::Subscriptions, name: u32) {
+        let tail = self.0;
+        if tail == NONE {
+            links.prepend(&mut self.0, name);
+            links.relink(self.0, self.0);
+        } else {
+            self.0 = links.get(tail).1;
+            links.prepend(&mut self.0, name);
+            links.relink(tail, self.0);
+        }
+    }
+
+    fn pop(&mut self, links: &mut watchers::Subscriptions) -> Option<u32> {
+        if self.0 == NONE {
+            return None;
+        }
+        let head = links.get(self.0).1;
+        let (name, next) = links.get(head);
+        if head == self.0 {
+            self.0 = NONE;
+        } else {
+            links.relink(self.0, next);
+        }
+        Some(name)
+    }
+}
+
 impl Solver<'_> {
     /// What `name` finds on `class` and its bases, before binding.
     pub(super) fn lookup(&mut self, class: u32, name: u32) -> u32 {
@@ -10,42 +48,68 @@ impl Solver<'_> {
             return value;
         }
         let value = self.value();
+        room(Table::Lookups, &mut self.lookups, 1);
         self.lookups.insert((class, name), value);
         self.shared(value, |this| this.look(class, name, value));
         value
     }
 
-    pub(super) fn look(&mut self, class: u32, name: u32, value: u32) {
-        self.lookup_rows
-            .entry(class)
-            .or_default()
-            .push((name, value));
+    fn look(&mut self, class: u32, name: u32, value: u32) {
+        // A class read queues annotation regions and copy edges. It does
+        // not run a transfer before this decision. The class body supplied
+        // every definite name at installation, before the first lookup.
         self.read(class, name, value);
         let key = (class, name);
-        if !self.definite.contains(&key)
-            || self.indefinite.contains(&key)
-            || self.indefinite_all.contains(&class)
-            || self.stored(class)
-        {
-            self.inherit(class, name, value);
+        if self.stored(class) || self.indefinite_all.contains(&class) {
+            self.definite.remove(&key);
+        } else if self.definite.contains(&key) {
+            self.deferred_lookups
+                .entry(class)
+                .or_default()
+                .push(&mut self.links, name);
+            return;
+        }
+        self.inherit(class, name, value);
+    }
+
+    /// A deletion requests the lookup even when it already sees the
+    /// bases. Only an existing local hit needs a new subscription.
+    pub(super) fn uncover(&mut self, class: u32, name: u32) {
+        let key = (class, name);
+        if self.indefinite.insert(key) {
+            let deferred = self.definite.remove(&key) && self.lookups.contains_key(&key);
+            let found = self.lookup(class, name);
+            if deferred {
+                self.inherit(class, name, found);
+            }
         }
     }
 
-    /// A search for any name can go past what the body of `class` binds.
     pub(super) fn uncover_all(&mut self, class: u32) {
         self.indefinite_all.insert(class);
-        for (name, dst) in self.lookup_rows.get(&class).cloned().unwrap_or_default() {
-            self.inherit(class, name, dst);
+        self.release_lookups(class);
+    }
+
+    /// Pop before subscribing. A nested search can release the remaining
+    /// names in order or promote a particular name ahead of its turn.
+    pub(super) fn release_lookups(&mut self, class: u32) {
+        while let Some(queue) = self.deferred_lookups.get_mut(&class) {
+            let Some(name) = queue.pop(&mut self.links) else {
+                self.deferred_lookups.remove(&class);
+                return;
+            };
+            if self.definite.remove(&(class, name)) {
+                let dst = self.lookups[&(class, name)];
+                self.inherit(class, name, dst);
+            }
         }
     }
 
-    pub(super) fn inherit(&mut self, class: u32, name: u32, dst: u32) {
-        if self.inherited.insert((class, name)) {
-            let bases = self.classes[self.a[class as usize] as usize].bases;
-            self.shared(dst, |this| {
-                this.watch(bases, Constraint::Inherit { name, dst });
-            });
-        }
+    fn inherit(&mut self, class: u32, name: u32, dst: u32) {
+        let bases = self.classes[self.a[class as usize] as usize].bases;
+        self.shared(dst, |this| {
+            this.watch(bases, Constraint::Inherit { name, dst });
+        });
     }
 
     /// What the type of `receiver` gives for `name`, bound to it. Every
@@ -56,6 +120,7 @@ impl Solver<'_> {
             return value;
         }
         let value = self.value();
+        room(Table::BoundLookups, &mut self.bound_lookups, 1);
         self.bound_lookups.insert((receiver, name), value);
         let types = if self.kind[receiver as usize] == Kind::Class {
             self.classes[self.a[receiver as usize] as usize].metas
@@ -223,14 +288,12 @@ impl Solver<'_> {
     }
 
     pub(super) fn call(&mut self, callee: u32, arguments: Run, dst: u32, from: u32) -> Given {
-        self.watch(
-            callee,
-            Constraint::Call {
-                arguments,
-                dst,
-                from,
-            },
-        )
+        let site = self.call_sites.intern(CallOperands {
+            arguments,
+            dst,
+            from,
+        });
+        self.watch(callee, Constraint::Call { site })
     }
 
     pub(super) fn pass(&mut self, rows: &[Argument]) -> Run {
@@ -241,6 +304,8 @@ impl Solver<'_> {
             start: self.arguments.len() as u32,
             length: rows.len() as u32,
         };
+        room(Table::Arguments, &mut self.arguments, rows.len());
+        room(Table::Arguments, &mut self.runs, 1);
         self.arguments.extend_from_slice(rows);
         self.runs.insert(rows.into(), run);
         run
@@ -252,6 +317,7 @@ impl Solver<'_> {
             return (value, false);
         }
         let value = self.value();
+        room(Table::Derived, &mut self.derived, 1);
         self.derived.insert(key, value);
         (value, true)
     }
@@ -287,7 +353,7 @@ impl Solver<'_> {
             Kind::Star => {
                 self.demand_native(name, NativeDemand::Slot);
                 (
-                    self.native(self.words.operator, NONE, arguments, dst, from),
+                    self.open_operation(OpenOperation::Operator, NONE, arguments, dst),
                     false,
                 )
             }
@@ -397,5 +463,178 @@ impl Solver<'_> {
         first.is_some_and(|&(pass, value)| {
             pass == Pass::Positional && self.single_classes.contains(&value)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::image::tests::Program;
+    use super::*;
+
+    #[test]
+    fn deferred_names_share_storage_without_splicing_subscribers() {
+        let mut links = watchers::Subscriptions::default();
+        let mut listener = NONE;
+        links.prepend(&mut listener, 41);
+        assert_eq!(listener, 0);
+        let [mut a, mut b] = [PendingNames::default(), PendingNames::default()];
+        for name in 0..1025 {
+            a.push(&mut links, name);
+            b.push(&mut links, name + 1);
+        }
+        links.prepend(&mut listener, 42);
+        for name in 0..1025 {
+            assert_eq!(b.pop(&mut links), Some(name + 1));
+            assert_eq!(a.pop(&mut links), Some(name));
+        }
+        assert_eq!(a.pop(&mut links), None);
+        assert_eq!(b.pop(&mut links), None);
+        assert_eq!(links.get(listener), (42, 0));
+        assert_eq!(links.get(0), (41, NONE));
+    }
+    #[test]
+    fn definite_class_deletion_before_first_read_uses_existing_bases() {
+        for order in [WorkOrder::Newest, WorkOrder::Oldest] {
+            let mut source = Program("pass");
+            let mut s = Solver::new(&mut source, &[], SolveOptions { order, limit: None });
+            s.settle();
+            let mut class = || {
+                let bases = s.value();
+                let metas = s.value();
+                let prepared = s.value();
+                let object = s.object(Kind::Class, s.classes.len() as u32, NONE);
+                s.classes.push(Class {
+                    module: 0,
+                    local: 0,
+                    bases,
+                    metas,
+                    prepared,
+                });
+                (object, bases)
+            };
+            let (base, _) = class();
+            let (child, bases) = class();
+            let x = s.names.id("x");
+            let y = s.names.id("y");
+            for key in [(base, x), (base, y), (child, x), (child, y)] {
+                s.definite.insert(key);
+            }
+            s.add(bases, base);
+            s.settle();
+            let first = s.lookup(child, x);
+            assert!(!s.lookups.contains_key(&(child, y)));
+            s.uncover(child, y);
+            let second = s.lookups[&(child, y)];
+            // The existing base runs its own lookup synchronously.
+            assert!(s.lookups.contains_key(&(base, y)));
+            assert!(!s.lookups.contains_key(&(base, x)));
+            s.uncover_all(child);
+            assert!(s.lookups.contains_key(&(base, x)));
+            s.uncover_all(base);
+            assert!(s.deferred_lookups.is_empty());
+            let token = s.unique(Kind::Native, s.words.object, NONE);
+            let cell = s.cell(base, y);
+            s.add(cell, token);
+            s.settle();
+            assert!(s.sets.contains(s.root(second), token));
+            assert!(!s.sets.contains(s.root(first), token));
+        }
+    }
+
+    #[test]
+    fn definite_class_lookups_release_once_in_request_order() {
+        for order in [WorkOrder::Newest, WorkOrder::Oldest] {
+            for escape_first in [false, true] {
+                let mut source = Program("x=1\ny=2\nz=3\n");
+                let members = [NativeMember::attribute(
+                    "object",
+                    "a",
+                    NativeRead::Method("object"),
+                )];
+                let mut s = Solver::new(&mut source, &members, SolveOptions { order, limit: None });
+                s.solve(&["__main__".into()]);
+                let module = s
+                    .modules
+                    .iter()
+                    .position(|m| s.names.text(m.name) == "__main__")
+                    .unwrap();
+                let bases = s.value();
+                let metas = s.value();
+                let prepared = s.value();
+                let class = s.object(Kind::Class, s.classes.len() as u32, NONE);
+                s.classes.push(Class {
+                    module: module as u32,
+                    local: 0,
+                    bases,
+                    metas,
+                    prepared,
+                });
+                let [a, b, c, d, e] = ["a", "b", "c", "d", "e"].map(|name| s.names.id(name));
+                for name in [a, b, c, d] {
+                    s.definite.insert((class, name));
+                }
+                let [first, second, third] = [a, b, c].map(|name| s.lookup(class, name));
+                assert_eq!(s.watchers[bases as usize], NONE);
+                s.uncover(class, b);
+                s.uncover(class, b);
+                if escape_first {
+                    s.hold_cells(class);
+                    s.uncover_all(class);
+                } else {
+                    s.uncover_all(class);
+                    s.hold_cells(class);
+                }
+                s.uncover_all(class);
+                let late = s.lookup(class, d);
+                let inherited = s.lookup(class, e);
+                assert!(s.deferred_lookups.is_empty());
+                s.now = s.modules[module].region;
+                s.site = 0;
+                s.uncover(class, e);
+                s.site = 1;
+                s.uncover(class, e);
+                s.site = NONE;
+                s.now = NONE;
+                s.resume_shared(inherited, |solver| solver.unlistable(ImportCause::Target));
+                s.settle();
+                for site in [0, 1] {
+                    assert_eq!(
+                        s.effects
+                            .sites()
+                            .any(|(at, cause)| at == Some((module as u32, site))
+                                && cause == ImportCause::Target),
+                        site == 0
+                    );
+                }
+
+                // Subscription links are newest first.
+                let mut link = s.watchers[bases as usize];
+                for (name, dst) in [
+                    (e, inherited),
+                    (d, late),
+                    (c, third),
+                    (a, first),
+                    (b, second),
+                ] {
+                    let (id, next) = s.links.get(link);
+                    assert_eq!(
+                        s.constraints.key(id),
+                        (bases, Constraint::Inherit { name, dst })
+                    );
+                    link = next;
+                }
+                assert_eq!(link, NONE);
+                let base = s.unique(Kind::Native, s.words.object, NONE);
+                let qualified = s.member_name(NativeRead::Method(s.words.object), a);
+                let method = s.unique(Kind::Native, qualified, NONE);
+                assert!(!s.sets.contains(s.root(first), method));
+                s.add(bases, base);
+                s.settle();
+                assert!(s.sets.contains(s.root(first), method));
+                for dst in [second, third, late, inherited] {
+                    assert!(s.sets.contains(s.root(dst), STAR));
+                }
+            }
+        }
     }
 }

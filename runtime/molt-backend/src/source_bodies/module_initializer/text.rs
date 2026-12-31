@@ -31,6 +31,8 @@ pub struct TextInput<'a> {
 /// One compiled text: its own body first, then the bodies it declares.
 pub struct TextBody {
     pub functions: Vec<FunctionIR>,
+    /// The sites of these bodies that lost a fact.
+    pub declines: Vec<crate::source_bodies::DeclinedClassFact>,
     declaration: Vec<u8>,
     locations: Vec<u8>,
 }
@@ -208,6 +210,7 @@ pub fn lower_text(
     let class::NamespaceDeclarations {
         functions: declared,
         regions,
+        declines,
         ..
     } = declarations;
     let (ops, locations) =
@@ -224,6 +227,7 @@ pub fn lower_text(
     functions.extend(declared);
     Ok(TextBody {
         functions,
+        declines,
         declaration,
         locations,
     })
