@@ -178,7 +178,7 @@ pub(super) fn install(
             let key = (site.mode, text);
             if !compiled.contains_key(&key) {
                 let body = isolated(unit.name, || {
-                    Ok(lower(site.mode, text, target, &lowered.rows))
+                    Ok::<_, Refusal>(lower(site.mode, text, target, &lowered.rows))
                 })?;
                 let body = body.map(|body| {
                     bodies.push(body);

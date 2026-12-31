@@ -21,6 +21,7 @@ pub(crate) use prepare::{
 };
 pub(crate) use prepare::{NativeStdlibCachePrepare, prepare_native_application_artifact};
 pub(crate) use publish::read_stdlib_cache_partition_manifest;
+pub(crate) use publish::refresh_cache_entry_recency;
 #[cfg(any(unix, test))]
 pub(crate) use publish::shared_stdlib_cache_matches;
 pub(crate) use publish::{Constituent, ExecutableIdentityCache, NativeObjectCache};

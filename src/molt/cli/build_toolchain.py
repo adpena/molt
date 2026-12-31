@@ -5,8 +5,9 @@ an SDK, a runtime and a link command, and none of them depends on the program.
 This resident step provides them and writes one receipt. It compiles no program.
 
 It also has the compiler write the library of the default Python: each module of
-the pinned Lib and of the SDK, compiled once, which programs link. The compiler
-binary owns those files, so every receipt of one compiler names the same ones.
+the pinned Lib and of the SDK, compiled once, which programs link. It lies in the
+compile cache under the digest of the compiler, so a compiler that nobody can
+write beside has one too, and equal receipts name the same files.
 
 The build profile (``dev`` or ``release``) selects the code generator, the runtime
 and the link together. It is a fact of the receipt, so nothing after this step
@@ -75,6 +76,7 @@ from molt.cli.rust_cpu_policy import resolve_rust_cpu_policy
 from molt.cli.wrapper_build import _build_driver
 from molt.compilation_target import native_target_spec, target_name
 from molt.compiler_distribution import installed_compiler
+from molt.default_paths import compiled_library_root
 from molt.durable_file_identity import StatToken
 from molt.exact_json import canonical_json_sha256
 from molt.file_publication import atomic_write_bytes
@@ -218,15 +220,13 @@ def _library(
     identity: dict[str, object],
     python: dict[str, object],
     sdk: dict[str, object],
-    build_profile: BuildProfile,
 ) -> list[Path]:
-    """The facts and the archive of the library. The compiler writes both, and it
-    leaves files that are already those of this request.
+    """The facts and the archive of the library. The compiler makes them, unless
+    the cache has those of this request.
 
     Raises ``RuntimeError`` with the compiler's own messages.
     """
-    release = f"3.{python['minor']}.{python['micro']}"
-    facts = compiler.with_name(f"{compiler.name}.library-{release}-{build_profile}")
+    store = compiled_library_root(compiler_source_root())
     result = _run_completed_command(
         [str(compiler), "--library"],
         env=None,
@@ -234,15 +234,12 @@ def _library(
         capture_output=True,
         memory_guard_prefix=None,
         input=json.dumps(
-            {"identity": identity, "python": python, "sdk": sdk, "facts": str(facts)}
+            {"identity": identity, "python": python, "sdk": sdk, "store": str(store)}
         ),
     )
     if result.returncode != 0:
         raise RuntimeError(f"the compiler wrote no library: {result.stderr.rstrip()}")
     reply = json.loads(result.stdout)
-    for name, cause in reply["absent"].items():
-        # A program that imports the module compiles it and has the same cause.
-        print(f"The library has no {name}: {cause}", file=sys.stderr)
     return [Path(reply[name]) for name in ("facts", "archive", "final_tir")]
 
 
@@ -350,9 +347,7 @@ def write_build_toolchain(
     # compiles the whole program, until the speed of a linked library is known.
     if main_stub is None and codegen_backend != "llvm" and pythons[0]["upstream"]:
         try:
-            library = _library(
-                compiler.binary, identity, pythons[0], sdk, build_profile
-            )
+            library = _library(compiler.binary, identity, pythons[0], sdk)
         except (OSError, RuntimeError, ValueError) as exc:
             return fail(str(exc), False, command=_COMMAND)
         published.update((path, input_report.stat_token(path)) for path in library)

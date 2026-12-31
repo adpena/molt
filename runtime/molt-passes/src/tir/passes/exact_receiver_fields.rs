@@ -25,7 +25,7 @@ use molt_ir::ir::GlobalSlotRef;
 use molt_ir::tir::dominators::ProgramPointDominance;
 use molt_ir::{ClassId, FunctionId, OpKind, ParameterCustody};
 
-use crate::tir::function::{TirFunction, TirModule};
+use crate::tir::function::{ModuleReach, TirFunction, TirModule};
 use crate::tir::op_kinds_generated::{MethodLookupRule, opcode_method_lookup_rule_table};
 use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
@@ -344,6 +344,10 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
         names: module.shared_names(),
         ..Default::default()
     };
+    // Another module can write a class that this one stamps as closed.
+    if module.reach == ModuleReach::Open {
+        return table;
+    }
     let mut stamps = HashMap::default();
     let mut cell_stores = HashMap::default();
     // (defining, name) -> the (receiver, owner) pairs every site agrees on.

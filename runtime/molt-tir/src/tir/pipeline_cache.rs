@@ -24,7 +24,7 @@ use molt_ir::tir::serialize::TIR_FUNCTION_CACHE_MAGIC;
 use super::PassSet;
 use super::cache::{CompilationCache, CompilationCacheWriteError};
 use super::drop_phase::{ArchiveTerminalBody, LocalTirAnswer};
-use super::function::{TirFunction, TirModule};
+use super::function::{ModuleReach, TirFunction, TirModule};
 use super::passes::PassRun;
 use super::passes::ip_summary::LocalFunctionSummary;
 use super::target_info::TargetInfo;
@@ -206,6 +206,9 @@ pub struct TirPipelineRunOptions<'a> {
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum TirOwnedModulePipelineMode {
     ModulePhase,
+    /// The module phase of a module that any program can link: it has only the
+    /// facts that the module proves about itself.
+    OpenModulePhase,
     /// An independently emitted object binds published callees against
     /// its declarations, then finalizes lifetimes in its own bodies.
     ObjectConstituent,
@@ -1252,7 +1255,10 @@ pub fn run_owned_module_pipeline_from_cached_tir<F: Borrow<FunctionIR>>(
     let mut module = TirModule::from_document(options.module_name, table, bodies);
     let pool = cached_tir.thread_pools.request_pool(environment);
     pool.install(|| match options.mode {
-        TirOwnedModulePipelineMode::ModulePhase => {
+        TirOwnedModulePipelineMode::ModulePhase | TirOwnedModulePipelineMode::OpenModulePhase => {
+            if options.mode == TirOwnedModulePipelineMode::OpenModulePhase {
+                module.reach = ModuleReach::Open;
+            }
             let outcome = super::module_phase::run_module_pipeline(
                 environment,
                 &mut module,
