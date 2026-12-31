@@ -1053,7 +1053,9 @@ fn finalize_through_tir(mut functions: Vec<FunctionIR>) -> NativeFinalFunctions 
             module_name: "native_module",
             non_inlinable: &non_inlinable,
             missing_tir_context: "native final function custody",
-            mode: crate::tir::pipeline_cache::TirOwnedModulePipelineMode::ModulePhase,
+            mode: crate::tir::pipeline_cache::TirOwnedModulePipelineMode::ModulePhase(
+                crate::tir::function::ModuleReach::Program,
+            ),
             linkage: Some(&molt_ir::linkage_abi::document_signatures(&functions)),
         },
     );

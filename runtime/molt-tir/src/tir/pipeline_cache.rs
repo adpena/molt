@@ -205,10 +205,8 @@ pub struct TirPipelineRunOptions<'a> {
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum TirOwnedModulePipelineMode {
-    ModulePhase,
-    /// The module phase of a module that any program can link: it has only the
-    /// facts that the module proves about itself.
-    OpenModulePhase,
+    /// An open module has only the facts that it proves about itself.
+    ModulePhase(ModuleReach),
     /// An independently emitted object binds published callees against
     /// its declarations, then finalizes lifetimes in its own bodies.
     ObjectConstituent,
@@ -1218,7 +1216,10 @@ pub fn run_owned_module_pipeline_from_cached_tir<F: Borrow<FunctionIR>>(
     let captured_writes =
         super::passes::call_binding::bind_captured_calls(environment, &mut tir_functions);
     let archive_inputs = cached_tir.archive_local_inputs.take();
-    assert!(archive_inputs.is_none() || options.mode == TirOwnedModulePipelineMode::ModulePhase);
+    assert!(
+        archive_inputs.is_none()
+            || options.mode == TirOwnedModulePipelineMode::ModulePhase(ModuleReach::Program)
+    );
     let target_info = &cached_tir.target_info;
     // Finalization consumes this custody. Retire the resident cache before
     // LLVM/Cranelift codegen starts retaining its own module-sized products.
@@ -1255,12 +1256,10 @@ pub fn run_owned_module_pipeline_from_cached_tir<F: Borrow<FunctionIR>>(
     let mut module = TirModule::from_document(options.module_name, table, bodies);
     let pool = cached_tir.thread_pools.request_pool(environment);
     pool.install(|| match options.mode {
-        TirOwnedModulePipelineMode::ModulePhase | TirOwnedModulePipelineMode::OpenModulePhase => {
-            if options.mode == TirOwnedModulePipelineMode::OpenModulePhase {
-                module.reach = ModuleReach::Open;
-            }
+        TirOwnedModulePipelineMode::ModulePhase(reach) => {
             let outcome = super::module_phase::run_module_pipeline(
                 environment,
+                reach,
                 &mut module,
                 target_info,
                 options.non_inlinable,
@@ -1841,7 +1840,7 @@ mod tests {
                     module_name: "archive-local-answer",
                     non_inlinable: &HashSet::default(),
                     missing_tir_context: "archive local answer test",
-                    mode: TirOwnedModulePipelineMode::ModulePhase,
+                    mode: TirOwnedModulePipelineMode::ModulePhase(ModuleReach::Program),
                     linkage: None,
                 },
             );
@@ -1977,7 +1976,7 @@ mod tests {
         assert_eq!(diagnostic.uncached_count, 2);
         assert_eq!(cached_body_bytes(&diagnostic), expected_tir);
         for mode in [
-            TirOwnedModulePipelineMode::ModulePhase,
+            TirOwnedModulePipelineMode::ModulePhase(ModuleReach::Program),
             TirOwnedModulePipelineMode::ObjectConstituent,
         ] {
             let directory = cache_dir.join(format!("{mode:?}"));
@@ -2143,7 +2142,7 @@ mod tests {
         };
         for mode in [
             TirOwnedModulePipelineMode::ObjectConstituent,
-            TirOwnedModulePipelineMode::ModulePhase,
+            TirOwnedModulePipelineMode::ModulePhase(ModuleReach::Program),
         ] {
             let options = || TirOwnedModulePipelineOptions {
                 cell_registry: None,

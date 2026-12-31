@@ -865,7 +865,7 @@ fn final_function_custody_is_identical_after_cold_and_warm_cache_transport() {
     source.return_abi = molt_ir::FunctionReturnAbi::Value;
     let non_inlinable = molt_ir::deterministic_hash::HashSet::default();
     for mode in [
-        TirOwnedModulePipelineMode::ModulePhase,
+        TirOwnedModulePipelineMode::ModulePhase(crate::tir::function::ModuleReach::Program),
         TirOwnedModulePipelineMode::ObjectConstituent,
     ] {
         let mut reference = None;

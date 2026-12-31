@@ -11,7 +11,7 @@
 //! leaf set after its later lifetime and function-splitting transformations.
 
 use super::call_graph::CallGraph;
-use super::function::{TirFunction, TirModule};
+use super::function::{ModuleReach, TirFunction, TirModule};
 use super::passes::ip_summary::ModuleSummaries;
 use super::target_info::TargetInfo;
 use molt_ir::FunctionId;
@@ -194,6 +194,9 @@ pub(super) struct ModuleInputs<'a> {
 
 /// Transform `module`; return what changed and the rows it appended.
 ///
+/// `reach` is the one choice of what the passes can rest on: no caller sets it
+/// on the module.
+///
 /// `tti` is the unified cost model (Tier-0 S2): the single source of truth for
 /// the inliner's per-callee budget.
 ///
@@ -205,6 +208,7 @@ pub(super) struct ModuleInputs<'a> {
 /// locally owned (the common, non-partitioned build).
 pub fn run_module_pipeline(
     environment: &BackendEnvironment,
+    reach: ModuleReach,
     module: &mut TirModule,
     tti: &TargetInfo,
     non_inlinable: &molt_ir::deterministic_hash::HashSet<String>,
@@ -212,6 +216,7 @@ pub fn run_module_pipeline(
     cell_registry: Option<&mut molt_ir::ModuleRegistryIR>,
     finalization_cache: Option<&mut super::drop_phase::FinalizationCache<'_>>,
 ) -> ModulePhaseOutcome {
+    module.reach = reach;
     run_module_steps(
         ModuleInputs {
             environment,
@@ -1007,6 +1012,7 @@ mod tests {
         let llvm = TargetInfo::llvm_release_fast();
         let outcome = run_module_pipeline(
             &Default::default(),
+            ModuleReach::Program,
             &mut module,
             &llvm,
             &Default::default(),
@@ -1047,6 +1053,7 @@ mod tests {
             let mut module = TirModule::with_own_table("m", vec![leaf]);
             let _ = run_module_pipeline(
                 &Default::default(),
+                ModuleReach::Program,
                 &mut module,
                 &tti,
                 &Default::default(),

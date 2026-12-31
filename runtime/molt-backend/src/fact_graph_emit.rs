@@ -59,7 +59,9 @@ pub(crate) fn emit_fact_graph_for_ir(
             module_name: "fact_graph_module",
             non_inlinable: &non_inlinable,
             missing_tir_context: "fact graph TIR cache runner",
-            mode: molt_backend::tir::pipeline_cache::TirOwnedModulePipelineMode::ModulePhase,
+            mode: molt_backend::tir::pipeline_cache::TirOwnedModulePipelineMode::ModulePhase(
+                molt_backend::tir::function::ModuleReach::Program,
+            ),
             linkage: None,
         },
     );
