@@ -371,8 +371,8 @@ The records are the receipts of the newest 50 runs with more than one heavy
 batch on that host (`recorded_gate_work`). A pytest gate's work is its newest
 passing `child_cpu_seconds`. A comparison names other programs each time, so its
 work is the newest passing comparison's job-seconds for one program, times its
-programs. A receipt states the program count of a comparison only
-(`compared_programs`), so no other differential command can give the cost.
+programs. A receipt states how many programs a comparison ran, without the
+skipped ones (`compared_programs`). Only a comparison has that field, so no other differential command can give the cost.
 **No record, no join**, for a gate and for the comparison. So nothing joins
 before the first comparison that passes with this change.
 
@@ -418,10 +418,16 @@ its width for life, so a narrow start is no choice, and a wait can cost more
 than the join saves (272 s in the model). Behind the base arm the wait on paper
 is up to 330 s. Behind the bootstrap file of a second try it is about 1,700 s
 (12,000 worker-seconds on 7 CPUs). So the admission decides at the batch's turn.
-If the full width is free, the batch starts. If the admission refuses its first
-attempt, the same gates run in the serial order, which can start narrower. The
-refusal comes from the admission itself. No other job can take the host between
-a check and the lease, and there is no timer.
+If the full width is free, the batch starts. If its first attempt gets no lease,
+the joined gates run in the serial order, which can start narrower. That attempt
+fails in three cases: too little of the host is free, another job is ahead in the
+queue, or another process holds the class lock for that instant. The third can
+give up a join on a free host. The answer comes from the admission itself. No
+other job can take the host between a check and the lease, and there is no timer.
+The try queues for its first serial batch before it leaves the queue, and it
+keeps its arrival time. The serial batches have the old widths but are not
+exactly the old batches: gates that did not join have already run apart. So a
+refused join can cost one more batch.
 
 *A landing on a green main gains nothing from the join.* That run stops at its
 first failure. In a shared batch the failure would cancel its peers, so it keeps
