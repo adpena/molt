@@ -277,8 +277,6 @@ _FRONTEND_COMPILER_INPUTS: Mapping[str, _FrontendInputRole] = MappingProxyType(
         "cli/env_paths.py": _BUILD,
         "cli/external_native.py": _BUILD,
         "cli/project_roots.py": _BUILD,
-        # Discovery keys the normal-result mask in its namespace premise.
-        "cli/runtime_features.py": _BUILD,
         "cli/rust_cpu_policy.py": _BUILD,
         # Selects the release whose C modules the target may link. Discovery
         # receives them as fixed provider rows, as for cli/external_native.py.
