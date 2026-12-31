@@ -56,10 +56,16 @@ impl From<Given> for Flow {
 
 impl Flow {
     pub(super) fn reaches(&self, dst: u32) -> bool {
+        self.unreached(|| Some(dst)).is_none()
+    }
+
+    /// A repeated transfer or a proved exception discharges the result
+    /// without looking up the destination at its call site.
+    pub(super) fn unreached(&self, destination: impl FnOnce() -> Option<u32>) -> Option<u32> {
         match self {
-            Flow::Given(given) => given.0 == dst,
-            Flow::Raises(_) | Flow::Before => true,
-            Flow::Effect => false,
+            Flow::Raises(_) | Flow::Before => None,
+            Flow::Given(given) => destination().filter(|&dst| given.0 != dst),
+            Flow::Effect => destination(),
         }
     }
 }
@@ -297,7 +303,7 @@ impl Solver<'_> {
     fn rejects_arguments(&self, callee: u32, site: CallSite<'_>) -> bool {
         let arguments = &site.module.extent.arguments[site.arguments.range()];
         if self.kind[callee as usize] == Kind::Native
-            && self.import_calls.rejects(
+            && self.rejects_import(
                 self.a[callee as usize],
                 Run {
                     start: site.module.argument + site.arguments.start,

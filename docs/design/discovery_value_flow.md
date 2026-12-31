@@ -1615,6 +1615,226 @@ both orders kept all loaded names and unresolved sites. They recorded
 spelling alone cannot establish a decorator's identity. The SQLGlot
 loader still needs its retained callable and computed argument.
 
+### Shared discovery work (HF-1445)
+
+A value has a full set of objects and a pending subset. A reader that
+arrives late receives the difference immediately and the queued additions
+later. Before the first delivery the entire set is pending. A reader
+that needs only the open marker can test the first word of each set.
+The receiver determines the selection rule. A separate spelling source
+can supply the actual history.
+
+#### Runtime dependencies and class lookup
+
+The selected provider supplies the runtime imports of that exact
+source revision. Queue them only on first installation. The solver
+processes them as runtime requests after publishing the provider
+answer. This lets a cycle reuse the original module and keeps an
+ordinary missing dependency observable. The source import site
+that triggered installation does not own these requests.
+
+Only a definite local class binding can defer a search through base
+classes. Keep its name in subscription storage until deletion, escape
+or a change of class order makes that search necessary. Consume the
+definite fact before subscribing. A nested lookup sees the remaining
+names in order. The lookup owns its destination throughout.
+
+On the reader candidate based on `256f66715ead`, before the provider
+change, six bounded runs covered JSON, SQLGlot and functools in both
+orders. The former history held 121,416 to 570,963 lookups per run.
+None needed a deferred queue in these runs. Peak requested heap fell
+by 3.8 to 16.0 MB. All 72 sampled work and graph counts matched.
+CPU time moved in both directions. Each large input remained unfinished.
+A private class can still defer names. One extra subscription at a
+block boundary can reserve 8 KiB, retained through the solve.
+
+#### Storage and delivery
+
+The solver stores ordered sparse words in separate index and bit columns.
+Large rows share immutable intervals. A change detaches the affected
+storage. A shared interval can prove that a destination already has an
+offered change. Equal contents alone cannot establish that two values
+will continue to grow together. A cycle needs a return path as well.
+When values merge, retain both delivery histories and replay only what
+each side missed.
+
+A registration has an immutable receiver and rule, with its own origin,
+progress and subscribers. For an open receiver, intersect the incoming
+word with the relevant object-kind column before enumerating members.
+Keep the original object order and cancellation boundaries. Binding
+partitions identities that copy directly from those that require method
+or descriptor dispatch. Readers share that partition for one delivery.
+Each still owns its receiver, destination and effects. A nested delivery
+has its own snapshot.
+
+Evaluate arguments and expansion protocols even when binding will fail.
+An impossible keyword cannot become valid after a default changes.
+Retry only a binding whose omission a later default could repair. Keep
+keyword forwarding live for later field writes.
+
+#### Diagnosing a large image
+
+Read `Solver::first_exposure` before consuming the solver. It records
+the first transfer that exposed the process heap, its charged work and
+the original destination. A missing location means no source line could
+be established. An open operation has no callable identity. Its label
+must never select a native implementation. The observation is specific
+to the work order and cannot justify a narrower transfer.
+
+The filesystem example reports this observation on stderr, including
+whether the solve finished. For a CPython library run, pass
+`--upstream-lib PATH` after the mode and before the entry names.
+The directory must already appear in the search roots. The example
+and backend install the same generated frozen aliases. A missing
+bootstrap source, conflicting alias or application package shadow
+cannot supply the required file. The backend owns release and file
+pin validation.
+
+#### Evidence and limits
+
+A bounded comparison of the shared interval representation against
+covered copies at matched JSON work counts reduced peak RSS by
+30.7–53.6% and child CPU by 4.2–15.7%. These are discovery measurements
+from an earlier stage. Later changes to scheduling, provider search
+and reader storage require a fresh comparison before attributing a
+product speedup.
+
+On the module-image integration branch, both JSON work orders first exposed
+the heap through an open comparison in `re._compiler` at line 18 after
+10,354 charged units. An absent provider had opened the receiver of
+a `MAGIC` read. A missing member in a partial native inventory cannot
+prove absence. Both runs with the selected library were unfinished at
+12 seconds. Without the library selection, Oldest refused a missing
+frozen bootstrap root. Newest reached the limit before reproducing
+that failure. These observations do not qualify the separate main
+checkout. Compare complete images, imports and live bodies in both
+orders on JSON and SQLGlot before claiming convergence. Measure cold
+and edited builds through the product entry point.
+
+#### Bound attribute experiments
+
+A bound method reads its function's attribute cells. A native method
+or descriptor can still observe the individual receiver. Once unseen
+code holds the process, the experiment shares a traversal only for
+attribute reads without a native entry on the method type. Each reader
+runs its own transfers and records its own effects. A nested reader
+that changes the completed read forces a return to scalar delivery
+at the next original member.
+
+A first trial copied retained positions. Its final pair used less CPU
+on JSON but more on SQLGlot. A second trial recorded only consecutive
+repeats during the second reader's ordinary pass. A single eligible
+reader needs no directory. The lookup retains the exact function ID,
+so a collision costs reuse. No range crosses a cancellation window.
+
+At a limit of 2²⁷ charged units, the second trial on `bb7768ce0539`
+used 43.239 CPU seconds against 43.141 for the cursor over twelve paired
+comparisons. Both orders covered JSON, SQLGlot and functools. The
+pairs agreed at 144 checkpoints on steps, joined words, deliveries,
+module and value counts and the number of registered readers. The
+follow-up on `1a32f1f8950a` widened the learning counter to usize and
+observed 7,301,163 skipped visits out of 13,208,718 replay inputs across six
+bounded runs. All these images were unfinished. Keep the cursor and
+leave both projections out of the proposed switch. The CPU measurements
+show no consistent improvement. Establish which process effects expand
+the graph before adding more reader state.
+
+#### First entry after process exposure
+
+The Rust value_flow example on `1a32f1f8950a` recorded each region's
+first activation and the active requesting region at module installation.
+These samples use the proposed cursor, a fixed provider inventory and
+the first sampled step at or beyond 2²² charges. The example has its
+own filesystem loader. Its results do not qualify the backend image.
+
+| Input | Queue | Modules | Installed after exposure | First path through a held function | Regions |
+| --- | --- | ---: | ---: | ---: | ---: |
+| pass | Newest | 4 | 0 | 0 | 216 |
+| pass | Oldest | 4 | 0 | 0 | 216 |
+| math | Newest | 6 | 1 | 0 | 248 |
+| math | Oldest | 6 | 1 | 0 | 248 |
+| json | Newest | 418 | 383 | 359 | 73,539 |
+| json | Oldest | 416 | 381 | 357 | 77,659 |
+| functools | Newest | 413 | 391 | 371 | 63,094 |
+| functools | Oldest | 416 | 394 | 374 | 77,413 |
+| sqlglot | Newest | 500 | 480 | 416 | 94,818 |
+| sqlglot | Oldest | 495 | 475 | 411 | 99,260 |
+
+Only pass and math sealed. The other six runs refused unfinished.
+In those six, no region first became live through the ordinary function
+call transfer. Calls can still use a body already activated by the
+held-value sink. The path column follows the active requester through
+first entries until it reaches the sink or runs out of recorded parents.
+It counts each module once. Another path could still require that module.
+
+Process exposure alone does not predict graph size. Both controls also
+entered held functions. Before narrowing a process effect, establish
+which values can actually escape and retain every possible subsequent
+call, registry observation and import. Any missing proof keeps the
+conservative transfer. Compare completed results in both orders.
+
+#### Later requests for held functions
+
+A successful source binding asks to enter its function body even if
+the body is already live. The first successful binding therefore
+identifies a distinct body and subsequent cached supplies cannot add
+a new one. In all six unfinished runs every such body was already
+live through the held-value sink. In the newest-first pass control
+one of ten bodies first entered through an ordinary call.
+
+The first three numeric columns track the same module installations
+recorded at 2²² charges. The first counts paths through a held
+function. The next two count those paths on which a held function
+also received a successful source binding by each checkpoint.
+The last two count distinct function bodies at the later checkpoint.
+
+| Input and queue | Paths | Bound by 2²² | Bound by 2²⁷ | Held bodies | Also bound |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Newest-json | 359 | 191 | 206 | 12,940 | 3,837 |
+| Newest-sqlglot | 416 | 198 | 215 | 15,534 | 4,316 |
+| Newest-functools | 371 | 193 | 212 | 12,362 | 3,756 |
+| Oldest-json | 357 | 208 | 208 | 12,377 | 3,833 |
+| Oldest-sqlglot | 411 | 180 | 209 | 15,623 | 4,420 |
+| Oldest-functools | 374 | 215 | 219 | 12,377 | 3,833 |
+
+All six traces matched the earlier first-entry and installation
+events through the first checkpoint. They matched the cursor's
+graph and work counters at 72 samples. The controls sealed and the
+large inputs still refused unfinished. A later binding can itself
+depend on the held function, so this overlap establishes neither
+independent reachability nor which bodies could be removed.
+An escape proof must account for alternatives as well as first entries.
+
+#### Memory at comparable reader counts
+
+In the release-fast filesystem example, stop at the first solver loop
+after 1,048,576 indexed registrations. Each row compares one run of
+`bb7768ce0539` with one run of the candidate on the same provider files.
+Both used 749 native members without selecting an upstream library.
+The candidate excludes temporary read snapshots from the index count.
+The allocator tracks all requested bytes including those snapshots.
+
+| Order | Import | Modules in each | Main peak MB | Candidate peak MB |
+| --- | --- | ---: | ---: | ---: |
+| Oldest | json | 422 | 665.7 | 468.6 |
+| Oldest | sqlglot | 506 | 771.7 | 592.4 |
+| Oldest | functools | 422 | 735.5 | 478.4 |
+| Newest | json | 422 | 681.9 | 475.0 |
+| Newest | sqlglot | 504 | 758.9 | 561.3 |
+| Newest | functools | 418 | 678.3 | 454.7 |
+
+Peak requested heap fell 23.2–35.0% at that threshold. The graphs still
+differ. For example, Newest JSON held 835,228 values on main and
+863,381 in the candidate. The work counter also changes when a
+projection discards objects before dispatch. It cannot match progress
+across these versions.
+
+In separate 6.5 second runs, Newest JSON peak process RSS increased
+from 1,013 to 1,189 MB. RSS fell in the other five pairs. All six pairs
+refused unfinished images. The empty program, math import and sqrt call
+sealed in both orders with matching reported discovery facts.
+The measurements leave both convergence and product latency open.
+
 ### Native calls through open values (HF-1445)
 
 An unknown value rules out specialization. It cannot stand in for
@@ -2970,8 +3190,9 @@ can still supply named parameters beyond that bound. The final check
 uses the same rules and can also prove a spread empty after convergence.
 
 Argument evaluation and expansion protocols survive a binding error.
-When a required slot is empty, wait for its first replacement default
-and resume binding there. Positional defaults align from the right.
+Wait for the first replacement default only when an omission can be
+repaired. Resolve explicit keywords first. A default cannot make an
+unexpected keyword legal. Positional defaults align from the right.
 Keyword-only defaults select their own key. Reading the original default
 dictionary exposes the same slots to writes through aliases. A projected return receives
 a default only if no actual definitely supplies that slot.

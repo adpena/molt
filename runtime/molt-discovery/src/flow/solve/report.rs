@@ -3,17 +3,49 @@
 use super::*;
 
 impl Solver<'_> {
-    pub(super) fn origin(&self, value: u32) -> String {
+    /// The first process-wide transfer in this work order, even on an unfinished solve.
+    pub fn first_exposure(&self) -> Option<ProcessExposure<'_>> {
+        let first = match self.exposure {
+            Exposure::Local => return None,
+            Exposure::Process(first) | Exposure::Complete(first) => first,
+        };
+        let cause = match first.cause {
+            ExposureCause::Native(name) => ExposureCause::Native(self.names.text(name.0)),
+            ExposureCause::Open(kind) => ExposureCause::Open(kind),
+        };
+        let destination = self.source_origin(first.dst).and_then(|(module, node)| {
+            let (source, _) = module.origin.as_ref()?;
+            let line = source.tree().line(node);
+            (line != 0).then(|| (self.names.text(module.name), line))
+        });
+        Some(ProcessExposure {
+            cause,
+            destination,
+            charged: first.charged,
+        })
+    }
+
+    fn source_origin(&self, value: u32) -> Option<(&Module, NodeId)> {
         for module in &self.modules {
             let count = module.extent.values;
             if (module.value..module.value + count).contains(&value) {
                 let node = module.extent.origins[(value - module.value) as usize];
-                return format!("{} node {}", self.names.text(module.name), node.0);
+                return Some((module, node));
             }
+        }
+        None
+    }
+
+    pub(super) fn origin(&self, value: u32) -> String {
+        if let Some((module, node)) = self.source_origin(value) {
+            return format!("{} node {}", self.names.text(module.name), node.0);
         }
         for (&(object, name), &cell) in &self.cells {
             if cell == value {
-                return format!("cell {}.{}", self.describe(object), self.names.text(name));
+                return match self.names.spelling(name) {
+                    Some(text) => format!("cell {}.{text}", self.describe(object)),
+                    None => format!("aggregate of {}", self.describe(object)),
+                };
             }
         }
         format!("value {value}")
@@ -64,19 +96,21 @@ impl Solver<'_> {
     pub fn finish(&mut self) -> Report {
         let mut objects = Vec::new();
         for (key, value) in self.cell_values(self.registry) {
+            let Some(entry) = self.names.spelling(key) else {
+                continue;
+            };
             objects.clear();
             self.sets.full(self.root(value)).members(&mut objects);
             if objects.first() == Some(&STAR) {
-                (self.report.open_entries).push(self.names.text(key).to_owned());
+                (self.report.open_entries).push(entry.to_owned());
             }
             for &object in &objects {
                 if self.kind[object as usize] == Kind::Module {
                     let name = self.modules[self.a[object as usize] as usize].name;
                     if name != key {
-                        self.report.aliases.push((
-                            self.names.text(key).to_owned(),
-                            self.names.text(name).to_owned(),
-                        ));
+                        self.report
+                            .aliases
+                            .push((entry.to_owned(), self.names.text(name).to_owned()));
                     }
                 }
             }
@@ -193,6 +227,10 @@ impl Solver<'_> {
         self.report.words = self.sets.words_joined;
         self.report.cost = self.cost();
         self.report.bytes = set_bytes
+            + (self.scalar_types.capacity()
+                + self.scalar_names.capacity()
+                + self.reflected.capacity())
+                * size_of::<u32>()
             + self.cycle_search.bytes()
             + self
                 .modules
@@ -212,10 +250,11 @@ impl Solver<'_> {
             + self.queued.capacity() * size_of::<Pending>()
             + self.watchers.capacity() * size_of::<u32>()
             + self.edges.bytes()
-            + self.links.capacity() * size_of::<Link>()
-            + self.constraints.capacity() * size_of::<(u32, Constraint)>()
-            + self.constraint_cause.capacity() * size_of::<u32>()
-            + self.done.capacity() * size_of::<u64>()
+            + self.links.bytes()
+            + self.constraints.bytes()
+            + self.import_masks.capacity() * size_of::<transfer::ImportMask>()
+            + self.operand_masks.capacity() * size_of::<transfer::OperandMask>()
+            + self.binding_rows.bytes()
             + self.kind.capacity() * 19
             + self.cell_rows.capacity() * 12
             + self.globals_named.bytes()
@@ -223,7 +262,8 @@ impl Solver<'_> {
             + self.broadcasts.bytes()
             + self.arguments.capacity() * size_of::<Argument>()
             + self.cycle_tried.capacity() * 9
-            + self.called.capacity() * (size_of::<(Invocation, u32)>() + 1)
+            + self.call_sites.bytes()
+            + self.called.bytes()
             + (self.cells.capacity() + self.lookups.capacity() + self.bound_lookups.capacity())
                 * 13;
         let mut largest: Vec<(usize, u32)> = (0..self.parent.len() as u32)

@@ -89,6 +89,7 @@ docs/agent/V1_HANDOFF_FINDINGS.md merge=molt-ledger
 "/runtime/molt-cpython-abi/src/unicode_layout_generated.rs" merge=binary
 "/runtime/molt-discovery/src/catalog_generated.rs" merge=binary
 "/runtime/molt-discovery/src/effects_generated.rs" merge=binary
+"/runtime/molt-discovery/src/filesystem/frozen_sources_generated.rs" merge=binary
 "/runtime/molt-discovery/src/pinned_classes_generated.rs" merge=binary
 "/runtime/molt-gpu-runtime/src/attached_exports_generated/lib.rs" merge=binary
 "/runtime/molt-gpu-runtime/src/attached_exports_generated/tensor_runtime/attention.rs" merge=binary

@@ -1056,6 +1056,7 @@ version = "0.1.0"
 name = "molt-discovery"
 version = "0.1.0"
 dependencies = [
+ "hashbrown 0.17.1",
  "indexmap",
  "molt-codegen-abi",
  "molt-lang-obj-model",

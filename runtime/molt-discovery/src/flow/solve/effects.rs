@@ -2,7 +2,7 @@
 //! operation. Sharing a watcher must neither forget its other requesters
 //! nor repeat a transfer for every value of every requester.
 use super::image::{ImportCause, NameId};
-use super::{CALL, STAR};
+use super::{CALL, ExposureCause, STAR};
 use super::{COPY, Constraint, FormatUse, IntMap, Kind, NONE, Op, Run, Solver};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -62,55 +62,252 @@ impl Causes {
     }
 }
 
-/// Most computations have just one reader. Keep it beside the cause
-/// masks and only allocate links when the list grows beyond one.
-#[derive(Clone, Copy, Default)]
+/// Computations have one full-width ID. Only a source needs two
+/// coordinates. Keep those pairs out of every notice and list entry.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum Destination {
+    Watch,
+    Shared,
+    Dispatch,
+    Environment,
+    Source,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Readers {
     #[default]
     Empty,
-    One(Reader),
-    Many(u32),
+    One(Destination),
+    Many,
 }
 
-impl Readers {
-    /// A one-based link preserves zero as the end of the list.
-    fn prepend(links: &mut Vec<(Reader, u32)>, reader: Reader, next: u32) -> u32 {
-        links.push((reader, next));
-        u32::try_from(links.len()).expect("effect link index overflow")
+/// Known causes and the reader kind share a byte. Joining a cause
+/// touches only this column. Its reader address retains all 32 bits.
+#[derive(Clone, Copy, Default)]
+struct Notice {
+    route_and_known: u8,
+    pending: Causes,
+}
+
+impl Notice {
+    const MASK: u8 = (1 << Delivery::BITS) - 1;
+
+    fn known(self) -> Causes {
+        Causes(self.route_and_known & Self::MASK)
     }
 
-    /// Repeated dispatches often make the same request consecutively.
-    /// Other repeats are harmless because joins queue only new causes.
-    fn subscribe(&mut self, reader: Reader, links: &mut Vec<(Reader, u32)>) -> bool {
-        let next = match *self {
-            Self::Empty => {
-                *self = Self::One(reader);
+    fn readers(self) -> Readers {
+        match self.route_and_known >> Delivery::BITS {
+            0 => Readers::Empty,
+            1 => Readers::Many,
+            d => Readers::One(Delivery::DESTINATIONS[(d - 2) as usize]),
+        }
+    }
+
+    fn route(&mut self, readers: Readers) {
+        const {
+            assert!(Delivery::DESTINATIONS.len() + 2 <= 1 << (8 - Delivery::BITS));
+        }
+        let kind = match readers {
+            Readers::Empty => 0,
+            Readers::Many => 1,
+            Readers::One(d) => 2 + d as u8,
+        };
+        self.route_and_known = (kind << Delivery::BITS) | self.known().0;
+    }
+
+    /// Return true exactly when this origin needs a new queue entry.
+    fn join(&mut self, causes: Causes) -> bool {
+        debug_assert_eq!(causes.0 & !Self::MASK, 0);
+        let delta = causes.0 & !self.known().0;
+        if delta == 0 {
+            return false;
+        }
+        let queue = self.pending.0 == 0;
+        self.route_and_known |= delta;
+        self.pending.0 |= delta;
+        queue
+    }
+}
+
+const NOTICES: usize = 1024;
+
+struct NoticeBlock {
+    state: [Notice; NOTICES],
+    address: [u32; NOTICES],
+}
+
+/// Only allocate a block once an origin in it observes an effect or
+/// gains a reader. Watch and dispatch IDs occupy independent spaces.
+#[derive(Default)]
+struct NoticeColumn {
+    blocks: Vec<Option<Box<NoticeBlock>>>,
+}
+
+impl NoticeColumn {
+    fn get(&mut self, id: u32) -> (&mut Notice, &mut u32) {
+        let page = slot(&mut self.blocks, id / (NOTICES as u32)).get_or_insert_with(|| {
+            Box::new(NoticeBlock {
+                state: [Notice::default(); NOTICES],
+                address: [0; NOTICES],
+            })
+        });
+        let offset = id as usize % NOTICES;
+        (&mut page.state[offset], &mut page.address[offset])
+    }
+
+    fn bytes(&self) -> usize {
+        self.blocks.capacity() * size_of::<Option<Box<NoticeBlock>>>()
+            + self.blocks.iter().flatten().count() * size_of::<NoticeBlock>()
+    }
+}
+
+/// One byte per link. The destination and tail are immutable. The
+/// lower bits record causes already delivered to this entire suffix.
+/// The masks in Notice still belong to the individual computation.
+#[derive(Clone, Copy)]
+struct Delivery(u8);
+
+impl Delivery {
+    const BITS: usize = ImportCause::ALL.len();
+    const DESTINATIONS: [Destination; 5] = [
+        Destination::Watch,
+        Destination::Shared,
+        Destination::Dispatch,
+        Destination::Environment,
+        Destination::Source,
+    ];
+
+    fn new(destination: Destination) -> Self {
+        const {
+            assert!(Self::DESTINATIONS.len() <= 1 << (8 - Self::BITS));
+            let mut i = 0;
+            while i < Self::DESTINATIONS.len() {
+                assert!(Self::DESTINATIONS[i] as usize == i);
+                i += 1;
+            }
+        }
+        Self((destination as u8) << Self::BITS)
+    }
+
+    fn destination(self) -> Destination {
+        Self::DESTINATIONS[(self.0 >> Self::BITS) as usize]
+    }
+
+    fn delta(&mut self, causes: Causes) -> Causes {
+        let fresh = causes.0 & !self.0;
+        self.0 |= fresh;
+        Causes(fresh)
+    }
+}
+
+/// An immutable cons list per reader sequence. Sharing preserves
+/// order, including repeats. Extending a list leaves old heads valid.
+#[derive(Default)]
+struct Links {
+    rows: Vec<(u32, u32)>,
+    delivery: Vec<Delivery>,
+    // A bounded directory of recent heads. Separate the first link
+    // from extensions so a promotion cannot evict its own tail.
+    recent: Vec<[u32; 2]>,
+    sites: Vec<(u32, u32)>,
+}
+
+impl Links {
+    fn address(&mut self, reader: Reader) -> (Destination, u32) {
+        match reader {
+            Reader::Computation(Origin::Watch(id)) => (Destination::Watch, id),
+            Reader::Computation(Origin::Shared(id)) => (Destination::Shared, id),
+            Reader::Computation(Origin::Dispatch(id)) => (Destination::Dispatch, id),
+            Reader::Environment => (Destination::Environment, 0),
+            Reader::Source(module, at) => {
+                let id = u32::try_from(self.sites.len()).expect("effect source index overflow");
+                self.sites.push((module, at));
+                (Destination::Source, id)
+            }
+        }
+    }
+
+    fn reader(&self, destination: Destination, id: u32) -> Reader {
+        match destination {
+            Destination::Watch => Reader::Computation(Origin::Watch(id)),
+            Destination::Shared => Reader::Computation(Origin::Shared(id)),
+            Destination::Dispatch => Reader::Computation(Origin::Dispatch(id)),
+            Destination::Environment => Reader::Environment,
+            Destination::Source => {
+                let (module, at) = self.sites[id as usize];
+                Reader::Source(module, at)
+            }
+        }
+    }
+
+    fn prepend(&mut self, destination: Destination, index: u32, next: u32) -> u32 {
+        // 8 KiB once a list spills. Collisions only cost sharing.
+        const BITS: u32 = 10;
+        if self.recent.is_empty() {
+            self.recent.resize(1 << BITS, [0; 2]);
+        }
+        let hash = index.wrapping_mul(0x9e37_79b9)
+            ^ next.wrapping_mul(0x85eb_ca6b).rotate_left(13)
+            ^ (destination as u32).wrapping_mul(0xc2b2_ae35);
+        let bucket = (hash >> (u32::BITS - BITS)) as usize;
+        let entry = &mut self.recent[bucket][usize::from(next != 0)];
+        if *entry != 0 {
+            let slot = (*entry - 1) as usize;
+            if self.rows[slot] == (index, next) && self.delivery[slot].destination() == destination
+            {
+                return *entry;
+            }
+        }
+        self.rows.push((index, next));
+        self.delivery.push(Delivery::new(destination));
+        *entry = u32::try_from(self.rows.len()).expect("effect link index overflow");
+        *entry
+    }
+
+    fn get(&self, first: u32) -> (Reader, u32) {
+        let slot = (first - 1) as usize;
+        let (index, next) = self.rows[slot];
+        (self.reader(self.delivery[slot].destination(), index), next)
+    }
+
+    fn bytes(&self) -> usize {
+        (self.rows.capacity() + self.sites.capacity()) * size_of::<(u32, u32)>()
+            + self.delivery.capacity() * size_of::<Delivery>()
+            + self.recent.capacity() * size_of::<[u32; 2]>()
+    }
+}
+
+impl Notice {
+    /// Reader addresses live in the parallel column. Promotion moves
+    /// only the address of a source and never duplicates its coordinates.
+    fn subscribe(&mut self, address: &mut u32, reader: Reader, links: &mut Links) -> bool {
+        let next = match self.readers() {
+            Readers::Empty => {
+                let (destination, index) = links.address(reader);
+                self.route(Readers::One(destination));
+                *address = index;
                 return true;
             }
-            Self::One(old) if old == reader => return false,
-            Self::One(old) => Self::prepend(links, old, 0),
-            Self::Many(first) if links[(first - 1) as usize].0 == reader => return false,
-            Self::Many(first) => first,
+            Readers::One(old) if links.reader(old, *address) == reader => return false,
+            Readers::One(old) => links.prepend(old, *address, 0),
+            Readers::Many if links.get(*address).0 == reader => return false,
+            Readers::Many => *address,
         };
-        *self = Self::Many(Self::prepend(links, reader, next));
+        let (destination, index) = links.address(reader);
+        self.route(Readers::Many);
+        *address = links.prepend(destination, index, next);
         true
     }
 }
 
-/// An effect propagates at most once per bit, even through a cycle.
-#[derive(Default)]
-struct Notice {
-    known: Causes,
-    pending: Causes,
-    readers: Readers,
-}
-
 #[derive(Default)]
 struct Notices {
-    watch: Vec<Notice>,
-    dispatch: Vec<Notice>,
-    // Only a sparse subset of solver values own shared computations.
-    shared: IntMap<u32, Notice>,
+    watch: NoticeColumn,
+    dispatch: NoticeColumn,
+    // A sparse subset of values own shared computations.
+    shared: IntMap<u32, (Notice, u32)>,
 }
 
 #[derive(Default)]
@@ -118,7 +315,7 @@ pub(super) struct Effects {
     source: Vec<Vec<Causes>>,
     environment: Causes,
     notices: Notices,
-    links: Vec<(Reader, u32)>,
+    links: Links,
     pending: Vec<Work>,
 }
 
@@ -131,11 +328,14 @@ fn slot<T: Default>(column: &mut Vec<T>, id: u32) -> &mut T {
 }
 
 impl Notices {
-    fn get(&mut self, origin: Origin) -> &mut Notice {
+    fn get(&mut self, origin: Origin) -> (&mut Notice, &mut u32) {
         match origin {
-            Origin::Watch(id) => slot(&mut self.watch, id),
-            Origin::Shared(id) => self.shared.entry(id).or_default(),
-            Origin::Dispatch(id) => slot(&mut self.dispatch, id),
+            Origin::Watch(id) => self.watch.get(id),
+            Origin::Shared(id) => {
+                let (state, address) = self.shared.entry(id).or_default();
+                (state, address)
+            }
+            Origin::Dispatch(id) => self.dispatch.get(id),
         }
     }
 }
@@ -148,10 +348,10 @@ impl Effects {
                 .iter()
                 .map(|row| row.capacity() * size_of::<Causes>())
                 .sum::<usize>()
-            + (self.notices.watch.capacity() + self.notices.dispatch.capacity())
-                * size_of::<Notice>()
-            + self.notices.shared.capacity() * (size_of::<(u32, Notice)>() + 1)
-            + self.links.capacity() * size_of::<(Reader, u32)>()
+            + self.notices.watch.bytes()
+            + self.notices.dispatch.bytes()
+            + self.notices.shared.capacity() * (size_of::<(u32, (Notice, u32))>() + 1)
+            + self.links.bytes()
             + self.pending.capacity() * size_of::<Work>()
     }
 
@@ -173,15 +373,8 @@ impl Effects {
             }
             Reader::Environment => self.environment.0 |= causes.0,
             Reader::Computation(origin) => {
-                let row = self.notices.get(origin);
-                let delta = causes.0 & !row.known.0;
-                if delta == 0 {
-                    return;
-                }
-                let queue = row.pending.0 == 0;
-                row.known.0 |= delta;
-                row.pending.0 |= delta;
-                if queue {
+                let (notice, _) = self.notices.get(origin);
+                if notice.join(causes) {
                     self.pending.push(Work::Propagate(origin));
                 }
             }
@@ -192,9 +385,9 @@ impl Effects {
         if reader == Reader::Computation(on) {
             return;
         }
-        let notice = self.notices.get(on);
-        if notice.readers.subscribe(reader, &mut self.links) && notice.known.0 != 0 {
-            let known = notice.known;
+        let (notice, address) = self.notices.get(on);
+        if notice.subscribe(address, reader, &mut self.links) && notice.known().0 != 0 {
+            let known = notice.known();
             self.join(reader, known);
         }
     }
@@ -204,16 +397,27 @@ impl Effects {
             match work {
                 Work::Hold(module, at) => return Some((module, at)),
                 Work::Propagate(origin) => {
-                    let notice = self.notices.get(origin);
+                    let (notice, address) = self.notices.get(origin);
                     let causes = std::mem::take(&mut notice.pending);
-                    let readers = notice.readers;
-                    match readers {
+                    let index = *address;
+                    match notice.readers() {
                         Readers::Empty => {}
-                        Readers::One(reader) => self.join(reader, causes),
-                        Readers::Many(mut link) => {
+                        Readers::One(destination) => {
+                            self.join(self.links.reader(destination, index), causes)
+                        }
+                        Readers::Many => {
+                            let mut link = index;
+                            let mut remaining = causes;
                             while link != 0 {
-                                let (reader, next) = self.links[(link - 1) as usize];
-                                self.join(reader, causes);
+                                // join only queues work. No propagation can
+                                // re-enter until this entire walk finishes.
+                                remaining =
+                                    self.links.delivery[(link - 1) as usize].delta(remaining);
+                                if remaining.0 == 0 {
+                                    break;
+                                }
+                                let (reader, next) = self.links.get(link);
+                                self.join(reader, remaining);
                                 link = next;
                             }
                         }
@@ -265,23 +469,42 @@ impl Solver<'_> {
         _from: u32,
     ) {
         match self.effect_of(NameId(native)) {
-            NativeEffects::All => self.all_effects(native, receiver, arguments, dst),
+            NativeEffects::All => {
+                self.report.unmodelled.insert(native);
+                self.all_effects(
+                    ExposureCause::Native(NameId(native)),
+                    receiver,
+                    arguments,
+                    dst,
+                );
+            }
         }
     }
 
-    fn all_effects(&mut self, native: u32, receiver: u32, arguments: Run, dst: u32) {
+    pub(super) fn all_effects(
+        &mut self,
+        cause: ExposureCause<NameId>,
+        receiver: u32,
+        arguments: Run,
+        dst: u32,
+    ) {
         self.unlistable(ImportCause::Native);
-        self.report.unmodelled.insert(native);
         self.add(dst, STAR);
         if receiver != NONE {
             self.give(receiver);
+        }
+        // Once all allocations and both markers are covered, no operand
+        // can extend the sink. The result, cause and receiver above remain
+        // necessary, including for a receiver first published by this call.
+        if self.complete_sink() {
+            return;
         }
         let held = self.held_values;
         for at in arguments.range() {
             let value = self.arguments[at].1;
             self.edge(value, held, CALL);
         }
-        if !std::mem::replace(&mut self.state_held, true) {
+        if self.expose_process(cause, dst) {
             // A heap walker can see objects that survive solely through
             // a closure, a suspended frame or a function's private state.
             let prior = self.sets.drain(self.allocated);
@@ -387,9 +610,9 @@ impl Solver<'_> {
                 | Constraint::Level { .. }
                 | Constraint::ImportName { .. }
                 | Constraint::FromList { .. } => (),
-                Constraint::Exported { .. }
-                | Constraint::Submodules { .. }
-                | Constraint::ImportStar { .. } => self.unlistable(ImportCause::Export),
+                Constraint::Exported { .. } | Constraint::Exports { .. } => {
+                    self.unlistable(ImportCause::Export)
+                }
                 Constraint::Member { .. }
                 | Constraint::Attribute { .. }
                 | Constraint::SetAttribute { .. }
@@ -559,6 +782,152 @@ impl Solver<'_> {
 mod tests {
     use super::*;
     #[test]
+    fn shared_suffixes_propagate_once_but_replay_only_their_owners_history() {
+        use ImportCause::{Anchor, Native, Open, Target};
+        assert_eq!(size_of::<Delivery>(), 1);
+        let mut effects = Effects::default();
+        let a = Origin::Dispatch(0);
+        let b = Origin::Shared(0);
+        let common = [Origin::Watch(0), Origin::Watch(1)];
+        for (at, reader) in common.into_iter().enumerate() {
+            effects.subscribe(reader, Reader::Source(0, at as u32));
+        }
+        assert!(effects.links.recent.is_empty());
+        for owner in [a, b] {
+            for reader in common {
+                effects.subscribe(owner, Reader::Computation(reader));
+            }
+        }
+        assert_eq!(effects.links.rows.len(), 2);
+        effects.raise(Reader::Computation(a), Open);
+        assert_eq!(effects.next_hold(), Some((0, 0)));
+        assert_eq!(effects.next_hold(), Some((0, 1)));
+        assert_eq!(effects.next_hold(), None);
+
+        // Only b grows. Its new reader must not inherit a's Open.
+        effects.subscribe(b, Reader::Source(0, 2));
+        assert_eq!(effects.next_hold(), None);
+        effects.raise(Reader::Computation(b), Native);
+        effects.raise(Reader::Computation(b), Target);
+        assert_eq!(effects.next_hold(), Some((0, 2)));
+        assert_eq!(effects.next_hold(), None);
+        effects.raise(Reader::Computation(a), Anchor);
+        effects.subscribe(a, Reader::Source(0, 3));
+        assert_eq!(effects.next_hold(), Some((0, 3)));
+        assert_eq!(effects.next_hold(), None);
+        assert_eq!(effects.source[0].len(), 4);
+        for (at, causes) in effects.source[0].iter().enumerate() {
+            let expected: &[ImportCause] = match at {
+                0 | 1 => &[Open, Native, Target, Anchor],
+                2 => &[Native, Target],
+                _ => &[Open, Native, Anchor],
+            };
+            let actual: Vec<_> = causes.members().collect();
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    fn directory_eviction_keeps_the_exact_destination_and_tail() {
+        let mut links = Links::default();
+        let tail = links.prepend(Destination::Watch, u32::MAX, 0);
+        let count = links.recent.len() as u32 * 2;
+        let mut head = tail;
+        for _ in 0..count {
+            head = links.prepend(Destination::Shared, u32::MAX, head);
+        }
+        for _ in 0..count {
+            let (reader, next) = links.get(head);
+            assert!(reader == Reader::Computation(Origin::Shared(u32::MAX)));
+            head = next;
+        }
+        assert_eq!(head, tail);
+        assert!(links.get(tail) == (Reader::Computation(Origin::Watch(u32::MAX)), 0));
+    }
+
+    #[test]
+    fn routing_preserves_every_cause_and_queue_transition() {
+        let mut routes = vec![Readers::Empty, Readers::Many];
+        routes.extend(Delivery::DESTINATIONS.map(Readers::One));
+        for mask in 0..=Notice::MASK {
+            let mut row = Notice::default();
+            assert_eq!(row.join(Causes(mask)), mask != 0);
+            for &route in &routes {
+                row.route(route);
+                assert!(row.readers() == route);
+                assert_eq!(row.known().0, mask);
+                assert_eq!(row.pending.0, mask);
+                assert!(!row.join(Causes(mask)));
+            }
+            assert_eq!(std::mem::take(&mut row.pending).0, mask);
+            assert!(!row.join(Causes(mask)));
+            assert_eq!(row.join(Causes(Notice::MASK)), mask != Notice::MASK);
+            assert_eq!(row.pending.0, Notice::MASK ^ mask);
+            assert_eq!(row.known().0, Notice::MASK);
+            assert!(row.readers() == *routes.last().unwrap());
+        }
+    }
+
+    #[test]
+    fn delayed_subscribers_keep_their_origin_across_block_boundaries() {
+        let mut effects = Effects::default();
+        let n = NOTICES as u32;
+        let ids = [
+            Origin::Watch(n - 1),
+            Origin::Watch(n),
+            Origin::Dispatch(n),
+            Origin::Dispatch(n * 12 + 3),
+            Origin::Shared(n),
+        ];
+        for (i, &on) in ids.iter().enumerate() {
+            effects.raise(Reader::Computation(on), ImportCause::ALL[i]);
+        }
+        assert_eq!(effects.next_hold(), None);
+        for (i, &on) in ids.iter().enumerate().rev() {
+            let reader = Reader::Source(0, i as u32);
+            effects.subscribe(on, reader);
+            effects.subscribe(on, reader);
+            assert_eq!(effects.next_hold(), Some((0, i as u32)));
+            assert_eq!(effects.next_hold(), None);
+            assert_eq!(effects.source[0][i].0, Causes::of(ImportCause::ALL[i]).0);
+        }
+        assert_eq!(effects.notices.dispatch.blocks.iter().flatten().count(), 2);
+        assert_eq!(effects.notices.watch.blocks.iter().flatten().count(), 2);
+        assert_eq!(effects.notices.shared.len(), 1);
+    }
+    #[test]
+    fn effect_addresses_preserve_all_bits_and_move_sites_once() {
+        assert_eq!(size_of::<Notice>(), 2);
+        assert_eq!(size_of::<NoticeBlock>(), 6 * NOTICES);
+        let mut address = 0;
+        assert_eq!(size_of::<Destination>(), 1);
+        let mut links = Links::default();
+        let mut notice = Notice::default();
+        let readers = [
+            Reader::Source(u32::MAX, 0),
+            Reader::Computation(Origin::Dispatch(u32::MAX)),
+            Reader::Computation(Origin::Watch(0)),
+            Reader::Computation(Origin::Shared(u32::MAX)),
+            Reader::Environment,
+            Reader::Source(0, u32::MAX),
+        ];
+        for reader in readers {
+            assert!(notice.subscribe(&mut address, reader, &mut links));
+            assert!(!notice.subscribe(&mut address, reader, &mut links));
+        }
+        assert_eq!(links.sites, [(u32::MAX, 0), (0, u32::MAX)]);
+        assert_eq!(links.rows.len(), readers.len());
+        assert_eq!(links.delivery.len(), links.rows.len());
+        let mut at = address;
+        for expected in readers.into_iter().rev() {
+            let (reader, next) = links.get(at);
+            assert!(reader == expected);
+            at = next;
+        }
+        assert_eq!(at, 0);
+    }
+
+    #[test]
     fn a_sparse_computation_promotes_once_and_preserves_reader_order() {
         let mut effects = Effects::default();
         let on = Origin::Shared(65535);
@@ -568,7 +937,7 @@ mod tests {
             let reader = Reader::Source(0, id);
             effects.subscribe(on, reader);
             effects.subscribe(on, reader);
-            assert_eq!(effects.links.len(), [0, 2, 3][id as usize]);
+            assert_eq!(effects.links.rows.len(), [0, 2, 3][id as usize]);
         }
         assert_eq!(effects.notices.shared.len(), 1);
         // Propagation visits the newest reader first. The work stack
