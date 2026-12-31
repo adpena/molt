@@ -4826,6 +4826,50 @@ def test_postsubmit_memory_replay_requires_a_same_cell_pass(
         assert stop == NotRun(gate, held, held, stopped_bytes=14_796_948 * 1024)
 
 
+def test_a_memory_stop_on_one_backend_does_not_hide_a_wrong_answer_on_another(
+    tmp_path: Path,
+) -> None:
+    """The program's one reason is the memory stop. The mismatch is main's."""
+    from dataclasses import replace
+
+    gate = SelectedGate(("python", "tests/molt_diff.py", "--jobs", "1", "p.py"), ())
+    runtime = replace(
+        _heavy_runtime(molt_dev_gates, tmp_path, [gate], None),
+        mode=LandingMode.POSTSUBMIT,
+    )
+    stdout = tmp_path / "gate-001.stdout.log"
+    record = {
+        "status": molt_dev_gates.GateVerdict.FAILED,
+        "peak_rss_bytes": 1024,
+        "stdout_path": str(stdout),
+    }
+    passed = {"raw_status": "pass", "resource_failure": None}
+    mismatch = {"raw_status": "fail", "resource_failure": None}
+    stopped = {
+        "raw_status": "oom",
+        "resource_failure": "rss_limit_exceeded",
+        "rss_limit_exceeded": True,
+    }
+    # The program printed the guard's words, or its own allocation failed.
+    printed = {**stopped, "rss_limit_exceeded": False}
+    allocation = {"raw_status": "oom", "resource_failure": "allocation_failed"}
+
+    def peak(*backends: dict[str, object]) -> int | None:
+        test = {"record_type": "test", "file": "p.py", "resolved_status": "oom"}
+        rows = [
+            test,
+            *({"record_type": "backend", "file": "p.py"} | b for b in backends),
+        ]
+        stdout.with_suffix(".jsonl").write_text(
+            "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+        )
+        return molt_dev_gates._programs_memory_peak(gate, record, runtime)
+
+    assert peak(passed, stopped) == 1024
+    for red in ((mismatch, stopped), (printed,), (allocation,), ()):
+        assert peak(*red) is None
+
+
 @pytest.mark.parametrize("postsubmit", [True, False])
 def test_a_gate_that_its_class_can_never_hold_does_not_end_postsubmit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, postsubmit: bool

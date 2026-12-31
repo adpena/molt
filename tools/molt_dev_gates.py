@@ -1693,7 +1693,12 @@ def _programs_memory_peak(
 ) -> int | None:
     """The peak of a post-submit differential whose own guard made every
     failure: that guard's limit is a part of the gate's grant, so the stop is
-    the grant's and not the programs' (HF-1455)."""
+    the grant's and not the programs' (HF-1455).
+
+    Every backend row of a failed program that is no pass must be the guard's
+    typed stop. A program's one ``reason`` cannot say that: a memory stop on
+    WASM hides a wrong answer on native. ``resource_failure`` alone cannot
+    either: it also matches lines that the program printed."""
     from tools.compat import diff_results
 
     peak = record.get("peak_rss_bytes")
@@ -1707,13 +1712,30 @@ def _programs_memory_peak(
         return None
     rows = gate_logs(gate, Path(record["stdout_path"]))["results.jsonl"]
     try:
-        results = diff_results.outcomes(diff_results.load_rows(rows)).values()
+        results = diff_results.load_rows(rows)
+        outcomes = diff_results.outcomes(results)
     except (OSError, ValueError):
         return None
-    reasons = {
-        item.reason for item in results if item.status not in ("passed", "skipped")
+    failed = {
+        program
+        for program, item in outcomes.items()
+        if item.status not in ("passed", "skipped")
     }
-    return peak if reasons == {diff_results.RESOURCES} else None
+    stops = [
+        row
+        for row in results
+        if row["record_type"] == "backend"
+        and row["file"] in failed
+        and row.get("raw_status") != "pass"
+    ]
+    if not failed or {row["file"] for row in stops} != failed:
+        return None
+    guard_stopped = all(
+        row.get("resource_failure") == "rss_limit_exceeded"
+        and row.get("rss_limit_exceeded") is True
+        for row in stops
+    )
+    return peak if guard_stopped else None
 
 
 def _closed_memory_peak(
