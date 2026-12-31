@@ -9,17 +9,21 @@
 //! any program can link it, so no fact rests on what a program does not do.
 //!
 //! Both are in one directory of the compile cache, which has the name of its
-//! inputs: the digest of the compiler, then that of the request. No step
-//! changes a directory that is there, and no program build writes one. The
-//! retention of the cache can remove a directory that no build used for a day.
+//! inputs: the digest of the compiler, then that of the request. The facts name
+//! the same compiler and target, so a reader never takes another library for the
+//! one that it asked for. A build that finds none makes it again, because the
+//! retention of the cache removes a directory that no build used for a day.
 
 use std::collections::BTreeSet;
+use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use molt_backend::module_registry::ApplicationRegistryPacker;
+use molt_build_record::schema_generated::StatToken;
+use molt_build_record::writer::generation;
 use molt_discovery::TargetMinor;
 use molt_discovery::flow::solve::{Load, Use};
 use molt_ir::addressed_program::AppCallableRequirements;
@@ -42,6 +46,9 @@ use crate::backend_process::shared_stdlib_cache::refresh_cache_entry_recency;
 /// The files of one directory.
 const FACTS: &str = "facts";
 const ARCHIVE: &str = "library.a";
+/// One step at a time makes a library, because it takes the whole machine. The
+/// one file serves every library of the cache, so no library leaves a lock.
+const MAKER: &str = "maker.lock";
 
 /// The stack of a thread that compiles modules, as a compiler pool has it.
 const DRIVER_STACK_BYTES: usize = molt_backend::tir::pipeline_cache::COMPILE_THREAD_STACK_BYTES;
@@ -76,11 +83,15 @@ pub(super) struct Body {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::backend_process) struct Library {
+    /// The compiler and the target that it is for.
+    origin: [u8; 32],
     /// The settings alone. A program that has others compiles its own bodies.
     settings: [u8; 32],
     #[serde(skip)]
     pub(in crate::backend_process) archive: PathBuf,
     pub(in crate::backend_process) content: ContentIdentity,
+    /// The archive when its writer hashed it. A later one is hashed again.
+    written: Option<StatToken>,
     /// In the order of their names.
     modules: Vec<Module>,
     /// Why a name of the library has no source to compile.
@@ -110,22 +121,35 @@ pub(in crate::backend_process) struct Absent {
 }
 
 impl Library {
-    pub(in crate::backend_process) fn read(facts: &Path) -> io::Result<Self> {
+    /// The library of `facts`, if it is that of `origin` and its archive has the
+    /// bytes that its writer hashed.
+    pub(in crate::backend_process) fn read(facts: &Path, origin: &[u8; 32]) -> io::Result<Self> {
         let mut library: Self =
             rmp_serde::from_slice(&std::fs::read(facts)?).map_err(io::Error::other)?;
         library.archive = facts.with_file_name(ARCHIVE);
-        let size = library.archive.metadata()?.len();
-        if size != library.content.size {
-            return Err(io::Error::other(format!(
-                "{} is not the archive of {}",
-                library.archive.display(),
-                facts.display()
-            )));
+        let cause = if library.origin != *origin {
+            Some("is for another compiler or target")
+        } else if !library.has_its_archive()? {
+            Some("does not describe its archive")
+        } else {
+            None
+        };
+        if let Some(cause) = cause {
+            return Err(io::Error::other(format!("{} {cause}", facts.display())));
         }
         if let Some(directory) = facts.parent() {
             refresh_cache_entry_recency(directory);
         }
         Ok(library)
+    }
+
+    pub(in crate::backend_process) fn facts(&self) -> PathBuf {
+        self.archive.with_file_name(FACTS)
+    }
+
+    fn has_its_archive(&self) -> io::Result<bool> {
+        let unchanged = self.written.is_some() && generation(&self.archive) == self.written;
+        Ok(unchanged || ContentIdentity::of_file(&self.archive)? == self.content)
     }
 
     pub(super) fn used(&self, linked: usize) -> LibraryUse {
@@ -173,9 +197,8 @@ impl Library {
 /// receipt fields that a build uses.
 pub(in crate::backend_process) struct LibraryRequest<'a> {
     pub(in crate::backend_process) revision: wire::ProgramRevisionRequest,
-    /// Every input of the request but the SDK, by content. No path of this
-    /// host is one, so each checkout of the same compiler has one library.
-    pub(in crate::backend_process) inputs: &'a [u8],
+    /// Every input of the request but the settings and the SDK.
+    pub(in crate::backend_process) origin: [u8; 32],
     /// The digest of this binary.
     pub(in crate::backend_process) compiler: &'a str,
     pub(in crate::backend_process) sdk: &'a Path,
@@ -219,16 +242,15 @@ fn sdk_modules(root: &Path) -> io::Result<(BTreeSet<String>, [u8; 32])> {
     Ok((names, digest.finish_bytes()))
 }
 
-/// Write the library of this request, unless it is there. The result is its
-/// facts file.
+/// The library of this request, which this step makes unless it is there.
 pub(in crate::backend_process) fn write_library(
     request: LibraryRequest<'_>,
     resources: &mut BackendResources,
-) -> io::Result<(PathBuf, Library)> {
+) -> io::Result<Library> {
     let (mut names, sdk) = sdk_modules(request.sdk)?;
     let settings = *resources.environment.codegen_identity().as_bytes();
     let mut identity = CompilationCacheKey::new(b"molt-library-v1");
-    identity.field(b"request", request.inputs);
+    identity.field(b"origin", &request.origin);
     identity.field(b"settings", &settings);
     identity.field(b"sdk", &sdk);
     let identity = bytes_to_lower_hex(&identity.finish_bytes());
@@ -236,11 +258,17 @@ pub(in crate::backend_process) fn write_library(
         .store
         .join(format!("{}-{identity}", request.compiler));
     let facts = entry.join(FACTS);
-    if let Ok(library) = Library::read(&facts) {
-        return Ok((facts, library));
+    if let Ok(library) = Library::read(&facts, &request.origin) {
+        return Ok(library);
     }
 
     std::fs::create_dir_all(request.store)?;
+    let maker = File::create(request.store.join(MAKER))?;
+    maker.lock()?;
+    // Another step can have made it while this one waited.
+    if let Ok(library) = Library::read(&facts, &request.origin) {
+        return Ok(library);
+    }
     let staged = tempfile::Builder::new()
         .prefix(".library-")
         .tempdir_in(request.store)?;
@@ -343,28 +371,29 @@ pub(in crate::backend_process) fn write_library(
         objects.extend(object);
     }
 
-    let content = write_native_archive_objects(&staged.path().join(ARCHIVE), &objects)?;
+    let archive = staged.path().join(ARCHIVE);
+    let content = write_native_archive_objects(&archive, &objects)?;
+    let written = generation(&archive);
     drop(objects);
     work.close()?;
     let library = Library {
+        origin: request.origin,
         settings,
         archive: PathBuf::new(),
         content,
+        written,
         modules,
         unread,
     };
     let bytes = rmp_serde::to_vec_named(&library).map_err(io::Error::other)?;
     std::fs::write(staged.path().join(FACTS), &bytes)?;
-    // What is there now is a library that another step made, or a part of one
-    // that the retention did not finish to remove.
-    if Library::read(&facts).is_err() && entry.exists() {
+    // Only a maker writes here, and this step is the one maker. So what is there
+    // is the library that this step refused.
+    if entry.exists() {
         std::fs::remove_dir_all(&entry)?;
     }
-    let published = molt_artifact_publish::publish_directory_exclusive(staged.path(), &entry);
-    match Library::read(&facts) {
-        Ok(library) => Ok((facts, library)),
-        Err(error) => published.and(Err(error)),
-    }
+    molt_artifact_publish::publish_directory_exclusive(staged.path(), &entry)?;
+    Library::read(&facts, &request.origin)
 }
 
 /// A module, and its object if it has a body.
@@ -491,4 +520,36 @@ fn compile(
         callables,
     };
     Ok((body, output.bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_library_of_another_compiler_or_with_a_changed_archive_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let facts = directory.path().join(FACTS);
+        let archive = directory.path().join(ARCHIVE);
+        std::fs::write(&archive, b"members").unwrap();
+        let library = Library {
+            origin: [1; 32],
+            settings: [0; 32],
+            archive: PathBuf::new(),
+            content: ContentIdentity::of_bytes(b"members"),
+            written: generation(&archive),
+            modules: Vec::new(),
+            unread: Vec::new(),
+        };
+        std::fs::write(&facts, rmp_serde::to_vec_named(&library).unwrap()).unwrap();
+        assert!(Library::read(&facts, &[1; 32]).is_ok());
+        assert!(Library::read(&facts, &[2; 32]).is_err());
+        // A copy has another generation and the same bytes.
+        std::fs::remove_file(&archive).unwrap();
+        std::fs::write(&archive, b"members").unwrap();
+        assert!(Library::read(&facts, &[1; 32]).is_ok());
+        std::fs::remove_file(&archive).unwrap();
+        std::fs::write(&archive, b"mambers").unwrap();
+        assert!(Library::read(&facts, &[1; 32]).is_err());
+    }
 }
