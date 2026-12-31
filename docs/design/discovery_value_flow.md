@@ -3927,9 +3927,9 @@ because it records an unlistable import.
 | 4 | `Rebind` takes one object | `solve/transfer.rs`, `solve/values.rs` | None beyond review |
 | 5 | `Bind` shared by lookup result | `solve.rs` for the derived key, `solve/transfer.rs` | A new profile and a ruling for `solve.rs` |
 
-The failed type lookup below comes first. If its arms shrink the image,
-doctest leaves the Flask image and its cost leaves this solve. The defect
-stays for a program that imports doctest, so form 1 is due in both cases.
+The image width comes first. If the image shrinks, doctest can leave the
+Flask image and take its cost with it. The defect stays for a program that
+imports doctest, so form 1 is due in both cases.
 
 Each form must give the same image on the admission programs in both work
 orders. Form 2 can remove modules by design, so it needs its own list.
@@ -3939,8 +3939,26 @@ product.
 
 ### A failed type lookup opens the image (HF-1445, 2026-12-31)
 
-**Status: read from code at `21e38516db`, unmeasured.** The probe that
-tests this has not run. Its numbers go here when they arrive.
+**Status: the mechanism is real, but it does not explain the image width.
+Refuted by measurement at `21e38516db` on ARM, 90 s limit.** Closing every
+failed lookup does not make functools small.
+
+| functools arm | Modules | Objects held | Openings | State |
+| --- | ---: | ---: | ---: | --- |
+| product | 419 | 84,670 of 87,240 | 1,282,931 | Sealed in 4.3 s |
+| rows | 553 | 121,407 of 129,516 | 6,059,959 | Unfinished |
+| 1a, order | 553 | 121,407 of 129,516 | 5,718,409 | Unfinished |
+| 1, order and completeness | 553 | 123,466 of 131,609 | 3,571,397 | Unfinished |
+| 2, operands only | 424 | 101,354 of 117,969 | 9,979,434 | Unfinished |
+| 3, arms 1 and 2 | 444 | 98,731 of 116,260 | 1,731,997 | Unfinished |
+
+An unfinished solve can only grow, so arm 3 is at 444 modules or more. The
+line was 305. The rows make the image wider because each of about 230 more
+natives has no body, so its result is open and it takes its operands.
+In the product 81,581 of the held objects come through an operation on a
+value that is open already. So the question is where each open value comes
+from, not which operation is first. The text below is the reading that led
+to the probe.
 
 `from m import n` and `m.n` reach `attribute()` in `solve/transfer.rs`.
 For a module, a function or a bound method it reads the object's cell and
@@ -3992,9 +4010,8 @@ import of a missing module.
 
 A miss on an unknown constant or on a native object that is not a type
 stays open in every arm. **The mechanism is refuted if arm 3 keeps
-functools at 305 modules or more.** The base is 419. If arm 3 falls, the
-remaining openings, ranked by the objects they hold, are the work list for
-native bodies. The earlier arm of 305 modules is no floor, because it kept
+functools at 305 modules or more.** The base is 419. Arm 3 kept 444. The
+earlier arm of 305 modules is no floor, because it kept
 the unknown value from every miss.
 
 **Where the rows come from today.** No generated table gives the compiler
@@ -4008,11 +4025,11 @@ type members or completeness.
 - `ClassDeclaration::NativeNamespacePublished` marks a complete class, but
   only at run time.
 
-The product needs one authority: the runtime's own type definitions. If arm
-3 falls, the first slice moves these declarations into one source. That
-source generates the runtime tables, the compiler rows and the completeness
-mark. The oracle's inventory serves the probe only. I have not sized the
-slice.
+If the product needs these rows, they have one authority: the runtime's own
+type definitions. One source then generates the runtime tables, the
+compiler rows and the completeness mark. The oracle's inventory serves the
+probe only. Nobody has sized this work, and these numbers do not ask for it
+on their own.
 
 ## Sources
 
