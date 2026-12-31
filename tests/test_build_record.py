@@ -490,6 +490,7 @@ def test_a_new_shadowing_module_is_stale(tmp_path: Path) -> None:
         "rustup",
         "startup-gate",
         "enclosing-checkout",
+        "linked-checkout",
         "tool-directory",
         "probe-input",
     ],
@@ -519,6 +520,13 @@ def test_stat_only_selection_misses_when_an_absent_input_appears(
     elif kind == "enclosing-checkout":
         subject = tmp_path / ".git"
         repository_toolchain_root(root)
+    elif kind == "linked-checkout":
+        git = tmp_path / "repository"
+        git.mkdir()
+        (git / "HEAD").write_text("ref: refs/heads/main\n")
+        (root / ".git").write_text(f"gitdir: {git}\n")
+        subject = git / "commondir"
+        repository_toolchain_root(root, require_exists=False)
     elif kind == "tool-directory":
         subject = root / "bin"
         _observe_provenance_path(subject, {})

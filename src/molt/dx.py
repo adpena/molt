@@ -1286,6 +1286,17 @@ def repository_toolchain_root(
         for directory in (checkout, *checkout.parents):
             for marker in (".git", ".git/HEAD"):
                 input_report.report_probe(directory / marker)
+            try:
+                git = custody_layout.git_directories(directory)
+            except ValueError:
+                continue  # The custody root is not from this directory.
+            if git is None or git[0] == directory / ".git":
+                continue
+            # A linked worktree: its own directory names the repository.
+            input_report.report_probe(git[0] / "HEAD")
+            commondir = git[0] / "commondir"
+            if input_report.report_probe(commondir) is not None:
+                input_report.report_file(commondir)
     if require_exists and not root.is_dir():
         raise DxConfigError(f"repository Molt custody root does not exist: {root}")
     return root / DEFAULT_TARGET_ROOT_DIRNAME
