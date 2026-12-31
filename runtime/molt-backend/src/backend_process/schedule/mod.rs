@@ -17,6 +17,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::time::Instant;
 
 use molt_build_record::report;
 use molt_build_record::writer::{Product, Reads, RecordName, generation};
@@ -26,8 +27,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::owner_scans::{
-    ChosenRuntime, ImageDestination, ImageReport, ImageRequest, ImageRuntime, compile_request,
-    panic_message,
+    ChosenRuntime, ImageDestination, ImageReport, ImageRequest, ImageRuntime, StageEnd,
+    compile_request, ended, panic_message,
 };
 use super::protocol::schema_generated as wire;
 use super::{BackendResources, read_bounded_request_bytes, stdin_request_limit_bytes};
@@ -65,7 +66,10 @@ struct BuildRequest {
     /// record have the same text.
     #[serde(default)]
     report: bool,
-    /// Also write a line to stderr when each stage of the image ends.
+    /// Leave out the packages of the project's `.venv` and `.molt-venv`.
+    #[serde(default)]
+    skip_environment: bool,
+    /// Also write a line to stderr when each stage ends.
     #[serde(default)]
     progress: bool,
 }
@@ -541,8 +545,10 @@ fn build(
     if !request.toolchain.is_absolute() {
         return Err(BuildReply::refused(refusals));
     }
+    let mut progress = request.progress.then(Instant::now);
     let toolchain = Toolchain::read(&request.toolchain)
         .map_err(|error| BuildReply::failed(Stage::Toolchain, error))?;
+    ended(&mut progress, StageEnd::Toolchain, None);
     *stage = Stage::Sources;
     let mut inputs = Inputs {
         refusals,
@@ -566,10 +572,12 @@ fn build(
         let error = "an input is absent and no cause names it";
         return Err(BuildReply::failed(Stage::Sources, error));
     };
+    ended(&mut progress, StageEnd::Sources, None);
     *stage = Stage::Toolchain;
     let provided = toolchain
         .bind(settings.stdlib_profile, resources)
         .map_err(|error| BuildReply::failed(Stage::Toolchain, error))?;
+    ended(&mut progress, StageEnd::Toolchain, None);
     let output = ImageDestination {
         object: program.as_ref().map(Staged::object),
         rows: rows.as_ref().map(|rows| rows.file.clone()),
@@ -595,7 +603,7 @@ fn build(
         },
     };
     *stage = Stage::Image;
-    let image = compile_image(image, resources, runtime, &mut reads)?;
+    let mut image = compile_image(image, resources, runtime, &mut reads)?;
     let provided = provided.or(chosen);
     let product = provided
         .as_ref()
@@ -608,6 +616,7 @@ fn build(
         .as_ref()
         .map_or(Ok(()), |program| link.run(program))
         .and_then(|()| Staged::publish(rows, program));
+    ended(&mut image.progress, StageEnd::Link, None);
     match published {
         Ok(products) => {
             let toolchain_identity = Box::new(ToolchainIdentity {

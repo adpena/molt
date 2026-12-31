@@ -63,7 +63,9 @@ pub(super) fn roots(
     }
     let mut environment = Vec::new();
     for name in [".venv", ".molt-venv"] {
-        let Some(project) = project else { break };
+        let Some(project) = project.as_ref().filter(|_| !request.skip_environment) else {
+            break;
+        };
         for directory in site_directories(&project.join(name), settings.python, inputs) {
             if let Some(directory) = inputs.text(&directory)
                 && !environment.contains(&directory)

@@ -1136,7 +1136,7 @@ pub(in crate::backend_process) struct Report {
     memory: Vec<Memory>,
     /// The end of the stage before this one, if the request asked for progress.
     #[serde(skip)]
-    progress: Option<Instant>,
+    pub(in crate::backend_process) progress: Option<Instant>,
     open_import_sites: usize,
     native_import_sites: usize,
     /// Omit the trace entirely when the caller only requested counts.
@@ -1166,23 +1166,7 @@ impl Report {
     }
 
     fn ended(&mut self, stage: Stage, solved: Option<Solved>) {
-        let kib = |bytes: Option<u64>| bytes.unwrap_or_default() / 1024;
-        let memory = Memory {
-            stage,
-            resident_kib: kib(molt_host_process::current_process_rss_bytes()),
-            peak_kib: kib(molt_host_process::current_process_peak_rss_bytes()),
-        };
-        if let Some(before) = &mut self.progress {
-            let now = Instant::now();
-            let seconds = now.duration_since(std::mem::replace(before, now));
-            Progress::Ended {
-                seconds: seconds.as_secs_f64(),
-                memory: &memory,
-                solved,
-            }
-            .write();
-        }
-        self.memory.push(memory);
+        self.memory.push(ended(&mut self.progress, stage, solved));
     }
 
     fn reject(&mut self, refusals: Vec<Refusal>) -> io::Error {
@@ -1236,10 +1220,41 @@ impl Report {
     }
 }
 
-/// A stage of one image. A stage that does not run has no row and no line.
+/// The end of a stage. `before` is the end of the one before it, if the caller
+/// asked for progress.
+pub(in crate::backend_process) fn ended(
+    before: &mut Option<Instant>,
+    stage: Stage,
+    solved: Option<Solved>,
+) -> Memory {
+    let kib = |bytes: Option<u64>| bytes.unwrap_or_default() / 1024;
+    let memory = Memory {
+        stage,
+        resident_kib: kib(molt_host_process::current_process_rss_bytes()),
+        peak_kib: kib(molt_host_process::current_process_peak_rss_bytes()),
+    };
+    if let Some(before) = before {
+        let now = Instant::now();
+        let seconds = now.duration_since(std::mem::replace(before, now));
+        Progress::Ended {
+            seconds: seconds.as_secs_f64(),
+            memory: &memory,
+            solved,
+        }
+        .write();
+    }
+    memory
+}
+
+/// A stage of one build. A stage that does not run has no row and no line. The
+/// first two and the last are of `--build` only, and no image has a row of them.
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Stage {
+pub(in crate::backend_process) enum Stage {
+    /// Reading the receipt, and then providing the runtime that the project's
+    /// config names.
+    Toolchain,
+    Sources,
     Admit,
     Bind,
     Seal,
@@ -1253,11 +1268,13 @@ enum Stage {
     Open,
     Write,
     Publish,
+    /// With the outputs in their places.
+    Link,
 }
 
 /// The memory of this process at the end of one stage.
 #[derive(Serialize)]
-struct Memory {
+pub(in crate::backend_process) struct Memory {
     stage: Stage,
     /// What is resident at that moment. It holds freed blocks that the
     /// allocator kept, so it is an upper limit of what stays.
@@ -1285,7 +1302,7 @@ enum Progress<'a> {
 
 /// What one solve counted for its own report.
 #[derive(Serialize)]
-struct Solved {
+pub(in crate::backend_process) struct Solved {
     round: usize,
     modules: usize,
     steps: usize,

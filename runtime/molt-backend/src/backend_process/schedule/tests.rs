@@ -262,6 +262,10 @@ fn a_build_names_each_cause_at_once() {
             "module_roots": ["relative"],
         }),
     );
+    let alone = json!({
+        "entry": {"script": root.join("app.py")}, "project_root": root, "skip_environment": true,
+    });
+    assert_eq!(answer(&root, alone).2, Vec::<Value>::new());
     let relative = json!("relative");
     let found = rows(&refusals);
     for expected in [
