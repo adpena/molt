@@ -69,15 +69,12 @@ fn refuse(request: &Value) -> Output {
         request,
     );
     assert!(!output.status.success());
-    let output_path = request["output"]
-        .as_object()
-        .unwrap()
-        .values()
-        .next()
-        .unwrap()
-        .as_str()
-        .unwrap();
-    assert!(!Path::new(output_path).exists());
+    // `rows` holds its path one level deeper than `object`.
+    let mut path = &request["output"];
+    while let Some(row) = path.as_object() {
+        path = row.values().next().unwrap();
+    }
+    assert!(!Path::new(path.as_str().unwrap()).exists());
     output
 }
 
@@ -299,17 +296,19 @@ fn computed_import_is_listed_and_refuses_nothing() {
 fn module_entry_cannot_skip_parent_initialization() {
     let root = tempfile::tempdir().unwrap();
     let cwd = root.path().canonicalize().unwrap();
-    let mut req = with_lib(request(&cwd, ""));
+    let mut req = with_lib(request(&cwd, "print('child')\n"));
     fs::create_dir(cwd.join("pkg")).unwrap();
     fs::write(cwd.join("pkg/__init__.py"), "print('parent')\n").unwrap();
     fs::write(cwd.join("pkg/child.py"), "print('child')\n").unwrap();
-    req["filesystem"]["selectors"] = json!([{"kind":"module","value":"pkg.child"}]);
-    let output = refuse(&req);
-    let message = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        message.contains("does not initialize parent packages"),
-        "{message}"
-    );
+    let mut run = |module: &str| {
+        req["filesystem"]["selectors"] = json!([{"kind":"module","value":module}]);
+        let reply = report(&req);
+        assert_eq!(reply["refusals"][0]["kind"], "runtime_entries", "{reply}");
+        ["modules", "registry_rows", "source_attempts"].map(|count| reply[count].as_u64().unwrap())
+    };
+    // The same source in a package brings the package, which has a body to run.
+    let top = run("app");
+    assert_eq!(run("pkg.child"), top.map(|count| count + 1));
 }
 
 /// `-m` runs the module as `__main__`, and a second row describes the module
@@ -456,9 +455,11 @@ fn stored_bodies_give_the_object_of_a_fresh_build() {
     assert_eq!(cold["source_attempts"], 5);
     let mut invalid = req.clone();
     invalid["store"] = json!("relative");
-    assert_eq!(
-        run(&invalid, "bad.o", Mode::Managed, false).0["refusals"][0]["kind"],
-        "program"
+    let message = refuse(&invalid).stderr;
+    let message = String::from_utf8_lossy(&message);
+    assert!(
+        message.contains("store is an absolute directory"),
+        "{message}"
     );
     fs::write(&helper, "x=47\n").unwrap();
     let (_, edited) = run(&req, "edited.o", Mode::Managed, true);
