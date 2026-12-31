@@ -447,7 +447,14 @@ fn admit_record(
     Err(RecordMiss::Handoff(hex(&encoded)))
 }
 
-/// The record decision for `build`: render a hit or pass the miss to Python.
+/// A command whose record the launcher checks here: a build, or the step that
+/// writes a toolchain receipt.
+fn has_record(args: &[OsString]) -> bool {
+    args.first()
+        .is_some_and(|verb| verb == "build" || verb == "internal-build-toolchain")
+}
+
+/// The record decision of one command: render a hit or pass the miss to Python.
 #[cfg(unix)]
 fn check_record(
     args: &[OsString],
@@ -458,14 +465,23 @@ fn check_record(
     bundle_generation: Option<&str>,
     cwd_override: Option<&Path>,
 ) -> Result<i32, RecordMiss> {
-    if args.first().is_none_or(|argument| argument != "build") {
+    if !has_record(args) {
         return Err(RecordMiss::Unrequested);
     }
-    let read = crate::build_arguments::read(args).ok_or(RecordMiss::Uncovered(
-        "the launcher does not read this form of the build arguments \
-         (an abbreviated option, clustered short options, a value that starts with `-` \
-         or a value outside an option's choices)",
-    ))?;
+    let read = if args[0] == "build" {
+        crate::build_arguments::read(args).ok_or(RecordMiss::Uncovered(
+            "the launcher does not read this form of the build arguments \
+             (an abbreviated option, clustered short options, a value that starts with `-` \
+             or a value outside an option's choices)",
+        ))?
+    } else {
+        // Every argument of the toolchain step selects its receipts, and a
+        // step that writes them prints nothing.
+        crate::build_arguments::BuildArguments {
+            keyed: args.to_vec(),
+            quiet: true,
+        }
+    };
     let hit = admit_record(
         &read.keyed,
         mode,
@@ -524,7 +540,7 @@ fn check_record(
     _bundle_generation: Option<&str>,
     _cwd_override: Option<&Path>,
 ) -> Result<i32, RecordMiss> {
-    if args.first().is_some_and(|argument| argument == "build") {
+    if has_record(args) {
         Err(RecordMiss::Uncovered(
             "Windows stat and realpath checks are pending (HF-1040)",
         ))
@@ -557,12 +573,10 @@ pub fn run(args: Vec<OsString>) -> io::Result<i32> {
                 py_launcher: false,
             };
             #[cfg(unix)]
-            let compiler = args
-                .first()
-                .filter(|argument| {
-                    *argument == "build" || (cfg!(target_os = "macos") && *argument == "run")
-                })
-                .and_then(|_| compiler_checkout(&python));
+            let compiler = (has_record(&args)
+                || (cfg!(target_os = "macos") && args.first().is_some_and(|verb| verb == "run")))
+            .then(|| compiler_checkout(&python))
+            .flatten();
             #[cfg(windows)]
             let compiler: Option<PathBuf> = None;
             let environment: Vec<_> = env::vars_os().collect();
@@ -635,7 +649,7 @@ pub fn run(args: Vec<OsString>) -> io::Result<i32> {
             }
             command.args(["-I", "-B", "-c"]);
             #[cfg(unix)]
-            if args.first().is_some_and(|argument| argument == "build") {
+            if has_record(&args) {
                 return bundle::run_build(command, &root, &args);
             }
             #[cfg(windows)]

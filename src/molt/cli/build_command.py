@@ -184,7 +184,7 @@ def recording_launcher_build(
             result = build_function(request)
             recording.close_inputs()
             if result == 0:
-                reason = _record_build(recording.path, handoff.key, ledger, request)
+                reason = _record_build(recording.path, recording.key, ledger, request)
                 if request.verbose:
                     print(
                         f"Build record: bound {ledger.bytecode_bound} bytecode "

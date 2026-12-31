@@ -13,11 +13,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import shutil
 import sys
 from collections.abc import Collection, Sequence
 from pathlib import Path
 
+from molt import input_report
 from molt._python_release_generated import (
     CPYTHON_C_MODULES,
     CPYTHON_RELEASES,
@@ -28,6 +28,8 @@ from molt._runtime_feature_gates import (
     feature_for_symbol,
     runtime_symbol_available_on_target,
 )
+from molt.build_output_selection import BuildOutputSelection
+from molt.build_products import BuildProducts
 from molt.capability_manifest import (
     DEFAULT_CAPABILITY_TIER,
     CapabilityManifest,
@@ -41,6 +43,11 @@ from molt.cli.build_inputs import (
     _target_sys_platform,
 )
 from molt.cli.cargo_profiles import _resolve_cargo_profile_name
+from molt.cli.command_record import (
+    CommandRecording,
+    compiler_product_roots,
+    write_command_record,
+)
 from molt.cli.command_runtime import _resolve_timeout_env
 from molt.cli.config_resolution import (
     AUTO_STDLIB_PROFILE,
@@ -63,6 +70,7 @@ from molt.cli.runtime_features import profile_link_features
 from molt.cli.rust_cpu_policy import resolve_rust_cpu_policy
 from molt.compilation_target import native_target_spec, target_name
 from molt.compiler_distribution import installed_compiler
+from molt.durable_file_identity import StatToken
 from molt.exact_json import canonical_json_sha256
 from molt.file_publication import atomic_write_bytes
 from molt.native_target import NativeArtifactKind, NativeTargetSpec
@@ -77,6 +85,8 @@ _COMMAND = "internal-build-toolchain"
 def _capability_policy(capabilities: str | None) -> ResolvedRuntimePolicy:
     if not capabilities:
         return resolve_runtime_policy_from_env(os.environ)
+    # The text names a file only when one exists there.
+    input_report.report_probe(Path(capabilities).absolute())
     parsed = parse_capability_input(capabilities)
     if parsed.errors:
         raise ValueError("invalid capabilities: " + ", ".join(parsed.errors))
@@ -87,6 +97,7 @@ def _capability_policy(capabilities: str | None) -> ResolvedRuntimePolicy:
 def _sdk(python_version: str, target: NativeTargetSpec) -> dict[str, object]:
     target_python = _parse_target_python_version(python_version)
     release = ".".join(map(str, CPYTHON_RELEASES[target_python.short][:3]))
+    input_report.report_probe(compiler_source_root() / "src/molt/stdlib")
     stdlib = _stdlib_root_path().resolve()
     sources = stdlib.parent.parent
     installed = installed_compiler(compiler_source_root())
@@ -186,11 +197,16 @@ def write_build_toolchain(
     capabilities: Sequence[str] | None,
     entries: Path | None,
     main_stub: Path | None,
+    recording: CommandRecording | None = None,
 ) -> int:
     """Write one receipt for each capability set, at the output in its place.
 
     The capabilities change only the C main stub, so every receipt has the same
     compiler, SDK and runtime. The files that a receipt names lie beside it.
+
+    A step that the launcher started writes the record of what it read, with the
+    receipts and each file that they name as its products. The launcher then
+    answers an equal request with no Python.
     """
     if capabilities is not None and len(capabilities) != len(outputs):
         return fail(
@@ -240,6 +256,8 @@ def write_build_toolchain(
     )
     if not compiler or compiler.binary is None:
         return fail(compiler.message, False, command=_COMMAND)
+    # Each file of the receipts, as it was before this step read its content.
+    published = {compiler.binary: input_report.stat_token(compiler.binary)}
     try:
         compiler_content = executable_content_identity(
             compiler.binary,
@@ -280,7 +298,7 @@ def write_build_toolchain(
         output = output.resolve()
         output.parent.mkdir(parents=True, exist_ok=True)
         path = output.with_name(output.name + ".main.c")
-        atomic_write_bytes(path, stub)
+        _publish(published, path, stub)
         written.append((output, path))
 
     if stdlib_profile == AUTO_STDLIB_PROFILE:
@@ -289,8 +307,8 @@ def write_build_toolchain(
         command += ["--python-version", python_version]
         for output, stub_path in written:
             choose = [*command, "--main-stub", str(stub_path)]
-            _write_receipt(output, receipt, {"choose": choose})
-        return 0
+            _write_receipt(published, output, receipt, {"choose": choose})
+        return _record(recording, written[0][0], published)
 
     state = _initialize_runtime_artifact_state(
         is_wasm=False,
@@ -314,6 +332,9 @@ def write_build_toolchain(
         return failure
     binding = state.native_runtime_codegen_binding
     assert binding is not None
+    input_report.report_probe(binding.runtime_lib)
+    for product in (binding.archive, binding.callable_symbols):
+        published[product.path] = product.stat_token()
     callables = {
         "path": str(binding.callable_symbols.path),
         "sha256": binding.callable_symbols.sha256,
@@ -336,9 +357,12 @@ def write_build_toolchain(
                 runtime_build_identity=binding.build_identity,
                 runtime_codegen_binding=binding,
             )
-            linker = Path(shutil.which(plan.command[0]) or plan.command[0])
-            linker_content = executable_content_identity(linker, label="build linker")
             tools = native_link_tool_facts(plan)
+            driver = next(tool["path"] for tool in tools if tool["role"] == "driver")
+            if driver is None:
+                raise ValueError(f"the link driver {plan.command[0]} is not found")
+            linker = Path(str(driver))
+            linker_content = executable_content_identity(linker, label="build linker")
         except (OSError, RuntimeError, ValueError) as exc:
             return fail(str(exc), False, command=_COMMAND)
         command = [str(part) for part in plan.command]
@@ -353,7 +377,7 @@ def write_build_toolchain(
         for sidecar in plan.sidecars:
             # The planned names are fixed, and two receipts can share a directory.
             path = output.with_name(f"{output.name}.{sidecar.role}")
-            atomic_write_bytes(path, sidecar.content)
+            _publish(published, path, sidecar.content)
             command[sidecar.command_index] = f"{sidecar.operand_prefix}{path}"
             digest = hashlib.sha256(sidecar.content).hexdigest()
             linked[sidecar.command_index - 1] = f"{sidecar.operand_prefix}{digest}"
@@ -383,11 +407,59 @@ def write_build_toolchain(
                 "linker": {"path": str(linker), "identity": linker_content},
             },
         }
-        _write_receipt(output, receipt, {"product": product})
-    return 0
+        _write_receipt(published, output, receipt, {"product": product})
+    return _record(recording, written[0][0], published)
+
+
+def _publish(
+    published: dict[Path, StatToken | None], path: Path, content: bytes
+) -> None:
+    atomic_write_bytes(path, content)
+    published[path] = input_report.stat_token(path)
 
 
 def _write_receipt(
-    output: Path, receipt: dict[str, object], runtime: dict[str, object]
+    published: dict[Path, StatToken | None],
+    output: Path,
+    receipt: dict[str, object],
+    runtime: dict[str, object],
 ) -> None:
-    atomic_write_bytes(output, json.dumps({**receipt, "runtime": runtime}).encode())
+    _publish(published, output, json.dumps({**receipt, "runtime": runtime}).encode())
+
+
+def _record(
+    recording: CommandRecording | None,
+    output: Path,
+    published: dict[Path, StatToken | None],
+) -> int:
+    """Record a successful step. A record never fails the step it describes."""
+    if recording is None:
+        return 0
+    refusal = recording.refusal
+    if recording.ledger is not None:
+        try:
+            recording.ledger.products = BuildProducts.from_payload(
+                input_report.report_build_products(
+                    str(output),
+                    {str(path): str(path) for path in published},
+                    publication_tokens={
+                        path: token for path, token in published.items() if token
+                    },
+                )
+            )
+            recording.close_inputs()
+            refusal = write_command_record(
+                recording.path,
+                recording.key,
+                recording.ledger,
+                output=BuildOutputSelection.capture(
+                    str(output), output, out_dir=None, project_root=output.parent
+                ),
+                product_roots=compiler_product_roots(compiler_source_root()),
+                published_outputs=tuple(published),
+            )
+        except (OSError, RuntimeError, ValueError) as error:
+            refusal = str(error)
+    if refusal is not None:
+        print(f"Toolchain record not written: {refusal}", file=sys.stderr)
+    return 0

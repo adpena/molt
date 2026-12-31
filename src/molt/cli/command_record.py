@@ -40,6 +40,7 @@ class CommandRecording:
     """The inputs of one command, from before it reads its configuration."""
 
     path: Path
+    key: bytes
     ledger: build_record.InputLedger | None
     refusal: str | None
     _inputs: ExitStack
@@ -77,7 +78,7 @@ def recording_command_inputs(handoff: Handoff) -> Generator[CommandRecording]:
             else:
                 refusal = "this process already entered a build-record scope"
         path = Path() if isinstance(target, str) else target
-        yield CommandRecording(path, ledger, refusal, inputs, changes)
+        yield CommandRecording(path, handoff.key, ledger, refusal, inputs, changes)
 
 
 def write_command_record(
