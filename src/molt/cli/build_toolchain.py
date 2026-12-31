@@ -272,7 +272,14 @@ def write_build_toolchain(
     except (OSError, ValueError) as exc:
         return fail(str(exc), False, command=_COMMAND)
 
+    # A build adds the rows of this record to its own.
+    record = (
+        {"record_path": str(recording.path), "key": list(recording.key)}
+        if recording is not None and recording.ledger is not None
+        else None
+    )
     receipt: dict[str, object] = {
+        "record": record,
         "compiler": str(compiler.binary),
         "stdlib_profile": stdlib_profile,
         "pythons": pythons,

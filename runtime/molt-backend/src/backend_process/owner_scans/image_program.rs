@@ -28,6 +28,7 @@ use molt_backend::source_bodies::{
     ImportHook, ModuleEntry, ModuleImportPolicy, ModuleInitializerInput, emit_tuple_constants,
     lower_module_initializer, module_global_layout, reserve_code_symbols,
 };
+use molt_build_record::writer::Reads;
 use molt_codegen_abi::module_registry::{
     MODULE_REGISTRY_SCHEMA_VERSION, RegistryFlag, RegistryKind,
 };
@@ -1251,6 +1252,7 @@ fn publish(
     report: &mut Report,
     resources: &BackendResources,
     retained: Option<&LoadedBackendProduct>,
+    reads: Option<&mut Reads>,
 ) -> io::Result<Published> {
     let mut staged = Vec::with_capacity(2);
     let mut pending = None;
@@ -1295,7 +1297,7 @@ fn publish(
         report.object = Some(artifact.output);
         staged.push((file, path));
     }
-    if let Err(cause) = search.unchanged() {
+    if let Err(cause) = search.unchanged(reads) {
         report.refusals.push(Refusal::Changed(cause));
         return Err(io::Error::other("1 refusal gave no object"));
     }
@@ -1318,12 +1320,14 @@ pub(in crate::backend_process) struct Attempt {
 }
 
 /// Each image owns its source revision and all intermediate state. Nothing
-/// from this request can answer a provider lookup in the next one.
+/// from this request can answer a provider lookup in the next one. `reads`
+/// takes what the search found, if this request gives an output.
 pub(in crate::backend_process) fn compile_request(
     request: Request,
     resources: &mut BackendResources,
     retained: Option<&LoadedBackendProduct>,
     runtime: Runtime<'_>,
+    reads: Option<&mut Reads>,
 ) -> io::Result<Attempt> {
     let invalid = |message: &str| io::Error::new(io::ErrorKind::InvalidInput, message.to_owned());
     let minor = TargetMinor::from_minor(request.target_minor)
@@ -1442,7 +1446,7 @@ pub(in crate::backend_process) fn compile_request(
                 }
             };
             let image = image.and_then(|image| {
-                search.unchanged().map_err(Refusal::Changed)?;
+                search.unchanged(None).map_err(Refusal::Changed)?;
                 Ok(image)
             });
             let started = Instant::now();
@@ -1484,7 +1488,15 @@ pub(in crate::backend_process) fn compile_request(
             drop(image);
             Ok(prepared.and_then(|product| {
                 let output = &request.output;
-                publish(product, &*search, output, &mut report, resources, retained)
+                publish(
+                    product,
+                    &*search,
+                    output,
+                    &mut report,
+                    resources,
+                    retained,
+                    reads,
+                )
             }))
         })
         .map_err(io::Error::other)?;
@@ -1516,6 +1528,7 @@ fn compile_image(
             least_profiles: &no_other_profile,
             choose: None,
         },
+        None,
     )
 }
 
@@ -1668,7 +1681,7 @@ mod tests {
             (id == SourceId(0)).then_some("app")
         }
 
-        fn unchanged(&self) -> Result<(), String> {
+        fn unchanged(&self, _: Option<&mut Reads>) -> Result<(), String> {
             Ok(())
         }
     }

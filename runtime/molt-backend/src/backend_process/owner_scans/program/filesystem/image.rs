@@ -1,10 +1,12 @@
 //! The image solver borrows the product's source search one request at a time.
 use super::{
     AdmissionFacts, CapturedSource, DiscoveryError, Input, ModuleId, Observed, ProgramBinding,
-    ProgramLeafKind, ProviderUse, SourceAdmission, SourceAnalysis, SourceBinding, SourceDemand,
-    SourceInputError, SourceRevisions, SourceSearch, SourceView,
+    ProgramLeafKind, ProviderCheck, ProviderLookups, ProviderPathKind, ProviderUse,
+    SourceAdmission, SourceAnalysis, SourceBinding, SourceDemand, SourceInputError,
+    SourceRevisions, SourceSearch, SourceView,
 };
 use crate::backend_process::syntax_facts::bind_image_source;
+use molt_build_record::writer::{Found, Reads};
 use molt_discovery::NodeId;
 use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::flow::solve::{Access, Load, Loaded, SourceId, Sources, Use};
@@ -106,7 +108,8 @@ pub(crate) trait ImageSearch: Sources {
 
     /// Refuse a source or a provider that changed after its capture. The
     /// graph route has the same check. Both borrow the admitted captures.
-    fn unchanged(&self) -> Result<(), String>;
+    /// `reads` takes each source and each lookup that this confirms.
+    fn unchanged(&self, reads: Option<&mut Reads>) -> Result<(), String>;
 }
 
 impl<P> ImageSearch for SourceSearch<'_, P, ImageInput>
@@ -170,8 +173,9 @@ where
         sources.find_map(|(name, source)| (source.input.id == slot).then_some(name.as_str()))
     }
 
-    fn unchanged(&self) -> Result<(), String> {
+    fn unchanged(&self, reads: Option<&mut Reads>) -> Result<(), String> {
         let stage = &self.stage;
+        let lookups = reads.as_ref().map(|_| ProviderLookups::default());
         Observed {
             support_captures: &[],
             cwd: &self.cwd,
@@ -186,7 +190,27 @@ where
             namespaces: &stage.namespaces,
             resolved: &stage.resolved,
         }
-        .validate_with(None)
+        .validate_with(lookups.as_ref())?;
+        let Some((reads, lookups)) = reads.zip(lookups) else {
+            return Ok(());
+        };
+        let sources = stage.sources.values().map(|source| &source.capture);
+        for capture in sources.chain(stage.refused.values().map(|refused| &refused.capture)) {
+            reads.file(capture.path(), *capture.sha256());
+        }
+        for (path, check, kind) in lookups.into_paths() {
+            let found = match kind {
+                ProviderPathKind::Absent => Found::Absent,
+                ProviderPathKind::File => Found::File,
+                ProviderPathKind::Directory => Found::Directory,
+                ProviderPathKind::Unlisted => {
+                    reads.refuse(format!("cannot list {}", path.display()));
+                    continue;
+                }
+            };
+            reads.lookup(&path, check == ProviderCheck::Entry, found);
+        }
+        Ok(())
     }
 }
 

@@ -8,6 +8,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use molt_build_record::writer::Reads;
+
 use super::config::Settings;
 use super::{BuildRefusal, BuildRequest, Entry, Sdk, Source, TargetPython, wire};
 
@@ -30,9 +32,11 @@ pub(super) fn roots(
     request: &BuildRequest,
     settings: &Settings<'_>,
     python: &TargetPython,
+    reads: &mut Reads,
     refusals: &mut Vec<BuildRefusal>,
 ) -> io::Result<Option<Roots>> {
     use wire::ProgramRootKind::{External, Program};
+    let cwd = reads.look(&request.cwd)?.ok_or(io::ErrorKind::NotFound)?;
     let Some(entry) = &settings.entry else {
         return Ok(None);
     };
@@ -41,7 +45,7 @@ pub(super) fn roots(
         // The directory of the file that a link names.
         Entry::Script(script) => {
             let script = request.cwd.join(script);
-            let Some(physical) = existing(&script, refusals)? else {
+            let Some(physical) = existing(&script, reads, refusals)? else {
                 return Ok(None);
             };
             let directory = physical
@@ -54,7 +58,7 @@ pub(super) fn roots(
             )
         }
         Entry::Module(name) => (
-            request.cwd.canonicalize()?,
+            cwd.clone(),
             wire::ProgramEntrySelectorKind::Module,
             name.clone(),
         ),
@@ -70,35 +74,35 @@ pub(super) fn roots(
         }
         Ok(())
     };
-    let external = |directories: &[PathBuf], refusals: &mut Vec<_>| {
+    let external = |directories: &[PathBuf], reads: &mut Reads, refusals: &mut Vec<_>| {
         let mut found = Vec::with_capacity(directories.len());
         for directory in directories {
-            found.extend(existing(&request.cwd.join(directory), refusals)?);
+            found.extend(existing(&request.cwd.join(directory), reads, refusals)?);
         }
         io::Result::Ok(found)
     };
-    for directory in external(&request.module_roots, refusals)? {
+    for directory in external(&request.module_roots, reads, refusals)? {
         place(External, &directory)?;
     }
     let project = match &request.project_root {
-        Some(project) => existing(&request.cwd.join(project), refusals)?,
+        Some(project) => existing(&request.cwd.join(project), reads, refusals)?,
         None => None,
     };
     if let Some(project) = &project {
         for name in ["src", "vendor/packages", "vendor/local"] {
-            let directory = project.join(name);
-            if directory.is_dir() {
-                place(Program, &directory.canonicalize()?)?;
+            let directory = reads.look(&project.join(name))?;
+            if let Some(directory) = directory.filter(|path| path.is_dir()) {
+                place(Program, &directory)?;
             }
         }
     }
-    for directory in external(&settings.lib_paths, refusals)? {
+    for directory in external(&settings.lib_paths, reads, refusals)? {
         place(External, &directory)?;
     }
     let mut environment = Vec::new();
     for name in [".venv", ".molt-venv"] {
         let Some(project) = &project else { break };
-        for directory in site_directories(&project.join(name), python, refusals)? {
+        for directory in site_directories(&project.join(name), python, reads, refusals)? {
             let directory = text(&directory)?;
             if !environment.contains(&directory)
                 && !search.iter().any(|(_, path)| *path == directory)
@@ -117,7 +121,7 @@ pub(super) fn roots(
     external_packages.sort_unstable();
     external_packages.dedup();
     Ok(Some(Roots {
-        cwd: text(&request.cwd.canonicalize()?)?,
+        cwd: text(&cwd)?,
         selector: wire::ProgramEntrySelector { kind, value },
         search,
         environment,
@@ -134,14 +138,14 @@ pub(super) fn roots(
 fn site_directories(
     environment: &Path,
     python: &TargetPython,
+    reads: &mut Reads,
     refusals: &mut Vec<BuildRefusal>,
 ) -> io::Result<Vec<PathBuf>> {
-    let settings = match std::fs::read_to_string(environment.join("pyvenv.cfg")) {
-        Ok(settings) => settings,
+    let Some(settings) = reads.read(&environment.join("pyvenv.cfg"))? else {
         // Without this file CPython sees no environment.
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error),
+        return Ok(Vec::new());
     };
+    let settings = String::from_utf8(settings).map_err(io::Error::other)?;
     let system = settings
         .lines()
         .filter_map(|line| line.split_once('='))
@@ -158,7 +162,7 @@ fn site_directories(
     } else {
         format!("lib/python3.{}/site-packages", python.minor)
     });
-    if !packages.is_dir() {
+    let Some(packages) = reads.look(&packages)?.filter(|path| path.is_dir()) else {
         // CPython of the target does not read it either.
         eprintln!(
             "{} has no packages for Python 3.{}",
@@ -166,11 +170,9 @@ fn site_directories(
             python.minor
         );
         return Ok(Vec::new());
-    }
-    let packages = packages.canonicalize()?;
+    };
     let mut files = Vec::new();
-    for entry in std::fs::read_dir(&packages)? {
-        let name = entry?.file_name();
+    for name in reads.names(&packages)? {
         if name
             .to_str()
             .is_some_and(|name| name.ends_with(".pth") && !name.starts_with('.'))
@@ -181,7 +183,11 @@ fn site_directories(
     files.sort_unstable();
     let mut directories = vec![packages.clone()];
     for file in files {
-        let Ok(lines) = String::from_utf8(std::fs::read(&file)?) else {
+        // A link that names nothing is no file.
+        let Some(content) = reads.read(&file)? else {
+            continue;
+        };
+        let Ok(lines) = String::from_utf8(content) else {
             refusals.push(BuildRefusal::PathEntry(file));
             continue;
         };
@@ -190,11 +196,11 @@ fn site_directories(
             if line.is_empty() || line.starts_with('#') || code {
                 continue;
             }
-            match packages.join(line).canonicalize() {
-                Ok(path) if path.is_dir() => directories.push(path),
-                Ok(path) => refusals.push(BuildRefusal::PathEntry(path)),
+            match reads.look(&packages.join(line)) {
+                Ok(Some(path)) if path.is_dir() => directories.push(path),
+                Ok(Some(path)) => refusals.push(BuildRefusal::PathEntry(path)),
                 // CPython leaves a name of nothing out of `sys.path`.
-                Err(_) => {}
+                Ok(None) | Err(_) => {}
             }
         }
     }
@@ -202,15 +208,16 @@ fn site_directories(
 }
 
 /// The physical path of an input that the request names, or its refusal.
-fn existing(path: &Path, refusals: &mut Vec<BuildRefusal>) -> io::Result<Option<PathBuf>> {
-    match path.canonicalize() {
-        Ok(path) => Ok(Some(path)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            refusals.push(BuildRefusal::MissingRoot(path.to_owned()));
-            Ok(None)
-        }
-        Err(error) => Err(error),
+fn existing(
+    path: &Path,
+    reads: &mut Reads,
+    refusals: &mut Vec<BuildRefusal>,
+) -> io::Result<Option<PathBuf>> {
+    let found = reads.look(path)?;
+    if found.is_none() {
+        refusals.push(BuildRefusal::MissingRoot(path.to_owned()));
     }
+    Ok(found)
 }
 
 impl Roots {

@@ -9,6 +9,7 @@ use std::cmp::Ordering;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use molt_build_record::writer::Reads;
 use serde::de::value::{Error as NameError, StrDeserializer};
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
@@ -73,6 +74,7 @@ struct Build {
 /// One file while it is read, with the causes that it gives.
 struct Reader<'a> {
     file: PathBuf,
+    reads: &'a mut Reads,
     refusals: &'a mut Vec<BuildRefusal>,
 }
 
@@ -80,6 +82,7 @@ impl<'a> Settings<'a> {
     pub(super) fn read(
         request: &BuildRequest,
         pythons: &'a [TargetPython],
+        reads: &mut Reads,
         refusals: &mut Vec<BuildRefusal>,
     ) -> io::Result<Self> {
         let named = |name: &String| pythons.iter().find(|python| python.is_named(name));
@@ -99,11 +102,13 @@ impl<'a> Settings<'a> {
             let project = request.cwd.join(project);
             Reader {
                 file: project.join("molt.toml"),
+                reads: &mut *reads,
                 refusals: &mut *refusals,
             }
             .refuse_moved()?;
             let mut reader = Reader {
                 file: project.join("pyproject.toml"),
+                reads: &mut *reads,
                 refusals: &mut *refusals,
             };
             let table = reader.table()?.unwrap_or_default();
@@ -166,14 +171,15 @@ impl Reader<'_> {
     }
 
     fn table(&mut self) -> io::Result<Option<Table>> {
-        let error = match std::fs::read_to_string(&self.file) {
+        let Some(content) = self.reads.read(&self.file)? else {
+            return Ok(None);
+        };
+        let error = match String::from_utf8(content) {
             Ok(text) => match text.parse() {
                 Ok(table) => return Ok(Some(table)),
                 Err(error) => error.to_string(),
             },
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) if error.kind() == io::ErrorKind::InvalidData => error.to_string(),
-            Err(error) => return Err(error),
+            Err(error) => error.to_string(),
         };
         self.refusals.push(BuildRefusal::Config(ConfigRefusal {
             file: self.file.clone(),
