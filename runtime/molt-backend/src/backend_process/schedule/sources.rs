@@ -9,11 +9,15 @@ use std::path::{Path, PathBuf};
 
 use super::{BuildRefusal, BuildRequest, Entry, Sdk, Source, wire};
 
-/// The directories in the user's part of the search, and the entry.
+/// The user's part of the search, and the entry.
 pub(super) struct Roots {
     cwd: String,
     selector: wire::ProgramEntrySelector,
-    program: Vec<String>,
+    /// In search order. A directory has one place, the first.
+    search: Vec<(wire::ProgramRootKind, String)>,
+    /// The project owns the sources below it. It is not a place to import from.
+    project: Option<String>,
+    external_packages: Vec<String>,
 }
 
 /// Collect each cause that stops this request. No roots means that the entry
@@ -22,28 +26,16 @@ pub(super) fn roots(
     request: &BuildRequest,
     refusals: &mut Vec<BuildRefusal>,
 ) -> io::Result<Option<Roots>> {
-    let mut unwired = |given: bool, source| {
-        if given {
-            refusals.push(BuildRefusal::Unwired(source));
-        }
-    };
-    unwired(!request.module_roots.is_empty(), Source::ModuleRoots);
-    unwired(!request.lib_paths.is_empty(), Source::LibPaths);
-    unwired(
-        !request.external_packages.is_empty(),
-        Source::ExternalPackages,
-    );
+    use wire::ProgramRootKind::{External, Program};
     if let Some(project) = &request.project_root {
-        let holds = |names: &[&str]| names.iter().any(|name| project.join(name).exists());
-        unwired(
-            holds(&["pyproject.toml", "molt.toml"]),
-            Source::ProjectConfig,
-        );
-        unwired(holds(&[".venv", ".molt-venv"]), Source::ProjectEnvironment);
-        unwired(
-            holds(&["vendor/packages", "vendor/local"]),
-            Source::VendorRoots,
-        );
+        let project = request.cwd.join(project);
+        let mut unwired = |names: &[&str], source| {
+            if names.iter().any(|name| project.join(name).exists()) {
+                refusals.push(BuildRefusal::Unwired(source));
+            }
+        };
+        unwired(&["pyproject.toml", "molt.toml"], Source::ProjectConfig);
+        unwired(&[".venv", ".molt-venv"], Source::ProjectEnvironment);
     }
     // CPython's `sys.path[0]`, and the entry as the search reads it.
     let (directory, kind, value) = match &request.entry {
@@ -68,20 +60,57 @@ pub(super) fn roots(
             name.clone(),
         ),
     };
-    let mut program = vec![text(&directory)?];
-    if let Some(project) = &request.project_root {
-        let Some(project) = existing(project, refusals)? else {
-            return Ok(None);
-        };
-        let source = project.join("src");
-        if source != directory && source.is_dir() {
-            program.push(text(&source)?);
+    let mut search = vec![(Program, text(&directory)?)];
+    let mut place = |kind, directory: &Path| -> io::Result<()> {
+        let directory = text(directory)?;
+        match search.iter_mut().find(|(_, path)| *path == directory) {
+            // The program's own source is never third-party code.
+            Some((held, _)) if kind == Program => *held = Program,
+            Some(_) => {}
+            None => search.push((kind, directory)),
+        }
+        Ok(())
+    };
+    let external = |directories: &[PathBuf], refusals: &mut Vec<_>| {
+        let mut found = Vec::with_capacity(directories.len());
+        for directory in directories {
+            found.extend(existing(&request.cwd.join(directory), refusals)?);
+        }
+        io::Result::Ok(found)
+    };
+    for directory in external(&request.module_roots, refusals)? {
+        place(External, &directory)?;
+    }
+    let project = match &request.project_root {
+        Some(project) => existing(&request.cwd.join(project), refusals)?,
+        None => None,
+    };
+    if let Some(project) = &project {
+        for name in ["src", "vendor/packages", "vendor/local"] {
+            let directory = project.join(name);
+            if directory.is_dir() {
+                place(Program, &directory.canonicalize()?)?;
+            }
         }
     }
+    for directory in external(&request.lib_paths, refusals)? {
+        place(External, &directory)?;
+    }
+    let project = project.as_deref().map(text).transpose()?;
+    for (kind, path) in &mut search {
+        if project.as_ref() == Some(path) {
+            *kind = Program;
+        }
+    }
+    let mut external_packages = request.external_packages.clone();
+    external_packages.sort_unstable();
+    external_packages.dedup();
     Ok(Some(Roots {
         cwd: text(&request.cwd.canonicalize()?)?,
         selector: wire::ProgramEntrySelector { kind, value },
-        program,
+        search,
+        project,
+        external_packages,
     }))
 }
 
@@ -104,7 +133,7 @@ impl Roots {
             .parent()
             .and_then(Path::parent)
             .ok_or_else(|| io::Error::other("the SDK has no source directory"))?;
-        let mut roots = Vec::with_capacity(self.program.len() + 4);
+        let mut roots = Vec::with_capacity(self.search.len() + 5);
         let mut place = |kind, path: &str| {
             let index = roots.len() as u32;
             roots.push(wire::ProgramRoot {
@@ -114,14 +143,20 @@ impl Roots {
             index
         };
         let mut search: Vec<_> = self
-            .program
+            .search
             .iter()
-            .map(|path| place(Program, path))
+            .map(|(kind, path)| place(*kind, path))
             .collect();
         search.push(place(Stdlib, &sdk.stdlib));
         let toolchain = text(toolchain)?;
+        let placed = |path: &str| self.search.iter().any(|(_, held)| held == path);
+        if let Some(project) = &self.project
+            && !placed(project)
+        {
+            place(Program, project);
+        }
         // A project can be the compiler's own source tree.
-        if !self.program.contains(&toolchain) {
+        if !placed(&toolchain) && self.project.as_ref() != Some(&toolchain) {
             place(Search, &toolchain);
         }
         let alias = place(Alias, &sdk.stdlib);
@@ -136,7 +171,7 @@ impl Roots {
                 package: sdk.alias.clone(),
                 root: alias,
             }],
-            external_packages: Vec::new(),
+            external_packages: self.external_packages.clone(),
             stdlib_members: sdk.members.clone(),
             upstream_stdlib: Some(wire::UpstreamStdlib {
                 release: sdk.upstream_release.clone(),
