@@ -47,7 +47,7 @@ enum MemorySharing {
 }
 
 fn memory_sharing(pid: u32, parent: u32) -> MemorySharing {
-    let (pid, parent) = (libc::c_long::from(pid), libc::c_long::from(parent));
+    let (pid, parent) = (pid as libc::pid_t, parent as libc::pid_t);
     // SAFETY: kcmp takes five integers and touches no memory of this process.
     match unsafe { libc::syscall(libc::SYS_kcmp, pid, parent, KCMP_VM, UNUSED, UNUSED) } {
         0 => MemorySharing::Shared,

@@ -732,11 +732,9 @@ def _linux_proc_stat_row(
     *,
     admit_exited: bool = False,
 ) -> tuple[tuple[int, int, int, str], int] | None:
-    """Read one `/proc` stat row: the instance identity plus resident kB.
+    """One process now: the instance identity plus the resident kB it owns.
 
-    The identity is (parent, group, start marker, comm). Field 24 carries the
-    same resident-set counter that `status` reports as `VmRSS`, so one read
-    serves both the ancestry sample and the memory accounting. A process that
+    The identity is (parent, group, start marker, comm). A process that
     has exited and awaits its reap (``_linux_stat_exited``) has no row, as
     Darwin's samplers drop ``SZOMB`` rows: it is no live member of any tree.
     ``admit_exited`` keeps that row for a caller that owns the unreaped child
@@ -745,13 +743,38 @@ def _linux_proc_stat_row(
     The resident set belongs to an address space, not to a process. A child
     that runs in its parent's memory until ``exec`` reads the parent's whole
     resident set, so its row says 0 and a sum over processes counts each
-    address space once.
+    address space once. Every other row carries the counter that ``status``
+    reports as ``VmRSS``. ``molt-host-process`` applies the same rule.
     """
 
     if pid <= 0 or (
         not sys.platform.startswith("linux") and proc_root == Path("/proc")
     ):
         return None
+    row = _linux_read_stat_row(pid, proc_root, admit_exited=admit_exited)
+    if row is None:
+        return None
+    identity, rss_kb, before_exec = row
+    if before_exec and proc_root == Path("/proc"):
+        sharing = _linux_memory_sharing(pid, identity[0])
+        if sharing is _MemorySharing.SHARED:
+            return identity, 0
+        if sharing is _MemorySharing.SEPARATE:
+            # The row may predate an ``exec`` that the kernel's answer
+            # follows: take the row that the process has now.
+            fresh = _linux_read_stat_row(pid, proc_root, admit_exited=admit_exited)
+            if fresh is None or fresh[0][2] != identity[2]:
+                return None
+            return fresh[0], fresh[1]
+    return identity, rss_kb
+
+
+def _linux_read_stat_row(
+    pid: int, proc_root: Path, *, admit_exited: bool
+) -> tuple[tuple[int, int, int, str], int, bool] | None:
+    """One read of ``stat``: identity, resident kB, and whether the process
+    still waits for its first ``exec``."""
+
     try:
         raw = (proc_root / str(pid) / "stat").read_text(encoding="utf-8")
         comm_end = raw.rindex(")")
@@ -760,6 +783,7 @@ def _linux_proc_stat_row(
         tail = raw[comm_end + 2 :].split()
         ppid = int(tail[1])
         pgid = int(tail[2])
+        flags = int(tail[6])
         start_ticks = int(tail[19])
         rss_pages = int(tail[21])
         ticks_per_second = (
@@ -777,18 +801,8 @@ def _linux_proc_stat_row(
         start_ticks * 1_000_000_000 // ticks_per_second,
         command,
     )
-    if int(tail[6]) & _LINUX_PF_FORKNOEXEC and proc_root == Path("/proc"):
-        sharing = _linux_memory_sharing(pid, ppid)
-        if sharing is _MemorySharing.SHARED:
-            rss_pages = 0
-        elif sharing is _MemorySharing.SEPARATE:
-            # The row above may predate an ``exec`` that the kernel's answer
-            # follows: read the resident set that the process has now.
-            fresh = _linux_stat_fields(pid)
-            if fresh is None or len(fresh) < 22 or int(fresh[19]) != start_ticks:
-                return None
-            rss_pages = int(fresh[21])
-    return identity, max(0, rss_pages) * _LINUX_PAGE_KB
+    before_exec = bool(flags & _LINUX_PF_FORKNOEXEC)
+    return identity, max(0, rss_pages) * _LINUX_PAGE_KB, before_exec
 
 
 # <linux/sched.h>: the process was forked and has not called ``exec``.
