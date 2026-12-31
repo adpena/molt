@@ -74,32 +74,9 @@ impl SimpleBackend {
         (ids, rows)
     }
 
-    /// Give the shared walker a physical entry owned by the object or JIT module.
-    /// Every logical argument follows the hidden execution context. A failed
-    /// definition is dropped before it can enter the machine-code queue.
-    pub(super) fn build_walker_definition(
-        &mut self,
-        id: cranelift_module::FuncId,
-        definition: &NativeFinalFunction,
-        table: &molt_ir::FunctionTable,
-        linkage: &BTreeMap<String, NativeFunctionLinkageAbi>,
-        runtime: &molt_ir::runtime_callable_symbols::RuntimeFnSet,
-    ) -> Result<(), Vec<String>> {
-        let func = Self::lower_cranelift_definition(
-            &self.environment,
-            &mut self.module,
-            &mut self.import_ids,
-            id,
-            definition,
-            table,
-            linkage,
-            runtime,
-        )?;
-        Self::emit_walker_metadata(&mut self.module, &definition.tir);
-        self.queue_compiled_definition(id, &definition.tir.name, func);
-        Ok(())
-    }
-
+    /// Give the shared walker a physical entry owned by one body's view, or by
+    /// the JIT module. Every logical argument follows the hidden execution
+    /// context. A failed definition never reaches the machine-code compiler.
     pub(super) fn lower_cranelift_definition(
         environment: &BackendEnvironment,
         module: &mut dyn Module,
@@ -674,106 +651,29 @@ impl SimpleBackend {
             .map(crate::tir::TirFunction::operation_count)
             .sum();
         eprintln!("MOLT_BACKEND: compiling {func_count} functions ({total_ops} terminal ops)");
-        let codegen_start = std::time::Instant::now();
         let machine_cache = MachineCodeCache::open(
             &self.environment,
             &self.tir_cache,
             CodePlacement::Object,
             &self.product,
         );
-        let mut compiled = 0u32;
-        let mut slowest_func: Option<(String, std::time::Duration)> = None;
-        // Progress reporting: pick interval based on function count so the
-        // user sees roughly 20 updates during a long build, but at least
-        // every 50 functions.
-        let progress_interval = (func_count / 20).clamp(1, 50);
-        let mut last_progress = std::time::Instant::now();
-        let mut deferred_codegen_ops = 0usize;
-
-        for (id, function) in final_functions.into_local_functions() {
-            let func_name = table.symbol(id).to_owned();
-            let func_op_count = function.tir.operation_count();
-            debug_assert_eq!(
-                self.module
-                    .declarations()
-                    .get_function_decl(declarations[id.index()])
-                    .name
-                    .as_deref(),
-                Some(compiled_execution_symbol(&func_name).as_str())
-            );
-            let func_start = std::time::Instant::now();
-            self.build_walker_definition(
-                declarations[id.index()],
-                &function,
-                table,
-                &linkage,
-                &runtime,
-            )?;
-            let func_elapsed = func_start.elapsed();
-            if timing && func_elapsed.as_millis() > 500 {
-                eprintln!("MOLT_BACKEND_TIMING: function `{func_name}` took {func_elapsed:.2?}");
-            }
-            if slowest_func.as_ref().is_none_or(|(_, d)| func_elapsed > *d) {
-                slowest_func = Some((func_name, func_elapsed));
-            }
-            deferred_codegen_ops = deferred_codegen_ops.saturating_add(func_op_count);
-            if should_flush_deferred_codegen(self.deferred_defines.len(), deferred_codegen_ops) {
-                let deferred_count = self.deferred_defines.len();
-                let flush_start = std::time::Instant::now();
-                self.flush_deferred_defines(machine_cache.as_ref());
-                if timing {
-                    let flush_elapsed = flush_start.elapsed();
-                    eprintln!(
-                        "MOLT_BACKEND_TIMING: bounded Cranelift flush ({deferred_count} functions, {deferred_codegen_ops} terminal ops) took {flush_elapsed:.2?}"
-                    );
-                }
-                deferred_codegen_ops = 0;
-            }
-            compiled += 1;
-            // Print progress at regular intervals, or every 500ms for
-            // slow builds where individual functions take a long time.
-            if (compiled as usize).is_multiple_of(progress_interval)
-                || last_progress.elapsed().as_millis() >= 500
-            {
-                let pct = (compiled as f64 / func_count as f64 * 100.0) as u32;
-                let elapsed = codegen_start.elapsed();
-                eprintln!(
-                    "MOLT_BACKEND: [{pct:3}%] compiled {compiled}/{func_count} functions ({elapsed:.1?} elapsed)"
-                );
-                last_progress = std::time::Instant::now();
-            }
-        }
-        if timing {
-            let codegen_elapsed = codegen_start.elapsed();
-            eprintln!("MOLT_BACKEND_TIMING: Cranelift codegen took {codegen_elapsed:.2?}");
-            if let Some((name, dur)) = &slowest_func {
-                eprintln!("MOLT_BACKEND_TIMING: slowest function: `{name}` ({dur:.2?})");
-            }
-        }
-        //  Parallel Cranelift compilation
-        // All functions were IR-built sequentially above (declarations
-        // and Cranelift IR construction are not thread-safe), but actual
-        // machine-code compilation (register allocation, instruction
-        // selection, encoding) is deferred.  Flush them now in parallel.
-        {
-            let deferred_count = self.deferred_defines.len();
-            if deferred_count > 0 {
-                let deferred_ops = deferred_codegen_ops;
-                let flush_start = std::time::Instant::now();
-                self.flush_deferred_defines(machine_cache.as_ref());
-                if timing {
-                    let flush_elapsed = flush_start.elapsed();
-                    eprintln!(
-                        "MOLT_BACKEND_TIMING: final Cranelift flush ({deferred_count} functions, {deferred_ops} terminal ops) took {flush_elapsed:.2?}"
-                    );
-                }
-            }
-        }
+        let bodies = final_functions
+            .into_local_functions()
+            .map(|(id, function)| (declarations[id.index()], function))
+            .collect();
+        self.define_bodies(
+            bodies,
+            table,
+            &linkage,
+            &runtime,
+            machine_cache.as_ref(),
+            timing,
+        )?;
         if timing && let Some(cache) = &machine_cache {
             cache.report_counts();
         }
         //  Per-app callable resolver
-        // Emit `molt_app_resolve_callable` AFTER the main flush so every runtime
+        // Emit `molt_app_resolve_callable` AFTER the bodies so every runtime
         // callable FuncId created by a direct call already exists in the module
         // (reused via `get_name`); only manifest callables are address-taken
         // here. The main stub registers this resolver before `molt_runtime_init`,
