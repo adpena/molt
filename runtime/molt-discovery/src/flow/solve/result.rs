@@ -478,6 +478,13 @@ impl Solver<'_> {
 
     /// A container that no store reached.
     fn empty(&self, object: u32) -> bool {
+        // Nobody can change the items of a tuple, so its display has them
+        // also when unseen code holds it. `iterate` reads the same items.
+        if let Some((module, Site::Tuple(_, items))) = self.display(object) {
+            let row = &self.modules[module];
+            let mut items = items.range().map(|i| row.extent.elements[i]);
+            return items.all(|item| self.nothing(row.value + item));
+        }
         self.kind[object as usize] == Kind::Container && self.unbound(object, self.words.rest)
     }
 
