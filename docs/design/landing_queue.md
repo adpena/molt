@@ -363,8 +363,14 @@ declared floor (14 GiB differential, 8 GiB Cargo). The memory caps, the guard
 values, the 8 GiB reserve and the 25 % margin do not change. The answer covers
 that rule only.
 
-The placement and the worker's entry check use the same two sizes. A demand that
-names no declared floor starts with nothing less than it asks for.
+The placement and the worker's entry check use the same two sizes, but compare
+them with the whole host, also for post-submit. So entry asks for all that the
+largest gate asks for (15,096,456,971 bytes for the regex gate), and only the
+gate's own lease uses the lower start. That is on purpose. The class already has
+the part of a landing taken out, and a landing's lease would count against it once
+more. With the class at entry, a post-submit would wait for a landing that it can
+run beside. A demand that names no declared floor starts with nothing less than it
+asks for.
 
 **A memory stop measures the class.** After a stop, the gate runs once more, alone
 with one worker and the whole class. A first stop is final only if the gate
@@ -389,8 +395,12 @@ A pass is a fact about one command on one host (`passed_peaks`). It is the least
 whole-tree peak of every kept receipt, the later batches of a run included. It
 sizes nothing. The farm run gets it in its request (`gate_passes`), and the
 controller's own share reads its own receipts. If the last receipt with a pass is
-retired, a stop is `unproven` again. A gate whose command names a commit matches
-only a run of that same command.
+retired, a stop is `unproven` again. The key is the gate's declared command.
+Post-submit adds options to some pytest commands to record their inputs, and their
+context differs in each run, so the key leaves them out (`without_observation`). A
+gate whose command names a commit does different work for each commit, so it
+matches only a run of that same command. A receipt that cannot be read is named in
+the output of the run.
 
 The red verdict names the whole gate (`GateMemoryStop`), even when another gate
 has failing tests. Only a pass of the same gate on the same cell repairs it, and a

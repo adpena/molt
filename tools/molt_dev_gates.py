@@ -1707,13 +1707,19 @@ def passed_peaks(
     """The least whole-tree peak of each gate's passes in one host's receipts.
 
     It reads every receipt that is kept, the later batches of a run included:
-    a pass must not be forgotten while the gate that lost it is still stopped."""
+    a pass must not be forgotten while the gate that lost it is still stopped.
+    A gate is its declared command: what one run adds to record its inputs is no
+    part of it."""
+    from tools.test_dependency_graph import without_observation
+
     least: dict[tuple[str, str | None], int] = {}
     for path in receipts:
         try:
             commands = json.loads(path.read_text(encoding="utf-8")).get("commands", ())
-        except (OSError, ValueError):
-            continue  # As in recorded_gate_history: being written or retired.
+        except (OSError, ValueError) as exc:
+            # Being written or retired. A lost pass can turn red to unproven.
+            _say(f"    pass history: cannot read {path}: {exc}")
+            continue
         for record in commands:
             peak = record.get("peak_rss_bytes")
             if (
@@ -1722,13 +1728,14 @@ def passed_peaks(
                 and type(peak) is int
                 and peak > 0
             ):
-                argv: Sequence[str] = record["argv"]
+                argv = without_observation(record["argv"])
                 key = "\0".join(argv), record.get("backend_cargo_profile")
                 least[key] = min(peak, least.get(key, peak))
     found = {}
     for gate in gates:
-        shown, profile = gate_resource_key(gate, repo=repo, mode=mode)
-        peak = least.get((shown, None if profile is None else profile.value))
+        ran, profile = gate_resource_key(gate, repo=repo, mode=mode)
+        declared = "\0".join(without_observation(ran.split("\0")))
+        peak = least.get((declared, None if profile is None else profile.value))
         if peak is not None:
             found[gate] = peak
     return found
