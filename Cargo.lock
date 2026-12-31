@@ -2694,6 +2694,7 @@ dependencies = [
  "memmap2",
  "molt-artifact-publish",
  "molt-backend-native",
+ "molt-build-record",
  "molt-codegen-abi",
  "molt-discovery",
  "molt-host-process",

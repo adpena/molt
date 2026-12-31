@@ -17,6 +17,7 @@ build-inputs = [
 
 [dependencies]
 molt-artifact-publish = { path = "../molt-artifact-publish" }
+molt-build-record = { path = "../molt-build-record" }
 molt-codegen-abi = { path = "../molt-codegen-abi" }
 molt-discovery = { path = "../molt-discovery" }
 molt-python-identity = { path = "../molt-python-identity" }

@@ -1,7 +1,7 @@
 //! The build-record check: "this invocation's record still holds" (HF-250).
 //!
-//! This is the one implementation of the check (invariant I1). Python writes a
-//! record after an eligible build; the native launcher reads it here before any
+//! This is the one implementation of the check (invariant I1). Python or the
+//! compiler (`writer`) writes a record after a build; the native launcher reads it here before any
 //! Python process starts. A hit needs every row to hold; the lowest changed row
 //! decides the miss, independent of thread timing (I5).
 
@@ -191,10 +191,10 @@ struct RowScratch {
 /// filesystem. Read each demanded parent at most once per checking worker.
 /// An unsuccessful enumeration cannot certify either presence or absence.
 #[derive(Default)]
-struct EntryNames(BTreeMap<u32, BTreeSet<OsString>>);
+pub(super) struct EntryNames(BTreeMap<u32, BTreeSet<OsString>>);
 
 impl EntryNames {
-    fn contains(&mut self, parent: u32, path: &Path) -> Option<bool> {
+    pub(super) fn contains(&mut self, parent: u32, path: &Path) -> Option<bool> {
         use std::collections::btree_map::Entry;
         let names = match self.0.entry(parent) {
             Entry::Occupied(entry) => entry.into_mut(),
@@ -346,7 +346,7 @@ pub fn check_with_publication(record_path: &Path, key: &[u8; 32], cwd: &Path) ->
 /// key. A compiler can validate those observations even if the executable
 /// has been removed or replaced.
 pub struct BuildInputCertificate {
-    record: BuildRecord,
+    pub(super) record: BuildRecord,
     path_lengths: Vec<u16>,
     publication_sha256: Option<[u8; 32]>,
 }
@@ -554,7 +554,7 @@ impl BuildInputCertificate {
     }
 }
 
-fn open_record(
+pub(super) fn open_record(
     record_path: &Path,
     key: &[u8; 32],
     publication_sha256: Option<&[u8; 32]>,
