@@ -13659,33 +13659,13 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_ascii_from_obj__molt_context_b975588d9db84349",
         },
-        "molt_ast_get_docstring" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_ast_get_docstring__molt_context_b975588d9db84349",
-        },
         "molt_ast_is_abstract" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_ast_is_abstract__molt_context_b975588d9db84349",
         },
-        "molt_ast_iter_child_nodes" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_ast_iter_child_nodes__molt_context_b975588d9db84349",
-        },
-        "molt_ast_iter_fields" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_ast_iter_fields__molt_context_b975588d9db84349",
-        },
         "molt_ast_node_types" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_ast_node_types__molt_context_b975588d9db84349",
-        },
-        "molt_ast_parse" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_ast_parse__molt_context_b975588d9db84349",
-        },
-        "molt_ast_walk" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_ast_walk__molt_context_b975588d9db84349",
         },
         "molt_async_sleep" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
