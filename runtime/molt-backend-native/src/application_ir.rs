@@ -180,11 +180,9 @@ mod tests {
 
     #[test]
     fn a_body_that_only_a_host_calls_stays() {
-        let main = molt_ir::runtime_callable_abi_generated::CompiledExecutionEntry::MoltMain
-            .logical_symbol();
         let body = |name| function(name, vec![op(OpKind::RetVoid)]);
         let mut ir = SimpleIR {
-            functions: vec![body(main), body("dead"), body("pyhost.app.f")],
+            functions: vec![body("molt_main"), body("dead"), body("pyhost.app.f")],
             profile: None,
         };
         let callables = AppCallableManifest {
@@ -195,7 +193,7 @@ mod tests {
         prepare_native_application_ir(&env, &mut ir, None, Some(&callables), &slots, false)
             .unwrap();
         let names: Vec<_> = ir.functions.iter().map(|row| row.name.as_str()).collect();
-        assert_eq!(names, [main, "pyhost.app.f"]);
+        assert_eq!(names, ["molt_main", "pyhost.app.f"]);
     }
 
     #[test]
