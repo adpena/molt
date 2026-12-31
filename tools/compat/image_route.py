@@ -122,6 +122,7 @@ class ToolchainKey:
 class Toolchain:
     receipt: Path
     compiler: str
+    environment: Mapping[str, str]
 
 
 @contextmanager
@@ -147,11 +148,12 @@ def toolchains(
             for key, receipt in zip(group, receipts, strict=True):
                 command += ["--output", str(receipt)]
                 command.append(f"--capabilities={key.capabilities}")
+            step = {**env, "MOLT_CAPABILITY_TIER": tier}
             done = harness_memory_guard.guarded_completed_process(
                 command,
                 prefix="MOLT_DIFF",
                 cwd=_REPO_ROOT,
-                env={**env, "MOLT_CAPABILITY_TIER": tier},
+                env=step,
             )
             if done.returncode or not all(map(Path.is_file, receipts)):
                 raise RuntimeError(
@@ -159,7 +161,7 @@ def toolchains(
                 )
             for key, receipt in zip(group, receipts, strict=True):
                 compiler = json.loads(receipt.read_bytes())["compiler"]
-                found[key] = Toolchain(receipt, compiler)
+                found[key] = Toolchain(receipt, compiler, step)
         yield found
 
 
@@ -187,13 +189,22 @@ def _request(
     }
 
 
+def _temporary(path: Path) -> dict[str, str]:
+    return dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(path))
+
+
 def _build(
     request: dict[str, Any],
     toolchain: Toolchain,
     context: backends.BackendExecutionContext,
-    env: dict[str, str],
+    temporary: Path,
 ) -> BuildReply | backends.BackendResult:
-    """One build command. A result without a reply is never a refusal."""
+    """One build command. A result without a reply is never a refusal.
+
+    The request holds every fact of the program. The compiler can call the
+    toolchain step again, so it runs in the environment of that step and never
+    in the environment that the program declares for its guest."""
+    env = {**toolchain.environment, **_temporary(temporary)}
     done = backends._guarded_run(
         [toolchain.compiler, "--build"],
         prefix="MOLT_DIFF",
@@ -297,8 +308,7 @@ def _run_owned(
     env = backends._cross_build_env(context)
     temporary = out_dir / "tmp"
     temporary.mkdir()
-    for name in ("TMPDIR", "TEMP", "TMP"):
-        env[name] = str(temporary)
+    env.update(_temporary(temporary))
     rows = out_dir / "image.rows"
     executable = out_dir / f"{Path(file_path).stem}_molt"
 
@@ -329,7 +339,7 @@ def _run_owned(
     request = _request(file_path, context, toolchain)
     request["store"] = str(out_dir / "store")
     request["output"] = {"rows": str(rows), "executable": str(executable)}
-    reply = _build(request, toolchain, context, env)
+    reply = _build(request, toolchain, context, temporary)
     if isinstance(reply, backends.BackendResult):
         return stop(reply.detail, failed=reply)
     if isinstance(reply, Refused):
