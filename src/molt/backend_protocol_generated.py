@@ -1033,6 +1033,7 @@ class ProgramSdkSearch(
 
     stdlib_modules: tuple[str, ...]
     extension_modules: tuple[str, ...]
+    extension_suffixes: tuple[str, ...]
     toolchain_package: str
     guest_sources: tuple[str, ...]
     regression_package: str

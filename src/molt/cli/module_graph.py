@@ -399,6 +399,8 @@ def _filesystem_inputs(
         sdk_search=ProgramSdkSearch(
             stdlib_modules=tuple(sorted(stdlib_allowlist)),
             extension_modules=tuple(sorted(CPYTHON_C_MODULES[target_python.short])),
+            # This route admits each artifact by its manifest, before the search.
+            extension_suffixes=(),
             toolchain_package="molt",
             guest_sources=tuple(
                 ".".join(root.relative_to(toolchain_sources).with_suffix("").parts)

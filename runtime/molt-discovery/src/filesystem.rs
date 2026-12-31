@@ -57,7 +57,7 @@ pub enum FilesystemProvider {
         is_package: bool,
     },
     Namespace(Vec<PathBuf>),
-    /// A compiled module of the target's Python, with no source beside it.
+    /// A compiled module that the target's Python loads.
     Extension(PathBuf),
     Absent,
 }
@@ -126,6 +126,7 @@ pub struct SearchPlan {
     aliases: Vec<(ModuleName, PathBuf)>,
     withheld: BTreeSet<ModuleName>,
     entry_excluded_root: Option<PathBuf>,
+    extension_suffixes: Vec<String>,
 }
 
 impl SearchPlan {
@@ -137,7 +138,14 @@ impl SearchPlan {
             aliases: Vec::new(),
             withheld: BTreeSet::new(),
             entry_excluded_root: None,
+            extension_suffixes: Vec::new(),
         }
+    }
+
+    /// The suffixes of the target's `importlib.machinery.EXTENSION_SUFFIXES`.
+    /// Without them the search finds sources only.
+    pub fn find_extensions(&mut self, suffixes: Vec<String>) {
+        self.extension_suffixes = suffixes;
     }
 
     /// Names that resolve to nothing, with their descendants, whatever alias
@@ -529,14 +537,17 @@ impl FilesystemResolver {
     /// All scopes borrow one revision. A scope registers its filesystem roots
     /// when a query uses it. Equal ordered roots share one Astral context.
     pub fn search_plan<'db>(&'db mut self, plan: &'db SearchPlan) -> PlannedSearch<'db> {
+        let suffixes = plan.extension_suffixes.as_slice();
         PlannedSearch {
-            default: self.search(plan.default_roots()),
+            default: self.search(plan.default_roots(), suffixes),
             packages: plan
                 .packages
                 .iter()
                 .map(|((name, extent), order)| ((name.as_str(), *extent), *order))
                 .collect(),
-            orders: plan.orders.iter().map(|roots| self.search(roots)).collect(),
+            orders: (plan.orders.iter())
+                .map(|roots| self.search(roots, suffixes))
+                .collect(),
             aliases: plan
                 .package_aliases()
                 .rev()
@@ -545,6 +556,7 @@ impl FilesystemResolver {
                         resolver: self,
                         roots: Cow::Owned(vec![self.cwd().join(root)]),
                         registered: Cell::new(false),
+                        suffixes,
                         lookups: None,
                     };
                     (name.as_str(), search)
@@ -554,11 +566,16 @@ impl FilesystemResolver {
         }
     }
 
-    fn search<'db>(&'db self, roots: &'db [PathBuf]) -> FilesystemSearch<'db> {
+    fn search<'db>(
+        &'db self,
+        roots: &'db [PathBuf],
+        suffixes: &'db [String],
+    ) -> FilesystemSearch<'db> {
         FilesystemSearch {
             resolver: self,
             roots: Cow::Borrowed(roots),
             registered: Cell::new(false),
+            suffixes,
             lookups: None,
         }
     }
@@ -687,6 +704,7 @@ struct FilesystemSearch<'db> {
     resolver: &'db FilesystemResolver,
     roots: Cow<'db, [PathBuf]>,
     registered: Cell<bool>,
+    suffixes: &'db [String],
     lookups: Option<&'db ProviderLookups>,
 }
 
@@ -745,6 +763,9 @@ impl FilesystemSearch<'_> {
     ) -> Result<FilesystemProvider, LookupError> {
         let directory = self.path_kind(root, check)? == ProviderPathKind::Directory;
         if directory {
+            if let Some(file) = self.extension(root, "__init__") {
+                return Ok(FilesystemProvider::Extension(file));
+            }
             let package = root.join("__init__.py");
             if self.path_kind(&package, ProviderCheck::Metadata)? == ProviderPathKind::File {
                 return Ok(FilesystemProvider::Source {
@@ -752,9 +773,11 @@ impl FilesystemSearch<'_> {
                     is_package: true,
                 });
             }
-            if let Some(file) = self.extension(root, "__init__") {
-                return Ok(FilesystemProvider::Extension(file));
-            }
+        }
+        if let Some((parent, name)) = root.parent().zip(root.file_name().and_then(OsStr::to_str))
+            && let Some(file) = self.extension(parent, name)
+        {
+            return Ok(FilesystemProvider::Extension(file));
         }
         let source = root.with_extension("py");
         if self.path_kind(&source, check)? == ProviderPathKind::File {
@@ -763,52 +786,27 @@ impl FilesystemSearch<'_> {
                 is_package: false,
             });
         }
-        // CPython prefers the compiled file. A build compiles the source, so
-        // only an extension that has none is the provider.
-        if let Some((parent, name)) = root.parent().zip(root.file_name().and_then(OsStr::to_str))
-            && let Some(file) = self.extension(parent, name)
-        {
-            return Ok(FilesystemProvider::Extension(file));
-        }
         if directory {
             return Ok(FilesystemProvider::Namespace(vec![root.to_owned()]));
         }
         Ok(FilesystemProvider::Absent)
     }
 
-    /// The file by which this target's Python loads `name` as compiled code.
-    /// It reads the listing that the search already holds.
+    /// The file by which the target's Python loads `name` as compiled code.
+    /// Its finder tries these suffixes, in this order, before the source. A
+    /// file with the tag of another interpreter is no candidate.
     fn extension(&self, directory: &Path, name: &str) -> Option<PathBuf> {
+        if self.suffixes.is_empty() {
+            return None;
+        }
         let db = &self.resolver.db;
         let system = SystemPath::from_std_path(directory)?;
         let entries = directory_listing(db, system).ok()?;
-        let prefix = format!("{name}.");
-        if !entries.contains_name_with_prefix(&prefix) {
-            return None;
-        }
-        let version = format!("3{}-", self.resolver.target.minor());
-        let loads = |suffix: &str| {
-            let Some(tag) = suffix
-                .strip_suffix("so")
-                .or_else(|| suffix.strip_suffix("pyd"))
-            else {
-                return false;
-            };
-            tag.is_empty()
-                || tag == "abi3."
-                || tag.ends_with('.')
-                    && tag
-                        .strip_prefix("cpython-")
-                        .or_else(|| tag.strip_prefix("cp"))
-                        .is_some_and(|tag| tag.starts_with(&version))
-        };
-        entries
-            .iter()
-            .find(|(file, _)| {
-                file.strip_prefix(&prefix).is_some_and(loads)
-                    && entries.entry_is_file(db, system, file)
-            })
-            .map(|(file, _)| directory.join(file))
+        let file = self.suffixes.iter().find_map(|suffix| {
+            let file = format!("{name}{suffix}");
+            entries.entry_is_file(db, system, &file).then_some(file)
+        })?;
+        Some(directory.join(file))
     }
 
     fn resolve(&self, name: &str) -> Result<FilesystemProvider, LookupError> {
@@ -927,40 +925,41 @@ mod tests {
     }
 
     #[test]
-    fn a_compiled_module_of_this_target_is_not_absent() {
+    fn only_an_extension_of_the_target_precedes_the_source() {
         let workspace = tempfile::tempdir().unwrap();
         let cwd = fs::canonicalize(workspace.path()).unwrap();
         fs::create_dir_all(cwd.join("package")).unwrap();
         for file in [
             "plain.so",
-            "tagged.cpython-315-aarch64-linux-gnu.so",
-            "older.cpython-314-aarch64-linux-gnu.so",
-            "sourced.abi3.so",
-            "sourced.py",
-            "package/__init__.cp315-win_amd64.pyd",
+            "both.cpython-315-darwin.so",
+            "both.py",
+            "older.cpython-312-darwin.so",
+            "older.py",
+            "package/__init__.abi3.so",
         ] {
             fs::write(cwd.join(file), "").unwrap();
         }
-        let plan = SearchPlan::new(vec![cwd.clone()]);
+        let mut plan = SearchPlan::new(vec![cwd.clone()]);
+        plan.find_extensions(
+            [".cpython-315-darwin.so", ".abi3.so", ".so"]
+                .map(Into::into)
+                .into(),
+        );
         let mut resolver = FilesystemResolver::new(&cwd, TargetMinor::Py315).unwrap();
         let search = resolver.search_plan(&plan);
         let extension = |file| FilesystemProvider::Extension(cwd.join(file));
         for (name, provider) in [
             ("plain", extension("plain.so")),
-            (
-                "tagged",
-                extension("tagged.cpython-315-aarch64-linux-gnu.so"),
-            ),
-            ("older", FilesystemProvider::Absent),
             ("plain.child", FilesystemProvider::Absent),
+            ("both", extension("both.cpython-315-darwin.so")),
             (
-                "sourced",
+                "older",
                 FilesystemProvider::Source {
-                    file: cwd.join("sourced.py"),
+                    file: cwd.join("older.py"),
                     is_package: false,
                 },
             ),
-            ("package", extension("package/__init__.cp315-win_amd64.pyd")),
+            ("package", extension("package/__init__.abi3.so")),
         ] {
             assert_eq!(search.resolve(name).unwrap(), provider, "{name}");
         }
@@ -986,28 +985,28 @@ mod tests {
             is_package: false,
         };
         assert_eq!(
-            resolver.search(&roots).resolve("sample").unwrap(),
+            resolver.search(&roots, &[]).resolve("sample").unwrap(),
             from(&source)
         );
 
         fs::write(&shadow, "value = 2\n").unwrap();
         resolver.synchronize(std::slice::from_ref(&shadow)).unwrap();
         assert_eq!(
-            resolver.search(&roots).resolve("sample").unwrap(),
+            resolver.search(&roots, &[]).resolve("sample").unwrap(),
             from(&shadow)
         );
 
         fs::remove_file(&shadow).unwrap();
         resolver.synchronize(std::slice::from_ref(&shadow)).unwrap();
         assert_eq!(
-            resolver.search(&roots).resolve("sample").unwrap(),
+            resolver.search(&roots, &[]).resolve("sample").unwrap(),
             from(&source)
         );
 
         fs::remove_file(&source).unwrap();
         resolver.synchronize(&[source]).unwrap();
         assert_eq!(
-            resolver.search(&roots).resolve("sample").unwrap(),
+            resolver.search(&roots, &[]).resolve("sample").unwrap(),
             FilesystemProvider::Absent
         );
     }

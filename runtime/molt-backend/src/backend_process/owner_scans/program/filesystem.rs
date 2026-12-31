@@ -2588,6 +2588,7 @@ fn apply_sdk_search(
     target: TargetMinor,
     roots: &RootTable,
 ) -> Result<(), String> {
+    plan.find_extensions(policy.extension_suffixes.clone());
     let toolchain = module_name(&policy.toolchain_package)?;
     let tests = module_name(&policy.regression_package)?;
     let fixtures = module_name(&policy.regression_data)?;

@@ -7,6 +7,7 @@ from pathlib import Path
 
 from molt import target_python_policy
 from molt.host_python import require_frontend_python
+from molt.native_target import NativeTargetSpec
 from molt._python_release_generated import CPYTHON_RELEASES
 
 
@@ -41,6 +42,33 @@ _SUPPORTED_TARGET_PYTHON_BY_SHORT = {
 _DEFAULT_TARGET_PYTHON_VERSION = _SUPPORTED_TARGET_PYTHON_BY_SHORT[
     target_python_policy.DEFAULT_TARGET_PYTHON_SHORT_VERSION
 ]
+
+
+def extension_suffixes(
+    python: TargetPythonVersion, target: NativeTargetSpec
+) -> tuple[str, ...]:
+    """``importlib.machinery.EXTENSION_SUFFIXES`` of the target interpreter.
+
+    The compiler's own interpreter is another release, so it cannot answer.
+    """
+    version = f"{python.major}{python.minor}"
+    match target.os, target.arch:
+        case "windows", "x86_64" | "aarch64" as arch:
+            platform = "win_amd64" if arch == "x86_64" else "win_arm64"
+            return (f".cp{version}-{platform}.pyd", ".pyd")
+        case "macos", _:
+            platform = "darwin"
+        case "linux", arch:
+            libc = "musl" if target.triple.endswith("musl") else "gnu"
+            platform = f"{arch}-linux-{libc}"
+        case other, _:
+            raise ValueError(f"no CPython extension suffixes are known for {other}")
+    stable = (
+        (f".abi3-{platform}.so", ".abi3.so", f".abi3t-{platform}.so", ".abi3t.so")
+        if python.feature_version >= (3, 15)
+        else (".abi3.so",)
+    )
+    return (f".cpython-{version}-{platform}.so", *stable, ".so")
 
 
 def python_version_header_dir(
