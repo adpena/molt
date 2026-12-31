@@ -78,8 +78,17 @@ def _common_checkout(root: Path) -> Path:
     return Path(out.stdout.strip()).parent if out.returncode == 0 else root
 
 
-def render(keys: Sequence[str], found: Mapping[str, Sequence[str]]) -> str:
-    """The block of facts, or an empty text when no surface has a line."""
+def render(
+    keys: Sequence[str],
+    found: Mapping[str, Sequence[str]],
+    roots: Sequence[Path] = (),
+) -> str:
+    """The block of facts, or an empty text when no surface has a line.
+
+    A note row starts with its file's whole path. A long path would take the
+    line's width from the text, so each root in ``roots`` is named once and
+    its rows follow without it.
+    """
     if not any(found.get(surface) for surface in SURFACE_LINES):
         return ""
     lines = [
@@ -93,14 +102,23 @@ def render(keys: Sequence[str], found: Mapping[str, Sequence[str]]) -> str:
         if not rows:
             continue
         lines.append(f"{surface}: {len(rows)}")
-        lines.extend(f"  {row[:LINE_WIDTH]}" for row in rows[:limit])
+        under = ""
+        for row in rows[:limit]:
+            prefix = next((f"{r}/" for r in roots if row.startswith(f"{r}/")), "")
+            if prefix != under:
+                under = prefix
+                if prefix:
+                    lines.append(f"  under {prefix}")
+            lines.append(f"  {row.removeprefix(prefix)[:LINE_WIDTH]}")
         if len(rows) > limit:
             lines.append(f"  ... {len(rows) - limit} more")
-    lines.append(
+    # The bound cuts the rows, never the command that gives all of them.
+    tail = (
         "All of it: uv run --no-project python -B tools/venv_exec.py python "
         f"tools/agent_coordination.py recall {' '.join(keys)}"
     )
-    return "\n".join(lines)[:BLOCK_LIMIT]
+    body = "\n".join(lines)[: BLOCK_LIMIT - len(tail) - 1]
+    return f"{body}\n{tail}"
 
 
 def rewritten(data: Mapping[str, object]) -> dict[str, object] | None:
@@ -122,13 +140,9 @@ def rewritten(data: Mapping[str, object]) -> dict[str, object] | None:
 
     cwd = data.get("cwd")
     root = _common.repo_root(cwd if isinstance(cwd, str) else None)
-    found = agent_coordination.recall(
-        root,
-        keys,
-        notes=note_roots(root, data.get("transcript_path")),
-        worktrees=False,
-    )
-    block = render(keys, found)
+    notes = note_roots(root, data.get("transcript_path"))
+    found = agent_coordination.recall(root, keys, notes=notes, worktrees=False)
+    block = render(keys, found, notes)
     if not block:
         return None
     return {
