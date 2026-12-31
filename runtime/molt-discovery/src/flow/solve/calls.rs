@@ -294,7 +294,7 @@ impl Solver<'_> {
     /// same parameter in a successful call, regardless of their order.
     pub(super) fn find_native(&mut self, finder: Acquisition, arguments: Run, dst: u32) -> Flow {
         if arguments.length == 0 {
-            return Flow::Raises(Raise::Arguments);
+            return Flow::Raises;
         }
         let named = self.arguments[arguments.range()]
             .iter()
@@ -445,7 +445,7 @@ impl Solver<'_> {
             && Some(previous.key) == key
         {
             let BoundOutcome::Supply(transfer) = previous.outcome else {
-                return Flow::Raises(Raise::Arguments);
+                return Flow::Raises;
             };
             transfer.supply(self, receiver);
             return Given::to(dst).into();
@@ -487,7 +487,7 @@ impl Solver<'_> {
                         outcome: BoundOutcome::Rejected,
                     });
                 }
-                return Flow::Raises(reason);
+                return Flow::Raises;
             }
         };
         let first = self.modules[module as usize].object + 1;

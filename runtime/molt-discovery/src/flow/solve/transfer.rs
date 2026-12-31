@@ -1100,7 +1100,8 @@ impl Solver<'_> {
                     }
                     Kind::Module | Kind::Instance => self.classes_of(object),
                     // The type of each other object is native for its life.
-                    _ if above != NONE => return Flow::Raises(Raise::NoInstance),
+                    // `super(C, x)` refuses an `x` that is no instance of `C`.
+                    _ if above != NONE => return Flow::Raises,
                     _ => self.classes_of(object),
                 };
                 let row = Constraint::SuperOf {
@@ -1140,7 +1141,7 @@ impl Solver<'_> {
                     }
                     Kind::Class => self.definitions_after(object, above, name),
                     Kind::Native if above != NONE => {
-                        return Flow::Raises(Raise::NoInstance);
+                        return Flow::Raises;
                     }
                     _ => {
                         let found = self.derive(Derived::Raw(object, name)).0;
@@ -1352,7 +1353,7 @@ impl Solver<'_> {
                     }
                     None => self.open(dst).into(),
                 },
-                _ => Flow::Raises(Raise::NoType),
+                _ => Flow::Raises,
             },
             Constraint::InheritAfter { above, name, dst } => {
                 if kind == Kind::Class {
@@ -1378,7 +1379,7 @@ impl Solver<'_> {
             }
             Constraint::Accept { dst } => {
                 if kind == Kind::Native {
-                    return Flow::Raises(Raise::NoInstance);
+                    return Flow::Raises;
                 }
                 self.add(dst, ANY).into()
             }
@@ -1411,7 +1412,7 @@ impl Solver<'_> {
                 Kind::Star => self
                     .open_operation(OpenOperation::Descriptor, receiver, Run::default(), dst)
                     .into(),
-                _ => Flow::Raises(Raise::NoType),
+                _ => Flow::Raises,
             },
             Constraint::Base { class, from } => {
                 let metas = self.classes[self.a[class as usize] as usize].metas;
@@ -1646,7 +1647,7 @@ impl Solver<'_> {
                 // relative tail instead requests the anchor itself.
                 if !leaf && level == 0 && name.is_empty() {
                     self.open(self.raised);
-                    return Flow::Raises(Raise::InvalidAnchor);
+                    return Flow::Raises;
                 }
                 if level > 0 || name.starts_with('.') {
                     if package == NONE {
@@ -1711,7 +1712,7 @@ impl Solver<'_> {
                         package_relative_name(&package, level as usize, self.names.text(name))
                     else {
                         self.open(self.raised);
-                        return Flow::Raises(Raise::InvalidAnchor);
+                        return Flow::Raises;
                     };
                     let full = self.names.id(&full);
                     match binding {
@@ -1726,7 +1727,7 @@ impl Solver<'_> {
                 }
                 // With `None` the import machinery asks `__spec__`.
                 None if kind == Kind::Constant && !matches!(self.literal(a), Scalar::None) => {
-                    Flow::Raises(Raise::NoText)
+                    Flow::Raises
                 }
                 None => self.unknown_import(dst, from, at).into(),
             },

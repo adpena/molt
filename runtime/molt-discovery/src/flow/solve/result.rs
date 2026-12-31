@@ -22,26 +22,21 @@ impl Given {
     }
 }
 
-/// The closed list of transfers that give nothing: the operation raises.
+/// Why a call cannot bind. Only a missing formal can bind later.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Raise {
-    /// Only a type has definitions.
-    NoType,
     /// The operands cannot bind to the callable's signature.
     Arguments,
     /// A required formal whose default could still be assigned.
     Missing(u32),
-    NoText,
-    InvalidAnchor,
-    /// `super(C, x)` refuses an `x` that is no instance of `C`.
-    NoInstance,
 }
 
 /// What a transfer says of the result of its constraint.
 #[must_use]
 pub(super) enum Flow {
     Given(Given),
-    Raises(#[allow(dead_code)] Raise),
+    /// The operation gives nothing, because it raises.
+    Raises,
     /// The constraint already met this object.
     Before,
     /// Only for a constraint with no result: else it means no rule.
@@ -63,7 +58,7 @@ impl Flow {
     /// without looking up the destination at its call site.
     pub(super) fn unreached(&self, destination: impl FnOnce() -> Option<u32>) -> Option<u32> {
         match self {
-            Flow::Raises(_) | Flow::Before => None,
+            Flow::Raises | Flow::Before => None,
             Flow::Given(given) => destination().filter(|&dst| given.0 != dst),
             Flow::Effect => destination(),
         }
