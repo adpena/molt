@@ -23,6 +23,7 @@ use std::ops::Range;
 pub(in crate::source_bodies) struct NamespaceDeclarations {
     pub(in crate::source_bodies) entered: crate::source_bodies::recovery::Entered,
     pub(in crate::source_bodies) refusals: Vec<crate::source_bodies::RefusalSite>,
+    pub(in crate::source_bodies) declines: Vec<crate::source_bodies::DeclinedClassFact>,
     pub(super) functions: Vec<FunctionIR>,
     pub(super) regions: Vec<ClassRegion>,
     pub(super) published: ModuleCallableDeclarations,

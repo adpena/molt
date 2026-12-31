@@ -178,6 +178,8 @@ pub struct ModuleInitializer {
     /// Callable shapes issued by class and callable frames of this source.
     pub callable_declarations: ModuleCallableDeclarations,
     pub entry_origins: Option<EntryOrigins>,
+    /// The sites of each body of this source that lost a fact.
+    pub declines: Vec<super::DeclinedClassFact>,
 }
 
 /// Identity within a source revision. The annotation body and the callable
@@ -617,6 +619,7 @@ fn lower_initializer(
         regions: class_regions,
         published: callable_declarations,
         entry: entry_origins,
+        declines,
         ..
     } = declarations;
     if callable_declarations
@@ -650,6 +653,7 @@ fn lower_initializer(
         failure_label: SOURCE_FAILURE,
         entry_origins,
         callable_declarations,
+        declines,
     })
 }
 
@@ -839,7 +843,6 @@ impl<'t> Emitter<'t> {
         }
         let names = self.keyword_operands(keywords, &mut values)?;
         if call.is_some()
-            && self.diagnose_class_facts
             && self.class_namespace.is_none()
             && let Node::Name { id, .. } = self.tree.node(func)
             && !self.guardable_builtin(func, id)

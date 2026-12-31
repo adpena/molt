@@ -144,7 +144,7 @@ use molt_ir::tir::op_kinds_generated::{
     ExceptionEdgeKind, kind_defers_source_exception_check, simpleir_runtime_attribute_requirements,
 };
 use molt_ir::{CallArgumentForm, OpIR, OpKind, ParameterCustody};
-use serde::{Serialize, Serializer, ser::SerializeMap};
+use serde::{Deserialize, Serialize, Serializer, ser::SerializeMap};
 
 /// The SimpleIR type hint of a value whose builtin kind the emitter proves.
 pub(crate) fn kind_hint(kind: ResultKind) -> Option<String> {
@@ -295,25 +295,18 @@ pub struct CallableBody {
 /// callee's entry or constructor plan, or the class field layout) could make
 /// direct. It stays a
 /// generic call or attribute operation, and the build names the loss.
+#[derive(Clone)]
 pub struct DeclinedClassFact {
     pub line: Option<u32>,
     pub missing: MissingClassFact,
     pub name: String,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MissingClassFact {
     FieldLayout,
     CallTarget,
-}
-
-impl MissingClassFact {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::FieldLayout => "field_layout",
-            Self::CallTarget => "call_target",
-        }
-    }
 }
 
 /// A lexical operand may need an owned value across callbacks. The module's
@@ -464,6 +457,7 @@ pub fn lower_callable_bodies(
                 roots.push(site);
             }
         } else if let Ok(mut body) = body {
+            body.declines = std::mem::take(&mut declarations.declines);
             NestedBody::finish(&mut body, declarations);
             result.admitted.push(body);
         } else {
@@ -825,7 +819,6 @@ struct Emitter<'t> {
     ops: Vec<SourceOp>,
     reads: Vec<SourceKey>,
     captures: Vec<CaptureSite>,
-    declines: Vec<DeclinedClassFact>,
     exception_label: i64,
     exception_baseline: Option<[String; 2]>,
     next_label: i64,
@@ -846,8 +839,6 @@ struct Emitter<'t> {
     type_names: Vec<module_initializer::TypeBinding>,
     stateful: Option<module_initializer::StatefulFrame>,
     callable_scope: Option<(&'t ScopeTree, ScopeId)>,
-    // Only the ordinary declaration owner can bind constructor and field sites.
-    diagnose_class_facts: bool,
     reserved_code_symbols: Option<&'t BTreeSet<&'t str>>,
     used_global_slots: BTreeMap<String, Option<u32>>,
     module_imports: ModuleImportPolicy<'t>,
@@ -913,7 +904,6 @@ impl<'t> Emitter<'t> {
             ops: Vec::new(),
             reads: Vec::new(),
             captures: Vec::new(),
-            declines: Vec::new(),
             exception_label: SOURCE_FAILURE,
             exception_baseline: None,
             next_label: NO_FRAME_FAILURE + 1,
@@ -930,7 +920,6 @@ impl<'t> Emitter<'t> {
             type_names: Vec::new(),
             stateful: None,
             callable_scope: None,
-            diagnose_class_facts: false,
             reserved_code_symbols: None,
             used_global_slots: BTreeMap::new(),
             module_imports,
@@ -1086,7 +1075,6 @@ impl<'t> Emitter<'t> {
                 emitter.locals.push(name.to_owned());
             }
         }
-        emitter.diagnose_class_facts = context.is_none();
         emitter.writable_frame = load_live_parameters;
         emitter.push(OpIR::new(OpKind::TraceEnterSlot), None);
         emitter.check(NO_FRAME_FAILURE);
@@ -1179,7 +1167,7 @@ impl<'t> Emitter<'t> {
             locals: emitter.locals,
             reads: emitter.reads,
             captures: capture_uses(emitter.captures, &emitter.ops),
-            declines: emitter.declines,
+            declines: Vec::new(),
             ops: emitter.ops,
             nested: None,
             used_global_slots: emitter.used_global_slots,
@@ -2474,7 +2462,7 @@ impl<'t> Emitter<'t> {
     // Capture provenance with the receiver, before an augmented RHS can
     // rebind its home. The store still targets the originally loaded object.
     fn field_receiver(&self, receiver: NodeId) -> Option<FieldReceiver> {
-        if !self.diagnose_class_facts || !self.inline_slots.is_empty() {
+        if !self.inline_slots.is_empty() {
             return None;
         }
         let (key, slot) = self.reaching_home(receiver)?;
@@ -2498,11 +2486,13 @@ impl<'t> Emitter<'t> {
     }
 
     fn decline(&mut self, missing: MissingClassFact, name: &str) {
-        self.declines.push(DeclinedClassFact {
+        let site = DeclinedClassFact {
             line: self.current_line,
             missing,
             name: name.to_owned(),
-        });
+        };
+        let namespace = self.namespace.as_mut().expect("source activation");
+        namespace.declarations.declines.push(site);
     }
 
     fn read_place(&mut self, id: NodeId, place: &Place<'_>) -> Lowered<Operand> {

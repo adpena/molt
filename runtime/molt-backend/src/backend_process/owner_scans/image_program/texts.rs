@@ -20,7 +20,7 @@ use molt_discovery::{Node, NodeId, PythonString, SourceKey, TargetMinor, Tree};
 use molt_ir::addressed_program::CompilerBodies;
 use serde::Serialize;
 
-use super::{Lowered, Refusal, Row, Unit, isolated, lowering_sites, wire};
+use super::{Lowered, Refusal, Row, Unit, isolated, lost_sites, lowering_sites, wire};
 use crate::backend_process::syntax_facts::{bind_image_source, source_key, text_key};
 
 /// Why a call may refuse a text when it runs.
@@ -181,6 +181,7 @@ pub(super) fn install(
                     Ok::<_, Refusal>(lower(site.mode, text, target, &lowered.rows))
                 })?;
                 let body = body.map(|body| {
+                    lowered.lose(unit.name, lost_sites(&body.declines));
                     bodies.push(body);
                     bodies.len() - 1
                 });

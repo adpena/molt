@@ -36,8 +36,8 @@ use molt_ir::tir::final_program::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    BoundModule, ImageProvider, ImageSearch, OwnerSession, ProviderGap, Target, Uncompiled, Unit,
-    catalogue, is_builtin, isolated, live_requirements, lower, source_row, wire,
+    BoundModule, ImageProvider, ImageSearch, LostSites, OwnerSession, ProviderGap, Target,
+    Uncompiled, Unit, catalogue, is_builtin, isolated, live_requirements, lower, source_row, wire,
 };
 use crate::backend_process::BackendResources;
 use crate::backend_process::input::ContentIdentity;
@@ -75,6 +75,8 @@ pub(super) struct Body {
     /// The symbols that own a code slot. The program gives them their numbers.
     pub(super) code_slots: Vec<String>,
     pub(super) callables: AppCallableRequirements,
+    /// The report of each program that links the body has these sites.
+    pub(super) lost: LostSites,
 }
 
 /// The facts file, and the archive and the final TIR beside it.
@@ -529,6 +531,7 @@ fn compile(
         symbol,
         mut bodies,
         globals,
+        lost,
     } = lower(unit, target)?;
     let slots = bodies.code_slots(std::iter::empty()).map_err(failed)?;
     let callables = bodies.take_callables();
@@ -571,6 +574,7 @@ fn compile(
         initializer,
         code_slots,
         callables,
+        lost,
     };
     Ok((body, output.bytes, late_tir.digest))
 }

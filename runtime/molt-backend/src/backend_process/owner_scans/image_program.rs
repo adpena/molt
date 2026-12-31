@@ -26,8 +26,8 @@ use std::time::{Duration, Instant};
 
 use molt_backend::module_registry::{ApplicationRegistryPacker, RegistryPackError};
 use molt_backend::source_bodies::{
-    ImportHook, ModuleEntry, ModuleImportPolicy, ModuleInitializerInput, lower_module_initializer,
-    module_global_layout, reserve_code_symbols,
+    DeclinedClassFact, ImportHook, MissingClassFact, ModuleEntry, ModuleImportPolicy,
+    ModuleInitializerInput, lower_module_initializer, module_global_layout, reserve_code_symbols,
 };
 use molt_build_record::writer::Reads;
 use molt_codegen_abi::module_registry::{
@@ -598,6 +598,26 @@ struct BoundModule {
     symbol: String,
     bodies: CompilerBodies,
     globals: Vec<String>,
+    lost: LostSites,
+}
+
+/// How many sites of one source stay a generic operation, by the fact that the
+/// front end does not have. The code is right, and slower than with the fact.
+type LostSites = BTreeMap<MissingClassFact, usize>;
+
+fn lost_sites(declines: &[DeclinedClassFact]) -> LostSites {
+    let mut sites = LostSites::new();
+    for site in declines {
+        *sites.entry(site.missing).or_default() += 1;
+    }
+    sites
+}
+
+/// The lost sites of one module, or of the texts that one module compiles.
+#[derive(Serialize)]
+struct LostFacts {
+    module: String,
+    sites: LostSites,
 }
 
 /// One spelling order binds the body, its nested code and its registry row.
@@ -661,6 +681,7 @@ fn lower(unit: &Unit<'_>, target: &Target<'_>) -> Result<BoundModule, Uncompiled
         module: name.to_owned(),
         message,
     };
+    let lost = lost_sites(&initializer.declines);
     let (document, _) = initializer
         .into_document(imports, &globals, frame_locals_may_be_written)
         .map_err(|refusal| failed(format!("{refusal:?}")))?;
@@ -668,6 +689,7 @@ fn lower(unit: &Unit<'_>, target: &Target<'_>) -> Result<BoundModule, Uncompiled
         symbol,
         bodies: CompilerBodies::admit(document.ir.functions).map_err(failed)?,
         globals,
+        lost,
     })
 }
 
@@ -793,6 +815,19 @@ struct Lowered<'l> {
     text_table: Vec<molt_ir::OpIR>,
     /// The modules whose bodies the program links.
     linked: Vec<&'l Body>,
+    /// What the bodies of the image lost, the linked ones included.
+    lost_facts: Vec<LostFacts>,
+}
+
+impl Lowered<'_> {
+    fn lose(&mut self, module: &str, sites: LostSites) {
+        if !sites.is_empty() {
+            self.lost_facts.push(LostFacts {
+                module: module.to_owned(),
+                sites,
+            });
+        }
+    }
 }
 
 /// The catalogue sorts rows by name. Only sources have an initializer,
@@ -964,6 +999,7 @@ fn lower_modules<'l>(
             .rows
             .push(source_row(unit, globals, Some(symbol.clone())));
         provided.linked.push(module);
+        provided.lose(unit.name, module.lost.clone());
     }
     let mut assembly = if refusals.is_empty() {
         Ok(provided)
@@ -999,12 +1035,14 @@ fn lower_modules<'l>(
                         symbol,
                         bodies,
                         globals,
+                        lost,
                     }),
                 ) = (output, answer?)
                 else {
                     return Ok(());
                 };
                 output.bodies.append(bodies);
+                output.lose(unit.name, lost);
                 if unit.name == MAIN {
                     output.entry = Some(symbol.clone());
                 } else if unit.name == RuntimeRoot::Sys.name() {
@@ -1064,6 +1102,7 @@ fn program(
         text_misses: _,
         text_table,
         linked,
+        lost_facts: _,
     } = lowered;
     let entry_symbol = entry_symbol.expect("plan admitted the entry and every source lowered");
     let linked_slots = linked.iter().flat_map(|module| &module.code_slots);
@@ -1262,6 +1301,8 @@ pub(in crate::backend_process) struct Report {
     /// The calls of `eval` and `exec` that refuse when they run.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     text_misses: Vec<texts::Miss>,
+    /// The sites that stay generic because the front end lacks a class fact.
+    lost_facts: Vec<LostFacts>,
     /// What CPython warns about when it compiles the sources of the image.
     pub(in crate::backend_process) warnings: Vec<CompileWarning>,
     refusals: Vec<Refusal>,
@@ -1577,6 +1618,7 @@ fn prepare(
     report.ended(Stage::Lower, None);
     let mut lowered = lowered.map_err(|refusals| report.reject(refusals))?;
     report.text_misses = std::mem::take(&mut lowered.text_misses);
+    report.lost_facts = std::mem::take(&mut lowered.lost_facts);
     let started = Instant::now();
     report.registry_rows = lowered.rows.len();
     let linked = lowered.linked.clone();
