@@ -1170,9 +1170,11 @@ def _run_postsubmit_local_share(
 ) -> tuple[dict, ...]:
     from molt.dx import RunContext
     from tools.molt_dev_gates import (
+        POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY,
         CancelReason,
         admit_selected_output_capacity,
         gate_runs_pytest,
+        passed_peaks,
         run_selected_gates,
     )
 
@@ -1209,7 +1211,20 @@ def _run_postsubmit_local_share(
         cancel_reason=CancelReason.FARM_SHARE_STOPPED,
         deferred=prepared.deferred,
     )
-    runtime = replace(runtime, output_dir=output, receipt_path=output / "receipt.json")
+    # This host's own earlier shares. The farm's receipts have another name.
+    evidence = queue_paths(repo).evidence
+    receipts = (
+        path
+        for share in ("", f"{POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY}/")
+        for group in ("", "postsubmit-rest-*/")
+        for path in evidence.glob(f"*.postsubmit.d/*/{share}{group}receipt.heavy.json")
+    )
+    runtime = replace(
+        runtime,
+        output_dir=output,
+        receipt_path=output / "receipt.json",
+        passes=passed_peaks(gates, receipts, repo=repo, mode=LandingMode.POSTSUBMIT),
+    )
     run_selected_gates(gates, runtime, [], keep_going=True)
     from tools.molt_dev_gates import display, junit_path
 
@@ -1385,10 +1400,11 @@ def _unproven_stands(
 ) -> bool:
     """Whether ``head`` already has the only answer that a new run could give.
 
-    Its newest verdict names nothing but gates that their class can never hold.
+    Its newest verdict names nothing but gates that their class cannot hold.
     That answer is a function of the tip, last green (which selects the gates),
-    each gate's floor and each class. All four are in the verdict. A lost farm
-    or any other stop names no such gate, so its retry stays.
+    each class, and each gate's declared floor or its measured stop. All are in
+    the verdict. A lost farm or any other stop names no such gate, so its retry
+    stays.
     """
     import subprocess
 
@@ -1399,8 +1415,10 @@ def _unproven_stands(
         return False
     try:
         for item in map(NotRun.from_record, newest["not_run"]):
-            now = postsubmit_fit(repo, head, item.gate, item.host)
-            if now != (item.floor_bytes, item.class_bytes):
+            floor, held = postsubmit_fit(repo, head, item.gate, item.host)
+            # A stop measures the class only if the gate held all of it.
+            needed = floor if item.stopped_bytes is None else held
+            if (needed, held) != (item.floor_bytes, item.class_bytes):
                 return False
     except (
         DriverError,

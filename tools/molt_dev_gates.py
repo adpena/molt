@@ -672,6 +672,9 @@ class GateRuntime:
     # The CPUs that this host's definition states for one batch of this work.
     batch_cpus: int | None = None
     observations: Mapping[SelectedGate, GateObservation] = field(default_factory=dict)
+    # The least peak of each gate's recorded passes on this host. It sizes
+    # nothing: it says whether a memory stop is the product's or the class's.
+    passes: Mapping[SelectedGate, int] = field(default_factory=dict)
     # Recorded worker-seconds (``recorded_gate_work``).
     work: Mapping[SelectedGate, float] = field(default_factory=dict)
     try_run: TryRunClock | None = None
@@ -1217,7 +1220,12 @@ def widest_batch(
 
     cpus = max(1, min(worker_limit, sum(demand.cpus for demand in demands)))
     batches = [
-        Demand(cpus, demand.bytes_per_cpu, memory_floor_bytes=demand.memory_floor_bytes)
+        Demand(
+            cpus,
+            demand.bytes_per_cpu,
+            memory_floor_bytes=demand.memory_floor_bytes,
+            declared_floor_bytes=demand.declared_floor_bytes,
+        )
         for demand in demands
     ]
     if shared is not None:
@@ -1226,7 +1234,14 @@ def widest_batch(
     memory = max(
         (batch.memory_for(budget.most_cpus(batch)) for batch in batches), default=1
     )
-    return Demand(most, max(1, memory // most), memory_floor_bytes=memory)
+    return Demand(
+        most,
+        max(1, memory // most),
+        memory_floor_bytes=memory,
+        declared_floor_bytes=max(
+            (batch.declared_floor_bytes for batch in batches), default=0
+        ),
+    )
 
 
 def _gate_work_demand(
@@ -1237,8 +1252,14 @@ def _gate_work_demand(
     *,
     shard_bytes: int | None = None,
     starvation_read: bool | None = None,
+    class_bytes: int | None = None,
 ) -> Demand:
     """Use the command's own worker request inside its memory envelope.
+
+    ``class_bytes`` is all that the job's class holds. A measured peak asks for
+    no more than that: it can come from a larger grant, and only a run in the
+    class shows whether the gate fits there. A declared size is not capped, and
+    the demand carries it: no job starts with less.
 
     A Cargo tree shares one memory envelope across its jobs. A pytest session
     counts its xdist workers at their declared memory, Cargo access or not:
@@ -1252,11 +1273,15 @@ def _gate_work_demand(
     from tools.proof_command_argv import pytest_allocation_request
 
     uses_cargo = gate.cargo_target_access is not CargoTargetAccess.NONE
-    floor = LOCAL_CARGO_GATE_BYTES if uses_cargo else 0
-    if observation is not None:
-        floor = max(floor, observation.budget_bytes)
+    declared = LOCAL_CARGO_GATE_BYTES if uses_cargo else 0
     if gate.pytest_grant is not None:
-        floor = max(floor, gate.pytest_grant.memory_bytes)
+        declared = max(declared, gate.pytest_grant.memory_bytes)
+    floor = declared
+    if observation is not None:
+        measured = observation.budget_bytes
+        if class_bytes is not None:
+            measured = min(measured, class_bytes)
+        floor = max(floor, measured)
     if gate.differential and shard_bytes is None:
         # Each job owns a whole compiler tree. The grant is the pool: no
         # compile starts without its tree's memory in it.
@@ -1266,17 +1291,31 @@ def _gate_work_demand(
         )
     if shard_bytes is not None:
         return Demand(
-            worker_limit, shard_bytes, minimum_cpus=1, memory_floor_bytes=floor
+            worker_limit,
+            shard_bytes,
+            minimum_cpus=1,
+            memory_floor_bytes=floor,
+            declared_floor_bytes=max(declared, shard_bytes),
         )
     if not gate_runs_pytest(gate, repo=repo):
         if not uses_cargo:
-            return Demand(1, max(CONCURRENT_GATE_BYTES, floor))
+            return Demand(
+                1,
+                max(CONCURRENT_GATE_BYTES, floor),
+                declared_floor_bytes=max(CONCURRENT_GATE_BYTES, declared),
+            )
         cpus = (
             min(worker_limit, observation.cpus)
             if observation and observation.cpus
             else worker_limit
         )
-        return Demand(cpus, floor // cpus, minimum_cpus=1, memory_floor_bytes=floor)
+        return Demand(
+            cpus,
+            floor // cpus,
+            minimum_cpus=1,
+            memory_floor_bytes=floor,
+            declared_floor_bytes=declared,
+        )
     argv = shlex.split(gate.command) if isinstance(gate.command, str) else gate.command
     _arguments, worker_memory, requested = pytest_allocation_request(argv, root=repo)
     workers = (
@@ -1284,11 +1323,13 @@ def _gate_work_demand(
     )
     # A direct farm cell passes the lease to pytest via --cpu-grant. Only
     # automatic workers can shrink with live capacity, never an exact replay.
+    unit = max(CONCURRENT_GATE_BYTES, worker_memory)
     return Demand(
         workers,
-        max(CONCURRENT_GATE_BYTES, worker_memory),
+        unit,
         minimum_cpus=1 if requested is None and gate.pytest_grant is None else None,
         memory_floor_bytes=floor,
+        declared_floor_bytes=max(declared, unit),
     )
 
 
@@ -1346,7 +1387,9 @@ def shared_batch(
         wider = max(unit, demand.bytes_per_cpu)
         held = sorted([*floors, demand.memory_floor_bytes])[-sessions:]
         together = max(cpus * wider, sum(held))
-        joined = Demand(cpus, (beside + together + cpus - 1) // cpus)
+        each = (beside + together + cpus - 1) // cpus
+        # All its members run at once, so all that it asks is its floor.
+        joined = Demand(cpus, each, declared_floor_bytes=cpus * each)
         if (
             together >= (cpus - half) * alone.bytes_per_cpu
             or joined.memory_bytes > host_bytes - LOCAL_CARGO_GATE_BYTES
@@ -1626,27 +1669,39 @@ def gate_dependency_closure(
 def _consumed_builds(
     gates: Sequence[tuple[int, SelectedGate]], *, repo: Path
 ) -> frozenset[SelectedGate]:
-    """The gates whose build a later gate of ``gates`` reads.
+    """The backend prebuild, if a later gate of ``gates`` reads its build.
 
-    A pytest session on the shared target waits for every build before it. That
-    is an order between writers: it reads only the backend prebuild.
+    It is the only build whose readers are declared. The order of a rule's gates
+    and the order on a shared target are orders between writers.
     """
     commands = [_local_command(ordinal, gate, "", repo=repo) for ordinal, gate in gates]
-    products = {c.id for c in commands if c.gate.command == backend_prebuild_command()}
     read = {
         build
         for command in _shared_target_order(commands)
         for build in command.dependencies
-        if build in products
-        or not (command.gate.pytest and command.gate.shares_cargo_target)
     }
-    return frozenset(command.gate for command in commands if command.id in read)
+    prebuild = backend_prebuild_command()
+    return frozenset(
+        command.gate
+        for command in commands
+        if command.id in read and command.gate.command == prebuild
+    )
+
+
+def _takes_integration_slot(runtime: GateRuntime) -> bool:
+    """Whether one batch holds the host's integration slot and no share."""
+    return (
+        runtime.mode is LandingMode.PRESUBMIT
+        and runtime.try_run is None
+        and runtime.integration
+    )
 
 
 def _heavy_gate_batches(
     heavy: list[tuple[int, SelectedGate]],
     runtime: GateRuntime,
     host_limit: Callable[[], int],
+    class_bytes: int | None = None,
     *,
     collect: bool = False,
 ) -> Iterator[tuple[list[tuple[int, SelectedGate]], Demand | None]]:
@@ -1659,11 +1714,7 @@ def _heavy_gate_batches(
     """
     if not heavy:
         return
-    if (
-        runtime.mode is LandingMode.PRESUBMIT
-        and runtime.try_run is None
-        and runtime.integration
-    ):
+    if _takes_integration_slot(runtime):
         yield heavy, None
         return
 
@@ -1679,7 +1730,11 @@ def _heavy_gate_batches(
             ordinal,
             gate,
             _gate_work_demand(
-                gate, runtime.repo, worker_limit, runtime.observations.get(gate)
+                gate,
+                runtime.repo,
+                worker_limit,
+                runtime.observations.get(gate),
+                class_bytes=class_bytes,
             ),
         )
         for ordinal, gate in heavy
@@ -1747,6 +1802,9 @@ def _alike_batches(
                 bytes_per_cpu=memory,
                 memory_floor_bytes=floor,
                 minimum_cpus=1,
+                declared_floor_bytes=max(
+                    demand.declared_floor_bytes for _, _, demand in group
+                ),
             ),
         )
 
@@ -1935,6 +1993,58 @@ def recorded_gate_history(
     return GateHistory(seconds, resources)
 
 
+def gate_resource_key(
+    gate: SelectedGate, *, repo: Path, mode: LandingMode
+) -> tuple[str, LandingBackendCargoProfile | None]:
+    """What a receipt must share with ``gate`` to measure the same work."""
+    argv = _local_command(0, gate, "", repo=repo).argv
+    return "\0".join(argv), backend_cargo_profile(gate, mode)
+
+
+def passed_peaks(
+    gates: Sequence[SelectedGate],
+    receipts: Iterable[Path],
+    *,
+    repo: Path,
+    mode: LandingMode,
+) -> dict[SelectedGate, int]:
+    """The least whole-tree peak of each gate's passes in one host's receipts.
+
+    It reads every receipt that is kept, the later batches of a run included:
+    a pass must not be forgotten while the gate that lost it is still stopped.
+    A gate is its declared command: what one run adds to record its inputs is no
+    part of it."""
+    from tools.test_dependency_graph import without_observation
+
+    least: dict[tuple[str, str | None], int] = {}
+    for path in receipts:
+        try:
+            commands = json.loads(path.read_text(encoding="utf-8")).get("commands", ())
+        except (OSError, ValueError) as exc:
+            # Being written or retired. A lost pass can turn red to unproven.
+            _say(f"    pass history: cannot read {path}: {exc}")
+            continue
+        for record in commands:
+            peak = record.get("peak_rss_bytes")
+            if (
+                record.get("status") == GateVerdict.PASSED.value
+                and record.get("argv")
+                and type(peak) is int
+                and peak > 0
+            ):
+                argv = without_observation(record["argv"])
+                key = "\0".join(argv), record.get("backend_cargo_profile")
+                least[key] = min(peak, least.get(key, peak))
+    found = {}
+    for gate in gates:
+        ran, profile = gate_resource_key(gate, repo=repo, mode=mode)
+        declared = "\0".join(without_observation(ran.split("\0")))
+        peak = least.get((declared, None if profile is None else profile.value))
+        if peak is not None:
+            found[gate] = peak
+    return found
+
+
 def cost_order(
     gates: list[tuple[int, SelectedGate]], expected: Callable[[SelectedGate], float]
 ) -> list[tuple[int, SelectedGate]]:
@@ -1964,6 +2074,56 @@ def cost_order(
             if not after[successor]:
                 heapq.heappush(ready, (cost[successor], successor))
     return ordered
+
+
+def _programs_memory_peak(
+    gate: SelectedGate, record: Mapping[str, Any], runtime: GateRuntime
+) -> int | None:
+    """The peak of a post-submit differential whose own guard made every
+    failure: that guard's limit is a part of the gate's grant, so the stop is
+    the grant's and not the programs' (HF-1455).
+
+    Every backend row of a failed program that is no pass must be the guard's
+    typed stop. A program's one ``reason`` cannot say that: a memory stop on
+    WASM hides a wrong answer on native. ``resource_failure`` alone cannot
+    either: it also matches lines that the program printed."""
+    from tools.compat import diff_results
+
+    peak = record.get("peak_rss_bytes")
+    if (
+        runtime.mode is not LandingMode.POSTSUBMIT
+        or not gate.differential
+        or record.get("status") is not GateVerdict.FAILED
+        or type(peak) is not int
+        or "stdout_path" not in record
+    ):
+        return None
+    rows = gate_logs(gate, Path(record["stdout_path"]))["results.jsonl"]
+    try:
+        results = diff_results.load_rows(rows)
+        outcomes = diff_results.outcomes(results)
+    except (OSError, ValueError):
+        return None
+    failed = {
+        program
+        for program, item in outcomes.items()
+        if item.status not in ("passed", "skipped")
+    }
+    stops = [
+        row
+        for row in results
+        if row["record_type"] == "backend"
+        and row["file"] in failed
+        and row.get("raw_status") != "pass"
+    ]
+    if not failed or {row["file"] for row in stops} != failed:
+        return None
+    guard_stopped = all(
+        row.get("resource_failure") == "rss_limit_exceeded"
+        and row.get("rss_limit_exceeded") is True
+        for row in stops
+    )
+    return peak if guard_stopped else None
 
 
 def _closed_memory_peak(
@@ -2515,7 +2675,6 @@ def _run_heavy_batches(
 
     consumed = _consumed_builds(heavy, repo=runtime.repo)
     collect = keep_going and not runtime.retry_failures
-    batches = list(_heavy_gate_batches(heavy, runtime, host_limit, collect=collect))
     observe_budget = (
         _postsubmit_budget if postsubmit else host_capacity.HostBudget.observe
     )
@@ -2523,8 +2682,12 @@ def _run_heavy_batches(
     budget = (
         None
         if host_capacity.holds_slot(host_capacity.host_work_dir(runtime.repo))
-        or not (initial_replays or any(demand for _batch, demand in batches))
+        or not (initial_replays or (heavy and not _takes_integration_slot(runtime)))
         else observe_budget()
+    )
+    class_bytes = None if budget is None else budget.memory_bytes
+    batches = list(
+        _heavy_gate_batches(heavy, runtime, host_limit, class_bytes, collect=collect)
     )
 
     def fits(
@@ -2551,20 +2714,27 @@ def _run_heavy_batches(
         tuple[list[tuple[int, SelectedGate]], host_capacity.Demand | None, int | None]
     ] = deque((batch, demand, None) for batch, demand in batches if fits(batch, demand))
 
+    def class_of(lease: Lease | None) -> int | None:
+        """All that the class holds. Inside a caller's slot that is its grant."""
+        if budget is not None:
+            return budget.memory_bytes
+        return None if lease is None else lease.limit_bytes
+
     def replay(
         ordinal: int, gate: SelectedGate, peak: int, lease: Lease | None
     ) -> None:
+        """Run a stopped gate alone with the whole class, so that a second
+        stop measures the class and not the gates beside it."""
+        whole = class_of(lease)
         declared = _gate_work_demand(
-            gate, runtime.repo, 1, runtime.observations.get(gate)
+            gate, runtime.repo, 1, runtime.observations.get(gate), class_bytes=whole
         )
-        # A block may overshoot its grant between guard samples. That
-        # aggregate peak is not a minimum for a one-worker replay. Reserve
-        # headroom only up to the prior grant, keeping the declared floor.
-        required = declared.memory_bytes
-        if lease is not None and lease.limit_bytes is not None:
-            target = GateObservation(peak, None).budget_bytes
-            required = max(required, min(target, lease.limit_bytes))
-        demand = host_capacity.Demand(1, required)
+        demand = host_capacity.Demand(
+            1,
+            declared.bytes_per_cpu,
+            memory_floor_bytes=max(declared.memory_bytes, whole or 0),
+            declared_floor_bytes=declared.declared_floor_bytes,
+        )
         if fits([(ordinal, gate)], demand):
             pending.appendleft(([(ordinal, gate)], demand, peak))
 
@@ -2601,6 +2771,7 @@ def _run_heavy_batches(
                         [entry for entry in heavy if entry in batch],
                         runtime,
                         host_limit,
+                        class_bytes,
                     )
                 )
                 # Queue again before this ticket goes, so no later arrival
@@ -2688,21 +2859,46 @@ def _run_heavy_batches(
                 except GateMemoryPressure as stop:
                     if not postsubmit or runtime.cancelled() or not stop.peaks:
                         raise
-                    if first_peak is not None:
-                        # A replay holds its own grant and runs one gate. Preserve
-                        # that whole gate even when its JUnit was never written.
+                    lease = admitted.host_lease
+                    grant = None if lease is None else lease.limit_bytes
+                    whole = class_of(lease)
+                    if first_peak is not None or (
+                        len(remaining) == 1
+                        and lease is not None
+                        and lease.cpus == 1
+                        and grant is not None
+                        and whole is not None
+                        and grant >= whole
+                    ):
+                        # The gate ran alone with one worker and the class, so
+                        # no narrower run is left.
+                        ((ordinal, gate),) = remaining
+                        if (
+                            not keep_going
+                            or grant is None
+                            or set(stop.peaks) != {ordinal}
+                            or gate in consumed
+                        ):
+                            raise
+                        peak = stop.peaks[ordinal]
+                        passed = runtime.passes.get(gate)
+                        if passed is None or passed > grant:
+                            # No run ever fitted here. The stop measures the
+                            # class: it is no verdict on main's commits.
+                            runtime.not_run.append(
+                                NotRun(gate, grant, whole, stopped_bytes=peak)
+                            )
+                            runtime.say(runtime.not_run[-1].diagnostic())
+                            break
+                        # It fitted before, so the product grew: main is red.
+                        # The unit names the whole gate even when its JUnit
+                        # was never written.
                         from tools.landing_verdicts import (
                             GateMemoryStop,
                             record_memory_stop,
                         )
 
-                        ((ordinal, gate),) = remaining
-                        if (
-                            not keep_going
-                            or runtime.observation_commit is None
-                            or set(stop.peaks) != {ordinal}
-                            or gate.command == prebuild
-                        ):
+                        if runtime.observation_commit is None:
                             raise
                         record_memory_stop(
                             gate,
@@ -2710,13 +2906,16 @@ def _run_heavy_batches(
                             attempt.output_dir,
                             runtime.observation_commit,
                             GateMemoryStop(
-                                first_peak,
-                                stop.peaks[ordinal],
+                                first_peak or peak,
+                                peak,
                                 gate.differential
                                 or gate_runs_pytest(gate, repo=runtime.repo),
                             ),
                         )
-                        failure = CandidateFailure(str(stop))
+                        failure = CandidateFailure(
+                            f"{stop}\nstopped at {peak} bytes with a grant of "
+                            f"{grant} bytes; it passed before at {passed} bytes"
+                        )
                         failure.shown = stop.shown
                         failures.append(failure)
                         break
@@ -4265,7 +4464,11 @@ def _run_executor_block(
         _cache_disposition=lambda _command: "none",
         _pytest_memory_floor=lambda command: (
             _gate_work_demand(
-                command.gate, runtime.repo, 1, runtime.observations.get(command.gate)
+                command.gate,
+                runtime.repo,
+                1,
+                runtime.observations.get(command.gate),
+                class_bytes=memory_budget,
             ).memory_floor_bytes
         ),
         _pytest_worker_bytes=lambda command: pytest_allocation_request(
@@ -4280,6 +4483,7 @@ def _run_executor_block(
                 runtime.repo,
                 worker_share,
                 runtime.observations.get(command.gate),
+                class_bytes=memory_budget,
             ).memory_bytes
         ),
         _command_cpus=command_cpus,
@@ -4289,6 +4493,12 @@ def _run_executor_block(
     records = {record["id"]: record for record in receipt.get("commands", ())}
     for record in records.values():
         record["status"] = GateVerdict.decide(record)
+    program_peaks: dict[str, int] = {}
+    for command in commands:
+        peak = _programs_memory_peak(command.gate, records.get(command.id, {}), runtime)
+        if peak is not None:
+            program_peaks[command.id] = peak
+            records[command.id]["status"] = GateVerdict.REFUSED
 
     def stopped(where: str) -> DriverError:
         # The runner, not the candidate, stopped the block.
@@ -4353,7 +4563,9 @@ def _run_executor_block(
         if verdict in (GateVerdict.REFUSED, GateVerdict.FAILED):
             if verdict is GateVerdict.REFUSED:
                 control_failures.append(f"at {shown}: {record.get('failure_reason')}")
-                peak = _closed_memory_peak(outcome, record, command.gate, runtime)
+                peak = program_peaks.get(command.id) or _closed_memory_peak(
+                    outcome, record, command.gate, runtime
+                )
                 if peak is not None:
                     memory_stops.append(shown)
                     peaks[command.ordinal] = peak

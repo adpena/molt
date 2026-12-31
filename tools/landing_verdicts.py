@@ -75,7 +75,10 @@ class GateTimeout:
 
 @dataclass(frozen=True, slots=True)
 class GateMemoryStop:
-    """The same owned gate exceeded its grant twice, including an isolated replay."""
+    """A gate exceeded its grant alone, and has passed within that grant before.
+
+    ``replay_peak_bytes`` is the stop that decided. A gate that ran alone with
+    one worker from the start has no other stop, so both peaks are that one."""
 
     first_peak_bytes: int
     replay_peak_bytes: int

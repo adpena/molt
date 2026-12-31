@@ -53,7 +53,7 @@ import threading
 import time
 import tomllib
 import weakref
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -98,6 +98,33 @@ OBSERVED_SCHEMA = "molt.test-observed-inputs.v1"
 OBSERVED_CONTEXT_OPTION = "--molt-observed-context"
 OBSERVED_PLUGIN = "tests.observed_inputs"
 GUEST_INPUT_PREFIXES = ("runtime/", "src/molt/stdlib/", "tests/differential/")
+
+
+_OBSERVED_TARGET = "--molt-observed-target="
+
+
+def observation_options(context: str, subjects: Iterable[str]) -> tuple[str, ...]:
+    """What a post-submit pytest command carries to record its tests' inputs."""
+    return (
+        *("-p", OBSERVED_PLUGIN, OBSERVED_CONTEXT_OPTION, context),
+        *(_OBSERVED_TARGET + path for path in subjects),
+    )
+
+
+def without_observation(argv: Sequence[str]) -> tuple[str, ...]:
+    """``argv`` as its gate declares it, without ``observation_options``.
+
+    The context names one run's sources and environment, so two runs of one gate
+    do not share it. A receipt keeps only the argv that ran."""
+    argv = tuple(argv)
+    lead = observation_options("", ())[:-1]
+    for start in range(len(argv) - len(lead)):
+        if argv[start : start + len(lead)] == lead:
+            end = start + len(lead) + 1
+            while end < len(argv) and argv[end].startswith(_OBSERVED_TARGET):
+                end += 1
+            return argv[:start] + argv[end:]
+    return argv
 
 
 def observation_context(tree: RepositoryTree, commands: Iterable[Mapping]) -> str:
