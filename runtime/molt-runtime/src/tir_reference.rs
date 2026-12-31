@@ -3423,26 +3423,12 @@ fn read_subject(
     use molt_ir::addressed_program::AddressedProgram;
     use molt_passes::tir::ReplaySubject;
 
-    match subject {
-        ReplaySubject::Document(path) => {
-            let input = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-            let mut decoder = serde_json::Deserializer::from_str(&input);
-            let document = molt_ir::BackendIrDocument::deserialize_with_registry::<
-                ApplicationRegistryPacker,
-                _,
-            >(&mut decoder)
-            .map_err(|e| e.to_string())?;
-            decoder.end().map_err(|e| e.to_string())?;
-            Ok(document)
-        }
-        ReplaySubject::Rows(path) => {
-            let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-            AddressedProgram::from_msgpack_reader_with_registry::<ApplicationRegistryPacker>(
-                &mut file, false,
-            )?
-            .into_complete_document()
-        }
-    }
+    let ReplaySubject::Rows(path) = subject;
+    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    AddressedProgram::from_msgpack_reader_with_registry::<ApplicationRegistryPacker>(
+        &mut file, false,
+    )?
+    .into_complete_document()
 }
 
 #[cfg(all(unix, feature = "stdlib_fs_extra"))]
@@ -3451,19 +3437,22 @@ fn replay_requires_the_declared_format_and_all_bodies() {
     use molt_ir::addressed_program::{encode_complete_lease, encode_lease};
     let file = tempfile::NamedTempFile::new().unwrap();
     let path = file.path();
-    let read = |kind: &str| {
-        read_subject(serde_json::from_value(serde_json::json!({(kind): path})).unwrap())
-    };
-    std::fs::write(path, br#"{"functions":[{"name":"molt_main","params":[],"return_abi":"void","ops":[{"kind":"ret_void"}]}]}"#).unwrap();
-    let document = read("document").unwrap();
-    assert!(read("rows").is_err());
+    let read =
+        || read_subject(serde_json::from_value(serde_json::json!({"rows": path})).unwrap());
+    let json = br#"{"functions":[{"name":"molt_main","params":[],"return_abi":"void","ops":[{"kind":"ret_void"}]}]}"#;
+    std::fs::write(path, json).unwrap();
+    assert!(read().is_err());
+    let document = molt_ir::BackendIrDocument::deserialize_with_registry::<
+        molt_backend::module_registry::ApplicationRegistryPacker,
+        _,
+    >(&mut serde_json::Deserializer::from_slice(json))
+    .unwrap();
 
     // A daemon could fill this hole from its store. A judge cannot.
     std::fs::write(path, encode_lease(&document, |_| false).unwrap()).unwrap();
-    assert!(read("rows").is_err());
+    assert!(read().is_err());
     std::fs::write(path, encode_complete_lease(&document).unwrap()).unwrap();
-    assert!(read("document").is_err());
-    let rows = read("rows").unwrap();
+    let rows = read().unwrap();
     assert_eq!(rows.ir.functions[0].name, molt_ir::PROGRAM_ENTRY_SYMBOL);
 }
 

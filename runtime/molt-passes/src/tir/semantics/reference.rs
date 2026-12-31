@@ -996,14 +996,12 @@ impl ProgramView<'_> {
     }
 }
 
-/// Each producer supplies one complete program in its own format.
+/// The image route supplies one complete program.
 #[cfg(feature = "reference")]
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReplaySubject {
-    /// Diagnostic JSON from the build driver (`--emit-ir`).
-    Document(std::path::PathBuf),
-    /// The lease of the image route: addressed bodies in order.
+    /// A complete lease: addressed bodies in order.
     Rows(std::path::PathBuf),
 }
 
