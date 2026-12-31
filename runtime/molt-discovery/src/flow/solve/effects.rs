@@ -609,7 +609,9 @@ impl Solver<'_> {
                 Constraint::Relative { .. }
                 | Constraint::Level { .. }
                 | Constraint::ImportName { .. }
-                | Constraint::FromList { .. } => (),
+                | Constraint::FromList { .. }
+                // The read of the same list reports its unknown names.
+                | Constraint::ExportedChild { .. } => (),
                 Constraint::Exported { .. } | Constraint::Exports { .. } => {
                     self.unlistable(ImportCause::Export)
                 }

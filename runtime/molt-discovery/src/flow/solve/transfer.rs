@@ -167,7 +167,8 @@ impl Solver<'_> {
             | C::ImportName { .. }
             | C::Relative { .. }
             | C::FromList { .. }
-            | C::Exported { .. } => (Restricted(Filter::Text), true),
+            | C::Exported { .. }
+            | C::ExportedChild { .. } => (Restricted(Filter::Text), true),
             C::Level { .. } => (Restricted(Filter::Text), false),
             C::Format { .. }
             | C::PackagePath { .. }
@@ -1751,16 +1752,28 @@ impl Solver<'_> {
                 self.watch(all, Constraint::ExportSequence { dst: element });
                 let row = Constraint::Exported {
                     source: object,
-                    full,
                     from,
                     usage,
                 };
                 self.watch(element, row);
+                // `_handle_fromlist` looks for children of a package only.
+                // Join the lists first, so that a path reads each name once.
+                if self.has_children(full) {
+                    let names = self.derive(Derived::ExportNames(full)).0;
+                    self.edge(element, names, LOAD);
+                    self.watch(names, Constraint::ExportedChild { full, from, usage });
+                }
+                Flow::Effect
+            }
+            Constraint::ExportedChild { full, from, usage } => {
+                if let Some(name) = self.scalar_name(object) {
+                    let dst = self.export_target(usage, name, from);
+                    self.import_child(full, name, dst);
+                }
                 Flow::Effect
             }
             Constraint::Exported {
                 source,
-                full,
                 from,
                 usage,
             } => {
@@ -1768,16 +1781,8 @@ impl Solver<'_> {
                 // __all__. Looking up the path again would send a member
                 // of one module to every other possible registry value.
                 if let Some(name) = self.scalar_name(object) {
-                    let dst = match usage {
-                        ExportUse::Bind => {
-                            let target =
-                                self.modules[self.frame_module[from as usize] as usize].object;
-                            self.cell(target, name)
-                        }
-                        ExportUse::Prepare => self.void,
-                    };
+                    let dst = self.export_target(usage, name, from);
                     self.attribute(source, name, dst, from);
-                    self.import_child(full, name, dst);
                 } else {
                     match usage {
                         ExportUse::Bind => {
@@ -1867,6 +1872,17 @@ impl Solver<'_> {
     /// The solve does not know which module an import names. `at` is the
     /// statement in the module of `from`, or `NONE` for a call with the
     /// result `dst`. A set, so the order of the work does not change it.
+    /// Where an exported member goes. Only the statement binds its name.
+    fn export_target(&mut self, usage: ExportUse, name: u32, from: u32) -> u32 {
+        match usage {
+            ExportUse::Bind => {
+                let target = self.modules[self.frame_module[from as usize] as usize].object;
+                self.cell(target, name)
+            }
+            ExportUse::Prepare => self.void,
+        }
+    }
+
     pub(super) fn unknown_import(&mut self, dst: u32, from: u32, at: u32) -> Given {
         self.report.unknown_imports += 1;
         // An unknown name exposes any module already in the registry,

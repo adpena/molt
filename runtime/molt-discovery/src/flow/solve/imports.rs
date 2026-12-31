@@ -308,20 +308,26 @@ impl Solver<'_> {
         }
     }
 
+    /// Can the requested path supply a child to the code that runs? A native
+    /// operation exposes even an absent request.
+    pub(super) fn has_children(&self, full: u32) -> bool {
+        let access = self.sources.access(self.import_use());
+        self.rooted != NONE
+            || self
+                .requests
+                .get(&(full, access))
+                .is_none_or(|&known| self.package(full, known) != Err(Known::Absent))
+    }
+
     /// The import of a package member binds the submodule of that name.
     pub(super) fn import_child(&mut self, full: u32, member: u32, dst: u32) {
         // An attribute can bind without a child. Check the active
         // access here, since an __all__ reader may run long after the
-        // registry lookup. Dotted names still demand their intermediates,
-        // and a native operation exposes even an absent request.
-        let usage = self.import_use();
-        if self.rooted == NONE
-            && !self.names.text(member).contains('.')
-            && let Some(&known) = self.requests.get(&(full, self.sources.access(usage)))
-            && self.package(full, known) == Err(Known::Absent)
-        {
+        // registry lookup. Dotted names still demand their intermediates.
+        if !self.names.text(member).contains('.') && !self.has_children(full) {
             return;
         }
+        let usage = self.import_use();
         let child = format!("{}.{}", self.names.text(full), self.names.text(member));
         let child = self.names.id(&child);
         if self.resolve_import(child, Some(usage)).module().is_some() {

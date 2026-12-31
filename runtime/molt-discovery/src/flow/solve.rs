@@ -614,10 +614,16 @@ enum Constraint {
         from: u32,
         usage: ExportUse,
     },
-    /// A name from this particular object's export list. The requested
-    /// path still owns child resolution when the registry aliases modules.
+    /// A name from this particular object's export list. The read does not
+    /// depend on the path that found the object, so all paths share it.
     Exported {
         source: u32,
+        from: u32,
+        usage: ExportUse,
+    },
+    /// A name that an export list gives to the package `full`. It can be a
+    /// child of the requested path, whichever object the registry holds.
+    ExportedChild {
         full: u32,
         from: u32,
         usage: ExportUse,
@@ -776,6 +782,8 @@ enum Derived {
     Converted(u32),
     /// What iteration of a value gives.
     Element(u32),
+    /// The names in `__all__` of each object that a requested path can be.
+    ExportNames(u32),
     /// The entries that a key meets in one frame.
     Entries(u32, u32),
     /// The containers that a key can cut a part from.
@@ -1341,6 +1349,7 @@ impl Constraint {
             | C::Adopt { .. }
             | C::Exports { .. }
             | C::Exported { .. }
+            | C::ExportedChild { .. }
             | C::Descriptor { .. }
             | C::Base { .. }
             | C::Construct { .. }

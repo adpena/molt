@@ -3110,12 +3110,12 @@ first('dom')
     fn member_search_requires_a_package_but_attributes_still_bind() {
         use crate::flow::solve::WorkOrder;
         let mut sources = Program(
-            "import pair, ns\npair.__all__ = ('data',)\nns.__all__ = ('child',)\nfrom pair import *\nfrom missing import item\nfrom ns import *\n",
+            "import pair, ns\npair.__all__ = ('data', 'extra.deep')\nns.__all__ = ('child',)\nfrom pair import *\nfrom missing import item\nfrom ns import *\n",
         );
         for order in [WorkOrder::Oldest, WorkOrder::Newest] {
             let mut solver = Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
             solver.solve(&["__main__".into()]);
-            for blocked in ["pair.data", "pair.extra", "missing.item"] {
+            for blocked in ["pair.data", "pair.extra", "pair.extra.deep", "missing.item"] {
                 assert!(solver.names.find(blocked).is_none(), "{blocked}");
             }
             let data = solver.names.find("data").unwrap();

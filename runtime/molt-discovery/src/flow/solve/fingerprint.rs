@@ -265,6 +265,7 @@ impl Keys<'_, '_> {
             D::Spellings(dst) => (35, self.value(dst), 0, 0),
             D::Converted(dst) => (34, self.value(dst), 0, 0),
             D::Element(value) => (17, self.value(value), 0, 0),
+            D::ExportNames(full) => (49, mix(&self.text(full)), 0, 0),
             D::Entries(value, frame) => (18, self.value(value), self.frame(frame), 0),
             D::Sliced(key, dst) => (19, self.value(key), self.value(dst), 0),
             D::Spread(value) => (27, self.value(value), 0, 0),
