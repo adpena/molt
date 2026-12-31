@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 from collections.abc import Collection, Sequence
 from pathlib import Path
@@ -58,13 +59,14 @@ from molt.cli.runtime_callable_symbols import (
 )
 from molt.cli.runtime_features import profile_link_features
 from molt.cli.rust_cpu_policy import resolve_rust_cpu_policy
-from molt.compilation_target import native_target_spec
+from molt.compilation_target import native_target_spec, target_name
 from molt.compiler_distribution import installed_compiler
 from molt.file_publication import atomic_write_bytes
 from molt.native_target import NativeArtifactKind, NativeTargetSpec
 from molt.source_root import compiler_source_root
 from molt.stdlib_sources import upstream_lib
 from molt.target_python import _parse_target_python_version, extension_suffixes
+from molt.toolchain_identity import executable_content_identity
 
 _COMMAND = "internal-build-toolchain"
 
@@ -233,8 +235,16 @@ def write_build_toolchain(
         cargo_timeout=cargo_timeout,
         json_output=False,
     )
-    if not compiler:
+    if not compiler or compiler.binary is None:
         return fail(compiler.message, False, command=_COMMAND)
+    try:
+        compiler_content = executable_content_identity(
+            compiler.binary,
+            label="build compiler",
+            observed=compiler.binary_observation,
+        )
+    except (OSError, ValueError) as exc:
+        return fail(str(exc), False, command=_COMMAND)
 
     version = CPYTHON_RELEASES[_parse_target_python_version(python_version).short]
     receipt: dict[str, object] = {
@@ -248,6 +258,19 @@ def write_build_toolchain(
             "sys_platform": _target_sys_platform(target),
         },
         "sdk": sdk,
+        "identity": {
+            "selected_profiles": {
+                "backend": "llvm" if codegen_backend == "llvm" else target_name(target),
+                "target": target_name(target),
+                "guest_profile": "dev",
+                "compiler_profile": backend_cargo_profile,
+                "runtime_profile": runtime_cargo_profile,
+            },
+            "compiler": {
+                "path": str(compiler.binary),
+                "identity": compiler_content,
+            },
+        },
     }
     written = []
     for output, stub in zip(outputs, stubs, strict=True):
@@ -310,6 +333,8 @@ def write_build_toolchain(
                 runtime_build_identity=binding.build_identity,
                 runtime_codegen_binding=binding,
             )
+            linker = Path(shutil.which(plan.command[0]) or plan.command[0])
+            linker_content = executable_content_identity(linker, label="build linker")
         except (OSError, RuntimeError, ValueError) as exc:
             return fail(str(exc), False, command=_COMMAND)
         command = [str(part) for part in plan.command]
@@ -331,6 +356,15 @@ def write_build_toolchain(
                 "executable": str(program),
             },
             "least_profiles": least_profiles,
+            "identity": {
+                "target_triple": binding.build_identity.effective_target,
+                "runtime": {
+                    "path": str(binding.archive.path),
+                    "identity": binding.archive.content_record(),
+                    "runtime_features": list(binding.build_identity.runtime_features),
+                },
+                "linker": {"path": str(linker), "identity": linker_content},
+            },
         }
         _write_receipt(output, receipt, {"product": product})
     return 0

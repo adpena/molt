@@ -93,6 +93,7 @@ struct Toolchain {
     stdlib_profile: StdlibProfile,
     python: TargetPython,
     sdk: Sdk,
+    identity: CompilerIdentity,
     runtime: RuntimeStep,
     /// The files of a product that this build asked for. The link reads them.
     #[serde(skip)]
@@ -114,6 +115,7 @@ enum RuntimeStep {
 struct RuntimeProduct {
     callables: Callables,
     link: Link,
+    identity: ProductIdentity,
     #[serde(deserialize_with = "least_profiles")]
     least_profiles: LeastProfiles,
 }
@@ -167,11 +169,80 @@ struct Link {
     executable: String,
 }
 
+/// What the receipt step observed of a file, by the names that the readers of
+/// a build result use. The step hashed it once, and a build only copies it.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Observed<I> {
+    path: String,
+    identity: I,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct FileContent {
+    filename: String,
+    size: u64,
+    sha256: String,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RuntimeIdentity {
+    path: String,
+    identity: FileContent,
+    runtime_features: Vec<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ExecutableContent {
+    entrypoint: String,
+    content_filename: String,
+    size: u64,
+    sha256: String,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SelectedProfiles {
+    backend: String,
+    target: String,
+    guest_profile: String,
+    compiler_profile: String,
+    runtime_profile: String,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CompilerIdentity {
+    selected_profiles: SelectedProfiles,
+    compiler: Observed<ExecutableContent>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ProductIdentity {
+    target_triple: String,
+    runtime: RuntimeIdentity,
+    linker: Observed<ExecutableContent>,
+}
+
+/// The tools that made one program.
+#[derive(Serialize)]
+struct ToolchainIdentity {
+    #[serde(flatten)]
+    compiler: CompilerIdentity,
+    #[serde(flatten)]
+    product: ProductIdentity,
+}
+
 #[derive(Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum BuildReply {
     Built {
         image: Box<ImageReport>,
+        toolchain: Box<ToolchainIdentity>,
     },
     Refused {
         refusals: Vec<BuildRefusal>,
@@ -286,21 +357,22 @@ fn build(
         .map_err(|error| BuildReply::failed(Stage::Sources, error))?;
     // The files of a chosen runtime's link stay until the link has run.
     let mut chosen = None;
-    let (image, link) = match &toolchain.runtime {
+    let (image, link, product) = match &toolchain.runtime {
         RuntimeStep::Product(product) => {
             let runtime = ImageRuntime::Bound(&product.least_profiles);
-            (compile_image(image, resources, runtime)?, &product.link)
+            let image = compile_image(image, resources, runtime)?;
+            (image, &product.link, &product.identity)
         }
         RuntimeStep::Choose(command) => {
             let mut choose = |reached: &BTreeSet<RuntimeFn>| {
-                let (runtime, link) = toolchain.choose(command, reached)?;
-                chosen = Some(link);
+                let (runtime, product) = toolchain.choose(command, reached)?;
+                chosen = Some(product);
                 Ok(runtime)
             };
             let runtime = ImageRuntime::Chosen(&mut choose);
             let image = compile_image(image, resources, runtime)?;
-            let (_, link) = chosen.as_ref().expect("an image has its runtime");
-            (image, link)
+            let (_, link, product) = chosen.as_ref().expect("an image has its runtime");
+            (image, link, product)
         }
     };
     let published = program
@@ -308,7 +380,13 @@ fn build(
         .map_or(Ok(()), |program| link.run(program))
         .and_then(|()| Staged::publish(rows, program));
     match published {
-        Ok(()) => Ok(BuildReply::Built { image }),
+        Ok(()) => Ok(BuildReply::Built {
+            image,
+            toolchain: Box::new(ToolchainIdentity {
+                compiler: toolchain.identity.clone(),
+                product: product.clone(),
+            }),
+        }),
         Err(error) => Err(BuildReply::Failed {
             stage: Stage::Link,
             error: error.to_string(),
@@ -426,7 +504,7 @@ impl Toolchain {
         &self,
         command: &[String],
         reached: &BTreeSet<RuntimeFn>,
-    ) -> io::Result<(ChosenRuntime, (tempfile::TempDir, Link))> {
+    ) -> io::Result<(ChosenRuntime, (tempfile::TempDir, Link, ProductIdentity))> {
         let directory = tempfile::tempdir()?;
         let entries = directory.path().join("entries.json");
         std::fs::write(&entries, serde_json::to_vec(reached)?)?;
@@ -437,7 +515,7 @@ impl Toolchain {
             sha256: product.callables.sha256,
             least_profiles: product.least_profiles,
         };
-        Ok((runtime, (directory, product.link)))
+        Ok((runtime, (directory, product.link, product.identity)))
     }
 }
 
