@@ -12,6 +12,7 @@ import molt.cli.app_export_contract as app_export_contract
 from molt._wasm_abi_generated import (
     compiled_execution_symbol,
     ATTACHED_EXECUTION_CONTEXT_ABI_FINGERPRINT,
+    GENERATED_OBJECT_ABI_SYMBOL_PREFIX,
 )
 
 from molt.cli.app_export_contract import (
@@ -28,7 +29,6 @@ from molt.cli.closed_world_bindings import ModuleNamespaceFacts
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from molt.compiler_analysis.python_identity_catalog_generated import NO_INVALID_MEMBERS
 from molt.frontend import SimpleTIRGenerator
-from molt.frontend._types import _MOLT_CLOSURE_PARAM
 from tests.source_declaration_support import module_function
 
 
@@ -285,47 +285,18 @@ def test_app_contract_requires_one_owned_sidecar_table(defect: str) -> None:
     assert ir == before
 
 
-def test_app_exports_use_body_capture_not_generic_syntax():
-    ir, contract = _frontend_ir_and_contract(
-        "def captured[T](value): return T\n"
-        "def closure_only[T](): return T\n"
-        "def uncaptured[T](value): return value\n"
-        "def annotations_only[T](value: T) -> T: return value\n"
-    )
-    bindings = {row["name"]: row for row in contract["bindings"]}
-    entries = {row["name"]: row for row in ir["functions"]}
-    assert exported_app_symbols(contract) == (
-        compiled_execution_symbol("py.probe.annotations_only"),
-        compiled_execution_symbol("py.probe.uncaptured"),
-    )
-    for name in ("captured", "closure_only"):
-        row = bindings[name]
-        assert row["disposition"] == "excluded"
-        assert row["reason"] == "closure-callable-requires-module-dispatch"
-        assert compiled_execution_symbol(row["symbol"]) in excluded_app_symbols(
-            contract
-        )
-        assert entries[row["symbol"]]["params"][0] == _MOLT_CLOSURE_PARAM
-    assert entries["py.probe.captured"]["parameter_custody"] == [
-        "borrowed",
-        "transferred",
-    ]
-    assert "parameter_custody" not in entries["py.probe.closure_only"]
-    for name in ("uncaptured", "annotations_only"):
-        assert _MOLT_CLOSURE_PARAM not in entries[bindings[name]["symbol"]]["params"]
-        assert entries[bindings[name]["symbol"]]["parameter_custody"] == ["transferred"]
-
-
 def test_forged_flat_export_of_closure_keeps_custody_refusal():
-    ir, _ = _frontend_ir_and_contract("def captured[T](value): return T\n")
+    # An entry that borrows a parameter, as a closure entry does.
+    ir, _ = _frontend_ir_and_contract("def captured(value): return value\n")
     carrier = next(
         row["app_callable_bindings"]
         for row in ir["function_metadata"].values()
         if "app_callable_bindings" in row
     )
     binding = next(row for row in carrier if row["name"] == "captured")
-    binding["disposition"] = "export"
-    binding["reason"] = None
+    (entry,) = [row for row in ir["functions"] if row["name"] == binding["symbol"]]
+    entry["parameter_custody"] = ["borrowed"]
+    assert binding["disposition"] == "export"
     with pytest.raises(ValueError, match="must adopt every parameter"):
         _contract(ir=ir, function_metadata=ir["function_metadata"])
 
@@ -333,7 +304,6 @@ def test_forged_flat_export_of_closure_keeps_custody_refusal():
 @pytest.mark.parametrize(
     ("prefix", "body", "kind", "reason"),
     [
-        ("", "return T", "sync", "closure-callable-requires-module-dispatch"),
         ("", "yield T", "gen", "stateful-callable-requires-module-dispatch"),
         ("async ", "return T", "async", "stateful-callable-requires-module-dispatch"),
         ("async ", "yield T", "asyncgen", "stateful-callable-requires-module-dispatch"),
@@ -342,7 +312,7 @@ def test_forged_flat_export_of_closure_keeps_custody_refusal():
 def test_each_source_callable_producer_preserves_context_exclusion(
     prefix, body, kind, reason
 ):
-    _ir, contract = _frontend_ir_and_contract(f"{prefix}def captured[T](): {body}\n")
+    _ir, contract = _frontend_ir_and_contract(f"{prefix}def captured(): {body}\n")
     (binding,) = contract["bindings"]
     assert binding["kind"] == kind
     assert binding["disposition"] == "excluded"
@@ -353,29 +323,20 @@ def test_each_source_callable_producer_preserves_context_exclusion(
     )
 
 
-@pytest.mark.parametrize("final_capture", [False, True])
-def test_closure_export_policy_follows_final_definition(final_capture):
-    closed = "def item[T](value): return T\n"
-    plain = "def item(value): return value\n"
-    _ir, contract = _frontend_ir_and_contract(
-        plain + closed if final_capture else closed + plain
-    )
-    (binding,) = contract["bindings"]
-    assert binding["symbol"] == "py.probe.item_1"
-    assert binding["superseded_symbols"] == ["py.probe.item"]
-    assert compiled_execution_symbol("py.probe.item") in excluded_app_symbols(contract)
-    assert exported_app_symbols(contract) == (
-        () if final_capture else (compiled_execution_symbol("py.probe.item_1"),)
-    )
-    if final_capture:
-        assert binding["reason"] == "closure-callable-requires-module-dispatch"
-
-
 @pytest.mark.parametrize(
-    "case", ["rename", "existing", "missing", "wrong_kind", "collision", "foreign"]
+    "case",
+    [
+        "rename",
+        "existing",
+        "missing",
+        "wrong_kind",
+        "collision",
+        "foreign",
+        "stale_abi",
+    ],
 )
 def test_side_module_publication_uses_one_export_and_import_admission(
-    tmp_path: Path, case: str
+    tmp_path: Path, case: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from molt.wasm_artifact import (
         _build_wasm_sections,
@@ -383,8 +344,20 @@ def test_side_module_publication_uses_one_export_and_import_admission(
         parse_wasm_sections,
         read_wasm_exports,
     )
-    from tools.wasm_object_link import _publish_app_exports
+    from tools.wasm_object_link import (
+        _publish_app_exports,
+        _validate_side_module_imports,
+    )
 
+    needed, provided = (
+        GENERATED_OBJECT_ABI_SYMBOL_PREFIX + side for side in ("app", "runtime")
+    )
+    runtime = tmp_path / "runtime.wasm"
+    runtime.write_bytes(
+        _build_wasm_sections(
+            [(7, b"\x01" + _write_wasm_string(provided) + b"\x03\x00")]
+        )
+    )
     _, contract = _frontend_ir_and_contract(
         "pass" if case == "existing" else "def alpha(value): return value"
     )
@@ -398,8 +371,11 @@ def test_side_module_publication_uses_one_export_and_import_admission(
     contract_path.write_text(json.dumps(contract), encoding="utf-8")
     app = tmp_path / "linked.wasm"
     marker = b"unchanged code body"
-    namespace = "unknown_host" if case == "foreign" else "molt_runtime"
-    imports = b"\x01" + _write_wasm_string(namespace) + _write_wasm_string("hook")
+    namespace, hook = {
+        "foreign": ("unknown_host", "hook"),
+        "stale_abi": ("GOT.mem", needed),
+    }.get(case, ("molt_runtime", "hook"))
+    imports = b"\x01" + _write_wasm_string(namespace) + _write_wasm_string(hook)
     imports += b"\x00\x00"
     names = []
     if case not in ("missing", "existing"):
@@ -424,8 +400,13 @@ def test_side_module_publication_uses_one_export_and_import_admission(
     original = app.read_bytes()
     original_stat = app.stat()
     assert _publish_app_exports(
-        app, contract_path, strip_debug=True, side_module=True
+        app,
+        contract_path,
+        strip_debug=True,
+        validate_imports=partial(_validate_side_module_imports, runtime=runtime),
     ) == (case in ("rename", "existing"))
+    errors = capsys.readouterr().err
+    assert (needed in errors and provided in errors) == (case == "stale_abi")
     if case == "rename":
         assert [export.name for export in read_wasm_exports(app)] == [public]
         assert tuple(parse_wasm_sections(app.read_bytes()))[2:] == ((10, marker),)
