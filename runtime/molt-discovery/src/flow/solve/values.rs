@@ -1011,7 +1011,7 @@ impl Solver<'_> {
                     self.join(dst, &rows.direct);
                 }
                 self.transfer_members(id, constraint, open, inputs, rows.dispatch.iter().copied());
-                self.fed += if open { rows.projected } else { rows.closed };
+                self.charge(if open { rows.projected } else { rows.closed });
                 return;
             }
             transfer::Delivery::Members(inputs) => inputs,
@@ -1020,7 +1020,7 @@ impl Solver<'_> {
             transfer::Selection::Marker => {
                 if chunks.first().copied().is_some_and(sets::opens) {
                     self.apply(id, constraint, STAR, false, inputs);
-                    self.fed += 1;
+                    self.charge(1);
                 }
                 return;
             }
@@ -1049,7 +1049,7 @@ impl Solver<'_> {
                         }
                     }
                 }
-                self.fed += count;
+                self.charge(count);
                 return;
             }
             transfer::Selection::All => {}
@@ -1090,7 +1090,23 @@ impl Solver<'_> {
                 break;
             }
         }
-        self.fed += count;
+        self.charge(count);
+    }
+
+    /// Count the objects that a reader took. One delivery can feed more
+    /// than a whole small solve, so it also tells its counts.
+    fn charge(&mut self, objects: u64) {
+        self.fed += objects;
+        self.observe();
+    }
+
+    /// Tell the counts each 2^26 units of work. Observation only.
+    pub(super) fn observe(&mut self) {
+        let work = self.cost() + self.report.cycle_visits as u64;
+        if work >= self.next_pulse {
+            self.next_pulse = work + (1 << 26);
+            self.pulse(false);
+        }
     }
 
     pub(super) fn merge(&mut self, keep: u32, gone: u32) {

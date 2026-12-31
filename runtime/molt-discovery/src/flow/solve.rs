@@ -1808,11 +1808,7 @@ impl<'a> Solver<'a> {
     }
 
     fn late(&mut self) -> bool {
-        let work = self.cost() + self.report.cycle_visits as u64;
-        if work >= self.next_pulse {
-            self.next_pulse = work + (1 << 26);
-            self.pulse(false);
-        }
+        self.observe();
         if self.end.is_some_and(|end| Instant::now() >= end) {
             self.report.unfinished = true;
         }
