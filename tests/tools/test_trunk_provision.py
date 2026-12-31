@@ -686,54 +686,6 @@ def test_inventory_scopes_package_approval_to_a_wsl_guest(tmp_path):
         cross_run.parse_inventory(inventory)
 
 
-@pytest.mark.parametrize("install", [False, True])
-def test_cargo_tools_install_only_the_pins_the_host_lacks(
-    monkeypatch: pytest.MonkeyPatch, install: bool
-) -> None:
-    pinned = (("cargo-llvm-lines", "1.2.3"), ("cargo-modules", "4.5.6"))
-    host = replace(host_named("molt-linux"), cargo_tools=pinned)
-    installed = {"cargo-llvm-lines": "1.2.3", "cargo-modules": "4.5.5"}
-    builds: list[list[str]] = []
-
-    class Transport:
-        def __init__(self, selected: cross_run.Host) -> None:
-            assert selected is host
-
-        def shell_command(self, script: str, *, timeout: int = 60) -> str:
-            if "--list" in script:
-                return "\n".join(
-                    f"{tool} v{version}:\n    {tool}"
-                    for tool, version in installed.items()
-                )
-            assert "flock -n" in script and "--locked" in script
-            assert f"{host.custody_root}/cargo-tools" in script
-            builds.append([tool for tool, _ in pinned if tool in script])
-            installed["cargo-modules"] = "4.5.6"
-            return ""
-
-    monkeypatch.setattr(cross_run, "parse_inventory", lambda path: [host])
-    monkeypatch.setattr(cross_run, "SSHTransport", Transport)
-    if install:
-        assert "cargo-modules 4.5.6" in trunk_loop.cargo_tools(host.name, install=True)
-        assert builds == [["cargo-modules"]]
-    else:
-        with pytest.raises(ValueError, match="missing cargo-modules 4.5.6"):
-            trunk_loop.cargo_tools(host.name, install=False)
-        assert builds == []
-
-
-def test_cargo_tools_refuse_an_approval_without_a_version(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    host = replace(host_named("molt-linux"), cargo_tools=(("cargo-modules", ""),))
-    monkeypatch.setattr(cross_run, "parse_inventory", lambda path: [host])
-    monkeypatch.setattr(
-        cross_run, "SSHTransport", lambda _: pytest.fail("contacted the host")
-    )
-    with pytest.raises(ValueError, match="no pinned version for cargo-modules"):
-        trunk_loop.cargo_tools(host.name, install=True)
-
-
 def test_inventory_refuses_kernel_held_grants_where_a_run_has_no_lease(
     tmp_path: Path,
 ) -> None:

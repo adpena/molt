@@ -835,62 +835,6 @@ def completion_shells(name: str, *, install: bool) -> str:
     return f"{name}\n{versions}"
 
 
-def cargo_tools(name: str, *, install: bool) -> str:
-    """Inspect or install the approved Cargo tools of a named farm host.
-
-    They live alone in ``cargo-tools`` under the custody root, which no farm
-    shell has on its PATH. Cargo replaces a tool there when its pin moves.
-    """
-    cross = authorities()
-    hosts = cross.parse_inventory(_REPO_ROOT / "tools/cross_hosts.toml")
-    host = next((item for item in hosts if item.name == name), None)
-    if host is None or not host.cargo_tools:
-        raise ValueError(f"{name}: expected a farm host approved for Cargo tools")
-    unpinned = [tool for tool, version in host.cargo_tools if not version]
-    if unpinned:
-        raise ValueError(
-            f"{name}: no pinned version for {', '.join(unpinned)}; state the newest "
-            "release that is at least 7 days old in tools/cross_hosts.toml"
-        )
-    transport = cross.SSHTransport(host)
-    root = str(PurePosixPath(host.custody_root) / "cargo-tools")
-
-    def missing() -> list[tuple[str, str]]:
-        listed = transport.shell_command(
-            remote_argv(host, ["cargo", "install", "--list", "--root", root])
-        ).splitlines()
-        return [
-            (tool, version)
-            for tool, version in host.cargo_tools
-            if f"{tool} v{version}:" not in listed
-        ]
-
-    needed = missing()
-    if install:
-        for tool, version in needed:
-            print(f"{name}: installing {tool} {version}", file=sys.stderr, flush=True)
-            # The checkout selects the pinned Rust toolchain.
-            build = remote_argv(
-                host,
-                [
-                    *("cargo", "install", "--locked", "--root", root),
-                    *("--version", version, tool),
-                ],
-                cwd=host.checkout,
-            )
-            transport.shell_command(
-                worker_slots_idle_script(host, command=("sh", "-c", build)),
-                timeout=3600,
-            )
-        needed = missing()
-    if needed:
-        raise ValueError(
-            f"{name}: missing {', '.join(' '.join(tool) for tool in needed)}"
-        )
-    versions = "\n".join(" ".join(tool) for tool in host.cargo_tools)
-    return f"{name}: {root}/bin\n{versions}"
-
-
 def wsl_packages_script() -> str:
     """Install only the missing declared guest packages; report what it installed."""
     packages = " ".join(shlex.quote(package) for package in WSL_GUEST_PACKAGES)
