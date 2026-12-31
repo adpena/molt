@@ -122,6 +122,7 @@ def _dispatch_entrypoint_command(
 
         return write_build_toolchain(
             outputs=args.output,
+            build_profile=args.build_profile,
             stdlib_profile=args.stdlib_profile,
             capabilities=args.capabilities,
             main_stub=args.main_stub,

@@ -999,6 +999,12 @@ def _build_entrypoint_parser() -> argparse.ArgumentParser:
         required=True,
         help=argparse.SUPPRESS,
     )
+    toolchain_parser.add_argument(
+        "--build-profile",
+        choices=_BUILD_PROFILE_CHOICES,
+        default="dev",
+        help=argparse.SUPPRESS,
+    )
     # One for each --output, in the same order, or none at all.
     toolchain_parser.add_argument(
         "--capabilities", action="append", default=None, help=argparse.SUPPRESS

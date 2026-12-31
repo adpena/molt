@@ -12,7 +12,9 @@ use serde::de::value::{Error as NameError, StrDeserializer};
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
-use super::{BuildRefusal, BuildRequest, Entry, Inputs, Project, StdlibProfile, TargetPython};
+use super::{
+    BuildProfile, BuildRefusal, BuildRequest, Entry, Inputs, Project, StdlibProfile, TargetPython,
+};
 
 /// The request and its project's config as one.
 pub(super) struct Settings<'a> {
@@ -22,6 +24,8 @@ pub(super) struct Settings<'a> {
     /// The physical directory of the project.
     pub(super) project: Option<PathBuf>,
     pub(super) lib_paths: Vec<PathBuf>,
+    /// None: the receipt's.
+    pub(super) build_profile: Option<BuildProfile>,
     /// None leaves the choice to the toolchain receipt.
     pub(super) stdlib_profile: Option<StdlibProfile>,
 }
@@ -66,6 +70,8 @@ enum Key {
     LibPaths,
     PythonVersion,
     StdlibProfile,
+    Profile,
+    BuildProfile,
     Target,
     Emit,
     // The caller's.
@@ -85,8 +91,6 @@ enum Key {
     DiagnosticsVerbosity,
     BuildDiagnosticsVerbosity,
     // The toolchain's.
-    Profile,
-    BuildProfile,
     Capabilities,
     Trusted,
     Sysroot,
@@ -126,6 +130,7 @@ struct Build {
     lib_paths: Option<Vec<PathBuf>>,
     python_version: Option<String>,
     stdlib_profile: Option<StdlibProfile>,
+    build_profile: Option<BuildProfile>,
 }
 
 /// One file while it is read, with the causes that it gives.
@@ -150,6 +155,7 @@ impl<'a> Settings<'a> {
             project: project(request, inputs),
             lib_paths: request.lib_paths.clone(),
             stdlib_profile: request.stdlib_profile,
+            build_profile: request.build_profile,
         };
         if let (Some(name), None) = (&request.python_version, settings.python) {
             inputs.refusals.push(BuildRefusal::Python(name.clone()));
@@ -203,6 +209,7 @@ impl<'a> Settings<'a> {
                 .lib_paths
                 .extend(build.lib_paths.into_iter().flatten());
             settings.stdlib_profile = settings.stdlib_profile.or(build.stdlib_profile);
+            settings.build_profile = settings.build_profile.or(build.build_profile);
         }
         if let Some(python) = settings.python
             && python.upstream.is_none()
@@ -334,6 +341,7 @@ impl Reader<'_> {
             }
             Key::PythonVersion => store(&mut build.python_version, parse(value)),
             Key::StdlibProfile => store(&mut build.stdlib_profile, parse(value)),
+            Key::Profile | Key::BuildProfile => store(&mut build.build_profile, parse(value)),
             Key::Target => only(value, "native"),
             Key::Emit => only(value, "bin"),
             Key::Output
@@ -351,12 +359,9 @@ impl Reader<'_> {
             | Key::BuildDiagnosticsFile
             | Key::DiagnosticsVerbosity
             | Key::BuildDiagnosticsVerbosity => Err(ConfigCause::Caller),
-            Key::Profile
-            | Key::BuildProfile
-            | Key::Capabilities
-            | Key::Trusted
-            | Key::Sysroot
-            | Key::SysrootPath => Err(ConfigCause::Toolchain),
+            Key::Capabilities | Key::Trusted | Key::Sysroot | Key::SysrootPath => {
+                Err(ConfigCause::Toolchain)
+            }
             Key::IncludeModules
             | Key::EmitIr
             | Key::Linked
