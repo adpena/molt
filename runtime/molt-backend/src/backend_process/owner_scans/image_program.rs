@@ -1192,8 +1192,8 @@ impl Report {
         !self.refusals.is_empty() && self.refusals.iter().all(|cause| cause.fault().is_none())
     }
 
-    fn ended(&mut self, stage: Stage, solved: Option<Solved>) {
-        self.memory.push(ended(&mut self.progress, stage, solved));
+    fn ended(&mut self, stage: Stage, detail: Option<Detail>) {
+        self.memory.push(ended(&mut self.progress, stage, detail));
     }
 
     fn reject(&mut self, refusals: Vec<Refusal>) -> io::Error {
@@ -1241,7 +1241,7 @@ impl Report {
 pub(in crate::backend_process) fn ended(
     before: &mut Option<Instant>,
     stage: Stage,
-    solved: Option<Solved>,
+    detail: Option<Detail>,
 ) -> Memory {
     let kib = |bytes: Option<u64>| bytes.unwrap_or_default() / 1024;
     let memory = Memory {
@@ -1255,7 +1255,7 @@ pub(in crate::backend_process) fn ended(
         Progress::Ended {
             seconds: seconds.as_secs_f64(),
             memory: &memory,
-            solved,
+            detail,
         }
         .write();
     }
@@ -1308,7 +1308,7 @@ enum Progress<'a> {
         #[serde(flatten)]
         memory: &'a Memory,
         #[serde(flatten)]
-        solved: Option<Solved>,
+        detail: Option<Detail>,
     },
     /// The counts of a solve that runs. `settled` comes once for each fixed
     /// point, before the check of its results.
@@ -1337,6 +1337,36 @@ enum Progress<'a> {
     },
     /// The search changed under the solve, so this round starts from nothing.
     Restarted { round: usize },
+}
+
+/// What a stage tells of itself, beside its time and memory.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(in crate::backend_process) enum Detail {
+    Solved(Solved),
+    Emitted(Emitted),
+}
+
+/// Where the publish stage spent its time.
+#[derive(Serialize)]
+pub(in crate::backend_process) struct Emitted {
+    functions: usize,
+    function_pass_seconds: f64,
+    module_pass_seconds: f64,
+    final_tir_seconds: f64,
+    machine_code_seconds: f64,
+}
+
+impl From<molt_backend::EmitPhases> for Emitted {
+    fn from(phases: molt_backend::EmitPhases) -> Self {
+        Self {
+            functions: phases.functions,
+            function_pass_seconds: phases.function_passes.as_secs_f64(),
+            module_pass_seconds: phases.module_passes.as_secs_f64(),
+            final_tir_seconds: phases.final_tir.as_secs_f64(),
+            machine_code_seconds: phases.machine_code.as_secs_f64(),
+        }
+    }
 }
 
 /// What one solve counted for its own report.
@@ -1517,6 +1547,7 @@ fn publish(
         }
         None => {}
     }
+    let mut emitted = None;
     let started = Instant::now();
     if let Some(path) = &output.object {
         let file = stage(path)?.into_temp_path();
@@ -1539,6 +1570,7 @@ fn publish(
         report.late_tir = Some(crate::backend_process::origin::LateTirOrigin(
             artifact.late_tir,
         ));
+        emitted = artifact.phases.map(|phases| Detail::Emitted(phases.into()));
         report.object = Some(artifact.output);
         staged.push((file, path));
     }
@@ -1554,7 +1586,7 @@ fn publish(
     }
     report.reached = Reached::Published;
     report.publish_us = micros(started.elapsed());
-    report.ended(Stage::Publish, None);
+    report.ended(Stage::Publish, emitted);
     Ok(())
 }
 
@@ -1696,7 +1728,7 @@ pub(in crate::backend_process) fn compile_request(
                     load_seconds: solver.report().load.as_secs_f64(),
                     check_seconds: solver.report().check.as_secs_f64(),
                 };
-                report.ended(Stage::Bind, Some(solved));
+                report.ended(Stage::Bind, Some(Detail::Solved(solved)));
                 let started = Instant::now();
                 let image = solver.seal_providers(sites).map_err(|refusal| {
                     Refusal::Unsealed(Unsealed::new(refusal, &mut sources, &starts))

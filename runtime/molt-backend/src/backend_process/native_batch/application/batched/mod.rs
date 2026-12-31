@@ -125,5 +125,6 @@ pub(crate) fn compile_batched_native_application_archive_to_path(
         codegen: crate::backend_process::origin::CodegenOrigin::NativeWorkers { workers },
         output,
         late_tir,
+        phases: None,
     })
 }

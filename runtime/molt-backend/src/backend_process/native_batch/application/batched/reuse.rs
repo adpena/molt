@@ -145,6 +145,7 @@ impl ApplicationPlanRecord {
             },
             output,
             late_tir,
+            phases: None,
         }))
     }
 

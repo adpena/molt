@@ -164,6 +164,7 @@ impl EmissionOrigin {
             output,
             codegen,
             late_tir,
+            phases: _,
         } = artifact;
         Self {
             schema: "molt.backend-emission-origin.v2".into(),
@@ -233,6 +234,8 @@ pub(crate) struct EmittedArtifact {
     pub(crate) output: ContentIdentity,
     pub(crate) codegen: CodegenOrigin,
     pub(crate) late_tir: molt_backend::tir::pipeline_cache::LateTirFacts,
+    /// Of an object that this process made from the whole program.
+    pub(crate) phases: Option<molt_backend::EmitPhases>,
 }
 
 impl EmittedArtifact {
@@ -252,6 +255,7 @@ impl EmittedArtifact {
             late_tir: obj_output
                 .late_tir
                 .expect("a whole-application compile reports its late TIR"),
+            phases: obj_output.phases,
         })
     }
 
@@ -264,6 +268,7 @@ impl EmittedArtifact {
                 digest: [0; 32],
                 passes_fired: Default::default(),
             },
+            phases: None,
         }
     }
 }

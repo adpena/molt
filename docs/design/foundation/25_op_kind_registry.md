@@ -1703,8 +1703,8 @@ the image that `molt-backend --build` makes, on native only. Summaries from
 before 2026-12-31 judged the Python front end's document. Do not compare them.
 
 * Route with `--tir-reference --tir-scope final --json-output before.json`.
-  Execute the accepted module at FinalizeDrops. Compare stdout, stderr
-  and exit against both CPython and the compiled guest. Report a TIR
+  Execute the TIR that the compiler made the object from. Compare stdout,
+  stderr and exit against both CPython and the compiled guest. Report a TIR
   difference, disagreement below matching TIR, or a common wrong answer.
   That last class includes shared runtime and stdlib faults. It cannot
   locate the defect uniquely. Missing executions remain unresolved.

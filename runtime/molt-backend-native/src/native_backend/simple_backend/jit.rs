@@ -324,6 +324,7 @@ impl SimpleBackend {
                 app_callable_manifest: callables,
                 final_functions,
                 late_tir: None,
+                phases: None,
             },
             timing,
             start,
@@ -358,6 +359,7 @@ impl SimpleBackend {
             emit_resolver_here,
             app_callable_manifest,
             late_tir: _,
+            phases: _,
         } = program;
         let functions = final_functions;
         let table = molt_ir::FunctionTable::of(&functions.ir().functions);

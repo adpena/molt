@@ -159,10 +159,14 @@ primitive's scope. Whole-compiler verification remains open.
 ### Judging a sealed compiler image
 
 Give the Unix [boxed interpreter](../../../../runtime/molt-runtime/src/tir_reference.rs)
-the exact file from the producer. The first field of a replay request is
-`{"rows": path}`, the complete addressed image. Never translate a program
-through JSON to judge it. A missing body, trailing bytes or a format mismatch
-refuses that observation. The next request in the stream must still run.
+the exact file from the producer. The first field of a replay request is the
+subject. `{"final": {"path": path, "digest": digest}}` is the TIR that the
+object is made from, with `late_tir.digest` of the build reply. The judge
+computes the digest again from the file, runs no pass, and decodes and verifies
+a body when the program first enters it. `{"source": path}` is the document
+before TIR, and the program runs after each pass. Never translate a program
+through JSON to judge it. A missing body, trailing bytes, another digest or a
+format mismatch refuses that observation. The next request in the stream must still run.
 The row of a program has the seconds that the judge used in each phase, the
 number of functions and the steps of the execution (`effort`). The judge also
 names each phase when it begins.
@@ -171,8 +175,10 @@ that did not end. The worker then starts a new judge for its next program. A jud
 stops the admission of programs.
 
 `tests/molt_diff.py --tir-reference` builds each program with
-one call of `molt-backend --build`. The call writes the rows that the judge
-reads and links the guest that runs, both from one document. No Python stage
+one call of `molt-backend --build`. The call writes the TIR that the judge
+reads and links the guest that runs. The final TIR is the one that the object
+of the guest is made from. The gates build with a `dev` compiler, whose debug
+assertions check the pass contracts on each program. No Python stage
 lowers a program, and no other compiler builds the guest. This mode is native
 only.
 
@@ -196,8 +202,8 @@ Replay inputs carry the program name in `argv0` and optional trailing
 arguments in `args`, an ordered array of strings. Supply the same operands
 to CPython and the linked program. Each observation replaces the whole
 argument vector, including empty arguments. Omitting `args` resets it to
-the program name alone. Final replay owns one set of local bodies. Only
-pass-by-pass inspection needs a separate view of the other functions.
+the program name alone. Only pass-by-pass inspection runs the
+passes in the judge.
 
 For a three-way comparison, supply both the pinned CPython observation
 and the guest's exit code and raw streams to final replay. Require a positive

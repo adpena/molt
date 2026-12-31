@@ -83,6 +83,20 @@ pub struct CompileOutput {
     /// The terminal TIR these bytes were emitted from, also on a store hit;
     /// `None` for a worker's terminal object.
     pub late_tir: Option<crate::tir::pipeline_cache::LateTirFacts>,
+    /// `None` for a worker's terminal object.
+    pub phases: Option<EmitPhases>,
+}
+
+/// Where the time from an admitted program to its object goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EmitPhases {
+    /// The local functions that enter the passes.
+    pub functions: usize,
+    pub function_passes: std::time::Duration,
+    pub module_passes: std::time::Duration,
+    /// The digest of the final program, and its file if one was asked for.
+    pub final_tir: std::time::Duration,
+    pub machine_code: std::time::Duration,
 }
 
 #[cfg(feature = "native-backend")]

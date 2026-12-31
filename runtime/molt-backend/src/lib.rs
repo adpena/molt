@@ -38,7 +38,7 @@ pub use crate::passes::{
 pub use molt_backend_native::llvm_backend;
 #[cfg(feature = "native-backend")]
 pub use molt_backend_native::{
-    CodegenTarget, CompileOutput, NativeApplicationError, NativeBackendModuleContext,
+    CodegenTarget, CompileOutput, EmitPhases, NativeApplicationError, NativeBackendModuleContext,
     NativePreparedSource, NativeProgramScope, NativeSourceFunction, NativeTerminalArchive,
     NativeTerminalObject, PreparedJitApplication, SimpleBackend, TerminalObjectRow,
     prepare_native_application_ir,

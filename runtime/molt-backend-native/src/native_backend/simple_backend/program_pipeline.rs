@@ -50,6 +50,7 @@ impl SimpleBackend {
         sources: NativeSourceInputs<'_>,
         backend: NativeCodegenBackend,
         owns_cell_layout: bool,
+        phases: &mut crate::EmitPhases,
         mark: &mut impl FnMut(&str, usize),
     ) -> (NativeFinalFunctions, molt_tir::tir::PassSet, String) {
         use crate::tir::pipeline_cache::{
@@ -93,6 +94,8 @@ impl SimpleBackend {
             progress_prefix: Some(progress),
             resource_plan: tir_optimization_resource_plan(&self.environment),
         };
+        phases.functions = ir.functions.iter().filter(|row| !row.is_extern).count();
+        let started = std::time::Instant::now();
         let run = if application_archive {
             run_cached_addressed_native_archive_tir_pipeline(
                 &ir.functions,
@@ -125,6 +128,7 @@ impl SimpleBackend {
                     .is_some()
             })
         });
+        phases.function_passes = started.elapsed();
         mark("cached TIR pipeline", ir.functions.len());
 
         // Source partitioning is complete before the lift. Both native
@@ -141,6 +145,7 @@ impl SimpleBackend {
         };
         mark("retire source operations", ir.functions.len());
         let signatures = molt_ir::linkage_abi::document_signatures(&ir.functions);
+        let started = std::time::Instant::now();
         let typed = run_owned_module_pipeline_from_cached_tir(
             &ir.functions,
             &mut cached,
@@ -157,6 +162,7 @@ impl SimpleBackend {
                 cell_registry: self.mutable_cell_layout(owns_cell_layout),
             },
         );
+        phases.module_passes = started.elapsed();
         mark("module pipeline", ir.functions.len());
         typed.append_clone_rows(&mut ir.functions);
         let mut finalized = NativeFinalFunctions::from_final_tir_with_archive_bodies(
@@ -359,6 +365,7 @@ impl SimpleBackend {
         if use_llvm && !self.skip_shared_stdlib_partition {
             externalize_shared_stdlib_partition(&self.environment, ir, &module_registry_roots)?;
         }
+        let mut phases = crate::EmitPhases::default();
         let (mut final_functions, passes_fired, target_contract) = self.prepare_final_tir(
             ir,
             NativeSourceInputs {
@@ -368,6 +375,7 @@ impl SimpleBackend {
             },
             backend,
             owns_cell_layout,
+            &mut phases,
             &mut mark,
         );
         if !use_llvm && self.program_scope == NativeProgramScope::WholeProgram {
@@ -383,6 +391,7 @@ impl SimpleBackend {
             );
         }
         mark("manifest and partition", 0);
+        let started = std::time::Instant::now();
         let mut sink = self.final_program.take();
         let digest = final_functions
             .write_final_program(
@@ -394,6 +403,7 @@ impl SimpleBackend {
                 sink.as_mut().map(|file| file as &mut dyn std::io::Write),
             )
             .map_err(crate::NativeApplicationError::FinalProgram)?;
+        phases.final_tir = started.elapsed();
         let late_tir = Some(crate::tir::pipeline_cache::LateTirFacts {
             digest,
             passes_fired,
@@ -409,6 +419,7 @@ impl SimpleBackend {
             app_callable_manifest,
             final_functions,
             late_tir,
+            phases: Some(phases),
         })
     }
 }

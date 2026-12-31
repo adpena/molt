@@ -314,6 +314,14 @@ impl SimpleBackend {
         #[cfg(not(feature = "llvm"))]
         let _ = backend;
         let late_tir = program.late_tir;
+        let started = std::time::Instant::now();
+        let phases = program.phases;
+        let phases = || {
+            phases.map(|phases| crate::EmitPhases {
+                machine_code: started.elapsed(),
+                ..phases
+            })
+        };
         //  LLVM backend dispatch
         // When MOLT_BACKEND=llvm and the llvm feature is compiled in, route
         // through the LLVM backend instead of Cranelift.  Each function is
@@ -482,6 +490,7 @@ impl SimpleBackend {
                     bytes,
                     reused_object_key: Some(key),
                     late_tir,
+                    phases: phases(),
                 };
             }
             if let Some(start) = cache_start
@@ -535,6 +544,7 @@ impl SimpleBackend {
                 bytes,
                 reused_object_key: None,
                 late_tir,
+                phases: phases(),
             };
         }
         let (func_count, total_ops) = self
@@ -559,6 +569,7 @@ impl SimpleBackend {
             bytes,
             reused_object_key: None,
             late_tir,
+            phases: phases(),
         }
     }
 
@@ -662,6 +673,7 @@ impl SimpleBackend {
             app_callable_manifest,
             final_functions,
             late_tir: _,
+            phases: _,
         } = program;
         let table = &molt_ir::FunctionTable::of(&final_functions.ir().functions);
         let (declarations, linkage) = self.declare_final_functions(&final_functions, table);
@@ -868,6 +880,7 @@ pub(in crate::native_backend::simple_backend) struct NativeCodegenProgram {
     /// `None` for a worker's terminal object: the archive owner that
     /// partitioned the program reports its facts.
     pub(super) late_tir: Option<crate::tir::pipeline_cache::LateTirFacts>,
+    pub(super) phases: Option<crate::EmitPhases>,
 }
 
 /// `MOLT_BACKEND_TIMING` admission, shared by every code owner.

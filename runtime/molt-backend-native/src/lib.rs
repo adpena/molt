@@ -82,9 +82,9 @@ pub use crate::native_backend::{
 };
 #[cfg(feature = "native-backend")]
 pub use crate::native_backend::{
-    CompileOutput, NativeBackendModuleContext, NativePreparedSource, NativeProgramScope,
-    NativeSourceFunction, NativeTerminalArchive, NativeTerminalObject, PreparedJitApplication,
-    SimpleBackend, TerminalObjectRow,
+    CompileOutput, EmitPhases, NativeBackendModuleContext, NativePreparedSource,
+    NativeProgramScope, NativeSourceFunction, NativeTerminalArchive, NativeTerminalObject,
+    PreparedJitApplication, SimpleBackend, TerminalObjectRow,
 };
 pub use crate::passes::{
     apply_profile_order, compute_app_callable_manifest, compute_app_callable_manifest_checked,
