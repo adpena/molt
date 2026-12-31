@@ -591,11 +591,12 @@ struct Row {
 }
 
 /// What the program carries of one source file, so that a traceback shows its
-/// lines with no grant to read files.
+/// lines with no grant to read files. A module of the toolchain reports a path
+/// of no file, so it has none.
 #[derive(Clone, Copy)]
-struct SourceFile {
-    sha256: [u8; 32],
-    text_is_bytes: bool,
+pub(super) struct SourceFile {
+    pub(super) sha256: [u8; 32],
+    pub(super) text_is_bytes: bool,
 }
 
 /// The symbol of a module's initializer and the prefix of the symbols of
@@ -620,7 +621,8 @@ struct Unit<'a> {
     source: &'a ProgramSource,
     /// Of the bytes of the source.
     sha256: &'a [u8; 32],
-    text_is_bytes: bool,
+    /// The file that the code of the module reports.
+    file: Option<SourceFile>,
     stdlib: bool,
     /// CPython implements the module in C. Its spec and its attributes are
     /// those of a built-in module.
@@ -762,10 +764,7 @@ fn source_row(unit: &Unit<'_>, globals: Vec<String>, symbol: Option<String>) -> 
         },
         origin: unit.filename.to_owned(),
         portions: Vec::new(),
-        file: (!unit.stdlib).then(|| SourceFile {
-            sha256: *unit.sha256,
-            text_is_bytes: unit.text_is_bytes,
-        }),
+        file: unit.file,
     }
 }
 
@@ -931,7 +930,7 @@ fn plan<'a>(
                     stdlib,
                     pinned_classes,
                     sha256,
-                    text_is_bytes,
+                    file,
                 }),
                 Some(source),
             ) if image.source_id(module) == Some(id) && provided == found => {
@@ -942,7 +941,7 @@ fn plan<'a>(
                         found,
                         source,
                         sha256,
-                        text_is_bytes,
+                        file,
                         filename,
                         is_package,
                         stdlib,
@@ -2352,7 +2351,7 @@ mod tests {
                 stdlib: false,
                 pinned_classes: &self.pinned_classes,
                 sha256: &[0; 32],
-                text_is_bytes: true,
+                file: None,
             })
         }
 
