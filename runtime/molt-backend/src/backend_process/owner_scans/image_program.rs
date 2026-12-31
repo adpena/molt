@@ -217,8 +217,14 @@ enum Refusal {
     EntryModule(EntryGap),
     /// The first file is no program: its syntax, or a construct with no code.
     EntrySource(Box<wire::ProgramRefusedSource>),
-    /// The parser rejects these sources, and no diagnosis of them is known.
-    Undiagnosed(Vec<wire::ProgramUndiagnosedSource>),
+    /// As `EntrySource`, but only the compiler's own parser says so. Its text
+    /// is not that of CPython.
+    Undiagnosed(Box<wire::ProgramRefusedSource>),
+    /// An imported module does not parse, or has a construct with no code. The
+    /// registry has no row that can raise its error.
+    Source(Box<wire::ProgramRefusedSource>),
+    /// The compiler does not read a source of its own library.
+    PinnedSource(Box<wire::ProgramRefusedSource>),
     /// The program imports its first file by the name of the search. CPython
     /// runs that body again as a second module; no row here is that module.
     EntryImported(String),
@@ -365,6 +371,9 @@ impl Refusal {
                 ProviderGap::Internal(rule) => Some(format!("{module}: {rule}")),
                 ProviderGap::NativeSupport | ProviderGap::NoSource | ProviderGap::Search(_) => None,
             },
+            Self::PinnedSource(source) => {
+                Some(format!("the compiler does not read {}", source.path))
+            }
             Self::Unsealed(Unsealed::MissingStartup(module)) | Self::Startup(module) => {
                 Some(format!("the SDK has no source of {module}"))
             }
@@ -378,6 +387,7 @@ impl Refusal {
             | Self::EntryModule(_)
             | Self::EntrySource(_)
             | Self::Undiagnosed(_)
+            | Self::Source(_)
             | Self::EntryImported(_)
             | Self::Path(_)
             | Self::Lowering { .. }
@@ -427,12 +437,7 @@ impl ExecutionSources<'_> {
     /// earlier answer is wrong, so the solve starts again with this search.
     fn superseded(&self) -> bool {
         let mut names = self.unadmitted.keys();
-        names.any(|name| {
-            matches!(
-                self.search.provider(name),
-                Some(ImageProvider::Source { .. })
-            )
-        })
+        names.any(|name| !matches!(self.search.provider(name), Some(ImageProvider::Unadmitted)))
     }
 
     /// One refusal for each package that the request can admit.
@@ -750,6 +755,11 @@ fn plan<'a>(
         let name = name.to_string();
         match search.provider(&name) {
             Some(ImageProvider::Extension) => Refusal::CompiledExtension(name),
+            Some(ImageProvider::Invalid { source, stdlib }) => match source {
+                Ok(source) if stdlib => Refusal::PinnedSource(source),
+                Ok(source) => Refusal::Source(source),
+                Err(path) => Refusal::Path(path.display().to_string()),
+            },
             _ => Refusal::Provider(name),
         }
     }));
@@ -1607,7 +1617,7 @@ pub(in crate::backend_process) fn compile_request(
                 match search.provider(name) {
                     Some(ImageProvider::Source { .. }) => {}
                     // The image lists it as invalid, with its cause.
-                    Some(ImageProvider::Invalid | ImageProvider::Extension) => {}
+                    Some(ImageProvider::Invalid { .. } | ImageProvider::Extension) => {}
                     _ => refusals.push(Refusal::Startup((*name).to_owned())),
                 }
             }
@@ -1650,11 +1660,21 @@ pub(in crate::backend_process) fn compile_request(
     let outcome = match outcome {
         Admission::Held(outcome) => outcome,
         Admission::NoEntry(gap) => Err(report.reject(vec![Refusal::EntryModule(gap)])),
-        Admission::Rejected(source) => Err(report.reject(vec![Refusal::EntrySource(source)])),
-        Admission::NeedsAssessment(sources) => {
-            Err(report.reject(vec![Refusal::Undiagnosed(sources)]))
+        Admission::Rejected(source) => {
+            use wire::SyntaxRefusalKind::{ModuleScopeNonlocal, Parse, SymbolTable};
+            let own = source.codegen_refusal.as_ref().is_some_and(|refusal| {
+                matches!(refusal.kind, Parse | SymbolTable | ModuleScopeNonlocal)
+            });
+            let cause = if own {
+                Refusal::Undiagnosed(source)
+            } else {
+                Refusal::EntrySource(source)
+            };
+            Err(report.reject(vec![cause]))
         }
-        Admission::Providers(_) => return Err(invalid("an image requires a source entry")),
+        Admission::NeedsAssessment(_) | Admission::Providers(_) => {
+            return Err(invalid("an image requires a source entry"));
+        }
     };
     Ok(Attempt { report, outcome })
 }
