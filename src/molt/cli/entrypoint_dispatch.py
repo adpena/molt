@@ -124,8 +124,12 @@ def _dispatch_entrypoint_command(
             outputs=args.output,
             build_profile=args.build_profile,
             stdlib_profile=args.stdlib_profile,
-            capabilities=args.capabilities,
-            main_stub=args.main_stub,
+            capabilities=(
+                args.capabilities
+                if args.capability_input is None
+                else [args.capability_input]
+            ),
+            main_stub=args.main_stub if args.capability_input is None else None,
             recording=vars(args).get("recording"),
         )
 

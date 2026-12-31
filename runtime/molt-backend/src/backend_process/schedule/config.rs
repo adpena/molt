@@ -8,12 +8,14 @@
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 
+use molt_build_record::writer::path_text;
 use serde::de::value::{Error as NameError, StrDeserializer};
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
 use super::{
-    BuildProfile, BuildRefusal, BuildRequest, Entry, Inputs, Project, StdlibProfile, TargetPython,
+    BuildProfile, BuildRefusal, BuildRequest, Capabilities, Entry, Inputs, Project, StdlibProfile,
+    TargetPython,
 };
 
 /// The request and its project's config as one.
@@ -28,10 +30,16 @@ pub(super) struct Settings<'a> {
     pub(super) build_profile: Option<BuildProfile>,
     /// None leaves the choice to the toolchain receipt.
     pub(super) stdlib_profile: Option<StdlibProfile>,
+    /// The program's file, from `out_dir` or else from the project.
+    pub(super) output: Option<PathBuf>,
+    pub(super) out_dir: Option<PathBuf>,
+    /// None: those of the toolchain step.
+    pub(super) capabilities: Option<Capabilities>,
 }
 
 #[derive(Serialize)]
 pub(super) struct ConfigRefusal {
+    #[serde(serialize_with = "path_text")]
     file: PathBuf,
     key: Option<String>,
     cause: ConfigCause,
@@ -74,10 +82,9 @@ enum Key {
     BuildProfile,
     Target,
     Emit,
-    // The caller's.
     Output,
     OutDir,
-    LinkedOutput,
+    // The caller's.
     Cache,
     CacheDir,
     CacheReport,
@@ -90,13 +97,14 @@ enum Key {
     BuildDiagnosticsFile,
     DiagnosticsVerbosity,
     BuildDiagnosticsVerbosity,
-    // The toolchain's.
     Capabilities,
+    // The toolchain's.
     Trusted,
     Sysroot,
     SysrootPath,
     // No code reads these yet.
     IncludeModules,
+    LinkedOutput,
     EmitIr,
     Linked,
     RequireLinked,
@@ -131,6 +139,9 @@ struct Build {
     python_version: Option<String>,
     stdlib_profile: Option<StdlibProfile>,
     build_profile: Option<BuildProfile>,
+    output: Option<PathBuf>,
+    out_dir: Option<PathBuf>,
+    capabilities: Option<Capabilities>,
 }
 
 /// One file while it is read, with the causes that it gives.
@@ -156,6 +167,10 @@ impl<'a> Settings<'a> {
             lib_paths: request.lib_paths.clone(),
             stdlib_profile: request.stdlib_profile,
             build_profile: request.build_profile,
+            output: None,
+            out_dir: None,
+            capabilities: (request.capabilities.as_ref())
+                .map(|text| Capabilities::named(text, &request.cwd, inputs)),
         };
         if let (Some(name), None) = (&request.python_version, settings.python) {
             inputs.refusals.push(BuildRefusal::Python(name.clone()));
@@ -210,6 +225,9 @@ impl<'a> Settings<'a> {
                 .extend(build.lib_paths.into_iter().flatten());
             settings.stdlib_profile = settings.stdlib_profile.or(build.stdlib_profile);
             settings.build_profile = settings.build_profile.or(build.build_profile);
+            settings.output = build.output;
+            settings.out_dir = build.out_dir;
+            settings.capabilities = settings.capabilities.or(build.capabilities);
         }
         if let Some(python) = settings.python
             && python.upstream.is_none()
@@ -296,10 +314,29 @@ impl Reader<'_> {
         for (name, value) in self.section(molt, "build").into_iter().flatten() {
             self.setting(&mut build, project, name, value);
         }
-        for name in unassigned(molt) {
+        // Those of each command. The build's own win over them.
+        let common = "capabilities";
+        if let Some(value) = molt.get(common) {
+            match self.capabilities(project, value) {
+                Some(held) => build.capabilities = build.capabilities.or(Some(held)),
+                None => self.refuse(common, ConfigCause::Value),
+            }
+        }
+        for name in unassigned(molt).filter(|name| *name != common) {
             self.refuse(name, ConfigCause::Unread);
         }
         build
+    }
+
+    /// The step of the runtime reads the names. Here is only the form.
+    fn capabilities(&mut self, project: &Path, value: &Value) -> Option<Capabilities> {
+        match value {
+            Value::String(text) => Some(Capabilities::named(text, project, self.inputs)),
+            Value::Array(_) | Value::Table(_) => {
+                serde_json::to_string(value).ok().map(Capabilities)
+            }
+            _ => None,
+        }
     }
 
     /// `molt.toml` had the build keys in `[build]`, in `[tool.molt.build]`, or
@@ -344,10 +381,9 @@ impl Reader<'_> {
             Key::Profile | Key::BuildProfile => store(&mut build.build_profile, parse(value)),
             Key::Target => only(value, "native"),
             Key::Emit => only(value, "bin"),
-            Key::Output
-            | Key::OutDir
-            | Key::LinkedOutput
-            | Key::Cache
+            Key::Output => store(&mut build.output, output_path(value)),
+            Key::OutDir => store(&mut build.out_dir, output_path(value).map(from_project)),
+            Key::Cache
             | Key::CacheDir
             | Key::CacheReport
             | Key::RespectPythonpath
@@ -359,10 +395,13 @@ impl Reader<'_> {
             | Key::BuildDiagnosticsFile
             | Key::DiagnosticsVerbosity
             | Key::BuildDiagnosticsVerbosity => Err(ConfigCause::Caller),
-            Key::Capabilities | Key::Trusted | Key::Sysroot | Key::SysrootPath => {
-                Err(ConfigCause::Toolchain)
+            Key::Capabilities => {
+                let capabilities = self.capabilities(project, value);
+                store(&mut build.capabilities, capabilities)
             }
+            Key::Trusted | Key::Sysroot | Key::SysrootPath => Err(ConfigCause::Toolchain),
             Key::IncludeModules
+            | Key::LinkedOutput
             | Key::EmitIr
             | Key::Linked
             | Key::RequireLinked
@@ -390,6 +429,14 @@ fn spelled<'de, T: Deserialize<'de>>(name: &'de str) -> Option<T> {
 
 fn parse<'de, T: Deserialize<'de>>(value: &Value) -> Option<T> {
     value.clone().try_into().ok()
+}
+
+/// No code expands `~`, and a directory of that name is not what it says.
+fn output_path(value: &Value) -> Option<PathBuf> {
+    parse::<PathBuf>(value).filter(|path| {
+        let first = path.components().next();
+        first.is_some_and(|first| !first.as_os_str().as_encoded_bytes().starts_with(b"~"))
+    })
 }
 
 /// The one value of this key that the compiler has code for.

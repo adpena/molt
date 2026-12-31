@@ -241,7 +241,7 @@ where
                 ProviderPathKind::File => Found::File,
                 ProviderPathKind::Directory => Found::Directory,
                 ProviderPathKind::Unlisted => {
-                    reads.refuse(format!("cannot list {}", path.display()));
+                    reads.unreadable(&path, &"it cannot be listed");
                     continue;
                 }
             };

@@ -35,7 +35,7 @@ from molt.capability_manifest import (
     ResolvedRuntimePolicy,
     resolve_runtime_policy_from_env,
 )
-from molt.capability_policy import parse_capability_input
+from molt.capability_policy import CapabilityInput, parse_capability_input
 from molt.cli import backend_compile as _backend_compile
 from molt.cli.build_request import BuildProfile
 from molt.cli.build_inputs import (
@@ -86,15 +86,25 @@ from molt.toolchain_identity import executable_content_identity
 
 _COMMAND = "internal-build-toolchain"
 
+# The status of a step whose capabilities are the cause. The compiler reads it by
+# the same name, and answers with a refusal and not with a fault.
+REFUSED_CAPABILITIES = 3
 
-def _capability_policy(capabilities: str | None) -> ResolvedRuntimePolicy:
-    if not capabilities:
+
+class _CapabilityInputError(ValueError):
+    pass
+
+
+def _capability_policy(capabilities: CapabilityInput | None) -> ResolvedRuntimePolicy:
+    # An empty text is a set that names nothing. An empty list allows nothing.
+    if capabilities is None or capabilities == "":
         return resolve_runtime_policy_from_env(os.environ)
-    # The text names a file only when one exists there.
-    input_report.report_probe(Path(capabilities).absolute())
+    if isinstance(capabilities, str):
+        # The text names a file only when one exists there.
+        input_report.report_probe(Path(capabilities).absolute())
     parsed = parse_capability_input(capabilities)
     if parsed.errors:
-        raise ValueError("invalid capabilities: " + ", ".join(parsed.errors))
+        raise _CapabilityInputError("invalid capabilities: " + ", ".join(parsed.errors))
     tier = os.environ.get("MOLT_CAPABILITY_TIER", DEFAULT_CAPABILITY_TIER)
     return CapabilityManifest().resolve(parsed.policy, tier=tier.strip().casefold())
 
@@ -204,7 +214,7 @@ def write_build_toolchain(
     outputs: Sequence[Path],
     build_profile: BuildProfile,
     stdlib_profile: StdlibProfile,
-    capabilities: Sequence[str] | None,
+    capabilities: Sequence[CapabilityInput] | None,
     main_stub: Path | None,
     recording: CommandRecording | None = None,
 ) -> int:
@@ -250,6 +260,8 @@ def write_build_toolchain(
         pythons = _pythons(stdlib, spec, _target_sys_platform(target))
         least_profiles = _least_profiles(spec)
         rust_cpu, _warning = resolve_rust_cpu_policy(target, os.environ)
+    except _CapabilityInputError as exc:
+        return fail(str(exc), False, REFUSED_CAPABILITIES, command=_COMMAND)
     except (OSError, RuntimeError, ValueError) as exc:
         return fail(str(exc), False, command=_COMMAND)
 

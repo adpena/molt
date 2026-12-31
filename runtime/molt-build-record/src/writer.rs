@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use molt_source_capture::SourceCapture;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize, Serializer};
 
-use super::schema_generated::StatToken;
+use super::schema_generated::{MAX_BUILD_RECORD_BYTES, StatToken};
 
 /// Where a record is, and the request that it answers.
 #[derive(Clone, Debug, Deserialize)]
@@ -21,6 +21,72 @@ use super::schema_generated::StatToken;
 pub struct RecordName {
     pub record_path: PathBuf,
     pub key: [u8; 32],
+}
+
+/// Why a good build has no record. The next equal request builds again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "detail", rename_all = "snake_case")]
+pub enum Unrecorded {
+    /// The input changed while the build used it.
+    Changed(#[serde(serialize_with = "path_text")] PathBuf),
+    /// The host does not say what is at the path.
+    Unreadable {
+        #[serde(serialize_with = "path_text")]
+        path: PathBuf,
+        error: String,
+    },
+    /// The names in the directory changed too short a time before the build.
+    Recent(#[serde(serialize_with = "path_text")] PathBuf),
+    /// The toolchain step wrote no record.
+    Step,
+    /// The record of the toolchain step is gone, or it does not hold together.
+    StepRecord(#[serde(serialize_with = "path_text")] PathBuf),
+    /// Another build published at the place of this product.
+    Product(#[serde(serialize_with = "path_text")] PathBuf),
+    /// The record would be larger than the reader takes.
+    Size,
+    /// The host has no port of the record's checks (HF-1040).
+    Platform,
+    /// The host did not take the file of the record.
+    Write(String),
+}
+
+impl std::fmt::Display for Unrecorded {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Changed(path) => {
+                write!(out, "input changed during the build: {}", path.display())
+            }
+            Self::Unreadable { path, error } => {
+                write!(out, "cannot read {}: {error}", path.display())
+            }
+            Self::Recent(path) => write!(
+                out,
+                "the names in {} changed less than {} s before the build",
+                path.display(),
+                RACY_WINDOW.as_secs()
+            ),
+            Self::Step => write!(out, "the toolchain step has no record"),
+            Self::StepRecord(path) => write!(
+                out,
+                "the record of the toolchain step does not hold: {}",
+                path.display()
+            ),
+            Self::Product(path) => write!(out, "lost product {}", path.display()),
+            Self::Size => write!(
+                out,
+                "the record has more than {MAX_BUILD_RECORD_BYTES} bytes"
+            ),
+            Self::Platform => write!(out, "this host has no check of a record (HF-1040)"),
+            Self::Write(error) => write!(out, "cannot write the record: {error}"),
+        }
+    }
+}
+
+/// A path in a reply. JSON is text, and a path that is not text must not lose
+/// the reply that names it.
+pub fn path_text<S: Serializer>(path: &Path, encoder: S) -> Result<S::Ok, S::Error> {
+    encoder.serialize_str(&path.to_string_lossy())
 }
 
 /// What a lookup of a path gave.
@@ -58,7 +124,7 @@ pub struct Reads {
     lookups: BTreeMap<(PathBuf, bool), Found>,
     steps: Vec<RecordName>,
     /// The first read that no record can hold.
-    refusal: Option<String>,
+    refusal: Option<Unrecorded>,
 }
 
 impl Default for Reads {
@@ -75,8 +141,8 @@ impl Default for Reads {
 }
 
 impl Reads {
-    pub fn refuse(&mut self, cause: impl Into<String>) {
-        self.refusal.get_or_insert_with(|| cause.into());
+    pub fn refuse(&mut self, cause: Unrecorded) {
+        self.refusal.get_or_insert(cause);
     }
 
     pub fn file(&mut self, capture: &SourceCapture) {
@@ -111,12 +177,19 @@ impl Reads {
     pub fn step(&mut self, record: Option<RecordName>) {
         match record {
             Some(record) => self.steps.push(record),
-            None => self.refuse("the toolchain step has no record"),
+            None => self.refuse(Unrecorded::Step),
         }
     }
 
     fn changed(&mut self, path: &Path) {
-        self.refuse(changed(path));
+        self.refuse(Unrecorded::Changed(path.to_owned()));
+    }
+
+    pub fn unreadable(&mut self, path: &Path, error: &dyn std::fmt::Display) {
+        self.refuse(Unrecorded::Unreadable {
+            path: path.to_owned(),
+            error: error.to_string(),
+        });
     }
 
     /// The content of a file. None: there is no file.
@@ -131,7 +204,7 @@ impl Reads {
                 Ok(None)
             }
             Err(error) => {
-                self.refuse(format!("cannot read {}: {error}", path.display()));
+                self.unreadable(path, &error);
                 Err(error)
             }
         }
@@ -149,7 +222,7 @@ impl Reads {
                 Ok(None)
             }
             Err(error) => {
-                self.refuse(format!("cannot look up {}: {error}", path.display()));
+                self.unreadable(path, &error);
                 Err(error)
             }
         }
@@ -165,16 +238,12 @@ impl Reads {
                     self.changed(directory);
                 }
             }
-            None => self.refuse(format!("no generation of {}", directory.display())),
+            None => self.unreadable(directory, &"it has no generation"),
         }
         std::fs::read_dir(directory)?
             .map(|entry| Ok(entry?.file_name()))
             .collect()
     }
-}
-
-fn changed(path: &Path) -> String {
-    format!("input changed during the build: {}", path.display())
 }
 
 /// As the check of a record sees it: `ENOTDIR` is also an absent path.
@@ -231,13 +300,13 @@ impl Reads {
         cwd: &Path,
         products: &[Product],
         report: Option<String>,
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<Vec<u8>, Unrecorded> {
         #[cfg(unix)]
         return encoding::encode(self, key, cwd, products, report);
         #[cfg(not(unix))]
         {
             let _ = (self, key, cwd, products, report);
-            Err("Windows stat and realpath checks are pending (HF-1040)".into())
+            Err(Unrecorded::Platform)
         }
     }
 }
@@ -252,8 +321,8 @@ mod encoding {
     use super::super::reader::{EntryNames, open_record};
     use super::super::realpath::{ProbeMemo, ProbeOutcome, resolved_probe};
     use super::super::schema_generated::{
-        BuildRecord, DirectoryRow, FileRow, FileValidation, ListingRow, MAX_BUILD_RECORD_BYTES,
-        NO_PATH, PathNode, ProbeKind, ProbeRow, ProductRow, SCHEMA_DIGEST,
+        BuildRecord, DirectoryRow, FileRow, FileValidation, ListingRow, NO_PATH, PathNode,
+        ProbeKind, ProbeRow, ProductRow, SCHEMA_DIGEST,
     };
     use super::*;
 
@@ -312,7 +381,7 @@ mod encoding {
         cwd: &Path,
         products: &[Product],
         report: Option<String>,
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<Vec<u8>, Unrecorded> {
         if let Some(cause) = reads.refusal {
             return Err(cause);
         }
@@ -321,7 +390,10 @@ mod encoding {
             rows.step(step)?;
         }
         for (path, read) in &reads.files {
-            let token = read.token.clone().ok_or_else(|| changed(path))?;
+            let token = read
+                .token
+                .clone()
+                .ok_or_else(|| Unrecorded::Changed(path.clone()))?;
             rows.files.push(FileRow {
                 path: rows.paths.intern(path.as_os_str().as_bytes()),
                 validation: if reads.is_settled(&token) {
@@ -336,10 +408,7 @@ mod encoding {
         for (path, token) in &reads.directories {
             // A directory has no digest that can take the token's place.
             if !reads.is_settled(token) {
-                return Err(format!(
-                    "the names in {} changed less than 2 s before the build",
-                    path.display()
-                ));
+                return Err(Unrecorded::Recent(path.clone()));
             }
             let token = token.clone();
             let path = rows.paths.intern(path.as_os_str().as_bytes());
@@ -353,11 +422,11 @@ mod encoding {
                 let path = &product.path;
                 Ok(ProductRow {
                     path: rows.paths.intern(path.as_os_str().as_bytes()),
-                    token: token.ok_or_else(|| format!("lost product {}", path.display()))?,
+                    token: token.ok_or_else(|| Unrecorded::Product(path.clone()))?,
                 })
             })
-            .collect::<Result<Vec<_>, String>>()?;
-        let output = products.first().ok_or("the build has no product")?.clone();
+            .collect::<Result<Vec<_>, Unrecorded>>()?;
+        let output = products.first().expect("a build has a product").clone();
         unique(&mut rows.files, |row| row.path);
         unique(&mut rows.directories, |row| row.path);
         unique(&mut rows.probes, |row| row.path);
@@ -375,17 +444,14 @@ mod encoding {
             probes: rows.probes,
             listings: rows.listings,
             use_stamp: rows.use_stamp,
-            maintained_at_ns: rows
-                .maintained_at_ns
-                .ok_or("the build names no toolchain step")?,
+            maintained_at_ns: rows.maintained_at_ns.ok_or(Unrecorded::Step)?,
             result_json: report,
             late_tir: None,
         };
-        let bytes = rmp_serde::to_vec(&record).map_err(|error| error.to_string())?;
+        let bytes =
+            rmp_serde::to_vec(&record).map_err(|error| Unrecorded::Write(error.to_string()))?;
         if bytes.len() > MAX_BUILD_RECORD_BYTES as usize {
-            return Err(format!(
-                "the record has more than {MAX_BUILD_RECORD_BYTES} bytes"
-            ));
+            return Err(Unrecorded::Size);
         }
         Ok(bytes)
     }
@@ -394,9 +460,10 @@ mod encoding {
         /// Take what a step read. What it published is an input of this build.
         /// Its tokens are from before this build used it, so a change since
         /// then is a miss.
-        fn step(&mut self, step: &RecordName) -> Result<(), String> {
-            let (certificate, _, _) = open_record(&step.record_path, &step.key, None, false)
-                .map_err(|miss| format!("the toolchain step has no record: {:?}", miss.kind))?;
+        fn step(&mut self, step: &RecordName) -> Result<(), Unrecorded> {
+            let broken = || Unrecorded::StepRecord(step.record_path.clone());
+            let (certificate, _, _) =
+                open_record(&step.record_path, &step.key, None, false).map_err(|_| broken())?;
             let record = certificate.record;
             let mut places = Vec::with_capacity(record.paths.len());
             for node in &record.paths {
@@ -406,12 +473,7 @@ mod encoding {
                 };
                 places.push(self.paths.child(parent, &node.name));
             }
-            let place = |path: u32| {
-                places
-                    .get(path as usize)
-                    .copied()
-                    .ok_or("the record of the toolchain step names no path")
-            };
+            let place = |path: u32| places.get(path as usize).copied().ok_or_else(broken);
             for row in record.products {
                 self.files.push(FileRow {
                     path: place(row.path)?,
@@ -455,7 +517,7 @@ mod encoding {
             &mut self,
             lookups: &BTreeMap<(PathBuf, bool), Found>,
             cwd: &Path,
-        ) -> Result<(), String> {
+        ) -> Result<(), Unrecorded> {
             let cwd = cwd.as_os_str().as_bytes();
             let mut memo = ProbeMemo::default();
             let mut names = EntryNames::default();
@@ -465,7 +527,7 @@ mod encoding {
                 let node = &self.paths.nodes[index as usize];
                 let resolved = match resolved_probe(node, bytes, cwd, &mut memo) {
                     ProbeOutcome::Absent => None,
-                    ProbeOutcome::Failed(_) => return Err(changed(path)),
+                    ProbeOutcome::Failed(_) => return Err(Unrecorded::Changed(path.clone())),
                     ProbeOutcome::Resolved { path, file_type } => Some((path.to_vec(), file_type)),
                 };
                 let holds = match (found, &resolved) {
@@ -480,7 +542,7 @@ mod encoding {
                     (_, None) => false,
                 };
                 if !holds {
-                    return Err(changed(path));
+                    return Err(Unrecorded::Changed(path.clone()));
                 }
                 let resolved = resolved.filter(|_| *found != Found::Absent);
                 self.probes.push(match resolved {
