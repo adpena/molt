@@ -165,6 +165,19 @@ def toolchains(
         yield found
 
 
+def _importable(roots: Iterable[Path]) -> set[str]:
+    """The first names that CPython can import from these directories."""
+    names = set()
+    for root in roots:
+        for entry in root.iterdir() if root.is_dir() else ():
+            name = entry.name if entry.is_dir() else entry.name.partition(".")[0]
+            if (entry.is_dir() or entry.suffix in {".py", ".so", ".pyd"}) and (
+                name.isidentifier() and name != "__pycache__"
+            ):
+                names.add(name)
+    return names
+
+
 def _request(
     file_path: str, context: backends.BackendExecutionContext, toolchain: Toolchain
 ) -> dict[str, Any]:
@@ -173,6 +186,12 @@ def _request(
     # The SDK gives the compiler's own `src`. The script's directory is first.
     given = {_REPO_ROOT / "src", script.parent}
     paths = [_REPO_ROOT / path for path in env["PYTHONPATH"].split(os.pathsep) if path]
+    external = [path for path in paths if path not in given]
+    # CPython imports any package on its path, so the image admits each one.
+    packages = _importable(external)
+    packages.update(
+        env.get("MOLT_EXTERNAL_STATIC_PACKAGES", "").replace(",", " ").split()
+    )
     return {
         "toolchain": str(toolchain.receipt),
         "cwd": str(_REPO_ROOT),
@@ -181,10 +200,8 @@ def _request(
         "module_roots": [
             root for root in env.get("MOLT_MODULE_ROOTS", "").split(os.pathsep) if root
         ],
-        "lib_paths": [str(path) for path in paths if path not in given],
-        "external_packages": env.get("MOLT_EXTERNAL_STATIC_PACKAGES", "")
-        .replace(",", " ")
-        .split(),
+        "lib_paths": [str(path) for path in external],
+        "external_packages": sorted(packages),
         "stdlib_profile": context.stdlib_profile or DEFAULT_STDLIB_PROFILE,
     }
 
