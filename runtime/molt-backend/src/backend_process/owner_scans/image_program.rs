@@ -587,14 +587,9 @@ fn lower(unit: &Unit<'_>, target: &Target<'_>) -> Result<BoundModule, Refusal> {
 /// The symbols that own a slot of the program's code table, in the order of
 /// their text. A body names a slot by its symbol and only the whole program
 /// gives it a number.
-fn code_slots(functions: &[FunctionIR], constants: &[OpIR]) -> Result<CodeSlotBindings, Refusal> {
+fn code_slots(functions: &[FunctionIR]) -> Result<CodeSlotBindings, Refusal> {
     let mut owners = BTreeMap::new();
-    let mut installs = constants
-        .iter()
-        .filter(|op| op.kind == molt_ir::OpKind::CodeSlotSet)
-        .count();
     for op in functions.iter().flat_map(|function| &function.ops) {
-        installs += usize::from(op.kind == molt_ir::OpKind::CodeSlotSet);
         if let Some(class) = &op.cold().class_definition {
             owners.insert(class.clone(), 0);
         }
@@ -603,9 +598,6 @@ fn code_slots(functions: &[FunctionIR], constants: &[OpIR]) -> Result<CodeSlotBi
         {
             owners.insert(code.clone(), 0);
         }
-    }
-    if installs > owners.len() {
-        return Err(Refusal::Program("duplicate code slot definitions".into()));
     }
     for (index, slot) in owners.values_mut().enumerate() {
         *slot = index as u64;
@@ -973,7 +965,7 @@ fn program(lowered: Lowered, target: &Target<'_>) -> Result<BackendIrDocument, R
         ..
     } = lowered;
     let entry_symbol = entry_symbol.expect("plan admitted the entry and every source lowered");
-    let slots = code_slots(&bodies, &constants)?;
+    let slots = code_slots(&bodies)?;
     // `-m` names a module. A dotted name has a package, which starts first.
     let package = rows
         .iter()
