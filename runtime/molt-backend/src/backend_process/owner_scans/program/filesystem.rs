@@ -2294,6 +2294,67 @@ pub(in crate::backend_process::owner_scans) enum Admission<T> {
     Providers(Box<wire::ProgramFilesystemResult>),
     Rejected(Box<wire::ProgramRefusedSource>),
     NeedsAssessment(Vec<wire::ProgramUndiagnosedSource>),
+    NoEntry(EntryGap),
+}
+
+/// The entry module that a request names, and the module that stops it: the
+/// entry, or a package above it.
+#[derive(Debug, Eq, PartialEq, serde::Serialize)]
+pub(in crate::backend_process::owner_scans) struct EntryGap {
+    pub(in crate::backend_process::owner_scans) entry: String,
+    pub(in crate::backend_process::owner_scans) module: String,
+    pub(in crate::backend_process::owner_scans) cause: EntryGapCause,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::backend_process::owner_scans) enum EntryGapCause {
+    /// The search finds no source.
+    Absent,
+    /// The source policy of the request does not admit it.
+    Excluded,
+    /// The name is no dotted run of identifiers.
+    Name,
+    /// A package runs by its `__main__` module, and it has none.
+    Package,
+}
+
+impl EntryGap {
+    fn new(entry: impl ToString, module: impl ToString, cause: EntryGapCause) -> Self {
+        Self {
+            entry: entry.to_string(),
+            module: module.to_string(),
+            cause,
+        }
+    }
+
+    fn unprovided(entry: &ModuleName, package: &str, answer: SourceAdmission) -> Self {
+        let cause = match answer {
+            SourceAdmission::PolicyExcluded => EntryGapCause::Excluded,
+            _ => EntryGapCause::Absent,
+        };
+        Self::new(entry, package, cause)
+    }
+}
+
+impl std::fmt::Display for EntryGap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { entry, module, .. } = self;
+        match self.cause {
+            EntryGapCause::Absent if entry == module => {
+                write!(f, "Entry module not found: {entry}")
+            }
+            EntryGapCause::Absent => write!(f, "Entry module {entry} has no provider for {module}"),
+            EntryGapCause::Excluded => {
+                write!(
+                    f,
+                    "Entry module {entry} is excluded by the source policy: {module}"
+                )
+            }
+            EntryGapCause::Name => write!(f, "invalid filesystem module name: {entry}"),
+            EntryGapCause::Package => write!(f, "No module named {entry}.__main__"),
+        }
+    }
 }
 
 impl OwnerSession {
@@ -2844,6 +2905,7 @@ pub(super) enum DiscoveryError {
         diagnostic: Arc<SourceDiagnostic>,
         capture: Arc<SourceCapture>,
     },
+    NoEntry(EntryGap),
 }
 
 impl From<String> for DiscoveryError {
@@ -2862,6 +2924,7 @@ impl std::fmt::Display for DiscoveryError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Input(message) => f.write_str(message),
+            Self::NoEntry(gap) => gap.fmt(f),
             Self::RejectedEntry {
                 name,
                 filename,
@@ -3196,10 +3259,9 @@ where
                             ));
                         }
                         SourceAdmission::ObservedAbsent | SourceAdmission::PolicyExcluded => {
-                            return Err(format!(
-                                "Entry module {request} has no provider for {parent}"
-                            )
-                            .into());
+                            return Err(DiscoveryError::NoEntry(EntryGap::unprovided(
+                                &request, parent, answer,
+                            )));
                         }
                         _ => parents.push((parent.to_owned(), answer)),
                     }
@@ -3207,7 +3269,10 @@ where
                 let admitted = search
                     .module_entry(&request)
                     .map_err(|error| error.to_string())?
-                    .ok_or_else(|| format!("Entry module not found: {request}"))?;
+                    .ok_or_else(|| {
+                        let cause = EntryGapCause::Absent;
+                        DiscoveryError::NoEntry(EntryGap::new(&request, &request, cause))
+                    })?;
                 let name = admitted.name.as_str();
                 if name != request.as_str() {
                     let parent = request.as_str();
@@ -3230,19 +3295,19 @@ where
                             ));
                         }
                         SourceAdmission::ObservedAbsent | SourceAdmission::PolicyExcluded => {
-                            return Err(format!(
-                                "Entry module {name} has no provider for {parent}"
-                            )
-                            .into());
+                            return Err(DiscoveryError::NoEntry(EntryGap::unprovided(
+                                &request, parent, answer,
+                            )));
                         }
                         _ => parents.push((parent.to_owned(), answer)),
                     }
                 }
                 let Some(binding) = source_policy(name, &admitted.file, admitted.is_package)?
                 else {
-                    return Err(
-                        format!("Entry module {request} is excluded by the source policy").into(),
-                    );
+                    let cause = EntryGapCause::Excluded;
+                    return Err(DiscoveryError::NoEntry(EntryGap::new(
+                        &request, name, cause,
+                    )));
                 };
                 let source = SelectedSource {
                     name: name.to_owned(),

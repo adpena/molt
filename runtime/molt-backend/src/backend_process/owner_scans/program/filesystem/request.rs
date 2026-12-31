@@ -232,6 +232,15 @@ impl OwnerSession {
                 },
             )));
         }
+        if let Some(row) = input.selectors.iter().find(|row| {
+            row.kind == wire::ProgramEntrySelectorKind::Module
+                && ModuleName::new(&row.value).is_none()
+        }) {
+            let cause = EntryGapCause::Name;
+            return Ok(Admission::NoEntry(EntryGap::new(
+                &row.value, &row.value, cause,
+            )));
+        }
         let selectors = input
             .selectors
             .iter()
@@ -375,6 +384,7 @@ impl OwnerSession {
                 return Ok(Admission::NeedsAssessment(undiagnosed));
             }
             Err(DiscoveryError::Input(message)) => return Err(message),
+            Err(DiscoveryError::NoEntry(gap)) => return Ok(Admission::NoEntry(gap)),
         };
         Ok(match graph {
             Some(sources) => self.hold_graph(
@@ -442,6 +452,7 @@ impl OwnerSession {
             Admission::Providers(selection) => (*selection, None),
             Admission::Rejected(entry) => diagnostic(Some(*entry), Vec::new()),
             Admission::NeedsAssessment(rows) => diagnostic(None, rows),
+            Admission::NoEntry(gap) => return Err(gap.to_string()),
         };
         Ok(wire::ProgramRevisionResponse {
             revision: request.revision,

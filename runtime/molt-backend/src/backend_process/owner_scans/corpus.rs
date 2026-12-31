@@ -332,6 +332,7 @@ impl Compiler<'_> {
         let plan = match answer {
             Admission::Held(plan) => plan,
             Admission::Providers(_) => return Err("expected a file or module entry".into()),
+            Admission::NoEntry(gap) => return Err(gap.to_string()),
             Admission::Rejected(entry) => {
                 self.shared.clear();
                 program.diagnostics.push(Diagnostic::Rejected(entry));
