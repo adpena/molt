@@ -109,6 +109,34 @@ pub trait Sources {
         Access::Specific(usage)
     }
     fn load(&mut self, name: &str, usage: Use) -> Load;
+    /// A solve that has not ended tells its counts. Observation only.
+    fn pulse(&mut self, _: &Pulse) {}
+}
+
+/// What a solve has counted at one moment.
+#[derive(Clone, Copy, Debug)]
+pub struct Pulse {
+    /// The fixed point is reached. Only the check of the results is left.
+    pub settled: bool,
+    pub steps: usize,
+    /// Set words offered to a join.
+    pub words: u64,
+    /// Objects given to a constraint.
+    pub fed: u64,
+    pub cycle_visits: usize,
+    pub cycles: usize,
+    pub values: usize,
+    pub objects: usize,
+    pub cells: usize,
+    /// Objects that unseen code holds.
+    pub held: usize,
+    /// Copy, load, store and call edges.
+    pub edges: [usize; 4],
+    pub queued: usize,
+    pub missed: usize,
+    pub set_bytes: usize,
+    pub edge_bytes: usize,
+    pub watcher_bytes: usize,
 }
 
 /// The search can coalesce equivalent requests before any I/O.
@@ -937,6 +965,8 @@ pub struct Report {
     pub open_natives: Vec<String>,
     pub solve: Duration,
     pub load: Duration,
+    /// The part of `solve` that checks the results after a fixed point.
+    pub check: Duration,
     /// Estimated logical payload capacity for the principal tables, excluding allocator and hash index overhead.
     pub bytes: usize,
     pub values: usize,
@@ -1203,6 +1233,8 @@ pub struct Solver<'a> {
     members: Vec<u32>,
     edge_counts: [usize; 4],
     end: Option<Instant>,
+    /// The work at which the sources get the next counts.
+    next_pulse: u64,
     /// The region whose operation runs now.
     now: u32,
     comparisons: Vec<Comparison>,
@@ -1482,6 +1514,7 @@ impl<'a> Solver<'a> {
             members: Vec::new(),
             edge_counts: [0; 4],
             end: None,
+            next_pulse: 0,
             now: NONE,
             comparisons: Vec::new(),
             cell_class: IntMap::default(),
@@ -1723,7 +1756,32 @@ impl<'a> Solver<'a> {
             }
             self.deliver(watchers, &delta);
         }
+        self.pulse(true);
+        let start = Instant::now();
         self.check_results();
+        self.report.check += start.elapsed();
+    }
+
+    fn pulse(&mut self, settled: bool) {
+        let pulse = Pulse {
+            settled,
+            steps: self.report.steps,
+            words: self.sets.words_joined,
+            fed: self.fed,
+            cycle_visits: self.report.cycle_visits,
+            cycles: self.report.cycles,
+            values: self.parent.len(),
+            objects: self.kind.len(),
+            cells: self.cells.len(),
+            held: self.sets.len(self.root(self.held_values)),
+            edges: self.edge_counts,
+            queued: self.queue.len() + self.escapes.len(),
+            missed: self.missed.len(),
+            set_bytes: self.sets.bytes(),
+            edge_bytes: self.edges.bytes(),
+            watcher_bytes: self.constraints.bytes() + self.links.bytes(),
+        };
+        self.sources.pulse(&pulse);
     }
 
     fn cost(&self) -> u64 {
@@ -1750,6 +1808,11 @@ impl<'a> Solver<'a> {
     }
 
     fn late(&mut self) -> bool {
+        let work = self.cost() + self.report.cycle_visits as u64;
+        if work >= self.next_pulse {
+            self.next_pulse = work + (1 << 26);
+            self.pulse(false);
+        }
         if self.end.is_some_and(|end| Instant::now() >= end) {
             self.report.unfinished = true;
         }

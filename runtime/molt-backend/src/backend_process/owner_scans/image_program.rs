@@ -42,8 +42,8 @@ use molt_discovery::flow::solve::image::{
     Image, ImageRefusal, ImportCause, ImportSites, ProvidersOnly, RootRefusal,
 };
 use molt_discovery::flow::solve::{
-    Access, Bottom, ImportEntries, Load, NativeMember, ResultKind, SolveOptions, Solver, SourceId,
-    Sources, Use,
+    Access, Bottom, ImportEntries, Load, NativeMember, Pulse, ResultKind, SolveOptions, Solver,
+    SourceId, Sources, Use,
 };
 use molt_discovery::pinned_class::PinnedClass;
 use molt_discovery::{NodeId, TargetMinor};
@@ -428,6 +428,8 @@ struct ExecutionSources<'a> {
     gap: Option<ProviderGap>,
     /// Each module that the search did not admit, and its first request.
     unadmitted: BTreeMap<String, Use>,
+    /// The start of this solve, if the request asked for progress.
+    progress: Option<Instant>,
 }
 
 impl ExecutionSources<'_> {
@@ -478,6 +480,36 @@ impl Sources for ExecutionSources<'_> {
             self.unadmitted.entry(name.to_owned()).or_insert(usage);
         }
         answer
+    }
+
+    fn pulse(&mut self, pulse: &Pulse) {
+        if let Some(started) = self.progress {
+            let kib = |bytes: usize| bytes / 1024;
+            let [copy_edges, load_edges, store_edges, call_edges] = pulse.edges;
+            Progress::Solving {
+                seconds: started.elapsed().as_secs_f64(),
+                settled: pulse.settled,
+                steps: pulse.steps,
+                words: pulse.words,
+                fed: pulse.fed,
+                cycle_visits: pulse.cycle_visits,
+                cycles: pulse.cycles,
+                values: pulse.values,
+                objects: pulse.objects,
+                cells: pulse.cells,
+                held: pulse.held,
+                copy_edges,
+                load_edges,
+                store_edges,
+                call_edges,
+                queued: pulse.queued,
+                missed: pulse.missed,
+                set_kib: kib(pulse.set_bytes),
+                edge_kib: kib(pulse.edge_bytes),
+                watcher_kib: kib(pulse.watcher_bytes),
+            }
+            .write();
+        }
     }
 }
 
@@ -1279,6 +1311,31 @@ enum Progress<'a> {
         #[serde(flatten)]
         solved: Option<Solved>,
     },
+    /// The counts of a solve that runs. `settled` comes once for each fixed
+    /// point, before the check of its results.
+    Solving {
+        /// The time since this solve started.
+        seconds: f64,
+        settled: bool,
+        steps: usize,
+        words: u64,
+        fed: u64,
+        cycle_visits: usize,
+        cycles: usize,
+        values: usize,
+        objects: usize,
+        cells: usize,
+        held: usize,
+        copy_edges: usize,
+        load_edges: usize,
+        store_edges: usize,
+        call_edges: usize,
+        queued: usize,
+        missed: usize,
+        set_kib: usize,
+        edge_kib: usize,
+        watcher_kib: usize,
+    },
     /// The search changed under the solve, so this round starts from nothing.
     Restarted { round: usize },
 }
@@ -1291,6 +1348,8 @@ pub(in crate::backend_process) struct Solved {
     steps: usize,
     /// The part that reads, parses and builds the extents of the sources.
     load_seconds: f64,
+    /// The part that checks the results after the fixed point.
+    check_seconds: f64,
 }
 
 impl Progress<'_> {
@@ -1605,6 +1664,7 @@ pub(in crate::backend_process) fn compile_request(
                     entry,
                     gap: None,
                     unadmitted: BTreeMap::new(),
+                    progress: report.progress.map(|_| started),
                 };
                 let mut solver =
                     Solver::new(&mut sources, &startup.members, SolveOptions::default());
@@ -1622,6 +1682,7 @@ pub(in crate::backend_process) fn compile_request(
                     modules: solver.report().modules.len(),
                     steps: solver.report().steps,
                     load_seconds: solver.report().load.as_secs_f64(),
+                    check_seconds: solver.report().check.as_secs_f64(),
                 };
                 report.ended(Stage::Bind, Some(solved));
                 let started = Instant::now();
@@ -1904,6 +1965,7 @@ mod tests {
             entry: "app",
             gap: None,
             unadmitted: BTreeMap::new(),
+            progress: None,
         };
         let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
         solver.solve(&[MAIN.to_owned()]);
