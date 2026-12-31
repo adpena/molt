@@ -35,8 +35,8 @@ use molt_source_capture::SourceCapture;
 use crate::backend_process::stdlib_members_generated::{Member, inventory};
 use crate::backend_process::syntax_facts::CapturedSource;
 use diagnostic::refused_row;
-use diagnostic::{parser_refusal, unlocated_refusal};
 pub(super) use diagnostic::{SourceDiagnostic, SyntaxDiagnostic, SyntaxErrorArgs, SyntaxErrorKind};
+use diagnostic::{parser_refusal, unlocated_refusal};
 use text_bodies::ProgramTextSources;
 
 use super::{
