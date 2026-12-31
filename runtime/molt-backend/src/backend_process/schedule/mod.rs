@@ -166,10 +166,6 @@ enum Source {
     AutoStdlibProfile,
     ProjectConfig,
     ProjectEnvironment,
-    VendorRoots,
-    ModuleRoots,
-    LibPaths,
-    ExternalPackages,
 }
 
 impl BuildReply {

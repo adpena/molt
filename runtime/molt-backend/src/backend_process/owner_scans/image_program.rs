@@ -98,6 +98,8 @@ enum Refusal {
     /// The search has no answer for a module of the image, or its answer is
     /// for another source.
     Provider(String),
+    /// The module is a compiled extension that no manifest qualifies.
+    CompiledExtension(String),
     /// An import needs a concrete target, anchor or export the solve cannot name.
     UnlistableImport(Unlistable),
     /// The entry is no module of the image, or it has no body.
@@ -451,13 +453,15 @@ fn plan<'a>(
     c_modules: &[String],
     mut refusals: Vec<Refusal>,
 ) -> Plan<'a> {
-    // The registry has no row that can replay a syntax diagnostic.
-    refusals.extend(
-        image
-            .invalid()
-            .iter()
-            .map(|name| Refusal::Provider(name.to_string())),
-    );
+    // The registry has no row that can replay a syntax diagnostic. An invalid
+    // module for which the search has no source is a compiled extension.
+    refusals.extend(image.invalid().iter().map(|name| {
+        let name = name.to_string();
+        match search.provider(&name) {
+            Some(ImageProvider::ObservedAbsent) => Refusal::CompiledExtension(name),
+            _ => Refusal::Provider(name),
+        }
+    }));
     let mut sources = Vec::with_capacity(image.modules().count());
     let mut namespaces = Vec::new();
     let mut saw_entry = false;
