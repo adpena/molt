@@ -2,8 +2,8 @@
 //!
 //! `[tool.molt.build]` of `pyproject.toml` is the one source. A field that the
 //! request names wins over it. Directories add up, the request's first. A key
-//! that nothing here reads is a refusal: the build never ignores what it was
-//! told. So a build key in `molt.toml` is refused with its home.
+//! that this build cannot obey is a refusal that says who decides it: the build
+//! never ignores what it was told. So a build key in `molt.toml` is refused with its home.
 
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
@@ -37,8 +37,14 @@ pub(super) struct ConfigRefusal {
 #[serde(rename_all = "snake_case")]
 enum ConfigCause {
     Syntax(String),
-    /// No part of this build reads the key.
+    /// No part of Molt reads the key.
     Unread,
+    /// The caller of the compiler decides this, from the arguments of its user.
+    Caller,
+    /// The step that writes the toolchain receipt decides this.
+    Toolchain,
+    /// The compiler has no code for this value yet.
+    Unwired,
     /// The value is not one that the key can have.
     Value,
     /// The table answers one question twice.
@@ -60,6 +66,40 @@ enum Key {
     LibPaths,
     PythonVersion,
     StdlibProfile,
+    Target,
+    Emit,
+    // The caller's.
+    Output,
+    OutDir,
+    LinkedOutput,
+    Cache,
+    CacheDir,
+    CacheReport,
+    RespectPythonpath,
+    Deterministic,
+    DeterministicWarn,
+    Diagnostics,
+    BuildDiagnostics,
+    DiagnosticsFile,
+    BuildDiagnosticsFile,
+    DiagnosticsVerbosity,
+    BuildDiagnosticsVerbosity,
+    // The toolchain's.
+    Profile,
+    BuildProfile,
+    Capabilities,
+    Trusted,
+    Sysroot,
+    SysrootPath,
+    // No code reads these yet.
+    IncludeModules,
+    EmitIr,
+    Linked,
+    RequireLinked,
+    PgoProfile,
+    RuntimeFeedback,
+    TypeHints,
+    TypeFacts,
 }
 
 /// The tables of Molt's config. Each one is of a command, and this build reads
@@ -294,6 +334,37 @@ impl Reader<'_> {
             }
             Key::PythonVersion => store(&mut build.python_version, parse(value)),
             Key::StdlibProfile => store(&mut build.stdlib_profile, parse(value)),
+            Key::Target => only(value, "native"),
+            Key::Emit => only(value, "bin"),
+            Key::Output
+            | Key::OutDir
+            | Key::LinkedOutput
+            | Key::Cache
+            | Key::CacheDir
+            | Key::CacheReport
+            | Key::RespectPythonpath
+            | Key::Deterministic
+            | Key::DeterministicWarn
+            | Key::Diagnostics
+            | Key::BuildDiagnostics
+            | Key::DiagnosticsFile
+            | Key::BuildDiagnosticsFile
+            | Key::DiagnosticsVerbosity
+            | Key::BuildDiagnosticsVerbosity => Err(ConfigCause::Caller),
+            Key::Profile
+            | Key::BuildProfile
+            | Key::Capabilities
+            | Key::Trusted
+            | Key::Sysroot
+            | Key::SysrootPath => Err(ConfigCause::Toolchain),
+            Key::IncludeModules
+            | Key::EmitIr
+            | Key::Linked
+            | Key::RequireLinked
+            | Key::PgoProfile
+            | Key::RuntimeFeedback
+            | Key::TypeHints
+            | Key::TypeFacts => Err(ConfigCause::Unwired),
         };
         if let Err(cause) = stored {
             self.refuse(name, cause);
@@ -314,6 +385,15 @@ fn spelled<'de, T: Deserialize<'de>>(name: &'de str) -> Option<T> {
 
 fn parse<'de, T: Deserialize<'de>>(value: &Value) -> Option<T> {
     value.clone().try_into().ok()
+}
+
+/// The one value of this key that the compiler has code for.
+fn only(value: &Value, wired: &str) -> Result<(), ConfigCause> {
+    match value.as_str() {
+        Some(name) if name == wired => Ok(()),
+        Some(_) => Err(ConfigCause::Unwired),
+        None => Err(ConfigCause::Value),
+    }
 }
 
 fn store<T>(place: &mut Option<T>, value: Option<T>) -> Result<(), ConfigCause> {
