@@ -403,11 +403,9 @@ def run_from_pinned_controller(args: argparse.Namespace, argv: list[str]) -> int
         # Never use a custody witness as the source of the trusted driver.
         if retirement_successor(branch) is not None:
             branch = "main"
-    git.fetch(args.remote, branch)
-    tip = drv.require_git_object_id(
-        git.rev_parse(f"{args.remote}/{branch}"), label="controller commit"
+    controller = pinned_controller(
+        repo, common_dir, git.fetch_commit(args.remote, branch)
     )
-    controller = pinned_controller(repo, common_dir, tip)
     return run_controller(controller, argv, repo=repo)
 
 

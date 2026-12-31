@@ -79,7 +79,6 @@ fn failed_archive_retains_verified_constituents_and_retry_compiles_only_the_miss
         "artifact_kind": "archive",
         "cache_key": "program",
         "target_triple": null,
-        "cache_variant": "test-profile",
         "compiler_fingerprint": "test-compiler",
     })
     .to_string();

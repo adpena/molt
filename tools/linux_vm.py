@@ -1043,6 +1043,21 @@ class _Process:
     files: list[_OpenFile] = field(default_factory=list)
 
 
+def lock_holders(lock: Path) -> str:
+    """Observe only the contended lock. The kernel decides admission."""
+    try:
+        result = LocalHost(os.environ).run(
+            ["lsof", "-nP", "-Fpc", str(lock)], timeout=5
+        )
+        names = [
+            f"{process.command} pid {process.pid}"
+            for process in _lsof_processes(result.stdout)
+        ]
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        return f"{lock} (holder observation failed: {exc})"
+    return ", ".join(names) or f"{lock} (holder no longer visible)"
+
+
 def _lsof_processes(text: str) -> list[_Process]:
     processes: list[_Process] = []
     current: _OpenFile | None = None

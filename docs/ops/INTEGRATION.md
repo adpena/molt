@@ -732,8 +732,9 @@ next-key` cannot hand out a key twice. `land` refuses a ledger lane with
 stop editing it until the request closes. Its canonical lane record, exact
 worktree and tip must match. The runner automatically retires the managed lane
 through `lane retire` after publication. A publishing `land --fast` requires
-a nonempty `--subject` and checks the command arguments before waiting for
-the main writer lease. `land --fast` ends the managed lane
+a nonempty `--subject` and checks the command arguments first. Its try runs
+beside other landings and it takes the main writer lease to publish
+([Parallel tries](../design/landing_queue.md#parallel-tries)). `land --fast` ends the managed lane
 it publishes the same way (`molt_dev_lanes.retire_landed_lane`, bound to the
 landed tip and enrolled worktree, so a commit after the landing keeps the lane
 and the warning names `lane retire`). Ordinary branches and detached

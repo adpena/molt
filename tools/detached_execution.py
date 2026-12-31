@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, TextIO
 from collections.abc import Generator, Mapping, Sequence
 
 if TYPE_CHECKING:
+    from molt.lease_cgroup import GateCgroup
     from tools.controller_source import Controller
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -74,8 +75,10 @@ def _exec_wait_rc(
     log_file: TextIO | None = None,
     *,
     pass_fds: tuple[int, ...] = (),
+    memory_cgroup: GateCgroup | None = None,
 ) -> int:
-    """Run ``command`` in the detached supervisor and return shell-style status."""
+    """Run ``command`` in the detached supervisor and return shell-style status.
+    Its whole tree runs inside ``memory_cgroup``, if any."""
     if not command:
         _write_exec_message("detached-run: empty command\n", log_file)
         return 127
@@ -94,6 +97,7 @@ def _exec_wait_rc(
             command,
             env=env,
             pass_fds=pass_fds,
+            preexec_fn=None if memory_cgroup is None else memory_cgroup.enter,
             creationflags=(
                 _windows_owned_child_creationflags() if os.name == "nt" else 0
             ),

@@ -1893,6 +1893,14 @@ owner = "tests/molt_diff.py"
 summary = "Explicit CPython interpreter the differential harness uses as the reference side when a --python-version target is given, and the first candidate baseline interpreter for the Rust correctness tests; it must report the exact release the version names (a dotted patch, or the target's pinned release). tools/verified_subset.py sets it to its own interpreter, and when unset the harness resolves that exact release itself."
 
 [[variable]]
+name = "MOLT_DIFF_RERUN_WITHIN_S"
+audience = "internal"
+kind = "float"
+default = ""
+owner = "tools/compat/diff_results.py"
+summary = "Set only by the presubmit differential gate (tools/molt_dev_gates.py) to its own deadline in seconds from the start of the harness, or inf where it has none. A program whose output differed from CPython at more than one job then runs once more, at one job, if that run fits before the deadline; unset, no program runs again."
+
+[[variable]]
 name = "MOLT_DIFF_RESULTS_JSONL"
 audience = "internal"
 kind = "path"
@@ -2482,6 +2490,15 @@ kind = "path"
 default = ""
 owner = "tools/throughput_env.sh"
 summary = "tools/molt_shell_env.sh exports it from molt_init_shell_context as the repo root in the selected Python's path form (cygpath or wslpath host form when that Python uses Windows paths); tools/throughput_env.sh and tools/witness_cycle.sh read it as their ROOT."
+
+[[variable]]
+name = "MOLT_HOST_SHARED_JOBS"
+audience = "internal"
+kind = "int"
+output_neutral = true
+default = ""
+owner = "src/molt/host_capacity.py"
+summary = "The number of jobs a harness runs at once inside one memory slice and on one set of CPUs: the landing executor sets it for a comparison that shares its batch with pytest gates, and tests/molt_diff.py sets it for each compiler it starts: its admitted jobs times the inherited value. molt.host_capacity divides the bounded memory and the CPU count by it to size frontend workers, Cargo jobs and backend threads. It never lowers a guard's kill limit, which stays MOLT_HOST_MEMORY_SLICE_BYTES. Unset means one job."
 
 [[variable]]
 name = "MOLT_HOST_WORK_SLOT_HELD"

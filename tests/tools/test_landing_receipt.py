@@ -18,6 +18,7 @@ import pytest
 import tools.install_git_hooks as ig
 from tests.process_guard_common import run_guarded_test_process
 from tools import landing_receipt as lr
+from tools.molt_dev_try_run import TryRunClock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PRE_PUSH = next(h for h in ig.HOOKS if h.name == "pre-push" and not h.retired)
@@ -186,14 +187,54 @@ def test_a_commit_the_receipt_does_not_list_is_refused(pushed) -> None:
     result = _git(repo, "push", "origin", "HEAD:refs/heads/main", check=False)
     assert result.returncode != 0
     assert "does not list this commit" in result.stderr
-    lr.add_commit(
-        repo / ".git",
-        tree=_out(repo, "rev-parse", "HEAD^{tree}"),
-        base=base,
-        commit=_out(repo, "rev-parse", "HEAD"),
+    receipt = lr.read_receipt(
+        repo / ".git", tree=_out(repo, "rev-parse", "HEAD^{tree}"), base=base
     )
-    _git(repo, "push", "-q", "origin", "HEAD:refs/heads/main")
+    assert receipt is not None
+    with lr.publication(repo / ".git", receipt, commit=_out(repo, "rev-parse", "HEAD")):
+        _git(repo, "push", "-q", "origin", "HEAD:refs/heads/main")
     assert _remote_main(remote) == _out(repo, "rev-parse", "HEAD")
+
+
+def test_a_landing_of_the_same_tree_waits_for_a_publication_to_end(
+    pushed: tuple[Path, Path, str],
+) -> None:
+    """Equal trees on one base share a receipt path. Another landing's write
+    between the publisher's receipt and its push made the hook refuse it."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from molt.custody_layout import landing_receipt_lock
+
+    repo, _, base = pushed
+    common = repo / ".git"
+    published = _out(repo, "rev-parse", "HEAD")
+    tree = _out(repo, "rev-parse", "HEAD^{tree}")
+    other = _out(repo, "commit-tree", tree, "-p", base, "-m", "the same tree")
+    path = _receipt(repo, base=base, commit=other)
+    receipt = json.loads(path.read_bytes())
+    update = [f"HEAD {published} refs/heads/main {base}"]
+    assert lr.push_refusals(update, cwd=repo)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        with lr.publication(common, receipt, commit=published):
+            writes = [
+                pool.submit(_receipt, repo, base=base, commit=other),
+                pool.submit(lr.withdraw, common, tree=tree, base=base),
+            ]
+            with pytest.raises(TimeoutError):
+                writes[0].result(timeout=0.5)
+            assert not writes[1].done()
+            # A push that hangs stops no landing of another tree.
+            another = next(
+                name
+                for name in (digit * 40 for digit in "0123456789abcdef")
+                if landing_receipt_lock(common, tree=name, base=base)
+                != landing_receipt_lock(common, tree=tree, base=base)
+            )
+            free = pool.submit(lr.write_receipt, common, {**receipt, "tree": another})
+            assert free.result(timeout=60).is_file()
+            assert not lr.push_refusals(update, cwd=repo)
+        for write in writes:
+            write.result(timeout=60)
 
 
 def test_other_refs_and_tags_pass_and_a_mixed_push_is_refused(pushed) -> None:
@@ -540,6 +581,12 @@ def test_compiler_approval_is_one_exact_change_with_a_closed_pair(
     prior_record["comparison_refusal"] = reason
     lr.write_receipt(common, prior_record)
     decision.forced["prior_receipt_sha256"] = proof()
+    # A later try can end in its wait, fail, or refuse again on this merge.
+    # None of them replaces the refusal that waits for the owner.
+    for later in ({}, {"comparison_refusal": reason}):
+        ended = {k: v for k, v in prior_record.items() if k != "comparison_refusal"}
+        lr.write_receipt(common, {**ended, "failures": ["later try"], **later})
+        assert proof() == decision.forced["prior_receipt_sha256"]
     receipt = lr.build_receipt(
         mode="fast",
         base=base,
@@ -568,16 +615,22 @@ def test_compiler_approval_is_one_exact_change_with_a_closed_pair(
     lr.write_receipt(common, receipt)
     _git(repo, "commit", "--allow-empty", "-qm", "landing")
     published = _out(repo, "rev-parse", "HEAD")
-    lr.add_commit(common, tree=tree, base=base, commit=published)
+    with lr.publication(common, receipt, commit=published):
+        pass
     update = [f"HEAD {published} refs/heads/main {base}"]
     assert not lr.push_refusals(update, cwd=repo)
     edited = json.loads(path.read_bytes())
     edited["forced"]["source"] = initial
     path.write_text(json.dumps(edited), encoding="utf-8")
     assert lr.push_refusals(update, cwd=repo)
-    lr.write_receipt(common, receipt)
-    lr.add_commit(common, tree=tree, base=base, commit=published)
-    lr.write_receipt(common, {**prior_record, "failures": ["different refusal"]})
+    with lr.publication(common, receipt, commit=published):
+        pass
+    lr.receipt_path(common, tree=tree, base=base).with_suffix(
+        ".refusal.json"
+    ).write_text(
+        json.dumps({**prior_record, "failures": ["different refusal"]}),
+        encoding="utf-8",
+    )
     assert lr.push_refusals(update, cwd=repo)
 
 
@@ -639,6 +692,7 @@ def test_each_split_gate_requires_its_own_replay_host(
             PrecheckBudget(seconds=60),
             tuple(runs),
             toolchain_root=tmp_path,
+            clock=TryRunClock("try", 60),
         )
         return verdicts.compare_selection(
             git,
@@ -652,7 +706,7 @@ def test_each_split_gate_requires_its_own_replay_host(
             outputs=outputs,
             incomplete=False,
             advanced=lambda: False,
-            remaining_seconds=60,
+            clock=TryRunClock("comparison", 60),
             parallel_base=(prior,),
         )
 
@@ -674,10 +728,11 @@ def test_each_split_gate_requires_its_own_replay_host(
 def test_a_base_replay_carries_what_its_candidate_settled(tmp_path: Path) -> None:
     """Land71's base replayed 936 tests its candidate had passed: 245 s of 569 s.
 
-    The replay carries the nodes the candidate settled and its collection
-    decides from them whether it has to run. These are the nodes that must
-    not settle, and the proof that a settled list changes no run.
+    The replay carries the nodes the candidate settled, and its collection
+    decides from them which nodes run. These are the nodes that must not settle.
     """
+    from dataclasses import replace
+
     from tools import landing_verdicts as verdicts
     from tools.molt_dev_policy import FailureKind, SelectedGate
 
@@ -708,17 +763,29 @@ def test_a_base_replay_carries_what_its_candidate_settled(tmp_path: Path) -> Non
     green = units("green", [], [a, b, red], (skipped,))
     settled = verdicts.settled_nodes(green, gate, red={red})
     assert settled == {a, b}
-    # The base must collect exactly what the candidate reported, skips and
-    # red tests too. A file the change adds does not exist on the base.
+    # The base compares its collection with all that the candidate reported,
+    # skips and red tests too. A file the change adds does not exist on the base.
     known = verdicts.reported_nodes(green, gate)
     assert known == {a, b, red, skipped}
     assert not verdicts.reported_nodes(green, gate, added={"tests/test_x.py"})
-    # A failed gate needs the base's own failures, observed in a whole run.
-    assert not verdicts.settled_nodes(units("failing", [(b, None)], [a]), gate)
+    # A failed test stays open on the base. The passes beside it settle, and
+    # the report names it: one that the base does not collect hides nothing.
+    failing = units("failing", [(b, None)], [a])
+    assert verdicts.settled_nodes(failing, gate) == {a}
+    assert verdicts.reported_nodes(failing, gate) == {a, b}
+    # A failure that names no test leaves the whole gate to the base.
+    (stopped,) = failing
+    unnamed = replace(
+        stopped,
+        failures=frozenset(
+            replace(failure, kind=FailureKind.GATE) for failure in stopped.failures
+        ),
+    )
+    assert not verdicts.settled_nodes([unnamed], gate)
 
     (part,) = verdicts._base_parts(gate, tmp_path, 4, settled=settled, known=known)
     (whole,) = verdicts._base_parts(gate, tmp_path, 4)
-    # The lists travel with the replay and are no part of what it runs.
+    # The lists travel with the replay and are no part of its identity.
     restored = SelectedGate.from_record(part.record())
     assert restored.settled == (a, b) and restored.known == tuple(sorted(known))
     assert part == whole and part.record() != whole.record()
@@ -737,7 +804,7 @@ def test_a_base_replay_carries_what_its_candidate_settled(tmp_path: Path) -> Non
     # It reports the nodes it collected as not run.
     closed = tmp_path / "closed"
     closed.mkdir()
-    verdicts.record_settled(part, closed, 3, commit)
+    verdicts.record_settled(part, closed, 3, commit, part.known)
     (unit,) = verdicts.recorded_units(closed, commit)
     assert unit.gate == part and not unit.failures and not unit.passed_tests
     assert unit.skipped_tests == known
@@ -747,11 +814,11 @@ def test_a_base_replay_carries_what_its_candidate_settled(tmp_path: Path) -> Non
 def test_a_replay_that_carries_a_settled_list_still_refuses_a_lost_pass(
     pushed: tuple[Path, Path, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The settled list decides whether a base runs, never what its run proves.
+    """The settled list decides what a base runs, never what its run proves.
 
-    A base that ran and passed a test the candidate did not pass must still
-    stop the landing. A base that closed without a run records no failure
-    and no pass, and admits what a base with the same passes admits.
+    A base that passed a test the candidate did not pass, or only skipped,
+    must still stop the landing. A base that closed without a run records no
+    failure and no pass, and admits what a base with the same passes admits.
     """
     from tools import landing_verdicts as verdicts
     from tools.molt_dev import Git
@@ -773,10 +840,14 @@ def test_a_replay_that_carries_a_settled_list_still_refuses_a_lost_pass(
         lambda *_, missing_passes, **__: asked.append(missing_passes) or {},
     )
 
-    def compare(name: str, base_passed: list[str] | None) -> verdicts.Decision:
+    def compare(
+        name: str, base_passed: list[str] | None, skipped: tuple[str, ...] = ()
+    ) -> verdicts.Decision:
         after = tmp_path / name / "after"
         after.mkdir(parents=True)
-        verdicts._write_unit(gate, after, "gate-001", head, FailureKind.TEST, [], [a])
+        verdicts._write_unit(
+            gate, after, "gate-001", head, FailureKind.TEST, [], [a], skipped=skipped
+        )
         reported = list(verdicts.recorded_units(after, head))
         settled = verdicts.settled_nodes(reported, gate)
         (part,) = verdicts._base_parts(
@@ -786,14 +857,21 @@ def test_a_replay_that_carries_a_settled_list_still_refuses_a_lost_pass(
             settled=settled,
             known=verdicts.reported_nodes(reported, gate),
         )
-        assert part.settled == (a,) and part.known == (a,)
+        assert part.settled == (a,) and part.known == (a, *skipped)
         before = tmp_path / name / "before"
         before.mkdir()
         if base_passed is None:
-            verdicts.record_settled(part, before, 1, base)
+            verdicts.record_settled(part, before, 1, base, part.settled)
         else:
             verdicts._write_unit(
-                part, before, "gate-001", base, FailureKind.TEST, [], base_passed
+                part,
+                before,
+                "gate-001",
+                base,
+                FailureKind.TEST,
+                [],
+                base_passed,
+                skipped=sorted({a} - set(base_passed)),
             )
         prior = PrecheckResult(
             (part,),
@@ -801,6 +879,7 @@ def test_a_replay_that_carries_a_settled_list_still_refuses_a_lost_pass(
             PrecheckBudget(seconds=60),
             (GateRun("try-run", before, (part,)),),
             toolchain_root=tmp_path,
+            clock=TryRunClock("try", 60),
         )
         return verdicts.compare_selection(
             git,
@@ -814,7 +893,7 @@ def test_a_replay_that_carries_a_settled_list_still_refuses_a_lost_pass(
             outputs=[(after, None)],
             incomplete=False,
             advanced=lambda: False,
-            remaining_seconds=60,
+            clock=TryRunClock("comparison", 60),
             parallel_base=(prior,),
         )
 
@@ -823,6 +902,10 @@ def test_a_replay_that_carries_a_settled_list_still_refuses_a_lost_pass(
     assert not any(asked)
     lost = compare("lost", [a, b])
     assert lost.outcome is verdicts.Outcome.UNDECIDED and b in lost.detail
+    assert asked[-1] == {b}
+    # The change turned the pass into a skip, and the base ran that test alone.
+    hidden = compare("hidden", [b], (b,))
+    assert hidden.outcome is verdicts.Outcome.UNDECIDED and b in hidden.detail
     assert asked[-1] == {b}
 
 
@@ -872,7 +955,7 @@ def test_a_file_of_an_unanswered_gate_must_keep_its_tests(
             outputs=(),
             incomplete=False,
             advanced=lambda: False,
-            remaining_seconds=60,
+            clock=TryRunClock("comparison", 60),
             unanswered=(
                 SelectedGate(
                     ("python", "-m", "pytest", path), ("python",), try_run=True
@@ -1032,7 +1115,7 @@ def test_a_closed_base_answers_no_lost_pass_of_another_gate(
         gate(kept), repo, 1, settled=frozenset({kept}), known=frozenset({kept})
     )
     (tmp_path / "closed").mkdir()
-    verdicts.record_settled(part, tmp_path / "closed", 1, base)
+    verdicts.record_settled(part, tmp_path / "closed", 1, base, part.known)
     (closed,) = verdicts.recorded_units(tmp_path / "closed", base)
     assert closed.skipped_tests == {kept}
     assert not answers(closed)

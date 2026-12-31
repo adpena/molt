@@ -1601,6 +1601,102 @@ def test_parent_checkout_recovers_only_after_the_last_guard_closes(
     assert git.worktree_paths() == (repo.resolve(),)
 
 
+@pytest.mark.parametrize("state", ["adding", "removing"])
+@pytest.mark.parametrize(
+    "left", ["record", "unnamed", "registration", "no-git-file", "whole"]
+)
+def test_parent_checkout_finishes_what_a_killed_git_left(
+    repo: Path, tmp_path: Path, state: str, left: str
+) -> None:
+    """A kill while Git made or removed a base checkout refused each later
+    comparison in that slot until a person repaired it (2026-12-30)."""
+    from molt.exact_json import write_exact
+    from tools.landing_verdicts import parent_checkout
+    from tools.molt_dev import Git
+    from tools.molt_dev_queue import queue_paths
+
+    git = Git(repo)
+    base = git.head_sha()
+    paths = queue_paths(repo)
+    name = f"{paths.sandbox.name}-base-0"
+    root = paths.sandbox.with_name(name)
+    admin = paths.root.parents[1] / "worktrees" / name
+    if left == "unnamed":
+        admin.mkdir(parents=True)
+    elif left != "record":
+        root.parent.mkdir(parents=True, exist_ok=True)
+        _git(repo, "worktree", "add", "-q", "--detach", str(root), base)
+        if left == "registration":
+            root.rename(tmp_path / "elsewhere")
+        elif left == "no-git-file":
+            (root / ".git").unlink()
+    if left != "record" and state == "adding":
+        (admin / "locked").write_text("initializing", encoding="utf-8")
+    owner = paths.root / f"{name}.json"
+    owner.parent.mkdir(parents=True, exist_ok=True)
+    write_exact(owner, {state: str(root)})
+
+    with parent_checkout(git, base) as recovered:
+        assert recovered == root and Git(root).head_sha() == base
+    assert git.worktree_paths() == (repo.resolve(),)
+    assert not owner.exists() and not root.exists() and not admin.exists()
+
+
+@pytest.mark.host("non_windows", "a child inherits the lock's open file")
+def test_git_holds_the_base_slot_of_a_killed_comparison(
+    repo: Path, tmp_path: Path
+) -> None:
+    """The next holder removes a half-made checkout, so it must not start
+    while the dead comparison's Git still writes there."""
+    import fcntl
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+    from typing import cast
+
+    from molt.file_locks import _FileLockHandle
+    from tools.landing_verdicts import _change_worktrees
+    from tools.molt_dev import Git
+
+    started, finish = tmp_path / "started", tmp_path / "finish"
+    hooks = Path(_git(repo, "rev-parse", "--absolute-git-dir").strip()) / "hooks"
+    hooks.mkdir(exist_ok=True)
+    hook = hooks / "post-checkout"
+    hook.write_text(
+        f"#!/bin/sh\ntouch '{started}'\n"
+        f"while [ ! -e '{finish}' ]; do sleep 0.05; done\n",
+        encoding="utf-8",
+    )
+    hook.chmod(0o755)
+    lock = tmp_path / "slot.lock"
+    held = lock.open("w+b", buffering=0)
+    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    slot = cast(_FileLockHandle, SimpleNamespace(file=held))
+    with ThreadPoolExecutor(max_workers=1) as pool, lock.open("rb") as successor:
+        adding = pool.submit(
+            _change_worktrees,
+            Git(repo),
+            slot,
+            "add",
+            "--detach",
+            "--quiet",
+            str(tmp_path / "base"),
+            "HEAD",
+        )
+        try:
+            deadline = time.monotonic() + 30
+            while not started.exists():
+                assert time.monotonic() < deadline, "Git ran no hook"
+                time.sleep(0.02)
+            held.close()  # What the kernel does for a killed comparison.
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(successor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            finish.touch()
+        adding.result(timeout=30)
+        fcntl.flock(successor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
 def test_a_hung_base_rerun_is_stopped_and_proves_no_main_defect(
     repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

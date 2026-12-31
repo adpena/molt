@@ -414,6 +414,12 @@ def test_prune_releases_a_landed_slot_and_removes_other_worktrees(
         for w in dh._worktrees(main)
         if w.path != main
     ]
+    from tools.molt_dev import landing_checkout_lease
+
+    # A live landing in either checkout keeps it.
+    with landing_checkout_lease(slot), landing_checkout_lease(stray):
+        assert dh.prune(main, rows) == (0, 0)
+        assert {row.path for row in rows} <= {w.path for w in dh._worktrees(main)}
     assert dh.prune(main, rows) == (2, 2)
     remaining = [w for w in dh._worktrees(main) if w.path != main]
     assert len(remaining) == 1 and remaining[0].path == slot and remaining[0].detached

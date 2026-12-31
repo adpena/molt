@@ -21,7 +21,7 @@ from dataclasses import asdict, dataclass, field, fields, replace
 from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Final, assert_never
+from typing import TYPE_CHECKING, Any, Final, assert_never
 
 from tools.proof_plan import CellId, LandingModeName, prerequisite_cell
 
@@ -34,6 +34,7 @@ from tools.driver_errors import EXIT_USAGE, CandidateFailure, DriverError  # noq
 
 if TYPE_CHECKING:
     from tools.cross_run import ExecutionIdentity
+    from molt.lease_cgroup import GateCgroup
     from tools.memory_guard_core.memory_limits import MemoryLease
     from tools.molt_dev import Git
     from tools.test_dependency_graph import (
@@ -147,9 +148,10 @@ PRECHECK_TOOLCHAINS = frozenset({"generators", "git", "python", "rustfmt", "uv"}
 
 @dataclass(frozen=True)
 class PrecheckBudget:
-    """The wall-clock limit of one lane try run, including any allowed retry.
+    """The run-time limit of one lane try run, including any allowed retry.
 
-    The static gates and the repairs before them run outside it. The try run
+    The static gates and the repairs before them run outside it, and so does
+    the wait for a busy host (``TryRunClock``). The try run
     stops at the limit: its running gates are cancelled through
     their guards and later gates never start. `land` names every gate the
     limit refused; the queue's batch still runs each of them.
@@ -222,12 +224,12 @@ class SelectedGate:
     # Only paired replays carry a grant. It is part of their cache key.
     pytest_grant: PytestGrant | None = None
     # Only a base replay carries these: the nodes its candidate gate passed,
-    # sorted. They decide whether the replay has to run, never what it runs,
-    # so they are no part of the gate's identity (landing_verdicts.settled_nodes).
+    # sorted. The base runs the nodes they leave open. They name what one
+    # candidate proved, so they are no part of the gate's identity
+    # (landing_verdicts.settled_nodes).
     settled: tuple[str, ...] = field(default=(), compare=False)
     # With them: every node that candidate gate reported, in files the base
-    # holds, sorted. A base that collects another set runs
-    # (landing_verdicts.reported_nodes).
+    # holds, sorted (landing_verdicts.reported_nodes).
     known: tuple[str, ...] = field(default=(), compare=False)
 
     def __post_init__(self) -> None:
@@ -340,6 +342,21 @@ class SelectedGate:
         return self.argv[self.argv.index("--jobs") + 2 :]
 
     @property
+    def differential_jobs(self) -> int | None:
+        """The jobs a differential command asks for; None leaves it automatic."""
+        argv = self.argv
+        if not self.differential or "--jobs" not in argv:
+            return None
+        return int(argv[argv.index("--jobs") + 1])
+
+    def comparing(self, programs: Sequence[str]) -> SelectedGate:
+        """This changed-program comparison over ``programs``, one job for each."""
+        if not self.changed_differential:
+            raise ValueError("expected a changed-program comparison")
+        head = self.argv[: self.argv.index("--jobs") + 1]
+        return replace(self, command=(*head, str(len(programs)), *programs))
+
+    @property
     def native_corpus(self) -> bool:
         return "native-differential-corpus" in self.rules
 
@@ -445,6 +462,8 @@ class GateEnvironment:
     # The launch's place in its block's memory budget (`BlockMemoryLedger`):
     # its guard's kill limit, set by the executor for one gate launch.
     memory_lease: MemoryLease | None = field(default=None, compare=False)
+    # Where the kernel holds the launch to its lease's grant.
+    memory_cgroup: GateCgroup | None = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
         if self.python_root is None and self.managed:
@@ -461,6 +480,8 @@ class PrerequisiteKind(StrEnum):
     PINNED_ASSET = "pinned asset"
     EXECUTION_CELL = "execution cell"
     EXECUTION_HOST = "answer from host"
+    # The gate's least demand is more than its run's class can ever hold.
+    HOST_CLASS = "host class"
 
 
 @dataclass(frozen=True)
@@ -509,8 +530,49 @@ class Deferred:
             if item.kind is PrerequisiteKind.TOOLCHAIN
         )
         return (
-            f"deferred (unproven here): {display}; missing: {missing}; "
-            f"runs in: proof cell {self.owner}" + (f"; {hints}" if hints else "")
+            f"deferred (unproven here): {display}; missing: {missing}"
+            + (f"; runs in: proof cell {self.owner}" if self.owner else "")
+            + (f"; {hints}" if hints else "")
+        )
+
+
+@dataclass(frozen=True)
+class NotRun:
+    """A gate that its post-submit class can never hold, so no verdict exists.
+
+    The three facts decide it: the gate's least memory, all that the class
+    holds, and the farm host (None: the controller's own). While they stay the
+    same, so does the answer."""
+
+    gate: SelectedGate
+    floor_bytes: int
+    class_bytes: int | None
+    host: str | None = None
+
+    def diagnostic(self) -> str:
+        command = self.gate.command
+        display = shlex.join(command) if isinstance(command, tuple) else command
+        where = f" on {self.host}" if self.host else ""
+        return (
+            f"not run (unproven): {display}; it needs at least {self.floor_bytes} "
+            f"bytes; its class{where} holds {self.class_bytes} bytes"
+        )
+
+    def record(self) -> dict[str, object]:
+        return {
+            "gate": self.gate.record(),
+            "floor_bytes": self.floor_bytes,
+            "class_bytes": self.class_bytes,
+            "host": self.host,
+        }
+
+    @classmethod
+    def from_record(cls, record: Mapping[str, Any]) -> NotRun:
+        return cls(
+            SelectedGate.from_record(record["gate"]),
+            record["floor_bytes"],
+            record["class_bytes"],
+            record["host"],
         )
 
 
@@ -1817,14 +1879,18 @@ DIFFERENTIAL_COMMAND = ("python", "tests/molt_diff.py")
 def changed_differential_gate(
     programs: Sequence[str], mode: LandingMode
 ) -> SelectedGate:
-    """One gate that compares ``programs`` with CPython on ``mode``'s target."""
+    """One gate that compares ``programs`` with CPython on ``mode``'s target.
+
+    It asks for one job for each program. The host's grant bounds the jobs
+    that run (``molt_dev_gates._gate_work_demand``).
+    """
     return SelectedGate(
         command=(
             *DIFFERENTIAL_COMMAND,
             "--target",
             DIFFERENTIAL_TARGETS[mode],
             "--jobs",
-            "1" if mode is LandingMode.PRESUBMIT else "4",
+            str(len(programs)),
             *programs,
         ),
         toolchains=DIFFERENTIAL_TOOLCHAINS,

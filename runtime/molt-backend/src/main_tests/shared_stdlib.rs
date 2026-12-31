@@ -1000,7 +1000,7 @@ fn compile_stdlib_cache_archive_emits_parseable_empty_member() {
 #[test]
 #[cfg(molt_backend_daemon)]
 fn daemon_empty_stdlib_partition_emits_cache_artifact_and_sidecars() {
-    const MANIFEST: &str = r#"{"schema":"stdlib-manifest-v2-archive","artifact_kind":"archive","cache_key":"daemon-empty-key","cache_variant":"profile=test;codegen_env=test","compiler_fingerprint":"test","target_triple":null}"#;
+    const MANIFEST: &str = r#"{"schema":"stdlib-manifest-v2-archive","artifact_kind":"archive","cache_key":"daemon-empty-key","compiler_fingerprint":"test","target_triple":null}"#;
     let _env_guard = TestEnvGuard::clear(&DAEMON_REQUEST_ENV_KEYS);
     let tmp_dir = std::env::temp_dir().join(format!(
         "molt-daemon-empty-stdlib-cache-{}-{}",

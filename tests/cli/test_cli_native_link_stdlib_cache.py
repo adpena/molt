@@ -81,7 +81,6 @@ def _write_complete_stdlib_contract(
 ) -> str:
     manifest = cli_backend_cache._shared_stdlib_manifest(
         cache_key=cache_key,
-        cache_variant="test",
         target_triple=target_triple,
         fingerprints=ObjectCacheFingerprints("test", "tooling"),
     )

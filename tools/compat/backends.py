@@ -59,6 +59,7 @@ if TYPE_CHECKING:
 
     from tools.compat.comparison import Outputs
 
+    from tools.compat.admitted_clock import AdmittedClock
     from tools.memory_guard_core.process_custody import GuardInfrastructureFailure
 
 from molt.llvm_toolchain import (
@@ -67,6 +68,8 @@ from molt.llvm_toolchain import (
 )
 from molt.capability_policy import expand_capabilities, split_capability_tokens
 from molt.compilation_target import TargetKind
+from molt.file_locks import is_lock_wait_timeout
+from molt.host_capacity import SHARED_JOBS_ENV, shared_jobs
 from molt.cli.run_tier import (
     JIT_IMAGE_SUFFIX,
     jit_program_started,
@@ -423,8 +426,24 @@ class BackendResult:
         diagnostics = "\n".join(
             part for part in (self.stdout or "", self.stderr) if part
         )
+        infrastructure_failure = self.infrastructure_failure
+        if (
+            infrastructure_failure is None
+            and not self.timed_out
+            and is_lock_wait_timeout(child_stderr or "")
+        ):
+            from tools.memory_guard_core.process_custody import (
+                GuardInfrastructureFailure,
+            )
+
+            # Another build held a lock past the wait's bound. The compiler
+            # gave no answer about this program (HF-388).
+            infrastructure_failure = GuardInfrastructureFailure(
+                "build_lock_wait", ("the build lock wait expired",)
+            )
         return replace(
             self,
+            infrastructure_failure=infrastructure_failure,
             stdout=None,
             child_stderr=child_stderr,
             stderr=diagnostics or fallback,
@@ -554,10 +573,14 @@ class ItemBudget:
 
     It is plain typed worker data, never an environment variable. Startup ping,
     the selected build and guest execution spend the same remaining time.
+    The worker that runs the item reads the deadline on its admitted clock,
+    which leaves out CPU starvation; a suite deadline stays on wall time.
     """
 
     policy: TimeoutPolicy
     deadline: float | None
+    suite_bound: bool = False
+    clock: AdmittedClock | None = None
 
     @classmethod
     def start(
@@ -575,7 +598,18 @@ class ItemBudget:
             deadline = (
                 suite_deadline if deadline is None else min(deadline, suite_deadline)
             )
-        return cls(policy, deadline)
+        return cls(policy, deadline, suite_bound=suite_deadline is not None)
+
+    def on_admitted_time(self) -> "ItemBudget":
+        """This deadline on the calling process tree's admitted clock."""
+        from tools.compat.admitted_clock import AdmittedClock, starvation_reported
+
+        if self.deadline is None or self.suite_bound or not starvation_reported():
+            return self
+        return replace(self, clock=AdmittedClock(wall=time.monotonic))
+
+    def _now(self) -> float:
+        return time.monotonic() if self.clock is None else self.clock()
 
     def for_backend(self, backend: str, *, build_only: bool = False) -> "ItemBudget":
         """Narrow once to this attempt's existing build/run reservation.
@@ -583,23 +617,24 @@ class ItemBudget:
         Clamp before availability and compilation. Re-entering a direct adapter
         can narrow this deadline but cannot restart or extend it.
         """
-        scoped = self.start(
-            self.policy,
-            (backend,),
-            cpython=False,
-            build_only=build_only,
-            suite_deadline=self.deadline,
+        duration = self.policy.reservation(
+            (backend,), cpython=False, build_only=build_only
         )
-        return self if scoped.deadline == self.deadline else scoped
+        if duration is None:
+            return self
+        deadline = self._now() + duration
+        if self.deadline is not None and self.deadline <= deadline:
+            return self
+        return replace(self, deadline=deadline)
 
     def limit(self, cap: float | None) -> float | None:
         if self.deadline is None:
             return cap
-        remaining = max(0.0, self.deadline - time.monotonic())
+        remaining = max(0.0, self.deadline - self._now())
         return remaining if cap is None else min(cap, remaining)
 
     def expired(self) -> bool:
-        return self.deadline is not None and time.monotonic() >= self.deadline
+        return self.deadline is not None and self._now() >= self.deadline
 
     def probe_timeout(self, cap: float) -> float:
         value = self.limit(cap)
@@ -930,6 +965,17 @@ def bind_suite_stop(stop: ctypes.c_int | None) -> None:
     _suite_stop = stop
 
 
+# The jobs of the running suite, from its one admission. The pool initializer
+# hands the count to every worker, and each compiler gets its part.
+_suite_jobs = 1
+
+
+def bind_suite_jobs(jobs: int) -> None:
+    """Bind the jobs that share this process's capacity."""
+    global _suite_jobs
+    _suite_jobs = jobs
+
+
 def suite_stop_signal() -> int | None:
     """The signal that stopped the suite, or ``None`` while it runs."""
     stop = _suite_stop
@@ -995,6 +1041,7 @@ def _guarded_run(
         pipe_output=os.name == "posix",
         text=False,
         timeout=timeout,
+        deadline_clock=budget.clock,
         cancellation_requested=suite_stop_requested,
     )
     return merge_suite_trip_result(
@@ -1014,13 +1061,18 @@ def compiler_environment(
 ) -> dict[str, str]:
     """``env`` for a compiler child: inside the frontend's image, if it has one.
 
-    Only compiler launches take the projection. Guest runs keep ``env``: the
+    It also names the jobs that share the host, so that the compiler sizes its
+    workers to its part: this suite's jobs, times the jobs that share the host
+    with the suite. Only compiler launches take the projection. Guest runs keep ``env``: the
     runtime reads ``PYTHONDONTWRITEBYTECODE`` into ``sys.flags``, and the
     CPython oracle never sees the image either.
     """
+    env = dict(env)
+    if _suite_jobs > 1:
+        env[SHARED_JOBS_ENV] = str(shared_jobs() * _suite_jobs)
     root = context.compiler_environment_root
     if root is None:
-        return dict(env)
+        return env
     from molt.dx import DxProject
 
     return dict(DxProject(_REPO_ROOT).projected_uv_run_env(env, root=root))

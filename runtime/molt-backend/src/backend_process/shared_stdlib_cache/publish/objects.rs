@@ -1,7 +1,8 @@
 //! Native object generations shared by application and stdlib archives. The input identity
-//! binds the exact self-contained job, admitted compiler/environment manifest,
-//! executing backend bytes and effective ISA. One atomic envelope owns both
-//! output digest and object bytes; there is no mixed object/sidecar generation.
+//! binds the exact self-contained job, which carries its codegen settings, the
+//! program-independent manifest fields, the executing compiler and the effective
+//! code generation. One atomic envelope owns both output digest and object bytes;
+//! there is no mixed object/sidecar generation.
 
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use std::ffi::OsString;
@@ -254,16 +255,14 @@ impl NativeObjectCache {
                 "stdlib constituent authority disagrees with archive request",
             ));
         }
-        for name in ["cache_variant", "compiler_fingerprint"] {
-            if fields
-                .get(name)
-                .and_then(|v| v.as_str())
-                .is_none_or(str::is_empty)
-            {
-                return Err(invalid(&format!(
-                    "stdlib constituent authority is missing {name}"
-                )));
-            }
+        if fields
+            .get("compiler_fingerprint")
+            .and_then(|v| v.as_str())
+            .is_none_or(str::is_empty)
+        {
+            return Err(invalid(
+                "stdlib constituent authority is missing compiler_fingerprint",
+            ));
         }
         if environment.compilation_diagnostics_requested() {
             eprintln!(
@@ -273,8 +272,9 @@ impl NativeObjectCache {
         }
         // The request manifest still owns its provenance and full program
         // scope at link admission. Constituent inputs bind the complete job
-        // and the verified code executing it. Unknown manifest fields remain
-        // part of the contract.
+        // and the verified code executing it. The job already carries its
+        // codegen settings and the digest of the admitted runtime entries.
+        // Unknown manifest fields remain part of the contract.
         fields.remove("cache_key");
         let executable = std::env::current_exe()?;
         let product = match resources.product.loaded() {
@@ -354,13 +354,6 @@ impl NativeObjectCache {
             .and_then(|product| product.worker_observation())
     }
 
-    /// The content identity of the archive assembled from constituents with
-    /// these input keys, in member order. Each input key binds its complete
-    /// job, the program-independent manifest, the executing backend bytes and
-    /// the effective ISA, and the archive is a pure function of the ordered
-    /// constituent outputs. So two programs with the same stdlib partition
-    /// share one archive, as Go's build cache serves an unchanged package
-    /// archive by its action ID.
     /// Whether the backend executable is still the one the key binds. A
     /// build whose binary was replaced keeps its outputs but caches none.
     pub(crate) fn executable_unchanged(&self) -> io::Result<bool> {
@@ -377,6 +370,13 @@ impl NativeObjectCache {
         Ok(unchanged)
     }
 
+    /// The content identity of the archive assembled from constituents with
+    /// these input keys, in member order. Each input key binds its complete
+    /// job, the program-independent manifest, the executing backend bytes and
+    /// the effective ISA, and the archive is a pure function of the ordered
+    /// constituent outputs. So two programs with the same stdlib partition
+    /// share one archive, as Go's build cache serves an unchanged package
+    /// archive by its action ID.
     pub(crate) fn archive_key(inputs: &[[u8; 32]]) -> [u8; 32] {
         let mut digest = Sha256::new();
         digest.update(b"native-stdlib-archive-input-v1\0");

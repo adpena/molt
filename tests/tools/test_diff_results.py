@@ -9,6 +9,10 @@ from pathlib import Path
 import pytest
 
 from tools.compat import diff_results
+from tools.compat.item_outcome import FirstRun
+
+
+ABORT = {"signal": 6, "name": "SIGABRT", "conventional_shell_status": False}
 
 
 def _test(path: str, resolved: str, **extra: object) -> dict[str, object]:
@@ -48,6 +52,17 @@ def test_outcomes_name_why_each_test_did_not_pass() -> None:
             cpython_stdout_sha256="0" * 64,
         ),
         _test("infra.py", "uncalibrated", tag="infrastructure_error"),
+        # Only a CPython-vs-Molt difference may have the reason that runs again.
+        _test("fork.py", "fail", tag="cross_backend_divergence"),
+        _test("pin.py", "fail", tag="pinned_outcome_mismatch"),
+        _test("absent.py", "uncalibrated"),
+        # Load does not crash a correct program, so a crash never runs again.
+        _backend("crash.py", exit_signal=ABORT),
+        _test("crash.py", "fail"),
+        _backend("both.py", exit_signal=ABORT),
+        _test("both.py", "fail", cpython_exit_signal=ABORT),
+        _backend("traceback.py", returncode=1, exit_signal=None),
+        _test("traceback.py", "fail"),
         _test("skip.py", "skip", exclusion_reason="platform"),
     ]
     got = {
@@ -65,6 +80,12 @@ def test_outcomes_name_why_each_test_did_not_pass() -> None:
         "oracle.py": ("errors", "no_oracle", ""),
         "rejected.py": ("errors", "oracle_exit", ""),
         "infra.py": ("errors", "infrastructure", ""),
+        "fork.py": ("failed", "cross_backend_divergence", ""),
+        "pin.py": ("failed", "pinned_outcome_mismatch", ""),
+        "absent.py": ("errors", "unavailable", ""),
+        "crash.py": ("failed", "crash", ""),
+        "both.py": ("failed", "mismatch", ""),
+        "traceback.py": ("failed", "mismatch", ""),
         "skip.py": ("skipped", "platform", ""),
     }
 
@@ -73,6 +94,43 @@ def test_a_retried_test_keeps_its_last_outcome() -> None:
     rows = [_test("retry.py", "oom"), _test("retry.py", "pass", duration_s=2.0)]
     outcome = diff_results.outcomes(rows)["retry.py"]
     assert (outcome.status, outcome.duration_s) == ("passed", 2.0)
+
+
+@pytest.mark.parametrize(
+    ("status", "tag", "expected"),
+    [
+        ("pass", None, ("passed", "", "second")),
+        ("fail", None, ("failed", "mismatch", "second")),
+        # A second run that compared nothing cannot clear the first result.
+        ("fail", "timeout", ("failed", "mismatch", "first")),
+        ("oom", None, ("failed", "mismatch", "first")),
+        ("uncalibrated", "guard_interrupted", ("failed", "mismatch", "first")),
+    ],
+)
+def test_one_run_of_a_program_decides(
+    tmp_path: Path, status: str, tag: str | None, expected: tuple[str, str, str]
+) -> None:
+    """A second row per program is no complete corpus, and the backend rows of
+    one run must not explain the result of the other."""
+    first = FirstRun("fail", "mismatch", 5)
+    again = _test("a.py", status, tag=tag, first_run=first.row())
+    reason = None if status == "pass" else diff_results.failure_reason(again, [])
+    again["decides"] = diff_results.decides(status, reason)
+    rows = [
+        _test("a.py", "fail"),
+        _backend("a.py", detail="first"),
+        _test("b.py", "pass"),
+        again,
+        _backend("a.py", detail="second"),
+    ]
+    log = tmp_path / "results.jsonl"
+    log.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    kept = diff_results.load_rows(log)
+    assert sorted(str(row["file"]) for row in kept) == ["a.py", "a.py", "b.py"]
+    outcome = diff_results.outcomes(kept)["a.py"]
+    assert (outcome.status, outcome.reason, outcome.detail) == expected
+    # The landing still sees what the first run did.
+    assert outcome.first_run == (first if again["decides"] else None)
 
 
 def test_load_rows_refuses_a_malformed_line(tmp_path: Path) -> None:
@@ -101,6 +159,7 @@ def test_keyed_rows_hold_the_landing_rule(
         changed_differential_gate,
     )
     from tools.molt_dev_precheck import GateRun, PrecheckResult
+    from tools.molt_dev_try_run import TryRunClock
 
     program = tmp_path / "p.py"
     program.write_text("print(1)\n", encoding="utf-8")
@@ -160,7 +219,12 @@ def test_keyed_rows_hold_the_landing_rule(
     gate = changed_differential_gate(("a.py", "b.py", "c.py"), LandingMode.PRESUBMIT)
     run = GateRun("try-run", tmp_path, (gate,))
     precheck = PrecheckResult(
-        (gate,), None, FAST_LANDING_BUDGET, (run,), toolchain_root=tmp_path
+        (gate,),
+        None,
+        FAST_LANDING_BUDGET,
+        (run,),
+        toolchain_root=tmp_path,
+        clock=TryRunClock("try", FAST_LANDING_BUDGET.seconds),
     )
     path = gate_logs(gate, run.log(gate))["results.jsonl"]
     path.write_text(

@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 import re
 import subprocess
 import sys
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass, field
 from contextlib import ExitStack, contextmanager
 from functools import lru_cache
@@ -547,6 +547,7 @@ class CommandExecutor:
         pass_fds: Sequence[int] = (),
         creationflags: int = 0,
         start_new_session: bool = False,
+        preexec_fn: Callable[[], None] | None = None,
     ) -> subprocess.Popen[Any]:
         """Start one explicitly caller-owned typed-argv process.
 
@@ -583,6 +584,7 @@ class CommandExecutor:
             pass_fds=pass_fds,
             creationflags=creationflags,
             start_new_session=start_new_session,
+            preexec_fn=preexec_fn,
         )
         # Native shell serialization is an OS-boundary detail, not a change to
         # the caller-owned child's typed argv contract.

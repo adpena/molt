@@ -527,6 +527,7 @@ def test_a_base_lists_only_the_tests_it_could_still_pass(tmp_path: Path) -> None
     condition is computed again by each process, and a skip in the body is
     decided as it runs: neither proves anything here.
     """
+    import hashlib
     import json
 
     source = (
@@ -586,8 +587,8 @@ def test_a_base_lists_only_the_tests_it_could_still_pass(tmp_path: Path) -> None
             "test_expected",
         )
     )
-    # The whole collection goes with it: the driver closes a base only on
-    # the nodes its candidate reported, and this process cannot know them.
+    # The whole collection goes with it: the driver compares it with what the
+    # candidate reported, and this process cannot know that list.
     marked = [
         f"test_sel.py::{name}"
         for name in ("test_bare", "test_marked", "test_slow", "test_cell[2]")
@@ -597,26 +598,42 @@ def test_a_base_lists_only_the_tests_it_could_still_pass(tmp_path: Path) -> None
     from tools import molt_dev_gates as gates
     from tools.molt_dev_policy import SelectedGate
 
-    def closes(open_nodes: list[str], collected: list[str], known: list[str]) -> bool:
+    def selection(known: list[str]) -> gates.OpenNodes | None:
         gate = SelectedGate(
             ("python", "-m", "pytest", "test_sel.py"),
             ("python",),
             pytest=True,
-            settled=tuple(settled),
+            settled=(*settled, "test_sel.py::test_new"),
             known=tuple(known),
         )
-        return gates._collection_closes(
-            gate, {"open": open_nodes, "collected": collected}
-        )
+        return gates.OpenNodes.read(gate, answer)
 
-    reported = sorted({*settled, *marked})
-    # This collection still holds tests its base could pass: it runs.
-    assert not closes(answer["open"], answer["collected"], answer["collected"])
-    assert closes([], reported, reported)
-    # A module that skipped itself on a probe leaves its nodes out of the
-    # collection, and a probe can add a parameter: neither is the report.
-    assert not closes([], reported[:-1], reported)
-    assert not closes([], [*reported, "test_sel.py::test_param[probe]"], reported)
+    found = selection(answer["collected"])
+    assert found is not None and list(found.nodes) == answer["open"]
+    assert list(found.settled) == sorted({*settled, *marked})
+    # A test the change added is no lost pass once the candidate passed it.
+    assert selection([*answer["collected"], "test_sel.py::test_new"]) == found
+    # One the candidate skipped can hide here behind a probe: the gate runs whole.
+    assert selection([*answer["collected"], "test_sel.py::test_hidden"]) is None
+    # A base replay runs exactly its open nodes, in a session that proves it.
+    listed = [node for node in answer["open"] if "test_param" in node]
+    options = (
+        "--molt-replay-part=0/8",
+        "--molt-run-nodes=" + _nodes(tmp_path, "listed", listed),
+        "--molt-replay-part=0/1",
+    )
+    digest = hashlib.sha256(json.dumps(listed).encode()).hexdigest()
+    code, results, log = _select(
+        tmp_path, "part", *options, f"--molt-replay-digest={digest}"
+    )
+    assert code == 0 and results is not None and list(results) == listed, log
+    code, _, log = _select(
+        tmp_path,
+        "whole-digest",
+        *options,
+        "--molt-replay-digest=" + (tmp_path / "inventory").read_text(encoding="ascii"),
+    )
+    assert code != 0 and "base collection changed" in log
     # The list belongs to one collection: without its inventory it is refused.
     code, _, log = _select(
         tmp_path, "lone", "--collect-only", f"--molt-replay-open={still_open}"

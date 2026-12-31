@@ -76,7 +76,11 @@ from molt.source_build_environment_schema import (
     canonical_source_marker_environment,
 )
 from molt.source_build_environment import source_build_environment
-from molt.file_locks import _acquire_file_lock, _release_file_lock
+from molt.file_locks import (
+    _acquire_file_lock,
+    _release_file_lock,
+    lock_wait_timeout_message,
+)
 from molt.cli.source_extension_reproducibility import (
     _canonical_extension_manifest_for_wheel,
     _canonicalize_location_string,
@@ -2385,9 +2389,11 @@ def _build_source_extension_set(
         producer_lock = _acquire_file_lock(
             lock_path,
             timeout_s=SOURCE_EXTENSION_DESTINATION_LOCK_TIMEOUT_S,
-            timeout_message=(
-                f"timed out waiting for the extension-set {lock_role} lock "
-                f"{lock_path}; another producer owns {destination}"
+            timeout_message=lock_wait_timeout_message(
+                SOURCE_EXTENSION_DESTINATION_LOCK_TIMEOUT_S,
+                f"the extension-set {lock_role} lock {lock_path}; "
+                f"another producer owns {destination}",
+                knob=None,
             ),
         )
         if candidate_mode:

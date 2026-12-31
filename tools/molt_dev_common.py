@@ -11,6 +11,7 @@ from pathlib import Path
 
 from tools import driver_errors, harness_memory_guard
 from molt.cargo_execution_policy import normalize_cargo_environment
+from molt.lease_cgroup import GateCgroup
 from molt.process_environment import ProcessEnvironment
 
 from tools.command_execution import CommandExecutor  # type: ignore
@@ -143,6 +144,7 @@ def _run_captured_gate(
     streams: tuple[Path, Path] | None = None,
     label: str | None = None,
     memory_lease: harness_memory_guard.memory_guard.MemoryLease | None = None,
+    memory_cgroup: GateCgroup | None = None,
     timeout: float | None = None,
 ) -> harness_memory_guard.GuardedCompletedProcess[str]:
     """Run one gate: capture its streams, honor cancellation.
@@ -165,6 +167,7 @@ def _run_captured_gate(
         cancellation_requested=cancelled,
         progress_label=label,
         memory_lease=memory_lease,
+        memory_cgroup=memory_cgroup,
         stdout_capture_path=streams[0] if streams else None,
         stderr_capture_path=streams[1] if streams else None,
         capture_tail_bytes=GATE_STREAM_TAIL_BYTES if streams else None,

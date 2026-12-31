@@ -246,7 +246,11 @@ class BaseObservation:
         gate: Mapping[str, object],
         toolchains: Mapping[str, object],
         inventory: str | None,
+        part: tuple[Sequence[str], Sequence[str]] | None,
     ) -> BaseObservation:
+        """``part`` holds the nodes a partial replay ran and the ones it
+        reports as not run, ``None`` for the whole gate. A part answers for no
+        other selection."""
         slot = gate_key({"gate": gate, "cell": cell}, ())
         key = gate_key(
             {
@@ -255,6 +259,7 @@ class BaseObservation:
                 "slot": slot,
                 "toolchains": toolchains,
                 "inventory": inventory,
+                "part": None if part is None else [list(nodes) for nodes in part],
             },
             (),
         )

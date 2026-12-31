@@ -7191,6 +7191,28 @@ print(json.dumps(exit_records))
     ]
 
 
+def test_run_guarded_deadline_leaves_out_starved_time() -> None:
+    """A clock that stands still never expires; one that runs still does. A
+    reading may block on ``/proc``, so the enforcer's thread takes none."""
+    command = [sys.executable, "-c", "import time; time.sleep(0.6)"]
+    readers = set()
+
+    def running() -> float:
+        readers.add(threading.get_ident())
+        return time.monotonic()
+
+    for clock, expected in ((lambda: 5.0, False), (running, True)):
+        result = memory_guard.run_guarded(
+            command,
+            max_rss_kb=1 << 30,
+            poll_interval=0.02,
+            timeout=0.2,
+            deadline_clock=clock,
+        )
+        assert result.timed_out is expected
+    assert readers == {threading.get_ident()}
+
+
 def test_run_command_returns_timeout_code_when_wall_clock_expires() -> None:
     result = memory_guard.run_guarded(
         [sys.executable, "-c", HUNG_CHILD_SOURCE],
@@ -12121,3 +12143,28 @@ def test_a_gate_over_its_share_runs_on_until_the_block_is_over_budget() -> None:
     assert small.peak_kb == 6 * gib > small.share_kb
     ledger.release("small")
     assert not stopped(large, 9 * gib)
+
+
+def test_the_guard_does_not_stop_a_tree_at_a_grant_that_the_kernel_holds() -> None:
+    """The guard's sum counts a shared page once for each process. It stopped
+    trees at the grant that the kernel lets run."""
+    gib = 1024 * 1024
+    ledger = memory_guard.BlockMemoryLedger(10 * gib * 1024, kernel_held=True)
+    lease = ledger.lease("gate", 1 * gib * 1024)
+
+    def limits(total_kb: int) -> memory_guard.ResolvedMemoryLimits:
+        return memory_guard.resolve_memory_limits(
+            max_process_rss_kb=ledger.budget_kb,
+            max_total_rss_kb=total_kb,
+            adaptive_budget_provider=lease.budget,
+            dynamic_process_rss=True,
+            accounted_rss_kb=11 * gib,
+            kernel_grant_kb=10 * gib,
+        )
+
+    held = limits(ledger.budget_kb)
+    assert held.max_process_rss_kb > 11 * gib
+    assert (held.max_total_rss_kb or 0) > 11 * gib
+    # The ledger still records the overrun, and a declared limit still stops.
+    assert lease.peak_kb == 11 * gib > lease.share_kb
+    assert limits(4 * gib).max_total_rss_kb == 4 * gib

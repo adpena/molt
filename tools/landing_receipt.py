@@ -32,7 +32,8 @@ import tempfile
 import textwrap
 import time
 import tomllib
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Generator, Iterable, Mapping, Sequence
+from contextlib import contextmanager
 from typing import Any, TypeGuard
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
@@ -242,22 +243,27 @@ class OwnerApproval:
         return {**asdict(self), "tests": list(self.tests)}
 
 
+def _qualifies(
+    receipt: Mapping[str, object], *, tree: object, base: object, reason: ApprovalReason
+) -> bool:
+    return bool(
+        receipt.get("tree") == tree
+        and receipt.get("base") == base
+        and receipt.get("mode") == "fast"
+        and receipt.get("deferred") == []
+        and str(receipt.get("controller", "")).startswith("pinned:")
+        and receipt.get("comparison_refusal") == reason
+        and receipt.get("failures")
+    )
+
+
 def refusal_proof(
     common_dir: Path, *, tree: str, base: str, reason: ApprovalReason
 ) -> str:
     """Only a normal comparison on this exact merge can qualify."""
-    path = receipt_path(common_dir, tree=tree, base=base).with_suffix(".failed.json")
+    path = receipt_path(common_dir, tree=tree, base=base).with_suffix(".refusal.json")
     prior = _read_receipt(path, frozenset({ReceiptStatus.FAILED}))
-    if (
-        not prior
-        or prior.get("tree") != tree
-        or prior.get("base") != base
-        or prior.get("mode") != "fast"
-        or prior.get("deferred") != []
-        or not str(prior.get("controller", "")).startswith("pinned:")
-        or prior.get("comparison_refusal") != reason
-        or not prior.get("failures")
-    ):
+    if not prior or not _qualifies(prior, tree=tree, base=base, reason=reason):
         raise ValueError(f"missing {reason} refusal on this tree and base")
     return hashlib.sha256(json.dumps(prior, sort_keys=True).encode()).hexdigest()
 
@@ -354,8 +360,12 @@ def gate_record(
     seconds: float | None,
     log: Path | None,
     backend_profile: LandingBackendCargoProfile | None = None,
+    passed_at_one_job: Mapping[str, str] | None = None,
 ) -> dict[str, object]:
-    """One passed gate: what ran, how long, and the counts its log shows."""
+    """One passed gate: what ran, how long, and the counts its log shows.
+
+    ``passed_at_one_job`` names each program that first failed at
+    more jobs."""
     text = ""
     if log is not None and log.is_file():
         text = log.read_text(encoding="utf-8", errors="replace")
@@ -370,6 +380,7 @@ def gate_record(
             if backend_profile is not None
             else {}
         ),
+        **({"passed_at_one_job": dict(passed_at_one_job)} if passed_at_one_job else {}),
     }
 
 
@@ -405,13 +416,17 @@ def build_receipt(
     deferred: Sequence[str] = (),
     red: Mapping[str, object] | None = None,
     forced: Mapping[str, object] | None = None,
+    admission: Mapping[str, object] | None = None,
+    attempt: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     """``deferred_to_postsubmit`` lists selected commands outside fast precheck.
     Postsubmit selects independently. Its own result establishes coverage.
     ``postsubmit_only`` names the data readers presubmit did not run; they
     passed nothing here, and postsubmit runs them. ``deferred`` names each
     selected gate this host cannot prove as ``deferred: <cell>: <command>``;
-    a deferral is not a failure. ``red`` is the passed-on-red record."""
+    a deferral is not a failure. ``red`` is the passed-on-red record.
+    ``admission`` is the try's wait and run (``TryRunClock.record``).
+    ``attempt`` is the landing's attempt and the races it lost before."""
     if mode not in {"fast", "queue"}:
         raise ValueError(f"unknown landing mode {mode!r}")
     if status is ReceiptStatus.INTERRUPTED and mode != "queue":
@@ -435,6 +450,10 @@ def build_receipt(
         "postsubmit_only": list(postsubmit_only),
         "deferred": list(deferred),
     }
+    if admission is not None:
+        receipt["admission"] = dict(admission)
+    if attempt is not None:
+        receipt["attempt"] = dict(attempt)
     if status is ReceiptStatus.FAILED:
         receipt["failures"] = list(failures)
     if (status is ReceiptStatus.PASSED_ON_RED) != (red is not None):
@@ -468,20 +487,62 @@ def _atomic_write(path: Path, payload: Mapping[str, object]) -> None:
 
 def retire_old(common_dir: Path, *, now: float | None = None) -> None:
     """Receipts older than RETENTION_DAYS leave; a pruned receipt only makes
-    the hook refuse, and the landing re-tests."""
+    the hook refuse, and the landing re-tests. One that a landing writes or
+    publishes now is not old: its lock is held."""
+    from molt.custody_layout import landing_receipt_lock
+    from molt.file_locks import _release_file_lock, _try_acquire_file_lock
+
     directory = store_dir(common_dir)
     if not directory.is_dir():
         return
     cutoff = (time.time() if now is None else now) - RETENTION_DAYS * 86400
-    for path in directory.glob("*.json"):
+
+    def old(path: Path) -> bool:
         try:
-            if path.stat().st_mtime < cutoff:
-                path.unlink()
+            return path.stat().st_mtime < cutoff
         except FileNotFoundError:
+            return False
+
+    for path in filter(old, directory.glob("*.json")):
+        tree, base, *_ = path.name.split(".")
+        handle = _try_acquire_file_lock(
+            landing_receipt_lock(common_dir, tree=tree, base=base)
+        )
+        if handle is None:
             continue
+        try:
+            if old(path):
+                path.unlink()
+        finally:
+            _release_file_lock(handle)
+
+
+@contextmanager
+def _receipt_lease(common_dir: Path, *, tree: str, base: str) -> Generator[None]:
+    """One writer at a time of the receipts that equal trees on one base share.
+    A push that hangs stops no landing of another tree."""
+    from molt.custody_layout import landing_receipt_lock
+    from molt.file_locks import _acquire_file_lock, _release_file_lock
+
+    handle = _acquire_file_lock(
+        landing_receipt_lock(common_dir, tree=tree, base=base),
+        timeout_s=None,
+        timeout_message="",
+    )
+    try:
+        yield
+    finally:
+        _release_file_lock(handle)
 
 
 def write_receipt(common_dir: Path, receipt: Mapping[str, object]) -> Path:
+    retire_old(common_dir)
+    tree, base = str(receipt.get("tree")), str(receipt.get("base"))
+    with _receipt_lease(common_dir, tree=tree, base=base):
+        return _write_receipt(common_dir, receipt)
+
+
+def _write_receipt(common_dir: Path, receipt: Mapping[str, object]) -> Path:
     if reason := _forced_refusal(receipt):
         raise ValueError(reason)
     status = receipt.get("status")
@@ -507,12 +568,24 @@ def write_receipt(common_dir: Path, receipt: Mapping[str, object]) -> Path:
         common_dir, tree=str(receipt["tree"]), base=str(receipt["base"])
     )
     interrupted = path.with_suffix(".interrupted.json")
-    retire_old(common_dir)
     if status in ADMITTING:
         _atomic_write(path, receipt)
         interrupted.unlink(missing_ok=True)
     elif status == ReceiptStatus.FAILED:
-        path = path.with_suffix(".failed.json")
+        # A refusal that an owner's approval can cite has its own file, written
+        # once. Its approval, used or withdrawn, moves main and so the base:
+        # nothing reads the file again, and retire_old ends it.
+        refusal = path.with_suffix(".refusal.json")
+        citable = any(
+            _qualifies(receipt, tree=receipt["tree"], base=receipt["base"], reason=r)
+            for r in ApprovalReason
+        )
+        path = (
+            refusal
+            if citable
+            and _read_receipt(refusal, frozenset({ReceiptStatus.FAILED})) is None
+            else path.with_suffix(".failed.json")
+        )
         _atomic_write(path, receipt)
     elif not path.exists():
         _atomic_write(interrupted, receipt)
@@ -569,16 +642,32 @@ def _read_receipt(path: Path, statuses: frozenset[ReceiptStatus]) -> dict | None
     return payload
 
 
-def add_commit(common_dir: Path, *, tree: str, base: str, commit: str) -> Path:
-    """List a commit whose tree is the tested tree (the landing commit)."""
-    receipt = read_receipt(common_dir, tree=tree, base=base)
-    if receipt is None:
-        raise ValueError(f"no landing receipt for tree {tree} on base {base}")
-    if commit not in receipt["commits"]:
-        receipt["commits"] = [*receipt["commits"], commit]
+def withdraw(common_dir: Path, *, tree: str, base: str) -> None:
+    """End this tree's admission on this base before its gates run again."""
+    with _receipt_lease(common_dir, tree=tree, base=base):
+        receipt_path(common_dir, tree=tree, base=base).unlink(missing_ok=True)
+
+
+@contextmanager
+def publication(
+    common_dir: Path, receipt: Mapping[str, Any], *, commit: str
+) -> Generator[None]:
+    """Admit ``commit``, whose tree is the tested tree, while its push runs.
+
+    Two landings of equal trees on one base share a receipt path. The
+    publisher writes the receipt it holds, and the lease keeps any other
+    landing's write out until the pre-push hook has read it.
+    """
+    if receipt.get("status") not in ADMITTING:
+        raise ValueError("only an admitting receipt can publish")
+    tree, base = str(receipt["tree"]), str(receipt["base"])
     path = receipt_path(common_dir, tree=tree, base=base)
-    _atomic_write(path, receipt)
-    return path
+    commits = [*receipt["commits"]]
+    if commit not in commits:
+        commits.append(commit)
+    with _receipt_lease(common_dir, tree=tree, base=base):
+        _atomic_write(path, {**receipt, "commits": commits})
+        yield
 
 
 def _wrap(text: str) -> list[str]:
@@ -656,6 +745,10 @@ def commit_message(subject: str, receipt: Mapping[str, Any]) -> str:
             (f"Carried from base {str(carried)[:12]} " if carried else "Ran ")
             + str(gate["command"])
             + (f": {_counts_text(counts)}." if counts else ": exit 0.")
+        )
+        lines.extend(
+            f"Flaky: {program} {result}."
+            for program, result in (gate.get("passed_at_one_job") or {}).items()
         )
     # A fast landing pushes directly: no queue batch runs what it deferred, so
     # postsubmit on main is the only run left (HF-937).

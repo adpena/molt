@@ -78,6 +78,8 @@ already shares one compiler session through optimization. The
 Extending that path through linking, execution and comparison remains work.
 Until then `tests/molt_diff.py` and `tools/cpython_regrtest.py` own their
 existing comparisons. Do not count an input that failed to compile as executed.
+The [landing queue design](../../../design/landing_queue.md) owns the jobs, the
+memory grant and the clock of the changed-program comparison.
 
 Bind the exact target minor and patch, independent oracle interpreter,
 OS, architecture, ABI, backend, build profile and capabilities. Resolve target

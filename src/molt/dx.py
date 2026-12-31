@@ -2219,12 +2219,13 @@ def storage_write_check(
     claims.append(StorageWriteClaim("cargo-target", artifact / "target"))
     claims.append(StorageWriteClaim("coordination", artifact / _ARTIFACT_ROOT_MARKER))
     if directories := custody_layout.git_directories(repo):
-        common = directories[1]
+        git_dir, common = directories
         claims.extend(
             StorageWriteClaim("coordination", path)
             for path in (
                 common / "molt",
                 common / "molt-integrate.lock",
+                custody_layout.landing_checkout_lock(git_dir),
                 common / "hooks",
             )
         )

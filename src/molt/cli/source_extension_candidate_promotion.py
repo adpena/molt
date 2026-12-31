@@ -8,7 +8,11 @@ from pathlib import Path
 from typing import Any
 
 from molt.file_publication import RetirementError, is_link_like
-from molt.file_locks import _acquire_file_lock, _release_file_lock
+from molt.file_locks import (
+    _acquire_file_lock,
+    _release_file_lock,
+    lock_wait_timeout_message,
+)
 from molt.cli.output import emit_json as _emit_json
 from molt.cli.output import fail as _fail
 from molt.cli.output import json_payload as _json_payload
@@ -155,9 +159,11 @@ def publish_source_extension_set_candidate(
         producer_lock = _acquire_file_lock(
             lock_path,
             timeout_s=SOURCE_EXTENSION_DESTINATION_LOCK_TIMEOUT_S,
-            timeout_message=(
-                "timed out waiting for the canonical extension-set publication "
-                f"lock {lock_path}; another publisher owns {destination}"
+            timeout_message=lock_wait_timeout_message(
+                SOURCE_EXTENSION_DESTINATION_LOCK_TIMEOUT_S,
+                f"the canonical extension-set publication lock {lock_path}; "
+                f"another publisher owns {destination}",
+                knob=None,
             ),
         )
         publication_custody = _source_extension_publication_custody(

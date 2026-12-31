@@ -174,6 +174,53 @@ the largest one-worker phase, including live grants and reserved memory.
 Changed native comparisons use the same compiler demand as a corpus shard.
 If both arms cannot fit, the verdict owner replays the uncovered base gates
 on the same host after the candidate closes. Each batch still needs its own grant.
+
+A try has one place on each host, from its first admission there to the end of
+its last arm: the candidate, then the base replay when the two are serial. Its
+landing's process owns the place (`TryPlace`, `tools/molt_dev_try_run.py`). It
+ends with the comparison's decision, before publication, or when that process
+dies. Development work then takes its turn. The place has three parts:
+
+| Between | What keeps the place |
+| --- | --- |
+| Two batches of one arm | `host_capacity.QueuePlace`. The next batch queues with the first one's arrival time, before the preceding batch releases its grant. The arm's executor owns this part. |
+| Two arms on a Linux farm host | The landing holds a session there (`FarmHold`). On a host whose kernel holds each grant it holds the try's place: development work enters if the try's full demand still fits ([Kernel-held grants](host_capacity.md#kernel-held-grants-slice-5)). On a `guard` host it shares the lock of a live precheck service, and worker admission refuses development work under that lock. Both admit another try. |
+| Two arms on this host | The candidate's last batch reserves the replay's ticket. That replay runs before a farm host's. If no replay runs here, the ticket ends first. |
+
+Every run of a try records the arrival time of its first run, so the replay
+is ahead of all work that came later. The farm session starts when an arm is
+admitted. It ends while the next arm is queued, because the head of the queue
+must be able to run. On a `guard` host, work that arrived a head start earlier
+than the try is that head. It goes first, also between the arms, and the try
+records that time as wait. On a `cgroup` host the try passes it. A second try can run beside the first, but it passes no head: behind
+an older development run it waits for the first try and then for that run.
+
+The place has the bound its try has: what is left of the run budget and of the
+one wait bound, 16,200 s at most. Each part of it is stopped by its writer. The
+landing's clock ends the arms and closes the place. After a `kill -9` of the
+landing, the farm session ends with its input, and this host's ticket with its
+lock. A farm run goes on alone. The controller sent the seconds that were
+left, and the executor stops its gates there with
+`CancelReason.PLACE_BOUND`: an infrastructure receipt, no verdict. Before, only
+the service limit of 12 hours ended a fail-fast run. Until the end a waiter
+on a `guard` host prints that it waits for `live service under
+trunk-worker.precheck.lock`. On a `cgroup` host it names the waiting tries. Then
+it is admitted in queue order.
+
+An older controller's landing still has a place for one arm at most. If the
+session is lost, development work can enter between the arms, and the landing
+prints one line that says so.
+On 2026-12-30 each batch still took a new ticket. A proof waited six minutes
+behind one gate, so it was older than the new ticket's two-minute head start.
+It held the host for 12 minutes, and the landing charged them to the try's run
+budget. Postsubmit and worker proofs keep no place: they yield between batches.
+
+A gate's result is final when the gate ends. The batch then reserves the next
+ticket, inside its grant and only when a batch follows. If that fails, for
+example on a full disk, the run stops as `GateHandoverFailed`. It is an
+infrastructure stop, and its receipt lists the finished gates' passes and
+failures.
+
 No new arrival can pass an older job after its priority window. A running
 job keeps its grant. The numbered lock budgets concurrent
 builds. The [host capacity transition table](host_capacity.md#farm-placement-and-admission)
@@ -261,6 +308,220 @@ The host reserve and live free-memory check still apply. Release the grant
 at each batch boundary so a waiting build can acquire capacity that later
 gates do not need.
 
+**Gates that share a batch (2026-12-30, HF-1094).** Two things change for a
+landing's try. One batch may take 7 of the 12 CPUs of `molt-linux`: 346 s less
+in the model below. And light pytest gates can run beside a comparison. **The
+second is correct but seldom happens today**, because few gates have a record of
+their work (HF-1603, below). Count on the first only.
+
+Heavy batches run one after another, and each held gates of one demand only. A
+comparison is bound by memory: at 14 GiB per job it leaves CPUs idle. The light
+pytest gates can use
+them. So a changed-program comparison can share its batch with pytest gates.
+Two facts of the run must hold. The host's definition states the CPUs of one
+batch for this work (below), and the run collects its failures. A Mac try and a
+host without that statement keep the old batches: a shared batch asks for an
+exact width, and there it would ask for the whole host. Every pytest gate that
+meets three conditions can join:
+
+1. *It states its demand.* It declares its worker memory
+   (`--molt-worker-memory-gb`).
+2. *It has no dependency.* It belongs to no ordered rule, and it is no exact
+   replay.
+3. *It is light, and it fits at full width.* The comparison takes half of the
+   batch's CPUs, or fewer if it has fewer programs. A light gate needs less
+   memory at all the CPUs of the batch than comparison jobs would need on the
+   CPUs that the comparison leaves. The jobs' memory plus the sessions' memory
+   at full width leaves one Cargo tree (8 GiB) of the host free, as a
+   post-submit does. The place of the try (`widest_batch`) states the most
+   CPUs and the most memory that one batch gets on that host. It counts the
+   shared batch, which both sides form with one function (`shared_batch`).
+
+The third condition picks the partner. **A pytest session keeps its launch
+width for life:** xdist takes its worker count at the start, and nothing adds a
+worker later. A long session that starts beside a comparison stays narrow after
+the comparison ends. So a session joins only where it could have all the CPUs,
+and its low memory per worker marks it as light. With 7 CPUs on `molt-linux`
+the comparison runs 3 jobs (42 GiB), and gates of up to 2.5 GiB per worker join
+(17.5 GiB, less than 4 jobs or 56 GiB). The native bootstrap file (8 GiB per worker, 56 GiB) and the gates
+of 18 GiB per worker do not. The bootstrap file then runs alone on all 7 CPUs.
+The memory test is a proxy: a long gate with a small worker joins too, and it
+starts narrow if the comparison still runs.
+
+*The light gates must be worth the CPUs that the comparison loses.* The
+comparison also keeps its width for life. One light gate of 3 s would hold 93
+programs at 3 jobs: about 599 s, against 384 s alone at 5 jobs. So the join
+needs the recorded work of both sides. `W` is the work of the comparison in
+job-seconds, and `L` is the work of the joined gates in CPU-seconds. The batch
+has `N` CPUs. The comparison gets `j` jobs in the batch and `a` jobs alone (the
+CPUs of the batch, or fewer where the host's memory holds fewer jobs).
+
+- One after another: `W/a + L/N`.
+- Together, if the light gates end first: `W/j`.
+- Together, if the comparison ends first: `(W + L)/N`. This is never more than
+  the time one after another, because `a` is at most `N`.
+
+So the gates join if `W/j < W/a + L/N`. The rule counts all of `W` as work that
+more jobs make faster. The shared stdlib build is not, so the rule asks for a
+little too much light work, never for too little. For 93 programs at 17.4 s, 3
+jobs, 5 jobs alone and 7 CPUs, `L` must be above 1,510 CPU-seconds. Landing 212
+had 2,563.
+
+The records are the receipts of the newest 50 runs with more than one heavy
+batch on that host (`recorded_gate_work`). A pytest gate's work is its newest
+passing `child_cpu_seconds`. A comparison names other programs each time, so its
+work is the newest passing comparison's job-seconds for one program, times its
+programs. A receipt states how many programs a comparison ran, without the
+skipped ones (`compared_programs`). Only a comparison has that field, so no
+other differential command can give the cost.
+**No record, no join**, for a gate and for the comparison. So nothing joins
+before the first comparison that passes with this change.
+
+After that, a join stays rare. The record's key is the exact command, and test
+selection changes the command from landing to landing. A review of 2026-12-30
+counted the light work that has a record in seven candidate runs:
+
+| Run | Light gates known | CPU-seconds known |
+| --- | --- | --- |
+| `57a6985ba1` | 3 of 17 | 59 of 522 |
+| `01b88db8da` | 11 of 19 | 202 of 552 |
+| `8b2961377e` | 1 of 14 | 51 of 838 |
+| `8d51f0f7b6` (has a comparison) | 4 of 28 | 87 of 3,626 |
+| `aa685bf314` (has a comparison) | 26 of 28 | 3,778 of 3,952 |
+| `b78e8bb03a` | 8 of 31 | 310 of 2,545 |
+| `8fcdb46c3e` (landing 212) | 22 of 32 | 1,187 of 2,563 |
+
+Landing 212 would not join: 1,187 is below 1,510. Mainly a run that repeats an
+earlier selection joins. HF-1603 owns the repair: one reader of the history,
+keyed on the identity of a gate.
+
+A model from the receipts of 2026-12-30 compares the partners. Its inputs are
+the 32 light gates of landing 212 (2,563 CPU-seconds), 93 programs at 17.4 s
+each with 60 s for the shared stdlib, and the bootstrap file at 12,000
+worker-seconds. It is no measured landing. The third row assumes that all the
+light gates join, and today's records do not allow that.
+
+| Plan, 7 CPUs | Seconds |
+| --- | --- |
+| One after another | 2,664 (3,010 with 6 CPUs) |
+| Comparison (1 job) beside the bootstrap file (6 workers) | 2,485 |
+| Comparison (3 jobs) beside the light gates, then the bootstrap file | 2,392 |
+| All work divided by 7 CPUs | 2,320 |
+
+A session that can add workers while it runs would change the answer. The
+bootstrap file could then start beside anything and widen. That is the next
+lever, and it is not built.
+
+`molt-gate` has 24 GiB. A shared batch does not fit there, so nothing changes.
+
+The batch asks for its exact size, and **it never waits for it**. A lease keeps
+its width for life, so a narrow start is no choice, and a wait can cost more
+than the join saves (272 s in the model). Behind the base arm the wait on paper
+is up to 330 s. Behind the bootstrap file of a second try it is about 1,700 s
+(12,000 worker-seconds on 7 CPUs). So the admission decides at the batch's turn.
+If the full width is free, the batch starts. If its first attempt gets no lease,
+the joined gates run in the serial order, which can start narrower. That attempt
+fails in three cases: too little of the host is free, another job is ahead in the
+queue, or another process holds the class lock for that instant. The third can
+give up a join on a free host. The answer comes from the admission itself. No
+other job can take the host between a check and the lease, and there is no timer.
+The try queues for its first serial batch before it leaves the queue, and it
+keeps its arrival time. The serial batches have the old widths but are not
+exactly the old batches: gates that did not join have already run apart. So a
+refused join can cost one more batch.
+
+*A landing on a green main gains nothing from the join.* That run stops at its
+first failure. In a shared batch the failure would cancel its peers, so it keeps
+the serial order, cheapest gates first. The 7 CPUs of one batch do apply there:
+346 s less in the model (3,010 s to 2,664 s).
+
+*Disk.* Each writer of a farm run has its own target, so the slot reserves for
+all gates that can write at once: the comparison and as many pytest sessions as
+the plan runs together (`FarmDemand`). It was the largest single growth. With no
+records that is 4.05 GB instead of 1.35 GB. The sum is a bound, not a sum of
+per-gate facts: each record is the change of the whole slot, so it can count a
+peer twice. It also applies where nothing joins, because the reservation comes
+before the batches. The floor is the same. So a try on a nearly full host can
+now reclaim space first, and it is refused if that does not free enough.
+
+The comparison starts first. While it runs, its CPUs are
+reserved, and the sessions share the rest. When it ends, later sessions get its
+CPUs. Each compiler of the comparison sizes itself to its part:
+`MOLT_HOST_SHARED_JOBS` is the shares of the batch times the jobs of the
+harness. The pytest sessions do not get the variable. Their worker count already
+is their part, and a test that reads the CPU count of the host must read the
+real one. The second run of a mismatch is still at one job of its gate, but
+sessions can run beside it.
+
+Only one comparison shares a batch: a second one would take CPUs from the
+sessions while it runs. These gates stay alone:
+
+- A pytest gate that declares no worker memory. The split WASM bootstrap test is
+  one. It used 8.3 CPUs, and its 900 s bound has about 9 % left.
+- A Cargo gate. It declares one envelope for its tree, not a demand per worker.
+- The backend prebuild, and every gate of a run that stops at its first failure.
+
+A pytest gate with shared Cargo access waits for the shared builds ordered
+before it. A comparison is no longer such a build. It makes no product that a
+test declares as its input. The backend prebuild keeps its own edge. The old
+edge dates from the time when all gates wrote one Cargo target (`d3cf8e3133`).
+That is still so outside the farm's run workspace. There a second build can
+replace a file between the first one's exit and its read (HF-1051), so the edge
+stays. The rule reads the target of each gate (`shared_cargo_target`): a session
+waits for a comparison when both write one target. Two sessions that share one
+target still overlap there, as before.
+
+*The CPUs of one batch are a fact of the host* (owner, 2026-12-30: 7 of the 12
+farm CPUs for one batch of a landing try). `batch_cpus` in
+[the inventory](../../tools/cross_hosts.toml) states them for `molt-linux`. A
+host that states none keeps half (`farm_worker_limit`), and so does work that is
+not a landing try. The run's record carries the value beside the host's
+snapshot, so placement and the worker read one fact.
+
+**A gate that its class can never hold (2026-12-30, HF-1602).** A class is a
+fixed part of the host. A gate's least demand (its CPUs, and the larger of its
+declared share and its measured peak with margin) can be more than the whole
+class. No wait helps such a gate. Until HF-1602 the first one ended the run: at
+b59fcaec93 the x86 run stopped after 8,853 s, and no gate got a verdict.
+
+The executor compares every heavy batch with the class once, before the first
+heavy gate. It compares the totals of the class, never the live free memory.
+What happens next depends on the run:
+
+| Run | A gate that cannot fit |
+| --- | --- |
+| Post-submit | does not run. Every other gate runs and gets its verdict. |
+| Try, or any other run that takes a share | stops the run before its first heavy gate. The landing is refused. |
+| Landing on the integration slot | takes no share, so no class bounds it |
+
+A later gate can read the build of an earlier one: the backend prebuild, or an
+earlier gate of the same rule. If such a producer cannot fit, a post-submit run
+stops too, with the same message, because its readers cannot run. A pytest
+session on the shared target waits for every earlier build. That is an order
+between writers, so it makes no producer.
+
+The gate is recorded as not run (`NotRun`: the gate, its floor and its class in
+bytes, and the farm host). Not run is never a pass:
+
+| Record | Every gate that ran passed | A gate failed |
+| --- | --- | --- |
+| Farm receipt and terminal (`TerminalStatus`) | `unproven`, with `not_run` | `failure`, with `not_run` |
+| Post-submit verdict (`PostsubmitStatus`) | `inconclusive`, with the gate in `not_run`, `deferred` and `error` | `red`, with `failures_complete` false and the gate in `deferred` |
+
+Neither verdict moves `refs/molt/last-green`. An inconclusive verdict also
+leaves an earlier red one in force. A gate with a refused toolchain is a
+different case: the Mac share runs it. A gate that is not run has no second
+host, so no share takes it over. The collector accepts `not_run` from a
+post-submit run only. A landing prints the gate, its floor and its class.
+
+The same tip gets the same answer, so it does not run again. The verdict in the
+evidence store is the key: its commit, its `last_green` (which selects the
+gates) and, for each gate of `not_run`, the floor and the class. Before a run,
+the queue reads each floor from the demand history and each class from one host
+probe (`trunk_landing.postsubmit_fit`). If one of them changed, or cannot be
+read, main runs again. A lost farm or any other stop leaves `not_run` empty and
+keeps its retry. On 2026-12-30 the tip 2a48f9991e ran twice.
+
 **Native corpus (2026-12-16).** The full corpus is a separate keyed action.
 The trunk verdict keeps changed-program comparisons and the selected smoke
 tests. Split out the full run before scheduling their backend producers.
@@ -284,6 +545,93 @@ The 15,096,453,120-byte postsubmit budget admits one. A grant of 28 GiB
 admits two. The scheduler and the differential receive the same unit.
 The guard and item deadlines stay unchanged. The interrupted measurement
 is a lower bound. A complete guarded run is still required.
+
+**Changed-program comparison (2026-12-30, HF-1596).** The gate asks for one
+job per program. The host grants the jobs, by the same 14 GiB unit as the
+corpus. The verdict of a program must not depend on load. A parallel run
+could change it in these ways:
+
+| Cause | Before | Now |
+| --- | --- | --- |
+| A wall-time bound expires while the program waits for a CPU | a failed program | the bound runs on admitted time |
+| Two workers' result rows interleave in the one file | an unreadable row, no verdict | one write per program |
+| A lock wait reaches its bound | a compiler failure | infrastructure, no verdict |
+| A program's own wall-time bound expires under load | a different text in one of the two runs | a mismatched program runs once more, at one job, and that comparison decides (HF-1599); the gate turns this on with `MOLT_DIFF_RERUN_WITHIN_S` |
+| The guard stops a tree for memory | a typed resource stop | the grant holds the sum of the declared shares, and each compiler sizes its workers to its part of the memory and the CPUs |
+
+The grant is the budget pool. Its owner is the gate, and it ends with the
+batch. A gate waits for its grant in the existing admission state. The part of
+one job (`MOLT_HOST_SHARED_JOBS`) sizes its compiler. It is not a kill limit:
+the guard stops the tree at the whole grant, so one job may exceed its part
+while the others leave room.
+
+*Admitted time.* A bound exists to stop a hung program. Linux keeps the
+run-queue delay of each thread in `/proc/<pid>/task/<tid>/schedstat`. The
+worker reads it over its own tree at most four times a second. It subtracts
+from each interval the longest delay of any one thread. It charges at least the
+tree's CPU time divided by the CPUs of the host. So a blocked program is
+charged in full, and a guest with too many spinning threads still ends.
+The bounds keep their values. A `--deadline-s` suite deadline stays on wall
+time. A host that does not report the delay (macOS, Windows) runs a named
+comparison with one job.
+
+Admitted time does not remove two costs of sharing. Neighbours compete for
+memory bandwidth and caches while each thread runs. A job also waits for a
+shared product that another job builds, and that wait is charged to it. Alone,
+the program would build the same product inside the same bound.
+
+*One run at one job (owner, 2026-12-30).* No clock of the harness can see a
+bound inside a program. So a mismatch at more than one job is not yet a
+verdict. A mismatch means that CPython and Molt both ended by themselves and
+their text or exit status differs. After the parallel jobs end, the same harness runs that program again,
+once, at one job inside the same lease. "One job" counts the jobs of this gate
+only. Nothing else gets a second run: not a pass, a timeout (HF-1600), a memory
+stop, an infrastructure stop, a failed build, two backends that disagree, a
+pinned outcome that did not hold, or a program that already ran at one job.
+
+A crash gets no second run either. A crash is a Molt program that a signal, an
+abort or a fatal fault ended, when CPython did not end that way. The return
+code decides that, never the text. Load does not crash a correct program. A
+crash at five jobs that passes at one job is a race or a use after free, and it
+must stay red. An exception that only Molt raises ends with exit 1. That is a
+mismatch, and it gets the second run.
+
+The return code cannot show three crashes. Each can end with a plain exit 1,
+so each counts as a mismatch and gets the second run:
+
+- A Rust panic in the runtime. The gate builds the guest runtime with the
+  `dev-fast` Cargo profile, which unwinds. The entry macro
+  (`with_gil_entry_body!`) then turns the panic into a Python exception. The
+  shipped runtime (`release-output`) aborts instead.
+- A WASM trap that the host reports as exit 1.
+- A crash in a child process of the program.
+
+If such a program passes at one job, the gate passes. The receipt still names
+the program.
+
+Only a second `pass` or `fail` replaces the first result. A second run that
+ends as a timeout, a memory stop or an infrastructure stop compared nothing,
+so the first `fail` stands.
+
+`MOLT_DIFF_RERUN_WITHIN_S` is the switch and the bound. The presubmit
+differential gate sets it to its own deadline, or to `inf` where it has none.
+The deadline includes the try's: a farm run receives the seconds of run that
+its try has left (`try_run_seconds_left`), and its host counts them down from
+the admission. A wait for the host does not spend them. Zero means that no
+second run fits.
+Unset, no program runs again and the row reader hides nothing. The honesty
+calibration, the nightly shards and the postsubmit corpus never set it. A
+second run starts only if its whole reservation fits before the deadline, on
+wall time, because the gate's guard kills on wall time. A program that cannot
+start in time keeps its first verdict.
+
+The second row holds its own jobs and the status, reason and jobs of the first
+run. The gate prints each program that failed at first and then passed, adds
+it to `flakes.json`, and the landing receipt and commit message name it.
+
+`--jobs 1` stays the parity authority. The registry line in
+`tools/REGISTRY.md` changes only after one host runs one program list at one
+job and at N jobs and gives the same verdict for each program.
 
 Subsequent batches use the same numbered receipt namespaces as retries and
 retain the original gate ordinals. Pytest
@@ -387,17 +735,203 @@ While main is
 red or awaiting a verdict since its last green commit, fast landing and
 the queue select the candidate's affected work once. Static checks must
 pass on the candidate. Run the trials on the candidate and on a detached
-checkout of its exact upstream commit under the same landing deadline.
+checkout of its exact upstream commit on one try clock (see "Wait and run"
+below).
 The same worker controller writes both sides' observations. During pinned
 landing the worker runs the admitted driver's commit. The candidate tip
 supplies the Git bundle containing both revisions. The request explicitly
 marks a base replay, including when the base is the controller itself.
 Replay keeps local gates local and admits remote gates only on the candidate's
-farm host. A busy host waits within the same deadline. An absent host stops
+farm host. A busy host is a wait, outside the run budget. An absent host stops
 the comparison. The verdict still checks the recorded target triple, Python
 version, backend profile and gate cells independently. A cached pass
 can serve a comparison only with its closed observation for the exact
 commit, gate and execution cell. A missing observation requires execution.
+
+#### Wait and run
+
+On 2026-12-30 the owner approved this rule: a landing's wait for a busy
+farm host does not count against its 5,400 s budget. The value stays.
+`TryRunClock` (`tools/molt_dev_try_run.py`) owns the whole try, its base
+replay included. A try is in one phase.
+
+| Phase | Entered when | Bound |
+| --- | --- | --- |
+| waiting | The try is placed, or its host reports the holder it waits for. | 10,800 s in all, the worker queue's own limit |
+| admitted | The worker holds its slot. It prepares the environment. | the run budget |
+| running | The gates run. A later wait for a gate lease returns to waiting. | the run budget |
+
+The host writes the phase and the holder to `try-phase.json` in the stage.
+The collector's read ends when that file changes, so the clock follows a
+transition within about a second plus one SSH round trip. An unreachable
+host keeps its last phase. The two arms of a comparison can overlap.
+Time counts as wait only while every open arm waits, so one arm's queue
+hides no work of the other. Between arms the last phase holds.
+
+The first bound reached ends the try and stays. The receipt's `admission`
+block names the phase at the end, whether a bound was reached, the seconds
+waited and run, both limits, and each wait with its run, holder and seconds.
+A try that a bound ends writes a failed receipt. Only a spent run budget
+sets `comparison_refusal: budget`. The first refusal that an approval can
+cite stays in its own `.refusal.json` for that tree and base. A later try
+on the same merge writes `.failed.json` beside it. Main moves when the
+approval is used or withdrawn, so nothing cites the file again, and the
+receipt store's 30-day limit removes it.
+
+One attempt can last 10,800 s of wait plus 5,400 s of run, 16,200 s in all,
+and the static gates before them. Only an attempt that holds the lock for its
+whole try keeps other landings out that long (see "Parallel tries"). The
+10,800 s is the worker queue's existing limit (`WORKER_SLOT_WAIT_S`), not a
+new number.
+
+A try that waited 7,200 s and then ran 5,401 s is refused. One that waited
+the same and ran 5,399 s is not.
+
+#### Parallel tries
+
+On 2026-12-30 the owner approved this rule: two landings may run their tries
+at the same time, and the integration lock covers the push. A landing that
+loses the race merges the new main and tries again. Its third attempt holds
+the lock for the whole try, so it cannot lose to a local landing forever.
+
+`land --fast` is the only client. The queue runner lands one batch at a time
+and keeps the lock from base selection through publication, so to a fast
+landing it looks like a third attempt. Speculative chains (section 5) stay the
+queue's own next slice. Both paths publish under the one integration lock.
+
+**A queue batch still holds the lock while it waits for the farm.** The lock
+fixes the base for the whole batch. A failed batch splits, a passing half
+lands, and the rest retest on that new tip. The batch has no attempt count and
+no last attempt that holds the lock, so without the lock each fast landing
+could make it start again. The candidate chain of section 5 is what can remove
+the lock from its tests. Until then the batch's wait is shorter than the
+10,800 s of the landings behind it: 3,600 s (`LOCK_HOLDER_WAIT_S`), the bound
+it had before the wait split. On a green main it bounds the wait for a held
+host and for the Lima build volume, and the batch stops with the holder's
+refusal. On a red main it is the wait bound of the batch's clock, candidate and
+base replay together, and a failed receipt names the holder. The green batch's
+run then waits for a worker slot on its host under the worker queue's own
+10,800 s, as before the split. That wait can outlast a landing that waits for
+the lock, which then stops as `lock_held`.
+
+| State | Owner | Ends when |
+| --- | --- | --- |
+| trying, lease `publication` | The attempt. It holds no integration lock. | The try passes, stops the landing, or main moves. |
+| publishing | The attempt, under the integration lock. | The push is confirmed, refused, or main has moved. |
+| published (`Landed`) | The landing. It holds no integration lock. | The primary checkout follows main, postsubmit is started and the lane is retired. |
+| lost the race (`LostRace`) | The landing. The value names the tested base, the new main, the stage and the finished receipt, if any. | The next attempt starts, or the landing stops after its third. |
+| trying, lease `whole-try` | The attempt, under the integration lock from before it reads main until it ends. | As the first two states. Only a push from outside this repository can move main. |
+
+The third attempt takes `whole-try`. So does every attempt under
+`--owner-approval`, because its refusal proof names one base.
+
+**A lost try stops at once.** The base watch ends the gates or the base replay
+within its 30 s interval. The loser then restarts when a landing that waited
+for the lock would have started. Its lost work costs farm time, not latency.
+Publication reads main before it waits for the lock and again under it. So no
+tree is pushed on a main it was not tried on, and a comparison on a red main
+is always against the base it lands on.
+
+**The lock covers the publication check and the push.** Three steps follow the
+push. They run after the lock's release, a third attempt's too. Each needs
+only the lease of the state it moves:
+
+| Step | What it needs | Ends when |
+| --- | --- | --- |
+| The primary checkout follows main (`follow_main`) | `primary-checkout.lock`. Its holder is the process that moves the checkout: a landing, the queue or postsubmit. The older of two landings finds the newer main there and moves nothing back. | The checkout is at main, or one line says why it stays. |
+| Postsubmit starts | Nothing. Two starters can each launch a runner. The runner's own lock admits one, and that one reads main again before it ends. | The runner exits. |
+| The lane retires | The lane's slug lock, its checkout lease and, for the fetch, `tracking-ref.lock`. The landing gives up its checkout lease first. | The branch, the checkout and the record are closed, or one line says what stays. |
+
+**The wait for the lock has an end.** The lock's waiters poll, and no order
+binds them. A third attempt cannot lose a race under the lock, but it could
+wait for the lock without end. So each wait of a fast landing ends at 10,800 s,
+the bound of a try's farm wait. The stop is recorded as `lock_held` and names
+the holder. A finished try keeps its receipt. On a green main the next
+`land --fast` on that same main reuses it and publishes without a new run. On
+a red main nothing is reused: the next landing tries again. A third attempt
+that stops here has no finished try. The queue runner has no other work and
+waits on.
+
+**Network calls.** An attempt on an unmoved main makes 8: two to read main,
+one before it waits for the lock, one under it, the push, and three to confirm
+the push. A `whole-try` attempt makes 7. The base watch adds one each 30 s. A
+check asks the remote for main's commit and fetches only when that differs.
+
+**Two leases say what the global lock used to imply.** Both are OS file locks.
+The writer is the landing process, and the OS ends them when it exits. No
+record can go stale.
+
+- `<git-common-dir>/molt/landing-tries.lock`: every live try holds it shared,
+  a queue batch included. `disk_guard.py` and the storage migration take it
+  exclusively before they move gate evidence, so a live try refuses them. A
+  try that must wait for one of them prints one line with the holder.
+- `<worktree admin dir>/molt-landing.lock`: a landing holds it exclusively
+  until it retires the lane. This is the workspace lease of section 4a. A
+  second landing from the same checkout is refused before it changes anything.
+  Whatever removes a checkout takes the same lease from its first check until
+  the checkout has left its path: `cleanup`, `lane retire`, the sweep after a
+  landing and `drift_harvest.py --prune`, which also takes it to release a
+  slot. So a landing that carries another lane's tip keeps the checkout of
+  that lane's live try. Three removals need no lease, because no landing can
+  try there: a base worktree and the queue's sandbox are detached, and a
+  stopped `lane start` has no lane record yet.
+
+The receipt's `attempt` block records the number, the lease and each lost race
+with its base, new main and stage.
+
+**A try reads main without a shared write.** Git refuses the second of two
+fetches that move one remote-tracking ref. On 2026-12-30, 40 of 40 paired
+fetches in a scratch repository lost one side. So a try, its publication check
+and the pinned controller's launch call `Git.fetch_commit`. The remote names
+the commit, and a fetch with no destination brings its objects. It writes no
+ref and no `FETCH_HEAD`. `Git.fetch` still moves the shared ref for the queue
+and the lane commands. It holds `tracking-ref.lock` for that one Git command.
+A push also updates the ref. If that update fails, the push still succeeds.
+
+A lock-free try writes this state in the shared repository:
+
+| State | Owner and why two tries cannot collide | Ends when |
+| --- | --- | --- |
+| Git objects | Git. An object's name is its content. | Git's own collection finds them unreachable. |
+| The lane's branch, index and `HEAD` | The landing that holds the checkout lease. | The lane retires. |
+| Base worktree `...-base-N` and its record | The comparison that holds the slot's lock. The Git command that makes or removes the worktree inherits the lock, so a killed comparison's Git still holds the slot. | The comparison ends. The next holder of the slot retires an abandoned one. A record in state `adding` or `removing` says that nothing reads the worktree, so the next holder removes whatever part is left. |
+| `landing-receipts/<tree>.<base>*.json` | Each write holds the lock of that tree and base (`landing-receipt-locks/`, a fixed set of stripes). A publication holds it from its receipt's write until its push ends, so a landing of an equal tree cannot replace the receipt before the hook reads it. A push that hangs stops no other tree. | 30 days, by the next receipt's writer. |
+| `gate-results/` | Atomic files under the gate's key. Two writers of one key each store a pass. The base slot checks its logs' digests, so a mixed write is a miss. | Not built for passes: HF-1310. A base slot is replaced in place. |
+| `landing-queue/results/` | One new file for each stop, never replaced. | 30 days, by the queue runner. |
+| `controllers/`, `checkout-provisioning/` | Published by rename, or under the input's own lock. | Their own retirement, which a user's shared lock refuses. |
+
+The evidence root is outside Git. Each farm run and each gate log has its own
+directory. Each precheck's executor record has its own name, because two
+landings can replay one base at once and the executor reads its record back.
+`disk_guard.py` retires them.
+
+**What it gains.** In the seven days to 2026-12-30, fast tries on record ran
+37.3 h. Failed tries took 15.5 h of it and pushed tries 19.6 h. Another landing
+no longer waits behind a try that lands nothing. Behind a try that lands, it
+gains nothing.
+
+**A second try can wait for the farm.** Two tries can need one worker. The
+second then waits in the farm queue under the rule above, for at most 10,800 s.
+That wait does not spend its run budget, and it holds no integration lock. The
+wait for the Lima build volume is part of it: one clock, one bound, one end in
+the receipt. A queue batch on a red main uses one clock for its candidate and
+its base replay, with the lock holder's shorter wait bound.
+
+**What stays open.** A landing carries its finished gates to a new main only
+when that main needs no comparison. `needs_comparison` is true for each main
+that is not itself last green, so the winner of a race always leaves the loser
+a full comparison, on a green main too. To carry the gates that the move
+cannot affect onto a main without a verdict would change admission. The owner
+has not decided it.
+
+A carry is a proof only if the gate's key (`gate_result_cache`) is equal on
+both merged trees and that key names every input the gate reads.
+Root-tree keys (static and unknown gates) are complete for the tree, but any move changes them.
+Pytest and changed-crate keys are narrower. They are not proofs yet: a child
+process can read an undeclared file, and nothing refuses it (HF-1310).
+Today's carry judges by shared test files and Cargo reach. It compares no keys.
+A red main also needs the new main's own result for each failed gate. An equal
+key on both mains could carry that result too. Otherwise the base runs again.
 
 The owner alone may authorize one fundamental compiler fix after an ordinary
 comparison meets the stated refusal condition. Use `land --fast --owner-approval HF-ID`
@@ -408,7 +942,8 @@ quoted JSON object. Record the owner's verbatim `quote`, ISO `date`, named
 `change`, full pre-approval `source` SHA, `reason` and explicit pytest node IDs in `tests`,
 including the `defect` node ID. An integrator or worker cannot grant this.
 Only `budget` qualifies. The ordinary farm comparison must have reached
-its 5,400-second deadline. The forced receipt cites the digest of that
+its 5,400-second run budget. A try that ended while it waited does not
+qualify. The forced receipt cites the digest of that
 failed receipt for this tree and base. Publish the ruling before the attempt.
 The tested commit must be the exact clean merge of that source and this
 base. An ancestor of main has spent its approval, even after a revert.
@@ -431,43 +966,102 @@ worker controller commits, toolchain fingerprints and the base collection.
 A failure remains a failure. Interrupted attempts, partial reports and
 mutable product producers cannot supply a cached observation.
 
-The base runs only when it can change the verdict (2026-12-23). After a
-green gate the verdict reads the base for one set: the passes the candidate
-lost. A lost pass is a test that can pass on the base and that the
-candidate did not pass. Land71 replayed 936 tests its candidate had passed:
-245 s of 569 s. Each base replay now carries the nodes its candidate gate
-passed (`SelectedGate.settled`; no part of the gate's identity). The base's
-collection writes the nodes that are neither settled nor stopped by a
-`skip` mark, and the whole collection beside them. The replay does not
-run when that list is empty and the collection is exactly the nodes the
-candidate reported in files the base holds (`SelectedGate.known`). It
-stores nothing, and its closed observation reports each collected node as
-not run. A pass of such a node is then no gain, so a closed gate cannot
-answer a pass that another gate lost in the same file. A collection that
-differs from the candidate's report proves nothing: a module can skip
-itself on a probe of the host, and a probe can pick a parametrization, in
-one process and not in the next. That base runs whole. When the list holds
-one node the replay also runs whole, as before, so every result still comes
-from a whole session. A `skipif` condition closes nothing: each process
-computes it again, and a host probe can answer one way in the collection
-and another in the run. A skip decided in a test body closes nothing
-either. Four cases settle nothing: a gate with a candidate failure, which
-needs the base's failures; an owner-approved comparison; an incomplete red
-verdict; and a red verdict that names a pytest gate without its tests. A
-node the main verdict names red is never settled, so the receipt still
-records its repair. A verdict that deferred a gate is incomplete. A test
-that is red on main and that no verdict names can settle: its repair is
-then missing from the receipt, and admission is the same. An item with a
-`skipif` condition is open whatever its other marks, because pytest reads
-each `skipif` before `skip` and a condition that raises fails the setup.
-The base's own plugin reads the two options, so a controller with this rule
-cannot judge a base that lacks them: that collection fails and the landing
-is undecided. Over 491 gates of 2026-12-23 the rule closes 17 % of
-test time: its source is a `skip` mark set at collection by a
-deterministic authority (the slow policy, the flaky policy and the
-property suite's compile policy). With every `skipif` skip
-also closed the share is 64 %. That is an upper bound. Only a fixed
-requirement of a proof cell can replace a platform condition.
+The base runs only the tests that can change the verdict (2026-12-30). The
+verdict reads the base for two sets: the failures that excuse a candidate
+failure, and the passes the candidate lost. So a test that the candidate
+passed is settled, in a green gate and in a red one. Every other test that
+the base collects is open. An open test runs on the base; a settled one does
+not. There is one answer to "open", and one process gives it: the base's own
+collection.
+
+1. Each base replay carries the nodes its candidate gate passed
+   (`SelectedGate.settled`) and all the nodes that gate reported in files the
+   base holds (`SelectedGate.known`). They are no part of the gate's identity.
+2. The base's collection writes the whole collection, and the open nodes: those
+   that are neither settled nor stopped by a `skip` mark.
+3. The replay runs the open nodes of its stride under the candidate's worker
+   and memory grant (`--molt-run-nodes`). Its digest names exactly these nodes,
+   so a session that selects another set fails its collection. A stride with
+   no open node does not start.
+4. The observation reports each settled node that the base collected as not
+   run. A candidate pass of such a node is then no gain, so a partial replay
+   cannot answer a pass that another gate lost in the same file.
+5. The stored observation binds the nodes that ran and the nodes it reports as
+   not run, beside the collection. A part never answers for a whole gate, or
+   for another part.
+
+These nodes stay open:
+
+- A test the candidate failed. The base must show the same failure.
+- A test the candidate skipped. The change can turn a pass into a skip, and
+  only a run shows it. A `skipif` condition closes nothing: each process
+  computes it again, and a host probe can answer one way in the collection
+  and another in the run. A skip decided in a test body closes nothing either.
+- A test that main's verdict names red. The receipt then records its repair.
+- A test the base collects and the candidate did not report.
+
+The gate runs whole when the candidate settled nothing: an owner-approved
+comparison, an incomplete red verdict, a red verdict that names a pytest gate
+without its tests, and a candidate failure that names no test. It also runs
+whole when the candidate reported a node that the base did not collect and
+that the candidate did not pass. A module can skip itself on a probe of the
+host, so such a node may exist on the base. A new node that the candidate
+passed is no lost pass, and it holds nothing open. Last, a gate with an open
+node runs whole when it has one stride and at most one worker. Such a session
+runs its tests in a fixed order, and it keeps that order.
+
+A base that hides a node from its collection by a probe, and would pass it in
+its run, stays unseen if the candidate passed that node. That is no loss. It is
+a loss if the change deleted the test. The partial replay checks the digest of
+the nodes it runs, not of the whole collection. So a base collection that
+changes between the inventory and the run can hide a deleted test. A whole
+replay ends such a landing undecided, because it checks the whole digest. The
+fix is a plugin option that carries the inventory digest. The base's own
+plugin reads it, so it takes two landings (HF-1442).
+
+Until 2026-12-30 one open node ran its whole gate. The reason was that every
+result then came from a whole session. A test that passes only after an
+earlier test of its worker can hide a lost pass when it runs without that
+test. There are two paths:
+
+- By a failure. The candidate fails the test. The base fails it alone too, and
+  that excuses the candidate. In its whole session the base passed it.
+- By a skip. The candidate skips the test, because the state that it needs is
+  absent. The base skips it alone for the same reason. Nothing is refused, and
+  the receipt says nothing. In its whole session the base passed it.
+
+A base that fails a test which the candidate skipped is not a third path: no
+candidate result covers that failure, and the landing is undecided.
+
+A session of two or more workers keeps a part of its order. The gates run
+xdist's `load` distribution. The plugin caps a chunk at two tests, so a worker
+gets neighbours in collection order, two at a time, and the next pair goes to
+the worker that asks first. On the base runs of landings 211 and 212 (28,933
+tests in 35 gates of 3 or 6 workers) the test directly before a test in its
+file ran before it on the same worker in 62 % of the cases. Any one earlier
+test of the file did so in 24 %. For the open tests of those gates the numbers
+are 66 % and 28 %. So a whole session of several workers finds such a loss by
+chance, and a partial replay does not find it. The eight strides below lose
+the order in the same way.
+
+Landing 211 replayed 36 gates in 512.9 s. Seventeen closed without a run.
+Thirteen ran whole, 456.6 s, for 76 tests that the candidate skipped; the base
+skipped each of them too. Four ran whole, 53.4 s, because the candidate had new
+tests. Landing 212 had the same shape: 514.5 s for 77 open tests. In both, one
+of the open tests carried a `skip` mark (the slow policy) beside a condition.
+The others were skipped by a condition or in the body: a platform, a parser
+version, an absent tool. So the marks had settled all they could, and running
+the open tests alone is what removes the cost. Every gate that ran whole there
+had 3 or 6 workers, so the rule for a fixed order costs those landings nothing.
+
+A test that is red on main and that no verdict names can settle: its repair is
+then missing from the receipt, and admission is the same. A verdict that
+deferred a gate is incomplete. An item with a `skipif` condition is open
+whatever its other marks, because pytest reads each `skipif` before `skip` and
+a condition that raises fails the setup. The base's own plugin reads these
+options, so a controller with this rule cannot judge a base that lacks them:
+that collection fails and the landing is undecided. Only a fixed requirement
+of a proof cell can replace a platform condition.
 
 Use `@pytest.mark.host(name, reason)` or the same mark on a parameter.
 The [collection plugin](../../src/molt/pytest_capacity_plugin.py) resolves the
@@ -483,18 +1077,16 @@ seconds rerunning all 722 cases of `test_molt_dev.py`. The only open case
 had both a POSIX condition and the fast plan's slow exclusion. Replaying
 the same settled IDs through collection on macOS left zero open instead
 of one, with identical node IDs. This is a decision check. The saving
-requires the base to contain the declarations. HF-1442 remains open for
-running only the unresolved cases of a partial replay, with custody of
-every result and the whole collection.
+requires the base to contain the declarations.
 
 ARM replay 72e6b0f5 used roughly 17 minutes per build and reached only the
 fifth build before the shared deadline. Base pytest cohorts with at least
 eight observed candidate cases and a worker larger than a Cargo gate use
 eight strides of the sorted base node IDs. Seven known build cases then
-fall into groups of at most two. Each stride closes under its own guard.
-Every attempt recollects the base, and every executed stride checks the
-same inventory digest. All strides must report before comparison. The
-5,400 second deadline applies to each attempt.
+fall into groups of at most two. The strides divide the open nodes. Each
+stride closes under its own guard. Every attempt recollects the base, and
+every executed stride checks the digest of what it runs. All strides must
+report before comparison. The 5,400 second run budget applies to each attempt.
 Build one selection for both sides. The base replays the candidate's
 commands. An edited test file stands whole unless the dependency graph
 names single tests of it. The graph does so only when the change is the
@@ -1455,8 +2047,9 @@ exercise real temporary repositories and the committed generated bytes.
   `enqueued_at` records the observed UTC time for age reporting.
   A closing request keeps its place, so it cannot overtake a
   code request that still cites the row, and no citation scan is needed. A
-  fresh batch takes every ready request in order. The queue and fast landing
-  hold the repository lease from base selection through publication.
+  fresh batch takes every ready request in order. The queue holds the
+  repository lease from base selection through publication. A fast landing
+  holds it for publication (see "Parallel tries").
   Postsubmit investigates without it, then takes it and rechecks the red
   head before publishing a confirmed revert.
   Only failure splits a batch. Before fresh selection or replay, Git
@@ -2019,8 +2612,8 @@ and `lane start` provisions it for every later lane.
   defaults appear only as the declared truth unit for a crate no command names.
 - **I4.** A crate named by a declared source that runs 0 tests fails.
 - **I5.** `land --fast` pushes with `--force-with-lease=refs/heads/main:B`
-  under the integration lock; a moved main is re-merged and re-tested; a
-  published `L` is never reset.
+  under the integration lock, and `B` is the main its try ran on; a moved main
+  is re-merged and re-tested; a published `L` is never reset.
 - **I6.** A landing commit's verification and deferral text is a projection of
   its receipt; only the `Change-Id` trailer follows it.
 

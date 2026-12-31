@@ -7,6 +7,7 @@ from molt.target_python import _parse_target_python_version
 import concurrent.futures
 import gc
 import json
+import math
 import os
 import platform
 import sys
@@ -15,7 +16,9 @@ import threading
 import weakref
 import time
 from pathlib import Path
+from collections.abc import Callable, Iterator, Mapping
 from types import SimpleNamespace
+from typing import NoReturn
 
 import pytest
 
@@ -25,6 +28,7 @@ for _path in (_ROOT, _ROOT / "tests", _ROOT / "src"):
         sys.path.insert(0, str(_path))
 
 import molt_diff  # noqa: E402
+from tools.compat.item_outcome import FirstRun  # noqa: E402
 from tests.process_guard_common import (  # noqa: E402
     install_module_view,
     run_guarded_test_process,
@@ -401,10 +405,9 @@ def suite(tmp_path, monkeypatch):
         def __init__(self, **kwargs):
             self.max_workers = kwargs["max_workers"]
             assert kwargs["mp_context"] is worker_context
-            assert kwargs["initargs"] in (
-                (state.shared_stop,),
-                (state.shared_stop, True),
-            )
+            stop, _live, judge, jobs = kwargs["initargs"]
+            assert (stop, judge) == (state.shared_stop, None)
+            assert jobs == self.max_workers
             state.executor_kwargs = kwargs
 
         def __enter__(self):
@@ -511,6 +514,80 @@ def test_parallel_success_replenishes_bounded_workers(suite, tmp_path):
     assert suite.calls == [str(path) for path in suite.files]
     assert summary["passed"] == len(suite.files)
     assert summary["failed"] == 0
+
+
+@pytest.mark.parametrize(
+    ("second", "within", "status"),
+    (
+        (("fail", "mismatch"), math.inf, "fail"),
+        (("pass", None), math.inf, "pass"),
+        # A second run that compared nothing leaves the first verdict.
+        (("uncalibrated", "infrastructure"), math.inf, "fail"),
+        # No second run without the gate's switch, or past the gate's deadline.
+        (None, None, "fail"),
+        (None, 0.0, "fail"),
+    ),
+)
+def test_a_mismatch_at_more_jobs_is_decided_by_one_run_at_one_job(
+    suite: SimpleNamespace,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    second: tuple[str, str | None] | None,
+    within: float | None,
+    status: str,
+) -> None:
+    """Load can change a text. A mismatch that also occurs at one job must fail."""
+    monkeypatch.setenv("MOLT_DIFF_TIMEOUT", "240")
+    reasons = ["mismatch", "timeout", "build", "crash", None]
+    ran = []
+
+    def completions(
+        _executor: object, files: list[Path], *_args: object, **_kwargs: object
+    ) -> Iterator[dict[str, object]]:
+        for path, reason in zip(files, reasons, strict=True):
+            yield {
+                "path": str(path),
+                "status": "pass" if reason is None else "fail",
+                "failure_reason": reason,
+                "guard_signal": None,
+                "duration_s": 0.25,
+                "stdout": "",
+                "stderr": "",
+            }
+
+    def serial(path: str, *_args: object, **kwargs: object) -> dict[str, object]:
+        ran.append((path, kwargs["first_run"]))
+        assert second is not None
+        return {
+            "path": path,
+            "status": second[0],
+            "failure_reason": second[1],
+            "guard_signal": None,
+            "duration_s": 0.5,
+            "stdout": "",
+            "stderr": "",
+        }
+
+    monkeypatch.setattr(molt_diff, "_parallel_diff_results", completions)
+    monkeypatch.setattr(molt_diff, "_diff_run_single", serial)
+    summary = molt_diff.run_diff(
+        suite.files,
+        sys.executable,
+        jobs=2,
+        failures_output=tmp_path / "failures.txt",
+        rerun_within_s=within,
+    )
+    # One run, of the mismatch only: each other failure is a verdict.
+    mismatched, *verdicts = (str(path) for path in suite.files[:4])
+    first = FirstRun("fail", "mismatch", 2)
+    assert ran == ([] if second is None else [(mismatched, first)])
+    assert summary["failed_files"] == (
+        [mismatched, *verdicts] if status == "fail" else verdicts
+    )
+    row = summary["item_results"][0]
+    assert row["status"] == status
+    decided = second is not None and second[0] in {"fail", "pass"}
+    assert row.get("first_run") == (first.row() if decided else None)
 
 
 @pytest.mark.parametrize("live", (False, True))
@@ -1070,7 +1147,7 @@ def test_between_commands_signal_defers_exit_until_running_results_drained(
         # commands those workers are running end at once (HF-232).
         kwargs = guarded_suite.executor_kwargs
         assert kwargs["initializer"] is molt_diff._install_worker_state
-        (stop,) = kwargs["initargs"]
+        stop, *_state = kwargs["initargs"]
         assert stop.value == signal.SIGTERM
     assert molt_diff.compat_backends.suite_stop_signal() is None
 
@@ -1251,6 +1328,27 @@ def test_first_native_image_preserves_unbounded_or_overflowing_phase_policy(
     assert policy.phase("native", "run") == run
 
 
+def test_admitted_clock_charges_a_hang_and_not_starvation() -> None:
+    """Load cannot expire an item, and no hung guest can outlive its bound."""
+    from tools.compat.admitted_clock import AdmittedClock
+
+    wall = [100.0]
+    times = {(7, 7): (0.0, 0.0)}
+    clock = AdmittedClock(wall=lambda: wall[0], sample=lambda: dict(times), cpus=4)
+    assert clock() == 100.0
+    # One runnable thread waited 8 of 10 seconds for a CPU.
+    wall[0], times[7, 7] = 110.0, (2.0, 8.0)
+    assert clock() == 102.0
+    # A blocked tree neither runs nor waits for a CPU: the hang is charged.
+    wall[0] = 120.0
+    assert clock() == 112.0
+    # Sixteen spinning threads on four CPUs starve each other. They used
+    # every CPU, so the whole interval is charged.
+    times.update({(8, thread): (2.5, 10.0) for thread in range(16)})
+    wall[0] = 130.0
+    assert clock() == 122.0
+
+
 def test_delayed_worker_spends_dispatch_budget_before_any_case_side_effect(monkeypatch):
     backends = molt_diff.compat_backends
     clock = SimpleNamespace(now=100.0)
@@ -1420,7 +1518,14 @@ def test_a_test_import_path_reaches_the_native_build_under_an_execution_context(
 
     seen = {}
 
-    def build(command, *, env, timeout, time_path):
+    def build(
+        command: list[str],
+        *,
+        env: Mapping[str, str],
+        timeout: float | None,
+        time_path: Path | None,
+        deadline_clock: Callable[[], float] | None,
+    ) -> NoReturn:
         seen.update(env)
         raise BuildStarted
 

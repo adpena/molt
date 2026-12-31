@@ -20,7 +20,11 @@ from molt.default_paths import (
 from molt.cli.atomic_io import _atomic_write_bytes, _atomic_write_json
 from molt.artifact_publication import copy_reconstructible_artifact
 from molt.exact_json import loads_exact
-from molt.file_locks import _acquire_file_lock, _release_file_lock
+from molt.file_locks import (
+    _acquire_file_lock,
+    _release_file_lock,
+    lock_wait_timeout_message,
+)
 from molt.file_publication import (
     PublicationDurability,
 )
@@ -116,9 +120,8 @@ def _locked_wasm_link_cache_entry(
     handle = _acquire_file_lock(
         entry.lock,
         timeout_s=timeout_s,
-        timeout_message=(
-            "Timed out waiting for wasm linker cache producer lock "
-            f"{entry.lock} after {timeout_s:.0f}s"
+        timeout_message=lock_wait_timeout_message(
+            timeout_s, f"the wasm linker cache producer lock {entry.lock}", knob=None
         ),
     )
     wait_ms = max(0.0, (time.perf_counter() - started) * 1000.0)

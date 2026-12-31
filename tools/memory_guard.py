@@ -205,6 +205,12 @@ from molt.windows_process_snapshot import (  # noqa: E402
     windows_process_handle_rss_kb as windows_process_handle_rss_kb,
     windows_process_handle_started_at_ns as windows_process_handle_started_at_ns,
 )
+from molt.lease_cgroup import (  # noqa: E402
+    GateCgroup,
+    command_gate,
+    held_grant,
+    own_cgroup,
+)
 from molt.process_spawn import (  # noqa: E402
     ProcessGroupKwargs,
     ProcessSpawnKwargs,
@@ -248,6 +254,7 @@ from tools.memory_guard_core.process_custody import (  # noqa: E402
     GuardedLaunch as GuardedLaunch,
     MAX_TERMINATION_PID_FANOUT as MAX_TERMINATION_PID_FANOUT,
     OwnedTreeEnforcer as OwnedTreeEnforcer,
+    PublishedClock as PublishedClock,
     StopRequestWatch as StopRequestWatch,
     completed_enforcement_report as completed_enforcement_report,
     owned_root_group_signal as owned_root_group_signal,
@@ -861,18 +868,23 @@ def _guarded_launch(
     env: Mapping[str, str] | None,
     *,
     child_rlimit_kb: int | None,
+    memory_cgroup: GateCgroup | None = None,
 ) -> GuardedLaunch:
     # Normalize a relative path-bearing executable against the parent cwd before
     # direct spawn path (POSIX rlimit, POSIX no-rlimit, or Windows Job custody)
     # so none of them mis-resolve it against the child's `cwd=`.
     command = _resolve_relative_executable(command)
     apply_limit = child_rss_limit_preexec(child_rlimit_kb)
-    if apply_limit is None:
+    if apply_limit is None and memory_cgroup is None:
         return GuardedLaunch(command=list(command), env=env)
     started_read_fd, started_write_fd = os.pipe()
 
     def apply_posix_limits() -> None:
-        apply_limit()
+        if memory_cgroup is not None:
+            # Before exec, so every descendant is inside.
+            memory_cgroup.enter()
+        if apply_limit is not None:
+            apply_limit()
         _write_child_started_fd(started_write_fd)
 
     return GuardedLaunch(
@@ -1110,8 +1122,17 @@ def run_guarded(
     cancellation_requested: Callable[[], bool] | None = None,
     closure_progress: Callable[[str], None] | None = None,
     no_output_timeout: float | None = None,
+    deadline_clock: Callable[[], float] | None = None,
+    memory_cgroup: GateCgroup | None = None,
 ) -> GuardResult:
     """Run ``command`` under the guard's memory, deadline and closure custody.
+
+    The child runs inside ``memory_cgroup``, or in a gate of its own if this
+    guard runs beside a receipt writer (``lease_cgroup.command_gate``). A tree
+    that the kernel stopped there ends as the guard's own memory stop does.
+
+    ``deadline_clock`` measures ``timeout`` in place of wall time. It may run
+    slower than wall time, never faster, and never backward.
 
     ``no_output_timeout`` ends a command whose captured stdout and stderr
     stop growing for that long, as CI runners end a silent job (CircleCI's
@@ -1209,6 +1230,11 @@ def run_guarded(
         max_total_rss_kb=max_total_rss_kb,
     )
     start = time.perf_counter()
+    enforcer_clock: Callable[[], float] = time.perf_counter
+    if deadline_clock is not None:
+        deadline_clock = published = PublishedClock(deadline_clock)
+        enforcer_clock = published.last
+    deadline_start = start if deadline_clock is None else deadline_clock()
     observer_cpu_start = time.process_time()
     baseline_pgids: frozenset[int] = frozenset()
     guard_signal: int | None = None
@@ -1399,12 +1425,19 @@ def run_guarded(
             # Rebind only the inherited guard default, never a caller's root.
             child_env["PYTEST_DEBUG_TEMPROOT"] = str(scratch_lease.target)
         child_env[_temporary_artifacts.SCRATCH_ENV] = str(scratch_lease.target)
+        if memory_cgroup is None:
+            memory_cgroup = command_gate()
+        kernel_grant = held_grant(
+            own_cgroup() if memory_cgroup is None else memory_cgroup.path
+        )
+        kernel_grant_kb = None if kernel_grant is None else kernel_grant // 1024
         launch = _guarded_launch(
             [str(command[0]), "-X", "faulthandler", *command[1:]]
             if dump_python_timeout
             else command,
             ProcessEnvironment(child_env),
             child_rlimit_kb=child_rlimit_kb,
+            memory_cgroup=memory_cgroup,
         )
         if dump_python_timeout:
             import resource
@@ -1642,10 +1675,9 @@ def run_guarded(
         enforcer = OwnedTreeEnforcer(
             root_signal,
             slack=ENFORCEMENT_SLACK_SEC,
-            deadline=None if timeout is None else start + timeout,
+            deadline=None if timeout is None else deadline_start + timeout,
             deadline_grace=0.25,
-            # The deadline's own clock, which tests may replace.
-            clock=time.perf_counter,
+            clock=enforcer_clock,
         )
         if cancellation_requested is not None:
             cancellation_watch = StopRequestWatch(
@@ -2456,7 +2488,11 @@ def run_guarded(
             wait_s = paced_poll_interval(poll_interval, last_sample_cost_s)
             if fast_start and elapsed < DEFAULT_FAST_START_DURATION_SEC:
                 wait_s = min(wait_s, DEFAULT_FAST_START_POLL_INTERVAL_SEC)
-            if timeout is not None:
+            if timeout is not None and deadline_clock is not None:
+                # The clock may stand still. A floor keeps the loop off the CPU.
+                spent = deadline_clock() - deadline_start
+                wait_s = max(0.01, min(wait_s, timeout - spent))
+            elif timeout is not None:
                 wait_s = max(0.0, min(wait_s, timeout - elapsed))
             return wait_s
 
@@ -2493,6 +2529,7 @@ def run_guarded(
                 dynamic_process_rss=dynamic_process_rss,
                 dynamic_total_rss=dynamic_total_rss,
                 accounted_rss_kb=0 if observed_total is None else observed_total.rss_kb,
+                kernel_grant_kb=kernel_grant_kb,
             )
             last_limits = current_limits
             violation = find_rss_violation(
@@ -2618,7 +2655,10 @@ def run_guarded(
                 progressed("child_wait_finished")
                 break
             stalled = command_output_stalled(watched_s)
-            if stalled or (timeout is not None and now - start >= timeout):
+            spent = now - start
+            if timeout is not None and deadline_clock is not None:
+                spent = deadline_clock() - deadline_start
+            if stalled or (timeout is not None and spent >= timeout):
                 timed_out = True
                 output_stalled = stalled
                 stop_reason = "output_stalled" if stalled else "timeout"
@@ -2685,6 +2725,7 @@ def run_guarded(
                 dynamic_process_rss=dynamic_process_rss,
                 dynamic_total_rss=dynamic_total_rss,
                 accounted_rss_kb=0,
+                kernel_grant_kb=kernel_grant_kb,
             )
             rusage_peak = RssViolation(
                 pid=proc.pid,
@@ -2704,6 +2745,25 @@ def run_guarded(
             if child_exit_usage.max_rss_kb > current_limits.max_process_rss_kb:
                 violation = rusage_peak
                 limit_at_violation = current_limits
+        if (
+            memory_cgroup is not None
+            and child_exited
+            and violation is None
+            and (stopped_bytes := memory_cgroup.memory_stop()) is not None
+        ):
+            violation = RssViolation(
+                pid=proc.pid,
+                rss_kb=stopped_bytes // 1024,
+                command="process tree stopped by the kernel at its lease's grant",
+                scope="process_tree",
+            )
+            if last_limits is not None:
+                limit_at_violation = replace(
+                    last_limits, max_total_rss_kb=kernel_grant_kb
+                )
+            violation_trees = peak_trees
+            if peak_total is None or violation.rss_kb > peak_total.rss_kb:
+                peak_total = violation
 
         def captured_stream(
             capture: TextIO | BinaryIO | None, path: str | Path | None
