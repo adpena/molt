@@ -1859,7 +1859,11 @@ fn mutate_attr_with_dict(
     mutation: DescriptorMutation,
 ) -> Result<bool, ()> {
     unsafe {
-        if let Some(class) = obj_from_bits(type_of_bits(py, object)).as_ptr()
+        let class_bits = type_of_bits(py, object);
+        // The hash of the name and the equality of a stored key are user code.
+        // Either can drop the class while this still reads it.
+        let _class = molt_runtime_core::ProtectedRuntimeValue::retain(py.core_token(), class_bits);
+        if let Some(class) = obj_from_bits(class_bits).as_ptr()
             && let Some(descriptor) = class_attr_lookup_raw_mro(py, class, name)?
             && apply_descriptor_mutation(py, descriptor, object, mutation)?
         {
@@ -1878,11 +1882,10 @@ fn mutate_attr_with_dict(
         };
         match mutation {
             DescriptorMutation::Set(value) => {
-                dict_set_in_place(py, dictionary, name, value);
-                if exception_pending(py) {
-                    Err(())
-                } else {
+                if dict_set_in_place(py, dictionary, name, value) {
                     Ok(true)
+                } else {
+                    Err(())
                 }
             }
             DescriptorMutation::Delete => dict_del_in_place(py, dictionary, name),
