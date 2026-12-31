@@ -113,6 +113,7 @@ from molt.wasi_sdk_identity import (  # noqa: E402
     read_wasi_sdk_version_identity,
 )
 from tools import (  # noqa: E402
+    cross_run,
     finding_status,
     harness_memory_guard,
     provision_binaryen,
@@ -712,12 +713,24 @@ def collect_pins(
                 ],
             )
         )
-    for crate in ("cargo-deny", "cargo-audit"):
+    crates = [(crate, plan, policies[crate]) for crate in ("cargo-deny", "cargo-audit")]
+    inventory = "tools/cross_hosts.toml"
+    crates += [
+        (crate, inventory, version)
+        for crate, version in sorted(
+            {
+                pin
+                for host in cross_run.parse_inventory(root / inventory)
+                for pin in host.cargo_tools
+            }
+        )
+    ]
+    for crate, authority, version in crates:
         pins.append(
             Pin(
                 crate,
-                plan,
-                policies[crate],
+                authority,
+                version,
                 lambda c=crate: crate_releases(c, fetch),
                 osv_version_advisories("crates.io", crate, fetchers),
             )

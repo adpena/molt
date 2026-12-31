@@ -450,6 +450,9 @@ class Host:
     wsl_engine_version: str | None = None
     # Owner approval for provision to apt-install the declared guest packages.
     install_system_packages: bool = False
+    # Cargo tools the owner approved for this host, each with its pinned version.
+    # An empty version is an approval without a pin: setup refuses it.
+    cargo_tools: tuple[tuple[str, str], ...] = ()
     slot_image_bytes: int | None = None
     proof_build_gb: int = HOST_STORAGE.farm_proof_build.bytes // GIB
     # Eligible work. Placement uses the current resources of all candidates.
@@ -526,6 +529,17 @@ def _expand(maybe_path: str | None) -> str | None:
     return os.path.expanduser(os.path.expandvars(maybe_path))
 
 
+def _cargo_tools(host: str, declared: object) -> tuple[tuple[str, str], ...]:
+    if not isinstance(declared, dict) or any(
+        not re.fullmatch(r"cargo-[a-z0-9-]+", tool)
+        or not isinstance(version, str)
+        or not re.fullmatch(r"(\d+\.\d+\.\d+)?", version)
+        for tool, version in declared.items()
+    ):
+        raise ValueError(f"host {host!r}: cargo_tools maps a Cargo tool to its version")
+    return tuple(sorted(declared.items()))
+
+
 def parse_inventory(path: Path) -> list[Host]:
     if not path.exists():
         raise FileNotFoundError(f"inventory not found: {path}")
@@ -582,6 +596,7 @@ def parse_inventory(path: Path) -> list[Host]:
             wsl_swap_gb=entry.get("wsl_swap_gb"),
             wsl_engine_version=entry.get("wsl_engine_version"),
             install_system_packages=entry.get("install_system_packages", False),
+            cargo_tools=_cargo_tools(name, entry.get("cargo_tools", {})),
             slot_image_bytes=entry.get("slot_image_bytes"),
             proof_build_gb=entry.get(
                 "proof_build_gb", HOST_STORAGE.farm_proof_build.bytes // GIB
@@ -642,6 +657,13 @@ def parse_inventory(path: Path) -> list[Host]:
             type(host.batch_cpus) is not int or host.batch_cpus < 1
         ):
             raise ValueError(f"host {name!r}: batch_cpus must be a positive integer")
+        if host.cargo_tools and (
+            host.os is not HostOS.LINUX or not host.custody_root or not host.checkout
+        ):
+            raise ValueError(
+                f"host {name!r}: cargo_tools needs a Linux host with a custody_root "
+                "and a checkout"
+            )
         if type(host.install_system_packages) is not bool or (
             host.install_system_packages and host.wsl_distribution is None
         ):

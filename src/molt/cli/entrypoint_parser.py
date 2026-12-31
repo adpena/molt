@@ -1638,6 +1638,12 @@ def _build_entrypoint_parser() -> argparse.ArgumentParser:
         help="Install the pinned Ubuntu completion shells on an inventoried WSL guest.",
     )
     installs.add_argument(
+        "--install-cargo-tools",
+        metavar="HOST",
+        dest="cargo_tools",
+        help="Build and install the pinned Cargo tools that an inventoried farm host is approved for, in that host's tool directory.",
+    )
+    installs.add_argument(
         "--install-stdlib-sources",
         metavar="RELEASE",
         help="Fetch the pinned upstream files for one exact CPython release (Lib, the admitted C sources, and the parser reference and test files where pinned) and verify both Git and SHA-256 identities.",
@@ -1685,6 +1691,12 @@ def _build_entrypoint_parser() -> argparse.ArgumentParser:
         metavar="HOST",
         dest="completion_shells",
         help="Verify the pinned Ubuntu completion shells on an inventoried WSL guest.",
+    )
+    doctor_parser.add_argument(
+        "--cargo-tools",
+        metavar="HOST",
+        dest="cargo_tools",
+        help="Verify the pinned Cargo tools on an inventoried farm host.",
     )
     doctor_parser.add_argument(
         "--json", action="store_true", help="Emit JSON output for tooling."
