@@ -35,6 +35,7 @@ use molt_ir::tir::final_program::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::codegen::{self, CodegenCause};
 use super::{
     BodyStep, BoundModule, ImageProvider, ImageSearch, LostSites, OwnerSession, ProviderGap,
     SearchFault, Target, Uncompiled, Unit, catalogue, is_builtin, isolated, live_requirements,
@@ -570,6 +571,10 @@ fn compile(
         .ok_or_else(|| BodyStep::Declaration.failed(unit.name, "no initializer"))?
         .extern_declaration()
         .map_err(|error| BodyStep::Declaration.failed(unit.name, error))?;
+    let ungenerated = |causes| Uncompiled::Codegen {
+        module: unit.name.to_owned(),
+        causes,
+    };
     let mut backend = resources.object_compiler(&resources.environment, None);
     backend.program_scope = molt_backend::NativeProgramScope::LibraryModule;
     backend.skip_shared_stdlib_partition = true;
@@ -580,10 +585,12 @@ fn compile(
     };
     let output = backend
         .compile_checked(document.ir)
-        .map_err(|error| BodyStep::CodeGeneration.failed(unit.name, error))?;
-    let late_tir = output
-        .late_tir
-        .ok_or_else(|| BodyStep::CodeGeneration.failed(unit.name, "no final TIR"))?;
+        .map_err(|error| ungenerated(codegen::causes(&error)))?;
+    let late_tir = output.late_tir.ok_or_else(|| {
+        ungenerated(vec![CodegenCause::FinalProgram(
+            "it has no digest".to_owned(),
+        )])
+    })?;
     let body = Body {
         globals,
         initializer,

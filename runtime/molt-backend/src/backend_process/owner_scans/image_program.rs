@@ -14,6 +14,7 @@
 //! The judge always receives the complete addressed rows. Both destinations
 //! use the same final provider fence and exclusive publication.
 
+mod codegen;
 mod library;
 mod texts;
 
@@ -24,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use molt_backend::NativeApplicationError;
 use molt_backend::module_registry::{ApplicationRegistryPacker, RegistryPackError};
 use molt_backend::source_bodies::{
     DeclinedClassFact, ImportHook, MissingClassFact, ModuleEntry, ModuleImportPolicy,
@@ -64,6 +66,7 @@ use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::tir::lowering_model::refusals::RefusalKind;
 use serde::{Deserialize, Serialize};
 
+use self::codegen::CodegenCause;
 use super::program::{
     Admission, EntryGap, EntryGapCause, ImageProvider, ImageSearch, ProviderGap, SearchFault,
 };
@@ -216,6 +219,8 @@ enum Refusal {
     Program(String),
     /// The linked runtime supplied no admitted set of callable entries.
     RuntimeEntries(String),
+    /// The code generator gave no object of the whole program.
+    Codegen(Vec<CodegenCause>),
     /// The program reaches entries that its runtime does not have.
     RuntimeMissing(Vec<MissingEntry>),
     /// One module has no body. On the wire this is the cause itself.
@@ -252,6 +257,11 @@ enum Uncompiled {
         step: BodyStep,
         message: String,
     },
+    /// The code generator gave no object of the body.
+    Codegen {
+        module: String,
+        causes: Vec<CodegenCause>,
+    },
 }
 
 /// The step of the compiler that wrote no body.
@@ -266,7 +276,6 @@ enum BodyStep {
     Registry,
     /// The declaration that a program links.
     Declaration,
-    CodeGeneration,
 }
 
 impl BodyStep {
@@ -308,6 +317,10 @@ impl Uncompiled {
                 module, message, ..
             } => Some(format!("the compiler failed on {module}: {message}")),
             Self::Unanswered { module, gap } => gap.fault(module),
+            Self::Codegen { module, causes } => Some(format!(
+                "the compiler generated no code of {module}: {}",
+                codegen::text(causes)
+            )),
             Self::Symbols(module) => Some(format!("the compiler named no code of {module}")),
             Self::PinnedSource(source) => {
                 Some(format!("the compiler does not read {}", source.path))
@@ -396,6 +409,10 @@ impl Refusal {
             Self::Module(cause) => cause.fault(),
             Self::Registry(message) => Some(format!("the compiler wrote no registry: {message}")),
             Self::Program(message) => Some(format!("the compiler wrote no program: {message}")),
+            Self::Codegen(causes) => Some(format!(
+                "the compiler generated no code: {}",
+                codegen::text(causes)
+            )),
             Self::RuntimeEntries(message) => {
                 Some(format!("runtime callable admission failed: {message}"))
             }
@@ -1766,7 +1783,14 @@ fn publish(
                 final_program,
             },
             resources,
-        )?;
+        );
+        let artifact = artifact.map_err(|error| {
+            let refused = error.get_ref();
+            match refused.and_then(|error| error.downcast_ref::<NativeApplicationError>()) {
+                Some(refused) => report.reject(vec![Refusal::Codegen(codegen::causes(refused))]),
+                None => error,
+            }
+        })?;
         report.codegen = Some(artifact.codegen);
         report.late_tir = Some(crate::backend_process::origin::LateTirOrigin(
             artifact.late_tir,
