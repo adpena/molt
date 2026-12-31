@@ -268,6 +268,8 @@ class TerminalStatus(StrEnum):
 
     SUCCESS = "success"
     FAILURE = "failure"  # a selected proof failed for its own reason
+    # Every gate that ran passed. The receipt names those that did not run.
+    UNPROVEN = "unproven"
     INFRASTRUCTURE = "infrastructure"  # the run stopped before a verdict
 
 
@@ -5429,6 +5431,12 @@ def worker(record_path: Path) -> int:
                 is TerminalStatus.INFRASTRUCTURE
             ):
                 status = TerminalStatus.INFRASTRUCTURE
+                break
+            if (
+                "landing" in record
+                and TerminalStatus(receipt.get("status")) is TerminalStatus.UNPROVEN
+            ):
+                status = TerminalStatus.UNPROVEN
                 break
             if receipt.get("execution", {}).get("global_stop_triggered"):
                 status = TerminalStatus.INFRASTRUCTURE

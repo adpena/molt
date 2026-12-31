@@ -372,9 +372,9 @@ def pytest_collection_modifyitems(
             if still_open is not None:
                 # A pass the candidate lost is a node that can pass here and
                 # that the candidate did not pass. With none, no result of
-                # this base can change the landing's verdict. The driver
-                # closes the base only when ``collected`` is also what the
-                # candidate reported: this process cannot know that list.
+                # this base can change the landing's verdict. The driver runs
+                # the base whole when the candidate reported, and did not pass,
+                # a node outside ``collected``: this process cannot know that.
                 settled = _node_list(config, "molt_settled_nodes") or frozenset()
                 still_open.write_text(
                     json.dumps(

@@ -21,7 +21,7 @@ from dataclasses import asdict, dataclass, field, fields, replace
 from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Final, assert_never
+from typing import TYPE_CHECKING, Any, Final, assert_never
 
 from tools.proof_plan import CellId, LandingModeName, prerequisite_cell
 
@@ -224,12 +224,12 @@ class SelectedGate:
     # Only paired replays carry a grant. It is part of their cache key.
     pytest_grant: PytestGrant | None = None
     # Only a base replay carries these: the nodes its candidate gate passed,
-    # sorted. They decide whether the replay has to run, never what it runs,
-    # so they are no part of the gate's identity (landing_verdicts.settled_nodes).
+    # sorted. The base runs the nodes they leave open. They name what one
+    # candidate proved, so they are no part of the gate's identity
+    # (landing_verdicts.settled_nodes).
     settled: tuple[str, ...] = field(default=(), compare=False)
     # With them: every node that candidate gate reported, in files the base
-    # holds, sorted. A base that collects another set runs
-    # (landing_verdicts.reported_nodes).
+    # holds, sorted (landing_verdicts.reported_nodes).
     known: tuple[str, ...] = field(default=(), compare=False)
 
     def __post_init__(self) -> None:
@@ -480,6 +480,8 @@ class PrerequisiteKind(StrEnum):
     PINNED_ASSET = "pinned asset"
     EXECUTION_CELL = "execution cell"
     EXECUTION_HOST = "answer from host"
+    # The gate's least demand is more than its run's class can ever hold.
+    HOST_CLASS = "host class"
 
 
 @dataclass(frozen=True)
@@ -528,8 +530,49 @@ class Deferred:
             if item.kind is PrerequisiteKind.TOOLCHAIN
         )
         return (
-            f"deferred (unproven here): {display}; missing: {missing}; "
-            f"runs in: proof cell {self.owner}" + (f"; {hints}" if hints else "")
+            f"deferred (unproven here): {display}; missing: {missing}"
+            + (f"; runs in: proof cell {self.owner}" if self.owner else "")
+            + (f"; {hints}" if hints else "")
+        )
+
+
+@dataclass(frozen=True)
+class NotRun:
+    """A gate that its post-submit class can never hold, so no verdict exists.
+
+    The three facts decide it: the gate's least memory, all that the class
+    holds, and the farm host (None: the controller's own). While they stay the
+    same, so does the answer."""
+
+    gate: SelectedGate
+    floor_bytes: int
+    class_bytes: int | None
+    host: str | None = None
+
+    def diagnostic(self) -> str:
+        command = self.gate.command
+        display = shlex.join(command) if isinstance(command, tuple) else command
+        where = f" on {self.host}" if self.host else ""
+        return (
+            f"not run (unproven): {display}; it needs at least {self.floor_bytes} "
+            f"bytes; its class{where} holds {self.class_bytes} bytes"
+        )
+
+    def record(self) -> dict[str, object]:
+        return {
+            "gate": self.gate.record(),
+            "floor_bytes": self.floor_bytes,
+            "class_bytes": self.class_bytes,
+            "host": self.host,
+        }
+
+    @classmethod
+    def from_record(cls, record: Mapping[str, Any]) -> NotRun:
+        return cls(
+            SelectedGate.from_record(record["gate"]),
+            record["floor_bytes"],
+            record["class_bytes"],
+            record["host"],
         )
 
 

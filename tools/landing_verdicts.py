@@ -590,26 +590,21 @@ def settled_nodes(
     """The nodes of ``gate`` whose base result the candidate already settled.
 
     The verdict reads the base for two sets: the failures that excuse a
-    candidate failure, and the passes the candidate lost. A gate with a
-    candidate failure needs the first set, so it settles nothing. In a green
-    gate a node the candidate passed is not a lost pass. A node main's
-    verdict names ``red`` stays out, so the base still observes the failure
-    and the receipt records its repair.
+    candidate failure, and the passes the candidate lost. A node the
+    candidate passed is in neither. A node main's verdict names ``red`` stays
+    out, so the base still observes the failure and the receipt records its
+    repair. A failure that names no test leaves the whole gate to the base.
 
-    A lost pass is then a node that can pass on the base and is not settled.
-    The verdict also refuses a base failure that the candidate neither passed
-    nor retired; such a node is not settled either. The base's own collection
-    lists the nodes it could still pass. Its replay records a closed
-    observation and does not run (``_settled_base`` in ``molt_dev_gates``)
-    only when that list is empty and the collection is exactly the nodes the
-    candidate reported (``reported_nodes``). Otherwise it runs whole, as
-    before.
+    The base's own collection lists the nodes that stay open, and its replay
+    runs only those (``OpenNodes`` in ``molt_dev_gates``).
     """
     own = [unit for unit in units if unit.gate == gate]
-    if any(unit.failures for unit in own):
+    failures = [failure for unit in own for failure in unit.failures]
+    if any(failure.kind is not FailureKind.TEST for failure in failures):
         return frozenset()
+    kept = {*red, *(failure.subject for failure in failures)}
     return frozenset(
-        node for unit in own for node in unit.passed_tests if node not in red
+        node for unit in own for node in unit.passed_tests if node not in kept
     )
 
 
@@ -618,24 +613,31 @@ def reported_nodes(
 ) -> frozenset[str]:
     """The nodes the candidate's run of ``gate`` reported, in files the base holds.
 
-    A base closes without a run only when it collects exactly these nodes.
     A module that skips itself on a probe of the host, or a parametrization
-    that a probe decides, can give the base's collection another set than
-    its run would have. A collection that differs from the candidate's
-    report proves nothing, so that base runs. A file in ``added`` does not
-    exist on the base; its nodes are not expected there.
+    that a probe decides, can give the base's collection another set than its
+    run would have. So the base runs whole when it did not collect a node the
+    candidate reported and did not pass. A file in ``added`` does not exist on
+    the base; its nodes are not expected there.
     """
     return frozenset(
         node
         for unit in units
         if unit.gate == gate
-        for node in (*unit.passed_tests, *unit.skipped_tests)
+        for node in (
+            *unit.passed_tests,
+            *unit.skipped_tests,
+            *(failure.subject for failure in unit.failures),
+        )
         if node.partition("::")[0] not in added
     )
 
 
 def record_settled(
-    gate: SelectedGate, directory: Path, ordinal: int, commit: str
+    gate: SelectedGate,
+    directory: Path,
+    ordinal: int,
+    commit: str,
+    settled: Sequence[str],
 ) -> None:
     """Close a base replay that did not run: it has no failure, and no pass
     its candidate lacks (``settled_nodes``).
@@ -652,7 +654,7 @@ def record_settled(
         FailureKind.TEST,
         [],
         [],
-        skipped=gate.known,
+        skipped=settled,
         pytest_grant=gate.pytest_grant,
     )
 
@@ -1789,15 +1791,19 @@ def record_unit(
     mode: LandingMode,
     base_replay: bool = False,
     pytest_grant: PytestGrant | None = None,
+    settled: Sequence[str] = (),
 ) -> None:
-    """Bind the executor to the closed attempt alongside its existing streams."""
+    """Bind the executor to the closed attempt alongside its existing streams.
+
+    ``settled`` are the collected nodes a partial base replay did not run. The
+    observation reports them as not run (``record_settled``)."""
     from molt.pytest_junit import PytestOutcome, junit_results
     from tools.molt_dev_gates import gate_logs, junit_path
 
     name = f"gate-{ordinal:03d}"
     failures: list[tuple[str, str | dict[str, object] | None]] = []
     called: list[str] = []
-    skipped: list[str] = []
+    skipped: list[str] = list(settled)
     if pytest:
         report = junit_path(directory, ordinal)
         try:

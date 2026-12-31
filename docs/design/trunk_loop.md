@@ -219,7 +219,7 @@ each other. Failed or abandoned cleanup remains in the run record for
 | Launched | Launched | The worker names the holder it queues behind in `try-phase.json` (waiting). |
 | Launched | Leased | The worker acquires the eligible slot and records its number while holding the flock (admitted). |
 | Leased | Running | The worker admits capacity once and starts the selected gates (running). A gate group that queues for its lease reports waiting again. |
-| Running | Terminal | The worker records success, candidate failure or infrastructure failure after the execution tree closes. |
+| Running | Terminal | The worker records success, candidate failure, an unproven result (a post-submit gate that its class cannot hold did not run) or infrastructure failure after the execution tree closes. |
 | Terminal | Collected | The collector validates the request, source and evidence bindings and records the outcome. |
 | Preparing or Launched | Collected | The collector validates terminal evidence after a lost launch acknowledgement. |
 | Launched, Leased or Running | Vanished | The collector confirms the worker and its execution tree closed without a terminal record. |
