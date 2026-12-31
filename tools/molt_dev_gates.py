@@ -637,6 +637,9 @@ class GateRuntime:
     worker_cgroup: WorkerCgroup | None = None
     work_class: HostWorkClass | None = None
     observations: Mapping[SelectedGate, GateObservation] = field(default_factory=dict)
+    # The least peak of each gate's recorded passes on this host. It sizes
+    # nothing: it says whether a memory stop is the product's or the class's.
+    passes: Mapping[SelectedGate, int] = field(default_factory=dict)
     try_run: TryRunClock | None = None
     # The host-queue place of a try that has more parts than this run. Its
     # owner closes it. ``arm_follows``: a base replay may run here next.
@@ -1673,6 +1676,51 @@ def recorded_gate_history(
     return GateHistory(seconds, resources)
 
 
+def gate_resource_key(
+    gate: SelectedGate, *, repo: Path, mode: LandingMode
+) -> tuple[str, LandingBackendCargoProfile | None]:
+    """What a receipt must share with ``gate`` to measure the same work."""
+    argv = _local_command(0, gate, "", repo=repo).argv
+    return "\0".join(argv), backend_cargo_profile(gate, mode)
+
+
+def passed_peaks(
+    gates: Sequence[SelectedGate],
+    receipts: Iterable[Path],
+    *,
+    repo: Path,
+    mode: LandingMode,
+) -> dict[SelectedGate, int]:
+    """The least whole-tree peak of each gate's passes in one host's receipts.
+
+    It reads every receipt that is kept, the later batches of a run included:
+    a pass must not be forgotten while the gate that lost it is still stopped."""
+    least: dict[tuple[str, str | None], int] = {}
+    for path in receipts:
+        try:
+            commands = json.loads(path.read_text(encoding="utf-8")).get("commands", ())
+        except (OSError, ValueError):
+            continue  # As in recorded_gate_history: being written or retired.
+        for record in commands:
+            peak = record.get("peak_rss_bytes")
+            if (
+                record.get("status") == GateVerdict.PASSED.value
+                and record.get("argv")
+                and type(peak) is int
+                and peak > 0
+            ):
+                argv: Sequence[str] = record["argv"]
+                key = "\0".join(argv), record.get("backend_cargo_profile")
+                least[key] = min(peak, least.get(key, peak))
+    found = {}
+    for gate in gates:
+        shown, profile = gate_resource_key(gate, repo=repo, mode=mode)
+        peak = least.get((shown, None if profile is None else profile.value))
+        if peak is not None:
+            found[gate] = peak
+    return found
+
+
 def cost_order(
     gates: list[tuple[int, SelectedGate]], expected: Callable[[SelectedGate], float]
 ) -> list[tuple[int, SelectedGate]]:
@@ -2376,12 +2424,14 @@ def _run_heavy_batches(
                     whole = class_of(lease)
                     if first_peak is not None or (
                         len(remaining) == 1
+                        and lease is not None
+                        and lease.cpus == 1
                         and grant is not None
                         and whole is not None
                         and grant >= whole
                     ):
-                        # The gate ran alone with the class. The stop measures
-                        # the class: it is no verdict on main's commits.
+                        # The gate ran alone with one worker and the class, so
+                        # no narrower run is left.
                         ((ordinal, gate),) = remaining
                         if (
                             not keep_going
@@ -2390,12 +2440,44 @@ def _run_heavy_batches(
                             or gate in consumed
                         ):
                             raise
-                        runtime.not_run.append(
-                            NotRun(
-                                gate, grant, whole, stopped_bytes=stop.peaks[ordinal]
+                        peak = stop.peaks[ordinal]
+                        passed = runtime.passes.get(gate)
+                        if passed is None or passed > grant:
+                            # No run ever fitted here. The stop measures the
+                            # class: it is no verdict on main's commits.
+                            runtime.not_run.append(
+                                NotRun(gate, grant, whole, stopped_bytes=peak)
                             )
+                            runtime.say(runtime.not_run[-1].diagnostic())
+                            break
+                        # It fitted before, so the product grew: main is red.
+                        # The unit names the whole gate even when its JUnit
+                        # was never written.
+                        from tools.landing_verdicts import (
+                            GateMemoryStop,
+                            record_memory_stop,
                         )
-                        runtime.say(runtime.not_run[-1].diagnostic())
+
+                        if runtime.observation_commit is None:
+                            raise
+                        record_memory_stop(
+                            gate,
+                            ordinal,
+                            attempt.output_dir,
+                            runtime.observation_commit,
+                            GateMemoryStop(
+                                first_peak or peak,
+                                peak,
+                                gate.differential
+                                or gate_runs_pytest(gate, repo=runtime.repo),
+                            ),
+                        )
+                        failure = CandidateFailure(
+                            f"{stop}\nstopped at {peak} bytes with a grant of "
+                            f"{grant} bytes; it passed before at {passed} bytes"
+                        )
+                        failure.shown = stop.shown
+                        failures.append(failure)
                         break
                     waiting = [(o, g) for o, g in remaining if g not in runtime.passed]
                     siblings = [(o, g) for o, g in waiting if o not in stop.peaks]

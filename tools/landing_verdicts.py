@@ -74,6 +74,28 @@ class GateTimeout:
 
 
 @dataclass(frozen=True, slots=True)
+class GateMemoryStop:
+    """A gate exceeded its grant alone, and has passed within that grant before.
+
+    ``replay_peak_bytes`` is the stop that decided. A gate that ran alone with
+    one worker from the start has no other stop, so both peaks are that one."""
+
+    first_peak_bytes: int
+    replay_peak_bytes: int
+    requires_cases: bool
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.requires_cases, bool) or any(
+            type(peak) is not int or peak <= 0
+            for peak in (self.first_peak_bytes, self.replay_peak_bytes)
+        ):
+            raise ValueError("a memory stop requires both measured peaks")
+
+
+ResourceObservation = GateTimeout | GateMemoryStop
+
+
+@dataclass(frozen=True, slots=True)
 class CargoFailure:
     rust_test: str
 
@@ -85,7 +107,7 @@ class ProgramFailure:
     program: str
 
 
-Observation = str | GateTimeout | CargoFailure | ProgramFailure | None
+Observation = str | ResourceObservation | CargoFailure | ProgramFailure | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,7 +137,9 @@ class FailureId:
                 subject,
                 cell,
                 asdict(evidence)
-                if isinstance(evidence, GateTimeout | CargoFailure | ProgramFailure)
+                if isinstance(
+                    evidence, ResourceObservation | CargoFailure | ProgramFailure
+                )
                 else evidence,
             ],
             separators=(",", ":"),
@@ -137,7 +161,7 @@ def _incomplete_execution(failures: Iterable[FailureId]) -> Decision | None:
             return Decision(
                 Outcome.UNDECIDED, f"pytest setup failed: {failure.subject}"
             )
-        if isinstance(failure.observation, GateTimeout):
+        if isinstance(failure.observation, ResourceObservation):
             return Decision(
                 Outcome.UNDECIDED,
                 "a candidate resource stop cannot match a base failure",
@@ -158,9 +182,11 @@ class Unit:
         if self.cell != failure.cell:
             return False
         observation = failure.observation
-        if isinstance(observation, GateTimeout):
+        if isinstance(observation, ResourceObservation):
             if self.failures or failure.subject != gate_key(self.gate):
                 return False
+            if isinstance(observation, GateMemoryStop):
+                return not observation.requires_cases or bool(self.passed_tests)
             return (
                 self.gate.differential
                 and self.passed_tests.issuperset(observation.timed_out)
@@ -1903,6 +1929,20 @@ def record_unit(
     )
 
 
+def record_memory_stop(
+    gate: SelectedGate, ordinal: int, directory: Path, commit: str, stop: GateMemoryStop
+) -> None:
+    _write_unit(
+        gate,
+        directory,
+        f"gate-{ordinal:03d}",
+        commit,
+        FailureKind.GATE,
+        [(gate_key(gate), asdict(stop))],
+        [],
+    )
+
+
 def _write_unit(
     gate: SelectedGate,
     directory: Path,
@@ -1987,7 +2027,7 @@ def restore_unit(
                 return False
             observed = _read_observation(observation, kind)
             if _cargo_test(gate) and not isinstance(
-                observed, CargoFailure | GateTimeout
+                observed, CargoFailure | ResourceObservation
             ):
                 return False
         if _cargo_test(gate) and passed and not called:
@@ -2014,6 +2054,12 @@ def _read_observation(
             return CargoFailure(test)
         case {"program": str(program)} if kind is FailureKind.GATE and program:
             return ProgramFailure(program)
+        case {
+            "first_peak_bytes": int(first),
+            "replay_peak_bytes": int(replay),
+            "requires_cases": bool(cases),
+        }:
+            return GateMemoryStop(first, replay, cases)
         case {"timed_out": list(expired), "other_failed": list(others)}:
             return GateTimeout(tuple(expired), tuple(others))
         case _:

@@ -479,18 +479,22 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
             # preserves GateFailure, but cannot qualify main as red.
             raise GateFailure("candidate trigger with unresolved sibling custody")
         if outcome == "memory-plus-test":
+            from tools.landing_verdicts import GateMemoryStop, record_memory_stop
+            from tools.landing_receipt import LandingBackendCargoProfile
+
             gate = SelectedGate(
-                ("python", "-m", "pytest", "tests/other.py"), ("python",), pytest=True
-            )
+                ("python", "-m", "pytest", "tests/pressure.py"),
+                ("python",),
+                pytest=True,
+            ).bind_backend_profile(LandingBackendCargoProfile.RELEASE)
+            farm = output / molt_dev_gates.FARM_EVIDENCE_DIRECTORY
+            farm.mkdir()
+            record_memory_stop(gate, 1, farm, head, GateMemoryStop(1024, 2048, True))
             _junit_report(
                 output / "gate-002.junit.xml", {"tests/other.py::test_value": "failed"}
             )
-            stop = NotRun(
-                SelectedGate("echo pressure", ()), 2048, 2048, stopped_bytes=4096
-            )
-            failure = CandidateFailure(f"another gate failed\n{stop.diagnostic()}")
+            failure = CandidateFailure("isolated memory replay stopped")
             failure.failed_gates = (gate.record(),)
-            failure.incomplete = True
             raise failure
         if outcome == "memory-pressure":
             raise molt_dev_gates.GateMemoryPressure(
@@ -643,12 +647,17 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
         assert record["error"]
         assert queue.recent_postsubmit_failures(paths) == ()
     if outcome == "memory-plus-test":
-        # The stop measures the class. Only the failed test is main's.
+        from tools.landing_verdicts import GateMemoryStop
+
         verdict = queue.main_red_verdict(paths)
         assert verdict is not None
-        assert [item.kind for item in verdict.failures] == [FailureKind.TEST]
-        assert record["failures_complete"] is False
-        assert "stopped at 4096 bytes" in record["error"]
+        assert [item.kind for item in verdict.failures] == [
+            FailureKind.TEST,
+            FailureKind.GATE,
+        ]
+        (pressure,) = verdict.observations
+        assert pressure.kind is FailureKind.GATE
+        assert pressure.observation == GateMemoryStop(1024, 2048, True)
     if outcome == "passing-gate-failing-junit":
         assert record["failures"] == [
             {"kind": "test", "name": "tests/test_value.py::test_value"}
@@ -4758,10 +4767,11 @@ def test_postsubmit_terminal_memory_pressure_preserves_identity_and_stops(
 def test_postsubmit_memory_replay_requires_a_same_cell_pass(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, closed_replay: bool
 ) -> None:
-    """No stop of a gate alone in its class is evidence against main. A closed
-    stop measures the class at once; a raw exit 137 measures nothing."""
+    """A gate that passed in its class and is stopped there alone is red, and
+    only a pass of the same cell repairs it. A raw exit 137 is no evidence."""
     from dataclasses import replace
-    from tools import landing_verdicts as admission
+    from tools import landing_verdicts as admission, molt_dev_queue as queue
+    from tools.molt_dev_policy import failed_gate
     from molt import host_capacity
 
     # A real block used 15,152,074,752 bytes against a 15,096,453,120
@@ -4770,6 +4780,7 @@ def test_postsubmit_memory_replay_requires_a_same_cell_pass(
     monkeypatch.setattr(
         host_capacity.HostBudget, "observe", staticmethod(lambda: budget)
     )
+    monkeypatch.setattr(host_capacity, "cpu_count", lambda: 24)
     monkeypatch.setattr(
         host_capacity, "host_work_dir", lambda _repo: tmp_path / "credits"
     )
@@ -4795,7 +4806,7 @@ def test_postsubmit_memory_replay_requires_a_same_cell_pass(
         assert environment.memory_lease is not None
         assert environment.memory_lease.ledger.budget_kb * 1024 <= 15_096_453_120
         launches.append("pressure")
-        if not closed_replay:
+        if not closed_replay and launches.count("pressure") == 2:
             return _gate_outcome(137, "", "")
         return _gate_outcome(
             137,
@@ -4807,23 +4818,122 @@ def test_postsubmit_memory_replay_requires_a_same_cell_pass(
     runtime = replace(
         _heavy_runtime(molt_dev_gates, tmp_path, [gate, sibling], run),
         mode=LandingMode.POSTSUBMIT,
+        passes={gate: 14_000_000_000},
     )
     base = runtime.source_identity()["commit"]
     with pytest.raises(DriverError) as stopped:
         molt_dev_gates.run_selected_gates(
             [gate, sibling], runtime, [], host_limit=lambda: 1, keep_going=True
         )
-    # The gate held the whole class, so a second run would only repeat it.
-    assert launches.count("pressure") == 1
-    assert not tuple(admission.recorded_units(runtime.output_dir, base))
-    assert not isinstance(stopped.value, CandidateFailure)
-    assert isinstance(stopped.value, molt_dev_gates.GatesNotRun) is closed_replay
-    if closed_replay:
-        assert runtime.passed == [sibling]
-        held = molt_dev_gates.postsubmit_class(budget).memory_bytes
-        assert held is not None
-        (stop,) = runtime.not_run
-        assert stop == NotRun(gate, held, held, stopped_bytes=14_796_948 * 1024)
+    assert launches.count("pressure") == 2
+    units = tuple(admission.recorded_units(runtime.output_dir, base))
+    if not closed_replay:
+        assert not isinstance(stopped.value, CandidateFailure)
+        assert not units
+        return
+    assert isinstance(stopped.value, CandidateFailure)
+    assert stopped.value.shown == (molt_dev_gates.display(gate.command),)
+    assert runtime.passed == [sibling]
+    (unit,) = units
+    (failure,) = unit.failures
+    verdict = queue.RedVerdict(base, (failed_gate(gate),), (failure,))
+    assert not unit.covers(failure)
+    case = "tests/pressure.py::test_value"
+    candidate = tmp_path / "candidate"
+    candidate.mkdir()
+    _junit_report(molt_dev_gates.junit_path(candidate, 0), {case: "passed"})
+    admission.record_unit(
+        gate,
+        0,
+        candidate,
+        repo=tmp_path,
+        output=candidate,
+        commit="candidate",
+        passed=True,
+        returncode=0,
+        pytest=True,
+        mode=LandingMode.PRESUBMIT,
+    )
+    (passed,) = admission.recorded_units(candidate, "candidate")
+    for evidence in (
+        (),
+        (unit,),
+        (replace(passed, cell="other"),),
+        (replace(passed, gate=sibling),),
+        (replace(passed, passed_tests=frozenset()),),
+        (passed,),
+    ):
+        decision = admission.decide(
+            base=base,
+            verdict=verdict,
+            failed=(gate,) if evidence == (unit,) else (),
+            uncovered=(),
+            observations=evidence,
+            absent={},
+        )
+        assert decision.outcome is (
+            admission.Outcome.LANDED
+            if evidence == (passed,)
+            else admission.Outcome.UNDECIDED
+        )
+
+
+@pytest.mark.parametrize("passed", [None, 15_500_000_000])
+def test_a_memory_stop_of_a_gate_that_never_passed_in_its_class_is_not_red(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, passed: int | None
+) -> None:
+    """A pass above the class shows nothing about the class. The first stop is
+    not final either: with one worker the gate can still pass."""
+    from dataclasses import replace
+    from molt import host_capacity
+
+    host = host_capacity.HostBudget(24, 23_686_387_712)
+    monkeypatch.setattr(host_capacity.HostBudget, "observe", staticmethod(lambda: host))
+    monkeypatch.setattr(host_capacity, "cpu_count", lambda: 24)
+    monkeypatch.setattr(
+        host_capacity, "host_work_dir", lambda _repo: tmp_path / "credits"
+    )
+    gate = SelectedGate(
+        ("python", "-m", "pytest", "tests/pressure.py"), ("python",), pytest=True
+    )
+    launches: list[object] = []
+
+    def run(
+        command: tuple[str, ...],
+        repo: Path,
+        environment: GateEnvironment,
+        cancelled: Callable[[], bool],
+        streams: tuple[Path, Path],
+    ) -> molt_dev_gates.GateOutcome:
+        for stream in streams:
+            stream.open("x").close()
+        launches.append(command)
+        stop = memory_guard.RssViolation(0, 14_796_948, "gate", "process_tree")
+        return _gate_outcome(137, "", "", violation=stop)
+
+    mode = LandingMode.POSTSUBMIT
+    argv, profile = molt_dev_gates.gate_resource_key(gate, repo=tmp_path, mode=mode)
+    receipt = tmp_path / "earlier.heavy.json"
+    record = {
+        "argv": argv.split("\0"),
+        "backend_cargo_profile": profile,
+        "peak_rss_bytes": passed or 14_000_000_000,
+        "status": "failure" if passed is None else "success",
+    }
+    receipt.write_text(json.dumps({"commands": [record]}), encoding="utf-8")
+    passes = molt_dev_gates.passed_peaks([gate], [receipt], repo=tmp_path, mode=mode)
+    assert passes == ({} if passed is None else {gate: passed})
+    runtime = replace(
+        _heavy_runtime(molt_dev_gates, tmp_path, [gate], run), mode=mode, passes=passes
+    )
+    with pytest.raises(molt_dev_gates.GatesNotRun):
+        molt_dev_gates.run_selected_gates([gate], runtime, [], keep_going=True)
+    assert len(launches) == 2
+    held = molt_dev_gates.postsubmit_class(host).memory_bytes
+    assert held is not None
+    assert runtime.not_run == [
+        NotRun(gate, held, held, stopped_bytes=14_796_948 * 1024)
+    ]
 
 
 def test_a_memory_stop_on_one_backend_does_not_hide_a_wrong_answer_on_another(
@@ -4854,11 +4964,11 @@ def test_a_memory_stop_on_one_backend_does_not_hide_a_wrong_answer_on_another(
     printed = {**stopped, "rss_limit_exceeded": False}
     allocation = {"raw_status": "oom", "resource_failure": "allocation_failed"}
 
-    def peak(*backends: dict[str, object]) -> int | None:
+    def peak(*backends: Mapping[str, object]) -> int | None:
         test = {"record_type": "test", "file": "p.py", "resolved_status": "oom"}
         rows = [
             test,
-            *({"record_type": "backend", "file": "p.py"} | b for b in backends),
+            *({"record_type": "backend", "file": "p.py", **b} for b in backends),
         ]
         stdout.with_suffix(".jsonl").write_text(
             "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"

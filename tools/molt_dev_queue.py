@@ -1170,9 +1170,11 @@ def _run_postsubmit_local_share(
 ) -> tuple[dict, ...]:
     from molt.dx import RunContext
     from tools.molt_dev_gates import (
+        POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY,
         CancelReason,
         admit_selected_output_capacity,
         gate_runs_pytest,
+        passed_peaks,
         run_selected_gates,
     )
 
@@ -1209,7 +1211,20 @@ def _run_postsubmit_local_share(
         cancel_reason=CancelReason.FARM_SHARE_STOPPED,
         deferred=prepared.deferred,
     )
-    runtime = replace(runtime, output_dir=output, receipt_path=output / "receipt.json")
+    # This host's own earlier shares. The farm's receipts have another name.
+    evidence = queue_paths(repo).evidence
+    receipts = (
+        path
+        for share in ("", f"{POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY}/")
+        for group in ("", "postsubmit-rest-*/")
+        for path in evidence.glob(f"*.postsubmit.d/*/{share}{group}receipt.heavy.json")
+    )
+    runtime = replace(
+        runtime,
+        output_dir=output,
+        receipt_path=output / "receipt.json",
+        passes=passed_peaks(gates, receipts, repo=repo, mode=LandingMode.POSTSUBMIT),
+    )
     run_selected_gates(gates, runtime, [], keep_going=True)
     from tools.molt_dev_gates import display, junit_path
 
@@ -1468,12 +1483,24 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
     hold: PostsubmitHold | None = None
 
     def run_failures() -> tuple[MainFailure, ...]:
+        from tools.landing_verdicts import GateMemoryStop, recorded_units
         from tools.molt_dev_gates import gate_runs_pytest
 
+        tests = _postsubmit_failures(output)
+        whole_gates = (
+            {
+                unit.gate
+                for unit in recorded_units(output, head)
+                if any(isinstance(f.observation, GateMemoryStop) for f in unit.failures)
+            }
+            if failed_gates and tests
+            else set()
+        )
         return main_failures(
-            _postsubmit_failures(output),
+            tests,
             failed_gates,
             runs_pytest=lambda gate: gate_runs_pytest(gate, repo=sandbox_path),
+            whole_gates=whole_gates,
         )
 
     def read_deferred() -> list[dict]:

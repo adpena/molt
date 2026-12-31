@@ -539,20 +539,36 @@ def _observations(
     purpose: FarmPurpose,
     history: GateHistory,
 ) -> tuple[GateObservation | None, ...]:
-    from tools.molt_dev_gates import (
-        _local_command,
-        backend_cargo_profile,
-    )
+    from tools.molt_dev_gates import gate_resource_key
 
+    mode = landing_mode(purpose)
     return tuple(
-        history.resources.get(
-            (
-                "\0".join(_local_command(0, gate, "", repo=repo).argv),
-                backend_cargo_profile(gate, landing_mode(purpose)),
-            )
-        )
+        history.resources.get(gate_resource_key(gate, repo=repo, mode=mode))
         for gate in gates
     )
+
+
+def _farm_passes(
+    repo: Path, host: str, gates: Sequence[SelectedGate]
+) -> tuple[int | None, ...]:
+    """The least peak of each post-submit gate's passes on the farm ``host``."""
+    from itertools import chain
+
+    from molt.dx import artifact_root
+    from tools.molt_dev_gates import passed_peaks
+
+    root = artifact_root(repo) / "evidence" / "trunk-loop"
+    runs = f"*/{host}/landing/*"
+    found = passed_peaks(
+        gates,
+        chain(
+            root.glob(f"{runs}/proof*.heavy.json"),
+            root.glob(f"{runs}/postsubmit-rest-*/proof*.heavy.json"),
+        ),
+        repo=repo,
+        mode=landing_mode(FarmPurpose.POSTSUBMIT),
+    )
+    return tuple(found.get(gate) for gate in gates)
 
 
 def postsubmit_fit(
@@ -853,6 +869,7 @@ def landing_request(
     keep_going: bool,
     purpose: FarmPurpose,
     gate_resources: Sequence[GateObservation | None] = (),
+    gate_passes: Sequence[int | None] = (),
     base_replay: bool = False,
 ) -> dict[str, object]:
     """The selected gates of one exact commit, as the landing executor reads them.
@@ -879,6 +896,10 @@ def landing_request(
         request["gate_resources"] = [
             asdict(item) if item else None for item in gate_resources
         ]
+    if any(gate_passes):
+        if len(gate_passes) != len(gates):
+            raise DriverError("gate passes require the ordered selection")
+        request["gate_passes"] = list(gate_passes)
     return request
 
 
@@ -1405,6 +1426,9 @@ def _run_remote(
         purpose=purpose,
         base_replay=base_replay,
         gate_resources=gate_resources,
+        gate_passes=_farm_passes(repo, host, gates)
+        if purpose is FarmPurpose.POSTSUBMIT
+        else (),
     )
     if reclaim_bytes is not None:
         request["reclaim_bytes"] = reclaim_bytes
@@ -1635,6 +1659,12 @@ def execute(
             for gate, measurement in zip(gates, measurements, strict=True)
             if measurement is not None
         }
+        passed = request.get("gate_passes", [None] * len(gates))
+        passes = {
+            gate: peak
+            for gate, peak in zip(gates, passed, strict=True)
+            if peak is not None
+        }
         config = GateConfig.load(repo / "tools/proof_plan.toml")
         refused = _refused_toolchains(output)
         deferred = [
@@ -1727,6 +1757,7 @@ def execute(
                 else PhaseRecord(output.parent / PHASE_RECORD).report,
                 pytest_timing_dir=staged_pytest_timing_directory(output, env),
                 observations=observations,
+                passes=passes,
                 recover_farm_capacity=recover_farm_capacity
                 if slot_fd is not None
                 else None,
