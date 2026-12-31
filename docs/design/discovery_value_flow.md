@@ -1496,6 +1496,11 @@ the full `unlistable` array, including root and site provenance. A site
 can have multiple causes. Missing targets, anchors and exports always
 produce detailed refusals. Neither mode makes an open call pure.
 
+Set `progress` to `true`, here or in a `--build` request, to get one JSON
+line on stderr when each stage ends, and one when the solve starts again.
+A build that never ends gives no reply, so the last line names the stage
+before the one that still runs.
+
 On 2026-12-27, randomized paired local runs on Apple Silicon compared
 `011f7552b7` and this change in `dev-fast` with the pinned 3.15.2 library.
 Each process received the same file request with independent cache roots

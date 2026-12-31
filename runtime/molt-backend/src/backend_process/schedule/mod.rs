@@ -65,6 +65,9 @@ struct BuildRequest {
     /// record have the same text.
     #[serde(default)]
     report: bool,
+    /// Also write a line to stderr when each stage of the image ends.
+    #[serde(default)]
+    progress: bool,
 }
 
 impl BuildRequest {
@@ -914,5 +917,6 @@ fn image_request(
         filesystem: roots.filesystem(python, sdk)?,
         output,
         trace_imports: false,
+        progress: request.progress,
     })
 }
