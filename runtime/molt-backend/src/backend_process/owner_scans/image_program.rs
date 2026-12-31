@@ -1080,6 +1080,17 @@ fn program(
     program.append(bodies);
     program.append(CompilerBodies::admit(called).map_err(Refusal::Program)?);
     let registry = ApplicationRegistryPacker::pack(catalogue(rows))?;
+    let imports = linked
+        .iter()
+        .flat_map(|body| body.module_slots.iter().map(move |module| (body, module)));
+    for (body, module) in imports {
+        if registry.module_id(module).is_none() {
+            return Err(Refusal::Program(format!(
+                "`{}` reads the slot of `{module}`, which is not in the registry",
+                body.initializer.name
+            )));
+        }
+    }
     let callables = program.take_callables();
     let document = program
         .bind(Some(registry), slots)

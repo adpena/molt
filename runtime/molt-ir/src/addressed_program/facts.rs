@@ -8,6 +8,7 @@ use crate::ir::{CrossFunctionUse, ModuleRegistryIR, ModuleSlotUse, validate_modu
 use crate::runtime_callable_abi_generated::CompiledExecutionEntry;
 use crate::tir::dominators::SimpleExecutionDominance;
 use crate::{FunctionIR, FunctionId, FunctionReferenceRole, OpKind};
+use std::collections::BTreeSet;
 use std::mem::size_of;
 
 pub(super) struct FunctionAdmissionFacts {
@@ -96,6 +97,16 @@ impl ProgramUses {
 
     pub(super) fn code_slots(&self) -> &[CodeSlotUse] {
         &self.code_slots
+    }
+
+    /// Move the names of the modules other than `own` whose slot this body
+    /// reads to `imports`.
+    pub(super) fn take_module_imports(&mut self, own: &str, imports: &mut BTreeSet<String>) {
+        self.module_slots.retain(|site| {
+            let other = site.module().filter(|module| *module != own);
+            imports.extend(other.map(str::to_owned));
+            other.is_none()
+        });
     }
 }
 

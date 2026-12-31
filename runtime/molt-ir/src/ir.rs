@@ -431,6 +431,14 @@ impl ModuleSlotUse {
         })
     }
 
+    /// The module whose registry slot this operation reads, and no cell of it.
+    pub(crate) fn module(&self) -> Option<&str> {
+        self.slot
+            .as_ref()
+            .filter(|_| self.cell.is_none())?
+            .as_deref()
+    }
+
     pub(crate) fn retained_bytes(&self) -> usize {
         self.cell
             .as_ref()
