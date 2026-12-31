@@ -1,4 +1,4 @@
-//! Build-record schema and retained compiler-input admission.
+//! Build-record schema, its check and its Rust writer.
 
 #[cfg(unix)]
 pub mod native_run;
@@ -9,6 +9,7 @@ pub mod reader;
 #[cfg(unix)]
 mod realpath;
 pub mod schema_generated;
+pub mod writer;
 
 #[cfg(all(test, unix))]
 mod cargo_test_artifacts {

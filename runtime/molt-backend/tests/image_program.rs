@@ -259,14 +259,18 @@ fn a_module_selector_adds_one_row() {
 }
 
 #[test]
-fn external_import_requires_the_same_admission_in_either_order() {
+fn external_source_needs_an_import_of_the_entry_or_its_package() {
     let root = tempfile::tempdir().unwrap();
     let external = tempfile::tempdir().unwrap();
     let cwd = root.path().canonicalize().unwrap();
     let outside = external.path().canonicalize().unwrap();
     fs::write(cwd.join("local.py"), "import third_party\n").unwrap();
     fs::write(outside.join("third_party.py"), "value = 7\n").unwrap();
-    for program in ["import local, third_party\n", "import third_party, local\n"] {
+    for (program, direct) in [
+        ("import local, third_party\n", true),
+        ("import third_party, local\n", true),
+        ("import local\n", false),
+    ] {
         let mut req = with_lib(request(&cwd, program));
         let fs = &mut req["filesystem"];
         fs["roots"]
@@ -274,15 +278,17 @@ fn external_import_requires_the_same_admission_in_either_order() {
             .unwrap()
             .push(json!({"kind":"external","path":outside}));
         fs["search"] = json!([0, 3, 1]);
-        let denied = report(&req);
-        assert!(
-            denied["refusals"]
-                .to_string()
-                .contains("undeclared_package"),
-            "{}",
-            denied["refusals"]
-        );
-        req["filesystem"]["external_packages"] = json!(["third_party"]);
+        if !direct {
+            let denied = report(&req);
+            assert_eq!(
+                denied["refusals"][0],
+                json!({"kind": "unadmitted_package", "detail": {
+                    "importer": "local", "imported": "third_party",
+                    "external_packages": "third_party",
+                }})
+            );
+            req["filesystem"]["external_packages"] = json!(["third_party"]);
+        }
         let admitted = report(&req);
         assert_eq!(
             admitted["refusals"][0]["kind"], "runtime_entries",

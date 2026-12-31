@@ -1,10 +1,11 @@
 //! The image solver borrows the product's source search one request at a time.
 use super::{
     AdmissionFacts, CapturedSource, Input, ModuleId, Observed, ProgramBinding, ProgramLeafKind,
-    ProviderUse, SourceAdmission, SourceAnalysis, SourceBinding, SourceDemand, SourceInputError,
-    SourceRevisions, SourceSearch, SourceView,
+    ProviderCheck, ProviderLookups, ProviderPathKind, ProviderUse, SourceAdmission, SourceAnalysis,
+    SourceBinding, SourceDemand, SourceInputError, SourceRevisions, SourceSearch, SourceView,
 };
 use crate::backend_process::syntax_facts::bind_image_source;
+use molt_build_record::writer::{Found, Reads};
 use molt_discovery::NodeId;
 use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::flow::solve::{Access, Load, Loaded, SourceId, Sources, Use};
@@ -92,6 +93,9 @@ pub(crate) enum ImageProvider<'a> {
     ObservedAbsent,
     Invalid,
     Excluded,
+    /// The source is third-party code that neither the entry imports nor the
+    /// request admits by its package.
+    Unadmitted,
 }
 
 /// Why the search has no answer for one module, so that the image has none.
@@ -101,14 +105,10 @@ pub(crate) enum ImageProvider<'a> {
 pub(crate) enum ProviderGap {
     /// The selected CPython release promises this file.
     MissingPinnedSource { release: String, path: String },
-    /// The file is under an external root, and no admitted package owns it.
-    UndeclaredPackage { path: String },
     /// The module supports a native artifact, which an image cannot hold.
     NativeSupport,
     /// The runtime or a native artifact provides the module.
     NoSource,
-    /// The pinned source imports these modules at run time.
-    RuntimeImports(&'static [&'static str]),
     /// The search itself failed.
     Search(String),
     /// The search lost its own answer.
@@ -127,15 +127,16 @@ pub(crate) trait ImageSearch: Sources {
 
     /// Refuse a source or a provider that changed after its capture. The
     /// graph route has the same check. Both borrow the admitted captures.
-    fn unchanged(&self) -> Result<(), String>;
+    /// `reads` takes each source and each lookup that this confirms.
+    fn unchanged(&self, reads: Option<&mut Reads>) -> Result<(), String>;
 }
 
 impl<P> ImageSearch for SourceSearch<'_, P, ImageInput>
 where
     P: FnMut(&str, &Path, bool) -> Result<Option<SourceBinding>, String>,
 {
-    fn select(&mut self, name: &str, _: Use) -> Result<Load, ProviderGap> {
-        self.answer(name)
+    fn select(&mut self, name: &str, usage: Use) -> Result<Load, ProviderGap> {
+        self.answer(name, usage)
     }
 
     fn origin(&self, id: SourceId) -> Option<(&str, &ProgramSource)> {
@@ -174,6 +175,12 @@ where
         if matches!(selection, super::ProviderSelection::Extension(_)) {
             return Some(ImageProvider::Extension);
         }
+        if matches!(
+            selection,
+            super::ProviderSelection::ExcludedSource { external: true, .. }
+        ) {
+            return Some(ImageProvider::Unadmitted);
+        }
         Some(match selection.admission() {
             SourceAdmission::PolicyExcluded => ImageProvider::Excluded,
             SourceAdmission::ObservedAbsent => ImageProvider::ObservedAbsent,
@@ -189,8 +196,9 @@ where
         })
     }
 
-    fn unchanged(&self) -> Result<(), String> {
+    fn unchanged(&self, reads: Option<&mut Reads>) -> Result<(), String> {
         let stage = &self.stage;
+        let lookups = reads.as_ref().map(|_| ProviderLookups::default());
         Observed {
             support_captures: &[],
             cwd: &self.cwd,
@@ -205,7 +213,27 @@ where
             namespaces: &stage.namespaces,
             resolved: &stage.resolved,
         }
-        .validate_with(None)
+        .validate_with(lookups.as_ref())?;
+        let Some((reads, lookups)) = reads.zip(lookups) else {
+            return Ok(());
+        };
+        let sources = stage.sources.values().map(|source| &source.capture);
+        for capture in sources.chain(stage.refused.values().map(|refused| &refused.capture)) {
+            reads.file(capture.path(), *capture.sha256());
+        }
+        for (path, check, kind) in lookups.into_paths() {
+            let found = match kind {
+                ProviderPathKind::Absent => Found::Absent,
+                ProviderPathKind::File => Found::File,
+                ProviderPathKind::Directory => Found::Directory,
+                ProviderPathKind::Unlisted => {
+                    reads.refuse(format!("cannot list {}", path.display()));
+                    continue;
+                }
+            };
+            reads.lookup(&path, check == ProviderCheck::Entry, found);
+        }
+        Ok(())
     }
 }
 
@@ -213,7 +241,7 @@ impl<P> SourceSearch<'_, P, ImageInput>
 where
     P: FnMut(&str, &Path, bool) -> Result<Option<SourceBinding>, String>,
 {
-    fn answer(&mut self, name: &str) -> Result<Load, ProviderGap> {
+    fn answer(&mut self, name: &str, usage: Use) -> Result<Load, ProviderGap> {
         let stage = &mut self.stage;
         (stage.admission.native.require_image_source(name))
             .map_err(|_| ProviderGap::NativeSupport)?;
@@ -231,19 +259,19 @@ where
                     self.target,
                     &mut self.source_policy,
                     name,
-                    // Direct-entry-only external upgrades need a settled importer
-                    // graph. The image admits explicitly declared external packages
-                    // uniformly and refuses provisional ones, whichever site asks first.
-                    ProviderUse::Support,
+                    // Only live code asks, so an import of the entry is a reached one.
+                    match usage {
+                        Use::Import(id) => ProviderUse::Import {
+                            importer: ModuleId(id.0 as usize),
+                            reached: true,
+                        },
+                        _ => ProviderUse::Support,
+                    },
                 )
                 .map_err(ProviderGap::Search)?
         };
         Ok(match selection {
             SourceAdmission::Admitted(id) => {
-                let imports = stage.upstream_runtime_imports(name);
-                if !imports.is_empty() {
-                    return Err(ProviderGap::RuntimeImports(imports));
-                }
                 let input = &stage
                     .sources
                     .get(name)
@@ -251,24 +279,13 @@ where
                     .ok_or(ProviderGap::Internal("the admitted source is lost"))?
                     .input;
                 Load::Source(Loaded {
+                    runtime_imports: stage.upstream_runtime_imports(name),
                     id: source_id(id)?,
                     source: Arc::clone(&input.source),
                     is_package: input.package,
                 })
             }
-            SourceAdmission::PolicyExcluded => {
-                if let Some(super::ProviderSelection::ExcludedSource {
-                    external: true,
-                    file,
-                    ..
-                }) = stage.resolved.get(name)
-                {
-                    return Err(ProviderGap::UndeclaredPackage {
-                        path: file.display().to_string(),
-                    });
-                }
-                Load::Excluded
-            }
+            SourceAdmission::PolicyExcluded => Load::Excluded,
             SourceAdmission::ObservedAbsent => {
                 // A missing file promised by the selected release is a
                 // provisioning failure. An ordinary absent module remains
@@ -308,8 +325,14 @@ impl<P> Sources for SourceSearch<'_, P, ImageInput>
 where
     P: FnMut(&str, &Path, bool) -> Result<Option<SourceBinding>, String>,
 {
-    fn access(&self, _: Use) -> Access {
-        Access::Independent
+    /// An import of the entry can admit third-party code. No other use can.
+    fn access(&self, usage: Use) -> Access {
+        match usage {
+            Use::Import(id) if self.stage.entry_slots.contains(&ModuleId(id.0 as usize)) => {
+                Access::Specific(usage)
+            }
+            _ => Access::Independent,
+        }
     }
     fn load(&mut self, name: &str, usage: Use) -> Load {
         self.select(name, usage)

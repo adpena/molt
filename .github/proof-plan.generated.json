@@ -11465,6 +11465,7 @@
           "src/molt/cli/build_command.py",
           "src/molt/cli/build_output_layout.py",
           "src/molt/cli/config_resolution.py",
+          "src/molt/cli/command_record.py",
           "src/molt/cli/project_roots.py",
           "tests/build_record_launcher.py",
           "tests/test_build_record.py",

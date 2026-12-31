@@ -999,19 +999,13 @@ def _build_entrypoint_parser() -> argparse.ArgumentParser:
         required=True,
         help=argparse.SUPPRESS,
     )
-    toolchain_parser.add_argument(
-        "--python-version", default="3.15", help=argparse.SUPPRESS
-    )
     # One for each --output, in the same order, or none at all.
     toolchain_parser.add_argument(
         "--capabilities", action="append", default=None, help=argparse.SUPPRESS
     )
 
-    # `molt-backend --build` sends these two for a program whose entries choose
-    # the profile: the entries, and the C main that the first receipt made.
-    toolchain_parser.add_argument(
-        "--entries", type=Path, default=None, help=argparse.SUPPRESS
-    )
+    # `molt-backend --build` sends the C main that an `auto` receipt made, for
+    # the runtime of the profile that a program needs.
     toolchain_parser.add_argument(
         "--main-stub", type=Path, default=None, help=argparse.SUPPRESS
     )

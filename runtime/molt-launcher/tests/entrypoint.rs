@@ -279,6 +279,14 @@ fn an_unchanged_build_hits_in_the_launcher_without_starting_python() {
     fs::write(&output, b"tampered").expect("tamper");
     run(&["build", "app.py"]);
     assert_eq!(starts(), "NoRecord\nNoHandoff\nNoRecord\nOutputChanged\n");
+    let step = ["internal-build-toolchain", "--output", "app"];
+    run(&step);
+    let before = starts();
+    assert_eq!(run(&step), "", "a toolchain hit prints nothing");
+    assert_eq!(starts(), before, "an unchanged step starts no Python");
+    fs::write(&output, b"another receipt").expect("tamper");
+    run(&step);
+    assert_eq!(starts().lines().last(), Some("OutputChanged"));
     run(&["check", "app.py"]);
     assert_eq!(
         starts().lines().last(),

@@ -1,12 +1,13 @@
 //! One build: a typed request in, a program or every refusal out.
 //!
-//! The order of work is one line of calls: the toolchain receipt, the source
-//! roots, the image, the link. This module is the only caller of each stage,
+//! The order of work is one line of calls: the toolchain receipt, the project's
+//! config, the source roots, the image, the link. This module is the only caller of each stage,
 //! and no stage starts another. A cold build is one short process.
 //!
 //! A source of the request that no code here reads is a refusal that names it.
 //! The build never continues as a different program.
 
+mod config;
 mod sources;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,8 +16,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
+use molt_build_record::writer::{Product, Reads, RecordName, generation};
+use molt_ir::content_digest::{CompilationCacheKey, bytes_to_lower_hex};
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use serde::{Deserialize, Deserializer, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::owner_scans::{
     ChosenRuntime, ImageDestination, ImageReport, ImageRequest, ImageRuntime, compile_request,
@@ -32,7 +36,8 @@ struct BuildRequest {
     /// The receipt that `molt internal-build-toolchain` wrote.
     toolchain: PathBuf,
     cwd: PathBuf,
-    entry: Entry,
+    /// Without one, the project's config names it.
+    entry: Option<Entry>,
     /// Without a project, the program's directory and the SDK are the search,
     /// as in CPython.
     project_root: Option<PathBuf>,
@@ -42,13 +47,19 @@ struct BuildRequest {
     lib_paths: Vec<PathBuf>,
     #[serde(default)]
     external_packages: Vec<String>,
-    stdlib_profile: StdlibProfile,
+    /// The Python that the caller asked for, if it did.
+    python_version: Option<String>,
+    /// Without one, the project's config or else the receipt names it.
+    stdlib_profile: Option<StdlibProfile>,
     /// The directory in which a build keeps what a later one can reuse.
     store: PathBuf,
     output: Output,
+    /// The record that the launcher did not find for this request. The launcher
+    /// answers the next equal request from it, with no compiler and no linker.
+    record: Option<RecordName>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Entry {
     Script(PathBuf),
@@ -64,7 +75,8 @@ struct Output {
     rows: Option<PathBuf>,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+/// In the order of the ladder: a larger profile has each entry of a smaller one.
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum StdlibProfile {
     Auto,
@@ -75,8 +87,8 @@ pub(super) enum StdlibProfile {
     Full,
 }
 
-/// The entries that a runtime does not have, each with the smallest profile
-/// that has it. The manifest and the feature chain give it to the receipt.
+/// Each entry that depends on the profile, with the smallest profile that has
+/// it. The manifest and the feature chain give it to the receipt.
 pub(super) type LeastProfiles = BTreeMap<RuntimeFn, StdlibProfile>;
 
 /// The compiler, SDK, runtime and linker of one target. Every fact here is
@@ -86,18 +98,30 @@ pub(super) type LeastProfiles = BTreeMap<RuntimeFn, StdlibProfile>;
 struct Toolchain {
     compiler: PathBuf,
     stdlib_profile: StdlibProfile,
-    python: TargetPython,
+    /// The default first, then from the newest.
+    pythons: Vec<TargetPython>,
     sdk: Sdk,
+    identity: CompilerIdentity,
+    #[serde(deserialize_with = "least_profiles")]
+    least_profiles: LeastProfiles,
     runtime: RuntimeStep,
+    /// The record of the step that wrote this receipt. None: the step cannot
+    /// have one.
+    record: Option<RecordName>,
+    /// Where this receipt is.
+    #[serde(skip)]
+    receipt: PathBuf,
+    #[serde(skip)]
+    receipt_sha256: [u8; 32],
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum RuntimeStep {
     Product(RuntimeProduct),
-    /// The resident command that chooses and provides the runtime for the
-    /// entries of one program. It writes a receipt with a product.
-    Choose(Vec<String>),
+    /// The command that provides the runtime of a profile. It writes a receipt
+    /// with a product, and the launcher answers an equal one from its record.
+    Provide(Vec<String>),
 }
 
 #[derive(Deserialize)]
@@ -105,8 +129,7 @@ enum RuntimeStep {
 struct RuntimeProduct {
     callables: Callables,
     link: Link,
-    #[serde(deserialize_with = "least_profiles")]
-    least_profiles: LeastProfiles,
+    identity: ProductIdentity,
 }
 
 /// Admit the names of the receipt once. Like the callable file, it can name
@@ -127,6 +150,9 @@ struct TargetPython {
     release: String,
     serial: u8,
     sys_platform: String,
+    /// The pinned Lib of this release. None: it is not installed.
+    upstream: Option<String>,
+    search: wire::ProgramSdkSearch,
 }
 
 #[derive(Deserialize)]
@@ -135,10 +161,7 @@ struct Sdk {
     stdlib: String,
     /// The package name by which a program can name the SDK's own modules.
     alias: String,
-    upstream: String,
-    upstream_release: String,
     members: Option<Vec<wire::ProgramSdkMember>>,
-    search: wire::ProgramSdkSearch,
 }
 
 #[derive(Deserialize)]
@@ -156,6 +179,78 @@ struct Link {
     command: Vec<String>,
     object: String,
     executable: String,
+    /// The link without the object of a build: the arguments, with the content
+    /// of the stub, the sidecars and the runtime in the place of their paths,
+    /// and the content of each tool.
+    sha256: String,
+}
+
+/// What the receipt step observed of a file, by the names that the readers of
+/// a build result use. The step hashed it once, and a build only copies it.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Observed<I> {
+    path: String,
+    identity: I,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct FileContent {
+    filename: String,
+    size: u64,
+    sha256: String,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RuntimeIdentity {
+    path: String,
+    identity: FileContent,
+    runtime_features: Vec<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ExecutableContent {
+    entrypoint: String,
+    content_filename: String,
+    size: u64,
+    sha256: String,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SelectedProfiles {
+    backend: String,
+    target: String,
+    guest_profile: String,
+    compiler_profile: String,
+    runtime_profile: String,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CompilerIdentity {
+    selected_profiles: SelectedProfiles,
+    compiler: Observed<ExecutableContent>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ProductIdentity {
+    target_triple: String,
+    runtime: RuntimeIdentity,
+    linker: Observed<ExecutableContent>,
+}
+
+/// The tools that made one program.
+#[derive(Serialize)]
+struct ToolchainIdentity {
+    #[serde(flatten)]
+    compiler: CompilerIdentity,
+    #[serde(flatten)]
+    product: ProductIdentity,
 }
 
 #[derive(Serialize)]
@@ -163,6 +258,10 @@ struct Link {
 enum BuildReply {
     Built {
         image: Box<ImageReport>,
+        toolchain: Box<ToolchainIdentity>,
+        /// The link that made the executable, if the request asked for one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        link_fingerprint_sha256: Option<String>,
     },
     Refused {
         refusals: Vec<BuildRefusal>,
@@ -190,6 +289,16 @@ enum Stage {
 enum BuildRefusal {
     Unwired(Source),
     MissingRoot(PathBuf),
+    /// A `.pth` file that is not UTF-8, or the archive that one names.
+    PathEntry(PathBuf),
+    /// Neither the request nor the project's config names an entry.
+    NoEntry,
+    /// The toolchain has no Python of the version that the request names.
+    Python(String),
+    /// The pinned library of this Python release is not installed. The command
+    /// `molt setup --install-stdlib-sources RELEASE` installs it.
+    PythonSources(String),
+    Config(config::ConfigRefusal),
     /// The image's own report holds the causes.
     Image,
 }
@@ -198,8 +307,8 @@ enum BuildRefusal {
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Source {
-    ProjectConfig,
-    ProjectEnvironment,
+    /// An environment that also sees the packages of its base interpreter.
+    SystemSitePackages,
 }
 
 impl BuildReply {
@@ -249,13 +358,22 @@ fn build(
     request: &BuildRequest,
     resources: &mut BackendResources,
 ) -> Result<BuildReply, BuildReply> {
+    let toolchain = Toolchain::read(&request.toolchain)
+        .map_err(|error| BuildReply::failed(Stage::Toolchain, error))?;
     let mut refusals = Vec::new();
-    let roots = sources::roots(request, &mut refusals)
+    let mut reads = Reads::default();
+    let settings = config::Settings::read(request, &toolchain.pythons, &mut reads, &mut refusals)
+        .map_err(|error| BuildReply::failed(Stage::Sources, error))?;
+    let Some(python) = settings.python else {
+        return Err(BuildReply::refused(refusals));
+    };
+    let roots = sources::roots(request, &settings, python, &mut reads, &mut refusals)
         .map_err(|error| BuildReply::failed(Stage::Sources, error))?;
     let Some(roots) = roots.filter(|_| refusals.is_empty()) else {
         return Err(BuildReply::refused(refusals));
     };
-    let toolchain = Toolchain::admit(request, resources)
+    let provided = toolchain
+        .bind(settings.stdlib_profile, resources)
         .map_err(|error| BuildReply::failed(Stage::Toolchain, error))?;
     let rows = Staged::admit(request.output.rows.as_deref())?;
     let program = Staged::admit(request.output.executable.as_deref())?;
@@ -263,33 +381,62 @@ fn build(
         object: program.as_ref().map(Staged::object),
         rows: rows.as_ref().map(|rows| rows.file.clone()),
     };
-    let image = image_request(request, &roots, &toolchain, output)
+    let image = image_request(request, &roots, python, &toolchain.sdk, output)
         .map_err(|error| BuildReply::failed(Stage::Sources, error))?;
-    // The files of a chosen runtime's link stay until the link has run.
     let mut chosen = None;
-    let (image, link) = match &toolchain.runtime {
-        RuntimeStep::Product(product) => {
-            let runtime = ImageRuntime::Bound(&product.least_profiles);
-            (compile_image(image, resources, runtime)?, &product.link)
-        }
-        RuntimeStep::Choose(command) => {
-            let mut choose = |reached: &BTreeSet<RuntimeFn>| {
-                let (runtime, link) = toolchain.choose(command, reached)?;
-                chosen = Some(link);
-                Ok(runtime)
-            };
-            let runtime = ImageRuntime::Chosen(&mut choose);
-            let image = compile_image(image, resources, runtime)?;
-            let (_, link) = chosen.as_ref().expect("an image has its runtime");
-            (image, link)
-        }
+    let mut choose = |reached: &BTreeSet<RuntimeFn>| {
+        let receipt = toolchain.provide(toolchain.least_profile(reached))?;
+        let callables = &receipt.product()?.callables;
+        let runtime = ChosenRuntime {
+            callable_symbols: callables.path.clone(),
+            sha256: callables.sha256.clone(),
+        };
+        chosen = Some(receipt);
+        Ok(runtime)
     };
+    let runtime = ImageRuntime {
+        least_profiles: &toolchain.least_profiles,
+        choose: match provided.as_ref().unwrap_or(&toolchain).product() {
+            Ok(_) => None,
+            Err(_) => Some(&mut choose),
+        },
+    };
+    let image = compile_image(image, resources, runtime, &mut reads)?;
+    let provided = provided.or(chosen);
+    let product = provided
+        .as_ref()
+        .unwrap_or(&toolchain)
+        .product()
+        .expect("an image has its runtime");
+    let link = &product.link;
     let published = program
         .as_ref()
         .map_or(Ok(()), |program| link.run(program))
         .and_then(|()| Staged::publish(rows, program));
     match published {
-        Ok(()) => Ok(BuildReply::Built { image }),
+        Ok(products) => {
+            if let Some(record) = &request.record {
+                for receipt in [Some(&toolchain), provided.as_ref()].into_iter().flatten() {
+                    reads.file(&receipt.receipt, receipt.receipt_sha256);
+                    reads.step(receipt.record.clone());
+                }
+                // The program is complete, so its build did not fail.
+                if let Err(cause) = write_record(record, &request.cwd, reads, &products) {
+                    eprintln!("Build record not written: {cause}");
+                }
+            }
+            Ok(BuildReply::Built {
+                link_fingerprint_sha256: image
+                    .object
+                    .as_ref()
+                    .map(|object| link.fingerprint(&object.sha256)),
+                image,
+                toolchain: Box::new(ToolchainIdentity {
+                    compiler: toolchain.identity.clone(),
+                    product: product.identity.clone(),
+                }),
+            })
+        }
         Err(error) => Err(BuildReply::Failed {
             stage: Stage::Link,
             error: error.to_string(),
@@ -302,8 +449,9 @@ fn compile_image(
     request: ImageRequest,
     resources: &mut BackendResources,
     runtime: ImageRuntime<'_>,
+    reads: &mut Reads,
 ) -> Result<Box<ImageReport>, BuildReply> {
-    let attempt = compile_request(request, resources, None, runtime)
+    let attempt = compile_request(request, resources, None, runtime, Some(reads))
         .map_err(|error| BuildReply::failed(Stage::Image, error))?;
     let image = Box::new(attempt.report);
     match attempt.outcome.and_then(|published| published.0) {
@@ -320,66 +468,108 @@ fn compile_image(
     }
 }
 
+/// A record that no build completed is not visible.
+fn write_record(
+    record: &RecordName,
+    cwd: &Path,
+    reads: Reads,
+    products: &[Product],
+) -> Result<(), String> {
+    let bytes = reads.encode(&record.key, cwd, products)?;
+    let publish = || {
+        let shard = record.record_path.parent();
+        let shard = shard.ok_or(io::ErrorKind::InvalidInput)?;
+        std::fs::create_dir_all(shard)?;
+        let mut file = tempfile::NamedTempFile::new_in(shard)?;
+        file.write_all(&bytes)?;
+        file.persist(&record.record_path)
+            .map_err(|error| error.error)
+    };
+    publish().map(drop).map_err(|error| error.to_string())
+}
+
 impl Toolchain {
-    fn admit(request: &BuildRequest, resources: &mut BackendResources) -> io::Result<Self> {
-        let toolchain = Self::read(&request.toolchain)?;
-        if toolchain.stdlib_profile != request.stdlib_profile {
-            return Err(io::Error::other(
-                "the toolchain receipt has another stdlib profile",
-            ));
-        }
+    /// Bind the runtime that the build has before its image: that of
+    /// `profile`, or of the receipt without a name. The result is the receipt
+    /// of that profile, if this one does not have the runtime. The program
+    /// chooses the runtime of `auto`, which then neither receipt has.
+    fn bind(
+        &self,
+        profile: Option<StdlibProfile>,
+        resources: &mut BackendResources,
+    ) -> io::Result<Option<Self>> {
+        let profile = profile.unwrap_or(self.stdlib_profile);
+        let provided = match &self.runtime {
+            RuntimeStep::Product(_) if profile == self.stdlib_profile => None,
+            RuntimeStep::Product(_) => {
+                return Err(io::Error::other(
+                    "the toolchain receipt has another stdlib profile",
+                ));
+            }
+            RuntimeStep::Provide(_) if profile == StdlibProfile::Auto => return Ok(None),
+            RuntimeStep::Provide(_) => Some(self.provide(profile)?),
+        };
         // Code generation admits this file against its digest.
-        if let RuntimeStep::Product(product) = &toolchain.runtime {
-            let Callables { path, sha256 } = &product.callables;
-            let environment = resources
-                .environment
-                .with_runtime(path.clone(), sha256.clone());
-            resources.environment = Arc::new(environment);
+        let receipt = provided.as_ref().unwrap_or(self);
+        let Callables { path, sha256 } = &receipt.product()?.callables;
+        let environment = resources
+            .environment
+            .with_runtime(path.clone(), sha256.clone());
+        resources.environment = Arc::new(environment);
+        Ok(provided)
+    }
+
+    fn product(&self) -> io::Result<&RuntimeProduct> {
+        match &self.runtime {
+            RuntimeStep::Product(product) => Ok(product),
+            RuntimeStep::Provide(_) => {
+                Err(io::Error::other("the toolchain receipt has no runtime"))
+            }
         }
-        Ok(toolchain)
     }
 
     fn read(receipt: &Path) -> io::Result<Self> {
-        let toolchain: Self = serde_json::from_slice(&std::fs::read(receipt)?)?;
+        let content = std::fs::read(receipt)?;
+        let mut toolchain: Self = serde_json::from_slice(&content)?;
         if toolchain.compiler.canonicalize()? != std::env::current_exe()?.canonicalize()? {
             return Err(io::Error::other(format!(
                 "the toolchain receipt is for another compiler: {}",
                 toolchain.compiler.display()
             )));
         }
+        toolchain.receipt = receipt.canonicalize()?;
+        toolchain.receipt_sha256 = Sha256::digest(&content).into();
         Ok(toolchain)
     }
 
-    /// Send the reached entries to the resident step, and read the runtime
-    /// that it chose. The link command names files in the directory.
-    fn choose(
-        &self,
-        command: &[String],
-        reached: &BTreeSet<RuntimeFn>,
-    ) -> io::Result<(ChosenRuntime, (tempfile::TempDir, Link))> {
-        let directory = tempfile::tempdir()?;
-        let entries = directory.path().join("entries.json");
-        let receipt = directory.path().join("toolchain.json");
-        std::fs::write(&entries, serde_json::to_vec(reached)?)?;
+    /// The smallest profile with every entry that some profile has. The image
+    /// refuses an entry that no profile has, with the cause.
+    fn least_profile(&self, reached: &BTreeSet<RuntimeFn>) -> StdlibProfile {
+        let least = reached
+            .iter()
+            .filter_map(|entry| self.least_profiles.get(entry));
+        least.copied().max().unwrap_or(StdlibProfile::Micro)
+    }
+
+    /// Read the receipt with the runtime of `profile`. Its receipt has one place beside this
+    /// one, so an equal step finds its record.
+    fn provide(&self, profile: StdlibProfile) -> io::Result<Self> {
+        let RuntimeStep::Provide(command) = &self.runtime else {
+            return Err(io::Error::other("the toolchain receipt has one runtime"));
+        };
+        let name = serde_json::to_value(profile)?;
+        let name = name.as_str().expect("a profile is a name");
+        let mut receipt = self.receipt.clone().into_os_string();
+        receipt.push(format!(".{name}.json"));
         let (program, arguments) = command
             .split_first()
             .ok_or_else(|| io::Error::other("the toolchain receipt has no runtime command"))?;
         let mut step = Command::new(program);
         step.args(arguments)
-            .arg("--entries")
-            .arg(&entries)
-            .arg("--output")
+            .args(["--stdlib-profile", name, "--output"])
             .arg(&receipt);
         finish("the runtime step", &mut step)?;
-        let RuntimeStep::Product(product) = Self::read(&receipt)?.runtime else {
-            return Err(io::Error::other("the runtime step chose no runtime"));
-        };
-        let runtime = ChosenRuntime {
-            callable_symbols: product.callables.path,
-            sha256: product.callables.sha256,
-            least_profiles: product.least_profiles,
-        };
-        Ok((runtime, (directory, product.link)))
+        Self::read(receipt.as_ref())
     }
 }
 
@@ -426,24 +616,35 @@ impl<'a> Staged<'a> {
         self.directory.path().join("program.o")
     }
 
-    /// Both outputs become visible only after every stage of the build. If the
-    /// program cannot, the rows of this build do not stay.
-    fn publish(rows: Option<Self>, program: Option<Self>) -> io::Result<()> {
+    /// Both outputs become visible only after every stage of the build, each in
+    /// the place of an earlier one. If the program cannot, the rows of this
+    /// build do not stay. The program is the first product.
+    fn publish(rows: Option<Self>, program: Option<Self>) -> io::Result<Vec<Product>> {
         let visible = |staged: &Self| {
-            tempfile::TempPath::try_from_path(&staged.file)?
-                .persist_noclobber(staged.output)
-                .map_err(|error| error.error)
+            let made = generation(&staged.file);
+            std::fs::rename(&staged.file, staged.output)?;
+            Ok(Product::new(staged.output.to_owned(), made))
         };
-        rows.as_ref().map_or(Ok(()), visible)?;
-        program.as_ref().map_or(Ok(()), visible).inspect_err(|_| {
+        let shown = rows.as_ref().map(visible).transpose()?;
+        let program = program.as_ref().map(visible).transpose();
+        let program = program.inspect_err(|_: &io::Error| {
             if let Some(rows) = &rows {
                 let _ = std::fs::remove_file(rows.output);
             }
-        })
+        })?;
+        Ok(program.into_iter().chain(shown).collect())
     }
 }
 
 impl Link {
+    /// Every input of one link, by content.
+    fn fingerprint(&self, object_sha256: &str) -> String {
+        let mut key = CompilationCacheKey::new(b"molt-program-link-v1");
+        key.field(b"link", self.sha256.as_bytes());
+        key.field(b"object", object_sha256.as_bytes());
+        bytes_to_lower_hex(&key.finish_bytes())
+    }
+
     fn run(&self, program: &Staged<'_>) -> io::Result<()> {
         let object = program.object();
         let mut arguments = self.command.iter().map(|argument| {
@@ -465,12 +666,12 @@ impl Link {
 fn image_request(
     request: &BuildRequest,
     roots: &sources::Roots,
-    toolchain: &Toolchain,
+    python: &TargetPython,
+    sdk: &Sdk,
     output: ImageDestination,
 ) -> io::Result<ImageRequest> {
     let store = request.cwd.join(&request.store);
     std::fs::create_dir_all(&store)?;
-    let python = &toolchain.python;
     Ok(ImageRequest {
         target_minor: python.minor,
         target_sys_platform: Some(python.sys_platform.clone()),
@@ -478,7 +679,7 @@ fn image_request(
         version_release: python.release.clone(),
         version_serial: python.serial,
         store: sources::text(&store.canonicalize()?)?,
-        filesystem: roots.filesystem(&toolchain.sdk)?,
+        filesystem: roots.filesystem(python, sdk)?,
         output,
         trace_imports: false,
     })

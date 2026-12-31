@@ -21,7 +21,7 @@ use std::sync::Arc;
 use super::{Kind, Solver, SourceId};
 use crate::closed_world::program::ProgramSource;
 use crate::flow::extent::Op;
-use crate::flow::{IntSet, NONE, Names, STAR};
+use crate::flow::{NONE, Names, STAR};
 use crate::tree::NodeId;
 #[cfg(test)]
 use crate::value::Scalar;
@@ -257,7 +257,7 @@ pub struct Bindings {
 
 /// Code that loads globals dynamically needs the providers and all import
 /// obligations, but cannot specialize a call from an unexamined site.
-pub struct ProvidersOnly(ImportSites);
+pub struct ProvidersOnly;
 
 /// Both consumers use the same module IDs and the same publication checks.
 pub struct Image<F = Bindings> {
@@ -286,7 +286,7 @@ impl Solver<'_> {
 
     /// Seal the provider graph without expanding the solved value sets.
     pub fn seal_providers(self, sites: ImportSites) -> Result<Image<ProvidersOnly>, ImageRefusal> {
-        self.seal_with(sites, |_, _, _| ProvidersOnly(sites))
+        self.seal_with(sites, |_, _, _| ProvidersOnly)
     }
 
     fn seal_with<F>(
@@ -332,7 +332,6 @@ impl Solver<'_> {
             rank[module as usize] = id as u32;
         }
         let rank = rank.as_slice();
-        let asked: IntSet<u32> = self.asked.iter().map(|&(_, name)| name).collect();
         let mut absent: Vec<Box<str>> = self
             .missing
             .iter()
@@ -382,7 +381,7 @@ impl Solver<'_> {
                     name: self.names.text(module.name).into(),
                     id: module.origin.as_ref().map(|&(_, id)| id),
                     source: module.origin.take().map(|(source, _)| source),
-                    asked: asked.contains(&module.name),
+                    asked: self.demand.asked(module.name),
                     nodes: std::mem::take(&mut extent.op_nodes),
                 }
             })
@@ -513,17 +512,7 @@ impl Solver<'_> {
         }
         // Which modeled natives ran depends on the work order. Keep their
         // observable import requests, including those for absent modules.
-        let mut native_imports: Vec<_> = self
-            .asked
-            .iter()
-            .filter_map(|&(asker, name)| {
-                if let super::Asker::Native(native) = asker {
-                    Some((native, name))
-                } else {
-                    None
-                }
-            })
-            .collect();
+        let mut native_imports: Vec<_> = self.demand.natives().collect();
         native_imports.sort_unstable_by_key(|&(native, name)| {
             (self.names.text(native), self.names.text(name))
         });
@@ -601,12 +590,6 @@ impl Solver<'_> {
             module: ModuleId(rank[row.module as usize]),
             ordinal: row.local,
         }
-    }
-}
-
-impl Image<ProvidersOnly> {
-    pub fn import_sites(&self) -> ImportSites {
-        self.facts.0
     }
 }
 
@@ -996,6 +979,87 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn argument_projection_separates_readers_and_retains_late_names() {
+        use crate::flow::solve::{ANY, Constraint, WorkOrder};
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut program = Program("");
+            let mut solver = Solver::new(&mut program, &[], SolveOptions { order, limit: None });
+            solver.settle();
+            let first = solver.value();
+            let second = solver.value();
+            let left = solver.value();
+            let right = solver.value();
+            let near = solver.scalar(Scalar::Str("near".into()));
+            let carrier = solver.object(Kind::Container, solver.words.list, NONE);
+            for _ in 0..u64::BITS {
+                solver.object(Kind::Container, solver.words.list, NONE);
+            }
+            let far = solver.scalar(Scalar::Str("far".into()));
+            solver.add(first, carrier);
+            solver.add(second, near);
+            solver.settle();
+            solver.watch(first, Constraint::ImportArgument { dst: left });
+            solver.watch(second, Constraint::ImportArgument { dst: right });
+            solver.settle();
+            assert!(solver.sets.contains(left, STAR));
+            assert!(solver.sets.contains(left, carrier));
+            assert!(!solver.sets.contains(left, near));
+            assert!(!solver.sets.contains(right, STAR));
+            assert!(!solver.sets.contains(right, carrier));
+            assert!(solver.sets.contains(right, near));
+            solver.add(first, near);
+            solver.add(first, far);
+            solver.add(second, ANY);
+            solver.settle();
+            for object in [STAR, carrier, near, far] {
+                assert!(solver.sets.contains(left, object));
+            }
+            assert!(solver.sets.contains(right, STAR));
+            assert!(solver.sets.contains(right, near));
+            assert!(!solver.sets.contains(right, far));
+            assert!(!solver.sets.contains(right, ANY));
+        }
+    }
+
+    #[test]
+    fn first_exposure_keeps_the_original_destination_and_transition_cost() {
+        use crate::flow::solve::{ANY, ExposureCause, OpenOperation, ProcessExposure};
+        let mut sources = Program("\nx = 1\n");
+        let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
+        solver.solve(&["__main__".into()]);
+        let module = solver
+            .modules
+            .iter()
+            .find(|m| solver.names.text(m.name) == "__main__")
+            .unwrap();
+        let local = module
+            .extent
+            .origins
+            .iter()
+            .position(|&node| module.tree().line(node) == 2)
+            .unwrap();
+        let dst = module.value + local as u32;
+        solver.give(STAR);
+        solver.give(ANY);
+        let charged = solver.cost();
+        assert!(charged > 0);
+        let cause = ExposureCause::Open(OpenOperation::Operator);
+        assert!(solver.expose_process(cause, dst));
+        assert!(solver.complete_sink());
+        // A transfer resuming after the first transition cannot claim it.
+        let outer = NameId(solver.names.id("outer"));
+        assert!(!solver.expose_process(ExposureCause::Native(outer), solver.void));
+        assert_eq!(
+            solver.first_exposure(),
+            Some(ProcessExposure {
+                cause: ExposureCause::Open(OpenOperation::Operator),
+                destination: Some(("__main__", 2)),
+                charged,
+            })
+        );
+    }
+
+    #[test]
     fn a_known_result_still_publishes_allocations_and_native_operands() {
         use crate::flow::solve::{ANY, Pass, WorkOrder};
         for order in [WorkOrder::Oldest, WorkOrder::Newest] {
@@ -1023,7 +1087,9 @@ pub(super) mod tests {
             let first = solver.names.id("first");
             let second = solver.names.id("second");
             let empty = solver.pass(&[]);
+            assert_eq!(solver.first_exposure(), None);
             solver.apply_native_effect(first, NONE, empty, dst, NONE);
+            let charged = solver.first_exposure().unwrap().charged;
             assert!(solver.sets.is_empty(allocations));
             assert!(solver.sets.contains(held, discarded));
             let receiver = solver.scalar(Scalar::Str("receiver".into()));
@@ -1032,9 +1098,17 @@ pub(super) mod tests {
             let argument = solver.value();
             let args = solver.pass(&[(Pass::Positional, argument)]);
             solver.apply_native_effect(second, receiver, args, dst, NONE);
+            assert!(solver.process_held() && !solver.complete_sink());
             assert!(!solver.sets.contains(held, ANY));
             solver.add(argument, ANY);
             solver.settle();
+            assert!(solver.complete_sink());
+            let witness = solver.first_exposure().unwrap();
+            assert_eq!(
+                witness.cause,
+                crate::flow::solve::ExposureCause::Native("first")
+            );
+            assert_eq!(witness.charged, charged);
             for name in [first, second] {
                 assert!(solver.report.unmodelled.contains(&name));
             }
@@ -1042,6 +1116,134 @@ pub(super) mod tests {
                 assert!(solver.held[object as usize]);
             }
         }
+    }
+
+    #[test]
+    fn reciprocal_copies_do_not_walk_the_fanout() {
+        use crate::flow::solve::{ANY, COPY, WorkOrder};
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Program("");
+            let mut solver = Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+            let [from, hub] = std::array::from_fn(|_| solver.value());
+            solver.edge(from, hub, COPY);
+            solver.edge(hub, from, COPY);
+            let leaves: Vec<_> = (0..1024).map(|_| solver.value()).collect();
+            for &leaf in &leaves {
+                solver.edge(hub, leaf, COPY);
+            }
+            solver.add(from, ANY);
+            solver.try_cycle(from, hub);
+            assert_ne!(solver.root(from), solver.root(hub));
+            solver.add(hub, ANY);
+            solver.try_cycle(from, hub);
+            assert_eq!(solver.root(from), solver.root(hub));
+            assert_eq!(solver.report.cycle_visits, 1);
+            solver.settle();
+            for leaf in leaves {
+                assert_ne!(solver.root(leaf), solver.root(hub));
+                assert!(solver.sets.contains(solver.root(leaf), ANY));
+            }
+        }
+    }
+
+    #[test]
+    fn a_covered_forward_can_contract_its_source_mid_delivery() {
+        use crate::flow::solve::{ANY, COPY, WorkOrder};
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Program("");
+            let mut solver = Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+            let [src, hub, late] = std::array::from_fn(|_| solver.value());
+            solver.edge(src, hub, COPY);
+            solver.edge(hub, src, COPY);
+            solver.edge(src, late, COPY);
+            for _ in 0..4 {
+                let leaf = solver.value();
+                solver.edge(hub, leaf, COPY);
+            }
+            solver.add(src, ANY);
+            solver.add(hub, ANY);
+            let mut delta = Vec::new();
+            solver.sets.take_delta(src, &mut delta);
+            assert!(solver.forward(Some(src), &[hub, late], &delta));
+            assert_eq!(solver.root(src), hub);
+            assert!(solver.sets.contains(solver.root(late), ANY));
+            assert_eq!(solver.report.cycles, 1);
+        }
+    }
+
+    #[test]
+    fn a_retired_copy_target_can_still_close_a_cycle() {
+        use crate::flow::solve::{ANY, COPY};
+        let mut sources = Program("");
+        let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
+        let [from, alias, hub] = std::array::from_fn(|_| solver.value());
+        solver.edge(from, hub, COPY);
+        solver.edge(hub, alias, COPY);
+        solver.merge(from, alias);
+        assert_eq!(solver.root(alias), from);
+        solver.add(from, ANY);
+        solver.add(hub, ANY);
+        solver.try_cycle(from, hub);
+        assert_eq!(solver.root(from), solver.root(hub));
+    }
+
+    #[test]
+    fn exhausted_search_covers_internal_starts_until_the_boundary_grows() {
+        use crate::flow::solve::{ANY, COPY, WorkOrder};
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Program("");
+            let mut solver = Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+            let [first, second, last, a, b, gap] = std::array::from_fn(|_| solver.value());
+            for (src, dst) in [
+                (first, a),
+                (second, b),
+                (last, a),
+                (a, b),
+                (b, a),
+                (b, gap),
+                (gap, last),
+            ] {
+                solver.edge(src, dst, COPY);
+            }
+            for v in [first, second, last, a, b] {
+                solver.add(v, ANY);
+            }
+            solver.try_cycle(first, a);
+            let visits = solver.report.cycle_visits;
+            assert!(visits > 0);
+            let unrelated = solver.value();
+            solver.add(unrelated, ANY);
+            solver.try_cycle(second, b);
+            assert_eq!(visits, solver.report.cycle_visits);
+            solver.add(gap, ANY);
+            solver.try_cycle(last, a);
+            for v in [a, b, gap] {
+                assert_eq!(solver.root(v), solver.root(last));
+            }
+            for v in [first, second] {
+                assert_ne!(solver.root(v), solver.root(last));
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_exit_reopens_a_previously_exhausted_cycle() {
+        use crate::flow::solve::{ANY, COPY};
+        let mut sources = Program("");
+        let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
+        let [first, last, a, b] = std::array::from_fn(|_| solver.value());
+        for (src, dst) in [(first, a), (last, a), (a, b), (b, a)] {
+            solver.edge(src, dst, COPY);
+        }
+        for v in [first, last, a, b] {
+            solver.add(v, ANY);
+        }
+        solver.try_cycle(first, a);
+        solver.edge(b, last, COPY);
+        solver.try_cycle(last, a);
+        assert_eq!(solver.root(last), solver.root(a));
+        assert_eq!(solver.root(last), solver.root(b));
+        assert_ne!(solver.root(last), solver.root(first));
     }
 
     #[test]
@@ -1128,7 +1330,7 @@ pub(super) mod tests {
             solver.edge(last, dst, COPY);
         }
         // The old right row contains the raw alias. The admission key
-        // for the moved edge is sink. Its self edge still needs catch-up.
+        // for the moved edge is sink. The self edge already sees the union.
         solver.merge(sink, alias);
         solver.merge(left, right);
         assert_eq!(solver.root(right), left);
@@ -1160,6 +1362,165 @@ pub(super) mod tests {
             assert!(solver.sets.contains(dst, a) && solver.sets.contains(dst, b));
         }
         assert!(!solver.catch_up());
+
+        // The same destination was connected before contraction. One
+        // subscription carries its entire history, including future bits.
+        let [producer, reader, dst] = std::array::from_fn(|_| solver.value());
+        solver.add(producer, a);
+        solver.sets.take_delta(producer, &mut Vec::new());
+        solver.edge(producer, dst, COPY);
+        solver.edge(producer, reader, COPY);
+        solver.edge(reader, dst, COPY);
+        solver.edge(reader, producer, COPY);
+        solver.try_cycle(producer, reader);
+        assert_eq!(solver.root(reader), solver.root(producer));
+        assert!(!solver.catch_up());
+        solver.add(producer, b);
+        solver.settle();
+        assert!(solver.sets.contains(solver.root(dst), a));
+        assert!(solver.sets.contains(solver.root(dst), b));
+    }
+
+    #[test]
+    fn replay_shares_new_effects_but_keeps_prior_reader_histories_private() {
+        for replay in [false, true] {
+            check_reader_histories(replay);
+        }
+    }
+
+    fn check_reader_histories(replay: bool) {
+        use crate::flow::solve::{Constraint, effects::Origin};
+        let mut program = Program("a=1\nb=2\nc=3\n");
+        let mut solver = Solver::new(&mut program, &[], SolveOptions::default());
+        solver.solve(&["__main__".into()]);
+        let module = solver
+            .modules
+            .iter()
+            .position(|m| solver.names.text(m.name) == "__main__")
+            .unwrap();
+        assert!(solver.modules[module].extent.ops.len() >= 3);
+        let name = solver.names.id("field");
+        let dst = solver.value();
+        let row = Constraint::Attribute {
+            name,
+            dst,
+            from: NONE,
+        };
+        let mut ids = Vec::new();
+        let root = solver.value();
+        solver.now = solver.modules[module].region;
+        for site in 0..3 {
+            let src = solver.value();
+            let (id, _) = solver.constraints.register(src, row, solver.now);
+            solver.site = site;
+            solver.requester(id);
+            solver.merge(root, src);
+            ids.push(id);
+        }
+        solver.site = NONE;
+        solver.now = NONE;
+        solver.origin = Some(Origin::Watch(ids[1]));
+        solver.unlistable(ImportCause::Target);
+        solver.origin = None;
+        let news = [crate::flow::sets::singleton(STAR)];
+        let before = solver.fed;
+        if replay {
+            for id in ids {
+                solver.missed.push(([Vec::new(), vec![id]], news.to_vec()));
+            }
+            while solver.catch_up() {}
+        } else {
+            solver.deliver(&ids, &news);
+        }
+        // Three subscribers, one independent first transfer and one
+        // shared transfer. Prior effects must never reach either peer.
+        assert_eq!(solver.fed - before, 2);
+        solver.settle();
+        for site in 0..3 {
+            let has = |cause| {
+                solver
+                    .effects
+                    .sites()
+                    .any(|(at, c)| at == Some((module as u32, site)) && c == cause)
+            };
+            assert!(has(ImportCause::Open));
+            assert_eq!(has(ImportCause::Target), site == 1);
+        }
+    }
+
+    #[test]
+    fn one_delivery_partitions_bindings_without_sharing_receivers() {
+        use crate::flow::solve::{COPY, WorkOrder};
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            for open in [false, true] {
+                let mut sources = Program("");
+                let mut solver =
+                    Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+                let ty = solver.words.list;
+                let name = solver.names.id("append");
+                let method = solver.member_name(NativeRead::Method(ty), name);
+                let found = solver.value();
+                let original = solver.object(Kind::Container, ty, NONE);
+                let bound = solver.unique(Kind::Native, method, original);
+                let unbound = solver.unique(Kind::Native, method, NONE);
+                let readers: [_; 2] = std::array::from_fn(|_| {
+                    let receiver = solver.object(Kind::Container, ty, NONE);
+                    let dst = solver.value();
+                    solver.bind(found, name, receiver, NONE, dst, NONE);
+                    (receiver, dst)
+                });
+                let ordinary = solver.value();
+                solver.edge(found, ordinary, COPY);
+                let mut plain = vec![bound];
+                for _ in 0..130 {
+                    plain.push(solver.object(Kind::Container, ty, NONE));
+                }
+                if open {
+                    solver.add(found, STAR);
+                }
+                for &object in &plain {
+                    solver.add(found, object);
+                }
+                solver.add(found, unbound);
+                solver.settle();
+                assert!(solver.sets.contains(solver.root(ordinary), unbound));
+                let expected =
+                    readers.map(|(receiver, _)| solver.unique(Kind::Native, method, receiver));
+                for (index, (_, dst)) in readers.into_iter().enumerate() {
+                    let dst = solver.root(dst);
+                    for &object in &plain {
+                        assert!(solver.sets.contains(dst, object));
+                    }
+                    assert!(solver.sets.contains(dst, expected[index]));
+                    assert!(!solver.sets.contains(dst, expected[1 - index]));
+                    assert!(!solver.sets.contains(dst, unbound));
+                    assert_eq!(solver.sets.contains(dst, STAR), open);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn binding_preserves_existing_native_receivers_and_binds_only_unbound_methods() {
+        let mut sources = Program("");
+        let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
+        let ty = solver.words.list;
+        let name = solver.names.id("append");
+        let native = solver.member_name(NativeRead::Method(ty), name);
+        let [first, second] = std::array::from_fn(|_| solver.object(Kind::Container, ty, NONE));
+        let found = solver.value();
+        let dst = solver.value();
+        let bound = solver.unique(Kind::Native, native, first);
+        let method = solver.unique(Kind::Native, native, NONE);
+        solver.add(found, bound);
+        solver.add(found, method);
+        solver.bind(found, name, second, NONE, dst, NONE);
+        solver.settle();
+        let expected = solver.unique(Kind::Native, native, second);
+        let result = solver.root(dst);
+        assert!(solver.sets.contains(result, bound));
+        assert!(solver.sets.contains(result, expected));
+        assert!(!solver.sets.contains(result, method));
     }
 
     #[test]
@@ -1402,6 +1763,8 @@ pub(super) mod tests {
                 "builtins" => ("", SourceId(1)),
                 "sys" => ("", SourceId(30)),
                 "pair" => ("data = ('visitor', 'bisect', 'helper')", SourceId(31)),
+                "first_exports" => ("__all__ = ('child',)", SourceId(32)),
+                "other_exports" => ("__all__ = ('data',)", SourceId(33)),
                 "helper" => ("import ext\n", SourceId(2)),
                 "copyreg" if usage == Use::Native => ("", SourceId(29)),
                 "visitor" => ("import ext.child\n", SourceId(26)),
@@ -1457,6 +1820,7 @@ pub(super) mod tests {
             };
             match ProgramSource::parse(text, TargetMinor::Py315) {
                 Ok(source) => Load::Source(Loaded {
+                    runtime_imports: &[],
                     source: Arc::new(source),
                     is_package: matches!(
                         name,
@@ -1534,6 +1898,7 @@ pub(super) mod tests {
                     _ => "",
                 };
                 Load::Source(Loaded {
+                    runtime_imports: &[],
                     source: Arc::new(ProgramSource::parse(text, TargetMinor::Py315).unwrap()),
                     is_package: false,
                     id: SourceId(id as u32),
@@ -2211,6 +2576,7 @@ first('dom')
                         .find(|root| root.name() == name)
                     {
                         Some(root) => Load::Source(Loaded {
+                            runtime_imports: &[],
                             source: Arc::new(ProgramSource::parse("", TargetMinor::Py315).unwrap()),
                             id: SourceId(2 + u32::from(root.index())),
                             is_package: false,
@@ -2370,7 +2736,7 @@ first('dom')
                     .constraints
                     .iter()
                     .enumerate()
-                    .find_map(|(id, &(_, row))| match row {
+                    .find_map(|(id, (_, row))| match row {
                         Constraint::Key { space, .. } => Some((id as u32, space)),
                         _ => None,
                     })
@@ -2572,6 +2938,7 @@ first('dom')
                     let text = format!("def {member}(*args):\n    import helper\n");
                     let source = ProgramSource::parse(&text, TargetMinor::Py315).unwrap();
                     return Load::Source(Loaded {
+                        runtime_imports: &[],
                         source: Arc::new(source),
                         is_package: false,
                         id: SourceId(15),
@@ -2692,6 +3059,81 @@ first('dom')
         ] {
             let required = image(program, None).unwrap();
             assert_eq!(required.absent(), ["ns.gone".into()]);
+        }
+    }
+
+    #[test]
+    fn wildcard_preparation_keeps_the_exporting_receiver() {
+        use crate::flow::solve::WorkOrder;
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Program(
+                "import sys, first_exports, other_exports\nsys.modules['ns'] = first_exports\nsys.modules['ns'] = other_exports\n__import__('ns', fromlist=('*',))\n",
+            );
+            let mut solver =
+                Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+            solver.solve(&["__main__".into()]);
+            let key = |text| solver.names.find(text).unwrap();
+            for (owner, expected, unrelated) in [
+                ("first_exports", "child", "data"),
+                ("other_exports", "data", "child"),
+            ] {
+                let module = solver
+                    .modules
+                    .iter()
+                    .find(|m| m.name == key(owner))
+                    .unwrap();
+                assert!(
+                    solver.names_read.contains(&(module.object, key(expected))),
+                    "{owner} {order:?}"
+                );
+                assert!(
+                    !solver.names_read.contains(&(module.object, key(unrelated))),
+                    "{owner} {order:?}"
+                );
+            }
+            let main = solver
+                .modules
+                .iter()
+                .find(|m| m.name == key("__main__"))
+                .unwrap();
+            for member in ["child", "data"] {
+                assert!(!solver.cells.contains_key(&(main.object, key(member))));
+            }
+            let image = solver.seal().unwrap();
+            assert!(image.modules().any(|id| image.name(id) == "ns.child"));
+        }
+    }
+
+    #[test]
+    fn member_search_requires_a_package_but_attributes_still_bind() {
+        use crate::flow::solve::WorkOrder;
+        let mut sources = Program(
+            "import pair, ns\npair.__all__ = ('data',)\nns.__all__ = ('child',)\nfrom pair import *\nfrom missing import item\nfrom ns import *\n",
+        );
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut solver = Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+            solver.solve(&["__main__".into()]);
+            for blocked in ["pair.data", "pair.extra", "missing.item"] {
+                assert!(solver.names.find(blocked).is_none(), "{blocked}");
+            }
+            let data = solver.names.find("data").unwrap();
+            let pair = solver
+                .modules
+                .iter()
+                .find(|m| solver.names.text(m.name) == "pair")
+                .unwrap();
+            assert!(solver.names_read.contains(&(pair.object, data)));
+            // Both star exports must actually flow through their lists.
+            let main = solver
+                .modules
+                .iter()
+                .find(|m| solver.names.text(m.name) == "__main__")
+                .unwrap();
+            let child = solver.names.find("child").unwrap();
+            assert!(solver.cells.contains_key(&(main.object, child)));
+            let image = solver.seal().unwrap();
+            assert!(image.modules().any(|m| image.name(m) == "ns.child"));
+            assert!(image.absent().iter().any(|n| &**n == "missing"));
         }
     }
 
@@ -2991,6 +3433,79 @@ first('dom')
     }
 
     #[test]
+    fn call_sites_share_only_identical_operands_across_receivers() {
+        use crate::flow::extent::{Pass, Run};
+        let mut sources = Program("");
+        let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
+        let first = solver.value();
+        let second = solver.value();
+        let dst = solver.value();
+        let other = solver.value();
+        let one = solver.pass(&[(Pass::Positional, dst)]);
+        let two = solver.pass(&[(Pass::Positional, other)]);
+        let before = solver.call_sites.len();
+        // Leave both receivers empty. Registration must not dispatch.
+        let dispatched = solver.called.len();
+        for (index, (arguments, result, from)) in [
+            (Run::default(), dst, NONE),
+            (Run::default(), other, NONE),
+            (Run::default(), dst, 0),
+            (one, dst, NONE),
+            (two, dst, NONE),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for receiver in [first, second, first] {
+                solver.call(receiver, arguments, result, from);
+                assert_eq!(solver.call_sites.len(), before + index + 1);
+                assert_eq!(solver.called.len(), dispatched);
+            }
+        }
+    }
+
+    #[test]
+    fn completed_bindings_keep_late_receivers_and_separate_results() {
+        use crate::flow::extent::Run;
+        let mut sources = Program("def identity(self): return self\n");
+        let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
+        solver.solve(&["__main__".into()]);
+        let fun = solver
+            .kind
+            .iter()
+            .position(|k| *k == Kind::Function)
+            .unwrap() as u32;
+        let first = solver.value();
+        let second = solver.value();
+        let other = solver.value();
+        let shared = solver.value();
+        let isolated = solver.value();
+        for (source, dst) in [(first, shared), (second, shared), (other, isolated)] {
+            let bound = solver.unique(Kind::Bound, fun, source);
+            let callee = solver.only(bound);
+            solver.call(callee, Run::default(), dst, NONE);
+            solver.settle();
+        }
+        let left = solver.terminal_text("left".into());
+        let right = solver.terminal_text("right".into());
+        let third = solver.terminal_text("third".into());
+        solver.add(first, left);
+        solver.add(second, right);
+        solver.add(other, third);
+        solver.settle();
+        for object in [left, right, third] {
+            assert_eq!(
+                solver.sets.contains(solver.root(shared), object),
+                object != third
+            );
+            assert_eq!(
+                solver.sets.contains(solver.root(isolated), object),
+                object == third
+            );
+        }
+    }
+
+    #[test]
     fn one_dispatch_replays_effects_to_two_distinct_receivers() {
         use crate::flow::extent::Run;
         let mut sources = Program("a=1\nb=2\n");
@@ -3018,6 +3533,42 @@ first('dom')
             assert!(solver.effects.sites().any(
                 |(source, cause)| source == Some((module, at)) && cause == ImportCause::Native
             ));
+        }
+    }
+
+    #[test]
+    fn transaction_validates_each_target_before_looking_up_members() {
+        use crate::flow::solve::WorkOrder;
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            for (text, raises) in [
+                ("__import__('')", true),
+                ("__import__('', fromlist=('dom',), level=0)", true),
+                ("__import__(*('', None, None, ('dom',), 0))", true),
+                (
+                    "name = ''\nname = 'xml'\n__import__(name, fromlist=('dom',))",
+                    false,
+                ),
+            ] {
+                let mut sources = Program(text);
+                let mut solver =
+                    Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                assert!(solver.report.bottom.is_empty(), "{text}");
+                assert_eq!(solver.report.raising, usize::from(raises), "{text}");
+                for spelling in ["", ".dom"] {
+                    if let Some(id) = solver.names.find(spelling) {
+                        assert!(!solver.demand.asked(id), "{text}");
+                        assert!(!solver.by_name.contains_key(&id), "{text}");
+                        assert!(!solver.missing.contains(&id), "{text}");
+                    }
+                }
+                let image = solver.seal().unwrap();
+                assert_eq!(
+                    image.modules().any(|m| image.name(m) == "xml.dom"),
+                    !raises,
+                    "{text}"
+                );
+            }
         }
     }
 
@@ -3143,6 +3694,7 @@ first('dom')
             fn load(&mut self, name: &str, usage: Use) -> Load {
                 if name == "ext" {
                     return Load::Source(Loaded {
+                        runtime_imports: &[],
                         source: Arc::new(
                             ProgramSource::parse("pass\n", TargetMinor::Py315).unwrap(),
                         ),
@@ -3163,6 +3715,83 @@ first('dom')
         assert!(
             matches!(solver.seal(),Err(ImageRefusal::ConflictingProvider(name)) if &*name=="ext")
         );
+    }
+
+    #[test]
+    fn source_runtime_imports_follow_the_selected_provider_once() {
+        use crate::flow::solve::WorkOrder;
+        struct Dependencies;
+        impl Sources for Dependencies {
+            fn load(&mut self, name: &str, usage: Use) -> Load {
+                let mut answer = Program("pass").load(name, usage);
+                if let Load::Source(source) = &mut answer {
+                    source.runtime_imports = match name {
+                        "__main__" => &["package_store_pkg.first.leaf"],
+                        "package_store_pkg.first.leaf" => &["pair"],
+                        "pair" => &["package_store_pkg.first.leaf", "absent_dependency"],
+                        _ => &[],
+                    };
+                }
+                answer
+            }
+        }
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Dependencies;
+            let mut solver = Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+            solver.solve(&["__main__".into()]);
+            let image = solver.seal_providers(ImportSites::Required).unwrap();
+            for name in [
+                "package_store_pkg",
+                "package_store_pkg.first",
+                "package_store_pkg.first.leaf",
+                "pair",
+            ] {
+                assert_eq!(
+                    image.modules().filter(|&m| image.name(m) == name).count(),
+                    1
+                );
+            }
+            assert!(
+                image
+                    .absent()
+                    .iter()
+                    .any(|name| &**name == "absent_dependency")
+            );
+        }
+    }
+
+    #[test]
+    fn short_nested_replays_share_the_deadline() {
+        use crate::flow::solve::{ANY, Completion, Constraint, MemberAccess, WorkOrder};
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Program("");
+            let mut solver = Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+            solver.completion = Completion::Running;
+            let name = solver.names.id("member");
+            let key = solver.name_value(name);
+            let target = solver.only(ANY);
+            let dst = solver.value();
+            solver.settle();
+            let fed = solver.fed;
+            // The key fits. Its attribute reader synchronously replays a
+            // second one-word history, which crosses the poll boundary.
+            solver.delivery_words = Solver::POLL_WORDS - 2;
+            solver.end = Some(std::time::Instant::now());
+            solver.watch(
+                key,
+                Constraint::Member {
+                    target,
+                    access: MemberAccess::Read(dst),
+                    from: NONE,
+                },
+            );
+            assert!(solver.report.unfinished);
+            assert_eq!(solver.fed, fed + 1);
+            assert!(solver.origin.is_none());
+            assert_eq!(solver.now, NONE);
+            assert!(solver.nothing(dst));
+            assert!(matches!(solver.seal(), Err(ImageRefusal::Unfinished)));
+        }
     }
 
     #[test]
@@ -3960,6 +4589,95 @@ first('dom')
     }
 
     #[test]
+    fn only_repairable_calls_wait_for_a_replacement_default() {
+        use crate::flow::solve::{Constraint, WorkOrder};
+        // Supplying defaults for every parameter repairs exactly the
+        // calls marked true. A positional-only name can enter **rest.
+        for (parameters, arguments, repairable) in [
+            ("x, y", "y=1", true),
+            ("x, y", "y=1, other=2", false),
+            ("x, /, y", "x=1, y=2", false),
+            ("x, /, y, **rest", "x=1, y=2", true),
+            ("*, x, y", "y=1", true),
+            ("*, x, y", "other=1", false),
+        ] {
+            let text = format!(
+                "def f({parameters}): return x\ntry: f({arguments})\nexcept TypeError: pass"
+            );
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Program(&text);
+                let mut solver =
+                    Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                assert!(!solver.report.unfinished);
+                let waits = solver
+                    .constraints
+                    .iter()
+                    .any(|(_, rule)| matches!(rule, Constraint::Rebind(_)));
+                assert_eq!(waits, repairable, "{order:?} {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn one_dispatch_waits_once_per_missing_parameter() {
+        use crate::flow::extent::Run;
+        use crate::flow::solve::{Constraint, WorkOrder};
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Program("def pick(x, *, y): return y\n");
+            let mut solver = Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+            solver.solve(&["__main__".into()]);
+            let function = solver
+                .kind
+                .iter()
+                .position(|k| *k == Kind::Function)
+                .unwrap() as u32;
+            let dst = solver.value();
+            let retries = |solver: &Solver<'_>| {
+                solver
+                    .constraints
+                    .iter()
+                    .filter_map(|(value, rule)| match rule {
+                        Constraint::Rebind(call)
+                            if solver.call_sites.operands(call.site).dst == dst =>
+                        {
+                            Some(value)
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            // Distinct sources of the same callee share a dispatch.
+            for _ in 0..2 {
+                let callee = solver.value();
+                solver.add(callee, function);
+                solver.call(callee, Run::default(), dst, NONE);
+                solver.settle();
+            }
+            let [first] = retries(&solver)[..] else {
+                panic!("expected one wait")
+            };
+            let a = solver.terminal_text("a".into());
+            let b = solver.terminal_text("b".into());
+            solver.add(first, a);
+            solver.settle();
+            let [same, second] = retries(&solver)[..] else {
+                panic!("expected the second wait")
+            };
+            assert_eq!(same, first);
+            assert_ne!(second, first);
+            solver.add(first, b);
+            solver.settle();
+            assert_eq!(retries(&solver), [first, second]);
+            solver.add(second, b);
+            solver.settle();
+            assert_eq!(retries(&solver), [first, second]);
+            assert!(solver.sets.contains(solver.root(dst), b));
+            assert!(!solver.sets.contains(solver.root(dst), a));
+        }
+    }
+
+    #[test]
     fn defaults_cannot_supply_another_slot_or_override_an_actual() {
         use crate::flow::solve::WorkOrder;
         for text in [
@@ -4132,7 +4850,7 @@ first('dom')
                 let format = solver
                     .constraints
                     .iter()
-                    .find_map(|&(_, op)| {
+                    .find_map(|(_, op)| {
                         matches!(op, Constraint::Format { dst, .. } if dst == field).then_some(op)
                     })
                     .unwrap();
@@ -4160,14 +4878,16 @@ first('dom')
                 );
                 let observed = |solver: &Solver<'_>, text: &str| {
                     solver.names.find(text).is_some_and(|name| {
-                        solver.constraints.contains(&(
-                            target,
-                            Constraint::Attribute {
-                                name,
-                                dst,
-                                from: NONE,
-                            },
-                        ))
+                        solver.constraints.iter().any(|key| {
+                            key == (
+                                target,
+                                Constraint::Attribute {
+                                    name,
+                                    dst,
+                                    from: NONE,
+                                },
+                            )
+                        })
                     })
                 };
                 assert!(observed(&solver, "p1"));
@@ -4183,6 +4903,76 @@ first('dom')
                 assert!(observed(&solver, "p1"));
                 assert!(!observed(&solver, "p2"));
             }
+        }
+    }
+
+    #[test]
+    fn shared_window_keeps_spelling_subscriptions_with_their_reader() {
+        use crate::flow::solve::{Constraint, Derived, WorkOrder, spellings::Affixes};
+        for reverse in [false, true] {
+            let mut sources = Program("");
+            let mut solver = Solver::new(
+                &mut sources,
+                &[],
+                SolveOptions {
+                    order: WorkOrder::Oldest,
+                    limit: None,
+                },
+            );
+            let [src, field, key_dst, import_dst, batch] = std::array::from_fn(|_| solver.value());
+            solver.open(src);
+            let prefix = solver.scalar(Scalar::Str("p".into()));
+            let empty = solver.scalar(Scalar::Str("".into()));
+            let middle = solver.scalar(Scalar::Str("0".into()));
+            let affixes = Affixes {
+                prefix: solver.a[prefix as usize],
+                suffix: solver.a[empty as usize],
+            };
+            let ty = solver.words.list;
+            let space = solver.object(Kind::Container, ty, NONE);
+            let key = Constraint::Key {
+                space,
+                src: NONE,
+                dst: key_dst,
+            };
+            let level = Constraint::Level {
+                globals: src,
+                name: src,
+                fromlist: src,
+                dst: import_dst,
+                from: NONE,
+            };
+            let [key_id, level_id] =
+                [key, level].map(|rule| solver.constraints.register(src, rule, NONE).0);
+            let mut readers = [key_id, level_id];
+            if reverse {
+                readers.reverse();
+            }
+            for _ in 0..Solver::POLL_WORDS * u64::BITS as usize {
+                let object = solver.object(Kind::Container, ty, NONE);
+                solver.add(batch, object);
+            }
+            let rejected = solver.sets.full(batch).to_vec();
+            let before = solver.fed;
+            solver.deliver(&readers, &rejected);
+            assert_eq!(solver.fed, before);
+            let _ = solver.group_text(field, affixes, middle);
+            let mut group = Vec::new();
+            solver.sets.full(field).members(&mut group);
+            assert_eq!(group.len(), 1);
+            solver.add(batch, group[0]);
+            let mixed = solver.sets.full(batch).to_vec();
+            let before = solver.report.unknown_imports;
+            solver.deliver(&readers, &mixed);
+            assert_eq!(solver.report.unknown_imports, before + 1);
+            let row = solver.derived[&Derived::Spellings(field)];
+            assert_eq!(
+                solver
+                    .list(solver.watchers[row as usize])
+                    .collect::<Vec<_>>(),
+                [key_id]
+            );
+            assert!(!solver.report.unfinished);
         }
     }
 
@@ -4297,14 +5087,16 @@ first('dom')
                 solver.settle();
                 let observed = |key, dst| {
                     solver.names.find(key).is_some_and(|name| {
-                        solver.constraints.contains(&(
-                            target,
-                            Constraint::Attribute {
-                                name,
-                                dst,
-                                from: NONE,
-                            },
-                        ))
+                        solver.constraints.iter().any(|key| {
+                            key == (
+                                target,
+                                Constraint::Attribute {
+                                    name,
+                                    dst,
+                                    from: NONE,
+                                },
+                            )
+                        })
                     })
                 };
                 assert_eq!(observed("p0", first), !open_first);

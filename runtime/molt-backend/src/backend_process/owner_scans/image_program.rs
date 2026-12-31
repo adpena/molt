@@ -29,6 +29,7 @@ use molt_backend::source_bodies::{
     ImportHook, ModuleEntry, ModuleImportPolicy, ModuleInitializerInput, emit_tuple_constants,
     lower_module_initializer, module_global_layout, reserve_code_symbols,
 };
+use molt_build_record::writer::Reads;
 use molt_codegen_abi::module_registry::{
     MODULE_REGISTRY_SCHEMA_VERSION, RegistryFlag, RegistryKind,
 };
@@ -198,6 +199,8 @@ enum Refusal {
     Provider(String),
     /// The module is a compiled extension that no manifest qualifies.
     CompiledExtension(String),
+    /// Third-party code that is not the program's to compile.
+    UnadmittedPackage(Unadmitted),
     /// The entry is no module of the image, or it has no body.
     Entry(String),
     /// `-m` names a module that no source of this search starts.
@@ -239,6 +242,17 @@ enum Refusal {
     RuntimeMissing(Vec<MissingEntry>),
 }
 
+/// The program compiles third-party code only for a direct import of its entry,
+/// or when the request admits the package.
+#[derive(Serialize)]
+struct Unadmitted {
+    /// The first module that asked. None: the runtime or unseen code did.
+    importer: Option<String>,
+    imported: String,
+    /// The value of the request's field of this name that admits the import.
+    external_packages: String,
+}
+
 #[derive(Serialize)]
 struct MissingEntry {
     entry: RuntimeFn,
@@ -248,17 +262,19 @@ struct MissingEntry {
 }
 
 /// Where the runtime of a program comes from.
-pub(in crate::backend_process) enum Runtime<'a> {
-    /// The environment names it before the solve.
-    Bound(&'a LeastProfiles),
-    /// The entries that the program reaches choose it.
-    Chosen(&'a mut dyn FnMut(&BTreeSet<RuntimeFn>) -> io::Result<ChosenRuntime>),
+pub(in crate::backend_process) struct Runtime<'a> {
+    pub(in crate::backend_process) least_profiles: &'a LeastProfiles,
+    /// The entries that the program reaches choose the runtime. Without this,
+    /// the environment names it before the solve.
+    pub(in crate::backend_process) choose: Option<ChooseRuntime<'a>>,
 }
+
+pub(in crate::backend_process) type ChooseRuntime<'a> =
+    &'a mut dyn FnMut(&BTreeSet<RuntimeFn>) -> io::Result<ChosenRuntime>;
 
 pub(in crate::backend_process) struct ChosenRuntime {
     pub(in crate::backend_process) callable_symbols: String,
     pub(in crate::backend_process) sha256: String,
-    pub(in crate::backend_process) least_profiles: LeastProfiles,
 }
 
 /// A limit of the registry that the names of a program can pass.
@@ -331,6 +347,7 @@ impl Refusal {
             | Self::Changed(_)
             | Self::Provider(_)
             | Self::CompiledExtension(_)
+            | Self::UnadmittedPackage(_)
             | Self::Entry(_)
             | Self::EntryModule(_)
             | Self::EntrySource(_)
@@ -375,6 +392,46 @@ struct ExecutionSources<'a> {
     entry: &'a str,
     /// The first module without an answer. It ends the solve.
     gap: Option<ProviderGap>,
+    /// Each module that the search did not admit, and its first request.
+    unadmitted: BTreeMap<String, Use>,
+}
+
+impl ExecutionSources<'_> {
+    /// The entry admitted a module after another module was refused it. The
+    /// earlier answer is wrong, so the solve starts again with this search.
+    fn superseded(&self) -> bool {
+        let mut names = self.unadmitted.keys();
+        names.any(|name| {
+            matches!(
+                self.search.provider(name),
+                Some(ImageProvider::Source { .. })
+            )
+        })
+    }
+
+    /// One refusal for each package that the request can admit.
+    fn refusals(&self) -> Vec<Refusal> {
+        let mut packages = BTreeMap::new();
+        for (name, usage) in &self.unadmitted {
+            let package = name.split('.').next().unwrap_or(name);
+            packages.entry(package).or_insert((name, usage));
+        }
+        packages
+            .into_iter()
+            .map(|(package, (name, usage))| {
+                Refusal::UnadmittedPackage(Unadmitted {
+                    importer: match usage {
+                        Use::Import(id) => {
+                            (self.search.origin(*id)).map(|(name, _)| name.to_owned())
+                        }
+                        _ => None,
+                    },
+                    imported: name.clone(),
+                    external_packages: package.to_owned(),
+                })
+            })
+            .collect()
+    }
 }
 
 impl Sources for ExecutionSources<'_> {
@@ -383,12 +440,17 @@ impl Sources for ExecutionSources<'_> {
     }
 
     fn load(&mut self, name: &str, usage: Use) -> Load {
-        self.search
-            .select(if name == MAIN { self.entry } else { name }, usage)
-            .unwrap_or_else(|gap| {
-                self.gap.get_or_insert(gap);
-                Load::Failed("no answer".into())
-            })
+        let name = if name == MAIN { self.entry } else { name };
+        let answer = self.search.select(name, usage).unwrap_or_else(|gap| {
+            self.gap.get_or_insert(gap);
+            Load::Failed("no answer".into())
+        });
+        if matches!(answer, Load::Excluded)
+            && matches!(self.search.provider(name), Some(ImageProvider::Unadmitted))
+        {
+            self.unadmitted.entry(name.to_owned()).or_insert(usage);
+        }
+        answer
     }
 }
 
@@ -1049,6 +1111,13 @@ pub(in crate::backend_process) struct Report {
     /// Actual object producer. Rows and failed admission have no producer.
     #[serde(skip_serializing_if = "Option::is_none")]
     codegen: Option<crate::backend_process::origin::CodegenOrigin>,
+    /// The program that the object holds. A restored object keeps the facts of
+    /// the compile that made it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    late_tir: Option<crate::backend_process::origin::LateTirOrigin>,
+    /// The object that the link reads.
+    #[serde(skip)]
+    pub(in crate::backend_process) object: Option<crate::backend_process::input::ContentIdentity>,
     /// The memory of this process at the end of each stage.
     memory: Vec<Memory>,
     open_import_sites: usize,
@@ -1180,7 +1249,7 @@ fn prepare(
 ) -> io::Result<Prepared> {
     // Ask the runtime even on a hit. Diagnose a lowering refusal before
     // any associated runtime error, as for an uncached image.
-    let bound = matches!(runtime, Runtime::Bound(_)) && plan.refusals.is_empty();
+    let bound = runtime.choose.is_none() && plan.refusals.is_empty();
     let entries = bound.then(|| runtime_entries(resources, report));
     let mut action = None;
     // A stored object has no document, so a build that writes rows lowers.
@@ -1226,21 +1295,17 @@ fn prepare(
     report.memory.push(memory("open"));
 
     let reached = reached_entries(&document, resources);
-    let chosen;
-    let (entries, least_profiles) = match runtime {
-        Runtime::Bound(least_profiles) => (
-            entries.expect("only a clean plan produces a program"),
-            least_profiles,
-        ),
-        Runtime::Chosen(choose) => {
-            chosen = choose(&reached)
+    let entries = match runtime.choose {
+        None => entries.expect("only a clean plan produces a program"),
+        Some(choose) => {
+            let chosen = choose(&reached)
                 .map_err(|error| report.reject(vec![Refusal::RuntimeEntries(error.to_string())]))?;
             resources.environment = Arc::new(
                 resources
                     .environment
                     .with_runtime(chosen.callable_symbols, chosen.sha256),
             );
-            (runtime_entries(resources, report), &chosen.least_profiles)
+            runtime_entries(resources, report)
         }
     };
     let entries = entries.map_err(|error| report.reject(vec![Refusal::RuntimeEntries(error)]))?;
@@ -1253,7 +1318,7 @@ fn prepare(
         .filter(|&entry| !admitted.contains(entry))
         .map(|entry| MissingEntry {
             entry,
-            least_profile: least_profiles.get(&entry).copied(),
+            least_profile: runtime.least_profiles.get(&entry).copied(),
         })
         .collect();
     if !missing.is_empty() {
@@ -1314,6 +1379,7 @@ fn publish(
     report: &mut Report,
     resources: &BackendResources,
     retained: Option<&LoadedBackendProduct>,
+    reads: Option<&mut Reads>,
 ) -> io::Result<Published> {
     let mut staged = Vec::with_capacity(2);
     let mut pending = None;
@@ -1352,9 +1418,13 @@ fn publish(
             }
         };
         report.codegen = Some(artifact.codegen);
+        report.late_tir = Some(crate::backend_process::origin::LateTirOrigin(
+            artifact.late_tir,
+        ));
+        report.object = Some(artifact.output);
         staged.push((file, path));
     }
-    if let Err(cause) = search.unchanged() {
+    if let Err(cause) = search.unchanged(reads) {
         report.refusals.push(Refusal::Changed(cause));
         return Err(io::Error::other("1 refusal gave no object"));
     }
@@ -1378,12 +1448,14 @@ pub(in crate::backend_process) struct Attempt {
 }
 
 /// Each image owns its source revision and all intermediate state. Nothing
-/// from this request can answer a provider lookup in the next one.
+/// from this request can answer a provider lookup in the next one. `reads`
+/// takes what the search found, if this request gives an output.
 pub(in crate::backend_process) fn compile_request(
     request: Request,
     resources: &mut BackendResources,
     retained: Option<&LoadedBackendProduct>,
     runtime: Runtime<'_>,
+    reads: Option<&mut Reads>,
 ) -> io::Result<Attempt> {
     let invalid = |message: &str| io::Error::new(io::ErrorKind::InvalidInput, message.to_owned());
     let minor = TargetMinor::from_minor(request.target_minor)
@@ -1454,19 +1526,7 @@ pub(in crate::backend_process) fn compile_request(
                 };
                 return Ok(Err(report.reject(vec![Refusal::EntryModule(gap)])));
             }
-            let started = Instant::now();
             let startup = Startup::new(minor);
-            let mut sources = ExecutionSources {
-                search,
-                entry,
-                gap: None,
-            };
-            let mut solver = Solver::new(&mut sources, &startup.members, SolveOptions::default());
-            solver.support(&startup.providers);
-            solver.import_system(ImportEntries {
-                search: RuntimeCallable::molt_importlib_import_transaction,
-                namespace: RuntimeCallable::molt_importlib_path_finder_get_spec,
-            });
             let filesystem = revision.filesystem.as_ref().expect("filesystem request");
             let roots: Vec<_> = filesystem
                 .explicit_roots
@@ -1474,7 +1534,6 @@ pub(in crate::backend_process) fn compile_request(
                 .chain(&filesystem.core_roots)
                 .map(String::as_str)
                 .collect();
-            solver.support(&roots);
             report.reached = Reached::ImageBind;
             let package = match start {
                 Start::Module => entry
@@ -1483,29 +1542,53 @@ pub(in crate::backend_process) fn compile_request(
                 Start::Script => None,
             };
             let starts: Vec<_> = package.into_iter().chain([MAIN.to_owned()]).collect();
-            solver.solve(&starts);
-            let text_callers = solver.text_callers();
-            report.bind_us = micros(started.elapsed());
-            report.memory.push(memory("bind"));
-            let started = Instant::now();
             let sites = if request.trace_imports {
                 ImportSites::All
             } else {
                 ImportSites::Required
             };
-            let image = solver
-                .seal_providers(sites)
-                .map_err(|refusal| Refusal::Unsealed(Unsealed::new(refusal, &mut sources)))
-                .and_then(|image| {
-                    search.unchanged().map_err(Refusal::Changed)?;
-                    Ok(image)
+            // Each new solve follows a new admission, so the last one comes.
+            let (image, unadmitted, text_callers) = loop {
+                let started = Instant::now();
+                let mut sources = ExecutionSources {
+                    search: &mut *search,
+                    entry,
+                    gap: None,
+                    unadmitted: BTreeMap::new(),
+                };
+                let mut solver =
+                    Solver::new(&mut sources, &startup.members, SolveOptions::default());
+                solver.support(&startup.providers);
+                solver.import_system(ImportEntries {
+                    search: RuntimeCallable::molt_importlib_import_transaction,
+                    namespace: RuntimeCallable::molt_importlib_path_finder_get_spec,
                 });
-            report.seal_us = micros(started.elapsed());
-            report.memory.push(memory("seal"));
+                solver.support(&roots);
+                solver.solve(&starts);
+                let text_callers = solver.text_callers();
+                report.bind_us += micros(started.elapsed());
+                report.memory.push(memory("bind"));
+                let started = Instant::now();
+                let image = solver
+                    .seal_providers(sites)
+                    .map_err(|refusal| Refusal::Unsealed(Unsealed::new(refusal, &mut sources)));
+                report.seal_us += micros(started.elapsed());
+                report.memory.push(memory("seal"));
+                if !sources.superseded() {
+                    break (image, sources.refusals(), text_callers);
+                }
+            };
+            let image = image.and_then(|image| {
+                search.unchanged(None).map_err(Refusal::Changed)?;
+                Ok(image)
+            });
             let started = Instant::now();
             let image = match image {
                 Ok(image) => image,
-                Err(refusal) => return Ok(Err(report.reject(vec![refusal]))),
+                Err(refusal) => {
+                    let refusals = unadmitted.into_iter().chain([refusal]).collect();
+                    return Ok(Err(report.reject(refusals)));
+                }
             };
             report.reached = Reached::Seal;
             report.modules = image.modules().count();
@@ -1514,7 +1597,7 @@ pub(in crate::backend_process) fn compile_request(
             report.invalid = image.invalid().len();
             report.open_natives = image.open_natives().to_vec();
             report.record_imports(&image);
-            let mut refusals = Vec::new();
+            let mut refusals = unadmitted;
             // A namespace suffices as a package prefix, but cannot
             // initialize a mandatory runtime provider.
             for name in startup.providers.iter().chain(&roots) {
@@ -1547,7 +1630,15 @@ pub(in crate::backend_process) fn compile_request(
             drop(image);
             Ok(prepared.and_then(|product| {
                 let output = &request.output;
-                publish(product, &*search, output, &mut report, resources, retained)
+                publish(
+                    product,
+                    &*search,
+                    output,
+                    &mut report,
+                    resources,
+                    retained,
+                    reads,
+                )
             }))
         })
     });
@@ -1582,7 +1673,11 @@ fn compile_image(
         request,
         resources,
         retained,
-        Runtime::Bound(&no_other_profile),
+        Runtime {
+            least_profiles: &no_other_profile,
+            choose: None,
+        },
+        None,
     )
 }
 
@@ -1710,6 +1805,7 @@ mod tests {
                 return Load::Absent;
             }
             Load::Source(Loaded {
+                runtime_imports: &[],
                 source: Arc::clone(&self.source),
                 is_package: false,
                 id: SourceId(0),
@@ -1739,7 +1835,7 @@ mod tests {
             })
         }
 
-        fn unchanged(&self) -> Result<(), String> {
+        fn unchanged(&self, _: Option<&mut Reads>) -> Result<(), String> {
             Ok(())
         }
     }
@@ -1750,6 +1846,7 @@ mod tests {
             search: app,
             entry: "app",
             gap: None,
+            unadmitted: BTreeMap::new(),
         };
         let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
         solver.solve(&[MAIN.to_owned()]);

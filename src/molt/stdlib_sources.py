@@ -11,6 +11,8 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
+from molt import input_report
+
 if TYPE_CHECKING:
     from molt._stdlib_members_generated import Member, ReleaseIndex, SourcePin
     from molt._stdlib_reference_pins_generated import ReferencePin, ReferenceUse
@@ -39,6 +41,7 @@ def upstream_lib(checkout: Path, release: str) -> Path:
     """Discovery checks selected hashes at capture. Do no whole-tree work here."""
     index = source_index(release)
     lib = _directory(checkout, index) / "Lib"
+    input_report.report_probe(lib)
     if not lib.is_dir() or lib.resolve(strict=True) != lib:
         raise RuntimeError(
             f"missing pinned CPython {release} sources at {lib}. "

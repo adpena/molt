@@ -186,7 +186,7 @@ impl Keys<'_, '_> {
             Maker::Fixed(at) => mix(&(0u8, at)),
             Maker::Cell(object, name) => {
                 let object = self.object(object);
-                mix(&(1u8, object, self.text(name)))
+                mix(&(1u8, object, self.solver.names.spelling(name)))
             }
             Maker::Derived(row) => self.derived(row),
             Maker::Lookup(class, name) => {
@@ -202,8 +202,8 @@ impl Keys<'_, '_> {
             Maker::Bases(class) => mix(&(6u8, self.object(class))),
             Maker::Metas(class) => mix(&(7u8, self.object(class))),
             Maker::Prepared(class) => mix(&(8u8, self.object(class))),
-            Maker::Written(name) => mix(&(9u8, self.text(name))),
-            Maker::GlobalWrite(name) => mix(&(10u8, self.text(name))),
+            Maker::Written(name) => mix(&(9u8, self.solver.names.spelling(name))),
+            Maker::GlobalWrite(name) => mix(&(10u8, self.solver.names.spelling(name))),
             Maker::ImportSlot(cursor, index) => {
                 let call = self.solver.import_calls.call(cursor);
                 mix(&(
@@ -245,7 +245,7 @@ impl Keys<'_, '_> {
             D::CodeResult(object) => (39u8, self.object(object), 0, 0),
             D::Default(value) => (40, self.value(value), 0, 0),
             D::Receivers(object) => (10u8, self.object(object), 0, 0),
-            D::Store(name) => (24, mix(&self.text(name)), 0, 0),
+            D::Store(name) => (24, mix(&self.solver.names.spelling(name)), 0, 0),
             D::Classes(object) => (11, self.object(object), 0, 0),
             D::Every(object, name) => (12, self.object(object), mix(&self.text(name)), 0),
             D::After(class, above, name) => (

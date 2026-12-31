@@ -483,13 +483,27 @@ def test_a_new_shadowing_module_is_stale(tmp_path: Path) -> None:
     assert not _current(record, output), "the probed path now resolves"
 
 
-@pytest.mark.parametrize("kind", ["installed-manifest", "rustup", "startup-gate"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "installed-manifest",
+        "rustup",
+        "startup-gate",
+        "enclosing-checkout",
+        "linked-checkout",
+        "tool-directory",
+        "probe-input",
+    ],
+)
 def test_stat_only_selection_misses_when_an_absent_input_appears(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     from molt.compiler_distribution import MANIFEST_NAME, installed_compiler
+    from molt.dx import repository_toolchain_root
+    from molt.llvm_wasi_tools import _observe_provenance_path
     from molt.python_external_custody import _observe_startup_gate
     from molt.rust_toolchain import rustup_proxy_selection
+    from molt.toolchain_facts import file_input
 
     root = tmp_path / "project"
     root.mkdir()
@@ -503,6 +517,22 @@ def test_stat_only_selection_misses_when_an_absent_input_appears(
         tool.write_bytes(b"custom compiler")
         subject = root / ("rustup.exe" if os.name == "nt" else "rustup")
         assert rustup_proxy_selection(tool) is None
+    elif kind == "enclosing-checkout":
+        subject = tmp_path / ".git"
+        repository_toolchain_root(root)
+    elif kind == "linked-checkout":
+        git = tmp_path / "repository"
+        git.mkdir()
+        (git / "HEAD").write_text("ref: refs/heads/main\n")
+        (root / ".git").write_text(f"gitdir: {git}\n")
+        subject = git / "commondir"
+        repository_toolchain_root(root, require_exists=False)
+    elif kind == "tool-directory":
+        subject = root / "bin"
+        _observe_provenance_path(subject, {})
+    elif kind == "probe-input":
+        subject = root / "SDKs"
+        assert file_input(subject)[1] is None
     else:
         monkeypatch.chdir(root)
         monkeypatch.setenv("SETUPTOOLS_USE_DISTUTILS", "local")
@@ -696,7 +726,7 @@ def test_pre_recording_module_bytecode_remains_an_executed_input(
 ) -> None:
     import marshal
 
-    from molt.cli import build_command
+    from molt.cli import command_record
     from tests.process_guard_common import install_module_view
 
     source = tmp_path / "compiler.py"
@@ -743,7 +773,7 @@ def test_pre_recording_module_bytecode_remains_an_executed_input(
         monkeypatch,
         "sys",
         sys,
-        build_command,
+        command_record,
         modules={
             "early_compiler": module,
             "rewritten": rewritten,
@@ -752,7 +782,7 @@ def test_pre_recording_module_bytecode_remains_an_executed_input(
         },
     )
     ledger = _future_ledger()
-    build_command._report_executed_code(ledger)
+    command_record.report_executed_code(ledger)
     output = tmp_path / "app"
     output.write_bytes(b"compiled")
     record, reason = _write(tmp_path, ledger, output)
@@ -2270,7 +2300,7 @@ def _check_own_bytecode_write(tmp_path: Path) -> None:
     # HF-1117: a first import read an absent cache (a lookup), compiled the
     # source and wrote the cache, and the record refused it twice over: the
     # lookup changed, and the cache changed after the recording started.
-    from molt.cli import build_command
+    from molt.cli import command_record
 
     sys.dont_write_bytecode = False
     sys.pycache_prefix = str(tmp_path / "cache")
@@ -2293,7 +2323,7 @@ def _check_own_bytecode_write(tmp_path: Path) -> None:
     written = (source.stat().st_ctime_ns, cache.stat().st_ctime_ns)
     assert written[0] < written[1]
     ledger.started_ns = sum(written) // 2 + build_record.DIGEST_RACY_WINDOW_NS
-    build_command._report_executed_code(ledger)
+    command_record.report_executed_code(ledger)
     build_record.resolve_observed(ledger, ())
     output = tmp_path / "app"
     output.write_bytes(b"11")

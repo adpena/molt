@@ -62,7 +62,9 @@ pub(super) fn bind(
     }
 
     let mut limit = positional;
+    let accepts_extra = function.mapping.1 != NONE;
     let mut unmatched = slots.len();
+    let mut missing = None;
     let mut defaults = function.defaults.iter().peekable();
     for (at, &(name, parameter)) in function.parameters.iter().enumerate() {
         // Definition evaluates positional defaults then keyword-only
@@ -78,18 +80,27 @@ pub(super) fn bind(
             unmatched -= 1;
             continue;
         }
-        if optional || (at < positional && at < supplied) {
+        if missing.is_some() || optional || (at < positional && at < supplied) {
             continue;
         }
         // All explicit positions and names have already been excluded.
         let position = star && at < limit;
         let keyword = (mapping && named).then_some(name);
         if ((!position && keyword.is_none()) || absent(position, keyword)) && !replaced(parameter) {
-            return Err(Raise::Missing(parameter));
+            // A default can supply an omitted argument, but it cannot
+            // make an unexpected keyword valid. Keep the first missing
+            // slot and finish resolving any outstanding explicit names.
+            missing = Some(parameter);
+            if unmatched == 0 || accepts_extra {
+                break;
+            }
         }
     }
-    if unmatched != 0 && function.mapping.1 == NONE {
+    if unmatched != 0 && !accepts_extra {
         return Err(Raise::Arguments);
+    }
+    if let Some(parameter) = missing {
+        return Err(Raise::Missing(parameter));
     }
     Ok(Plan {
         slots,
@@ -98,26 +109,38 @@ pub(super) fn bind(
     })
 }
 
-/// A receiver followed by an append-only argument run. Read one row
-/// at a time. Dispatch can grow the column between two reads.
-pub(super) struct Operands {
-    receiver: Option<u32>,
-    indices: std::ops::Range<usize>,
+/// A completed binding fixes the ordinary argument edges and the return
+/// projection. Only the implicit first argument varies across receivers.
+/// Keep the original destinations so edge insertion can resolve later merges.
+#[derive(Clone, Copy)]
+pub(super) struct BoundCall {
+    key: (u32, CallSiteId),
+    outcome: BoundOutcome,
 }
 
-impl Operands {
-    pub(super) fn new(receiver: u32, arguments: Run) -> Self {
-        Self {
-            receiver: (receiver != NONE).then_some(receiver),
-            indices: arguments.range(),
-        }
-    }
+#[derive(Clone, Copy)]
+enum BoundOutcome {
+    Supply(ReceiverTransfer),
+    Rejected,
+}
 
-    pub(super) fn next(&mut self, solver: &Solver<'_>) -> Option<Argument> {
-        if let Some(receiver) = self.receiver.take() {
-            return Some((Pass::Positional, receiver));
+#[derive(Clone, Copy)]
+enum ReceiverTransfer {
+    Formal(u32),
+    Pack { head: u32, rest: u32 },
+}
+
+impl ReceiverTransfer {
+    fn supply(self, solver: &mut Solver<'_>, receiver: u32) {
+        match self {
+            Self::Formal(slot) => {
+                solver.edge(receiver, slot, CALL);
+            }
+            Self::Pack { head, rest } => {
+                solver.edge(receiver, head, CALL);
+                solver.edge(receiver, rest, CALL);
+            }
         }
-        self.indices.next().map(|at| solver.arguments[at])
     }
 }
 
@@ -374,17 +397,24 @@ impl Solver<'_> {
         self.add(empty, pack);
     }
 
-    fn bind_head(&mut self, pack: u32, positional: u32, receiver: u32, arguments: Run) {
+    /// Return the head destination when the receiver itself fills it.
+    fn bind_head(
+        &mut self,
+        pack: u32,
+        positional: u32,
+        receiver: u32,
+        arguments: Run,
+    ) -> Option<u32> {
         let head = self.derive(Derived::PackHead(pack)).0;
         let mut skip = positional;
         if receiver != NONE {
             let Some(remaining) = skip.checked_sub(1) else {
-                self.edge(receiver, head, CALL);
-                return;
+                return Some(head);
             };
             skip = remaining;
         }
         self.first_argument(arguments, head, Head::Pack(pack), skip);
+        None
     }
 
     /// An unknown argument can be both any named field of the keyword
@@ -396,20 +426,39 @@ impl Solver<'_> {
         self.edge(value, rest, CALL);
     }
 
-    pub(super) fn invoke(&mut self, call: Invocation) -> Flow {
-        let Invocation {
-            callee,
+    pub(super) fn invoke(&mut self, call: Invocation, phase: BindingPhase) -> Flow {
+        let Invocation { callee, site } = call;
+        let CallOperands {
             arguments,
             dst,
             from,
-        } = call;
+        } = self.call_sites.operands(site);
         let (object, receiver) = match self.kind[callee as usize] {
             Kind::Function => (callee, NONE),
             Kind::Bound => (self.a[callee as usize], self.b[callee as usize]),
             _ => unreachable!("only a source call can bind"),
         };
         let function = self.a[object as usize];
-        let import = self.functions[function as usize].import;
+        let index = function as usize;
+        let key = (phase == BindingPhase::Dispatch && receiver != NONE).then_some((object, site));
+        if let Some(previous) = self.functions[index].bound_call
+            && Some(previous.key) == key
+        {
+            let BoundOutcome::Supply(transfer) = previous.outcome else {
+                return Flow::Raises(Raise::Arguments);
+            };
+            transfer.supply(self, receiver);
+            return Given::to(dst).into();
+        }
+        let import = self.functions[index].import.and_then(import_callable);
+        // Spreads carry protocol effects and imports observe actual operands.
+        // Both require their own subscriptions at each dispatch origin.
+        let reusable = key.filter(|_| {
+            import.is_none()
+                && self.arguments[arguments.range()]
+                    .iter()
+                    .all(|(pass, _)| matches!(pass, Pass::Positional | Pass::Keyword(_)))
+        });
         let (module, extent, local) = self.function(function);
         let function = &extent.functions[local];
         let base = self.modules[module as usize].value;
@@ -428,6 +477,15 @@ impl Solver<'_> {
                 if let Raise::Missing(slot) = reason {
                     let value = self.replacement_default(base + slot);
                     self.watch(value, Constraint::Rebind(call));
+                } else if let Raise::Arguments = reason
+                    && let Some(key) = reusable
+                {
+                    // A structural argument conflict cannot be repaired by
+                    // adding a default. A Missing result above can change.
+                    self.functions[index].bound_call = Some(BoundCall {
+                        key,
+                        outcome: BoundOutcome::Rejected,
+                    });
                 }
                 return Flow::Raises(reason);
             }
@@ -445,19 +503,37 @@ impl Solver<'_> {
         let mut tail = None;
         // Use the catalog's argument roles at the call before the source
         // body transforms its arguments. Its ordinary effects still run.
-        if let Some(signature) = import.and_then(import_callable) {
+        if let Some(signature) = import {
             self.import_call(signature, receiver, arguments, dst, from, None);
         }
+        let mut head = None;
         if let Some(pack) = pack {
             if plan.limit < positional {
                 self.empty_pack(pack);
             } else {
-                self.bind_head(pack, function.positional, receiver, arguments);
+                head = self.bind_head(pack, function.positional, receiver, arguments);
             }
         }
+        let mut completed = None;
+        if receiver != NONE {
+            let transfer = match head {
+                Some(head) => ReceiverTransfer::Pack {
+                    head,
+                    rest: star.expect("a pack has an aggregate"),
+                },
+                None => ReceiverTransfer::Formal(binding.definite(function.parameters[0].1)),
+            };
+            transfer.supply(self, receiver);
+            completed = reusable.map(|key| BoundCall {
+                key,
+                outcome: BoundOutcome::Supply(transfer),
+            });
+            at = 1;
+        }
         let mut mappings = None;
-        let mut rows = Operands::new(receiver, arguments);
-        while let Some((pass, value)) = rows.next(self) {
+        // Copy one row at a time. A transfer can append to this column.
+        for i in arguments.range() {
+            let (pass, value) = self.arguments[i];
             match pass {
                 Pass::Positional if !spread => {
                     if at < positional {
@@ -551,6 +627,11 @@ impl Solver<'_> {
         let region = self.modules[module as usize].region + function.region;
         binding.defaults(self, function);
         self.enter(region);
+        // Publish only after the invariant edges are live. A reentrant call
+        // during installation must still perform a complete binding.
+        if let Some(call) = completed {
+            self.functions[index].bound_call = Some(call);
+        }
         Given::to(dst).into()
     }
 }

@@ -31,7 +31,7 @@ use molt_ir::deterministic_hash::HashSet;
 use molt_passes::tir::pass_delta::{CompilerEvent, CompilerStage, Unit, WorkResult};
 use molt_source_capture::SourceCapture;
 
-use crate::backend_process::stdlib_members_generated::{Member, frozen_sources, inventory};
+use crate::backend_process::stdlib_members_generated::{Member, inventory};
 use crate::backend_process::syntax_facts::CapturedSource;
 use text_bodies::ProgramTextSources;
 
@@ -967,15 +967,9 @@ impl UpstreamStdlib {
             .collect();
         ordered.push(lib.to_owned());
         let exact = |name| (name, SearchExtent::Module);
-        // A frozen module runs the source of another Lib module. No Lib path
-        // spells its name.
-        let frozen = frozen_sources(target.minor());
-        for &(name, source) in frozen {
-            let source = lib.join(source.replace('.', "/"));
-            search
-                .alias_package(name, source)
-                .map_err(|error| error.to_string())?;
-        }
+        let frozen = search
+            .install_frozen_sources(target, lib)
+            .map_err(|error| error.to_string())?;
         search
             .restrict_packages(startup.into_iter().map(exact), vec![lib.to_owned()])
             .and_then(|()| search.restrict_packages(ordinary.into_iter().map(exact), ordered))
@@ -3160,6 +3154,11 @@ where
                 .ok_or_else(|| format!("non-UTF-8 resolver root {}", root.display()))?;
             key.field(b"root", root.as_bytes());
         }
+    }
+    // The same path can be an ordinary alias or a required frozen
+    // source. Only the latter closes lookup of ordinary descendants.
+    if let Some(upstream) = &admission.upstream {
+        key.field(b"upstream-release", upstream.release.as_bytes());
     }
     for (name, root) in plan.package_aliases() {
         let root = root
