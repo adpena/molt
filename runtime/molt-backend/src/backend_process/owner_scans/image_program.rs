@@ -453,12 +453,11 @@ fn plan<'a>(
     c_modules: &[String],
     mut refusals: Vec<Refusal>,
 ) -> Plan<'a> {
-    // The registry has no row that can replay a syntax diagnostic. An invalid
-    // module for which the search has no source is a compiled extension.
+    // The registry has no row that can replay a syntax diagnostic.
     refusals.extend(image.invalid().iter().map(|name| {
         let name = name.to_string();
         match search.provider(&name) {
-            Some(ImageProvider::ObservedAbsent) => Refusal::CompiledExtension(name),
+            Some(ImageProvider::Extension) => Refusal::CompiledExtension(name),
             _ => Refusal::Provider(name),
         }
     }));

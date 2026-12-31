@@ -193,7 +193,7 @@ impl OwnerSession {
                         FilesystemProvider::Namespace(portions) => {
                             Some(roots.namespace_location(&portions)?)
                         }
-                        FilesystemProvider::Absent => None,
+                        FilesystemProvider::Extension(_) | FilesystemProvider::Absent => None,
                     },
                 };
                 let (module, refusal) = if let Some(location) = location {
