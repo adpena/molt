@@ -7,11 +7,11 @@ use crate::const_data_cache::{
 };
 use crate::object::accessors::object_field_init_ptr_raw;
 use crate::object::ops::{as_float_extended, float_result_bits};
-use crate::object::ops_format::{format_bytes, format_string_repr_bytes};
 use crate::*;
 use molt_obj_model::MoltObject;
 use molt_obj_model::float_literal::{format_hex_float, parse_hex_float};
 use molt_obj_model::int_literal::{IntLiteralErrorKind, scan_int_literal_with_limit};
+use molt_obj_model::scalar_repr::{repr_bytes, repr_text};
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{Signed, Zero};
@@ -419,9 +419,9 @@ fn int_from_text_general(py: &PyToken<'_>, bytes: &[u8], base: i64, kind: IntTex
         Err(ParseIntError::Invalid) => {
             let repr = match kind {
                 IntTextKind::Unicode => {
-                    format_string_repr_bytes(super::ops::unicode_data_for_bytes(py, bytes), bytes)
+                    repr_text(super::ops::unicode_data_for_bytes(py, bytes), bytes)
                 }
-                IntTextKind::Bytes => format_bytes(&bytes[..bytes.len().min(200)]),
+                IntTextKind::Bytes => repr_bytes(&bytes[..bytes.len().min(200)]),
             };
             let end = repr
                 .char_indices()
@@ -529,7 +529,7 @@ pub(crate) fn molt_float_from_obj_attached_body(_py: &crate::PyToken<'_>, val_bi
                     // selection and escapes (`"it's"`, `'a\nb'`), not raw bytes.
                     let msg = format!(
                         "could not convert string to float: {}",
-                        format_string_repr_bytes(super::ops::unicode_data(_py), bytes)
+                        repr_text(super::ops::unicode_data(_py), bytes)
                     );
                     return raise_exception::<_>(_py, BuiltinExc::ValueError, &msg);
                 }
@@ -542,9 +542,9 @@ pub(crate) fn molt_float_from_obj_attached_body(_py: &crate::PyToken<'_>, val_bi
                     // CPython embeds `repr(arg)`: `b'...'` for bytes,
                     // `bytearray(b'...')` for bytearray, with byte-wise `\xNN`.
                     let rendered = if type_id == TYPE_ID_BYTEARRAY {
-                        format!("bytearray({})", format_bytes(bytes))
+                        format!("bytearray({})", repr_bytes(bytes))
                     } else {
-                        format_bytes(bytes)
+                        repr_bytes(bytes)
                     };
                     let msg = format!("could not convert string to float: {rendered}");
                     return raise_exception::<_>(_py, BuiltinExc::ValueError, &msg);

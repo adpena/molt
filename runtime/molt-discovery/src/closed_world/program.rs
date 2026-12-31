@@ -10,6 +10,8 @@ use std::sync::{Arc, OnceLock, Weak};
 
 use crate::closed_world::evaluated_text::TextMode;
 use molt_codegen_abi::RuntimeRoot;
+use num_traits::ToPrimitive;
+use ruff_python_ast::{Operator, UnaryOp};
 
 use crate::closed_world::premise::{PolicyReadLog, PolicyReads};
 use crate::closed_world::program_texts::{TextSite, text_sites};
@@ -22,6 +24,7 @@ use crate::closed_world::table::{ModuleTable, module_table_with_scopes, source_s
 use crate::closed_world::transfer::{ModuleEvaluation, UnitEntry, UnitPolicy, UnitPolicyInputs};
 use crate::module_names::ModuleFunction;
 use crate::tree::{Constant, Node, NodeId, Position, SourceKey, Tree};
+use crate::value::Scalar;
 use crate::{ParseRefusal, PythonString, TargetMinor, canonical, lower, parse_module, symtable};
 
 mod constants;
@@ -429,10 +432,25 @@ impl ProgramSyntax {
                     .iter()
                     .find_map(|&child| self.codegen_pattern(child, true, stores))
             }
-            Node::MatchMapping { patterns, rest, .. } => patterns
-                .iter()
-                .find_map(|&child| self.codegen_pattern(child, true, stores))
-                .or_else(|| rest.as_deref().and_then(|name| store(stores, name))),
+            Node::MatchMapping {
+                keys,
+                patterns,
+                rest,
+            } => {
+                // Every key comes before the first subpattern.
+                let mut seen: Vec<Scalar> = Vec::new();
+                for key in keys.iter().filter_map(|&key| self.pattern_literal(key)) {
+                    if seen.iter().any(|other| other.py_eq(&key)) {
+                        let key = key.repr(self.target.unicode());
+                        return refuse(id, format!("mapping pattern checks duplicate key ({key})"));
+                    }
+                    seen.push(key);
+                }
+                patterns
+                    .iter()
+                    .find_map(|&child| self.codegen_pattern(child, true, stores))
+                    .or_else(|| rest.as_deref().and_then(|name| store(stores, name)))
+            }
             Node::MatchClass {
                 patterns,
                 kwd_attrs,
@@ -455,6 +473,43 @@ impl ProgramSyntax {
                     .iter()
                     .chain(kwd_patterns)
                     .find_map(|&child| self.codegen_pattern(child, true, stores))
+            }
+            _ => None,
+        }
+    }
+
+    /// A literal of a pattern after CPython's `fold_pattern_match_value`: a
+    /// constant, a negative number, or a real number with an imaginary one.
+    fn pattern_literal(&self, id: NodeId) -> Option<Scalar> {
+        match self.tree.node(id) {
+            Node::Constant { value } => value.scalar(),
+            Node::UnaryOp {
+                op: UnaryOp::USub,
+                operand,
+            } => Some(match self.pattern_literal(*operand)? {
+                Scalar::Int(value) => Scalar::Int(value.neg()),
+                Scalar::Float(value) => Scalar::Float(-value),
+                Scalar::Complex(real, imag) => Scalar::Complex(-real, -imag),
+                Scalar::None | Scalar::Bool(_) | Scalar::Str(_) | Scalar::Bytes(_) => return None,
+            }),
+            Node::BinOp { left, op, right } => {
+                let real = match self.pattern_literal(*left)? {
+                    Scalar::Int(value) => value.to_big().to_f64()?,
+                    Scalar::Float(value) => value,
+                    _ => return None,
+                };
+                let Scalar::Complex(zero, imag) = self.pattern_literal(*right)? else {
+                    return None;
+                };
+                match op {
+                    Operator::Add => Some(Scalar::Complex(real + zero, imag)),
+                    // Since 3.14 a real operand has no imaginary part.
+                    Operator::Sub if self.target.minor() >= 14 => {
+                        Some(Scalar::Complex(real - zero, -imag))
+                    }
+                    Operator::Sub => Some(Scalar::Complex(real - zero, 0.0 - imag)),
+                    _ => None,
+                }
             }
             _ => None,
         }

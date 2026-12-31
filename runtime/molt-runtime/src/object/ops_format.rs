@@ -9,6 +9,8 @@ use crate::builtins::numbers::{index_bigint_integral_bits, index_integral_payloa
 use crate::object::ops::as_float_extended;
 use crate::*;
 use molt_obj_model::MoltObject;
+use molt_obj_model::float_repr::repr_float;
+use molt_obj_model::scalar_repr::{repr_bytes, repr_complex, repr_text};
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive};
 use std::borrow::Cow;
@@ -286,41 +288,6 @@ pub(crate) fn molt_warn_stderr_attached_body(_py: &crate::PyToken<'_>, msg_bits:
             eprintln!("{}", s);
         }
     })
-}
-
-/// Thin adapter over the single float-format authority
-/// (`molt_runtime_core::float_repr::repr_float`), which reproduces CPython's
-/// `repr(float)` / `str(float)` bit-for-bit (shortest round-tripping decimal,
-/// CPython's fixed-vs-scientific threshold, `e%+.02d` exponent, `.0` for
-/// integer-valued floats, `nan`/`inf`/`-inf`/`-0.0`). There is no separate
-/// hand-rolled formatting or scientific-notation lane in this module.
-fn format_float(f: f64) -> String {
-    molt_runtime_core::float_repr::repr_float(f)
-}
-
-fn float_is_negative(value: f64) -> bool {
-    value.is_sign_negative() && !value.is_nan()
-}
-
-fn format_complex_float(f: f64) -> String {
-    let text = format_float(f);
-    if let Some(stripped) = text.strip_suffix(".0") {
-        stripped.to_string()
-    } else {
-        text
-    }
-}
-
-fn format_complex(re: f64, im: f64) -> String {
-    let re_zero = re == 0.0 && !re.is_sign_negative();
-    let re_text = format_complex_float(re);
-    if re_zero {
-        let im_text = format_complex_float(im);
-        return format!("{im_text}j");
-    }
-    let sign = if float_is_negative(im) { "-" } else { "+" };
-    let im_text = format_complex_float(im.abs());
-    format!("({re_text}{sign}{im_text}j)")
 }
 
 pub(crate) fn format_bigint_decimal(
@@ -1434,7 +1401,7 @@ pub(crate) fn format_obj_output(_py: &PyToken<'_>, obj: MoltObject) -> FormatOut
     // broke float parity (e.g. math.sin(0) displayed "0" not "0.0").
     // Proper int 0 is MoltObject::from_int(0).
     if let Some(f) = obj.as_float() {
-        return format_float(f).into();
+        return repr_float(f).into();
     }
     if obj.is_none() {
         return "None".into();
@@ -1454,12 +1421,12 @@ pub(crate) fn format_obj_output(_py: &PyToken<'_>, obj: MoltObject) -> FormatOut
                 return rendered;
             }
             if let Some(value) = as_float_extended(obj) {
-                return format_float(value).into();
+                return repr_float(value).into();
             }
             if type_id == TYPE_ID_STRING {
                 let len = string_len(ptr);
                 let bytes = std::slice::from_raw_parts(string_bytes(ptr), len);
-                return format_string_repr_bytes(
+                return repr_text(
                     crate::object::ops::unicode_data_for_bytes(_py, bytes),
                     bytes,
                 )
@@ -1484,17 +1451,17 @@ pub(crate) fn format_obj_output(_py: &PyToken<'_>, obj: MoltObject) -> FormatOut
             }
             if type_id == TYPE_ID_COMPLEX {
                 let value = complex_parts(ptr);
-                return format_complex(value.re, value.im).into();
+                return repr_complex(value.re, value.im).into();
             }
             if type_id == TYPE_ID_BYTES {
                 let len = bytes_len(ptr);
                 let bytes = std::slice::from_raw_parts(bytes_data(ptr), len);
-                return format_bytes(bytes).into();
+                return repr_bytes(bytes).into();
             }
             if type_id == TYPE_ID_BYTEARRAY {
                 let len = bytes_len(ptr);
                 let bytes = std::slice::from_raw_parts(bytes_data(ptr), len);
-                return format!("bytearray({})", format_bytes(bytes)).into();
+                return format!("bytearray({})", repr_bytes(bytes)).into();
             }
             if type_id == TYPE_ID_RANGE {
                 if let Some((start, stop, step)) = range_components_bigint(ptr) {
@@ -1816,8 +1783,8 @@ pub(crate) fn format_obj_output(_py: &PyToken<'_>, obj: MoltObject) -> FormatOut
 #[cfg(test)]
 mod tests {
     use super::{
-        FormatSpec, assemble_number, format_default_object_repr, format_obj_str,
-        format_string_repr_bytes, zero_pad_grouped,
+        FormatSpec, assemble_number, format_default_object_repr, format_obj_str, repr_text,
+        zero_pad_grouped,
     };
     use crate::builtins::attr::dynamic_attr_name_bits;
     use crate::object::ops::unicode_data;
@@ -2436,35 +2403,35 @@ mod tests {
     #[test]
     fn string_repr_uses_generated_unicode_printability_table() {
         assert_eq!(
-            format_string_repr_bytes(
+            repr_text(
                 molt_obj_model::unicode::UnicodeData::for_version((3, 12)).unwrap(),
                 "\u{00a0}".as_bytes()
             ),
             "'\\xa0'"
         );
         assert_eq!(
-            format_string_repr_bytes(
+            repr_text(
                 molt_obj_model::unicode::UnicodeData::for_version((3, 12)).unwrap(),
                 "\u{200b}".as_bytes()
             ),
             "'\\u200b'"
         );
         assert_eq!(
-            format_string_repr_bytes(
+            repr_text(
                 molt_obj_model::unicode::UnicodeData::for_version((3, 12)).unwrap(),
                 "\u{e000}".as_bytes()
             ),
             "'\\ue000'"
         );
         assert_eq!(
-            format_string_repr_bytes(
+            repr_text(
                 molt_obj_model::unicode::UnicodeData::for_version((3, 12)).unwrap(),
                 "\u{0378}".as_bytes()
             ),
             "'\\u0378'"
         );
         assert_eq!(
-            format_string_repr_bytes(
+            repr_text(
                 molt_obj_model::unicode::UnicodeData::for_version((3, 12)).unwrap(),
                 "\u{00e9}".as_bytes()
             ),
@@ -2584,65 +2551,6 @@ mod tests {
             b"-0000042"
         );
     }
-}
-
-pub(crate) fn format_bytes(bytes: &[u8]) -> String {
-    // Match CPython: use double quotes when bytes contain single quote but not double
-    let use_double = bytes.contains(&b'\'') && !bytes.contains(&b'"');
-    let quote = if use_double { '"' } else { '\'' };
-    let mut out = String::from("b");
-    out.push(quote);
-    for &b in bytes {
-        match b {
-            b'\\' => out.push_str("\\\\"),
-            b'\n' => out.push_str("\\n"),
-            b'\r' => out.push_str("\\r"),
-            b'\t' => out.push_str("\\t"),
-            _ if b == quote as u8 => {
-                out.push('\\');
-                out.push(quote);
-            }
-            0x20..=0x7e => out.push(b as char),
-            _ => out.push_str(&format!("\\x{:02x}", b)),
-        }
-    }
-    out.push(quote);
-    out
-}
-
-pub(crate) fn format_string_repr_bytes(
-    data: &molt_obj_model::unicode::UnicodeData,
-    bytes: &[u8],
-) -> String {
-    let use_double = bytes.contains(&b'\'') && !bytes.contains(&b'"');
-    let quote = if use_double { '"' } else { '\'' };
-    let mut out = String::new();
-    out.push(quote);
-    for code in molt_obj_model::text_storage::code_points(bytes) {
-        match code {
-            0x5C => out.push_str("\\\\"),
-            0x0A => out.push_str("\\n"),
-            0x0D => out.push_str("\\r"),
-            0x09 => out.push_str("\\t"),
-            _ if code == quote as u32 => {
-                out.push('\\');
-                out.push(quote);
-            }
-            _ if is_surrogate(code) => {
-                out.push_str(&format!("\\u{code:04x}"));
-            }
-            _ => {
-                let ch = char::from_u32(code).unwrap_or('\u{FFFD}');
-                if !data.is_printable(ch as u32) {
-                    out.push_str(&unicode_escape(ch));
-                } else {
-                    out.push(ch);
-                }
-            }
-        }
-    }
-    out.push(quote);
-    out
 }
 
 #[derive(Clone, Copy)]
@@ -3602,7 +3510,7 @@ pub(crate) fn format_float_value_with_spec(
     let upper = matches!(ty, 'F' | 'E' | 'G');
     // A NaN's payload sign is not part of Python's numeric presentation.
     // Every presentation shares sign admission, including infinities and NaNs.
-    let mut prefix = match (float_is_negative(val), spec.sign) {
+    let mut prefix = match (val.is_sign_negative() && !val.is_nan(), spec.sign) {
         (true, _) => "-",
         (false, Some('+')) => "+",
         (false, Some(' ')) => " ",
@@ -3631,7 +3539,7 @@ pub(crate) fn format_float_value_with_spec(
     let abs_val = val.abs();
     let prec = spec.precision.unwrap_or(6);
     let mut body = if use_default {
-        format_float(abs_val)
+        repr_float(abs_val)
     } else {
         match ty {
             'f' | 'F' => render_float_decimal(abs_val, prec, DecimalNotation::Fixed, true)?,

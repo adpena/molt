@@ -561,6 +561,7 @@ dependencies = [
  "memchr",
  "molt-codegen-abi",
  "molt-text-storage",
+ "ryu",
 ]
 
 [[package]]
