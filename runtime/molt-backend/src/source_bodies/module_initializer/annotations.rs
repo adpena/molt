@@ -3,6 +3,7 @@
 use super::{BodyRefusal, Emitter, Lowered, Operand};
 use molt_discovery::closed_world::scope::CodeNameLayout;
 use molt_discovery::lexical::AnnotationExecution;
+use molt_discovery::symtable::CONDITIONAL_ANNOTATIONS;
 use molt_discovery::{NodeId, Position};
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::{OpIR, OpKind};
@@ -14,29 +15,36 @@ impl<'t> Emitter<'t> {
         pos: Option<Position>,
     ) -> Lowered<Operand> {
         let result = self.value(OpIR::new(OpKind::DictNew), pos);
-        for (ordinal, (&expr, &name)) in layout.deferred_annotations.iter().enumerate() {
+        for (&expr, annotation) in &layout.deferred_annotations {
             let pos = self.tree.position(expr);
-            if layout.shared_annotation_state {
+            if let Some(ordinal) = annotation.ordinal {
                 // Each expression can run arbitrary code, including changing
-                // the module's executed ordinals before the next read.
-                let active = self.value(OpIR::new(OpKind::ConstNone), None).name;
-                let state = self.load_module_global(
-                    active,
-                    molt_discovery::symtable::CONDITIONAL_ANNOTATIONS,
-                    pos,
-                )?;
-                let index = self.int(ordinal as i64);
+                // the executed ordinals before the next read.
+                let state = if layout.shared_annotation_state {
+                    let active = self.value(OpIR::new(OpKind::ConstNone), None).name;
+                    self.load_module_global(active, CONDITIONAL_ANNOTATIONS, pos)?
+                } else {
+                    // A class keeps its executed set in a cell, never in its
+                    // mapping.
+                    let cell = layout
+                        .frame
+                        .conditional_annotations
+                        .and_then(|key| self.binding_cell(key, pos))
+                        .ok_or(BodyRefusal::MissingCell)?;
+                    self.load_free_cell(CONDITIONAL_ANNOTATIONS, cell, pos)
+                };
+                let index = self.int(ordinal.into());
                 let present = self.emit_value(OpKind::Contains, [state.name, index], pos);
                 self.begin_if(present, pos);
             }
             let value = self.captured_expression(expr)?;
-            let key = self.string(name);
+            let key = self.string(annotation.name);
             self.emit_effect(
                 OpKind::StoreIndex,
                 [result.name.clone(), key, value.name],
                 pos,
             );
-            if layout.shared_annotation_state {
+            if annotation.ordinal.is_some() {
                 self.push(OpIR::new(OpKind::EndIf), pos);
             }
         }
@@ -86,17 +94,28 @@ impl<'t> Emitter<'t> {
             }
             AnnotationExecution::Eager => self.captured_expression(annotation)?.name,
             AnnotationExecution::Deferred => {
-                if self.class_namespace.is_none() {
+                let state = if let Some(class) = &self.class_namespace {
+                    class
+                        .conditional_annotations
+                        .get(&annotation)
+                        .copied()
+                        .zip(class.executed_annotations.clone())
+                        .map(|(ordinal, cell)| {
+                            (
+                                ordinal,
+                                self.load_free_cell(CONDITIONAL_ANNOTATIONS, cell, pos),
+                            )
+                        })
+                } else {
                     let ordinal = self
                         .module_code
-                        .and_then(|layout| layout.deferred_annotations.get_index_of(&annotation))
+                        .and_then(|layout| layout.deferred_annotations.get(&annotation)?.ordinal)
                         .ok_or(BodyRefusal::AnnotationSlot)?;
-                    let state = self.load_module_global(
-                        module,
-                        molt_discovery::symtable::CONDITIONAL_ANNOTATIONS,
-                        pos,
-                    )?;
-                    let index = self.int(ordinal as i64);
+                    let state = self.load_module_global(module, CONDITIONAL_ANNOTATIONS, pos)?;
+                    Some((ordinal, state))
+                };
+                if let Some((ordinal, state)) = state {
+                    let index = self.int(ordinal.into());
                     self.emit_effect(OpKind::SetAdd, [state.name, index], pos);
                 }
                 return Ok(());

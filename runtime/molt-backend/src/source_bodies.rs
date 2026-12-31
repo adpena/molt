@@ -168,7 +168,6 @@ macro_rules! refusal_kinds {
             CellLayout,
             ClassPlan,
             CodeEncoding,
-            ConditionalAnnotations,
             DuplicateDeclaration,
             EvaluatorPlan,
             GlobalLayout,
@@ -219,7 +218,6 @@ macro_rules! refusal_kinds {
                     Self::CellLayout |
                     Self::ClassPlan |
                     Self::CodeEncoding |
-                    Self::ConditionalAnnotations |
                     Self::DuplicateDeclaration |
                     Self::EvaluatorPlan |
                     Self::GlobalLayout |
@@ -521,6 +519,10 @@ struct ClassNamespace {
     // An enclosing cell may be relayed to a method even if the class
     // itself stores an attribute of the same name in its mapping.
     inherited: Vec<(BindingId, String)>,
+    /// The ordinals of the annotations that the body can skip, and the cell
+    /// of the set that records the executed ones.
+    conditional_annotations: HashMap<NodeId, u32>,
+    executed_annotations: Option<String>,
 }
 
 /// Storage operation selected for a source occurrence. Namespace probes

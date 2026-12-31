@@ -452,6 +452,7 @@ pub struct SymbolTable {
     entries: Vec<Entry>,
     functions: Vec<FunctionScope>,
     suspended_methods: BTreeSet<NodeId>,
+    conditional_annotations: BTreeSet<NodeId>,
     static_attributes: HashMap<usize, BTreeSet<Box<str>>>,
 }
 
@@ -534,6 +535,7 @@ pub struct FrameBindings {
     pub class_object: Option<BindingId>,
     pub type_tuple: Option<BindingId>,
     pub class_mapping: Option<BindingId>,
+    pub conditional_annotations: Option<BindingId>,
     pub format: Option<BindingId>,
 }
 
@@ -591,6 +593,12 @@ impl NameAccess {
 }
 
 impl SymbolTable {
+    /// The namespace records at run time that it reached this annotation
+    /// (`_PyCompile_AddDeferredAnnotation`).
+    pub(crate) fn conditional_annotation(&self, annotation: NodeId) -> bool {
+        self.conditional_annotations.contains(&annotation)
+    }
+
     pub(crate) fn block_for(&self, node: NodeId, annotation: bool) -> Option<usize> {
         if annotation {
             self.writes.annotations.get(&node).copied()
@@ -825,6 +833,7 @@ impl SymbolTable {
                 Some(BindingId(self.entry(block).access(symbol)?.owner?, symbol))
             }),
             class_mapping: key(CLASS_MAPPING_CELL),
+            conditional_annotations: key(CONDITIONAL_ANNOTATIONS),
             format: key(TYPE_FORMAT),
         })
     }
@@ -1184,6 +1193,7 @@ fn analyze(tree: &Tree, target: TargetMinor) -> Result<SymbolTable> {
         classes: HashMap::new(),
         functions: Vec::new(),
         suspended_methods: BTreeSet::new(),
+        conditional_annotations: BTreeSet::new(),
         stack: Vec::new(),
         mangled: Vec::new(),
         static_attributes: HashMap::new(),
@@ -1277,6 +1287,7 @@ fn analyze(tree: &Tree, target: TargetMinor) -> Result<SymbolTable> {
         entries,
         functions: builder.functions,
         suspended_methods: builder.suspended_methods,
+        conditional_annotations: builder.conditional_annotations,
         static_attributes: builder.static_attributes,
     })
 }
@@ -1291,6 +1302,7 @@ struct Builder<'a> {
     classes: HashMap<NodeId, usize>,
     functions: Vec<FunctionScope>,
     suspended_methods: BTreeSet<NodeId>,
+    conditional_annotations: BTreeSet<NodeId>,
     stack: Vec<usize>,
     mangled: Vec<HashSet<Box<str>>>,
     static_attributes: HashMap<usize, BTreeSet<Box<str>>>,
@@ -2261,6 +2273,9 @@ impl<'a> Builder<'a> {
         let conditional = (self.entries[cur].block == Block::Class
             && self.entries[cur].in_conditional_block)
             || self.entries[cur].block == Block::Module;
+        if conditional {
+            self.conditional_annotations.insert(annotation);
+        }
         if conditional && !self.entries[cur].has_conditional_annotations {
             self.entries[cur].has_conditional_annotations = true;
             self.add_def(CONDITIONAL_ANNOTATIONS, USE, line)?;
