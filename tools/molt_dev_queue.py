@@ -1391,6 +1391,8 @@ def _unproven_stands(
     the verdict. A lost farm or any other stop names no such gate, so its retry
     stays.
     """
+    import subprocess
+
     from tools.trunk_landing import postsubmit_fit
 
     newest = next((record for record in retained if record["commit"] == head), None)
@@ -1403,7 +1405,13 @@ def _unproven_stands(
             needed = floor if item.stopped_bytes is None else held
             if (needed, held) != (item.floor_bytes, item.class_bytes):
                 return False
-    except (DriverError, OSError, RuntimeError, ValueError) as exc:
+    except (
+        DriverError,
+        OSError,
+        RuntimeError,
+        ValueError,
+        subprocess.SubprocessError,
+    ) as exc:
         _warn(f"cannot read the class of an unproven gate, so main runs again: {exc}")
         return False
     _warn(
