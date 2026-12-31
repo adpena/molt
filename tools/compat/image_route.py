@@ -128,36 +128,38 @@ class Toolchain:
 def toolchains(
     keys: Iterable[ToolchainKey], python: str, env: Mapping[str, str]
 ) -> Generator[dict[ToolchainKey, Toolchain], None, None]:
-    """One receipt for each key. The receipts live as long as the campaign."""
+    """One receipt for each key. The receipts live as long as the campaign.
+
+    The capabilities change no compiler or runtime, so one command writes the
+    receipts of all keys that differ only in them."""
     from tools import harness_memory_guard
 
+    steps: dict[tuple[str, str], list[ToolchainKey]] = {}
+    for key in sorted(set(keys)):
+        steps.setdefault((key.stdlib_profile, key.tier), []).append(key)
     with tempfile.TemporaryDirectory(prefix="molt-image-toolchain-") as directory:
-        found = {}
-        for index, key in enumerate(sorted(set(keys))):
-            receipt = Path(directory).resolve() / f"{index}.json"
+        root = Path(directory).resolve()
+        found: dict[ToolchainKey, Toolchain] = {}
+        for (profile, tier), group in steps.items():
+            receipts = [root / f"{len(found) + at}.json" for at in range(len(group))]
+            command = [python, "-m", "molt.cli", "internal-build-toolchain"]
+            command += ["--stdlib-profile", profile]
+            for key, receipt in zip(group, receipts, strict=True):
+                command += ["--output", str(receipt)]
+                command.append(f"--capabilities={key.capabilities}")
             done = harness_memory_guard.guarded_completed_process(
-                [
-                    python,
-                    "-m",
-                    "molt.cli",
-                    "internal-build-toolchain",
-                    "--output",
-                    str(receipt),
-                    "--stdlib-profile",
-                    key.stdlib_profile,
-                    "--capabilities",
-                    key.capabilities,
-                ],
+                command,
                 prefix="MOLT_DIFF",
                 cwd=_REPO_ROOT,
-                env={**env, "MOLT_CAPABILITY_TIER": key.tier},
+                env={**env, "MOLT_CAPABILITY_TIER": tier},
             )
-            if done.returncode or not receipt.is_file():
+            if done.returncode or not all(map(Path.is_file, receipts)):
                 raise RuntimeError(
-                    f"no image toolchain for {key} ({done.returncode})\n{done.stderr}"
+                    f"no image toolchain for {group} ({done.returncode})\n{done.stderr}"
                 )
-            compiler = json.loads(receipt.read_bytes())["compiler"]
-            found[key] = Toolchain(receipt, compiler)
+            for key, receipt in zip(group, receipts, strict=True):
+                compiler = json.loads(receipt.read_bytes())["compiler"]
+                found[key] = Toolchain(receipt, compiler)
         yield found
 
 
