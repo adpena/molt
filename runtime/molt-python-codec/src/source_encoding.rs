@@ -148,7 +148,8 @@ pub fn decode_source(contents: &mut Vec<u8>) -> std::io::Result<(String, bool)> 
             EncodingKind::Latin1 => {
                 return Ok((contents.iter().copied().map(char::from).collect(), false));
             }
-            _ if let Some(table) = single_byte_charmap(encoding) => contents
+            _ if let Some(table) = single_byte_charmap(encoding) => {
+                let text = contents
                 .iter()
                 .enumerate()
                 .map(|(position, &byte)| {
@@ -159,7 +160,10 @@ pub fn decode_source(contents: &mut Vec<u8>) -> std::io::Result<(String, bool)> 
                         ))
                     })
                 })
-                .collect::<Result<String, _>>()?,
+                .collect::<Result<String, _>>()?;
+                let unchanged = text.as_bytes() == *contents;
+                return Ok((text, unchanged));
+            }
             _ => {
                 return Err(unsupported(encoding.name()));
             }
@@ -237,6 +241,11 @@ mod tests {
         let decoded = decode_source(&mut source.to_vec()).unwrap();
         assert_eq!(decoded.0, "#!/bin/python\n# coding: cp1252\nprint('€')\n");
         assert!(!decoded.1);
+
+        let source = b"# coding: cp1252\nprint('ok')\n";
+        let decoded = decode_source(&mut source.to_vec()).unwrap();
+        assert_eq!(decoded.0.as_bytes(), source);
+        assert!(decoded.1);
 
         let source = b"# coding: latin-1\r\nprint('\x80')\r\n";
         let decoded = decode_source(&mut source.to_vec()).unwrap();
