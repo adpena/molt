@@ -714,7 +714,7 @@ fn coverage(
                 modules.contains(parent) || providers_missing.contains(parent)
             }) || image
                 .absent()
-                .binary_search_by(|asked| asked.as_ref().cmp(module))
+                .binary_search_by(|row| row.name.as_ref().cmp(module))
                 .is_ok()
             {
                 providers_missing.insert(module);
@@ -1201,7 +1201,7 @@ fn image(
         for &module in image.loaded() {
             println!("  MODULE {:?}", image.name(module));
         }
-        for name in image.absent() {
+        for name in image.absent_names() {
             println!("  ABSENT {name:?}");
         }
     }

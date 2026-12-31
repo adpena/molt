@@ -1185,7 +1185,6 @@ pub struct Solver<'a> {
     modules: Vec<Module>,
     /// Inventory for reports, reach and unique installation, never admission.
     by_name: IntMap<u32, Known>,
-    missing: IntSet<u32>,
     import_entries: Option<ImportEntries>,
     /// The member of a package that is no submodule. If the package has no
     /// such attribute either, the run time searches for the submodule.
@@ -1534,7 +1533,6 @@ impl<'a> Solver<'a> {
             reflected: Vec::new(),
             modules: Vec::new(),
             by_name: IntMap::default(),
-            missing: IntSet::default(),
             import_entries: None,
             probed: IntSet::default(),
             requests: IntMap::default(),

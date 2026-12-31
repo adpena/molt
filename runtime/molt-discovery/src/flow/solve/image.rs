@@ -18,6 +18,7 @@
 
 use std::sync::Arc;
 
+pub use super::effects::AbsenceWalk;
 use super::{Kind, Solver, SourceId};
 use crate::closed_world::program::ProgramSource;
 use crate::flow::extent::Op;
@@ -169,6 +170,16 @@ pub struct UnlistableImport {
     pub site: Option<SiteId>,
     pub cause: ImportCause,
 }
+
+/// An import that finds no module: one row for each name and operation.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct AbsentImport {
+    /// The module that the error names: the first absent one of the path.
+    pub name: Box<str>,
+    /// The operation that asks. `None`: a root or the runtime asks.
+    pub site: Option<SiteId>,
+}
+
 /// An explicit program root is required even where a guest import of
 /// the same name could be caught.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -268,9 +279,10 @@ pub struct Image<F = Bindings> {
     providers: Vec<Provider>,
     facts: F,
     loaded: Vec<ModuleId>,
-    /// Modules that the build asked for and that have no source here: a
-    /// native module, or a missing one.
-    absent: Vec<Box<str>>,
+    /// The imports of modules that have no source here: a native module, or
+    /// a missing one. Sorted, without repeats.
+    absent: Vec<AbsentImport>,
+    absence_walk: AbsenceWalk,
     /// Modules whose source does not parse: the import raises.
     invalid: Vec<Box<str>>,
     /// Modules that the search kept out for each use that asked.
@@ -337,12 +349,19 @@ impl Solver<'_> {
             rank[module as usize] = id as u32;
         }
         let rank = rank.as_slice();
-        let mut absent: Vec<Box<str>> = self
-            .missing
-            .iter()
-            .map(|&id| self.names.text(id).into())
+        let (asked, absence_walk) = self.effects.absences();
+        let mut absent: Vec<_> = asked
+            .into_iter()
+            .map(|(name, site)| AbsentImport {
+                name: self.names.text(name).into(),
+                site: site.map(|(index, op)| SiteId {
+                    module: ModuleId(rank[index as usize]),
+                    op,
+                }),
+            })
             .collect();
         absent.sort_unstable();
+        absent.dedup();
         let mut invalid: Vec<Box<str>> = (self.report.invalid.iter())
             .map(|name| name.as_str().into())
             .collect();
@@ -396,6 +415,7 @@ impl Solver<'_> {
             facts: project(&mut self, &order, rank),
             loaded: rank.iter().copied().map(ModuleId).collect(),
             absent,
+            absence_walk,
             invalid,
             excluded,
             open_natives,
@@ -649,9 +669,19 @@ impl<F> Image<F> {
         &self.unlistable
     }
 
-    /// Modules that the build asked for and that have no source here.
-    pub fn absent(&self) -> &[Box<str>] {
+    /// The imports of modules that have no source here. Rows of one name are
+    /// adjacent.
+    pub fn absent(&self) -> &[AbsentImport] {
         &self.absent
+    }
+
+    /// Each name of [`Self::absent`] once.
+    pub fn absent_names(&self) -> impl Iterator<Item = &str> {
+        (self.absent.chunk_by(|a, b| a.name == b.name)).map(|rows| &*rows[0].name)
+    }
+
+    pub fn absence_walk(&self) -> AbsenceWalk {
+        self.absence_walk
     }
 
     /// Modules with a source that the search kept out for each use that
@@ -2245,11 +2275,7 @@ pub(super) mod tests {
                     Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
                 solver.solve(&["__main__".into()]);
                 let image = solver.seal().unwrap();
-                assert_eq!(
-                    image.absent(),
-                    [Box::<str>::from(target)],
-                    "{text}, {order:?}"
-                );
+                assert!(image.absent_names().eq([target]), "{text}, {order:?}");
             }
         }
     }
@@ -2681,8 +2707,7 @@ first('dom')
                 assert!(loaded("xml.dom") && !loaded("bisect"), "{text} {order:?}");
                 assert!(
                     !image
-                        .absent()
-                        .iter()
+                        .absent_names()
                         .any(|name| name.starts_with("xml.entry")),
                     "{text} {order:?}"
                 );
@@ -3051,7 +3076,7 @@ first('dom')
             ]
         );
         assert_eq!(image.invalid(), ["bad".into()]);
-        assert_eq!(image.absent(), ["gone".into()]);
+        assert!(image.absent_names().eq(["gone"]));
     }
 
     #[test]
@@ -3063,7 +3088,7 @@ first('dom')
             "import ns.gone\nfrom ns import gone\n",
         ] {
             let required = image(program, None).unwrap();
-            assert_eq!(required.absent(), ["ns.gone".into()]);
+            assert!(required.absent_names().eq(["ns.gone"]));
         }
     }
 
@@ -3138,7 +3163,7 @@ first('dom')
             assert!(solver.cells.contains_key(&(main.object, child)));
             let image = solver.seal().unwrap();
             assert!(image.modules().any(|m| image.name(m) == "ns.child"));
-            assert!(image.absent().iter().any(|n| &**n == "missing"));
+            assert!(image.absent_names().any(|name| name == "missing"));
         }
     }
 
@@ -3191,7 +3216,8 @@ first('dom')
         let mut sources = Plain;
         let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
         solver.solve(&["__main__".into()]);
-        assert_eq!(solver.seal().unwrap().absent(), ["helper.child".into()]);
+        let image = solver.seal().unwrap();
+        assert!(image.absent_names().eq(["helper.child"]));
     }
 
     #[test]
@@ -3598,10 +3624,15 @@ first('dom')
                     if let Some(id) = solver.names.find(spelling) {
                         assert!(!solver.demand.asked(id), "{text}");
                         assert!(!solver.by_name.contains_key(&id), "{text}");
-                        assert!(!solver.missing.contains(&id), "{text}");
                     }
                 }
                 let image = solver.seal().unwrap();
+                assert!(
+                    !image
+                        .absent_names()
+                        .any(|name| ["", ".dom"].contains(&name)),
+                    "{text}"
+                );
                 assert_eq!(
                     image.modules().any(|m| image.name(m) == "xml.dom"),
                     !raises,
@@ -3790,12 +3821,7 @@ first('dom')
                     1
                 );
             }
-            assert!(
-                image
-                    .absent()
-                    .iter()
-                    .any(|name| &**name == "absent_dependency")
-            );
+            assert!(image.absent_names().any(|name| name == "absent_dependency"));
         }
     }
 
@@ -5282,7 +5308,7 @@ first('dom')
                 } else {
                     "a'x'b".into()
                 };
-                assert_eq!(image.absent().iter().any(|n| n.as_ref() == expected), exact);
+                assert_eq!(image.absent_names().any(|name| name == expected), exact);
                 assert_eq!(
                     image
                         .unlistable()
@@ -5383,6 +5409,31 @@ first('dom')
                             == 3
                 })
         );
+    }
+
+    #[test]
+    fn each_call_that_asks_for_an_absent_module_reaches_the_image() {
+        use crate::flow::solve::WorkOrder;
+        let text = "import importlib\nimportlib.import_module('mmap')\ndef again():\n    importlib.import_module('mmap')\nagain()\n";
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Program(text);
+            let mut solver =
+                Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+            solver.solve(&["__main__".into()]);
+            let image = solver.seal_providers(ImportSites::Required).unwrap();
+            let lines: Vec<_> = image
+                .absent()
+                .iter()
+                .filter(|row| &*row.name == "mmap")
+                .map(|row| {
+                    let site = row.site.expect("a statement asks");
+                    let tree = image.source(site.module).unwrap().tree();
+                    let line = tree.source_key(image.site_node(site)).line;
+                    (image.name(site.module), line)
+                })
+                .collect();
+            assert_eq!(lines, [("__main__", 2), ("__main__", 4)], "{order:?}");
+        }
     }
 
     #[test]

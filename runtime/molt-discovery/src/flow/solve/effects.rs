@@ -3,9 +3,12 @@
 //! nor repeat a transfer for every value of every requester.
 use super::image::{ImportCause, NameId};
 use super::watchers::Column;
+use super::{
+    Access, COPY, Constraint, FormatUse, IntMap, IntSet, Kind, Known, NONE, Op, Run, Solver, Use,
+};
 use super::{CALL, ExposureCause, STAR};
-use super::{COPY, Constraint, FormatUse, IntMap, Kind, NONE, Op, Run, Solver};
 use crate::flow::room::{Table, room};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum NativeEffects {
@@ -22,7 +25,7 @@ pub(super) enum Origin {
 
 /// A statement or the environment can receive effects, but only a
 /// computation can have readers of its own.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Reader {
     Source(u32, u32),
     Computation(Origin),
@@ -322,6 +325,17 @@ pub(super) struct Effects {
     notices: Notices,
     links: Links,
     pending: Vec<Work>,
+    /// Who asked for each absent module. The seal finds the statements.
+    absences: IntSet<(Reader, u32)>,
+}
+
+/// What the seal did to find the statements that ask for absent modules.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AbsenceWalk {
+    pub names: usize,
+    /// Reader links followed, each at most once for each name.
+    pub links: usize,
+    pub elapsed: Duration,
 }
 
 fn slot<T: Default>(column: &mut Vec<T>, id: u32) -> &mut T {
@@ -358,7 +372,10 @@ impl Effects {
             + self.notices.shared.capacity() * (size_of::<(u32, (Notice, u32))>() + 1);
         [
             (Table::EffectNotices, notices),
-            (Table::EffectLinks, self.links.bytes()),
+            (
+                Table::EffectLinks,
+                self.links.bytes() + self.absences.capacity() * (size_of::<(Reader, u32)>() + 1),
+            ),
             (
                 Table::EffectQueue,
                 self.pending.capacity() * size_of::<Work>(),
@@ -443,6 +460,65 @@ impl Effects {
         }
         None
     }
+
+    /// Each absent module with each statement that asks for it. No statement:
+    /// a root or the runtime asks. A computation leads to its statements by
+    /// the links that carry its effects.
+    pub(super) fn absences(&mut self) -> (Vec<(u32, Option<(u32, u32)>)>, AbsenceWalk) {
+        let start = Instant::now();
+        let mut walk = AbsenceWalk::default();
+        let mut rows = Vec::new();
+        let mut asked: Vec<_> = self.absences.iter().copied().collect();
+        asked.sort_unstable_by_key(|&(_, name)| name);
+        for run in asked.chunk_by(|a, b| a.1 == b.1) {
+            let name = run[0].1;
+            walk.names += 1;
+            let first = rows.len();
+            let mut computations = IntSet::<Origin>::default();
+            let mut links = IntSet::<u32>::default();
+            let mut readers: Vec<_> = run.iter().map(|row| row.0).collect();
+            while let Some(reader) = readers.pop() {
+                let origin = match reader {
+                    Reader::Source(module, at) => {
+                        rows.push((name, Some((module, at))));
+                        continue;
+                    }
+                    Reader::Environment => {
+                        rows.push((name, None));
+                        continue;
+                    }
+                    Reader::Computation(origin) => origin,
+                };
+                if !computations.insert(origin) {
+                    continue;
+                }
+                let (notice, address) = self.notices.get(origin);
+                match notice.readers() {
+                    Readers::Empty => {}
+                    Readers::One(destination) => {
+                        walk.links += 1;
+                        readers.push(self.links.reader(destination, *address));
+                    }
+                    Readers::Many => {
+                        // Lists share their tails, so a known link ends one.
+                        let mut link = *address;
+                        while link != 0 && links.insert(link) {
+                            walk.links += 1;
+                            let (reader, next) = self.links.get(link);
+                            readers.push(reader);
+                            link = next;
+                        }
+                    }
+                }
+            }
+            if rows.len() == first {
+                rows.push((name, None));
+            }
+        }
+        walk.elapsed = start.elapsed();
+        (rows, walk)
+    }
+
     pub(super) fn sites(&self) -> impl Iterator<Item = (Option<(u32, u32)>, ImportCause)> + '_ {
         self.sites_in(0..self.source.len() as u32)
     }
@@ -591,6 +667,37 @@ impl Solver<'_> {
     pub(super) fn unlistable_statement(&mut self, module: u32, at: u32, cause: ImportCause) {
         self.effects.raise(Reader::Source(module, at), cause);
     }
+
+    /// The import of `name` finds no module. The error names the first absent
+    /// module of the path.
+    pub(super) fn absence(&mut self, name: u32, usage: Use) {
+        let access = self.sources.access(usage);
+        let first = self.first_absent_above(name, access).unwrap_or(name);
+        self.record_absence(first);
+    }
+
+    /// As [`Self::absence`], for a request that forgives an absent `name`.
+    pub(super) fn absence_above(&mut self, name: u32, usage: Use) {
+        let access = self.sources.access(usage);
+        if let Some(first) = self.first_absent_above(name, access) {
+            self.record_absence(first);
+        }
+    }
+
+    fn first_absent_above(&self, name: u32, access: Access) -> Option<u32> {
+        let text = self.names.text(name);
+        text.match_indices('.').find_map(|(end, _)| {
+            let parent = self.names.find(&text[..end])?;
+            (self.requests.get(&(parent, access)) == Some(&Known::Absent)).then_some(parent)
+        })
+    }
+
+    fn record_absence(&mut self, name: u32) {
+        let reader = self.effect_origin();
+        room(Table::EffectLinks, &mut self.effects.absences, 1);
+        self.effects.absences.insert((reader, name));
+    }
+
     pub(super) fn propagate_effect(&mut self) -> bool {
         let Some((module, at)) = self.effects.next_hold() else {
             return false;

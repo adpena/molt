@@ -69,7 +69,7 @@ impl Solver<'_> {
         // The provider answer is shared. Only the latter requires a module.
         let result = self.resolve_import(name, usage);
         if matches!(result, Known::Absent) {
-            self.missing.insert(name);
+            self.absence(name, usage.unwrap_or_else(|| self.import_use()));
         }
         if usage.is_none() && matches!(result, Known::Absent | Known::Excluded) {
             self.search_modules();
@@ -340,6 +340,8 @@ impl Solver<'_> {
             let attribute = self.cell(object, member);
             self.probed.insert(attribute);
         }
+        // The probe forgives the absence of the child, not of its parent.
+        self.absence_above(child, usage);
     }
 
     /// Bind an import statement's result.

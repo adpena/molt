@@ -1565,6 +1565,7 @@ enum Progress<'a> {
 #[serde(untagged)]
 pub(in crate::backend_process) enum Detail {
     Solved(Solved),
+    Sealed(Sealed),
     Emitted(Emitted),
 }
 
@@ -1588,6 +1589,16 @@ impl From<molt_backend::EmitPhases> for Emitted {
             machine_code_seconds: phases.machine_code.as_secs_f64(),
         }
     }
+}
+
+/// The search for the statements that ask for absent modules.
+#[derive(Serialize)]
+pub(in crate::backend_process) struct Sealed {
+    absent_names: usize,
+    absent_sites: usize,
+    /// Reader links followed, each at most once for each name.
+    absent_links: usize,
+    absent_seconds: f64,
 }
 
 /// What one solve counted for its own report.
@@ -1986,7 +1997,16 @@ pub(in crate::backend_process) fn compile_request(
                     Refusal::Unsealed(Unsealed::new(refusal, &mut sources, &starts))
                 });
                 report.seal_us += micros(started.elapsed());
-                report.ended(Stage::Seal, None);
+                let sealed = image.as_ref().ok().map(|image| {
+                    let walk = image.absence_walk();
+                    Detail::Sealed(Sealed {
+                        absent_names: walk.names,
+                        absent_sites: image.absent().len(),
+                        absent_links: walk.links,
+                        absent_seconds: walk.elapsed.as_secs_f64(),
+                    })
+                });
+                report.ended(Stage::Seal, sealed);
                 if !sources.superseded() {
                     break (image, sources.refusals(), text_callers);
                 }
@@ -2009,7 +2029,7 @@ pub(in crate::backend_process) fn compile_request(
             };
             report.reached = Reached::Seal;
             report.modules = image.modules().count();
-            report.absent = image.absent().len();
+            report.absent = image.absent_names().count();
             report.excluded = image.excluded().len();
             report.invalid = image.invalid().len();
             report.open_natives = image.open_natives().to_vec();
