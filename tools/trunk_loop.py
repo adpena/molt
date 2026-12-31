@@ -1977,12 +1977,20 @@ class FarmDemand:
         return cls.from_gates(
             gates,
             [item.get("build_growth_bytes") if item else None for item in measurements],
+            # A record from before this fact asks for one session.
+            sessions=landing.get("sessions", 1),
         )
 
     @classmethod
     def from_gates(
-        cls, gates: Sequence[SelectedGate], sizes: Sequence[int | None] | None = None
+        cls,
+        gates: Sequence[SelectedGate],
+        sizes: Sequence[int | None] | None = None,
+        *,
+        sessions: int = 1,
     ) -> FarmDemand:
+        """``sizes`` are the recorded growths. ``sessions`` is how many pytest
+        sessions run at once."""
         from tools.proof_plan import CargoTargetAccess
         from tools.molt_dev_gates import gate_build_bytes
 
@@ -1990,17 +1998,20 @@ class FarmDemand:
             return cls(CargoTargetAccess.SHARED)
         if sizes is not None and len(gates) != len(sizes):
             raise ValueError("growth observations differ from gate selection")
-        # Each sample is a delta of the entire slot, including concurrent
-        # writers. Charge that filesystem once. Guard closure retires each
-        # private workspace, and nested writes still face live admission.
-        peak = max(
-            (
-                gate_build_bytes(sizes[i] if sizes is not None else None)
-                for i, gate in enumerate(gates)
-                if gate.cargo_target_access is not CargoTargetAccess.NONE
-            ),
-            default=0,
-        )
+        # Guard closure retires each private workspace, so only gates that run
+        # at once add up: a comparison and the pytest sessions beside it
+        # (``shared_batch``). A sample is a delta of the entire slot, so it can
+        # count a peer twice: the sum is a bound. Nested writes still face live
+        # admission.
+        growths = [
+            (gate, gate_build_bytes(sizes[i] if sizes is not None else None))
+            for i, gate in enumerate(gates)
+            if gate.cargo_target_access is not CargoTargetAccess.NONE
+        ]
+        pytest = sorted(size for gate, size in growths if gate.pytest)
+        compared = [size for gate, size in growths if gate.changed_differential]
+        together = max(compared, default=0) + sum(pytest[-sessions:])
+        peak = max([together, *(size for _gate, size in growths)])
         return cls(
             CargoTargetAccess.union([gate.cargo_target_access for gate in gates]),
             build_bytes=peak,

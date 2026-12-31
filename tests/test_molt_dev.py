@@ -7205,6 +7205,7 @@ def test_a_comparison_shares_its_batch_only_with_gates_that_fit_at_full_width(
         _heavy_runtime(molt_dev_gates, tmp_path, gates, lambda *_: None),
         integration=False,
         batch_cpus=7,
+        work={compared: 900.0, light: 2000.0, lighter: 1000.0, long: 9000.0},
     )
 
     def batches(
@@ -7240,12 +7241,23 @@ def test_a_comparison_shares_its_batch_only_with_gates_that_fit_at_full_width(
     # Three jobs, and all seven CPUs at the widest worker.
     assert demand.cpus == 7
     assert 0 <= demand.memory_bytes - (3 * 14 * GIB + 7 * 5 * GIB // 2) < 7
+    # The room that placement keeps for the try holds this batch.
+    budget = host_capacity.HostBudget.observe()
+    alike = [
+        molt_dev_gates._gate_work_demand(gate, tmp_path, 7, starvation_read=True)
+        for gate in gates
+        if gate != long
+    ]
+    kept = molt_dev_gates.widest_batch(alike, 7, budget, demand)
+    assert budget.most_cpus(kept) == 7
+    assert kept.memory_for(7) >= demand.memory_bytes
     # No room for the full width.
     assert alone(batches(48, gates))
     # The long file stays alone, also beside one job and on a large host.
     single = changed_differential_gate(
         ["tests/differential/basic/p0.py"], LandingMode.PRESUBMIT
     )
+    runtime = replace(runtime, work={**runtime.work, single: 100.0})
     for one in (compared, single):
         found = batches(512, [light, one, long])
         assert [batch for batch, _ in found] == [[one, light], [long]]
@@ -7254,26 +7266,165 @@ def test_a_comparison_shares_its_batch_only_with_gates_that_fit_at_full_width(
     assert FarmPurpose.EXEC.batch_cpus(7) is None
     # A failure would cancel its peers, and a replay owns its exact grant.
     assert alone(batches(80, gates, collect=False))
-    runtime = replace(runtime, base_controller="a" * 40)
-    assert alone(batches(80, [compared, replay]))
-    # No session waits for a comparison.
-    first, second = molt_dev_gates._shared_target_order(
-        [
-            molt_dev_gates._local_command(n, gate, "local", repo=tmp_path)
-            for n, gate in enumerate(
-                (
-                    compared,
-                    replace(
-                        light,
-                        toolchains=("python", "cargo"),
-                        cargo_target_access=CargoTargetAccess.SHARED,
-                    ),
-                ),
-                1,
-            )
-        ]
+    joining = runtime
+    # The host's definition states no batch, as on a developer's machine.
+    runtime = replace(joining, batch_cpus=None)
+    assert alone(batches(80, gates))
+    # Five jobs alone take 180 s, and three take 300 s. The light gates must
+    # save more than those 120 s: 840 CPU-seconds at seven CPUs.
+    for seconds, joins in ((839.0, False), (841.0, True)):
+        runtime = replace(joining, work={compared: 900.0, light: seconds})
+        assert alone(batches(80, gates)) is not joins
+    # No record of the comparison.
+    runtime = replace(joining, work={light: 2000.0, lighter: 1000.0})
+    assert alone(batches(80, gates))
+    runtime = replace(
+        joining, base_controller="a" * 40, work={compared: 900.0, replay: 9000.0}
     )
-    assert first.gate == compared and not second.dependencies
+    assert alone(batches(80, [compared, replay]))
+    # A session waits for a comparison only when both write one target.
+    building = replace(
+        light,
+        toolchains=("python", "cargo"),
+        cargo_target_access=CargoTargetAccess.SHARED,
+    )
+    runtime = _heavy_runtime(
+        molt_dev_gates, tmp_path, [compared, building], lambda *_: None
+    )
+    artifacts = tmp_path / "artifacts"
+    owned = replace(
+        runtime,
+        environments={
+            tools: environment.overlay(
+                {
+                    "MOLT_EXT_ROOT": str(artifacts),
+                    "MOLT_RUN_WORKSPACE": str(artifacts / "run"),
+                }
+            )
+            for tools, environment in runtime.environments.items()
+        },
+    )
+    for placed, waits in ((runtime, True), (owned, False)):
+        first, second = molt_dev_gates._shared_target_order(
+            [
+                molt_dev_gates._local_command(n, gate, "local", repo=tmp_path)
+                for n, gate in enumerate((compared, building), 1)
+            ],
+            lambda ordinal, gate: molt_dev_gates.shared_cargo_target(
+                ordinal, gate, placed
+            ),
+        )
+        assert first.gate == compared
+        assert second.dependencies == ((first.id,) if waits else ())
+
+
+def test_a_red_comparison_keeps_the_results_of_the_gates_beside_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each gate of a shared batch gets its own part and its own verdict."""
+    from dataclasses import replace
+
+    from molt import host_capacity
+    from tools import molt_dev_gates
+    from tools.compat import admitted_clock
+    from tools.molt_dev_policy import changed_differential_gate
+
+    shares: dict[str, str | None] = {}
+
+    def run(
+        command: tuple[str, ...],
+        _repo: Path,
+        environment: GateEnvironment,
+        _cancelled: Callable[[], bool],
+        streams: tuple[Path, Path],
+    ) -> molt_dev_gates.GateOutcome:
+        for path in streams:
+            path.open("x").close()
+        env = environment.environment
+        red = "tests/molt_diff.py" in command
+        shares["comparison" if red else "session"] = env.get(
+            host_capacity.SHARED_JOBS_ENV
+        )
+        return _gate_outcome(int(red), "", "")
+
+    compared = changed_differential_gate(
+        [f"tests/differential/basic/p{n}.py" for n in range(9)],
+        LandingMode.PRESUBMIT,
+    )
+    session = SelectedGate(
+        (
+            *("python", "-m", "pytest", "-n", "auto"),
+            *("--molt-worker-memory-gb=2.5", "tests/test_light.py"),
+        ),
+        ("python",),
+        pytest=True,
+    )
+    monkeypatch.setattr(admitted_clock, "starvation_reported", lambda: True)
+    monkeypatch.setattr(host_capacity, "cpu_count", lambda: 12)
+    monkeypatch.delenv(host_capacity.SHARED_JOBS_ENV, raising=False)
+    memory = 3 * (14 << 30) + 7 * (5 << 29)
+    runtime = replace(
+        _heavy_runtime(molt_dev_gates, tmp_path, [compared, session], run),
+        integration=False,
+        host_lease=host_capacity.Lease(7, memory, memory),
+        retry_failures=False,
+    )
+    with pytest.raises(CandidateFailure):
+        molt_dev_gates._run_heavy_gates(
+            [(1, compared), (2, session)],
+            runtime,
+            [],
+            host_limit=lambda: 7,
+            collect=True,
+        )
+    receipt = json.loads((tmp_path / "receipt.heavy.json").read_text(encoding="utf-8"))
+    red, green = receipt["commands"]
+    assert (red["status"], green["status"]) == ("failure", "success")
+    assert red["differential_jobs"] == 3
+    assert shares == {"comparison": "2", "session": None}
+
+
+def test_gate_work_reads_every_batch_of_a_recorded_run(tmp_path: Path) -> None:
+    """A run's own receipt holds its first batch only."""
+    from tools import molt_dev_gates
+    from tools.molt_dev_policy import changed_differential_gate
+
+    def compared(*names: str) -> SelectedGate:
+        return changed_differential_gate(
+            [f"tests/differential/basic/{name}.py" for name in names],
+            LandingMode.PRESUBMIT,
+        )
+
+    session = SelectedGate(
+        ("python", "-m", "pytest", "-n", "auto", "tests/test_light.py"),
+        ("python",),
+        pytest=True,
+    )
+    first, second = tmp_path / "run", tmp_path / "run" / "postsubmit-rest-1"
+    second.mkdir(parents=True)
+    argv = list(molt_dev_gates._local_command(0, session, "", repo=tmp_path).argv)
+    for directory, record in (
+        (first, {"argv": argv, "child_cpu_seconds": 30.0}),
+        (
+            second,
+            {
+                "argv": list(compared("a", "b", "c").argv),
+                "duration_seconds": 60.0,
+                "differential_jobs": 2,
+            },
+        ),
+    ):
+        (directory / "proof.heavy.json").write_text(
+            json.dumps({"commands": [{**record, "status": "success"}]}),
+            encoding="utf-8",
+        )
+    selected = [session, compared("d", "e")]
+    batches = list(tmp_path.glob("*/*/proof.heavy.json"))
+    # Three programs took 120 job-seconds, so two take 80.
+    assert molt_dev_gates.recorded_gate_work(selected, batches, repo=tmp_path) == {
+        session: 30.0,
+        selected[1]: 80.0,
+    }
 
 
 def _heavy_runtime(molt_dev_gates, tmp_path, gates, run_captured_gate):

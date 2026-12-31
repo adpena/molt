@@ -37,6 +37,9 @@
 #                                 "cgroup" is the kernel (Linux, a systemd user
 #                                 manager with the memory controller). Worker
 #                                 preflight refuses a host that differs.
+#   batch_cpus  (int, optional)   The CPUs that one batch of a landing's try
+#                                 takes. Absent: half of the host's CPUs, and
+#                                 no comparison shares its batch.
 #   shell       (str, optional)   "bash" (default), "sh", or "powershell".
 #                                 Picks the remote command shape and
 #                                 path separators.
