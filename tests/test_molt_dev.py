@@ -4875,7 +4875,12 @@ def test_a_gate_that_its_class_can_never_hold_does_not_end_postsubmit(
         observations={narrow: molt_dev_gates.GateObservation(20 * gib, None)},
     )
     refusal = molt_dev_gates.GatesNotRun if postsubmit else molt_dev_gates.GateStopped
-    with pytest.raises(refusal, match=f"needs at least 1 CPUs and {floor} bytes"):
+    held = (14 if postsubmit else 22) * gib
+    sizes = (
+        rf"needs at least (1 CPUs and )?{floor} bytes; "
+        rf"its class holds (\d+ CPUs and )?{held} bytes"
+    )
+    with pytest.raises(refusal, match=sizes):
         molt_dev_gates.run_selected_gates(
             [wide, narrow], runtime, [], keep_going=postsubmit
         )
@@ -14908,13 +14913,15 @@ def test_a_farm_worker_reports_an_unfit_gate_as_unproven(
     from tools import trunk_landing
 
     _, work = origin_and_clone
-    gates = []
-    for name in ("narrow", "wide"):
-        path = f"tests/test_{name}.py"
-        _commit_file(work, path, "def test_check():\n    pass\n", name)
-        gates.append(
-            SelectedGate(("python", "-m", "pytest", "-q", path), (), pytest=True)
-        )
+    path = "tests/test_wide.py"
+    _commit_file(work, path, "def test_check():\n    pass\n", "wide")
+    # Post-submit gives a pytest gate the options of this repository's
+    # conftest, which this checkout lacks. So the gate that runs is a command.
+    size = "--molt-worker-memory-gb=1024"
+    gates = [
+        SelectedGate(_integration_python("raise SystemExit(0)"), ()),
+        SelectedGate(("python", "-m", "pytest", "-q", size, path), (), pytest=True),
+    ]
     commit = _commit_integration_policy(work, [])
     config = _gate_config()
     request = trunk_landing.landing_request(
@@ -14924,7 +14931,6 @@ def test_a_farm_worker_reports_an_unfit_gate_as_unproven(
         config=config,
         keep_going=True,
         purpose=trunk_landing.FarmPurpose.POSTSUBMIT,
-        gate_resources=(None, molt_dev_gates.GateObservation(1 << 40, None)),
     )
     output = tmp_path / "unproven"
     output.mkdir()
@@ -14933,7 +14939,9 @@ def test_a_farm_worker_reports_an_unfit_gate_as_unproven(
     receipt = json.loads((output / "receipt.json").read_bytes())
     assert receipt["status"] == "unproven", receipt
     assert receipt["passed"] == [0]
-    assert [item["gate"] for item in receipt["not_run"]] == [1]
+    assert [(item["gate"], item["floor_bytes"]) for item in receipt["not_run"]] == [
+        (1, 1 << 40)
+    ]
     trunk_landing.admit_result(receipt, request, config=config)
 
 
