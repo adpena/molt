@@ -60,6 +60,7 @@ if TYPE_CHECKING:
     from tools.compat.comparison import Outputs
 
     from tools.compat.admitted_clock import AdmittedClock
+    from tools.compat.image_route import ImageObservation, Toolchain, ToolchainKey
     from tools.memory_guard_core.process_custody import GuardInfrastructureFailure
 
 from molt.llvm_toolchain import (
@@ -113,10 +114,6 @@ _ALLOCATION_FAILURE_LINE = re.compile(
     r")",
     re.IGNORECASE,
 )
-
-
-# Both LLVM targets enter the same pass pipeline with their own document.
-TIR_PIPELINES = {"native": "native", "llvm": "llvm", "wasm": "llvm"}
 
 
 class ReplayScope(StrEnum):
@@ -320,6 +317,7 @@ class BackendResult:
     build_identity: tuple[tuple[str, str], ...] | None = None
 
     tir: TirObservation | None = None
+    image: ImageObservation | None = None
 
     def __post_init__(self) -> None:
         # Preserve the child stream before adapters append build stdout,
@@ -680,15 +678,8 @@ class CompilerFrontend:
 @dataclass(frozen=True, slots=True)
 class TirCorpus:
     exchange: Callable[[bytes, float | None], dict[str, object]]
+    toolchains: Mapping[ToolchainKey, Toolchain]
     policy: ReplayPolicy = ReplayPolicy()
-
-
-@dataclass(frozen=True, slots=True)
-class TirReplay:
-    """Consume the emitted document while the guest output lease is live."""
-
-    document: Path
-    observe: Callable[[BackendResult, str], TirObservation]
 
 
 @dataclass(frozen=True, slots=True)
@@ -706,7 +697,6 @@ class BackendExecutionContext:
     include_modules: tuple[str, ...] = field(default=(), kw_only=True)
     compiler_environment_root: Path | None = None
     reference: tuple[TirCorpus, Outputs] | None = None
-    replay: TirReplay | None = None
     batch_build: (
         Callable[
             [str, str, Path, Path | None, BackendExecutionContext, dict[str, str]],
@@ -722,17 +712,6 @@ class BackendExecutionContext:
             cmd.extend(["--stdlib-profile", self.stdlib_profile])
         for module in self.include_modules:
             cmd.extend(["--include-module", module])
-
-    def observe_guest(self, result: BackendResult, argv0: str) -> BackendResult:
-        if (
-            self.replay is None
-            or result.timed_out
-            or result.infrastructure_failure
-            or result.resource_failure
-            or result.guard_signal
-        ):
-            return result
-        return replace(result, tir=self.replay.observe(result, argv0))
 
     def runtime_grants(self) -> str:
         """Supply the same expanded grants to the runtime and its test image."""
@@ -1019,6 +998,7 @@ def _guarded_run(
     backend: str,
     phase: Literal["build", "run", "first_run"],
     cwd: str | None = None,
+    stdin: bytes | None = None,
 ) -> BackendResult:
     """Run every cross-backend build/artifact under the shared typed guard."""
     from tools import harness_memory_guard
@@ -1037,6 +1017,7 @@ def _guarded_run(
         prefix=prefix,
         cwd=cwd,
         env=env,
+        input=stdin,
         capture_output=True,
         pipe_output=os.name == "posix",
         text=False,
@@ -1129,7 +1110,7 @@ def _with_adapter_scratch(
     *,
     environment: Mapping[str, str],
 ) -> BackendResult:
-    if backend not in {"wasm", "llvm", "jit"}:
+    if backend not in {"wasm", "llvm", "jit", "image"}:
         raise ValueError("unknown adapter scratch namespace")
     npath = test_policy.normalize_repo_relative(file_path)
     environment = dict(environment)
@@ -1261,8 +1242,6 @@ class WasmAdapter:
         self, file_path: str, *, context: BackendExecutionContext, out_dir: Path
     ) -> BackendResult:
         env = _cross_build_env(context)
-        # wasm/run_wasm.js gives WASI this program name even for a custom manifest.
-        argv0 = "molt"
         # Build a linked module so the canonical node shim can run it directly.
         env.setdefault("MOLT_WASM_LINKED", "1")
         if context.batch_build is not None:
@@ -1299,7 +1278,7 @@ class WasmAdapter:
                 detail="wasm build produced no linked module",
                 fallback="wasm build failed",
             )
-            return context.observe_guest(failure, argv0)
+            return failure
         run_env = dict(env)
         manifest = wasm_runtime_manifest_path(linked)
         warnings_path = out_dir / "node-warnings.log"
@@ -1343,7 +1322,6 @@ class WasmAdapter:
                 ),
                 detail="\n".join(part for part in (result.detail, diagnostic) if part),
             )
-        result = context.observe_guest(result, argv0)
         # Preserve every guest byte and Node failure; process warnings remain
         # inspectable diagnostics without becoming the program's stderr oracle.
         if host_warnings:
@@ -1436,8 +1414,8 @@ class LlvmAdapter:
                 detail="llvm build produced no binary",
                 fallback="llvm build failed",
             )
-            return context.observe_guest(failure, str(binary))
-        result = _guarded_run(
+            return failure
+        return _guarded_run(
             [str(binary)],
             prefix="MOLT_COMPAT_LLVM_RUN",
             env=env,
@@ -1446,7 +1424,6 @@ class LlvmAdapter:
             phase="first_run",
             cwd=str(_REPO_ROOT),
         )
-        return context.observe_guest(result, str(binary))
 
 
 # ---------------------------------------------------------------------------

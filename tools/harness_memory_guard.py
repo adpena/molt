@@ -1226,7 +1226,7 @@ def guarded_completed_process(
     cwd: str | Path | None = None,
     logical_cwd: str | Path | None = None,
     env: Mapping[str, str] | None = None,
-    input: str | None = None,
+    input: str | bytes | None = None,
     capture_output: bool = True,
     pipe_output: bool = False,
     stdout_capture_path: str | Path | None = None,
