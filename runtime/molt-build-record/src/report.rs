@@ -91,6 +91,7 @@ impl RecordedCommand {
 pub fn built(
     executable: Option<&Path>,
     rows: Option<&Path>,
+    warnings: Vec<String>,
     toolchain: &impl Serialize,
 ) -> Result<String, String> {
     let output = executable.or(rows).ok_or("the build has no product")?;
@@ -124,7 +125,7 @@ pub fn built(
                 ("toolchain".to_owned(), toolchain),
             ]),
         },
-        metadata: ReportMetadata::from_iter([("warnings".to_owned(), json!([]))]),
+        metadata: ReportMetadata::from_iter([("warnings".to_owned(), json!(warnings))]),
     });
     report.encode().map_err(|error| error.to_string())
 }

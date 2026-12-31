@@ -795,7 +795,8 @@ fn build(
                 .report
                 .then(|| {
                     let (executable, rows) = (output.executable.as_deref(), output.rows.as_deref());
-                    report::built(executable, rows, &toolchain_identity)
+                    let warnings = image.warnings.iter().map(ToString::to_string).collect();
+                    report::built(executable, rows, warnings, &toolchain_identity)
                 })
                 .transpose()
                 .expect("the paths and the identity came from JSON");
@@ -842,6 +843,9 @@ fn compile_image(
     let attempt = compile_request(request, resources, None, runtime, Some(reads))
         .map_err(|error| BuildReply::failed(Stage::Image, error))?;
     let image = Box::new(attempt.report);
+    for warning in &image.warnings {
+        eprintln!("{warning}");
+    }
     match attempt.outcome {
         Ok(()) => Ok(image),
         Err(_) if image.refused() => Err(BuildReply::Refused {

@@ -36,7 +36,7 @@ use molt_codegen_abi::{
     INTRINSIC_MANIFEST_FINGERPRINT, RUNTIME_ROOTS_FINGERPRINT, RuntimeCallable, RuntimeRoot,
 };
 use molt_discovery::catalog_generated::BUILTINS_MODULE_NAME;
-use molt_discovery::closed_world::program::ProgramSource;
+use molt_discovery::closed_world::program::{ExitStatement, ProgramSource, SourceWarningKind};
 use molt_discovery::closed_world::program_texts::TextCaller;
 use molt_discovery::flow::solve::image::{
     Image, ImageRefusal, ImportCause, ImportSites, ProvidersOnly, RootRefusal,
@@ -57,6 +57,7 @@ use molt_ir::ir::registry_catalog::{
 use molt_ir::ir::{BackendIrDocument, OpIR};
 use molt_ir::python_builtin_callables_generated::PYTHON_BUILTIN_CALLABLES;
 use molt_ir::runtime_fn_generated::RuntimeFn;
+use molt_ir::tir::lowering_model::refusals::RefusalKind;
 use serde::{Deserialize, Serialize};
 
 use super::program::{Admission, EntryGap, EntryGapCause, ImageProvider, ImageSearch, ProviderGap};
@@ -1169,7 +1170,63 @@ pub(in crate::backend_process) struct Report {
     /// The calls of `eval` and `exec` that refuse when they run.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     text_misses: Vec<texts::Miss>,
+    /// What CPython warns about when it compiles the sources of the image.
+    pub(in crate::backend_process) warnings: Vec<CompileWarning>,
     refusals: Vec<Refusal>,
+}
+
+/// One warning of the compiler, with the text of the target's CPython.
+#[derive(Serialize)]
+pub(in crate::backend_process) struct CompileWarning {
+    category: WarningCategory,
+    message: String,
+    path: String,
+    line: u32,
+    col: u32,
+    end_line: u32,
+    end_col: u32,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+enum WarningCategory {
+    SyntaxWarning,
+}
+
+/// The first line that CPython prints for it.
+impl std::fmt::Display for CompileWarning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (path, line) = (&self.path, self.line);
+        write!(f, "{path}:{line}: {:?}: {}", self.category, self.message)
+    }
+}
+
+/// The warnings of the target's release, module by module.
+fn compile_warnings(sources: &[Unit<'_>], minor: u8) -> Vec<CompileWarning> {
+    let rows = sources
+        .iter()
+        .flat_map(|unit| unit.source.warnings().iter().map(move |row| (unit, row)));
+    rows.filter_map(|(unit, row)| {
+        let (kind, name) = match row.kind {
+            SourceWarningKind::FinallyExit(exit) => (
+                RefusalKind::FinallyControlFlow,
+                match exit {
+                    ExitStatement::Return => "return",
+                    ExitStatement::Break => "break",
+                    ExitStatement::Continue => "continue",
+                },
+            ),
+        };
+        kind.minors().contains(minor).then(|| CompileWarning {
+            category: WarningCategory::SyntaxWarning,
+            message: kind.message(minor).replace("{}", name),
+            path: unit.filename.to_owned(),
+            line: row.position.line,
+            col: row.position.col,
+            end_line: row.position.end_line,
+            end_col: row.position.end_col,
+        })
+    })
+    .collect()
 }
 
 /// Keep each cause, including embedding roots which have no source operation.
@@ -1786,6 +1843,7 @@ pub(in crate::backend_process) fn compile_request(
                 refusals,
                 &text_callers,
             );
+            report.warnings = compile_warnings(&inputs.sources, request.target_minor);
             report.plan_us = micros(started.elapsed());
             report.ended(Stage::Plan, None);
             let document = prepare(inputs, &target, &mut report, resources, runtime);

@@ -66,6 +66,7 @@ pub struct ProgramSource {
     symbols: Arc<symtable::SymbolTable>,
     target: TargetMinor,
     tree: Tree,
+    warnings: Box<[SourceWarning]>,
     code_metadata: symtable::CodeMetadata,
     scopes: OnceLock<Arc<ScopeTree>>,
     table: OnceLock<ModuleTable>,
@@ -185,11 +186,113 @@ impl DocstringEncodingError {
     }
 }
 
+/// A place in a source that some release of CPython warns about when it
+/// compiles the source. The reader knows the releases and the text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceWarning {
+    pub position: Position,
+    pub kind: SourceWarningKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceWarningKind {
+    /// The statement leaves a `finally` suite.
+    FinallyExit(ExitStatement),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExitStatement {
+    Return,
+    Break,
+    Continue,
+}
+
+/// The context of `Python/ast_preprocess.c`. A new suite replaces all three.
+#[derive(Clone, Copy, Default)]
+struct ExitScope {
+    in_finally: bool,
+    in_function: bool,
+    in_loop: bool,
+}
+
+/// Each statement that leaves a `finally` suite, in source order. Code that
+/// cannot run counts too, and a class body keeps the context around it.
+fn finally_exits(tree: &Tree, id: NodeId, scope: ExitScope, found: &mut Vec<SourceWarning>) {
+    let mut walk = |body: &[NodeId], scope| {
+        for &child in body {
+            finally_exits(tree, child, scope, found);
+        }
+    };
+    let (exit, contained) = match tree.node(id) {
+        Node::Module { body }
+        | Node::ClassDef { body, .. }
+        | Node::With { body, .. }
+        | Node::MatchCase { body, .. }
+        | Node::ExceptHandler { body, .. } => return walk(body, scope),
+        Node::Match { cases, .. } => return walk(cases, scope),
+        Node::FunctionDef { body, .. } => {
+            let in_function = true;
+            return walk(
+                body,
+                ExitScope {
+                    in_function,
+                    ..ExitScope::default()
+                },
+            );
+        }
+        Node::For { body, orelse, .. } | Node::While { body, orelse, .. } => {
+            let in_loop = true;
+            walk(
+                body,
+                ExitScope {
+                    in_loop,
+                    ..ExitScope::default()
+                },
+            );
+            return walk(orelse, scope);
+        }
+        Node::If { body, orelse, .. } => {
+            walk(body, scope);
+            return walk(orelse, scope);
+        }
+        Node::Try {
+            body,
+            handlers,
+            orelse,
+            finalbody,
+            ..
+        } => {
+            for suite in [body, handlers, orelse] {
+                walk(suite, scope);
+            }
+            let in_finally = true;
+            return walk(
+                finalbody,
+                ExitScope {
+                    in_finally,
+                    ..ExitScope::default()
+                },
+            );
+        }
+        Node::Return { .. } => (ExitStatement::Return, scope.in_function),
+        Node::Break => (ExitStatement::Break, scope.in_loop),
+        Node::Continue => (ExitStatement::Continue, scope.in_loop),
+        _ => return,
+    };
+    if scope.in_finally && !contained {
+        found.push(SourceWarning {
+            position: tree.position(id).expect("statement position"),
+            kind: SourceWarningKind::FinallyExit(exit),
+        });
+    }
+}
+
 /// One lowered source, together with its target's symbol table. Declarations
 /// read the original spelling before the source moves into canonical form.
 pub struct ProgramSyntax {
     target: TargetMinor,
     tree: Tree,
+    warnings: Box<[SourceWarning]>,
     symbols: Result<std::sync::Arc<symtable::SymbolTable>, symtable::SymtableError>,
 }
 
@@ -227,10 +330,13 @@ impl ProgramSyntax {
     pub fn parse(text: &str, target: TargetMinor) -> Result<Self, ParseRefusal> {
         let parsed = parse_module(text, target)?;
         let tree = lower::lower_module(parsed.parsed.syntax(), text, parsed.target);
+        let mut warnings = Vec::new();
+        finally_exits(&tree, Tree::ROOT, ExitScope::default(), &mut warnings);
         let symbols = symtable::build(&tree, target);
         Ok(Self {
             target,
             tree,
+            warnings: warnings.into(),
             symbols,
         })
     }
@@ -583,12 +689,14 @@ impl CanonicalProgramSyntax {
         let ProgramSyntax {
             target,
             tree,
+            warnings,
             symbols,
         } = self.0;
         match symbols {
             Ok(symbols) => Ok(ProgramSource {
                 target,
                 tree,
+                warnings,
                 code_metadata: symbols.code_metadata(),
                 symbols,
                 scopes: OnceLock::new(),
@@ -626,6 +734,11 @@ impl ProgramSource {
             }
             text_sites(&self.tree)
         })
+    }
+
+    /// What the source, as it was written, makes the compiler warn about.
+    pub fn warnings(&self) -> &[SourceWarning] {
+        &self.warnings
     }
 
     pub fn tree(&self) -> &Tree {
@@ -2055,6 +2168,62 @@ mod tests {
     use crate::closed_world::transfer::CodeRebinding;
 
     const ENTRY: ModuleId = ModuleId(0);
+
+    /// The rows are those of CPython 3.15.2 for this text. A suite inside the
+    /// `finally` can contain the exit, and a nested class or `try` cannot.
+    #[test]
+    fn an_exit_from_a_finally_suite_is_a_warning_of_the_source() {
+        let text = r#"def f(items):
+    try:
+        return 1
+    finally:
+        for item in items:
+            break
+        else:
+            return 2
+        class Inner:
+            def g(self):
+                return 3
+            for item in items:
+                try:
+                    continue
+                finally:
+                    continue
+        try:
+            return 4
+        finally:
+            while items:
+                return 5
+        return 6
+    return 7
+for item in ():
+    try:
+        break
+    except OSError:
+        continue
+    finally:
+        with item:
+            if item:
+                break
+"#;
+        let source = ProgramSource::parse(text, TargetMinor::Py315).unwrap();
+        let found: Vec<_> = source
+            .warnings()
+            .iter()
+            .map(|row| (row.position.line, row.kind))
+            .collect();
+        let exit = SourceWarningKind::FinallyExit;
+        assert_eq!(
+            found,
+            [
+                (8, exit(ExitStatement::Return)),
+                (16, exit(ExitStatement::Continue)),
+                (18, exit(ExitStatement::Return)),
+                (22, exit(ExitStatement::Return)),
+                (32, exit(ExitStatement::Break)),
+            ]
+        );
+    }
 
     #[test]
     fn named_declarations_share_syntax_authority_without_constructing_graphs() {
