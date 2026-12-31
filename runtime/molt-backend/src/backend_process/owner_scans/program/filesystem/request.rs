@@ -53,19 +53,14 @@ impl OwnerSession {
         &mut self,
         request: &wire::ProgramRevisionRequest,
         bind: impl FnOnce(&mut dyn ImageSearch, &[String]) -> Result<T, String>,
-    ) -> Result<T, String> {
+    ) -> Result<Admission<T>, String> {
         let input = request
             .filesystem
             .as_ref()
             .ok_or("an image needs filesystem inputs")?;
         let target =
             TargetMinor::from_minor(request.target_minor).ok_or("unsupported discovery target")?;
-        match self.admit_filesystem(request, input, target, Consume::Image(Box::new(bind)))? {
-            Admission::Held(image) => Ok(image),
-            Admission::Providers(_) => Err("an image requires a source entry".into()),
-            Admission::Rejected(row) => Err(format!("rejected image entry: {row:?}")),
-            Admission::NeedsAssessment(rows) => Err(format!("unassessed image sources: {rows:?}")),
-        }
+        self.admit_filesystem(request, input, target, Consume::Image(Box::new(bind)))
     }
 
     pub(super) fn prepare_filesystem<T>(

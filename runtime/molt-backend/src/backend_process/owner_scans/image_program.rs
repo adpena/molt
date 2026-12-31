@@ -47,7 +47,7 @@ use molt_ir::ir::{BackendIrDocument, OpIR, SimpleIR};
 use molt_ir::python_builtin_callables_generated::PYTHON_BUILTIN_CALLABLES;
 use serde::{Deserialize, Serialize};
 
-use super::program::{ImageProvider, ImageSearch};
+use super::program::{Admission, ImageProvider, ImageSearch};
 use super::source_bodies::lowering_sites;
 use super::{
     OwnerSession,
@@ -102,6 +102,10 @@ enum Refusal {
     UnlistableImport(Unlistable),
     /// The entry is no module of the image, or it has no body.
     Entry(String),
+    /// The first file is no program: its syntax, or a construct with no code.
+    EntrySource(Box<wire::ProgramRefusedSource>),
+    /// The parser rejects these sources, and no diagnosis of them is known.
+    Undiagnosed(Vec<wire::ProgramUndiagnosedSource>),
     /// The program imports its first file by the name of the search. CPython
     /// runs that body again as a second module; no row here is that module.
     EntryImported(String),
@@ -1225,6 +1229,14 @@ pub(in crate::backend_process) fn compile_request(
             }))
         })
         .map_err(io::Error::other)?;
+    let outcome = match outcome {
+        Admission::Held(outcome) => outcome,
+        Admission::Rejected(source) => Err(report.reject(vec![Refusal::EntrySource(source)])),
+        Admission::NeedsAssessment(sources) => {
+            Err(report.reject(vec![Refusal::Undiagnosed(sources)]))
+        }
+        Admission::Providers(_) => return Err(invalid("an image requires a source entry")),
+    };
     Ok(Attempt { report, outcome })
 }
 
