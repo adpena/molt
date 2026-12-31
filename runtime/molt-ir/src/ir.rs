@@ -407,7 +407,7 @@ pub(crate) fn validate_module_registry(
     Ok(())
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ModuleSlotUse {
     index: usize,
     kind: crate::OpKind,
@@ -1258,7 +1258,7 @@ fn validate_parameter_custody(func: &FunctionIR) -> Result<(), String> {
 /// leading closure parameter itself. A runtime entry in the boxed runtime ABI
 /// never adopts. A proven guarded call enters the same machine entry with
 /// the captured callable removed. A speculative call binds at runtime.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct CrossFunctionUse<'a> {
     index: usize,
     kind: crate::OpKind,

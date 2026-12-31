@@ -25,10 +25,10 @@ use crate::{FunctionIR, OpIR, OpKind};
 use molt_python_identity::{PythonIdentity, builtin_identity};
 
 /// A global load of a builtin function's name in one body.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct BuiltinLoad {
     pub(super) index: usize,
-    identity: PythonIdentity,
+    pub(super) identity: PythonIdentity,
 }
 
 impl BuiltinLoad {

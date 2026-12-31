@@ -42,6 +42,7 @@ mod app_callable;
 mod builtin_loads;
 pub use builtin_loads::BuiltinLoadProof;
 mod facts;
+pub mod library;
 mod link;
 pub use app_callable::{
     AppCallableKind, AppCallableManifest, AppCallableRequirements, FunctionCallableFacts,
