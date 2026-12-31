@@ -291,6 +291,9 @@ _FRONTEND_COMPILER_INPUTS: Mapping[str, _FrontendInputRole] = MappingProxyType(
         "host_python.py": _BUILD,
         "process_spawn.py": _BUILD,
         "source_root.py": _BUILD,
+        # The registry wraps the program's source digests as a link input.
+        # No frontend record holds that object.
+        "wasm_artifact.py": _BUILD,
     }
 )
 del _P, _BUILD
