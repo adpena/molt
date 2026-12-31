@@ -8,6 +8,7 @@
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 
+use molt_build_record::writer::path_text;
 use serde::de::value::{Error as NameError, StrDeserializer};
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
@@ -32,6 +33,7 @@ pub(super) struct Settings<'a> {
 
 #[derive(Serialize)]
 pub(super) struct ConfigRefusal {
+    #[serde(serialize_with = "path_text")]
     file: PathBuf,
     key: Option<String>,
     cause: ConfigCause,

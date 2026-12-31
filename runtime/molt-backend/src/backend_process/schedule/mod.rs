@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use molt_build_record::report;
-use molt_build_record::writer::{Product, Reads, RecordName, generation};
+use molt_build_record::writer::{Product, Reads, RecordName, Unrecorded, generation, path_text};
 use molt_ir::backend_environment::BackendEnv;
 use molt_ir::content_digest::{CompilationCacheKey, bytes_to_lower_hex};
 use molt_ir::runtime_fn_generated::RuntimeFn;
@@ -372,6 +372,9 @@ enum BuildReply {
         /// The line that the caller prints, if the request asked for it.
         #[serde(skip_serializing_if = "Option::is_none")]
         report: Option<String>,
+        /// If the request named one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        record: Option<RecordResult>,
     },
     Refused {
         refusals: Vec<BuildRefusal>,
@@ -382,6 +385,14 @@ enum BuildReply {
         error: String,
         image: Option<Box<ImageReport>>,
     },
+}
+
+/// If the launcher can answer the next equal request.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum RecordResult {
+    Written,
+    NotWritten(Unrecorded),
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -400,19 +411,20 @@ enum Stage {
 #[serde(tag = "kind", content = "detail", rename_all = "snake_case")]
 enum BuildRefusal {
     Unwired(Source),
-    MissingRoot(PathBuf),
+    MissingRoot(#[serde(serialize_with = "path_text")] PathBuf),
     /// Each path of a request is absolute.
     RelativePath(PathBuf),
     /// The host does not let this build read the path.
     Unreadable {
+        #[serde(serialize_with = "path_text")]
         path: PathBuf,
         error: String,
     },
     /// The stages after this one name each path as text, and this is none.
-    NotText(PathBuf),
+    NotText(#[serde(serialize_with = "path_text")] PathBuf),
     /// A file of an environment that is not UTF-8, or the archive that a
     /// `.pth` file names.
-    PathEntry(PathBuf),
+    PathEntry(#[serde(serialize_with = "path_text")] PathBuf),
     /// No file of this build can be at the path that the request names.
     Output {
         path: PathBuf,
@@ -671,18 +683,20 @@ fn build(
                 })
                 .transpose()
                 .expect("the paths and the identity came from JSON");
-            if let Some(record) = &request.record {
+            let record = request.record.as_ref().map(|record| {
                 for receipt in [Some(&toolchain), provided.as_ref()].into_iter().flatten() {
                     reads.file(receipt.capture.as_ref().expect("a receipt was read"));
                     reads.step(receipt.record.clone());
                 }
                 // The program is complete, so its build did not fail.
-                if let Err(cause) =
-                    write_record(record, &request.cwd, reads, &products, report.clone())
-                {
-                    eprintln!("Build record not written: {cause}");
+                match write_record(record, &request.cwd, reads, &products, report.clone()) {
+                    Ok(()) => RecordResult::Written,
+                    Err(cause) => {
+                        eprintln!("Build record not written: {cause}");
+                        RecordResult::NotWritten(cause)
+                    }
                 }
-            }
+            });
             Ok(BuildReply::Built {
                 link_fingerprint_sha256: image
                     .object
@@ -691,6 +705,7 @@ fn build(
                 image,
                 toolchain: toolchain_identity,
                 report,
+                record,
             })
         }
         Err(error) => Err(BuildReply::Failed {
@@ -731,7 +746,7 @@ fn write_record(
     reads: Reads,
     products: &[Product],
     report: Option<String>,
-) -> Result<(), String> {
+) -> Result<(), Unrecorded> {
     let bytes = reads.encode(&record.key, cwd, products, report)?;
     let publish = || {
         let shard = record.record_path.parent();
@@ -742,7 +757,9 @@ fn write_record(
         file.persist(&record.record_path)
             .map_err(|error| error.error)
     };
-    publish().map(drop).map_err(|error| error.to_string())
+    publish()
+        .map(drop)
+        .map_err(|error: io::Error| Unrecorded::Write(error.to_string()))
 }
 
 impl Toolchain {
