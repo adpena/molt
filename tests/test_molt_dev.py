@@ -11150,13 +11150,15 @@ def test_exact_base_cache_replays_only_closed_observations(
 ) -> None:
     from dataclasses import replace
     from tools import landing_verdicts, molt_dev_gates as gates
-    from tools.molt_dev_policy import red_test_gates
+    from tools.molt_dev_policy import PytestGrant, red_test_gates
 
+    grant = PytestGrant(2, 2 << 30)
     node = "tests/test_example.py::test_value"
     (gate,) = landing_verdicts._base_parts(
         *red_test_gates([node], GateConfig.load(REPO_ROOT / "tools/proof_plan.toml")),
         tmp_path,
         1,
+        grant=grant,
     )
     assert gate.collection_command
     from tools import trunk_landing
@@ -11206,6 +11208,8 @@ def test_exact_base_cache_replays_only_closed_observations(
             source,
             _gate_outcome(int(failed), "", "", descendants_closed=closed),
             classified,
+            pytest_workers=grant.workers,
+            memory_bytes=grant.memory_bytes,
         )
 
     observe(False)
@@ -11234,22 +11238,60 @@ def test_exact_base_cache_replays_only_closed_observations(
     )
     slot = gates._base_observation(gate, 1, runtime)
     assert slot is not None
-    # What a candidate settled is no part of the run, so it shares the slot.
-    assert (
-        gates._base_observation(replace(gate, settled=(node,)), 1, runtime).path
-        == slot.path
-    )
+    # A part never answers for the whole gate, for another part, or the
+    # reverse: a whole record here, and a part's record after it.
+    other = node + "_other"
+    lists = ((other,), tuple(sorted((node, other))))
+    carried = replace(gate, settled=lists[0], known=lists[1])
+    ran = gates.OpenNodes((node,), (other,))
+
+    def partial(selection: gates.OpenNodes) -> gates.GateRuntime:
+        return replace(
+            runtime, open_nodes={(gate.collection_command, *lists): selection}
+        )
+
+    # A session of one worker has a fixed order, and an open test can need an
+    # earlier one: it runs whole.
+    serial = replace(carried, pytest_grant=PytestGrant(1, 1 << 30))
+    assert gates._open_nodes(serial, partial(ran)) is None
+    assert not gates._reuse_result(2, carried, None, partial(ran), [], target)
+    runtime, whole = partial(ran), runtime
+    gate, whole_gate = carried, gate
+    observe(True)
+    assert not gates._reuse_result(2, whole_gate, None, whole, [], target)
+    for selection in (
+        gates.OpenNodes((other,), (node,)),
+        gates.OpenNodes((node, other), ()),
+        # The same run, but it would not report ``other``: a pass of it could
+        # then read as a gain.
+        gates.OpenNodes((node,), ()),
+    ):
+        changed = replace(
+            whole,
+            open_nodes={(gate.collection_command, *lists): selection},
+        )
+        assert not gates._reuse_result(2, gate, None, changed, [], target)
+    part = tmp_path / "part"
+    assert gates._reuse_result(2, gate, None, runtime, [], part)
+    # It reports what it did not run, so a candidate pass of it is no gain.
+    (unit,) = landing_verdicts.recorded_units(part, "0" * 40)
+    assert unit.skipped_tests == {other}
+    runtime, gate = whole, whole_gate
+    observe(True)
     slot.path.with_suffix(".junit.xml").write_bytes(complete[:-20])
     assert not gates._reuse_result(3, gate, None, runtime, [], target)
-    # Only a base whose collection found no test it could still pass, and
-    # exactly the nodes its candidate reported, closes without a run. It
+    # Only a base whose collection left no open node closes without a run. It
     # records no failure and no pass, and stores nothing.
     closed = tmp_path / "closed"
     skipped = node + "_skipped"
     carried = replace(gate, settled=(node,), known=(node, skipped))
     answered = replace(
         runtime,
-        settled_bases={(gate.collection_command, (node,), (node, skipped))},
+        open_nodes={
+            (gate.collection_command, (node,), (node, skipped)): gates.OpenNodes(
+                (), (node, skipped)
+            )
+        },
         passed=[],
         failed=[],
     )

@@ -620,12 +620,11 @@ class GateRuntime:
     observation_commit: str | None = None
     base_controller: str | None = None
     inventories: dict[tuple[str, ...], str] = field(default_factory=dict)
-    # The base replays with nothing left to observe, as (collection command,
-    # settled nodes, reported nodes): that candidate passed every test this
-    # base could pass, and this base collected exactly what it reported.
-    settled_bases: set[tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]] = (
-        field(default_factory=set)
-    )
+    # What each base collection left to observe, by (collection command,
+    # settled nodes, reported nodes). A replay with no entry runs whole.
+    open_nodes: dict[
+        tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]], OpenNodes
+    ] = field(default_factory=dict)
     cancelled: Callable[[], bool] = lambda: False
     # The owner's reason; required of every runtime that can be cancelled.
     cancel_reason: CancelReason | None = None
@@ -910,7 +909,21 @@ def _pytest_report_command(
     import shlex
 
     argv = tuple(shlex.split(command)) if isinstance(command, str) else command
-    if gate.collection_command in runtime.inventories:
+    if (selection := _open_nodes(gate, runtime)) is not None:
+        # The stride is already taken. pytest reads the last value of an
+        # option, and the digest names exactly the nodes that run.
+        from molt.file_publication import atomic_write_bytes
+
+        listed = json.dumps(selection.nodes).encode()
+        log_dir.mkdir(parents=True, exist_ok=True)
+        nodes = log_dir / f"gate-{ordinal:03d}.nodes.json"
+        atomic_write_bytes(nodes, listed)
+        extra += (
+            f"--molt-run-nodes={nodes}",
+            "--molt-replay-part=0/1",
+            "--molt-replay-digest=" + hashlib.sha256(listed).hexdigest(),
+        )
+    elif gate.collection_command in runtime.inventories:
         extra += (
             "--molt-replay-digest=" + runtime.inventories[gate.collection_command],
         )
@@ -1721,6 +1734,7 @@ def _observe_attempt(
     from tools.landing_verdicts import record_unit
     from tools.molt_dev_policy import PytestGrant
 
+    selection = _open_nodes(gate, runtime)
     record_unit(
         gate,
         ordinal,
@@ -1736,6 +1750,7 @@ def _observe_attempt(
         passed=verdict is GateVerdict.PASSED,
         returncode=outcome.returncode,
         pytest=gate_runs_pytest(gate, repo=runtime.repo),
+        settled=() if selection is None else selection.settled,
     )
     if slot := _base_observation(gate, ordinal, runtime):
         path = directory / f"gate-{ordinal:03d}.failure-units.json"
@@ -1936,10 +1951,12 @@ def _run_selected_phases(
         if not re.fullmatch("[0-9a-f]{64}", digest):
             raise DriverError("incomplete base collection")
         runtime.inventories[command] = digest
-        if gate.settled and _collection_closes(
-            gate, json.loads(still_open.read_text(encoding="utf-8"))
+        if gate.settled and (
+            selection := OpenNodes.read(
+                gate, json.loads(still_open.read_text(encoding="utf-8"))
+            )
         ):
-            runtime.settled_bases.add((command, gate.settled, gate.known))
+            runtime.open_nodes[command, gate.settled, gate.known] = selection
     if collections:
         _check_cancellation(runtime)
         workers = min(len(collections), host_limit())
@@ -3214,28 +3231,76 @@ def _base_observation(
     )
     if gate_runs_pytest(gate, repo=runtime.repo) and digest is None:
         return None
+    selection = _open_nodes(gate, runtime)
     return BaseObservation.bind(
         runtime.result_cache,
         base=runtime.observation_commit,
         controller=runtime.base_controller,
         cell=execution_cell(gate),
-        # One slot per stride: what a candidate settled is no part of the run.
+        # One slot per stride. The key names the nodes that ran and the rest.
         gate=replace(gate, settled=(), known=()).record(),
         toolchains=runtime.toolchains,
         inventory=digest,
+        part=None if selection is None else (selection.nodes, selection.settled),
     )
 
 
-def _collection_closes(gate: SelectedGate, answer: Mapping[str, object]) -> bool:
-    """Whether a base collection leaves its replay nothing to observe.
+@dataclass(frozen=True, slots=True)
+class OpenNodes:
+    """What one base collection left for its replays to observe."""
 
-    ``answer`` is what ``--molt-replay-open`` wrote. The base could still
-    pass none of its nodes, and it collected exactly the nodes the candidate
-    reported. A collection that is not that report proves nothing: a probe
-    of the host can skip a module, or pick a parametrization, in one process
-    and not in the next.
+    # Sorted: each replay part strides them.
+    nodes: tuple[str, ...]
+    # Every other collected node, sorted: the candidate passed it, or a mark
+    # stops it here. No partial replay runs one.
+    settled: tuple[str, ...]
+
+    @classmethod
+    def read(
+        cls, gate: SelectedGate, answer: Mapping[str, Sequence[str]]
+    ) -> OpenNodes | None:
+        """``None`` when ``gate`` must run whole.
+
+        ``answer`` is what ``--molt-replay-open`` wrote. A node the candidate
+        reported and this base did not collect can hide behind a probe of the
+        host. It is no lost pass only if the candidate passed it.
+        """
+        collected = set(answer["collected"])
+        if not set(gate.known) - collected <= set(gate.settled):
+            return None
+        still_open = set(answer["open"])
+        return cls(tuple(sorted(still_open)), tuple(sorted(collected - still_open)))
+
+    def part(self, gate: SelectedGate) -> OpenNodes | None:
+        """The open nodes of this gate's stride (``landing_verdicts._base_parts``).
+
+        ``None`` when the stride must run whole: it is the only one, and its
+        session has one worker. Such a session runs its tests in a fixed
+        order, and an open test can need an earlier one. A gate without a
+        grant ran where nothing bound its workers, so it may be serial too.
+        """
+        (stride,) = (
+            arg.partition("=")[2]
+            for arg in gate.argv
+            if arg.startswith("--molt-replay-part=")
+        )
+        index, count = map(int, stride.split("/"))
+        grant = gate.pytest_grant
+        if self.nodes and count == 1 and (grant is None or grant.workers <= 1):
+            return None
+        return replace(self, nodes=self.nodes[index::count])
+
+
+def _open_nodes(gate: SelectedGate, runtime: GateRuntime) -> OpenNodes | None:
+    """The nodes this base replay runs, or ``None`` for a whole gate.
+
+    The collection answered for one settled list and one report. A replay
+    that carries other lists, or none, has no answer and runs whole.
     """
-    return not answer["open"] and tuple(answer["collected"]) == gate.known
+    if not gate.settled or gate.collection_command is None:
+        return None
+    found = runtime.open_nodes.get((gate.collection_command, gate.settled, gate.known))
+    return None if found is None else found.part(gate)
 
 
 def _settled_base(
@@ -3245,27 +3310,21 @@ def _settled_base(
     gate_seconds: list[tuple[float, str]],
     log_dir: Path,
 ) -> bool:
-    """Close a base replay whose collection found no test it could still pass.
+    """Close a base replay that has no open node.
 
-    Its candidate passed every test this base can pass
-    (``landing_verdicts.settled_nodes``), and the base collected exactly the
-    nodes that candidate reported, so no result of the replay can change the
-    verdict. It records every collected node as not run and stores nothing:
-    there is no run to reuse.
+    No result of it can change the verdict (``landing_verdicts.settled_nodes``).
+    It records its settled nodes as not run and stores nothing: there is no
+    run to reuse.
     """
-    # The collection answered for one settled list and one report. A replay
-    # that carries other lists, or none, has no answer and runs.
-    if (
-        not gate.settled
-        or (gate.collection_command, gate.settled, gate.known)
-        not in runtime.settled_bases
-        or runtime.observation_commit is None
-    ):
+    selection = _open_nodes(gate, runtime)
+    if selection is None or selection.nodes or runtime.observation_commit is None:
         return False
     from tools.landing_verdicts import record_settled
 
     log_dir.mkdir(parents=True, exist_ok=True)
-    record_settled(gate, log_dir, ordinal, runtime.observation_commit)
+    record_settled(
+        gate, log_dir, ordinal, runtime.observation_commit, selection.settled
+    )
     shown = display(gate.command)
     stdout = log_dir / f"gate-{ordinal:03d}.stdout.log"
     stdout.write_text(
