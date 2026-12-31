@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Sequence
 from pathlib import Path
 
 from molt._python_release_generated import (
@@ -113,12 +114,23 @@ def _sdk(python_version: str, target: NativeTargetSpec) -> dict[str, object]:
 
 def write_build_toolchain(
     *,
-    output: Path,
+    outputs: Sequence[Path],
     stdlib_profile: RuntimeStdlibProfile,
     python_version: str,
-    capabilities: str | None,
+    capabilities: Sequence[str] | None,
 ) -> int:
-    """Write the receipt at ``output``; the files it names lie beside it."""
+    """Write one receipt for each capability set, at the output in its place.
+
+    The capabilities change only the C main stub, so every receipt has the same
+    compiler, SDK and runtime. The files that a receipt names lie beside it.
+    """
+    if capabilities is not None and len(capabilities) != len(outputs):
+        return fail(
+            f"{len(outputs)} outputs need as many capability sets, not "
+            f"{len(capabilities)}",
+            False,
+            command=_COMMAND,
+        )
     molt_root = compiler_source_root()
     target, codegen_backend, error = _select_codegen_backend(
         "native", "auto", build_profile="dev"
@@ -130,7 +142,9 @@ def write_build_toolchain(
     if error is not None:
         return fail(error, False, command=_COMMAND)
     try:
-        policy = _capability_policy(capabilities)
+        policies = [
+            _capability_policy(entry) for entry in capabilities or [None] * len(outputs)
+        ]
         spec = native_target_spec(target)
         sdk = _sdk(python_version, spec)
         rust_cpu, _warning = resolve_rust_cpu_policy(target, os.environ)
@@ -175,62 +189,62 @@ def write_build_toolchain(
     binding = state.native_runtime_codegen_binding
     assert binding is not None
 
-    output = output.resolve()
-    output.parent.mkdir(parents=True, exist_ok=True)
-    stub = output.with_name(output.name + ".main.c")
-    program = output.with_name(output.name + ".program")
-    program_object = output.with_name(output.name + ".program.o")
-    atomic_write_bytes(
-        stub, _render_native_main_stub(resolved_capability_policy=policy).encode()
-    )
-    try:
-        plan = _build_native_link_plan(
-            output_obj=program_object,
-            output_kind=NativeArtifactKind.OBJECT,
-            stub_path=stub,
-            runtime_lib=binding.runtime_lib,
-            output_binary=program,
-            target=spec,
-            sysroot_path=None,
-            profile="dev",
-            runtime_build_identity=binding.build_identity,
-            runtime_codegen_binding=binding,
-        )
-    except (OSError, RuntimeError, ValueError) as exc:
-        return fail(str(exc), False, command=_COMMAND)
-    command = [str(part) for part in plan.command]
-    for sidecar in plan.sidecars:
-        # The planned names are fixed, and two receipts can share a directory.
-        path = output.with_name(f"{output.name}.{sidecar.role}")
-        atomic_write_bytes(path, sidecar.content)
-        command[sidecar.command_index] = f"{sidecar.operand_prefix}{path}"
-    for place in (program_object, program):
-        if str(place) not in command:
-            return fail(
-                f"the link command does not name {place}", False, command=_COMMAND
-            )
-
     version = CPYTHON_RELEASES[_parse_target_python_version(python_version).short]
-    receipt = {
-        "compiler": str(compiler.binary),
-        "stdlib_profile": stdlib_profile,
-        "python": {
-            "minor": version[1],
-            "micro": version[2],
-            "release": version[3],
-            "serial": version[4],
-            "sys_platform": _target_sys_platform(target),
-        },
-        "sdk": sdk,
-        "runtime_callables": {
-            "path": str(binding.callable_symbols.path),
-            "sha256": binding.callable_symbols.sha256,
-        },
-        "link": {
-            "command": command,
-            "object": str(program_object),
-            "executable": str(program),
-        },
-    }
-    atomic_write_bytes(output, json.dumps(receipt).encode())
+    for output, policy in zip(outputs, policies, strict=True):
+        output = output.resolve()
+        output.parent.mkdir(parents=True, exist_ok=True)
+        stub = output.with_name(output.name + ".main.c")
+        program = output.with_name(output.name + ".program")
+        program_object = output.with_name(output.name + ".program.o")
+        atomic_write_bytes(
+            stub, _render_native_main_stub(resolved_capability_policy=policy).encode()
+        )
+        try:
+            plan = _build_native_link_plan(
+                output_obj=program_object,
+                output_kind=NativeArtifactKind.OBJECT,
+                stub_path=stub,
+                runtime_lib=binding.runtime_lib,
+                output_binary=program,
+                target=spec,
+                sysroot_path=None,
+                profile="dev",
+                runtime_build_identity=binding.build_identity,
+                runtime_codegen_binding=binding,
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            return fail(str(exc), False, command=_COMMAND)
+        command = [str(part) for part in plan.command]
+        for sidecar in plan.sidecars:
+            # The planned names are fixed, and two receipts can share a directory.
+            path = output.with_name(f"{output.name}.{sidecar.role}")
+            atomic_write_bytes(path, sidecar.content)
+            command[sidecar.command_index] = f"{sidecar.operand_prefix}{path}"
+        for place in (program_object, program):
+            if str(place) not in command:
+                return fail(
+                    f"the link command does not name {place}", False, command=_COMMAND
+                )
+        receipt = {
+            "compiler": str(compiler.binary),
+            "stdlib_profile": stdlib_profile,
+            "python": {
+                "minor": version[1],
+                "micro": version[2],
+                "release": version[3],
+                "serial": version[4],
+                "sys_platform": _target_sys_platform(target),
+            },
+            "sdk": sdk,
+            "runtime_callables": {
+                "path": str(binding.callable_symbols.path),
+                "sha256": binding.callable_symbols.sha256,
+            },
+            "link": {
+                "command": command,
+                "object": str(program_object),
+                "executable": str(program),
+            },
+        }
+        atomic_write_bytes(output, json.dumps(receipt).encode())
     return 0
