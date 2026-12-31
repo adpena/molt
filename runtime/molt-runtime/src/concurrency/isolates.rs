@@ -2077,6 +2077,14 @@ mod bootstrap_failure_tests {
     #[test]
     fn isolate_object_and_type_metadata_use_runtime_declarations() {
         let _transaction = crate::test_support::RuntimeTestTransaction::new();
+        use crate::object::ops_hash::hash_string_bytes;
+        const KEY: &[u8] = b"shared image key";
+        let (seed, hash) = crate::with_gil_entry_nopanic!(py, {
+            (
+                Arc::clone(&runtime_state(py).hash_secret),
+                hash_string_bytes(py, KEY),
+            )
+        });
         let handle = Arc::new(MoltThreadHandle::new());
         let worker_handle = Arc::clone(&handle);
         let lifetime = RuntimeLifetimeLease::try_acquire().expect("live process for isolate");
@@ -2087,6 +2095,10 @@ mod bootstrap_failure_tests {
                 |_py| MoltObject::none().bits(),
                 || {
                     crate::with_gil_entry_nopanic!(py, {
+                        // With a fixed PYTHONHASHSEED even two independent seeds
+                        // compare equal. Check both ownership and the hash reader.
+                        assert!(Arc::ptr_eq(&seed, &runtime_state(py).hash_secret));
+                        assert_eq!(hash_string_bytes(py, KEY), hash);
                         let roots = builtin_classes(py);
                         assert!(!crate::state::runtime_state::owns_process_cpython_state(
                             runtime_state(py)
