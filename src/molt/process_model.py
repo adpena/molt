@@ -741,6 +741,11 @@ def _linux_proc_stat_row(
     Darwin's samplers drop ``SZOMB`` rows: it is no live member of any tree.
     ``admit_exited`` keeps that row for a caller that owns the unreaped child
     (``unreaped_child_started_at_ns``).
+
+    The resident set belongs to an address space, not to a process. A child
+    that runs in its parent's memory until ``exec`` reads the parent's whole
+    resident set, so its row says 0 and a sum over processes counts each
+    address space once.
     """
 
     if pid <= 0 or (
@@ -772,7 +777,56 @@ def _linux_proc_stat_row(
         start_ticks * 1_000_000_000 // ticks_per_second,
         command,
     )
+    if int(tail[6]) & _LINUX_PF_FORKNOEXEC and proc_root == Path("/proc"):
+        sharing = _linux_memory_sharing(pid, ppid)
+        if sharing is _MemorySharing.SHARED:
+            rss_pages = 0
+        elif sharing is _MemorySharing.SEPARATE:
+            # The row above may predate an ``exec`` that the kernel's answer
+            # follows: read the resident set that the process has now.
+            fresh = _linux_stat_fields(pid)
+            if fresh is None or len(fresh) < 22 or int(fresh[19]) != start_ticks:
+                return None
+            rss_pages = int(fresh[21])
     return identity, max(0, rss_pages) * _LINUX_PAGE_KB
+
+
+# <linux/sched.h>: the process was forked and has not called ``exec``.
+_LINUX_PF_FORKNOEXEC = 0x40
+# <linux/kcmp.h>: compare the address spaces of two processes.
+_LINUX_KCMP_VM = 1
+
+
+class _MemorySharing(StrEnum):
+    """The kernel's answer on whether two processes run in one address space."""
+
+    SHARED = "shared"
+    SEPARATE = "separate"
+    # No answer: the process ended, or this host or kernel has no ``kcmp``.
+    # The caller counts the process's own row.
+    UNKNOWN = "unknown"
+
+
+@typed_cache(maxsize=None)
+def _linux_kcmp() -> Callable[[int, int], int] | None:
+    """``kcmp(pid, other, KCMP_VM)``, or None where its number is not known."""
+    import ctypes
+
+    number = {"aarch64": 272, "x86_64": 312}.get(os.uname().machine)
+    if number is None or not sys.platform.startswith("linux"):
+        return None
+    syscall = ctypes.CDLL(None).syscall
+    syscall.restype = ctypes.c_long
+    syscall.argtypes = [ctypes.c_long] * 6
+    return lambda pid, other: syscall(number, pid, other, _LINUX_KCMP_VM, 0, 0)
+
+
+def _linux_memory_sharing(pid: int, parent: int) -> _MemorySharing:
+    kcmp = _linux_kcmp()
+    order = -1 if kcmp is None else kcmp(pid, parent)
+    if order < 0:
+        return _MemorySharing.UNKNOWN
+    return _MemorySharing.SEPARATE if order else _MemorySharing.SHARED
 
 
 _LINUX_PAGE_KB = max(
