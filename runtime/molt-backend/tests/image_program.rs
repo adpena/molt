@@ -144,11 +144,11 @@ fn image_admits_only_dormant_native_support() {
         assert!(reply.contains(expected), "{reply}");
     };
     fs::write(cwd.join("app.py"), "import native_ext\n").unwrap();
-    check("image needs an admitted source or namespace for native_ext");
+    check(r#"{"module":"native_ext","gap":{"gap":"no_source"}}"#);
     fs::write(cwd.join("app.py"), "import helper\n").unwrap();
-    check("image does not support native support source helper");
+    check(r#"{"module":"helper","gap":{"gap":"native_support"}}"#);
     fs::create_dir(cwd.join("helper")).unwrap();
-    check("image does not support native support source helper");
+    check(r#"{"module":"helper","gap":{"gap":"native_support"}}"#);
     fs::write(&support, "value = 1\n").unwrap();
     req["filesystem"]["selectors"] = json!([{"kind":"file","value":"helper.py"}]);
     let output = refuse(&req);

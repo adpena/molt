@@ -37,9 +37,12 @@ use molt_codegen_abi::{
 };
 use molt_discovery::catalog_generated::BUILTINS_MODULE_NAME;
 use molt_discovery::closed_world::program::ProgramSource;
-use molt_discovery::flow::solve::image::{Image, ImportCause, ImportSites, ProvidersOnly};
+use molt_discovery::flow::solve::image::{
+    Image, ImageRefusal, ImportCause, ImportSites, ProvidersOnly, RootRefusal,
+};
 use molt_discovery::flow::solve::{
-    Access, ImportEntries, Load, NativeMember, SolveOptions, Solver, Sources, Use,
+    Access, Bottom, ImportEntries, Load, NativeMember, ResultKind, SolveOptions, Solver, Sources,
+    Use,
 };
 use molt_discovery::pinned_class::PinnedClass;
 use molt_discovery::{NodeId, TargetMinor};
@@ -57,7 +60,7 @@ use molt_ir::python_builtin_callables_generated::PYTHON_BUILTIN_CALLABLES;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use serde::{Deserialize, Serialize};
 
-use super::program::{Admission, EntryGap, EntryGapCause, ImageProvider, ImageSearch};
+use super::program::{Admission, EntryGap, EntryGapCause, ImageProvider, ImageSearch, ProviderGap};
 use super::source_bodies::lowering_sites;
 use super::{
     OwnerSession,
@@ -97,18 +100,111 @@ struct Target<'a> {
     version_serial: u8,
 }
 
+/// Why the solve gave no image.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case", tag = "cause", content = "detail")]
+enum Unsealed {
+    /// The search has no answer for a module.
+    Source { module: String, gap: ProviderGap },
+    /// The program or the runtime needs this module, and it has no body.
+    MissingRoot { module: String, state: &'static str },
+    /// The runtime needs this module, and the SDK has no source of it.
+    MissingStartup(String),
+    /// A reached operation has no result, and no proof that it raises.
+    NoResult {
+        operation: &'static str,
+        module: String,
+        source: wire::SourceKey,
+    },
+    /// The compiler broke its own rule for a solve.
+    Fault(String),
+}
+
+impl Unsealed {
+    fn new(refusal: ImageRefusal, sources: &mut ExecutionSources<'_>, starts: &[String]) -> Self {
+        let fault = |rule: &str| Self::Fault(rule.to_owned());
+        match refusal {
+            ImageRefusal::SourceFailure { module, reason } => match sources.gap.take() {
+                Some(ProviderGap::Internal(rule)) => Self::Fault(format!("{module}: {rule}")),
+                Some(gap) => Self::Source {
+                    module: module.into(),
+                    gap,
+                },
+                None => Self::Fault(format!("{module}: {reason}")),
+            },
+            // The program names only its entry and the package of that entry.
+            ImageRefusal::MissingRoot(module, RootRefusal::Absent)
+                if *module != *MAIN && !starts.iter().any(|start| **start == *module) =>
+            {
+                Self::MissingStartup(module.into())
+            }
+            ImageRefusal::MissingRoot(module, state) => Self::MissingRoot {
+                module: module.into(),
+                state: match state {
+                    RootRefusal::Absent => "absent",
+                    RootRefusal::Invalid => "invalid",
+                    RootRefusal::Excluded => "excluded",
+                    RootRefusal::Namespace => "namespace",
+                },
+            },
+            ImageRefusal::Bottom(Bottom { source, node, kind }) => {
+                let Some((module, source)) = sources.search.origin(source) else {
+                    return fault("an operation has no source");
+                };
+                Self::NoResult {
+                    operation: match kind {
+                        ResultKind::Object => "object",
+                        ResultKind::Constant => "constant",
+                        ResultKind::Format => "format",
+                        ResultKind::Any => "any",
+                        ResultKind::Open => "open",
+                        ResultKind::Copy => "copy",
+                        ResultKind::Global => "global",
+                        ResultKind::ClassName => "class_name",
+                        ResultKind::Attribute => "attribute",
+                        ResultKind::Item => "item",
+                        ResultKind::Contents => "contents",
+                        ResultKind::Iterate => "iterate",
+                        ResultKind::Unpack => "unpack",
+                        ResultKind::Slot => "slot",
+                        ResultKind::Call => "call",
+                        ResultKind::Import => "import",
+                        ResultKind::ImportFrom => "import_from",
+                        ResultKind::Binary => "binary",
+                        ResultKind::Await => "await",
+                        ResultKind::Unmodelled => "unmodelled",
+                        ResultKind::Caught => "caught",
+                    },
+                    module: module.to_owned(),
+                    source: source_key(source.tree().source_key(node)),
+                }
+            }
+            ImageRefusal::ConflictingProvider(module) => {
+                Self::Fault(format!("{module} has two sources"))
+            }
+            ImageRefusal::ConflictingMember { owner, name } => {
+                Self::Fault(format!("{owner}.{name} has two native members"))
+            }
+            ImageRefusal::Unfinished => fault("the solve did not finish"),
+            ImageRefusal::Extended => fault("the solve started before its last request"),
+        }
+    }
+}
+
 /// Why an image gives no program. One build reports each cause that it has.
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "detail")]
 enum Refusal {
     /// The solve gave no image.
-    Unsealed(String),
+    Unsealed(Unsealed),
     /// A source or a provider changed after its capture, so the image is not
     /// of the files that are there now.
     Changed(String),
     /// The search has no answer for a module of the image, or its answer is
     /// for another source.
     Provider(String),
+    /// The runtime starts with this module, and the SDK has no source of it.
+    Startup(String),
     /// The module is a compiled extension that no manifest qualifies.
     CompiledExtension(String),
     /// Third-party code that is not the program's to compile.
@@ -230,7 +326,23 @@ impl Refusal {
             Self::RuntimeEntries(message) => {
                 Some(format!("runtime callable admission failed: {message}"))
             }
-            Self::Unsealed(_)
+            Self::Unsealed(Unsealed::Fault(rule)) => {
+                Some(format!("the compiler solved no image: {rule}"))
+            }
+            Self::Unsealed(Unsealed::Source { module, gap }) => match gap {
+                ProviderGap::MissingPinnedSource { release, path } => Some(format!(
+                    "the pinned CPython {release} has no source of {module}: {path}"
+                )),
+                ProviderGap::UnreadPinnedSource { release, error } => Some(format!(
+                    "the pinned CPython {release} gave no source of {module}: {error}"
+                )),
+                ProviderGap::Internal(rule) => Some(format!("{module}: {rule}")),
+                ProviderGap::NativeSupport | ProviderGap::NoSource | ProviderGap::Search(_) => None,
+            },
+            Self::Unsealed(Unsealed::MissingStartup(module)) | Self::Startup(module) => {
+                Some(format!("the SDK has no source of {module}"))
+            }
+            Self::Unsealed(Unsealed::MissingRoot { .. } | Unsealed::NoResult { .. })
             | Self::Changed(_)
             | Self::Provider(_)
             | Self::CompiledExtension(_)
@@ -278,6 +390,8 @@ impl Startup {
 struct ExecutionSources<'a> {
     search: &'a mut dyn ImageSearch,
     entry: &'a str,
+    /// The first module without an answer. It ends the solve.
+    gap: Option<ProviderGap>,
     /// Each module that the search did not admit, and its first request.
     unadmitted: BTreeMap<String, Use>,
 }
@@ -307,7 +421,7 @@ impl ExecutionSources<'_> {
             .map(|(package, (name, usage))| {
                 Refusal::UnadmittedPackage(Unadmitted {
                     importer: match usage {
-                        Use::Import(id) => self.search.module(*id).map(str::to_owned),
+                        Use::Import(id) => self.search.origin(*id).map(|(name, _)| name.to_owned()),
                         _ => None,
                     },
                     imported: name.clone(),
@@ -325,7 +439,10 @@ impl Sources for ExecutionSources<'_> {
 
     fn load(&mut self, name: &str, usage: Use) -> Load {
         let name = if name == MAIN { self.entry } else { name };
-        let answer = self.search.load(name, usage);
+        let answer = self.search.select(name, usage).unwrap_or_else(|gap| {
+            self.gap.get_or_insert(gap);
+            Load::Failed("no answer".into())
+        });
         if matches!(answer, Load::Excluded)
             && matches!(self.search.provider(name), Some(ImageProvider::Unadmitted))
         {
@@ -1422,6 +1539,7 @@ pub(in crate::backend_process) fn compile_request(
                 let mut sources = ExecutionSources {
                     search: &mut *search,
                     entry,
+                    gap: None,
                     unadmitted: BTreeMap::new(),
                 };
                 let mut solver =
@@ -1436,9 +1554,9 @@ pub(in crate::backend_process) fn compile_request(
                 report.bind_us += micros(started.elapsed());
                 report.memory.push(memory("bind"));
                 let started = Instant::now();
-                let image = solver
-                    .seal_providers(sites)
-                    .map_err(|refusal| Refusal::Unsealed(format!("{refusal:?}")));
+                let image = solver.seal_providers(sites).map_err(|refusal| {
+                    Refusal::Unsealed(Unsealed::new(refusal, &mut sources, &starts))
+                });
                 report.seal_us += micros(started.elapsed());
                 report.memory.push(memory("seal"));
                 if !sources.superseded() {
@@ -1467,8 +1585,11 @@ pub(in crate::backend_process) fn compile_request(
             // A namespace suffices as a package prefix, but cannot
             // initialize a mandatory runtime provider.
             for name in startup.providers.iter().chain(&roots) {
-                if !matches!(search.provider(name), Some(ImageProvider::Source { .. })) {
-                    refusals.push(Refusal::Provider((*name).to_owned()));
+                match search.provider(name) {
+                    Some(ImageProvider::Source { .. }) => {}
+                    // The image lists it as invalid, with its cause.
+                    Some(ImageProvider::Invalid | ImageProvider::Extension) => {}
+                    _ => refusals.push(Refusal::Startup((*name).to_owned())),
                 }
             }
             let c_modules = filesystem
@@ -1665,6 +1786,14 @@ mod tests {
     }
 
     impl ImageSearch for App {
+        fn select(&mut self, name: &str, usage: Use) -> Result<Load, ProviderGap> {
+            Ok(self.load(name, usage))
+        }
+
+        fn origin(&self, id: SourceId) -> Option<(&str, &ProgramSource)> {
+            (id == SourceId(0)).then_some(("app", &*self.source))
+        }
+
         fn provider(&self, name: &str) -> Option<ImageProvider<'_>> {
             (name == "app").then_some(ImageProvider::Source {
                 id: SourceId(0),
@@ -1678,10 +1807,6 @@ mod tests {
             })
         }
 
-        fn module(&self, id: SourceId) -> Option<&str> {
-            (id == SourceId(0)).then_some("app")
-        }
-
         fn unchanged(&self, _: Option<&mut Reads>) -> Result<(), String> {
             Ok(())
         }
@@ -1692,6 +1817,7 @@ mod tests {
         let mut sources = ExecutionSources {
             search: app,
             entry: "app",
+            gap: None,
             unadmitted: BTreeMap::new(),
         };
         let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());

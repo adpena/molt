@@ -1,14 +1,14 @@
 //! The image solver borrows the product's source search one request at a time.
 use super::{
-    AdmissionFacts, CapturedSource, DiscoveryError, Input, ModuleId, Observed, ProgramBinding,
-    ProgramLeafKind, ProviderCheck, ProviderLookups, ProviderPathKind, ProviderUse,
-    SourceAdmission, SourceAnalysis, SourceBinding, SourceDemand, SourceInputError,
-    SourceRevisions, SourceSearch, SourceView,
+    AdmissionFacts, CapturedSource, Input, ModuleId, Observed, ProgramBinding, ProgramLeafKind,
+    ProviderCheck, ProviderLookups, ProviderPathKind, ProviderUse, SourceAdmission, SourceAnalysis,
+    SourceBinding, SourceDemand, SourceInputError, SourceRevisions, SourceSearch, SourceView,
 };
 use crate::backend_process::syntax_facts::bind_image_source;
 use molt_build_record::writer::{Found, Reads};
 use molt_discovery::NodeId;
 use molt_discovery::closed_world::program::ProgramSource;
+use molt_discovery::filesystem::FilesystemProvider;
 use molt_discovery::flow::solve::{Access, Load, Loaded, SourceId, Sources, Use};
 use molt_discovery::pinned_class::PinnedClass;
 use std::path::{Path, PathBuf};
@@ -99,12 +99,34 @@ pub(crate) enum ImageProvider<'a> {
     Unadmitted,
 }
 
+/// Why the search has no answer for one module, so that the image has none.
+/// A guest import error is not one of these: it is an answer.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "snake_case", tag = "gap", content = "detail")]
+pub(crate) enum ProviderGap {
+    /// The selected CPython release promises this file.
+    MissingPinnedSource { release: String, path: String },
+    /// The file is there, and it is not the one that the release pins.
+    UnreadPinnedSource { release: String, error: String },
+    /// The module supports a native artifact, which an image cannot hold.
+    NativeSupport,
+    /// The runtime or a native artifact provides the module.
+    NoSource,
+    /// The search itself failed.
+    Search(String),
+    /// The search lost its own answer.
+    Internal(&'static str),
+}
+
 pub(crate) trait ImageSearch: Sources {
+    /// `load`, with the reason that no answer exists.
+    fn select(&mut self, name: &str, usage: Use) -> Result<Load, ProviderGap>;
+
+    /// The module name and the source of an answer.
+    fn origin(&self, id: SourceId) -> Option<(&str, &ProgramSource)>;
+
     /// Report the decision already made for this name. Never start another lookup.
     fn provider(&self, name: &str) -> Option<ImageProvider<'_>>;
-
-    /// The name under which the search found this source.
-    fn module(&self, id: SourceId) -> Option<&str>;
 
     /// Refuse a source or a provider that changed after its capture. The
     /// graph route has the same check. Both borrow the admitted captures.
@@ -116,6 +138,16 @@ impl<P> ImageSearch for SourceSearch<'_, P, ImageInput>
 where
     P: FnMut(&str, &Path, bool) -> Result<Option<SourceBinding>, String>,
 {
+    fn select(&mut self, name: &str, usage: Use) -> Result<Load, ProviderGap> {
+        self.answer(name, usage)
+    }
+
+    fn origin(&self, id: SourceId) -> Option<(&str, &ProgramSource)> {
+        let (name, source) = (self.stage.sources.iter())
+            .find(|(_, source)| source_id(source.input.id).is_ok_and(|other| other == id))?;
+        Some((name, &source.input.source))
+    }
+
     fn provider(&self, name: &str) -> Option<ImageProvider<'_>> {
         let stage = &self.stage;
         if let Some((name, source)) = stage.sources.get_key_value(name) {
@@ -167,12 +199,6 @@ where
         })
     }
 
-    fn module(&self, id: SourceId) -> Option<&str> {
-        let slot = ModuleId(id.0 as usize);
-        let mut sources = self.stage.sources.iter();
-        sources.find_map(|(name, source)| (source.input.id == slot).then_some(name.as_str()))
-    }
-
     fn unchanged(&self, reads: Option<&mut Reads>) -> Result<(), String> {
         let stage = &self.stage;
         let lookups = reads.as_ref().map(|_| ProviderLookups::default());
@@ -218,9 +244,10 @@ impl<P> SourceSearch<'_, P, ImageInput>
 where
     P: FnMut(&str, &Path, bool) -> Result<Option<SourceBinding>, String>,
 {
-    fn select(&mut self, name: &str, usage: Use) -> Result<Load, DiscoveryError> {
+    fn answer(&mut self, name: &str, usage: Use) -> Result<Load, ProviderGap> {
         let stage = &mut self.stage;
-        stage.admission.native.require_image_source(name)?;
+        (stage.admission.native.require_image_source(name))
+            .map_err(|_| ProviderGap::NativeSupport)?;
         // File selectors and package entry points have already been
         // resolved. Never search again by the display name of that entry.
         // The solver records its own edges. Do not build the provider
@@ -228,21 +255,36 @@ where
         let selection = if let Some(source) = stage.sources.get(name) {
             SourceAdmission::Admitted(source.input.id)
         } else {
-            stage.resolve_provider(
-                self.session,
-                &self.search,
-                self.target,
-                &mut self.source_policy,
-                name,
-                // Only live code asks, so an import of the entry is a reached one.
-                match usage {
-                    Use::Import(id) => ProviderUse::Import {
-                        importer: ModuleId(id.0 as usize),
-                        reached: true,
+            stage
+                .resolve_provider(
+                    self.session,
+                    &self.search,
+                    self.target,
+                    &mut self.source_policy,
+                    name,
+                    // Only live code asks, so an import of the entry is a reached one.
+                    match usage {
+                        Use::Import(id) => ProviderUse::Import {
+                            importer: ModuleId(id.0 as usize),
+                            reached: true,
+                        },
+                        _ => ProviderUse::Support,
                     },
-                    _ => ProviderUse::Support,
-                },
-            )?
+                )
+                .map_err(|error| {
+                    let found = self.search.resolve(name);
+                    let upstream = stage.admission.upstream.as_ref().filter(|upstream| {
+                        matches!(&found, Ok(FilesystemProvider::Source { file, .. })
+                            if file.starts_with(&upstream.lib))
+                    });
+                    match upstream {
+                        Some(upstream) => ProviderGap::UnreadPinnedSource {
+                            release: upstream.release.to_string(),
+                            error,
+                        },
+                        None => ProviderGap::Search(error),
+                    }
+                })?
         };
         Ok(match selection {
             SourceAdmission::Admitted(id) => {
@@ -250,7 +292,7 @@ where
                     .sources
                     .get(name)
                     .filter(|source| source.input.id == id)
-                    .ok_or_else(|| format!("lost source of {name}"))?
+                    .ok_or(ProviderGap::Internal("the admitted source is lost"))?
                     .input;
                 Load::Source(Loaded {
                     runtime_imports: stage.upstream_runtime_imports(name),
@@ -267,12 +309,10 @@ where
                 if let Some(upstream) = &stage.admission.upstream
                     && let Some(member) = upstream.member(name)
                 {
-                    return Err(format!(
-                        "missing pinned CPython {} source for {name}: {}",
-                        upstream.release,
-                        upstream.lib.join(member.relative).display()
-                    )
-                    .into());
+                    return Err(ProviderGap::MissingPinnedSource {
+                        release: upstream.release.to_string(),
+                        path: upstream.lib.join(member.relative).display().to_string(),
+                    });
                 }
                 // CPython finds this file, so the module is not absent.
                 if matches!(
@@ -286,14 +326,12 @@ where
             }
             SourceAdmission::RuntimeOnly
             | SourceAdmission::Leaf(_, ProgramLeafKind::NativeArtifact) => {
-                return Err(
-                    format!("image needs an admitted source or namespace for {name}").into(),
-                );
+                return Err(ProviderGap::NoSource);
             }
             SourceAdmission::Leaf(_, ProgramLeafKind::RefusedSource) => Load::Invalid,
             SourceAdmission::Leaf(_, ProgramLeafKind::Namespace) => Load::Namespace,
             SourceAdmission::RequiresResolver => {
-                return Err(format!("provider of {name} was not resolved").into());
+                return Err(ProviderGap::Internal("the provider was not resolved"));
             }
         })
     }
@@ -314,13 +352,13 @@ where
     }
     fn load(&mut self, name: &str, usage: Use) -> Load {
         self.select(name, usage)
-            .unwrap_or_else(|error| Load::Failed(error.to_string().into_boxed_str()))
+            .unwrap_or_else(|gap| Load::Failed(format!("{gap:?}").into()))
     }
 }
 
-fn source_id(slot: ModuleId) -> Result<SourceId, String> {
+fn source_id(slot: ModuleId) -> Result<SourceId, ProviderGap> {
     slot.0
         .try_into()
         .map(SourceId)
-        .map_err(|_| "source id capacity exhausted".into())
+        .map_err(|_| ProviderGap::Internal("no source id is left"))
 }
