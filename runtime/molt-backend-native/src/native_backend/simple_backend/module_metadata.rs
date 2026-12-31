@@ -1,5 +1,5 @@
 use super::*;
-use crate::stdlib_modules::{StdlibModules, bind_stdlib_functions, partition_user_owned_functions};
+use crate::stdlib_modules::bind_stdlib_functions;
 #[cfg(feature = "native-backend")]
 use crate::tir::drop_phase::{ArchiveTerminalBody, TerminalWireOrigin};
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
@@ -1157,27 +1157,7 @@ pub(crate) fn parse_truthy_env(raw: &str) -> bool {
     matches!(norm.as_str(), "1" | "true" | "yes" | "on")
 }
 
-#[cfg(feature = "native-backend")]
-pub(in crate::native_backend::simple_backend) fn prune_and_partition_native_stdlib(
-    environment: &BackendEnvironment,
-    ir: &mut SimpleIR,
-    entry_module: &str,
-    stdlib_modules: Option<&StdlibModules>,
-    module_registry_roots: &molt_ir::FunctionSet,
-) -> Result<(Vec<FunctionIR>, Vec<FunctionIR>), molt_ir::function_table::FunctionReferenceError> {
-    ir.resolve_function_references()?;
-    eliminate_dead_functions_with_roots(environment, ir, module_registry_roots);
-    let owners = bind_stdlib_functions(
-        ir.functions
-            .iter()
-            .map(|function| function.module.as_deref()),
-        entry_module,
-        stdlib_modules,
-    );
-    Ok(partition_user_owned_functions(ir, &owners))
-}
-
-/// The names of the functions `externalize_shared_stdlib_partition` *will*
+/// The names of the functions `externalize_partition` *will*
 /// externalize into `stdlib_shared.o` (their definitions live in the shared
 /// object; this app object must reference them as undefined externals).
 ///
@@ -1192,10 +1172,8 @@ pub(in crate::native_backend::simple_backend) fn prune_and_partition_native_stdl
 ///
 /// Returns an empty set when the partition is inactive (no `MOLT_STDLIB_OBJ`, no
 /// `MOLT_ENTRY_MODULE`, or the shared object file is absent), so the inliner is
-/// unconstrained in the common (non-partitioned) build. This mirrors the exact
-/// activation guards and module ownership binding
-/// `externalize_shared_stdlib_partition` uses, so the do-not-inline set and the
-/// later externalized set are computed from one source of truth.
+/// unconstrained in the common (non-partitioned) build. `externalize_partition`
+/// takes its rows from the same plan.
 #[cfg(feature = "native-backend")]
 pub(in crate::native_backend::simple_backend) fn shared_stdlib_external_symbols(
     environment: &BackendEnvironment,
@@ -1229,44 +1207,4 @@ fn shared_stdlib_external_function_plan(
         &entry_module,
         explicit_stdlib_modules.as_ref(),
     ))
-}
-
-#[cfg(feature = "native-backend")]
-pub(in crate::native_backend::simple_backend) fn externalize_shared_stdlib_partition(
-    environment: &BackendEnvironment,
-    ir: &mut SimpleIR,
-    module_registry_roots: &molt_ir::FunctionSet,
-) -> Result<(), molt_ir::function_table::FunctionReferenceError> {
-    let Some(stdlib_obj_path) = environment.var(BackendEnv::MOLT_STDLIB_OBJ).ok() else {
-        return Ok(());
-    };
-    let Ok(entry_module) = environment.var(BackendEnv::MOLT_ENTRY_MODULE) else {
-        return Ok(());
-    };
-    let stdlib_path = std::path::Path::new(&stdlib_obj_path);
-    if !stdlib_path.exists() {
-        return Ok(());
-    }
-    let explicit_stdlib_modules =
-        crate::stdlib_modules::stdlib_modules_from_env_or_panic(environment);
-    let (mut user_remaining, mut stdlib_funcs) = prune_and_partition_native_stdlib(
-        environment,
-        ir,
-        &entry_module,
-        explicit_stdlib_modules.as_ref(),
-        module_registry_roots,
-    )?;
-    let mut retained = std::mem::take(&mut user_remaining);
-    // The user document already holds an extern row for each stdlib function
-    // it references (HF-847 slice 1); the rest are appended as rows.
-    let present: BTreeSet<String> = retained.iter().map(|func| func.name.clone()).collect();
-    for mut func in std::mem::take(&mut stdlib_funcs) {
-        if func.is_extern || present.contains(&func.name) {
-            continue;
-        }
-        crate::externalize_function_with_signature(&mut func);
-        retained.push(func);
-    }
-    ir.functions = retained;
-    Ok(())
 }

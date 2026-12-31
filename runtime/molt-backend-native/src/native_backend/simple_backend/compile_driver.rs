@@ -297,7 +297,7 @@ impl SimpleBackend {
         // lifted to TIR, lowered to LLVM IR, then the whole module is
         // optimized and emitted as a native object file.
         #[cfg(feature = "llvm")]
-        if backend.uses_llvm() {
+        if backend == NativeCodegenBackend::Llvm {
             use crate::llvm_backend::LlvmBackend;
 
             #[cfg(feature = "polly")]
