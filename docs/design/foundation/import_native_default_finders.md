@@ -1124,7 +1124,8 @@ lists nothing.
 
 - **The writer** is the build, through the rows. A top-level row that is not of the stdlib has a file,
   and the file has a directory. `ModuleRegistry::program_directories` reads them, the script first and
-  then in the order of the rows. So no second list exists, and WASM gets the same entries. A program that
+  then in the order of the rows. The entry row gives only that first directory: the `__main__` row
+  of `-m a.b` adds none of its own. So no second list exists, and WASM gets the same entries. A program that
   runs `-m a.b` starts with the directory of `a`. The rows have no order of the search roots. That order
   matters only for a file that the build did not see.
 - **The approved words** (row 5 of 15.9) speak of the directories "as their `__file__` reports them". So
