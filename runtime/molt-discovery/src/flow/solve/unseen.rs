@@ -2,6 +2,66 @@
 
 use super::*;
 
+/// Only declarations can add a named activation to an open receiver.
+/// An absent row still has the full unknown effect on direct access.
+#[derive(Default)]
+pub(super) struct Members {
+    rows: IntMap<(u32, u32), NativeRead<u32>>,
+    // Admission precedes source loading. This column never grows with the
+    // program's identifiers. A spelling may be both a type and a selector.
+    roles: Vec<u8>,
+}
+
+impl Members {
+    const TYPE: u8 = 1;
+    const METHOD: u8 = 2;
+    const DESCRIPTOR: u8 = 4;
+
+    pub(super) fn declare(
+        &mut self,
+        owner: u32,
+        name: u32,
+        read: NativeRead<u32>,
+    ) -> Result<(), (u32, u32)> {
+        let old = self.rows.entry((owner, name)).or_insert(read);
+        if *old != read {
+            return Err((owner, name));
+        }
+        let last = owner.max(name) as usize;
+        if self.roles.len() <= last {
+            self.roles.resize(last + 1, 0);
+        }
+        self.roles[owner as usize] |= Self::TYPE;
+        self.roles[name as usize] |= match read {
+            NativeRead::Method(_) => Self::METHOD,
+            NativeRead::Descriptor(_) => Self::DESCRIPTOR,
+        };
+        Ok(())
+    }
+
+    fn has(&self, id: u32, mask: u8) -> bool {
+        self.roles
+            .get(id as usize)
+            .is_some_and(|bits| bits & mask != 0)
+    }
+
+    pub(super) fn is_type(&self, id: u32) -> bool {
+        self.has(id, Self::TYPE)
+    }
+
+    fn can_activate(&self, name: u32, demand: NativeDemand) -> bool {
+        let modes = match demand {
+            NativeDemand::Attribute => Self::DESCRIPTOR,
+            NativeDemand::Slot => Self::METHOD | Self::DESCRIPTOR,
+        };
+        self.has(name, modes)
+    }
+
+    pub(super) fn get(&self, owner: u32, name: u32) -> Option<NativeRead<u32>> {
+        self.rows.get(&(owner, name)).copied()
+    }
+}
+
 impl Solver<'_> {
     /// Unseen code can store to a cell of `object`.
     pub(super) fn stored(&self, object: u32) -> bool {
@@ -51,8 +111,8 @@ impl Solver<'_> {
             self.hold_value(value);
             self.stored_through(object, name, value);
         }
-        for (name, dst) in self.lookup_rows.get(&object).cloned().unwrap_or_default() {
-            self.inherit(object, name, dst);
+        if self.kind[object as usize] == Kind::Class {
+            self.release_lookups(object);
         }
     }
 
@@ -91,10 +151,12 @@ impl Solver<'_> {
         let (a, b) = (self.a[object as usize], self.b[object as usize]);
         let held = self.held_values;
         let kind = self.kind[object as usize];
-        if !matches!(
-            kind,
-            Kind::Star | Kind::Any | Kind::Constant | Kind::Text | Kind::Instance
-        ) {
+        if !self.natives.rows.is_empty()
+            && !matches!(
+                kind,
+                Kind::Star | Kind::Any | Kind::Constant | Kind::Text | Kind::Instance
+            )
+        {
             let owner = self.native_type(object);
             if self.native_dispatch.publish(OriginId(owner)) {
                 self.expose_members();
@@ -192,6 +254,11 @@ impl Solver<'_> {
     /// contribute the same native obligations as an early one. Join by
     /// native owner, never by escaped object or by source-site cross product.
     pub(super) fn demand_native(&mut self, name: u32, demand: NativeDemand) {
+        // The incidence join adds only provider-confirmed activations.
+        // Missing evidence has already left the ordinary result open.
+        if !self.natives.can_activate(name, demand) {
+            return;
+        }
         if self.native_dispatch.demand((name, demand)) {
             self.expose_members();
         }
@@ -233,7 +300,11 @@ impl Solver<'_> {
         name: u32,
         mut visit: impl FnMut(&mut Self, Option<NativeRead<u32>>),
     ) {
-        if owner == self.words.result {
+        // No alternative can contribute a declaration for this spelling.
+        // Preserve the one unknown visit, including for unions.
+        if !self.natives.can_activate(name, NativeDemand::Slot) {
+            visit(self, None);
+        } else if owner == self.words.result {
             let containers = [
                 self.words.list,
                 self.words.dict,
@@ -245,7 +316,7 @@ impl Solver<'_> {
             // ANY also represents values outside the source scalar domain.
             self.visit_union(self.scalar_owners, name, true, visit);
         } else {
-            let row = self.natives.get(&(owner, name)).copied();
+            let row = self.natives.get(owner, name);
             visit(self, row);
         }
     }
@@ -259,7 +330,7 @@ impl Solver<'_> {
     ) {
         let mut seen = [None; N];
         for (index, ty) in owners.into_iter().enumerate() {
-            let row = self.natives.get(&(ty, name)).copied();
+            let row = self.natives.get(ty, name);
             if row.is_none() {
                 unknown = true;
             } else if !seen[..index].contains(&row) {
@@ -275,13 +346,16 @@ impl Solver<'_> {
     pub(super) fn store_native(&mut self, object: u32, name: u32, src: u32, from: u32) {
         let owner = self.native_type(object);
         self.each_member(owner, name, |this, read| {
-            let native = match read {
-                Some(NativeRead::Method(_)) => return,
-                Some(read) => this.member_name(read, name),
-                None => this.words.unmodelled,
-            };
+            if matches!(read, Some(NativeRead::Method(_))) {
+                return;
+            }
             let arguments = this.pass(&[(Pass::Positional, src)]);
-            this.native(native, object, arguments, this.void, from);
+            if let Some(read) = read {
+                let native = this.member_name(read, name);
+                this.native(native, object, arguments, this.void, from);
+            } else {
+                this.open_operation(OpenOperation::Unmodelled, object, arguments, this.void);
+            }
         });
     }
 
@@ -292,11 +366,37 @@ impl Solver<'_> {
         })
     }
 
-    /// The modules that the runtime loads for `native` are live.
-    pub(super) fn reach(&mut self, native: u32) {
+    fn observe_native(&mut self, native: u32) {
         if let Some(observed) = &mut self.observed {
             observed.insert(native);
         }
+    }
+
+    /// Report a diagnostic spelling once, without attributing native
+    /// identity, body lookup or loader roots to it. Each execution can
+    /// still have a new reader, destination, receiver or argument run.
+    pub(super) fn open_operation(
+        &mut self,
+        kind: OpenOperation,
+        receiver: u32,
+        arguments: Run,
+        dst: u32,
+    ) -> Given {
+        let flag = 1u8 << (kind as u8);
+        if self.reported_operations & flag == 0 {
+            self.reported_operations |= flag;
+            self.report.unmodelled.insert(kind.label(&self.words));
+        }
+        if self.observed.is_some() {
+            self.observe_native(kind.label(&self.words));
+        }
+        self.all_effects(super::ExposureCause::Open(kind), receiver, arguments, dst);
+        Given::to(dst)
+    }
+
+    /// The modules that the runtime loads for `native` are live.
+    pub(super) fn reach(&mut self, native: u32) {
+        self.observe_native(native);
         let state = self.loader(native);
         let Loader::Pending(callable) = *state else {
             return;
@@ -707,7 +807,7 @@ impl Solver<'_> {
         };
         self.each_member(owner, name, |this, read| {
             let Some(read) = read else {
-                this.native(this.words.unmodelled, receiver, arguments, dst, from);
+                this.open_operation(OpenOperation::Unmodelled, receiver, arguments, dst);
                 return;
             };
             let native = this.member_name(read, name);
@@ -748,16 +848,128 @@ impl Solver<'_> {
             Kind::Any => self.words.constant,
             Kind::Container => self.a[object as usize],
             Kind::Text => self.words.string,
-            Kind::Constant => self.texts_type(self.a[object as usize]),
-            Kind::Native if self.native_types.contains(&self.a[object as usize]) => {
-                self.words.type_
-            }
+            Kind::Constant => self.scalar_types[self.a[object as usize] as usize],
+            Kind::Native if self.natives.is_type(self.a[object as usize]) => self.words.type_,
             Kind::Star | Kind::Instance | Kind::Native | Kind::Finder => self.words.native,
         }
     }
+}
 
-    fn texts_type(&self, scalar: u32) -> u32 {
-        // Interned with the scalar.
-        self.texts[&scalar]
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Empty;
+
+    impl Sources for Empty {
+        fn load(&mut self, _: &str, _: Use) -> Load {
+            Load::Absent
+        }
+    }
+
+    #[test]
+    fn only_a_declared_activation_needs_an_opaque_join() {
+        // A spelling can be a type and a selector. Only the descriptor
+        // can run on an attribute read. A slot can invoke either mode.
+        let members = [
+            NativeMember::attribute("list", "dict", NativeRead::Method("list")),
+            NativeMember::attribute("dict", "field", NativeRead::Descriptor("dict")),
+            NativeMember::callable("len"),
+        ];
+        for demand_first in [false, true] {
+            let mut sources = Empty;
+            let mut solver = Solver::new(&mut sources, &members, SolveOptions::default());
+            let list = solver.object(Kind::Container, solver.words.list, NONE);
+            let dict = solver.object(Kind::Container, solver.words.dict, NONE);
+            let method = solver.words.dict;
+            let field = solver.names.id("field");
+            let published = solver.names.id("len");
+            let missing = solver.names.id("undeclared");
+            assert!(solver.natives.is_type(method));
+            assert!(!solver.natives.is_type(field));
+            if !demand_first {
+                solver.give(list);
+                solver.give(dict);
+                solver.settle();
+            }
+            solver.demand_native(method, NativeDemand::Attribute);
+            solver.demand_native(missing, NativeDemand::Slot);
+            solver.demand_native(published, NativeDemand::Slot);
+            assert_eq!(solver.native_dispatch.demands().count(), 0);
+            solver.demand_native(field, NativeDemand::Attribute);
+            solver.demand_native(method, NativeDemand::Slot);
+            solver.demand_native(method, NativeDemand::Slot);
+            if demand_first {
+                solver.give(list);
+                solver.give(dict);
+                solver.settle();
+            }
+            assert_eq!(solver.native_dispatch.demands().count(), 2);
+            for native in ["dict.field", "list.dict"] {
+                let id = solver.names.find(native).expect("activated declaration");
+                assert!(solver.report.unmodelled.contains(&id));
+            }
+        }
+    }
+
+    #[test]
+    fn open_operations_report_each_label_without_admitting_a_callable() {
+        let mut sources = Empty;
+        let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
+        solver.observe_natives();
+        // Markers can precede process exposure. No new delta is required.
+        solver.give(STAR);
+        solver.give(ANY);
+        assert!(!solver.complete_sink());
+        for kind in [
+            OpenOperation::Unmodelled,
+            OpenOperation::Operator,
+            OpenOperation::Call,
+            OpenOperation::Descriptor,
+        ] {
+            for _ in 0..2 {
+                let dst = solver.value();
+                let receiver = solver.object(Kind::Container, solver.words.result, NONE);
+                solver.open_operation(kind, receiver, Run::default(), dst);
+                assert!(solver.complete_sink());
+                let first = solver.first_exposure().unwrap();
+                assert_eq!(
+                    first.cause,
+                    crate::flow::solve::ExposureCause::Open(OpenOperation::Unmodelled)
+                );
+                assert_eq!(first.destination, None);
+                assert!(solver.sets.contains(dst, STAR));
+                assert!(solver.sets.contains(solver.held_values, receiver));
+            }
+            let label = kind.label(&solver.words);
+            assert!(solver.report.unmodelled.contains(&label));
+            assert!(solver.observed.as_ref().unwrap().contains(&label));
+            assert!(!solver.runtime_imports.contains_key(&label));
+            assert!(!solver.identities.contains_key(&label));
+        }
+    }
+
+    #[test]
+    fn an_unknown_member_keeps_all_effects_without_a_callable_lookup() {
+        let mut sources = Empty;
+        let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
+        solver.observe_natives();
+        let owner = solver.words.result;
+        let unknown = solver.names.id("undeclared");
+        let receiver = solver.object(Kind::Container, owner, NONE);
+        let dst = solver.value();
+        let argument = solver.scalar(Scalar::Str("argument".into()));
+        let src = solver.only(argument);
+        let args = solver.pass(&[(Pass::Positional, src)]);
+        solver.member_result(owner, unknown, receiver, MemberUse::Invoke(args), dst, NONE);
+        let label = solver.words.unmodelled;
+        assert!(solver.sets.contains(dst, STAR));
+        assert!(solver.sets.contains(solver.held_values, receiver));
+        assert!(solver.sets.contains(solver.held_values, argument));
+        assert!(solver.sets.contains(solver.held_values, solver.registry));
+        assert!(solver.report.unmodelled.contains(&label));
+        assert!(solver.observed.as_ref().unwrap().contains(&label));
+        assert!(!solver.runtime_imports.contains_key(&label));
+        assert!(!solver.identities.contains_key(&label));
     }
 }

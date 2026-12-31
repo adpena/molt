@@ -2,7 +2,310 @@
 
 use super::*;
 
+/// The rule chooses the form of its input before a reader decodes any
+/// objects. A binding can copy identities. An initializer's argument
+/// needs only a union and an open marker.
+pub(super) enum Delivery {
+    Members(Inputs),
+    Binding { dst: u32, inputs: Inputs },
+    ImportArgument(u32),
+}
+
+/// Two independent facts per object. A mutable container has both bits.
+/// An object with neither bit has never been requested.
+#[derive(Clone, Copy, Default)]
+pub(super) struct ImportMask {
+    retain: u64,
+    open: u64,
+}
+
+/// Only these concrete projections need storage. Each object publishes
+/// membership once, independent of subscriber, receiver and delivery.
+#[derive(Clone, Copy)]
+pub(super) enum Filter {
+    Text,
+    Methods,
+    Callable,
+    Types,
+    Item,
+    Tables,
+    Spread,
+    Modules,
+    Containers,
+}
+
+impl Filter {
+    const COLUMNS: [Self; 9] = [
+        Self::Text,
+        Self::Methods,
+        Self::Callable,
+        Self::Types,
+        Self::Item,
+        Self::Tables,
+        Self::Spread,
+        Self::Modules,
+        Self::Containers,
+    ];
+
+    const fn accepts(self, kind: Kind) -> bool {
+        use Kind as K;
+        const TABLES: u32 = bit(K::Container) | bit(K::Space);
+        let mask = match self {
+            Self::Text => bit(K::Constant) | bit(K::Text),
+            Self::Methods => METHODS,
+            Self::Callable => METHODS | bit(K::Instance) | bit(K::Class),
+            Self::Types => bit(K::Class) | bit(K::Native),
+            Self::Item => TABLES | bit(K::Class),
+            Self::Tables => TABLES,
+            Self::Spread => bit(K::Instance) | bit(K::Class) | bit(K::Container),
+            Self::Modules => bit(K::Module),
+            Self::Containers => bit(K::Container),
+        };
+        bit(kind) & (mask | bit(K::Star)) != 0
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Selection {
+    All,
+    Marker,
+    Restricted(Filter),
+}
+
+/// Spellings control what a reader does after selection.
+#[derive(Clone, Copy)]
+pub(super) struct Inputs {
+    pub(super) selection: Selection,
+    spellings: bool,
+}
+
+impl Inputs {
+    pub(super) fn accepts(self, kind: Kind) -> bool {
+        match self.selection {
+            Selection::All => true,
+            Selection::Marker => kind == Kind::Star,
+            Selection::Restricted(filter) => filter.accepts(kind),
+        }
+    }
+}
+
+const fn bit(kind: Kind) -> u32 {
+    1 << kind as u8
+}
+
+const METHODS: u32 = bit(Kind::Function) | bit(Kind::Bound) | bit(Kind::Native) | bit(Kind::Finder);
+
+/// A binding copies every identity in direct, including when the input
+/// is open. Only the projected subset counts as concrete operands then.
+#[derive(Clone, Copy, Default)]
+pub(super) struct OperandMask {
+    columns: [u64; Filter::COLUMNS.len()],
+    pub(super) direct: u64,
+    pub(super) projected: u64,
+}
+
+impl OperandMask {
+    pub(super) fn project(&self, filter: Filter, bits: u64) -> u64 {
+        self.columns[filter as usize] & bits
+    }
+
+    pub(super) fn register(&mut self, index: usize, kind: Kind, b: u32) {
+        let flag = 1u64 << (index % 64);
+        for filter in Filter::COLUMNS {
+            if filter.accepts(kind) {
+                self.columns[filter as usize] |= flag;
+            }
+        }
+        if kind.binds_to_self(b) {
+            self.direct |= flag;
+            if bit(kind) & METHODS != 0 {
+                self.projected |= flag;
+            }
+        }
+    }
+}
+
+/// A bound method preserves its receiver on another class. Only
+/// unbound natives can consult the descriptor table at binding time.
+impl Kind {
+    pub(super) fn binds_to_self(self, b: u32) -> bool {
+        match self {
+            Kind::Native => b != NONE,
+            Kind::Star | Kind::Function | Kind::Instance => false,
+            Kind::Bound
+            | Kind::Any
+            | Kind::Constant
+            | Kind::Text
+            | Kind::Module
+            | Kind::Space
+            | Kind::Class
+            | Kind::Container
+            | Kind::Finder
+            | Kind::Names
+            | Kind::Super => true,
+        }
+    }
+}
+
 impl Solver<'_> {
+    pub(super) fn inputs(&self, row: Constraint, open: bool) -> Delivery {
+        use Constraint as C;
+        use Kind as K;
+        use Selection::{All, Marker, Restricted};
+        let inputs = |concrete, spellings| Inputs {
+            selection: if open { concrete } else { All },
+            spellings,
+        };
+        let (concrete, spellings) = match row {
+            C::ImportArgument { dst } => return Delivery::ImportArgument(dst),
+            C::Member { .. } | C::DeleteKey { .. } | C::Test { .. } | C::Truth { .. } => {
+                (Marker, true)
+            }
+            C::Key { .. }
+            | C::Find { .. }
+            | C::PackageParent { .. }
+            | C::ImportName { .. }
+            | C::Relative { .. }
+            | C::FromList { .. }
+            | C::Exported { .. } => (Restricted(Filter::Text), true),
+            C::Level { .. } => (Restricted(Filter::Text), false),
+            C::Format { .. }
+            | C::PackagePath { .. }
+            | C::PackageContext { .. }
+            | C::ImportPack(..)
+            | C::ImportSpread(_)
+            | C::Defaults { .. }
+            | C::Rebind(_)
+            | C::Super { .. }
+            | C::SuperOf { .. }
+            | C::Attribute { .. }
+            | C::SetAttribute { .. }
+            | C::DeleteAttribute { .. } => (All, false),
+            C::Initializer { .. } => (Restricted(Filter::Methods), false),
+            C::Bind { dst, .. } => {
+                return Delivery::Binding {
+                    dst,
+                    inputs: inputs(Restricted(Filter::Methods), false),
+                };
+            }
+            C::Call { .. } => (Restricted(Filter::Callable), false),
+            C::Inherit { .. } | C::InheritAfter { .. } | C::InheritAll { .. } => {
+                (Restricted(Filter::Types), false)
+            }
+            // A metaclass lookup still binds the actual class.
+            C::Meta { receiver, .. } => (
+                if self.kind[receiver as usize] == K::Class {
+                    Restricted(Filter::Types)
+                } else {
+                    Marker
+                },
+                false,
+            ),
+            // Key protocols, slice identity and writes survive opening.
+            C::Item { .. } => (Restricted(Filter::Item), false),
+            C::SetItem { .. } | C::DeleteItem { .. } => (Restricted(Filter::Tables), false),
+            C::Spread { .. } => (Restricted(Filter::Spread), false),
+            C::Exports { .. } => (Restricted(Filter::Modules), false),
+            C::First { .. }
+            | C::Resume { .. }
+            | C::Keyword { .. }
+            | C::Unpack { .. }
+            | C::Iterate { .. }
+            | C::Contents { .. }
+            | C::ExportSequence { .. } => (Restricted(Filter::Containers), false),
+            C::Next { .. }
+            | C::Slot { .. }
+            | C::Left { .. }
+            | C::Reflected { .. }
+            | C::Await { .. }
+            | C::Slice { .. }
+            | C::Below { .. }
+            | C::Accept { .. }
+            | C::Order { .. }
+            | C::Adopt { .. }
+            | C::Descriptor { .. }
+            | C::Base { .. }
+            | C::Construct { .. }
+            | C::Ordered { .. }
+            | C::Named { .. }
+            | C::Hold
+            | C::Reached { .. }
+            | C::Evaluated { .. } => (Marker, false),
+        };
+        Delivery::Members(inputs(concrete, spellings))
+    }
+
+    // Object kind and callable identity are stable. Resolve a callable
+    // only when a projection needs it, even within a partially used word.
+    fn import_mask(&mut self, high: u32, bits: u64) -> ImportMask {
+        let at = high as usize;
+        if at >= self.import_masks.len() {
+            self.import_masks.resize(at + 1, ImportMask::default());
+        }
+        let mut mask = self.import_masks[at];
+        let missing = bits & !(mask.retain | mask.open);
+        if missing == 0 {
+            return mask;
+        }
+        for object in sets::objects(&[(high, missing)]) {
+            let index = object as usize;
+            let bit = sets::singleton(object).1;
+            let keep = match self.kind[index] {
+                Kind::Container => {
+                    // __init__ may store a name that is read after the call.
+                    mask.open |= bit;
+                    true
+                }
+                Kind::Constant | Kind::Text | Kind::Module | Kind::Space | Kind::Finder => true,
+                Kind::Native => self.identity(self.a[index]).is_some_and(import_operand),
+                Kind::Function => self.functions[self.a[index] as usize].import.is_some(),
+                Kind::Star
+                | Kind::Any
+                | Kind::Bound
+                | Kind::Class
+                | Kind::Instance
+                | Kind::Names
+                | Kind::Super => false,
+            };
+            if keep {
+                mask.retain |= bit;
+            } else {
+                mask.open |= bit;
+            }
+        }
+        self.import_masks[at] = mask;
+        mask
+    }
+
+    /// A projection of published objects creates no objects or calls.
+    /// Join the retained bits once, even if unknown alternatives also
+    /// open the result. Restrict both masks to the current delivery.
+    pub(super) fn import_argument(&mut self, dst: u32, chunks: &[Chunk]) {
+        let mut retained = std::mem::take(&mut self.copied);
+        retained.clear();
+        let mut open = false;
+        for (i, &(high, bits)) in chunks.iter().enumerate() {
+            if i != 0 && i.is_multiple_of(Self::POLL_WORDS) && self.late() {
+                self.copied = retained;
+                return;
+            }
+            let mask = self.import_mask(high, bits);
+            self.fed += u64::from(bits.count_ones());
+            open |= bits & mask.open != 0;
+            let kept = bits & mask.retain;
+            if kept != 0 {
+                retained.push((high, kept));
+            }
+        }
+        if open {
+            self.open(dst);
+        }
+        if !retained.is_empty() {
+            self.join(dst, &retained);
+        }
+        self.copied = retained;
+    }
+
     /// The bit for the sort of `object`, or none.
     pub(super) fn sort(&mut self, object: u32) -> u64 {
         let at = object as usize;
@@ -64,9 +367,7 @@ impl Solver<'_> {
             {
                 FieldDemand::Observed { .. } => self.store_field(object, key, src),
                 FieldDemand::Deferred(head) => {
-                    let at = u32::try_from(self.links.len()).expect("link id overflow");
-                    self.links.push((id, *head));
-                    *head = at;
+                    self.links.prepend(head, id);
                 }
             }
         }
@@ -83,6 +384,7 @@ impl Solver<'_> {
         *demand = FieldDemand::Observed {
             readers: NONE,
             added: 0,
+            deferred: 0,
         };
         let offset = self.modules[module].value;
         for at in initial.range().step_by(2) {
@@ -94,14 +396,14 @@ impl Solver<'_> {
         // from the stable link instead of borrowing the watcher table.
         let mut at = pending;
         while at != NONE {
-            let (id, next) = self.links[at as usize];
-            let Constraint::SetItem { key, src, .. } = self.constraints[id as usize].1 else {
+            let (id, next) = self.links.get(at);
+            let Constraint::SetItem { key, src, .. } = self.constraints.key(id).1 else {
                 unreachable!("only item stores can defer a dictionary field");
             };
             // The store still owns evaluation of its key, irrespective
             // of whether a keyword read preceded or followed the write.
             let outer = self.origin.replace(effects::Origin::Watch(id));
-            let cause = std::mem::replace(&mut self.now, self.constraint_cause[id as usize]);
+            let cause = std::mem::replace(&mut self.now, self.constraints.cause(id));
             self.store_field(object, key, src);
             self.now = cause;
             self.origin = outer;
@@ -109,49 +411,19 @@ impl Solver<'_> {
         }
     }
 
-    /// An unknown alternative is already responsible for the open result and
-    /// its effects. Preserve concrete operands that can still resolve an
-    /// import. An unknown receiver must not be connected to every escaped
-    /// instance sharing its method. The receiver parameter remains open.
+    /// Execute the remaining concrete obligation. Some projected cases
+    /// preserve only part of the operation, the rest use the ordinary rule.
     fn project_operand(&mut self, object: u32, row: Constraint) -> Projection {
         use Constraint as C;
         use Projection::{Absorbed, Transfer};
         let kind = self.kind[object as usize];
         match (kind, row) {
-            // Metaclass lookup binds the actual class, even if the
-            // metaclass set has opened. An open instance has its own
-            // projected attribute read with an unknown receiver below.
-            (Kind::Class | Kind::Native, C::Meta { receiver, .. })
-                if self.kind[receiver as usize] == Kind::Class => Transfer,
-            (Kind::Constant | Kind::Text, r)
-                if r.text_use() == TextUse::Always || matches!(r, C::Level { .. }) => Transfer,
-            (_, C::Format { .. } | C::PackagePath { .. } | C::PackageContext { .. } | C::ImportPack(..) | C::ImportSpread(_) | C::ImportArgument { .. } | C::Defaults { .. } | C::Rebind(_))
-            | (Kind::Function | Kind::Bound | Kind::Native | Kind::Finder, C::Initializer { .. })
-            | (_, C::Super { .. } | C::SuperOf { .. })
-            | (Kind::Class | Kind::Native, C::Inherit { .. } | C::InheritAfter { .. } | C::InheritAll { .. })
-            | (Kind::Instance, C::Call { .. })
-            // A class subscription can still run a concrete class hook.
-            | (Kind::Class, C::Item { .. })
-            | (Kind::Instance | Kind::Class, C::Spread { .. })
-            // An open receiver covers the result, but the concrete table
-            // still contributes key protocols, slice identity and writes.
-            | (
-                Kind::Container | Kind::Space,
-                C::Item { .. } | C::SetItem { .. } | C::DeleteItem { .. },
-            )
-            | (Kind::Module, C::ImportStar { .. } | C::Submodules { .. })
-            | (
-                Kind::Bound | Kind::Function | Kind::Native | Kind::Finder,
-                C::Call { .. } | C::Bind { .. },
-            ) => Transfer,
-            (
-                Kind::Class,
-                C::Call {
+            (Kind::Class, C::Call { site }) => {
+                let CallOperands {
                     dst,
                     arguments,
                     from,
-                },
-            ) => {
+                } = self.call_sites.operands(site);
                 let instance = self.unique(Kind::Instance, object, NONE);
                 self.add(dst, instance);
                 let init = self.words.init;
@@ -174,12 +446,6 @@ impl Solver<'_> {
                 );
                 Absorbed
             }
-            // An open receiver covers the unknown result. Its concrete
-            // alternatives still bind methods and carry stored callables.
-            (_, C::Attribute { .. } | C::SetAttribute { .. } | C::DeleteAttribute { .. }) => {
-                Transfer
-            }
-            (Kind::Container, C::First { .. } | C::Resume { .. } | C::Keyword { .. }) => Transfer,
             (Kind::Container, C::Unpack { plan, from }) => {
                 if !self.unpack_sequence(object, plan, from, true) {
                     self.project_initial(object, plan.element());
@@ -196,7 +462,7 @@ impl Solver<'_> {
                 self.edge(cell, dst, LOAD);
                 Absorbed
             }
-            _ => Absorbed,
+            _ => Transfer,
         }
     }
 
@@ -259,11 +525,9 @@ impl Solver<'_> {
 
     fn iterate(&mut self, object: u32, dst: u32, from: u32) -> Flow {
         match self.kind[object as usize] {
-            Kind::Star => {
-                let operator = self.words.operator;
-                self.native(operator, NONE, Run::default(), dst, from)
-                    .into()
-            }
+            Kind::Star => self
+                .open_operation(OpenOperation::Operator, NONE, Run::default(), dst)
+                .into(),
             // The names of a mapping, or the parts of a constant.
             Kind::Space | Kind::Constant | Kind::Text | Kind::Any => self.add(dst, ANY).into(),
             Kind::Container => {
@@ -293,13 +557,32 @@ impl Solver<'_> {
         }
     }
 
-    pub(super) fn apply(&mut self, id: u32, constraint: Constraint, object: u32, projected: bool) {
+    pub(super) fn apply(
+        &mut self,
+        id: u32,
+        constraint: Constraint,
+        object: u32,
+        projected: bool,
+        inputs: Inputs,
+    ) {
+        // Every binding of a function shares its attribute cells.
+        // Reuse only a completed read by this exact watcher. A method
+        // or descriptor on the native type may observe the receiver.
+        if let Constraint::Attribute { .. } = constraint
+            && self.kind[object as usize] == Kind::Bound
+        {
+            let function = self.a[object as usize];
+            let index = self.a[function as usize];
+            if self.functions[index as usize].bound_reader == id {
+                return;
+            }
+        }
         let sort = self.sort(object);
-        if self.done[id as usize] & sort != 0 {
+        if sort != 0 && self.constraints.done(id) & sort != 0 {
             return;
         }
         let typed = std::mem::replace(&mut self.typed, false);
-        let cause = self.constraint_cause[id as usize];
+        let cause = self.constraints.cause(id);
         let outer = std::mem::replace(&mut self.now, cause);
         let origin = self.origin.replace(effects::Origin::Watch(id));
         let flow = if projected
@@ -308,9 +591,7 @@ impl Solver<'_> {
                 Projection::Absorbed
             ) {
             Flow::Before
-        } else if self.kind[object as usize] == Kind::Text
-            && constraint.text_use() != TextUse::Object
-        {
+        } else if self.kind[object as usize] == Kind::Text && inputs.spellings {
             // Register under the original requester. Existing members replay
             // once, and later spellings reach every interested operation.
             let members = self.b[object as usize];
@@ -320,14 +601,14 @@ impl Solver<'_> {
             self.transfer(constraint, object);
             self.apply_one(id, constraint, object)
         };
-        if let Some(dst) = constraint.result()
-            && !flow.reaches(dst)
+        if !self.report.unfinished
+            && let Some(dst) = flow.unreached(|| constraint.result(&self.call_sites))
         {
             // No rule spoke for the result.
-            self.native(self.words.unmodelled, object, Run::default(), dst, NONE);
+            self.open_operation(OpenOperation::Unmodelled, object, Run::default(), dst);
         }
-        if std::mem::replace(&mut self.typed, typed) {
-            self.done[id as usize] |= sort;
+        if std::mem::replace(&mut self.typed, typed) && !self.report.unfinished {
+            self.constraints.mark(id, sort);
         }
         self.origin = origin;
         self.now = outer;
@@ -352,8 +633,7 @@ impl Solver<'_> {
                 access,
                 from,
             } => {
-                if let Some(text) = self.text_of(object) {
-                    let name = self.names.id(&text);
+                if let Some(name) = self.scalar_name(object) {
                     let operation = match access {
                         MemberAccess::Read(dst) => Constraint::Attribute { name, dst, from },
                         MemberAccess::Store(src) => Constraint::SetAttribute { name, src, from },
@@ -364,7 +644,41 @@ impl Solver<'_> {
                 Flow::Effect
             }
             Constraint::Attribute { name, dst, from } => {
-                self.attribute(object, name, dst, from).into()
+                let result = self.attribute(object, name, dst, from);
+                // A sort is (kind, native type). Only this reader can
+                // reuse the answer. A nested lookup may be doing work
+                // for a different receiver or a different spelling.
+                self.typed = match kind {
+                    // A native type selects its own class table. Other
+                    // natives use one table with no bound receiver.
+                    Kind::Native => !self.natives.is_type(a),
+                    Kind::Bound => {
+                        // The missing-member effect has escaped the heap.
+                        // Producers now publish every receiver, and this
+                        // reader follows late writes through live cells.
+                        if self.process_held()
+                            && self.natives.get(self.words.method, name).is_none()
+                        {
+                            let index = self.a[a as usize];
+                            self.functions[index as usize].bound_reader = id;
+                        }
+                        false
+                    }
+                    Kind::Constant | Kind::Text => {
+                        match self.natives.get(self.native_type(object), name) {
+                            // Scalar methods all bind to ANY. Descriptors
+                            // can observe the individual receiver's cells.
+                            Some(NativeRead::Method(_)) => true,
+                            Some(NativeRead::Descriptor(_)) => false,
+                            // An unknown operation publishes the open
+                            // result and its effects here. Once the heap
+                            // escapes, producers expose every receiver.
+                            None => self.process_held(),
+                        }
+                    }
+                    _ => false,
+                };
+                result.into()
             }
             Constraint::SetAttribute { name, src, from } => {
                 self.set_attribute(object, name, src, from);
@@ -456,11 +770,8 @@ impl Solver<'_> {
             }
             Constraint::DeleteKey { space } => {
                 if self.kind[space as usize] == Kind::Class {
-                    match self.text_of(object) {
-                        Some(name) => {
-                            let name = self.names.id(&name);
-                            self.uncover(space, name);
-                        }
+                    match self.scalar_name(object) {
+                        Some(name) => self.uncover(space, name),
                         None => self.uncover_all(space),
                     }
                 }
@@ -475,12 +786,16 @@ impl Solver<'_> {
                 Flow::Effect
             }
             Constraint::Key { space, src, dst } => {
-                let name = self.text_of(object).map(|text| self.names.id(&text));
+                let name = self.scalar_name(object);
                 self.typed = kind != Kind::Constant;
                 match (name, src) {
                     (Some(name), NONE) => self.read(self.a[space as usize], name, dst).into(),
                     (Some(name), src) => {
-                        self.write(space, name, src);
+                        if self.kind[space as usize] != Kind::Container
+                            || !self.defer_field(space, name, src)
+                        {
+                            self.write(space, name, src);
+                        }
                         Flow::Effect
                     }
                     (None, NONE) => {
@@ -521,7 +836,7 @@ impl Solver<'_> {
             Constraint::ImportPack(cursor, pack) => {
                 // Only existence is needed. The head's value edge carries
                 // further contributions from this or any later call.
-                if std::mem::replace(&mut self.done[id as usize], u64::MAX) == u64::MAX {
+                if !self.constraints.mark(id, u64::MAX) {
                     return Flow::Before;
                 }
                 self.resume_import(cursor, pack);
@@ -747,7 +1062,7 @@ impl Solver<'_> {
                     && (matches!(kind, Kind::Any | Kind::Native)
                         || matches!(row.operator, Operator::Compare { .. }));
                 if row.given == [true; 3] {
-                    self.done[id as usize] = u64::MAX;
+                    self.constraints.mark(id, u64::MAX);
                 }
                 Flow::Effect
             }
@@ -765,9 +1080,8 @@ impl Solver<'_> {
                             let found = self.definitions_after(above, above, name);
                             self.bind(found, name, STAR, above, dst, from);
                         }
-                        let operator = self.words.operator;
                         return self
-                            .native(operator, NONE, Run::default(), dst, from)
+                            .open_operation(OpenOperation::Operator, NONE, Run::default(), dst)
                             .into();
                     }
                     Kind::Class => {
@@ -871,25 +1185,8 @@ impl Solver<'_> {
                 }
                 Flow::Effect
             }
-            // Unknown calls have no reliable receiver. Keep concrete
-            // import operands of explicit arguments alongside the open
-            // result. A container can carry a name in either direction
-            // across a call, including a write read after __init__ returns.
-            Constraint::ImportArgument { dst } => {
-                if kind == Kind::Container {
-                    self.open(dst);
-                    self.add(dst, object);
-                } else if matches!(
-                    kind,
-                    Kind::Constant | Kind::Text | Kind::Module | Kind::Space | Kind::Finder
-                ) || kind == Kind::Native && self.identity(a).is_some_and(import_operand)
-                    || kind == Kind::Function && self.functions[a as usize].import.is_some()
-                {
-                    self.add(dst, object);
-                } else {
-                    self.open(dst);
-                }
-                Flow::Effect
+            Constraint::ImportArgument { .. } => {
+                unreachable!("import arguments are projected before member dispatch")
             }
             Constraint::Initializer { arguments, from } => {
                 let callee = match kind {
@@ -919,39 +1216,40 @@ impl Solver<'_> {
             Constraint::Rebind(call) => {
                 // The first default rechecks the next missing slot. Later
                 // values reach existing edges without dispatching again.
-                if std::mem::replace(&mut self.done[id as usize], u64::MAX) == u64::MAX {
+                if !self.constraints.mark(id, u64::MAX) {
                     return Flow::Before;
                 }
-                self.invoke(call)
+                self.invoke(call, BindingPhase::Replacement)
             }
-            Constraint::Call {
-                arguments,
-                dst,
-                from,
-            } => {
-                // Many receiver lookups may deliver the same bound target.
-                // The operation, its arguments and result identify the work.
-                // Each watcher still subscribes to all effects of that work.
-                let key = Invocation {
-                    callee: object,
+            Constraint::Call { site } => {
+                // Publish the shared origin before binding can reenter. A
+                // repeat still subscribes the current watcher to its effects.
+                let (origin, fresh) = self.called.register(site, object);
+                self.request_dispatch(origin);
+                if !fresh {
+                    return Flow::Before;
+                }
+                if matches!(kind, Kind::Function | Kind::Bound) {
+                    return self.invoke(
+                        Invocation {
+                            callee: object,
+                            site,
+                        },
+                        BindingPhase::Dispatch,
+                    );
+                }
+                let CallOperands {
                     arguments,
                     dst,
                     from,
-                };
-                let next = self.called.len() as u32;
-                let invocation = *self.called.entry(key).or_insert(next);
-                self.request_dispatch(invocation);
-                if invocation != next {
-                    return Flow::Before;
-                }
+                } = self.call_sites.operands(site);
                 match kind {
-                    Kind::Function | Kind::Bound => self.invoke(key),
                     Kind::Class => self.construct(object, arguments, dst, from).into(),
                     Kind::Native => self.native(a, b, arguments, dst, from).into(),
                     Kind::Star => {
                         self.demand_native(self.words.call, NativeDemand::Slot);
-                        let callee = self.words.callee;
-                        self.native(callee, NONE, arguments, dst, from).into()
+                        self.open_operation(OpenOperation::Call, NONE, arguments, dst)
+                            .into()
                     }
                     Kind::Finder => {
                         let finder = self
@@ -1011,7 +1309,7 @@ impl Solver<'_> {
                     self.add(dst, bound).into()
                 }
                 // A member of a type binds. A function of a module does not.
-                Kind::Native if b == NONE && self.parts.contains_key(&a) => {
+                Kind::Native if !kind.binds_to_self(b) && self.parts.contains_key(&a) => {
                     let receiver = if receiver == NONE { class } else { receiver };
                     if matches!(self.parts.get(&a), Some((NativeRead::Descriptor(_), _))) {
                         self.native(a, receiver, Run::default(), dst, from).into()
@@ -1022,8 +1320,7 @@ impl Solver<'_> {
                 }
                 Kind::Star => {
                     let receiver = if receiver == NONE { class } else { receiver };
-                    let name = self.words.descriptor;
-                    self.native(name, receiver, Run::default(), dst, from)
+                    self.open_operation(OpenOperation::Descriptor, receiver, Run::default(), dst)
                         .into()
                 }
                 Kind::Instance => {
@@ -1046,8 +1343,8 @@ impl Solver<'_> {
                     self.edge(found, dst, LOAD).into()
                 }
                 Kind::Star => self.open(dst).into(),
-                Kind::Native => match self.natives.get(&(a, name)) {
-                    Some(&read) => {
+                Kind::Native => match self.natives.get(a, name) {
+                    Some(read) => {
                         let native = self.member_name(read, name);
                         let native = self.unique(Kind::Native, native, NONE);
                         self.add(dst, native).into()
@@ -1110,11 +1407,9 @@ impl Solver<'_> {
                 Kind::Native => {
                     (self.member_result(a, name, receiver, MemberUse::Read, dst, from)).into()
                 }
-                Kind::Star => {
-                    let descriptor = self.words.descriptor;
-                    self.native(descriptor, receiver, Run::default(), dst, from)
-                        .into()
-                }
+                Kind::Star => self
+                    .open_operation(OpenOperation::Descriptor, receiver, Run::default(), dst)
+                    .into(),
                 _ => Flow::Raises(Raise::NoType),
             },
             Constraint::Base { class, from } => {
@@ -1134,9 +1429,9 @@ impl Solver<'_> {
                     Kind::Star => {
                         self.open(metas);
                         // Unseen code gets the class in `__init_subclass__`.
-                        self.native(self.words.operator, class, Run::default(), metas, from);
+                        self.open_operation(OpenOperation::Operator, class, Run::default(), metas);
                     }
-                    Kind::Native if self.native_types.contains(&a) => {}
+                    Kind::Native if self.natives.is_type(a) => {}
                     _ => {
                         let bases = self.classes[self.a[class as usize] as usize].bases;
                         let rows = self.pass(&[(Pass::Positional, bases)]);
@@ -1274,8 +1569,7 @@ impl Solver<'_> {
                     let none = self.scalar(Scalar::None);
                     self.add(dst, none);
                 }
-                if let Some(name) = self.text_of(object) {
-                    let name = self.names.id(&name);
+                if let Some(name) = self.scalar_name(object) {
                     let native = self.unique(Kind::Native, name, NONE);
                     self.add(dst, native).into()
                 } else {
@@ -1307,14 +1601,7 @@ impl Solver<'_> {
                 dst,
                 from,
             } => {
-                let level = if kind == Kind::Constant
-                    && let Scalar::Int(PyInt::Small(level)) = self.literal(a)
-                {
-                    u32::try_from(*level).ok()
-                } else {
-                    None
-                };
-                let Some(level) = level else {
+                let Some(level) = self.import_level(object) else {
                     return self.unknown_import(dst, from, NONE).into();
                 };
                 // Positive levels on __import__ are relative to its
@@ -1353,6 +1640,13 @@ impl Solver<'_> {
                 let Some(name) = self.text_of(object) else {
                     return self.unknown_import(dst, from, NONE).into();
                 };
+                // The import transaction validates its absolute name before
+                // consulting the registry or iterating the fromlist. An empty
+                // relative tail instead requests the anchor itself.
+                if !leaf && level == 0 && name.is_empty() {
+                    self.open(self.raised);
+                    return Flow::Raises(Raise::InvalidAnchor);
+                }
                 if level > 0 || name.starts_with('.') {
                     if package == NONE {
                         return self.unknown_import(dst, from, NONE).into();
@@ -1382,24 +1676,25 @@ impl Solver<'_> {
                     .into()
             }
             Constraint::FromList { full, dst, from } => {
-                match self.text_of(object) {
-                    Some(member) => {
-                        let void = self.void;
-                        if member == "*" {
-                            if let Some(cell) = self.registered(full) {
-                                self.watch(cell, Constraint::Submodules { full, from });
-                            }
-                        } else {
-                            let member = self.names.id(&member);
-                            self.import_member(full, member, true, void, from);
-                        }
+                // A wildcard is an instruction, not an attribute key.
+                if kind != Kind::Constant {
+                    self.unknown_import(dst, from, NONE);
+                } else if matches!(self.literal(a), Scalar::Str(text) if text.as_utf8() == Some("*"))
+                {
+                    if let Some(cell) = self.registered(full) {
+                        self.watch(
+                            cell,
+                            Constraint::Exports {
+                                full,
+                                from,
+                                usage: ExportUse::Prepare,
+                            },
+                        );
                     }
-                    // `TypeError`: an item of a `fromlist` is a text.
-                    None if kind == Kind::Constant => {}
-                    None => {
-                        self.unknown_import(dst, from, NONE);
-                    }
+                } else if let Some(member) = self.scalar_name(object) {
+                    self.import_member(full, member, true, self.void, from);
                 }
+                // A non-text constant raises TypeError before lookup.
                 Flow::Effect
             }
             Constraint::Relative {
@@ -1434,17 +1729,19 @@ impl Solver<'_> {
                 }
                 None => self.unknown_import(dst, from, at).into(),
             },
-            Constraint::ImportStar { full, from } => {
-                let target = self.modules[self.frame_module[from as usize] as usize].object;
-                match kind {
-                    Kind::Module => {
-                        self.demand_all(object);
-                        self.project_globals(object, target);
-                    }
-                    _ => {
-                        let rest = self.cell(target, self.words.rest);
-                        let one = self.only(object);
-                        self.watch(one, Constraint::Contents { dst: rest });
+            Constraint::Exports { full, from, usage } => {
+                if usage == ExportUse::Bind {
+                    let target = self.modules[self.frame_module[from as usize] as usize].object;
+                    match kind {
+                        Kind::Module => {
+                            self.demand_all(object);
+                            self.project_globals(object, target);
+                        }
+                        _ => {
+                            let rest = self.cell(target, self.words.rest);
+                            let one = self.only(object);
+                            self.watch(one, Constraint::Contents { dst: rest });
+                        }
                     }
                 }
                 let all = self.derive(Derived::Hook(object, NONE, self.words.all)).0;
@@ -1456,34 +1753,40 @@ impl Solver<'_> {
                     source: object,
                     full,
                     from,
+                    usage,
                 };
                 self.watch(element, row);
                 Flow::Effect
             }
-            Constraint::Submodules { full, from } => {
-                let all = self.derive(Derived::Hook(object, NONE, self.words.all)).0;
-                self.attribute(object, self.words.all, all, from);
-                let element = self.derive(Derived::Element(all)).0;
-                self.watch(all, Constraint::Iterate { dst: element, from });
-                self.watch(all, Constraint::ExportSequence { dst: element });
-                let row = Constraint::FromList {
-                    full,
-                    dst: self.void,
-                    from,
-                };
-                self.watch(element, row);
-                Flow::Effect
-            }
-            Constraint::Exported { source, full, from } => {
-                let target = self.modules[self.frame_module[from as usize] as usize].object;
-                // An unknown name is one of the cells, and those are copied.
-                if let Some(name) = self.text_of(object) {
-                    let name = self.names.id(&name);
-                    let cell = self.cell(target, name);
-                    self.attribute(source, name, cell, from);
-                    self.import_child(full, name, cell);
+            Constraint::Exported {
+                source,
+                full,
+                from,
+                usage,
+            } => {
+                // The transaction keeps the receiver while it iterates
+                // __all__. Looking up the path again would send a member
+                // of one module to every other possible registry value.
+                if let Some(name) = self.scalar_name(object) {
+                    let dst = match usage {
+                        ExportUse::Bind => {
+                            let target =
+                                self.modules[self.frame_module[from as usize] as usize].object;
+                            self.cell(target, name)
+                        }
+                        ExportUse::Prepare => self.void,
+                    };
+                    self.attribute(source, name, dst, from);
+                    self.import_child(full, name, dst);
                 } else {
-                    self.unlistable(ImportCause::Export);
+                    match usage {
+                        ExportUse::Bind => self.unlistable(ImportCause::Export),
+                        ExportUse::Prepare if kind != Kind::Constant => {
+                            self.unknown_import(self.void, from, NONE);
+                        }
+                        // A non-string item raises before looking up a member.
+                        ExportUse::Prepare => {}
+                    }
                 }
                 Flow::Effect
             }
@@ -1526,6 +1829,26 @@ impl Solver<'_> {
         let (given, typed) = self.slot(object, name, arguments, dst, from);
         self.typed = typed;
         given.into()
+    }
+
+    /// Key identity is independent of whether a constant came from
+    /// source or from a previous transformation. Never turn non-UTF-8
+    /// Python strings into replacement characters.
+    fn scalar_name(&mut self, object: u32) -> Option<u32> {
+        if self.kind[object as usize] != Kind::Constant {
+            return None;
+        }
+        let index = self.a[object as usize] as usize;
+        let name = &mut self.scalar_names[index];
+        if *name == NONE {
+            let (Literal(Scalar::Str(text)), _) =
+                self.literals.get_index(index).expect("scalar index")
+            else {
+                return None;
+            };
+            *name = self.names.id(text.as_utf8()?);
+        }
+        Some(*name)
     }
 
     pub(super) fn text_of(&self, object: u32) -> Option<String> {
@@ -1724,14 +2047,6 @@ impl Solver<'_> {
         })
     }
 
-    /// `name` can be absent in the namespace of `class`.
-    fn uncover(&mut self, class: u32, name: u32) {
-        if self.indefinite.insert((class, name)) {
-            let found = self.lookup(class, name);
-            self.inherit(class, name, found);
-        }
-    }
-
     fn delete_attribute(&mut self, object: u32, name: u32, from: u32) {
         let kind = self.kind[object as usize];
         if kind == Kind::Class {
@@ -1812,7 +2127,7 @@ impl Solver<'_> {
                 self.member_result(owner, name, object, MemberUse::Read, dst, from)
             }
             Kind::Native => {
-                let is_type = self.native_types.contains(&a);
+                let is_type = self.natives.is_type(a);
                 let owner = if is_type { a } else { self.words.native };
                 self.member_result(owner, name, NONE, MemberUse::Read, dst, from)
             }
@@ -1841,10 +2156,7 @@ impl Solver<'_> {
                 let given = self.watch(receivers, row);
                 // `__self__`, `__thisclass__` and `__self_class__`.
                 let owner = self.words.super_;
-                if !matches!(
-                    self.natives.get(&(owner, name)),
-                    Some(NativeRead::Method(_))
-                ) {
+                if !matches!(self.natives.get(owner, name), Some(NativeRead::Method(_))) {
                     self.member_result(owner, name, object, MemberUse::Read, dst, from);
                 }
                 given
@@ -1899,7 +2211,7 @@ impl Solver<'_> {
             if !required {
                 continue;
             }
-            if let Some(&read) = self.natives.get(&(ty, name)) {
+            if let Some(read) = self.natives.get(ty, name) {
                 // The original body owns protocol execution. Callers
                 // require the same decision on whether the value is exact.
                 let FormatUse::Body(from) = usage else {
@@ -1999,11 +2311,23 @@ impl Solver<'_> {
     }
 
     pub(super) fn name_value(&mut self, name: u32) -> u32 {
+        let index = name as usize;
+        if let Some(&value) = self.reflected.get(index)
+            && value != NONE
+        {
+            return value;
+        }
         let text = self.names.text(name).to_owned();
         // A reflected key can be the output of a previous transformation.
         // Passing through Names must never renew its source capability.
         let scalar = self.terminal_text(text.into());
-        self.only(scalar)
+        let value = self.only(scalar);
+        if index >= self.reflected.len() {
+            self.reflected.resize(self.names.slots(), NONE);
+        }
+        self.reflected[index] = value;
+        self.scalar_names[self.a[scalar as usize] as usize] = name;
+        value
     }
 
     fn set_attribute(&mut self, object: u32, name: u32, src: u32, from: u32) {
@@ -2014,7 +2338,7 @@ impl Solver<'_> {
                 // A `__setattr__` that unseen code holds gets the name too.
                 let key = self.name_value(name);
                 let rows = self.pass(&[(Pass::Positional, key), (Pass::Positional, src)]);
-                self.native(self.words.operator, NONE, rows, void, from);
+                self.open_operation(OpenOperation::Operator, NONE, rows, void);
                 if name == self.class_name || name == self.words.bases {
                     let row = Constraint::SetAttribute { name, src, from };
                     self.watch(self.held_values, row);

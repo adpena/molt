@@ -3,6 +3,88 @@
 use super::*;
 use sets::Growth;
 
+/// Many members of a contracted cycle can have missed the very same
+/// deliveries. Keep a witness for one run of equal pending rows only.
+#[derive(Default)]
+pub(super) struct Replay {
+    news: Vec<Chunk>,
+    reads: Reads,
+}
+
+type Reads = IntMap<Read, Reader>;
+
+/// Remove up to the remaining number of source objects, before any
+/// projection. Sparse words can straddle a cancellation boundary.
+fn take_window(bits: &mut u64, remaining: &mut u32) -> u64 {
+    let before = *bits;
+    let width = before.count_ones();
+    if width <= *remaining {
+        *remaining -= width;
+        *bits = 0;
+    } else {
+        for _ in 0..*remaining {
+            *bits &= *bits - 1;
+        }
+        *remaining = 0;
+    }
+    before ^ *bits
+}
+
+/// One partition per delivered delta. The result and effects still belong
+/// to each reader. Recursive subscriptions borrow a fresh pair of rows.
+#[derive(Default)]
+pub(super) struct BindingRows {
+    direct: Vec<Chunk>,
+    dispatch: Vec<u32>,
+    closed: u64,
+    projected: u64,
+}
+
+impl BindingRows {
+    pub(super) fn bytes(&self) -> usize {
+        self.direct.capacity() * size_of::<Chunk>() + self.dispatch.capacity() * size_of::<u32>()
+    }
+
+    fn partition(&mut self, masks: &[transfer::OperandMask], chunks: &[Chunk]) {
+        self.direct.clear();
+        self.dispatch.clear();
+        self.closed = 0;
+        self.projected = 0;
+        for &(high, bits) in chunks {
+            let mask = masks[high as usize];
+            let direct = bits & mask.direct;
+            if direct != 0 {
+                self.direct.push((high, direct));
+                self.closed += u64::from(direct.count_ones());
+                self.projected += u64::from((bits & mask.projected).count_ones());
+            }
+            let dispatch = bits & !mask.direct;
+            if dispatch != 0 {
+                self.dispatch.extend(sets::objects(&[(high, dispatch)]));
+            }
+        }
+    }
+}
+
+/// A first observation uses the live subscriber's own history. Only a
+/// repeat pays for an independent computation. Later readers can depend
+/// on that computation without inheriting the first subscriber's past.
+enum Reader {
+    Private,
+    Shared(u32),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Read {
+    value: u32,
+    open: bool,
+    name: u32,
+    dst: u32,
+    from: u32,
+    cause: u32,
+    rooted: u32,
+}
+
 /// The source ID indexes this row. A nonempty row's length determines
 /// its power-of-two capacity, so only the slot within its band is stored.
 #[derive(Clone, Copy, Default)]
@@ -96,10 +178,16 @@ impl EdgeBand {
         self.free = slot;
     }
 
-    /// Probe a wide row, recording the next position if there is space.
-    /// A full row only tests membership before growing. Triangular probing
-    /// visits every bucket modulo a power of two. At least half are empty.
-    fn record(keys: &[u32], table: &mut [u32], bits: u32, target: u32, capacity: usize) -> bool {
+    /// Find a key or the vacant bit position for its next insertion.
+    /// Triangular probing visits every bucket modulo a power of two.
+    /// At least half the buckets of an indexed row are empty.
+    fn vacant(
+        keys: &[u32],
+        table: &[u32],
+        bits: u32,
+        target: u32,
+        capacity: usize,
+    ) -> Option<(usize, u32)> {
         use std::hash::{BuildHasher, BuildHasherDefault};
         let hash = BuildHasherDefault::<crate::flow::IntHasher>::default().hash_one(target);
         let mask = 2 * capacity - 1;
@@ -109,21 +197,28 @@ impl EdgeBand {
             // A bit address can exceed usize on a 32-bit host even
             // when the word containing it fits comfortably.
             let bit = bucket as u64 * u64::from(bits);
-            let word = &mut table[(bit / 32) as usize];
-            let shift = bit % 32;
-            let position = (*word >> shift) & (u32::MAX >> (u32::BITS - bits));
+            let word = (bit / 32) as usize;
+            let shift = (bit % 32) as u32;
+            let position = (table[word] >> shift) & (u32::MAX >> (u32::BITS - bits));
             if position == 0 {
-                if keys.len() < capacity {
-                    *word |= (keys.len() as u32 + 1) << shift;
-                }
-                return true;
+                return Some((word, shift));
             }
             if keys[position as usize - 1] == target {
-                return false;
+                return None;
             }
             bucket = (bucket + step) & mask;
             step += 1;
         }
+    }
+
+    fn record(keys: &[u32], table: &mut [u32], bits: u32, target: u32, capacity: usize) -> bool {
+        let Some((word, shift)) = Self::vacant(keys, table, bits, target, capacity) else {
+            return false;
+        };
+        if keys.len() < capacity {
+            table[word] |= (keys.len() as u32 + 1) << shift;
+        }
+        true
     }
 
     fn append(&mut self, row: &mut EdgeRow, target: u32) -> Admission {
@@ -194,6 +289,24 @@ impl CopyEdges {
         &band.data[start..start + row.len as usize]
     }
 
+    /// Membership is exact for registered IDs. A miss cannot rule out
+    /// an edge through a retired ID that now resolves to the destination.
+    fn contains(&self, src: u32, dst: u32) -> bool {
+        let row = self.rows[src as usize];
+        if row.len == 0 {
+            return false;
+        }
+        let band = &self.bands[row.band()];
+        let start = band.start(row.slot);
+        let (keys, table) = band.data[start..start + band.stride].split_at(band.capacity);
+        let keys = &keys[..row.len as usize];
+        if table.is_empty() {
+            keys.contains(&dst)
+        } else {
+            EdgeBand::vacant(keys, table, band.bits, dst, band.capacity).is_none()
+        }
+    }
+
     fn insert(&mut self, src: u32, dst: u32) -> bool {
         let row = &mut self.rows[src as usize];
         if row.len == 0 {
@@ -254,6 +367,10 @@ pub(super) struct CycleSearch {
     path: Vec<Walk>,
     visited: Vec<u32>,
     generation: u32,
+    /// The most recent exhaustive search left the equal reachable
+    /// values and their unequal boundary marked with this generation.
+    /// A partial search cannot provide a negative answer.
+    exhausted: Option<u32>,
     /// A distinct nonzero stamp marks vertices whose entire reachable
     /// copy graph is acyclic. Zero means no certificates are live.
     closed: u32,
@@ -261,6 +378,7 @@ pub(super) struct CycleSearch {
 
 impl CycleSearch {
     fn begin(&mut self, count: usize, first: u32, remaining: u32) {
+        self.exhausted = None;
         self.path.clear();
         self.path.push(Walk {
             value: first,
@@ -292,6 +410,19 @@ impl CycleSearch {
 
     fn invalidate(&mut self) {
         self.closed = 0;
+        self.exhausted = None;
+    }
+
+    fn marked(&self, value: u32) -> bool {
+        self.visited.get(value as usize) == Some(&self.generation)
+    }
+
+    // Any change to a reached value or the boundary can open a path.
+    // New unrelated values do not affect reachability from this root.
+    fn changed(&mut self, value: u32) {
+        if self.exhausted.is_some() && self.marked(value) {
+            self.exhausted = None;
+        }
     }
 
     fn visit(&mut self, value: u32) -> bool {
@@ -335,6 +466,11 @@ impl Solver<'_> {
     }
 
     pub(super) fn enqueue(&mut self, value: u32) {
+        self.cycle_search.changed(value);
+        // A queued sink can gain its final marker before its next delivery.
+        if value == self.held_values {
+            self.refresh_exposure();
+        }
         let state = &mut self.queued[value as usize];
         if *state == Pending::Escape {
             return;
@@ -352,16 +488,36 @@ impl Solver<'_> {
         }
     }
 
-    /// After process escape every concrete object arrives at its producer.
-    /// STAR and ANY are abstract sentinels, so wait for both before
-    /// discarding input edges to this sink.
-    fn complete_sink(&self) -> bool {
-        self.state_held
-            && self
-                .sets
-                .full(self.held_values)
-                .first()
-                .is_some_and(|(word, bits)| word == 0 && bits & 3 == 3)
+    pub(super) fn process_held(&self) -> bool {
+        !matches!(self.exposure, Exposure::Local)
+    }
+
+    pub(super) fn complete_sink(&self) -> bool {
+        matches!(self.exposure, Exposure::Complete(_))
+    }
+
+    /// Mark the change before publishing earlier allocations. Both markers
+    /// can already be present, even if the allocation list is empty.
+    pub(super) fn expose_process(&mut self, cause: ExposureCause<image::NameId>, dst: u32) -> bool {
+        if self.process_held() {
+            return false;
+        }
+        self.exposure = Exposure::Process(First {
+            cause,
+            dst,
+            charged: self.cost(),
+        });
+        self.refresh_exposure();
+        true
+    }
+
+    fn refresh_exposure(&mut self) {
+        if let Exposure::Process(first) = self.exposure {
+            let held = self.sets.full(self.held_values);
+            if held.is_open() && self.sets.contains(self.held_values, ANY) {
+                self.exposure = Exposure::Complete(first);
+            }
+        }
     }
 
     pub(super) fn join(&mut self, value: u32, added: &[Chunk]) {
@@ -374,6 +530,10 @@ impl Solver<'_> {
     /// first, before a pending copy can be promoted to escape.
     fn extend_value(&mut self, value: u32, added: &[Chunk]) {
         let growth = self.sets.join(value, added);
+        self.queue_growth(value, added, growth);
+    }
+
+    fn queue_growth(&mut self, value: u32, added: &[Chunk], growth: Growth) {
         if growth == Growth::Unchanged {
             return;
         }
@@ -406,7 +566,7 @@ impl Solver<'_> {
         if object <= ANY {
             return None;
         }
-        let sink = if self.state_held {
+        let sink = if self.process_held() {
             self.held_values
         } else {
             self.allocated
@@ -449,56 +609,88 @@ impl Solver<'_> {
         // belongs to the certified subgraph. Payload growth cannot.
         if self.cycle_search.is_closed(src) {
             self.cycle_search.invalidate();
+        } else {
+            self.cycle_search.changed(src);
         }
         self.edge_counts[family] += 1;
+        // With a complete sink, newly opened values require no separate
+        // exposure. A covered first delivery can retain the producer's row.
+        if self.complete_sink()
+            && let Some(growth) = self.sets.inherit(src, dst)
+        {
+            if growth != Growth::Unchanged {
+                self.enqueue(dst);
+            }
+            return given;
+        }
         let mut copied = std::mem::take(&mut self.copied);
         copied.clear();
-        copied.extend(self.sets.full(src).iter());
-        self.join(dst, &copied);
+        // The edge remains live even when all of today's bits were
+        // delivered on other edges. Only its difference can grow dst.
+        let offered = self.sets.full(src);
+        let known = self.sets.full(dst);
+        if known.is_empty() {
+            copied.extend(offered.iter());
+        } else {
+            copied.extend(offered.difference(known));
+        }
+        if !copied.is_empty() {
+            self.extend_value(dst, &copied);
+        }
         self.copied = copied;
         given
     }
 
     pub(super) fn watch(&mut self, value: u32, constraint: Constraint) -> Given {
         let value = self.find(value);
-        let (index, fresh) = self.constraints.insert_full((value, constraint));
-        let id = u32::try_from(index).expect("watcher ID overflow");
+        let (id, fresh) = self.constraints.register(value, constraint, self.now);
         self.requester(id);
         if !fresh {
-            return Given::to(constraint.result().unwrap_or(self.void));
+            return Given::to(constraint.result(&self.call_sites).unwrap_or(self.void));
         }
-        self.constraint_cause.push(self.now);
-        self.done.push(0);
         self.subscribe(value, id)
     }
 
     /// Connect another source of deltas to an existing reader. The reader
     /// keeps its receiver, effect site, and history across every subscription.
     pub(super) fn subscribe(&mut self, value: u32, id: u32) -> Given {
-        let constraint = self.constraints[id as usize].1;
-        let given = Given::to(constraint.result().unwrap_or(self.void));
-        self.links.push((id, self.watchers[value as usize]));
-        self.watchers[value as usize] = self.links.len() as u32 - 1;
-        // The queued delta reaches the new watcher; give it the rest now.
-        let (mut seen, mut members) = (Vec::new(), Vec::new());
-        self.sets.seen(value, &mut seen);
-        // A projection can install another projection on the very same
-        // delivered value. Flat argument lists must not grow the call stack.
-        if !seen.is_empty()
-            && matches!(
-                constraint,
-                Constraint::First { .. }
-                    | Constraint::Resume { .. }
-                    | Constraint::Keyword { .. }
-                    | Constraint::ImportPack(..)
-                    | Constraint::ImportSpread(_)
-            )
+        let (receiver, constraint) = self.constraints.key(id);
+        let given = Given::to(constraint.result(&self.call_sites).unwrap_or(self.void));
+        self.links.prepend(&mut self.watchers[value as usize], id);
+        let Some(history) = self.sets.history(value) else {
+            return given;
+        };
+        // A projection can install another projection on the same value.
+        // Preserve its place in the deferred queue even on a large row.
+        let deferred = matches!(
+            constraint,
+            Constraint::First { .. }
+                | Constraint::Resume { .. }
+                | Constraint::Keyword { .. }
+                | Constraint::ImportPack(..)
+                | Constraint::ImportSpread(_)
+        );
+        // Selection belongs to the receiver. Membership belongs to this
+        // source, which can instead be a private row of spellings.
+        if !deferred
+            && self.projects(self.root(receiver))
+            && let transfer::Delivery::Members(inputs) = self.inputs(constraint, true)
+            && matches!(inputs.selection, transfer::Selection::Marker)
         {
+            if history.is_open() {
+                self.deliver(&[id], &[sets::singleton(STAR)]);
+            }
+            return given;
+        }
+        let mut seen = std::mem::take(&mut self.prior);
+        seen.clear();
+        seen.extend(history.iter());
+        if deferred && !seen.is_empty() {
             self.missed.push(([Vec::new(), vec![id]], seen));
             return given;
         }
-        sets::members(&seen, &mut members);
-        self.feed(id, &seen, &members);
+        self.deliver(&[id], &seen);
+        self.prior = seen;
         given
     }
 
@@ -518,6 +710,30 @@ impl Solver<'_> {
         self.cycle_tried.insert((src, dst));
         let degree = self.edges.rows[dst as usize].len;
         if degree == 0 || self.cycle_search.is_closed(dst) {
+            return;
+        }
+        // Equal payloads and a reciprocal copy prove a cycle. Contract
+        // the two representatives before exploring longer paths. The
+        // ordinary merge keeps each reader's own delivery history.
+        if self.edges.contains(dst, src) {
+            self.report.cycle_visits += 1;
+            if self.report.cycle_visits.is_multiple_of(1 << 16) && self.late() {
+                return;
+            }
+            self.merge(src, dst);
+            self.report.cycles += 1;
+            return;
+        }
+        // A cycle needs an equal-set path from dst back to src.
+        // Marked values equal to the old root were fully explored.
+        // Every edge out of that region leads to another marked value
+        // or to a structurally acyclic subgraph. Boundary values differ
+        // from the root and cannot supply the start of this proof.
+        if let Some(root) = self.cycle_search.exhausted
+            && self.cycle_search.marked(dst)
+            && !self.cycle_search.marked(src)
+            && (dst == root || self.sets.full(dst) == self.sets.full(root))
+        {
             return;
         }
         self.cycle_search.begin(self.parent.len(), dst, degree);
@@ -592,6 +808,9 @@ impl Solver<'_> {
                 unresolved = self.cycle_search.path.len();
             }
         }
+        if self.cycle_search.marked(dst) {
+            self.cycle_search.exhausted = Some(dst);
+        }
     }
 
     /// The payloads of a linked list.
@@ -600,7 +819,7 @@ impl Solver<'_> {
             if at == NONE {
                 return None;
             }
-            let (payload, next) = self.links[at as usize];
+            let (payload, next) = self.links.get(at);
             at = next;
             Some(payload)
         })
@@ -620,64 +839,258 @@ impl Solver<'_> {
         subscribers(second).any(|_| one.next().is_none())
     }
 
+    /// A large copy fanout is itself a work list. Check the deadline
+    /// within it, using the same work interval as cycle traversal. A
+    /// replay has no separate producer left to contract.
+    pub(super) fn forward(&mut self, source: Option<u32>, edges: &[u32], delta: &[Chunk]) -> bool {
+        if edges.is_empty() || delta.is_empty() {
+            return true;
+        }
+        let batch = (1usize << 16).div_ceil(delta.len());
+        for group in edges.chunks(batch) {
+            if self.late() {
+                return false;
+            }
+            for &target in group {
+                if let Some(value) = source {
+                    // An earlier edge of this delivery can contract either endpoint.
+                    let (src, dst) = (self.find(value), self.find(target));
+                    let growth = self.sets.forward(src, dst, delta);
+                    self.queue_growth(dst, delta, growth);
+                    // A covered copy can still prove a cycle.
+                    self.try_cycle(src, dst);
+                } else {
+                    self.join(target, delta);
+                }
+            }
+        }
+        true
+    }
+
     /// Give the edges and the constraints of one side of a merge what only
     /// the other side saw.
     pub(super) fn catch_up(&mut self) -> bool {
         let Some(([edges, watchers], news)) = self.missed.pop() else {
             return false;
         };
-        for target in edges {
-            self.join(target, &news);
+        if self.forward(None, &edges, &news) && !watchers.is_empty() {
+            let mut replay = std::mem::take(&mut self.replay);
+            if replay.news != news {
+                replay.reads.clear();
+                replay.news = news;
+            }
+            self.distribute(&watchers, &replay.news, Some(&mut replay.reads));
+            self.replay = replay;
         }
-        if watchers.is_empty() {
-            return true;
-        }
-        let mut members = Vec::new();
-        sets::members(&news, &mut members);
-        for constraint in watchers {
-            self.feed(constraint, &news, &members);
+        if self.missed.is_empty() {
+            self.replay = Replay::default();
         }
         true
+    }
+
+    /// A single reader consumes the set bits directly. For fan-out, decode
+    /// them once and share the snapshot across the entire delivery.
+    pub(super) fn deliver(&mut self, watchers: &[u32], chunks: &[Chunk]) {
+        // Registration already interns each (receiver, rule). Only
+        // merged receivers can contribute the same attribute read
+        // twice in an ordinary delivery. Nested deliveries own their
+        // own table, even when they read the same receiver.
+        let aliases = watchers.len() > 1
+            && watchers
+                .iter()
+                .any(|&id| self.constraints.aliased_read(id, &self.parent));
+        let mut reads = Reads::default();
+        self.distribute(watchers, chunks, aliases.then_some(&mut reads));
+    }
+
+    fn distribute(&mut self, watchers: &[u32], chunks: &[Chunk], mut shared: Option<&mut Reads>) {
+        if chunks.is_empty() || watchers.is_empty() {
+            return;
+        }
+        // A nested subscription gets its own partition until its parent
+        // has consumed this snapshot. Only binding readers acquire one.
+        let mut bindings = None;
+        if let &[id] = watchers {
+            if self.admit_delivery(chunks.len()) {
+                self.feed(id, chunks, None, &mut bindings, shared);
+            }
+        } else {
+            let mut members = std::mem::take(&mut self.members);
+            members.clear();
+            for &id in watchers {
+                if !self.admit_delivery(chunks.len()) {
+                    break;
+                }
+                self.feed(
+                    id,
+                    chunks,
+                    Some(&mut members),
+                    &mut bindings,
+                    shared.as_deref_mut(),
+                );
+            }
+            self.members = members;
+        }
+        if let Some(rows) = bindings {
+            self.binding_rows = rows;
+        }
+    }
+
+    fn projects(&self, value: u32) -> bool {
+        self.sets.full(value).is_open()
+            && ![self.root(self.held_values), self.root(self.allocated)].contains(&value)
     }
 
     /// Project each delivery against the reader's current receiver. Its
     /// spellings can arrive from a private row that stays closed even when
     /// a merge has opened the value that the operation actually reads.
-    pub(super) fn feed(&mut self, id: u32, chunks: &[Chunk], members: &[u32]) {
-        let (receiver, constraint) = self.constraints[id as usize];
+    fn feed(
+        &mut self,
+        mut id: u32,
+        chunks: &[Chunk],
+        decoded: Option<&mut Vec<u32>>,
+        bindings: &mut Option<BindingRows>,
+        shared: Option<&mut Reads>,
+    ) {
+        let (receiver, constraint) = self.constraints.key(id);
         let value = self.find(receiver);
-        self.fed += members.len() as u64;
-        let open = self.sets.full(value).is_open()
-            && ![self.root(self.held_values), self.root(self.allocated)].contains(&value);
-        let bind = match constraint {
-            Constraint::Bind { dst, .. } => Some(dst),
-            _ => None,
-        };
-        let plain = |this: &Self, high: u32| this.plain.get(high as usize).copied().unwrap_or(0);
-        if let Some(dst) = bind {
-            // Most of what a lookup finds binds to itself, so it goes to the
-            // result as one set.
-            if dst != self.void {
-                let mut same = std::mem::take(&mut self.copied);
-                same.clear();
-                same.extend(
-                    chunks
-                        .iter()
-                        .map(|&(high, bits)| (high, bits & plain(self, high)))
-                        .filter(|row| row.1 != 0),
-                );
-                if !same.is_empty() {
-                    self.join(dst, &same);
+        let open = self.projects(value);
+        // An attribute read depends on the current receiver, projection
+        // and caller, not the spelling of its original graph vertex.
+        // Only this snapshot is shared. Its effects flow to each reader,
+        // never from one reader's earlier history to another's.
+        if let Some(reads) = shared
+            && let Constraint::Attribute { name, dst, from } = constraint
+        {
+            let cause = self.constraints.cause(id);
+            let key = Read {
+                value,
+                open,
+                name,
+                dst,
+                from,
+                cause,
+                rooted: self.rooted,
+            };
+            use std::collections::hash_map::Entry;
+            match reads.entry(key) {
+                Entry::Vacant(row) => {
+                    row.insert(Reader::Private);
                 }
-                self.copied = same;
+                Entry::Occupied(mut row) => {
+                    let (owner, fresh) = match *row.get() {
+                        Reader::Private => {
+                            let owner = self.constraints.snapshot(value, constraint, cause);
+                            row.insert(Reader::Shared(owner));
+                            (owner, true)
+                        }
+                        Reader::Shared(owner) => (owner, false),
+                    };
+                    let outer = self.origin.replace(effects::Origin::Watch(id));
+                    self.requester(owner);
+                    self.origin = outer;
+                    if !fresh {
+                        return;
+                    }
+                    id = owner;
+                }
             }
         }
-        for &object in members {
-            if bind.is_some() && plain(self, object >> 6) >> (object & 63) & 1 == 1 {
+        let inputs = self.inputs(constraint, open);
+        let inputs = match inputs {
+            transfer::Delivery::ImportArgument(dst) => return self.import_argument(dst, chunks),
+            transfer::Delivery::Binding { dst, inputs } => {
+                // Copy all self-binding identities before running any descriptor
+                // or method. Only the residual needs individual dispatch.
+                let rows = bindings.get_or_insert_with(|| {
+                    let mut rows = std::mem::take(&mut self.binding_rows);
+                    rows.partition(&self.operand_masks, chunks);
+                    rows
+                });
+                if dst != self.void && !rows.direct.is_empty() {
+                    self.join(dst, &rows.direct);
+                }
+                self.transfer_members(id, constraint, open, inputs, rows.dispatch.iter().copied());
+                self.fed += if open { rows.projected } else { rows.closed };
+                return;
+            }
+            transfer::Delivery::Members(inputs) => inputs,
+        };
+        match inputs.selection {
+            transfer::Selection::Marker => {
+                if chunks.first().copied().is_some_and(sets::opens) {
+                    self.apply(id, constraint, STAR, false, inputs);
+                    self.fed += 1;
+                }
+                return;
+            }
+            transfer::Selection::Restricted(filter) => {
+                // Intersect with this immutable delta before decoding.
+                // A nested registration may append to the very same word.
+                let width = Self::POLL_WORDS as u32 * u64::BITS;
+                let mut remaining = width;
+                let mut count = 0;
+                'delivery: for &(high, mut bits) in chunks {
+                    while bits != 0 {
+                        if remaining == 0 {
+                            if self.late() {
+                                break 'delivery;
+                            }
+                            remaining = width;
+                        }
+                        let window = take_window(&mut bits, &mut remaining);
+                        let selected = self.operand_masks[high as usize].project(filter, window);
+                        for object in sets::objects(&[(high, selected)]) {
+                            count += 1;
+                            self.apply(id, constraint, object, open && object != STAR, inputs);
+                            if self.report.unfinished {
+                                break 'delivery;
+                            }
+                        }
+                    }
+                }
+                self.fed += count;
+                return;
+            }
+            transfer::Selection::All => {}
+        }
+        // Do not decode a row until a concrete reader survives both
+        // sharing and the marker projection.
+        if let Some(members) = decoded {
+            if members.is_empty() {
+                sets::members(chunks, members);
+            }
+            self.transfer_members(id, constraint, open, inputs, members.iter().copied());
+        } else {
+            self.transfer_members(id, constraint, open, inputs, sets::objects(chunks));
+        }
+    }
+
+    fn transfer_members(
+        &mut self,
+        id: u32,
+        constraint: Constraint,
+        open: bool,
+        inputs: transfer::Inputs,
+        members: impl Iterator<Item = u32>,
+    ) {
+        let mut count = 0u64;
+        // A single large row also needs polls inside the scan. Rejected
+        // inputs still cost work, but never contribute to the fed total.
+        for (i, object) in members.enumerate() {
+            if i != 0 && i.is_multiple_of(Self::POLL_WORDS * u64::BITS as usize) && self.late() {
+                break;
+            }
+            if !inputs.accepts(self.kind[object as usize]) {
                 continue;
             }
-            self.apply(id, constraint, object, open && object != STAR);
+            count += 1;
+            self.apply(id, constraint, object, open && object != STAR, inputs);
+            if self.report.unfinished {
+                break;
+            }
         }
+        self.fed += count;
     }
 
     pub(super) fn merge(&mut self, keep: u32, gone: u32) {
@@ -694,48 +1107,50 @@ impl Solver<'_> {
         };
         self.cycle_search.invalidate();
         self.parent[gone as usize] = keep;
-        // Each side still has to see what only the other side saw. What
-        // neither saw is the news of the merged value.
-        let (of_gone, of_keep) = self.sets.merge(keep, gone);
-        let edges: Vec<_> = self.edges.targets(gone).iter().rev().copied().collect();
+        // Copy edges append in registration order. Preserve the original
+        // reader boundary without copying a possibly large survivor row.
+        let retained = self.edges.targets(keep).len();
+        let mut edges: Vec<_> = self.edges.targets(gone).iter().rev().copied().collect();
         let mut watchers = Vec::new();
         let mut at = self.watchers[gone as usize];
         while at != NONE {
             watchers.push(at);
-            at = self.links[at as usize].1;
+            at = self.links.get(at).1;
         }
+        // Only newly connected destinations can have missed the
+        // survivor's deliveries. Self edges already see the union.
+        // An existing edge has its original delivery, even if that
+        // delivery is still in flight. Watchers own separate histories.
+        self.edges.retire(gone);
+        edges.retain_mut(|dst| {
+            *dst = self.find(*dst);
+            *dst != keep && self.edges.insert(keep, *dst)
+        });
+
+        let moved = !edges.is_empty() || !watchers.is_empty();
+        let mut of_keep = Vec::new();
+        let of_gone = self
+            .sets
+            .merge_into(keep, gone, moved.then_some(&mut of_keep));
         if !of_gone.is_empty() {
             let news = [
-                self.edges.targets(keep).iter().rev().copied().collect(),
+                self.edges.targets(keep)[..retained]
+                    .iter()
+                    .rev()
+                    .copied()
+                    .collect(),
                 self.list(self.watchers[keep as usize]).collect(),
             ];
             self.missed.push((news, of_gone));
         }
         if !of_keep.is_empty() {
-            let news = [
-                edges.clone(),
-                watchers
-                    .iter()
-                    .map(|&at| self.links[at as usize].0)
-                    .collect(),
-            ];
-            self.missed.push((news, of_keep));
-        }
-        // The retired source can never be admitted again. Both histories
-        // have already captured their recipients, including any self edges.
-        self.edges.retire(gone);
-        for dst in edges {
-            let target = self.find(dst);
-            if target != keep {
-                // Keep the key at transfer time. A later contraction can
-                // change its representative, just as for a new copy edge.
-                self.edges.insert(keep, target);
-            }
+            let ids = watchers.iter().map(|&at| self.links.get(at).0).collect();
+            self.missed.push(([edges, ids], of_keep));
         }
         for at in watchers {
             // One subscription per original input. Preserve both histories
             // when their values coalesce after a cycle.
-            self.links[at as usize].1 = self.watchers[keep as usize];
+            self.links.relink(at, self.watchers[keep as usize]);
             self.watchers[keep as usize] = at;
         }
         let whole = self.sets.full(keep);
@@ -755,6 +1170,101 @@ mod tests {
     use std::hash::{BuildHasher, BuildHasherDefault};
 
     #[test]
+    fn marker_history_uses_the_receiver_for_selection_and_the_source_for_membership() {
+        use crate::flow::solve::image::tests::Program;
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            for (marker, first) in [
+                (None, false),
+                (Some(false), true),
+                (Some(false), false),
+                (Some(true), false),
+            ] {
+                let mut sources = Program("");
+                let mut solver =
+                    Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+                let receiver = solver.value();
+                let source = solver.value();
+                solver.sets.join(receiver, &[sets::singleton(STAR)]);
+                let (id, _) = solver
+                    .constraints
+                    .register(receiver, Constraint::Hold, NONE);
+                solver.sets.join(source, &[sets::singleton(ANY)]);
+                if marker == Some(true) {
+                    solver.sets.join(source, &[sets::singleton(STAR)]);
+                }
+                if !first {
+                    solver.sets.take_delta(source, &mut Vec::new());
+                }
+                if marker == Some(false) {
+                    solver.sets.join(source, &[sets::singleton(STAR)]);
+                }
+                let before = solver.fed;
+                let capacity = solver.prior.capacity();
+                solver.subscribe(source, id);
+                assert_eq!(solver.fed - before, u64::from(marker == Some(true)));
+                assert_eq!(solver.prior.capacity(), capacity);
+                assert_eq!(solver.held[STAR as usize], marker == Some(true));
+                assert!(!solver.held[ANY as usize]);
+                assert!(
+                    solver
+                        .list(solver.watchers[source as usize])
+                        .any(|reader| reader == id)
+                );
+                solver.enqueue(source);
+                solver.settle();
+                assert_eq!(solver.fed - before, u64::from(marker.is_some()));
+                assert_eq!(solver.held[STAR as usize], marker.is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn projected_words_preserve_original_poll_boundaries() {
+        use transfer::Filter;
+        let mut masks = [transfer::OperandMask::default(); 4];
+        let bits = 1 | (1u64 << 21) | (1u64 << 63);
+        for high in [0, 3] {
+            for (pos, kind) in [(0, Kind::Star), (21, Kind::Class), (63, Kind::Text)] {
+                let actual = if high == 0 { kind } else { Kind::Container };
+                masks[high].register(high * 64 + pos, actual, NONE);
+            }
+        }
+        let mut remaining = 2;
+        let mut pending = bits;
+        let first = take_window(&mut pending, &mut remaining);
+        assert_eq!(remaining, 0);
+        assert_eq!(pending, 1u64 << 63);
+        assert_eq!(masks[0].project(Filter::Text, first), 1);
+        assert_eq!(masks[0].project(Filter::Text, pending), pending);
+        assert_eq!(masks[3].project(Filter::Text, bits), 0);
+        assert_eq!(masks[3].project(Filter::Containers, bits), bits);
+    }
+
+    #[test]
+    fn binding_masks_account_for_open_and_closed_operands_separately() {
+        let mut masks = [transfer::OperandMask::default(); 3];
+        for (object, kind, b) in [
+            (0, Kind::Star, NONE),
+            (3, Kind::Bound, NONE),
+            (63, Kind::Container, NONE),
+            (65, Kind::Native, NONE),
+            (68, Kind::Native, 3),
+            (129, Kind::Function, NONE),
+        ] {
+            masks[object / 64].register(object, kind, b);
+        }
+        let mut rows = BindingRows::default();
+        rows.partition(&masks, &[(0, 1 | 8 | 1 << 63), (1, 18), (2, 2)]);
+        assert_eq!(rows.direct, [(0, 8 | 1 << 63), (1, 16)]);
+        assert_eq!(rows.dispatch, [0, 65, 129]);
+        assert_eq!((rows.closed, rows.projected), (3, 2));
+        rows.partition(&masks, &[(0, 1 << 63)]);
+        assert_eq!(rows.direct, [(0, 1 << 63)]);
+        assert!(rows.dispatch.is_empty());
+        assert_eq!((rows.closed, rows.projected), (1, 0));
+    }
+
+    #[test]
     fn directory_positions_survive_collisions_growth_and_recycling() {
         // All keys in this group share a starting bucket through capacity
         // 128. A stale directory in a reused slot would point outside
@@ -768,7 +1278,9 @@ mod tests {
         graph.grow(4);
         for src in 0..2 {
             for &key in &colliding {
+                assert!(!graph.contains(src, key));
                 assert!(graph.insert(src, key));
+                assert!(graph.contains(src, key));
                 assert!(!graph.insert(src, key));
             }
             assert_eq!(graph.targets(src), colliding);
@@ -780,6 +1292,11 @@ mod tests {
         }
         assert_eq!(graph.bytes(), reserved);
         assert!(graph.targets(0).is_empty());
+        for &key in &colliding {
+            assert!(!graph.contains(0, key));
+            assert!(graph.contains(1, key));
+            assert!(graph.contains(2, key));
+        }
         assert_eq!(graph.targets(1), colliding);
         assert!(graph.targets(2).iter().rev().eq(&colliding));
 
@@ -790,6 +1307,7 @@ mod tests {
             let target = NONE - 1 - i;
             expected.push(target);
             assert!(graph.insert(3, target));
+            assert!(graph.contains(3, target));
             assert!(!graph.insert(3, target));
             if expected.len().is_power_of_two() {
                 assert_eq!(graph.targets(3), expected);
@@ -797,6 +1315,7 @@ mod tests {
         }
         assert_eq!(graph.targets(3), expected);
         for &target in &expected {
+            assert!(graph.contains(3, target));
             assert!(!graph.insert(3, target));
         }
         assert_eq!(

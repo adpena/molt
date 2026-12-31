@@ -246,9 +246,6 @@ where
         };
         Ok(match selection {
             SourceAdmission::Admitted(id) => {
-                if !stage.upstream_runtime_imports(name).is_empty() {
-                    return Err(format!("unresolved upstream runtime imports for {name}").into());
-                }
                 let input = &stage
                     .sources
                     .get(name)
@@ -256,6 +253,7 @@ where
                     .ok_or_else(|| format!("lost source of {name}"))?
                     .input;
                 Load::Source(Loaded {
+                    runtime_imports: stage.upstream_runtime_imports(name),
                     id: source_id(id)?,
                     source: Arc::clone(&input.source),
                     is_package: input.package,

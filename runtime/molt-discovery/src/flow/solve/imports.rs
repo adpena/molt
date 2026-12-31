@@ -3,6 +3,39 @@
 use super::*;
 use molt_codegen_abi::{CompletionStep, RuntimeRoot};
 
+/// The image observes one bit per requested spelling. Only native
+/// operations also expose who asked, including requests that failed.
+/// Record demand before resolution so an excluded name admitted later
+/// for a different use retains its observation.
+#[derive(Default)]
+pub(super) struct ImportDemand {
+    requested: Vec<u64>,
+    native: IntSet<(u32, u32)>,
+}
+
+impl ImportDemand {
+    fn record(&mut self, name: u32, native: u32) {
+        let word = name as usize / 64;
+        if word >= self.requested.len() {
+            self.requested.resize(word + 1, 0);
+        }
+        self.requested[word] |= 1 << (name % 64);
+        if native != NONE {
+            self.native.insert((native, name));
+        }
+    }
+
+    pub(super) fn asked(&self, name: u32) -> bool {
+        self.requested
+            .get(name as usize / 64)
+            .is_some_and(|word| word & (1 << (name % 64)) != 0)
+    }
+
+    pub(super) fn natives(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        self.native.iter().copied()
+    }
+}
+
 impl Solver<'_> {
     /// A requested program or support root cannot be deferred to guest
     /// import handling. Retain a more specific failure from the provider.
@@ -56,27 +89,28 @@ impl Solver<'_> {
         self.reach(native);
     }
 
-    fn resolve_import(&mut self, name: u32, usage: Option<Use>) -> Known {
-        let asker = if self.rooted != NONE {
-            Asker::Native(self.rooted)
+    fn import_use(&self) -> Use {
+        if self.rooted != NONE {
+            Use::Native
         } else if self.now != NONE {
-            Asker::Code(self.now, self.site)
+            let module = &self.modules[self.region_module[self.now as usize] as usize];
+            let (_, id) = module
+                .origin
+                .as_ref()
+                .expect("only a source gives a module code");
+            Use::Import(*id)
+        } else if self.starting {
+            Use::Root
         } else {
-            Asker::Unseen
-        };
-        if !self.starting {
-            self.asked.insert((asker, name));
+            Use::Unseen
         }
-        let usage = usage.unwrap_or(match asker {
-            Asker::Native(_) => Use::Native,
-            Asker::Code(region, _) => {
-                let module = &self.modules[self.region_module[region as usize] as usize];
-                let (_, id) = (module.origin.as_ref()).expect("only a source gives a module code");
-                Use::Import(*id)
-            }
-            Asker::Unseen if self.starting => Use::Root,
-            Asker::Unseen => Use::Unseen,
-        });
+    }
+
+    fn resolve_import(&mut self, name: u32, usage: Option<Use>) -> Known {
+        if !self.starting {
+            self.demand.record(name, self.rooted);
+        }
+        let usage = usage.unwrap_or_else(|| self.import_use());
         let key = (name, self.sources.access(usage));
         let answer = if let Some(&known) = self.requests.get(&key) {
             known
@@ -92,6 +126,16 @@ impl Solver<'_> {
         answer
     }
 
+    /// Only a package can supply a child. A refusal propagates to
+    /// explicit descendants, even if another use admits the package.
+    fn package(&self, name: u32, known: Known) -> Result<u32, Known> {
+        match known {
+            Known::Module(module) if self.modules[module as usize].package == name => Ok(module),
+            Known::Module(_) => Err(Known::Absent),
+            refusal => Err(refusal),
+        }
+    }
+
     fn locate(&mut self, name: u32, usage: Use) -> Known {
         if matches!(
             self.completion,
@@ -105,12 +149,10 @@ impl Solver<'_> {
         }
         let above = if let Some((parent, leaf)) = text.rsplit_once('.') {
             let parent = self.names.id(parent);
-            match self.import_for(parent, Some(usage)) {
-                Known::Module(module) if self.modules[module as usize].package == parent => {
-                    Some((module, leaf))
-                }
-                Known::Module(_) => return Known::Absent,
-                refusal => return refusal,
+            let known = self.import_for(parent, Some(usage));
+            match self.package(parent, known) {
+                Ok(module) => Some((module, leaf)),
+                Err(refusal) => return refusal,
             }
         } else {
             None
@@ -139,6 +181,9 @@ impl Solver<'_> {
         }
         let module = match loaded {
             Load::Source(loaded) => {
+                for supplied in loaded.runtime_imports {
+                    self.pending_source_imports.push(self.names.id(supplied));
+                }
                 let extent = extent::build(&loaded.source, &mut self.names);
                 self.report.modules.push(text.clone());
                 Ok((extent, Some((loaded.source, loaded.id)), loaded.is_package))
@@ -232,14 +277,7 @@ impl Solver<'_> {
                         .collect();
                     let arguments = self.pass(&arguments);
                     let dst = self.void;
-                    self.watch(
-                        callee,
-                        Constraint::Call {
-                            arguments,
-                            dst,
-                            from,
-                        },
-                    );
+                    self.call(callee, arguments, dst, from);
                 }
                 CompletionStep::Store { name, .. } => {
                     let name = self.names.id(name.as_str());
@@ -272,9 +310,21 @@ impl Solver<'_> {
 
     /// The import of a package member binds the submodule of that name.
     pub(super) fn import_child(&mut self, full: u32, member: u32, dst: u32) {
+        // An attribute can bind without a child. Check the active
+        // access here, since an __all__ reader may run long after the
+        // registry lookup. Dotted names still demand their intermediates,
+        // and a native operation exposes even an absent request.
+        let usage = self.import_use();
+        if self.rooted == NONE
+            && !self.names.text(member).contains('.')
+            && let Some(&known) = self.requests.get(&(full, self.sources.access(usage)))
+            && self.package(full, known) == Err(Known::Absent)
+        {
+            return;
+        }
         let child = format!("{}.{}", self.names.text(full), self.names.text(member));
         let child = self.names.id(&child);
-        if self.resolve_import(child, None).module().is_some() {
+        if self.resolve_import(child, Some(usage)).module().is_some() {
             let cell = self.cell(self.registry, child);
             self.edge(cell, dst, LOAD);
         } else if let Some(&Known::Module(package)) = self.by_name.get(&full)
@@ -310,7 +360,14 @@ impl Solver<'_> {
             };
             self.edge(cell, dst, LOAD)
         } else if member == self.words.rest {
-            self.watch(cell, Constraint::ImportStar { full, from })
+            self.watch(
+                cell,
+                Constraint::Exports {
+                    full,
+                    from,
+                    usage: ExportUse::Bind,
+                },
+            )
         } else {
             let row = Constraint::Attribute {
                 name: member,

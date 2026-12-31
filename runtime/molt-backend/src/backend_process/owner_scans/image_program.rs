@@ -1656,6 +1656,7 @@ mod tests {
                 return Load::Absent;
             }
             Load::Source(Loaded {
+                runtime_imports: &[],
                 source: Arc::clone(&self.source),
                 is_package: false,
                 id: SourceId(0),
