@@ -1483,6 +1483,7 @@ impl Solver<'_> {
                     self.attribute(source, name, cell, from);
                     self.import_child(full, name, cell);
                 } else {
+                    self.search_modules();
                     self.unlistable(ImportCause::Export);
                 }
                 Flow::Effect
@@ -1548,6 +1549,7 @@ impl Solver<'_> {
         {
             self.give(self.registry);
         }
+        self.search_modules();
         if at == NONE {
             self.unlistable(ImportCause::Target);
         } else {
