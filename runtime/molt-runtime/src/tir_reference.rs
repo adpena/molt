@@ -3746,7 +3746,7 @@ fn guest_output_survives_optimization() -> Result<(), String> {
                         && library.as_ref().map(FinalProgram::digest) != Some(&named.digest)
                     {
                         library = None;
-                        library = Some(open_final(&named.path, &named.digest)?);
+                        library = Some(open_final(named.path.as_ref(), &named.digest)?);
                     }
                     let library = library.as_ref().filter(|_| opened.library.is_some());
                     Judged::Final(FinalBodies::of(&opened, library)?)

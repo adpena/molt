@@ -45,7 +45,7 @@ pub(crate) fn compile_native_application_artifact_to_path(
         );
     }
 
-    if options.final_program.file.is_some() || options.final_program.library.is_some() {
+    if options.final_program.sink.is_some() || options.final_program.library.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "an archive has no library and no file of its final program",

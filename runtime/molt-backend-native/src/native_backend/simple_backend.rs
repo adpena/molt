@@ -144,7 +144,7 @@ pub struct SimpleBackend {
     pub code_slots: Option<molt_ir::code_slots::CodeSlotBindings>,
     /// The library that the object is linked with, and the file that takes the
     /// final TIR of the program.
-    pub final_program: molt_ir::tir::final_program::FinalDestination,
+    pub final_program: molt_ir::tir::final_program::FinalOutput,
     module_context: Option<NativeBackendModuleContext>,
     /// Track which functions have been given a body (defined), so we can fail
     /// closed if any exported declaration is left without codegen.

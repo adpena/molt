@@ -18,7 +18,6 @@
 
 use std::io::Write;
 use std::ops::Range;
-use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -44,24 +43,24 @@ pub struct ProgramFacts<'a> {
     pub module_registry: Option<&'a ModuleRegistryIR>,
     pub code_slots: Option<&'a CodeSlotBindings>,
     /// The library that the program links.
-    pub library: Option<&'a LibraryFile>,
+    pub library: Option<&'a FinalLibrary>,
 }
 
 /// The final file of a compiled library, and its digest.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct LibraryFile {
-    pub path: PathBuf,
+pub struct FinalLibrary {
+    pub path: String,
     pub digest: [u8; 32],
 }
 
 /// What a build does with its final TIR beside the object.
 #[derive(Debug, Default)]
-pub struct FinalDestination {
+pub struct FinalOutput {
     /// The library that the object is linked with.
-    pub library: Option<LibraryFile>,
+    pub library: Option<FinalLibrary>,
     /// Takes the program for a reader outside this process.
-    pub file: Option<std::fs::File>,
+    pub sink: Option<std::fs::File>,
 }
 
 /// One row of the program, beside its declaration.
@@ -82,7 +81,7 @@ struct FooterRef<'a> {
     target_plan: &'a str,
     module_registry: Option<&'a ModuleRegistryIR>,
     code_slots: Option<&'a CodeSlotBindings>,
-    library: Option<&'a LibraryFile>,
+    library: Option<&'a FinalLibrary>,
     declarations: &'a [FunctionIR],
     rows: Vec<FooterRow>,
 }
@@ -93,7 +92,7 @@ struct Footer {
     target_plan: String,
     module_registry: Option<ModuleRegistryIR>,
     code_slots: Option<CodeSlotBindings>,
-    library: Option<LibraryFile>,
+    library: Option<FinalLibrary>,
     declarations: Vec<FunctionIR>,
     rows: Vec<FooterRow>,
 }
@@ -268,11 +267,12 @@ impl Write for Tee<'_> {
 pub struct FinalProgram {
     bytes: Box<dyn AsRef<[u8]> + Send + Sync>,
     digest: [u8; 32],
+    pub target_plan: String,
     pub declarations: Vec<FunctionIR>,
     pub module_registry: Option<ModuleRegistryIR>,
     pub code_slots: CodeSlotBindings,
     /// The library that the program links. Its bodies are in that file.
-    pub library: Option<LibraryFile>,
+    pub library: Option<FinalLibrary>,
     entries: Vec<Option<CompiledExecutionEntry>>,
     bodies: Vec<Option<EncodedBody>>,
     /// The rows in the order of their symbols, each of which is there once.
@@ -289,7 +289,7 @@ struct EncodedBody {
 
 impl FinalProgram {
     /// Admit a file whose digest is `expected`: the one that the build reply
-    /// gives with the object, or the one of a [`LibraryFile`]. This reads the
+    /// gives with the object, or the one of a [`FinalLibrary`]. This reads the
     /// footer. A body is checked when it is decoded.
     pub fn read(
         bytes: impl AsRef<[u8]> + Send + Sync + 'static,
@@ -375,6 +375,7 @@ impl FinalProgram {
         Ok(Self {
             bytes: Box::new(bytes),
             digest: *expected,
+            target_plan,
             declarations,
             module_registry,
             code_slots: code_slots.unwrap_or_default(),

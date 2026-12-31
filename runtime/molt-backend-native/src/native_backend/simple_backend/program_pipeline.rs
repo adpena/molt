@@ -392,16 +392,16 @@ impl SimpleBackend {
         }
         mark("manifest and partition", 0);
         let started = std::time::Instant::now();
-        let mut destination = std::mem::take(&mut self.final_program);
+        let mut output = std::mem::take(&mut self.final_program);
         let digest = final_functions
             .write_final_program(
                 molt_ir::tir::final_program::ProgramFacts {
                     target_plan: &target_contract,
                     module_registry: self.module_registry.as_ref(),
                     code_slots: self.code_slots.as_ref(),
-                    library: destination.library.as_ref(),
+                    library: output.library.as_ref(),
                 },
-                (destination.file.as_mut()).map(|file| file as &mut dyn std::io::Write),
+                (output.sink.as_mut()).map(|file| file as &mut dyn std::io::Write),
             )
             .map_err(crate::NativeApplicationError::FinalProgram)?;
         phases.final_tir = started.elapsed();

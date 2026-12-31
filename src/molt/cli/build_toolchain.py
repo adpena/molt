@@ -243,7 +243,7 @@ def _library(
     for name, cause in reply["absent"].items():
         # A program that imports the module compiles it and has the same cause.
         print(f"The library has no {name}: {cause}", file=sys.stderr)
-    return [Path(reply["facts"]), Path(reply["archive"])]
+    return [Path(reply[name]) for name in ("facts", "archive", "final_tir")]
 
 
 def write_build_toolchain(

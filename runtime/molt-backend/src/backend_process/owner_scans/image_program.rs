@@ -61,7 +61,6 @@ use molt_ir::ir::registry_catalog::{
 };
 use molt_ir::python_builtin_callables_generated::PYTHON_BUILTIN_CALLABLES;
 use molt_ir::runtime_fn_generated::RuntimeFn;
-use molt_ir::tir::final_program::FinalDestination;
 use molt_ir::tir::lowering_model::refusals::RefusalKind;
 use serde::{Deserialize, Serialize};
 
@@ -85,6 +84,7 @@ use tempfile::NamedTempFile;
 
 use library::Module;
 pub(in crate::backend_process) use library::{Library, LibraryRequest, write_library};
+use molt_ir::tir::final_program::FinalOutput;
 
 /// The name of the row that the application enters.
 const MAIN: &str = "__main__";
@@ -1648,10 +1648,14 @@ fn publish(
     report: &mut Report,
     resources: &BackendResources,
     retained: Option<&LoadedBackendProduct>,
+    library: Option<&Library>,
     reads: Option<&mut Reads>,
 ) -> io::Result<()> {
     let mut staged = Vec::with_capacity(2);
-    let mut final_program = FinalDestination::default();
+    let mut final_program = FinalOutput {
+        sink: None,
+        library: library.map(|library| library.final_tir.clone()),
+    };
     match &output.rows {
         Some(Rows::Source(path)) => {
             let started = Instant::now();
@@ -1664,7 +1668,7 @@ fn publish(
         Some(Rows::Final(path)) => {
             let (file, place) = stage(path)?.into_parts();
             staged.push((place, path));
-            final_program.file = Some(file);
+            final_program.sink = Some(file);
         }
         None => {}
     }
@@ -1924,6 +1928,7 @@ pub(in crate::backend_process) fn compile_request(
                     &mut report,
                     resources,
                     retained,
+                    library,
                     reads,
                 )
             }))

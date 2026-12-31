@@ -3,9 +3,11 @@
 //! No row of the registry is fixed, so each import runs the import system and
 //! no body names a body of another module. Thus one module is one object, and a
 //! program links the objects of the modules that its registry names. The facts
-//! file says what a program must know of a module that it does not lower.
+//! file says what a program must know of a module that it does not lower. The
+//! file of final TIR has the bodies of the archive for the reference judge, so
+//! the program that it judges is the one that a user builds.
 //!
-//! The compiler binary owns both files. The receipt step replaces them when an
+//! The compiler binary owns the three files. The receipt step replaces them when an
 //! input of their identity changes, and no program build writes them.
 
 use std::collections::BTreeSet;
@@ -23,6 +25,9 @@ use molt_ir::content_digest::{CompilationCacheKey, bytes_to_lower_hex};
 use molt_ir::ir::FunctionIR;
 use molt_ir::ir::registry_catalog::RegistryCatalogPacker;
 use molt_ir::runtime_fn_generated::RuntimeFn;
+use molt_ir::tir::final_program::{
+    FinalBody, FinalLibrary, FinalOutput, FinalProgram, ProgramFacts, write_final_program,
+};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -63,6 +68,8 @@ pub(in crate::backend_process) struct Library {
     settings: [u8; 32],
     pub(in crate::backend_process) archive: PathBuf,
     pub(in crate::backend_process) content: ContentIdentity,
+    /// The final TIR of each body of the archive.
+    pub(in crate::backend_process) final_tir: FinalLibrary,
     /// In the order of their names.
     modules: Vec<Module>,
 }
@@ -168,8 +175,14 @@ pub(in crate::backend_process) fn write_library(
     // Facts that no reader can take are those of an earlier compiler.
     let earlier = Library::read(request.facts).ok();
     let earlier = match earlier {
-        Some(library) if library.identity == identity => return Ok((library, Vec::new())),
-        other => other.map(|library| library.archive),
+        // A program build does not read the final TIR, so only this step can
+        // find that the file is gone.
+        Some(library)
+            if library.identity == identity && Path::new(&library.final_tir.path).is_file() =>
+        {
+            return Ok((library, Vec::new()));
+        }
+        other => other.map(|library| [library.archive, library.final_tir.path.into()]),
     };
 
     let directory = request.facts.parent().unwrap_or(Path::new("."));
@@ -255,11 +268,13 @@ pub(in crate::backend_process) fn write_library(
     };
     let mut modules = Vec::with_capacity(members.len());
     let mut objects = Vec::with_capacity(members.len());
+    let mut finals = Vec::with_capacity(members.len());
     for (name, member) in members {
         match member {
-            Ok((module, object)) => {
+            Ok((module, object, final_tir)) => {
                 modules.push(module);
                 objects.push(object);
+                finals.push(final_tir);
             }
             Err(cause) => absent.push((name, cause)),
         }
@@ -267,26 +282,94 @@ pub(in crate::backend_process) fn write_library(
 
     // The archive has the name of its identity, so a build that read earlier
     // facts links its own archive or none.
-    let mut archive = request.facts.as_os_str().to_owned();
-    archive.push(format!(".{}.a", &bytes_to_lower_hex(&identity)[..16]));
-    let archive = PathBuf::from(archive);
+    let beside = |suffix: &str| {
+        let mut path = request.facts.as_os_str().to_owned();
+        path.push(format!(
+            ".{}.{suffix}",
+            &bytes_to_lower_hex(&identity)[..16]
+        ));
+        PathBuf::from(path)
+    };
+    let archive = beside("a");
     let content = write_native_archive_objects(&archive, &objects)?;
+    let final_tir = join_final_tir(&finals, work.path(), &beside("final"))?;
     let library = Library {
         identity,
         settings,
         archive,
         content,
+        final_tir,
         modules,
     };
     let facts = rmp_serde::to_vec_named(&library).map_err(io::Error::other)?;
     molt_artifact_publish::write_bytes_atomically(request.facts, &facts)?;
-    if let Some(earlier) = earlier.filter(|earlier| *earlier != library.archive) {
-        std::fs::remove_file(earlier)?;
+    let current = [
+        library.archive.as_path(),
+        Path::new(&library.final_tir.path),
+    ];
+    for earlier in earlier.into_iter().flatten() {
+        if !current.contains(&earlier.as_path()) {
+            std::fs::remove_file(earlier)?;
+        }
     }
     Ok((library, absent))
 }
 
-type Member = Result<(Module, MappedObject), String>;
+/// One file of the final TIR of every member. A body has the names of what it
+/// calls, so no body is decoded or encoded again.
+fn join_final_tir(
+    members: &[MemberTir],
+    directory: &Path,
+    output: &Path,
+) -> io::Result<FinalLibrary> {
+    let members: Vec<_> = members
+        .iter()
+        .map(|MemberTir { path, digest }| {
+            FinalProgram::read(std::fs::read(path)?, digest).map_err(io::Error::other)
+        })
+        .collect::<io::Result<_>>()?;
+    let mut declarations = Vec::new();
+    for member in &members {
+        for (declaration, row) in member.rows() {
+            // Only the registry names the body of another module.
+            if matches!(row.body, FinalBody::Extern) {
+                let error = format!("a library body names `{}`", declaration.name);
+                return Err(io::Error::other(error));
+            }
+            declarations.push(declaration.clone());
+        }
+    }
+    let facts = ProgramFacts {
+        target_plan: members.first().map_or("", |member| &member.target_plan),
+        module_registry: None,
+        code_slots: None,
+        library: None,
+    };
+    let rows = members
+        .iter()
+        .flat_map(|member| member.rows().map(|(_, row)| row));
+    let staged = directory.join("final");
+    let mut file = std::fs::File::create(&staged)?;
+    let digest = write_final_program(facts, &declarations, rows, Some(&mut file))
+        .map_err(io::Error::other)?;
+    drop(file);
+    std::fs::rename(&staged, output)?;
+    let path = output
+        .to_str()
+        .ok_or_else(|| io::Error::other("the library directory is not text"))?;
+    Ok(FinalLibrary {
+        path: path.to_owned(),
+        digest,
+    })
+}
+
+/// The file of final TIR of one member, and its digest.
+struct MemberTir {
+    path: PathBuf,
+    digest: [u8; 32],
+}
+
+type Member = Result<(Module, MappedObject, MemberTir), String>;
 
 /// Compile each module on its own. A driver thread waits in the compiler pool
 /// for the bodies of its module, so no pool thread starts a second module while
@@ -370,9 +453,19 @@ fn member(
     backend.program_scope = molt_backend::NativeProgramScope::ObjectConstituent;
     backend.skip_shared_stdlib_partition = true;
     backend.emit_app_callable_resolver = false;
+    let path = object.with_extension("final");
+    backend.final_program = FinalOutput {
+        sink: Some(std::fs::File::create(&path).map_err(|error| error.to_string())?),
+        library: None,
+    };
     let output = backend
         .compile_checked(document.ir)
         .map_err(|error| error.to_string())?;
+    let late_tir = output.late_tir.ok_or("the module has no final TIR")?;
+    let final_tir = MemberTir {
+        path,
+        digest: late_tir.digest,
+    };
     std::fs::write(object, &output.bytes).map_err(|error| error.to_string())?;
     let object = MappedObject::file(object).map_err(|error| error.to_string())?;
     let module = Module {
@@ -386,5 +479,5 @@ fn member(
         code_slots,
         callables,
     };
-    Ok((module, object))
+    Ok((module, object, final_tir))
 }

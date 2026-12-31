@@ -21,7 +21,7 @@ pub(crate) struct BackendTargetEmitRequest<'a> {
     pub(crate) target: BackendTarget,
     /// The library that the artifact is linked with, and the file that takes
     /// its final TIR.
-    pub(crate) final_program: molt_ir::tir::final_program::FinalDestination,
+    pub(crate) final_program: molt_ir::tir::final_program::FinalOutput,
 }
 
 pub(crate) fn emit_backend_target(

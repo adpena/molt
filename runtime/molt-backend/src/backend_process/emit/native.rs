@@ -16,7 +16,7 @@ pub(super) fn emit_native_target(
     output_file: &str,
     target_triple: Option<&str>,
     native_output_kind: super::super::NativeArtifactKind,
-    final_program: molt_ir::tir::final_program::FinalDestination,
+    final_program: molt_ir::tir::final_program::FinalOutput,
     resources: &super::super::BackendResources,
 ) -> io::Result<crate::backend_process::origin::EmittedArtifact> {
     let environment = &resources.environment;

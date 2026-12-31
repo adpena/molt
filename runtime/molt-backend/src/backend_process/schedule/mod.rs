@@ -729,7 +729,12 @@ pub(crate) fn run_library(mut resources: BackendResources) -> io::Result<()> {
     };
     let (library, absent) = write_library(request, &mut resources)?;
     let absent: BTreeMap<_, _> = absent.into_iter().collect();
-    let reply = json!({"facts": facts, "archive": library.archive, "absent": absent});
+    let reply = json!({
+        "facts": facts,
+        "archive": library.archive,
+        "final_tir": library.final_tir.path,
+        "absent": absent,
+    });
     writeln!(io::stdout().lock(), "{reply}")
 }
 
@@ -786,9 +791,10 @@ fn build(
             }
             StepError::Fault(error) => BuildReply::failed(Stage::Toolchain, error),
         })?;
-    // The rows hold each body of the program, so a build that gives them links
-    // no library.
-    let library = python.library.as_ref().filter(|_| rows.is_none());
+    // The source form holds each body before TIR, and the library has none of
+    // those. The final form is of the program that a build without rows makes.
+    let source_rows = matches!(request.output.rows, Some(Rows::Source(_)));
+    let library = python.library.as_ref().filter(|_| !source_rows);
     let library = library.map(|facts| Library::read(facts)).transpose();
     let library = library
         .map_err(|error| BuildReply::failed(Stage::Toolchain, error))?
