@@ -1503,7 +1503,8 @@ def test_postsubmit_requires_junit_beside_the_successful_stream(
         _IntegrationProgress=lambda: None,
     )
     monkeypatch.setattr(queue, "_driver", lambda: driver)
-    monkeypatch.setattr(queue, "queue_paths", lambda _repo: None)
+    paths = SimpleNamespace(evidence=tmp_path / "evidence")
+    monkeypatch.setattr(queue, "queue_paths", lambda _repo: paths)
     monkeypatch.setattr(
         molt_dev_policy,
         "select_landing_gates",
@@ -5293,8 +5294,8 @@ def test_development_gate_groups_release_their_host_share(
             else host_capacity.HostWorkClass.POSTSUBMIT
         )
         assert requests == [
-            (work, host_capacity.Demand(1, 3 << 30, 1)),
-            (work, host_capacity.Demand(3, 1 << 30, 1)),
+            (work, host_capacity.Demand(1, 3 << 30, 1, declared_floor_bytes=3 << 30)),
+            (work, host_capacity.Demand(3, 1 << 30, 1, declared_floor_bytes=1 << 30)),
         ]
         assert admissions == [
             ("admit", 3 << 30),

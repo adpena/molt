@@ -727,7 +727,9 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
         CargoTargetAccess.NONE, reclaim_bytes=0
     ).needs_admission(product)
     guard = host_capacity.MemoryEnforcement.GUARD
-    admission = trunk_loop.WorkerAdmission(tmp_path / "work", 1, 1, guard)
+    admission = trunk_loop.WorkerAdmission(
+        tmp_path / "work", host_capacity.Demand(1, 1), 1, guard
+    )
     landing, landing_handle = host_capacity._take_ticket(queue, 0, arrival_ns=40)
     for numbered in (True, False):
         with pytest.raises(FileLockTimeout, match="earlier ticket"):
@@ -1718,7 +1720,9 @@ def test_development_work_leaves_the_last_slot_to_a_living_try(
     budget = host_capacity.HostBudget(4, 4 << 30)
     monkeypatch.setattr(host_capacity.HostBudget, "observe", lambda: budget)
     monkeypatch.setattr(trunk_loop, "WORKER_SLOT_WAIT_S", 0)
-    admission = trunk_loop.WorkerAdmission(tmp_path / "work", 1, 1, kernel)
+    admission = trunk_loop.WorkerAdmission(
+        tmp_path / "work", host_capacity.Demand(1, 1), 1, kernel
+    )
     place = host_capacity.TryPlaceHold(
         admission.work_dir, 10, host_capacity.Demand(1, 1)
     )
