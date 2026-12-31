@@ -145,6 +145,8 @@ pub enum JitCompileError {
     Admission(molt_ir::ir_schema::FunctionOpShapeDiagnostic),
     /// A function reference in the incoming document cannot be resolved.
     FunctionReferences(molt_ir::function_table::FunctionReferenceError),
+    /// The preparation that every native code owner shares refused the program.
+    Application(crate::NativeApplicationError),
     /// A final TIR body was refused before it could execute.
     Lowering(Vec<String>),
     /// Cranelift rejected the assembled body.
@@ -186,6 +188,7 @@ impl std::fmt::Display for JitCompileError {
             Self::FunctionReferences(error) => {
                 write!(f, "program function references: {error}")
             }
+            Self::Application(error) => write!(f, "{error}"),
             Self::UnsupportedCodegenBackend(backend) => write!(
                 f,
                 "the JIT tier compiles with Cranelift; MOLT_BACKEND={backend} is not supported"
@@ -279,7 +282,7 @@ impl SimpleBackend {
                 timing,
                 &compile_start,
             )
-            .map_err(JitCompileError::FunctionReferences)?;
+            .map_err(JitCompileError::Application)?;
         self.stage_jit_program(program, timing, compile_start)
     }
 
