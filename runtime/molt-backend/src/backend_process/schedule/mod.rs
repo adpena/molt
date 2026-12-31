@@ -320,9 +320,40 @@ struct Toolchain {
 #[serde(rename_all = "snake_case")]
 enum RuntimeStep {
     Product(RuntimeProduct),
-    /// The command that provides the runtime of a profile. It writes a receipt
-    /// with a product, and the launcher answers an equal one from its record.
-    Provide(Vec<String>),
+    Provide(Provide),
+}
+
+/// The program chooses the profile of its runtime.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Provide {
+    /// Each runtime that existed when the step wrote the receipt, with the
+    /// capabilities of that step.
+    ready: BTreeMap<StdlibProfile, RuntimeProduct>,
+    /// The command that provides another one. It writes a receipt with a
+    /// product, and the launcher answers an equal one from its record.
+    command: Vec<String>,
+}
+
+/// The runtime of one build.
+enum Provided<'a> {
+    /// The receipt of the build has it.
+    Ready(&'a RuntimeProduct),
+    /// The command gave it, in a receipt of its own.
+    Step {
+        product: Box<RuntimeProduct>,
+        capture: SourceCapture,
+        record: Option<RecordName>,
+    },
+}
+
+impl Provided<'_> {
+    fn product(&self) -> &RuntimeProduct {
+        match self {
+            Self::Ready(product) => product,
+            Self::Step { product, .. } => product,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -933,12 +964,15 @@ fn build(
     let mut refused = None;
     let mut choose = |reached: &BTreeSet<RuntimeFn>| {
         let profile = toolchain.least_profile(reached);
-        let receipt = toolchain.provide(profile, settings.capabilities.as_ref());
+        let RuntimeStep::Provide(step) = &toolchain.runtime else {
+            return Err(io::Error::other("the toolchain receipt has one runtime"));
+        };
+        let receipt = toolchain.provide(step, profile, settings.capabilities.as_ref());
         let receipt = receipt.map_err(|error| match error {
             StepError::Capabilities(cause) => io::Error::other(refused.insert(cause).clone()),
             StepError::Fault(error) => error,
         })?;
-        let callables = &receipt.product()?.callables;
+        let callables = &receipt.product().callables;
         let runtime = ChosenRuntime {
             callable_symbols: callables.path.clone(),
             sha256: callables.sha256.clone(),
@@ -948,9 +982,9 @@ fn build(
     };
     let runtime = ImageRuntime {
         least_profiles: &toolchain.least_profiles,
-        choose: match provided.as_ref().unwrap_or(&toolchain).product() {
-            Ok(_) => None,
-            Err(_) => Some(&mut choose),
+        choose: match provided {
+            Some(_) => None,
+            None => Some(&mut choose),
         },
     };
     *stage = Stage::Image;
@@ -959,12 +993,8 @@ fn build(
         return Err(BuildReply::refused(vec![BuildRefusal::Capabilities(cause)]));
     }
     let mut image = image?;
-    let provided = provided.or(chosen);
-    let product = provided
-        .as_ref()
-        .unwrap_or(&toolchain)
-        .product()
-        .expect("an image has its runtime");
+    let provided = provided.or(chosen).expect("an image has its runtime");
+    let product = provided.product();
     let link = &product.link;
     let output = Products {
         executable: program.as_ref().map(|program| program.output.clone()),
@@ -994,9 +1024,14 @@ fn build(
                 .transpose()
                 .expect("the paths and the identity came from JSON");
             let record = request.record.as_ref().map(|record| {
-                for receipt in [Some(&toolchain), provided.as_ref()].into_iter().flatten() {
-                    reads.file(receipt.capture.as_ref().expect("a receipt was read"));
-                    reads.step(receipt.record.clone());
+                reads.file(toolchain.capture.as_ref().expect("a receipt was read"));
+                reads.step(toolchain.record.clone());
+                if let Provided::Step {
+                    capture, record, ..
+                } = &provided
+                {
+                    reads.file(capture);
+                    reads.step(record.clone());
                 }
                 // The program is complete, so its build did not fail.
                 match write_record(record, &request.cwd, reads, &products, report.clone()) {
@@ -1097,41 +1132,32 @@ impl Toolchain {
         build.into_iter().chain(stdlib).chain(capabilities)
     }
 
-    /// Bind the runtime that the build has before its image: that of
-    /// the profile that `settings` name, or else of the receipt. The result is the receipt
-    /// of that profile, if this one does not have the runtime. The program
-    /// chooses the runtime of `auto`, which then neither receipt has.
+    /// Bind the runtime that the build has before its image: that of the profile
+    /// that `settings` name, or else of the receipt. None: the program chooses
+    /// the runtime of `auto`.
     fn bind(
         &self,
         settings: &config::Settings<'_>,
         resources: &mut BackendResources,
-    ) -> Result<Option<Self>, StepError> {
+    ) -> Result<Option<Provided<'_>>, StepError> {
         // The receipt selects the code generator, and no caller's environment.
         let generator = self.identity.selected_profiles.backend.setting();
         resources.environment = Arc::new(resources.environment.with([generator]));
         let profile = settings.stdlib_profile.unwrap_or(self.stdlib_profile);
         let provided = match &self.runtime {
-            RuntimeStep::Product(_) => None,
+            RuntimeStep::Product(product) => Provided::Ready(product),
             RuntimeStep::Provide(_) if profile == StdlibProfile::Auto => return Ok(None),
-            RuntimeStep::Provide(_) => Some(self.provide(profile, settings.capabilities.as_ref())?),
+            RuntimeStep::Provide(step) => {
+                self.provide(step, profile, settings.capabilities.as_ref())?
+            }
         };
         // Code generation admits this file against its digest.
-        let receipt = provided.as_ref().unwrap_or(self);
-        let Callables { path, sha256 } = &receipt.product()?.callables;
+        let Callables { path, sha256 } = &provided.product().callables;
         let environment = resources
             .environment
             .with_runtime(path.clone(), sha256.clone());
         resources.environment = Arc::new(environment);
-        Ok(provided)
-    }
-
-    fn product(&self) -> io::Result<&RuntimeProduct> {
-        match &self.runtime {
-            RuntimeStep::Product(product) => Ok(product),
-            RuntimeStep::Provide(_) => {
-                Err(io::Error::other("the toolchain receipt has no runtime"))
-            }
-        }
+        Ok(Some(provided))
     }
 
     fn read(receipt: &Path) -> io::Result<Self> {
@@ -1154,17 +1180,20 @@ impl Toolchain {
         least.copied().max().unwrap_or(StdlibProfile::Micro)
     }
 
-    /// Read the receipt with the runtime of `profile`, and with `capabilities`
-    /// or else those of this one. It has one place beside this one, so an equal
-    /// step finds its record.
-    fn provide(
+    /// The runtime of `profile`, with `capabilities` or else those of this
+    /// receipt. The receipt of the command has one place beside this one, so an
+    /// equal step finds its record.
+    fn provide<'a>(
         &self,
+        Provide { ready, command }: &'a Provide,
         profile: StdlibProfile,
         capabilities: Option<&Capabilities>,
-    ) -> Result<Self, StepError> {
-        let RuntimeStep::Provide(command) = &self.runtime else {
-            return Err(io::Error::other("the toolchain receipt has one runtime").into());
-        };
+    ) -> Result<Provided<'a>, StepError> {
+        if capabilities.is_none()
+            && let Some(product) = ready.get(&profile)
+        {
+            return Ok(Provided::Ready(product));
+        }
         let name = serde_json::to_value(profile).map_err(io::Error::from)?;
         let name = name.as_str().expect("a profile is a name");
         let mut receipt = self.receipt.clone().into_os_string();
@@ -1190,7 +1219,16 @@ impl Toolchain {
             return Err(StepError::Capabilities(cause.trim_end().to_owned()));
         }
         finished("the runtime step", &result)?;
-        Ok(Self::read(receipt.as_ref())?)
+        let provided = Self::read(receipt.as_ref())?;
+        let (RuntimeStep::Product(product), Some(capture)) = (provided.runtime, provided.capture)
+        else {
+            return Err(io::Error::other("the receipt of the runtime step has no runtime").into());
+        };
+        Ok(Provided::Step {
+            product: Box::new(product),
+            capture,
+            record: provided.record,
+        })
     }
 }
 

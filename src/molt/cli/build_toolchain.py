@@ -14,8 +14,9 @@ The build profile (``dev`` or ``release``) selects the code generator, the runti
 and the link together. It is a fact of the receipt, so nothing after this step
 selects one of them again.
 
-With the ``auto`` stdlib profile the program chooses the runtime. The first receipt then
-holds the command that the compiler calls with the entries its program reaches.
+With the ``auto`` stdlib profile the program chooses the runtime. The receipt then
+holds each runtime that exists, with its link. For another one it holds the command
+that builds it, which the compiler calls with the profile that its program needs.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from msgspec.structs import asdict
@@ -65,17 +66,20 @@ from molt.cli.config_resolution import (
     StdlibProfile,
     _select_codegen_backend,
 )
+from molt.cli.installed_runtime_contract import InstalledRuntimeError
 from molt.cli.module_registry import RUNTIME_BUILTIN_MODULES
 from molt.cli.module_resolution import _runtime_owned_module_roots, _stdlib_root_path
 from molt.cli.native_link_command import _build_native_link_plan
 from molt.cli.native_link_tool_identity import native_link_tool_facts
 from molt.cli.native_main_stub import _render_native_main_stub
-from molt.cli.output import fail
+from molt.cli.output import CliFailure, fail
 from molt.cli.runtime_build import _initialize_runtime_artifact_state
 from molt.cli.runtime_callable_symbols import (
     _stage_runtime_callable_symbols_for_native_codegen,
 )
+from molt.cli.runtime_cargo_plan import RuntimeCargoPlan
 from molt.cli.runtime_features import profile_link_features
+from molt.cli.runtime_native_codegen import NativeRuntimeCodegenBinding
 from molt.cli.rust_cpu_policy import resolve_rust_cpu_policy
 from molt.cli.wrapper_build import _build_driver
 from molt.compilation_target import native_target_spec, target_name
@@ -379,75 +383,61 @@ def write_build_toolchain(
         _publish(published, path, stub)
         written.append((output, path))
 
-    if stdlib_profile == AUTO_STDLIB_PROFILE:
-        # The compiler adds the profile that a program needs. The stub holds the
-        # capabilities, whose text can name a file that no longer exists.
-        for output, stub_path in written:
-            provide = [
-                *_build_driver(),
-                _COMMAND,
-                "--build-profile",
-                build_profile,
-                "--main-stub",
-                str(stub_path),
-            ]
-            _write_receipt(published, output, receipt, {"provide": provide})
-        return _record(recording, written[0][0], published)
+    def runtime(
+        profile: RuntimeStdlibProfile, *, build: bool
+    ) -> NativeRuntimeCodegenBinding | CliFailure:
+        state = _initialize_runtime_artifact_state(
+            is_wasm=False,
+            emit_mode="bin",
+            molt_root=molt_root,
+            runtime_cargo_profile=runtime_cargo_profile,
+            target_triple=spec.cargo_target,
+            stdlib_profile=profile,
+            rust_cpu=rust_cpu,
+        )
+        _, failure = _stage_runtime_callable_symbols_for_native_codegen(
+            state,
+            target_triple=spec.cargo_target,
+            json_output=False,
+            runtime_cargo_profile=runtime_cargo_profile,
+            molt_root=molt_root,
+            cargo_timeout=cargo_timeout,
+            stdlib_profile=profile,
+            prepare_runtime_build=None if build else _not_built,
+        )
+        if failure is not None:
+            return failure
+        binding = state.native_runtime_codegen_binding
+        assert binding is not None
+        input_report.report_probe(binding.runtime_lib)
+        for product in (binding.archive, binding.callable_symbols):
+            published[product.path] = product.stat_token()
+        return binding
 
-    state = _initialize_runtime_artifact_state(
-        is_wasm=False,
-        emit_mode="bin",
-        molt_root=molt_root,
-        runtime_cargo_profile=runtime_cargo_profile,
-        target_triple=spec.cargo_target,
-        stdlib_profile=stdlib_profile,
-        rust_cpu=rust_cpu,
-    )
-    _, failure = _stage_runtime_callable_symbols_for_native_codegen(
-        state,
-        target_triple=spec.cargo_target,
-        json_output=False,
-        runtime_cargo_profile=runtime_cargo_profile,
-        molt_root=molt_root,
-        cargo_timeout=cargo_timeout,
-        stdlib_profile=stdlib_profile,
-    )
-    if failure is not None:
-        return failure
-    binding = state.native_runtime_codegen_binding
-    assert binding is not None
-    input_report.report_probe(binding.runtime_lib)
-    for product in (binding.archive, binding.callable_symbols):
-        published[product.path] = product.stat_token()
-    callables = {
-        "path": str(binding.callable_symbols.path),
-        "sha256": binding.callable_symbols.sha256,
-    }
-
-    for (output, stub_path), stub in zip(written, stubs, strict=True):
-        program = output.with_name(output.name + ".program")
-        program_object = output.with_name(output.name + ".program.o")
-        try:
-            plan = _build_native_link_plan(
-                output_obj=program_object,
-                output_kind=NativeArtifactKind.OBJECT,
-                stub_path=stub_path,
-                runtime_lib=binding.runtime_lib,
-                output_binary=program,
-                target=spec,
-                sysroot_path=None,
-                profile=build_profile,
-                runtime_build_identity=binding.build_identity,
-                runtime_codegen_binding=binding,
-            )
-            tools = native_link_tool_facts(plan)
-            driver = next(tool["path"] for tool in tools if tool["role"] == "driver")
-            if driver is None:
-                raise ValueError(f"the link driver {plan.command[0]} is not found")
-            linker = Path(str(driver))
-            linker_content = executable_content_identity(linker, label="build linker")
-        except (OSError, RuntimeError, ValueError) as exc:
-            return fail(str(exc), False, command=_COMMAND)
+    def product(
+        base: Path, stub_path: Path, stub: bytes, binding: NativeRuntimeCodegenBinding
+    ) -> dict[str, object]:
+        """The runtime and its link. The files of the link lie at ``base``."""
+        program = base.with_name(base.name + ".program")
+        program_object = base.with_name(base.name + ".program.o")
+        plan = _build_native_link_plan(
+            output_obj=program_object,
+            output_kind=NativeArtifactKind.OBJECT,
+            stub_path=stub_path,
+            runtime_lib=binding.runtime_lib,
+            output_binary=program,
+            target=spec,
+            sysroot_path=None,
+            profile=build_profile,
+            runtime_build_identity=binding.build_identity,
+            runtime_codegen_binding=binding,
+        )
+        tools = native_link_tool_facts(plan)
+        driver = next(tool["path"] for tool in tools if tool["role"] == "driver")
+        if driver is None:
+            raise ValueError(f"the link driver {plan.command[0]} is not found")
+        linker = Path(str(driver))
+        linker_content = executable_content_identity(linker, label="build linker")
         command = [str(part) for part in plan.command]
         # The same command by content: a path of this receipt selects nothing.
         content = {
@@ -459,18 +449,19 @@ def write_build_toolchain(
         linked = [content.get(part, part) for part in command[1:]]
         for sidecar in plan.sidecars:
             # The planned names are fixed, and two receipts can share a directory.
-            path = output.with_name(f"{output.name}.{sidecar.role}")
+            path = base.with_name(f"{base.name}.{sidecar.role}")
             _publish(published, path, sidecar.content)
             command[sidecar.command_index] = f"{sidecar.operand_prefix}{path}"
             digest = hashlib.sha256(sidecar.content).hexdigest()
             linked[sidecar.command_index - 1] = f"{sidecar.operand_prefix}{digest}"
         for place in (program_object, program):
             if str(place) not in command:
-                return fail(
-                    f"the link command does not name {place}", False, command=_COMMAND
-                )
-        product = {
-            "callables": callables,
+                raise ValueError(f"the link command does not name {place}")
+        return {
+            "callables": {
+                "path": str(binding.callable_symbols.path),
+                "sha256": binding.callable_symbols.sha256,
+            },
             "link": {
                 "command": command,
                 "object": str(program_object),
@@ -489,8 +480,63 @@ def write_build_toolchain(
                 "linker": {"path": str(linker), "identity": linker_content},
             },
         }
-        _write_receipt(published, output, receipt, {"product": product})
-    return _record(recording, written[0][0], published)
+
+    try:
+        if stdlib_profile != AUTO_STDLIB_PROFILE:
+            binding = runtime(stdlib_profile, build=True)
+            if isinstance(binding, CliFailure):
+                return binding
+            for (output, stub_path), stub in zip(written, stubs, strict=True):
+                step: dict[str, object] = {
+                    "product": product(output, stub_path, stub, binding)
+                }
+                _write_receipt(published, output, receipt, step)
+            return _record(recording, written[0][0], published)
+
+        # The program chooses the profile. Each runtime that exists is a fact of
+        # this receipt, so no program waits for a step that finds it.
+        ready: dict[RuntimeStdlibProfile, NativeRuntimeCodegenBinding] = {}
+        for profile in RUNTIME_STDLIB_PROFILE_TIERS:
+            try:
+                binding = runtime(profile, build=False)
+            except (_RuntimeNotBuilt, InstalledRuntimeError):
+                continue
+            if isinstance(binding, CliFailure):
+                return binding
+            ready[profile] = binding
+        for (output, stub_path), stub in zip(written, stubs, strict=True):
+            # The compiler adds the profile that a program needs. The stub holds the
+            # capabilities, whose text can name a file that no longer exists.
+            command = [
+                *_build_driver(),
+                _COMMAND,
+                "--build-profile",
+                build_profile,
+                "--main-stub",
+                str(stub_path),
+            ]
+            products = {
+                profile: product(
+                    output.with_name(f"{output.name}.{profile}"),
+                    stub_path,
+                    stub,
+                    binding,
+                )
+                for profile, binding in ready.items()
+            }
+            provide: dict[str, object] = {"command": command, "ready": products}
+            _write_receipt(published, output, receipt, {"provide": provide})
+        return _record(recording, written[0][0], published)
+    except (OSError, RuntimeError, ValueError) as exc:
+        return fail(str(exc), False, command=_COMMAND)
+
+
+class _RuntimeNotBuilt(Exception):
+    """This checkout has no build of the runtime that a lookup asked for."""
+
+
+def _not_built(_plan: RuntimeCargoPlan, _materialize: Callable[[], bool]) -> bool:
+    raise _RuntimeNotBuilt
 
 
 def _publish(
