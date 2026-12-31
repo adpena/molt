@@ -992,7 +992,7 @@ def _build_entrypoint_parser() -> argparse.ArgumentParser:
         help=argparse.SUPPRESS,
     )
     toolchain_parser.add_argument(
-        "--output", type=Path, required=True, help=argparse.SUPPRESS
+        "--output", type=Path, action="append", required=True, help=argparse.SUPPRESS
     )
     toolchain_parser.add_argument(
         "--stdlib-profile",
@@ -1003,8 +1003,9 @@ def _build_entrypoint_parser() -> argparse.ArgumentParser:
     toolchain_parser.add_argument(
         "--python-version", default="3.15", help=argparse.SUPPRESS
     )
+    # One for each --output, in the same order, or none at all.
     toolchain_parser.add_argument(
-        "--capabilities", default=None, help=argparse.SUPPRESS
+        "--capabilities", action="append", default=None, help=argparse.SUPPRESS
     )
 
     # Prewarms the backend compiler `molt build --target/--backend` admits.

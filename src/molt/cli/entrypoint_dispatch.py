@@ -109,7 +109,7 @@ def _dispatch_entrypoint_command(
         from molt.cli.build_toolchain import write_build_toolchain
 
         return write_build_toolchain(
-            output=args.output,
+            outputs=args.output,
             stdlib_profile=args.stdlib_profile,
             python_version=args.python_version,
             capabilities=args.capabilities,

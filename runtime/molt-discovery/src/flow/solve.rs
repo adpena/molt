@@ -205,6 +205,16 @@ pub enum WorkOrder {
     Newest,
 }
 
+/// The runtime entries that finish an import for which the registry of the
+/// program has no row. Each declares the modules that its body imports.
+#[derive(Clone, Copy, Debug)]
+pub struct ImportEntries {
+    /// Searches for the module and raises for one that is absent.
+    pub search: RuntimeCallable,
+    /// The `__path__` of a namespace package calls this for its portions.
+    pub namespace: RuntimeCallable,
+}
+
 /// Work scheduling can vary. The semantics of source and native effects cannot.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SolveOptions {
@@ -1029,6 +1039,10 @@ pub struct Solver<'a> {
     /// Inventory for reports, reach and unique installation, never admission.
     by_name: IntMap<u32, Known>,
     missing: IntSet<u32>,
+    import_entries: Option<ImportEntries>,
+    /// The member of a package that is no submodule. If the package has no
+    /// such attribute either, the run time searches for the submodule.
+    probed: IntSet<u32>,
     requests: IntMap<(u32, Access), Known>,
     functions: Vec<Function>,
     classes: Vec<Class>,
@@ -1398,6 +1412,8 @@ impl<'a> Solver<'a> {
             modules: Vec::new(),
             by_name: IntMap::default(),
             missing: IntSet::default(),
+            import_entries: None,
+            probed: IntSet::default(),
             requests: IntMap::default(),
             functions: Vec::new(),
             classes: Vec::new(),
@@ -1584,6 +1600,14 @@ impl<'a> Solver<'a> {
         }
     }
 
+    /// The program runs with this import system, so the modules that its
+    /// entries declare are live when an import can need them.
+    pub fn import_system(&mut self, entries: ImportEntries) {
+        if self.fresh() {
+            self.import_entries = Some(entries);
+        }
+    }
+
     /// The fixed point of the programs that start with these modules.
     pub fn solve(&mut self, roots: &[String]) {
         if !self.fresh() {
@@ -1616,6 +1640,11 @@ impl<'a> Solver<'a> {
         }
         self.starting = false;
         self.settle();
+        // Values only grow, so the settled program decides each probe.
+        if self.probed.iter().any(|&cell| self.nothing(cell)) {
+            self.search_modules();
+            self.settle();
+        }
         if !self.report.unfinished && self.completion == Completion::Running && !roots.is_empty() {
             self.completion = Completion::Settled;
         }

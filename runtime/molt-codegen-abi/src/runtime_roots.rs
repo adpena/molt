@@ -99,6 +99,14 @@ macro_rules! runtime_imports {
                 }
             }
 
+            /// The symbol of an entry whose body imports a root.
+            pub const fn importing_symbol(self) -> Option<&'static str> {
+                match self {
+                    $(Self::$entry => Some(stringify!($entry)),)+
+                    _ => None,
+                }
+            }
+
             pub const fn runtime_roots(self) -> &'static [RuntimeRoot] {
                 match self {
                     $(Self::$entry => &[$(RuntimeRoot::$root),+],)+

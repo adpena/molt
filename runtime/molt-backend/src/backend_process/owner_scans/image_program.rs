@@ -29,11 +29,15 @@ use molt_backend::source_bodies::{
 use molt_codegen_abi::module_registry::{
     MODULE_REGISTRY_SCHEMA_VERSION, RegistryFlag, RegistryKind,
 };
-use molt_codegen_abi::{INTRINSIC_MANIFEST_FINGERPRINT, RUNTIME_ROOTS_FINGERPRINT, RuntimeRoot};
+use molt_codegen_abi::{
+    INTRINSIC_MANIFEST_FINGERPRINT, RUNTIME_ROOTS_FINGERPRINT, RuntimeCallable, RuntimeRoot,
+};
 use molt_discovery::catalog_generated::BUILTINS_MODULE_NAME;
 use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::flow::solve::image::{Image, ImportCause, ImportSites, ProvidersOnly};
-use molt_discovery::flow::solve::{Access, Load, NativeMember, SolveOptions, Solver, Sources, Use};
+use molt_discovery::flow::solve::{
+    Access, ImportEntries, Load, NativeMember, SolveOptions, Solver, Sources, Use,
+};
 use molt_discovery::pinned_class::PinnedClass;
 use molt_discovery::{NodeId, TargetMinor};
 use molt_ir::FunctionIR;
@@ -47,7 +51,7 @@ use molt_ir::ir::{BackendIrDocument, OpIR, SimpleIR};
 use molt_ir::python_builtin_callables_generated::PYTHON_BUILTIN_CALLABLES;
 use serde::{Deserialize, Serialize};
 
-use super::program::{Admission, ImageProvider, ImageSearch};
+use super::program::{Admission, EntryGap, EntryGapCause, ImageProvider, ImageSearch};
 use super::source_bodies::lowering_sites;
 use super::{
     OwnerSession,
@@ -104,6 +108,8 @@ enum Refusal {
     UnlistableImport(Unlistable),
     /// The entry is no module of the image, or it has no body.
     Entry(String),
+    /// `-m` names a module that no source of this search starts.
+    EntryModule(EntryGap),
     /// The first file is no program: its syntax, or a construct with no code.
     EntrySource(Box<wire::ProgramRefusedSource>),
     /// The parser rejects these sources, and no diagnosis of them is known.
@@ -1184,11 +1190,30 @@ pub(in crate::backend_process) fn compile_request(
             report.memory.push(memory("admit"));
             let entry = entries.first().ok_or("the search admitted no entry")?;
             report.entry.clone_from(entry);
+            let package = matches!(
+                search.provider(entry),
+                Some(ImageProvider::Source {
+                    is_package: true,
+                    ..
+                })
+            );
+            if matches!(start, Start::Module) && package {
+                let gap = EntryGap {
+                    entry: entry.clone(),
+                    module: entry.clone(),
+                    cause: EntryGapCause::Package,
+                };
+                return Ok(Err(report.reject(vec![Refusal::EntryModule(gap)])));
+            }
             let started = Instant::now();
             let startup = Startup::new(minor);
             let mut sources = ExecutionSources { search, entry };
             let mut solver = Solver::new(&mut sources, &startup.members, SolveOptions::default());
             solver.support(&startup.providers);
+            solver.import_system(ImportEntries {
+                search: RuntimeCallable::molt_importlib_import_transaction,
+                namespace: RuntimeCallable::molt_importlib_path_finder_get_spec,
+            });
             let filesystem = revision.filesystem.as_ref().expect("filesystem request");
             let roots: Vec<_> = filesystem
                 .explicit_roots
@@ -1258,6 +1283,7 @@ pub(in crate::backend_process) fn compile_request(
         .map_err(io::Error::other)?;
     let outcome = match outcome {
         Admission::Held(outcome) => outcome,
+        Admission::NoEntry(gap) => Err(report.reject(vec![Refusal::EntryModule(gap)])),
         Admission::Rejected(source) => Err(report.reject(vec![Refusal::EntrySource(source)])),
         Admission::NeedsAssessment(sources) => {
             Err(report.reject(vec![Refusal::Undiagnosed(sources)]))
