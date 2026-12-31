@@ -319,6 +319,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             encoding="utf-8",
         )
 
+    # A read runs in the guard's own copy of the package, which imports the rest of
+    # its modules at the first one. After the merge a source can hold markers.
+    commit = run_git(("rev-parse", "--verify", f"{args.ref}^{{commit}}"))
+    if commit.returncode:
+        print(commit.stderr, end="", file=sys.stderr)
+        return commit.returncode
     result = run_git(("merge", "--no-edit", "--", args.ref))
     print(result.stdout, end="", flush=True)
     if result.returncode == 0:
