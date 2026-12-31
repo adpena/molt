@@ -935,8 +935,12 @@ fn lower_modules(
 }
 
 /// The whole program: each module's row and initializer, the application
-/// entries, the code slots and the registry, admitted as one.
-fn program(lowered: Lowered, target: &Target<'_>) -> Result<BackendIrDocument, Refusal> {
+/// entries, the code slots and the registry, admitted as one. The callable
+/// facts are in the order of its bodies.
+fn program(
+    lowered: Lowered,
+    target: &Target<'_>,
+) -> Result<(BackendIrDocument, Vec<FunctionCallableFacts>), Refusal> {
     let Lowered {
         rows,
         bodies,
@@ -996,9 +1000,11 @@ fn program(lowered: Lowered, target: &Target<'_>) -> Result<BackendIrDocument, R
     let mut program = CompilerBodies::admit(entries).map_err(Refusal::Program)?;
     program.append(bodies);
     let registry = ApplicationRegistryPacker::pack(catalogue(rows))?;
-    program
+    let callables = program.take_callables();
+    let document = program
         .bind(Some(registry), slots)
-        .map_err(Refusal::Program)
+        .map_err(Refusal::Program)?;
+    Ok((document, callables))
 }
 
 /// One program, as the build names it.
@@ -1299,7 +1305,7 @@ fn prepare(
     let program = program(lowered, target);
     report.program_us = micros(started.elapsed());
     report.ended(Stage::Program, None);
-    let document = program.map_err(|refusal| report.reject(vec![refusal]))?;
+    let (document, callables) = program.map_err(|refusal| report.reject(vec![refusal]))?;
     let started = Instant::now();
     report.functions = document.ir.functions.len();
     report.operations = document
@@ -1312,7 +1318,7 @@ fn prepare(
     report.open_us = micros(started.elapsed());
     report.ended(Stage::Open, None);
 
-    let reached = reached_entries(&document, resources);
+    let reached = reached_entries(&document, &callables, resources);
     let entries = match runtime.choose {
         None => entries.expect("only a clean plan produces a program"),
         Some(choose) => {
@@ -1368,6 +1374,7 @@ fn runtime_entries(
 /// `builtins` publishes only what the runtime has, so that is no request.
 fn reached_entries(
     document: &BackendIrDocument,
+    callables: &[FunctionCallableFacts],
     resources: &BackendResources,
 ) -> BTreeSet<RuntimeFn> {
     let functions = &document.ir.functions;
@@ -1380,8 +1387,7 @@ fn reached_entries(
     let mut requirements = AppCallableRequirements::default();
     let live = molt_backend::passes::reachable_functions(&resources.environment, functions, &roots);
     for id in live.iter() {
-        FunctionCallableFacts::of(&functions[id.index()])
-            .contribute(&mut requirements, |name| ids.contains_key(name));
+        callables[id.index()].contribute(&mut requirements, |name| ids.contains_key(name));
     }
     let mut entries = requirements.intrinsic_entries;
     entries.extend(requirements.builtin_trampolines);

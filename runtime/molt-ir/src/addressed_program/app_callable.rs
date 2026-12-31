@@ -1,4 +1,5 @@
 use crate::FunctionIR;
+use crate::deterministic_hash::HashMap;
 use crate::python_builtin_callables_generated::{
     PYTHON_BUILTIN_CALLABLES, python_builtin_callable,
 };
@@ -48,17 +49,20 @@ use super::visit_gpu_descriptor_body_symbols;
 
 /// A local builtin lookup has either a typed operation or an unresolved
 /// runtime spelling. The latter remains conditional on current membership.
+#[derive(PartialEq)]
 enum BuiltinUse {
     Lookup,
     Publication,
 }
 
+#[derive(PartialEq)]
 struct BuiltinSite {
     kind: BuiltinUse,
     runtime_spelling: Option<Box<str>>,
     name: Option<Box<str>>,
 }
 
+#[derive(PartialEq)]
 pub struct FunctionCallableFacts {
     intrinsic_entries: BTreeSet<RuntimeFn>,
     builtins: Vec<BuiltinSite>,
@@ -69,47 +73,7 @@ impl FunctionCallableFacts {
         use crate::OpKind;
         let mut intrinsic_entries = BTreeSet::new();
         let mut builtins = Vec::new();
-        let mut definitions = BTreeMap::<&str, usize>::new();
-        let needs_literals = function.ops.iter().any(|op| {
-            matches!(op.kind, OpKind::ModuleCacheSet | OpKind::ModuleGetGlobal)
-                || op.kind == OpKind::Call
-                    && op.s_value.as_deref().is_some_and(|name| {
-                        matches!(
-                            name,
-                            "molt_module_cache_set"
-                                | "module_cache_set"
-                                | "molt_module_get_global"
-                                | "module_get_global"
-                        )
-                    })
-        });
-        if needs_literals {
-            for name in &function.params {
-                *definitions.entry(name).or_default() += 1;
-            }
-            for op in &function.ops {
-                visit_simple_ir_defined_names(op, |name| {
-                    *definitions.entry(name).or_default() += 1;
-                });
-            }
-        }
-        let const_strings: BTreeMap<&str, &str> = if needs_literals {
-            function
-                .ops
-                .iter()
-                .filter_map(|op| {
-                    if op.kind == OpKind::ConstStr
-                        && definitions.get(op.out.as_deref()?) == Some(&1)
-                    {
-                        Some((op.out.as_deref()?, op.s_value.as_deref()?))
-                    } else {
-                        None
-                    }
-                })
-                .collect()
-        } else {
-            BTreeMap::new()
-        };
+        let mut names = Vec::new();
         for op in &function.ops {
             if matches!(op.kind, OpKind::ConstStr | OpKind::BuiltinFunc)
                 && let Some(entry) = op.s_value.as_deref().and_then(|name| {
@@ -133,20 +97,39 @@ impl FunctionCallableFacts {
                 }
                 _ => continue,
             };
-            let name = op
-                .args
-                .as_deref()
-                .and_then(|args| args.get(argument))
-                .and_then(|name| {
-                    const_strings
-                        .get(name.as_str())
-                        .map(|name| Box::from(*name))
-                });
+            let name = op.args.as_deref().and_then(|args| args.get(argument));
+            names.push(name.map(String::as_str));
             builtins.push(BuiltinSite {
                 kind,
                 runtime_spelling,
-                name,
+                name: None,
             });
+        }
+        // The text of a name that has one definition, a string constant. Only
+        // the names that a site reads are asked for.
+        let mut texts: HashMap<&str, (usize, Option<&str>)> = (names.iter().flatten())
+            .map(|name| (*name, (0, None)))
+            .collect();
+        if !texts.is_empty() {
+            for name in &function.params {
+                if let Some((definitions, _)) = texts.get_mut(name.as_str()) {
+                    *definitions += 1;
+                }
+            }
+            for op in &function.ops {
+                let text = (op.kind == OpKind::ConstStr).then_some(op.s_value.as_deref());
+                visit_simple_ir_defined_names(op, |name| {
+                    if let Some((definitions, held)) = texts.get_mut(name) {
+                        *definitions += 1;
+                        *held = text.flatten().filter(|_| op.out.as_deref() == Some(name));
+                    }
+                });
+            }
+            for (site, name) in builtins.iter_mut().zip(&names) {
+                if let Some((1, Some(text))) = name.map(|name| texts[name]) {
+                    site.name = Some(Box::from(text));
+                }
+            }
         }
         Self {
             intrinsic_entries,

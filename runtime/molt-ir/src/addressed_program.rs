@@ -665,6 +665,7 @@ fn admit_compiler_body(
 pub struct CompilerBodies {
     functions: Vec<FunctionIR>,
     uses: Vec<facts::ProgramUses>,
+    callables: Vec<FunctionCallableFacts>,
 }
 
 impl CompilerBodies {
@@ -676,7 +677,12 @@ impl CompilerBodies {
                 Ok(facts::ProgramUses::of(function, execution.as_ref()))
             })
             .collect::<Result<_, String>>()?;
-        Ok(Self { functions, uses })
+        let callables = functions.iter().map(FunctionCallableFacts::of).collect();
+        Ok(Self {
+            functions,
+            uses,
+            callables,
+        })
     }
 
     pub fn functions(&self) -> &[FunctionIR] {
@@ -686,6 +692,13 @@ impl CompilerBodies {
     pub fn append(&mut self, mut other: Self) {
         self.functions.append(&mut other.functions);
         self.uses.append(&mut other.uses);
+        self.callables.append(&mut other.callables);
+    }
+
+    /// Which runtime callables each body can reach, in the order of the bodies.
+    /// Binding does not read them, and it keeps the order.
+    pub fn take_callables(&mut self) -> Vec<FunctionCallableFacts> {
+        std::mem::take(&mut self.callables)
     }
 
     /// Number the symbols that own a slot of the program's code table, in the
@@ -707,6 +720,7 @@ impl CompilerBodies {
         let Self {
             mut functions,
             uses,
+            callables: _,
         } = self;
         let bindings = facts::resolve(
             &uses.iter().collect::<Vec<_>>(),

@@ -381,7 +381,11 @@ impl LibraryWriter {
             self.words(Section::Globals, &[global]);
         }
         let bodies = self.len(Section::Bodies, BODY_WORDS)?;
-        let CompilerBodies { functions, uses } = &module.bodies;
+        let CompilerBodies {
+            functions,
+            uses,
+            callables,
+        } = &module.bodies;
         for (function, uses) in functions.iter().zip(uses) {
             self.body(function, uses)?;
         }
@@ -399,6 +403,7 @@ impl LibraryWriter {
         let same = read.symbol == module.symbol
             && read.globals == module.globals
             && read.bodies.uses == *uses
+            && read.bodies.callables == *callables
             && read.bodies.functions.len() == functions.len()
             && (read.bodies.functions.iter().zip(functions)).all(|(read, function)| {
                 read.ops == function.ops
@@ -691,6 +696,7 @@ impl<'a> View<'a> {
         let mut bodies = CompilerBodies::default();
         for index in body_start..body_end {
             let (function, uses) = self.body(index)?;
+            (bodies.callables).push(super::FunctionCallableFacts::of(&function));
             bodies.functions.push(function);
             bodies.uses.push(uses);
         }
