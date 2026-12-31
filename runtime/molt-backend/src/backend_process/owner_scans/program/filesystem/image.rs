@@ -171,6 +171,54 @@ impl<P> SourceSearch<'_, P, ImageInput>
 where
     P: FnMut(&str, &Path, bool) -> Result<Option<SourceBinding>, String>,
 {
+    /// Whether a directory that `name` is searched in holds a compiled
+    /// extension with that name, for any interpreter or platform.
+    fn compiled_extension(&self, name: &str) -> Result<bool, String> {
+        let (package, leaf) = match name.rsplit_once('.') {
+            Some((package, leaf)) => (Some(package), leaf),
+            None => (None, name),
+        };
+        let stage = &self.stage;
+        let directories: Vec<&Path> = match package {
+            None => self
+                .plan
+                .default_roots()
+                .iter()
+                .map(PathBuf::as_path)
+                .collect(),
+            Some(package) => match stage.sources.get(package) {
+                Some(source) if source.input.package => {
+                    source.capture.path().parent().into_iter().collect()
+                }
+                Some(_) => Vec::new(),
+                None => stage
+                    .namespaces
+                    .get(package)
+                    .map(|(_, portions)| portions.iter().map(PathBuf::as_path).collect())
+                    .unwrap_or_default(),
+            },
+        };
+        for directory in directories {
+            let failed = |error| format!("cannot list {}: {error}", directory.display());
+            let entries = match std::fs::read_dir(directory) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(failed(error)),
+            };
+            for entry in entries {
+                let file = entry.map_err(failed)?.file_name();
+                let extension = file
+                    .to_str()
+                    .and_then(|file| file.strip_prefix(leaf)?.strip_prefix('.'))
+                    .and_then(|rest| rest.rsplit('.').next());
+                if matches!(extension, Some("so" | "pyd")) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     fn select(&mut self, name: &str) -> Result<Load, DiscoveryError> {
         let stage = &mut self.stage;
         stage.admission.native.require_image_source(name)?;
@@ -239,7 +287,13 @@ where
                     )
                     .into());
                 }
-                Load::Absent
+                // The search knows only sources and namespaces. CPython finds
+                // this file, so the module is not absent.
+                if self.compiled_extension(name)? {
+                    Load::Invalid
+                } else {
+                    Load::Absent
+                }
             }
             SourceAdmission::RuntimeOnly
             | SourceAdmission::Leaf(_, ProgramLeafKind::NativeArtifact) => {
