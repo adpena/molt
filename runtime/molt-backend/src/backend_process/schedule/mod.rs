@@ -31,7 +31,8 @@ use super::protocol::schema_generated as wire;
 use super::{BackendResources, read_bounded_request_bytes, stdin_request_limit_bytes};
 
 /// What the caller wants built. It names no search root and no module that
-/// the program did not name.
+/// the program did not name. Each path is absolute: a relative one is refused,
+/// because the caller and the compiler can have different directories.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BuildRequest {
@@ -62,6 +63,47 @@ struct BuildRequest {
     /// record have the same text.
     #[serde(default)]
     report: bool,
+}
+
+impl BuildRequest {
+    fn path_refusals(&self) -> Vec<BuildRefusal> {
+        let Output { executable, rows } = &self.output;
+        let script = match &self.entry {
+            Some(Entry::Script(script)) => Some(script),
+            Some(Entry::Module(_)) | None => None,
+        };
+        let project = match &self.project_root {
+            Project::At(root) => Some(root),
+            Project::OfEntry | Project::None => None,
+        };
+        let record = self.record.as_ref().map(|record| &record.record_path);
+        let mut refusals: Vec<_> = [&self.toolchain, &self.cwd, &self.store]
+            .into_iter()
+            .chain(&self.module_roots)
+            .chain(&self.lib_paths)
+            .chain([script, project, record].into_iter().flatten())
+            .chain([executable, rows].into_iter().flatten())
+            .filter(|path| !path.is_absolute())
+            .map(|path| BuildRefusal::RelativePath(path.clone()))
+            .collect();
+        match (executable, rows) {
+            (Some(executable), Some(rows))
+                if place(executable).is_some_and(|place| self::place(rows) == Some(place)) =>
+            {
+                refusals.push(BuildRefusal::SameOutput(rows.clone()));
+            }
+            (None, None) => refusals.push(BuildRefusal::NoOutput),
+            _ => {}
+        }
+        refusals
+    }
+}
+
+/// Where a rename to `output` puts its file: a link in the directories is
+/// followed, and one at the end is replaced.
+fn place(output: &Path) -> Option<PathBuf> {
+    let directory = output.parent()?.canonicalize().ok()?;
+    Some(directory.join(output.file_name()?))
 }
 
 /// The project that has the config, the `src` directory and the environment.
@@ -317,6 +359,8 @@ enum Stage {
 enum BuildRefusal {
     Unwired(Source),
     MissingRoot(PathBuf),
+    /// Each path of a request is absolute.
+    RelativePath(PathBuf),
     /// The host does not let this build read the path.
     Unreadable {
         path: PathBuf,
@@ -332,6 +376,10 @@ enum BuildRefusal {
         path: PathBuf,
         error: String,
     },
+    /// The request names no file to make.
+    NoOutput,
+    /// The program and the rows would have one place.
+    SameOutput(PathBuf),
     /// The receipt has the runtime of one profile, and the build asks for
     /// another.
     Profile {
@@ -417,6 +465,13 @@ impl Inputs {
 }
 
 impl BuildReply {
+    fn refused(refusals: Vec<BuildRefusal>) -> Self {
+        Self::Refused {
+            refusals,
+            image: None,
+        }
+    }
+
     fn failed(stage: Stage, error: impl ToString) -> Self {
         Self::Failed {
             stage,
@@ -477,10 +532,17 @@ fn build(
     stage: &mut Stage,
 ) -> Result<BuildReply, BuildReply> {
     *stage = Stage::Toolchain;
+    let refusals = request.path_refusals();
+    if !request.toolchain.is_absolute() {
+        return Err(BuildReply::refused(refusals));
+    }
     let toolchain = Toolchain::read(&request.toolchain)
         .map_err(|error| BuildReply::failed(Stage::Toolchain, error))?;
     *stage = Stage::Sources;
-    let mut inputs = Inputs::default();
+    let mut inputs = Inputs {
+        refusals,
+        ..Inputs::default()
+    };
     let settings = config::Settings::read(request, &toolchain.pythons, &mut inputs);
     let roots = sources::roots(request, &settings, &mut inputs);
     inputs
@@ -493,10 +555,7 @@ fn build(
         refusals,
     } = inputs;
     if !refusals.is_empty() {
-        return Err(BuildReply::Refused {
-            refusals,
-            image: None,
-        });
+        return Err(BuildReply::refused(refusals));
     }
     let (Some(python), Some(roots)) = (settings.python, roots) else {
         let error = "an input is absent and no cause names it";
@@ -841,8 +900,8 @@ fn image_request(
     sdk: &Sdk,
     output: ImageDestination,
 ) -> io::Result<ImageRequest> {
-    let store = request.cwd.join(&request.store);
-    std::fs::create_dir_all(&store)?;
+    let store = &request.store;
+    std::fs::create_dir_all(store)?;
     Ok(ImageRequest {
         target_minor: python.minor,
         target_sys_platform: Some(python.sys_platform.clone()),

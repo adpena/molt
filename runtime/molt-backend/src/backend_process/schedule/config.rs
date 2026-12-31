@@ -182,13 +182,13 @@ impl<'a> Settings<'a> {
 fn project(request: &BuildRequest, inputs: &mut Inputs) -> Option<PathBuf> {
     match &request.project_root {
         Project::None => return None,
-        Project::At(root) => return inputs.existing(&request.cwd.join(root)),
+        Project::At(root) => return inputs.existing(root),
         Project::OfEntry => {}
     }
     let cwd = inputs.look(&request.cwd);
     let own = match &request.entry {
         Some(Entry::Script(script)) => inputs
-            .look(&request.cwd.join(script))
+            .look(script)
             .and_then(|script| Some(script.parent()?.to_owned())),
         Some(Entry::Module(_)) | None => None,
     };

@@ -37,13 +37,13 @@ pub(super) fn roots(
         .entry
         .as_ref()
         .zip(cwd.as_deref())
-        .and_then(|(entry, cwd)| start(request, entry, cwd, inputs));
+        .and_then(|(entry, cwd)| start(entry, cwd, inputs));
     let mut search = Vec::new();
     if let Some((directory, _)) = &entry {
         place(&mut search, Program, directory, inputs);
     }
     for directory in &request.module_roots {
-        if let Some(directory) = inputs.existing(&request.cwd.join(directory)) {
+        if let Some(directory) = inputs.existing(directory) {
             place(&mut search, External, &directory, inputs);
         }
     }
@@ -57,7 +57,7 @@ pub(super) fn roots(
         }
     }
     for directory in &settings.lib_paths {
-        if let Some(directory) = inputs.existing(&request.cwd.join(directory)) {
+        if let Some(directory) = inputs.existing(directory) {
             place(&mut search, External, &directory, inputs);
         }
     }
@@ -95,16 +95,14 @@ pub(super) fn roots(
 
 /// CPython's `sys.path[0]`, and the entry as the search reads it.
 fn start(
-    request: &BuildRequest,
     entry: &Entry,
     cwd: &Path,
     inputs: &mut Inputs,
 ) -> Option<(PathBuf, wire::ProgramEntrySelector)> {
     let (directory, kind, value) = match entry {
         Entry::Script(script) => {
-            let script = request.cwd.join(script);
             // The directory of the file that a link names.
-            let physical = inputs.existing(&script)?;
+            let physical = inputs.existing(script)?;
             if physical.is_dir() {
                 (inputs.refusals).push(BuildRefusal::Unwired(Source::EntryDirectory));
                 return None;
@@ -112,7 +110,7 @@ fn start(
             (
                 physical.parent()?.to_owned(),
                 wire::ProgramEntrySelectorKind::File,
-                inputs.text(&script)?,
+                inputs.text(script)?,
             )
         }
         Entry::Module(name) => (
