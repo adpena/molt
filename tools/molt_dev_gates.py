@@ -28,7 +28,6 @@ from tools.molt_dev_policy import (
     PrerequisiteKind,
     SelectedGate,
     backend_prebuild_command,
-    compared_programs,
 )
 from tools.proof_plan import CargoTargetAccess
 
@@ -145,6 +144,10 @@ class GateCancellation(DriverError):
 
 class GateDeadline(DriverError):
     """The gate timed out and its guard confirmed closure."""
+
+
+class _SharedBatchHeld(Exception):
+    """Another job holds a part of the host that a shared batch needs."""
 
 
 class GateAdmissionDeadline(DriverError):
@@ -1724,14 +1727,10 @@ def recorded_gate_work(
                 argv = record.get("argv")
                 if not argv or record.get("status") != GateVerdict.PASSED:
                     continue
-                if programs := compared_programs(argv):
-                    # An older receipt has no job count: take what it asked for.
-                    jobs = record.get("differential_jobs") or int(
-                        argv[argv.index("--jobs") + 1]
-                    )
-                    wall = record.get("duration_seconds") or 0.0
-                    if program is None and wall > 0:
-                        program = wall * jobs / len(programs)
+                if programs := record.get("compared_programs"):
+                    wall = record.get("duration_seconds")
+                    if program is None and wall:
+                        program = wall * record["differential_jobs"] / programs
                 elif seconds := record.get("child_cpu_seconds"):
                     recorded.setdefault(gate_cost_key(argv), float(seconds))
     work: dict[SelectedGate, float] = {}
@@ -2371,30 +2370,57 @@ def _run_heavy_batches(
                     f"red landing host admission reached its {limit:g} s deadline"
                 )
 
+        # Only a shared batch holds gates of two shapes under one demand.
+        shared = (
+            demand is not None
+            and any(gate.changed_differential for _ordinal, gate in batch)
+            and any(gate.pytest for _ordinal, gate in batch)
+        )
+
+        def on_wait(holder: str) -> None:
+            if shared:
+                raise _SharedBatchHeld(holder)
+            runtime.report_phase(TryPhase.WAITING, holder)
+
         runtime.report_phase(TryPhase.WAITING, "the host's gate lease")
-        with host_capacity.host_work_slot(
-            host_capacity.host_work_dir(runtime.repo),
-            label=try_run.label
-            if try_run
-            else f"{runtime.mode.value} gates ({runtime.repo.name})",
-            work=(
-                host_capacity.HostWorkClass.INTEGRATION
-                if demand is None
-                else _batch_work_class(runtime)
-            ),
-            say=runtime.say,
-            clock=try_run.clock if try_run else time.monotonic,
-            demand=demand,
-            observe_budget=_postsubmit_budget if postsubmit else None,
-            check_wait=(
-                check_wait
-                if postsubmit or deadline is not None or try_run is not None
-                else None
-            ),
-            on_wait=lambda holder: runtime.report_phase(TryPhase.WAITING, holder),
-            place=place,
-            custody=runtime.worker_cgroup,
-        ) as admission:
+        with ExitStack() as slot:
+            try:
+                admission = slot.enter_context(
+                    host_capacity.host_work_slot(
+                        host_capacity.host_work_dir(runtime.repo),
+                        label=try_run.label
+                        if try_run
+                        else f"{runtime.mode.value} gates ({runtime.repo.name})",
+                        work=(
+                            host_capacity.HostWorkClass.INTEGRATION
+                            if demand is None
+                            else _batch_work_class(runtime)
+                        ),
+                        say=runtime.say,
+                        clock=try_run.clock if try_run else time.monotonic,
+                        demand=demand,
+                        observe_budget=_postsubmit_budget if postsubmit else None,
+                        check_wait=(
+                            check_wait
+                            if postsubmit or deadline is not None or try_run is not None
+                            else None
+                        ),
+                        on_wait=on_wait,
+                        place=place,
+                        custody=runtime.worker_cgroup,
+                    )
+                )
+            except _SharedBatchHeld as held:
+                # The admission itself refused, so no other job can come
+                # between a check and the lease. The place keeps its arrival.
+                runtime.say(f"    host-work: no shared batch beside {held}")
+                serial = _heavy_gate_batches(
+                    [entry for entry in heavy if entry in batch], runtime, host_limit
+                )
+                pending.extendleft(
+                    reversed([(gates, alone, None) for gates, alone in serial])
+                )
+                continue
             runtime.report_phase(TryPhase.RUNNING, "")
             if try_run is not None and admission.waited_seconds >= 1:
                 runtime.say(
@@ -3804,6 +3830,8 @@ def _run_executor_block(
                 record["differential_jobs"] = int(
                     environment.environment["MOLT_DIFF_MAX_JOBS"]
                 )
+            if command.gate.changed_differential:
+                record["compared_programs"] = len(command.gate.differential_programs)
             if (
                 cargo_jobs is not None
                 and command.gate.cargo_target_access is not CargoTargetAccess.NONE

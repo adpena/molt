@@ -339,7 +339,7 @@ class SelectedGate:
         """The program arguments of changed_differential_gate."""
         if not self.changed_differential:
             raise ValueError("expected a changed-program comparison")
-        return compared_programs(self.argv)
+        return self.argv[self.argv.index("--jobs") + 2 :]
 
     @property
     def differential_jobs(self) -> int | None:
@@ -1831,13 +1831,6 @@ DIFFERENTIAL_TARGETS: Final[Mapping[LandingMode, str]] = MappingProxyType(
 
 
 DIFFERENTIAL_COMMAND = ("python", "tests/molt_diff.py")
-
-
-def compared_programs(argv: Sequence[str]) -> tuple[str, ...]:
-    """The programs of a comparison that ``changed_differential_gate`` made."""
-    if tuple(argv[:2]) != DIFFERENTIAL_COMMAND or "--jobs" not in argv:
-        return ()
-    return tuple(argv[argv.index("--jobs") + 2 :])
 
 
 def changed_differential_gate(

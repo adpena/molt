@@ -7380,8 +7380,73 @@ def test_a_red_comparison_keeps_the_results_of_the_gates_beside_it(
     receipt = json.loads((tmp_path / "receipt.heavy.json").read_text(encoding="utf-8"))
     red, green = receipt["commands"]
     assert (red["status"], green["status"]) == ("failure", "success")
-    assert red["differential_jobs"] == 3
+    assert (red["differential_jobs"], red["compared_programs"]) == (3, 9)
     assert shares == {"comparison": "2", "session": None}
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_a_shared_batch_never_waits_for_its_width(
+    held: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Behind a second try the wait can outlast all that the batch saves."""
+    from collections.abc import Iterator
+    from contextlib import contextmanager
+    from dataclasses import replace
+
+    from molt import host_capacity
+    from tools import molt_dev_gates
+    from tools.compat import admitted_clock
+    from tools.molt_dev_policy import changed_differential_gate
+
+    memory = 80 << 30
+    compared = changed_differential_gate(
+        [f"tests/differential/basic/p{n}.py" for n in range(9)],
+        LandingMode.PRESUBMIT,
+    )
+    light = SelectedGate(
+        (
+            *("python", "-m", "pytest", "-n", "auto"),
+            *("--molt-worker-memory-gb=2.5", "tests/test_light.py"),
+        ),
+        ("python",),
+        pytest=True,
+    )
+    ran: list[list[SelectedGate]] = []
+
+    @contextmanager
+    def slot(
+        _state: Path,
+        *,
+        demand: host_capacity.Demand,
+        on_wait: Callable[[str], None],
+        **_kwargs: object,
+    ) -> Iterator[host_capacity.HostWorkAdmission]:
+        if held:
+            on_wait("a second try")
+        yield host_capacity.HostWorkAdmission(
+            0.0, host_capacity.Lease(demand.cpus, demand.memory_bytes, None)
+        )
+
+    monkeypatch.setattr(admitted_clock, "starvation_reported", lambda: True)
+    monkeypatch.setattr(host_capacity, "cpu_count", lambda: 12)
+    monkeypatch.setattr(host_capacity, "_probe_memory_bytes", lambda: (memory, memory))
+    monkeypatch.setattr(host_capacity, "host_work_slot", slot)
+    monkeypatch.setattr(
+        molt_dev_gates,
+        "_run_heavy_gates",
+        lambda gates, *_args, **_kwargs: ran.append([gate for _, gate in gates]),
+    )
+    runtime = replace(
+        _heavy_runtime(molt_dev_gates, tmp_path, [light, compared], lambda *_: None),
+        integration=False,
+        batch_cpus=7,
+        work={compared: 900.0, light: 2000.0},
+        retry_failures=False,
+    )
+    molt_dev_gates._run_heavy_batches(
+        [(1, light), (2, compared)], runtime, [], lambda: 7, True, [], None
+    )
+    assert ran == ([[light], [compared]] if held else [[compared, light]])
 
 
 def test_gate_work_reads_every_batch_of_a_recorded_run(tmp_path: Path) -> None:
@@ -7409,6 +7474,7 @@ def test_gate_work_reads_every_batch_of_a_recorded_run(tmp_path: Path) -> None:
             second,
             {
                 "argv": list(compared("a", "b", "c").argv),
+                "compared_programs": 3,
                 "duration_seconds": 60.0,
                 "differential_jobs": 2,
             },
