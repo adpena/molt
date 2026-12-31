@@ -515,22 +515,6 @@ with 22.0 GB, and its floor would fall from 13.1 GB to the declared 8.6 GB. The
 peak of a run that failed by itself counts as before. A killed run counts for
 nothing.
 
-**A peak counts each address space once (HF-1478).** A process that spawns a
-child shares its memory with that child until `exec`, and `/proc` shows the same
-resident set for both. On 2026-12-30 a sum over processes read 14,025 MiB for a
-build that held at most 9,184 MiB. On Linux, both samplers
-(`molt.process_model` and `molt-host-process`) ask the kernel (`kcmp`) whether a
-process that has not called `exec` runs in its parent's memory. If it does, its
-row says 0. If the kernel gives no answer, the row counts as it did before. A
-plain fork has its own address space, so it still counts in full. The guard
-compares its unchanged caps with this sum, and a receipt records it as
-`peak_rss_bytes`.
-
-Older receipts keep the larger number. The demand history
-(`tools/molt_dev_gates.py`) and the whole-host pass history read them, so a
-floor falls only when newer runs replace them. No cap, margin or declared floor
-changes here.
-
 The same cap holds for a try on the whole host. Total memory less the reserve is
 never all free on an idle host (molt-gate: 23.7 GB, and no grant above 22.4 GB).
 So a demand for the whole class waits for every peer and then starts with what
@@ -549,6 +533,28 @@ start with the whole class instead?" The bound of that question: never below its
 declared floor (14 GiB differential, 8 GiB Cargo). The memory caps, the guard
 values, the 8 GiB reserve and the 25 % margin do not change. The answer covers
 that rule only.
+
+**A peak counts each address space once (HF-1478).** A process that spawns a
+child shares its memory with that child until `exec`, and `/proc` shows the same
+resident set for both. On 2026-12-30 a sum over processes read 14,025 MiB for a
+build that held at most 9,184 MiB. On Linux, both samplers
+(`molt.process_model` and `molt-host-process`) ask the kernel (`kcmp`) whether a
+process that has not called `exec` runs in its parent's memory. If it does, its
+row says 0. A plain fork has its own address space, so it still counts in full.
+If the kernel gives no answer, the row counts as it did before, and no receipt
+says so. The Rust sampler asks on every Linux target. The Python sampler knows
+the call's number on aarch64 and x86_64 only, and has no answer elsewhere.
+
+A receipt records the corrected sum as `peak_rss_bytes`, and the guard compares
+its caps with it. A fixed cap does not change. A live cap does: a guard with a
+dynamic limit and no kernel-held grant adds the sum to the available memory, so
+its cap follows the corrected sum. The old sum added memory that the host had
+not lost. No margin, reserve or declared floor changes.
+
+Older receipts keep the larger number. The demand history keeps the largest
+peak, so a floor falls only when newer runs replace the old ones. The pass
+history (`passed_peaks`) keeps the least peak of a gate's passes, so one new pass
+lowers it at once. A later memory stop is then red more often.
 
 The placement and the worker's entry check use the same two sizes, but compare
 them with the whole host, also for post-submit. So entry asks for all that the
