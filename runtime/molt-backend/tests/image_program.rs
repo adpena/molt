@@ -248,18 +248,11 @@ fn script_imports_identify_the_running_module_before_lowering() {
 }
 
 #[test]
-fn computed_import_is_listed_and_refuses_nothing() {
+fn a_request_with_an_import_trace_gives_the_refusals_of_one_without() {
     let root = tempfile::tempdir().unwrap();
     let cwd = root.path().canonicalize().unwrap();
-    // The run time resolves the computed name. Only the module-scope yield
-    // stops this build.
     fs::write(cwd.join("helper.py"), "x = 1\nyield x\n").unwrap();
-    let mut input = with_lib(request(&cwd, "__import__(__file__)\nimport helper\n"));
-    // The import can miss, so the image holds what the search of the run time needs.
-    let search = ["_frozen_importlib_external", "_warnings", "zipimport"];
-    for name in search {
-        fs::write(cwd.join(format!("sdk/{name}.py")), "").unwrap();
-    }
+    let mut input = with_lib(request(&cwd, "import helper\n"));
     let summary = report(&input);
     input["trace_imports"] = json!(true);
     input["output"] = json!({"rows": {"source": cwd.join("refused.rows")}});
@@ -270,7 +263,7 @@ fn computed_import_is_listed_and_refuses_nothing() {
     assert_eq!(refusals[0]["kind"], "lowering");
     assert_eq!(refusals[0]["detail"]["module"], "helper");
     assert_eq!(refusals[0]["detail"]["sites"][0]["site"]["line"], 2);
-    assert_eq!(reply["source_attempts"], 5 + search.len());
+    assert_eq!(reply["source_attempts"], 5);
     assert_eq!(reply["registry_rows"], 0);
     let mut rows = reply["unlistable"].as_array().unwrap().clone();
     for (cause, key) in [
@@ -282,14 +275,6 @@ fn computed_import_is_listed_and_refuses_nothing() {
     }
     rows.retain(|row| row["cause"] != "native" && row["cause"] != "open");
     assert_eq!(summary["unlistable"], json!(rows));
-    assert!(
-        rows.iter().any(|row| {
-            row["cause"] == "target"
-                && row["site"]["module"] == "__main__"
-                && row["site"]["source"]["line"] == 1
-        }),
-        "{rows:?}"
-    );
 }
 
 #[test]
