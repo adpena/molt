@@ -127,9 +127,7 @@ fn platform_test_path(parts: &[&str]) -> String {
     } else {
         "/tmp".to_string()
     };
-    parts
-        .iter()
-        .fold(path, |path, part| path_join_text(path, part, sep))
+    path_join_many_text(path, parts, sep)
 }
 
 #[test]
@@ -684,6 +682,16 @@ fn sys_bootstrap_state_ignores_pythonpath_and_includes_module_roots_and_pwd() {
             assert_eq!(state.stdlib_root, Some(expected_stdlib_root()));
             assert_eq!(state.pwd, "/tmp/molt_pwd");
             assert!(state.include_cwd);
+            assert_eq!(
+                state.path,
+                vec![
+                    "".to_string(),
+                    expected_stdlib_root(),
+                    expected_gamma,
+                    expected_beta,
+                    expected_delta,
+                ]
+            );
         },
     );
 }
@@ -708,9 +716,8 @@ fn sys_bootstrap_state_omits_cwd_when_dev_untrusted() {
                 sys_bootstrap_state_from_module_file(py, Some(bootstrap_module_file()))
             });
             assert!(!state.include_cwd);
-            let path = crate::with_gil_entry_nopanic!(py, { startup_sys_path(py) });
-            assert!(!path.iter().any(|entry| entry.is_empty()));
-            assert!(!path.iter().any(|entry| entry == "/tmp/molt_pwd"));
+            assert!(!state.path.iter().any(|entry| entry.is_empty()));
+            assert!(!state.path.iter().any(|entry| entry == "/tmp/molt_pwd"));
         },
     );
 }
@@ -729,6 +736,12 @@ fn sys_bootstrap_state_normalizes_stdlib_root_for_stdlib_submodule() {
                 sys_bootstrap_state_from_module_file(py, Some(bootstrap_stdlib_submodule_file()))
             });
             assert_eq!(state.stdlib_root, Some(expected_stdlib_root()));
+            assert!(
+                state
+                    .path
+                    .iter()
+                    .any(|entry| entry == &expected_stdlib_root())
+            );
         },
     );
 }
@@ -748,6 +761,7 @@ fn sys_bootstrap_state_falls_back_to_current_dir_when_pwd_missing() {
             });
             assert!(state.include_cwd);
             assert_eq!(state.pwd, resolve_bootstrap_pwd(""));
+            assert!(state.path.iter().any(|entry| entry.is_empty()));
         },
     );
 }
@@ -788,74 +802,10 @@ fn sys_bootstrap_state_ignores_virtual_env_site_packages_when_present() {
                 sys_bootstrap_state_from_module_file(py, Some(bootstrap_module_file()))
             });
             assert!(state.venv_site_packages_entries.is_empty());
-            let path = crate::with_gil_entry_nopanic!(py, { startup_sys_path(py) });
-            assert!(!path.iter().any(|entry| entry == &site_packages_text));
+            assert!(!state.path.iter().any(|entry| entry == &site_packages_text));
         },
     );
     std::fs::remove_dir_all(&tmp).expect("cleanup virtualenv temp dirs");
-}
-
-/// A miss lists the directory once, and again only after a change or after
-/// `invalidate_caches`. The test restores the change time of the directory, so
-/// a finder that lists on each miss fails at `hidden`. The call of
-/// `invalidate_caches` is the call of a program: the method binds the finder.
-#[cfg(any(unix, windows))]
-#[test]
-fn image_finder_lists_a_directory_once_per_change() {
-    with_env_state(&[("MOLT_CAPABILITY_TIER", "full")], || {
-        let directory =
-            std::env::temp_dir().join(format!("molt_image_finder_{}", std::process::id()));
-        std::fs::create_dir_all(&directory).expect("create directory");
-        let _remove = std::mem::DropGuard::new(directory.clone(), |directory| {
-            let _ = std::fs::remove_dir_all(directory);
-        });
-        let set_changed = |seconds| {
-            let mut options = std::fs::File::options();
-            #[cfg(unix)]
-            options.read(true);
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::OpenOptionsExt;
-                use windows_sys::Win32::Storage::FileSystem::{
-                    FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
-                };
-                options
-                    .access_mode(FILE_WRITE_ATTRIBUTES)
-                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
-            }
-            options
-                .open(&directory)
-                .and_then(|file| {
-                    file.set_modified(
-                        std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds),
-                    )
-                })
-                .expect("set the change time");
-        };
-        let path = directory.to_string_lossy().into_owned();
-        std::fs::write(directory.join("seen.py"), "").expect("write module");
-        set_changed(1_000);
-        crate::with_gil_entry_nopanic!(py, {
-            let finder = image_finder_of(py, &path).expect("finder");
-            let holds = |tail| on_disk(py, finder, &path, tail).expect("no error");
-            assert!(holds("seen") && !holds("see") && !holds("hidden"));
-            std::fs::write(directory.join("hidden.py"), "").expect("write module");
-            set_changed(1_000);
-            assert!(!holds("hidden"));
-            let name = crate::NameId::InvalidateCaches.bits(py);
-            let invalidate = crate::builtins::attributes::get_attr_name(py, finder, name)
-                .expect("invalidate_caches");
-            let result = unsafe { call_callable0(py, invalidate) };
-            assert!(!exception_pending(py), "invalidate_caches raised");
-            assert!(obj_from_bits(result).is_none());
-            dec_ref_bits(py, invalidate);
-            assert!(holds("hidden"));
-            std::fs::create_dir(directory.join("later")).expect("create package");
-            set_changed(2_000);
-            assert!(holds("later"));
-            dec_ref_bits(py, finder);
-        });
-    });
 }
 
 #[test]
@@ -923,6 +873,118 @@ fn importlib_cache_from_source_matches_cpython_layout() {
             path_join_text(cache_dir.clone(), expected, sep)
         );
     }
+}
+
+#[test]
+fn importlib_find_in_path_resolves_package_and_module() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp = std::env::temp_dir().join(format!(
+        "molt_importlib_find_spec_{}_{}",
+        std::process::id(),
+        stamp
+    ));
+    std::fs::create_dir_all(&tmp).expect("create temp dir");
+    let pkg_dir = tmp.join("pkgdemo");
+    std::fs::create_dir_all(&pkg_dir).expect("create package dir");
+    std::fs::write(pkg_dir.join("__init__.py"), "value = 1\n").expect("write __init__.py");
+    std::fs::write(tmp.join("moddemo.py"), "value = 2\n").expect("write module file");
+
+    let search_paths = vec![tmp.to_string_lossy().into_owned()];
+    let pkg = importlib_find_in_path("pkgdemo", &search_paths, false).expect("package spec");
+    assert!(pkg.is_package);
+    let pkg_origin = pkg.origin.clone().expect("package origin");
+    assert!(pkg_origin.ends_with("__init__.py"));
+    assert_eq!(
+        pkg.submodule_search_locations,
+        Some(vec![pkg_dir.to_string_lossy().into_owned()])
+    );
+    assert_eq!(pkg.loader_kind, "source");
+
+    let module = importlib_find_in_path("moddemo", &search_paths, false).expect("module spec");
+    assert!(!module.is_package);
+    let module_origin = module.origin.clone().expect("module origin");
+    assert!(module_origin.ends_with("moddemo.py"));
+    assert_eq!(module.submodule_search_locations, None);
+    assert_eq!(module.loader_kind, "source");
+
+    std::fs::remove_dir_all(&tmp).expect("cleanup temp dir");
+}
+
+#[test]
+fn importlib_find_in_path_resolves_namespace_package() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp = std::env::temp_dir().join(format!(
+        "molt_importlib_namespace_spec_{}_{}",
+        std::process::id(),
+        stamp
+    ));
+    let left_root = tmp.join("left");
+    let right_root = tmp.join("right");
+    let left_ns = left_root.join("nspkg");
+    let right_ns = right_root.join("nspkg");
+    std::fs::create_dir_all(&left_ns).expect("create left namespace path");
+    std::fs::create_dir_all(&right_ns).expect("create right namespace path");
+    std::fs::write(right_ns.join("mod.py"), "value = 1\n").expect("write module file");
+
+    let search_paths = vec![
+        left_root.to_string_lossy().into_owned(),
+        right_root.to_string_lossy().into_owned(),
+    ];
+    let namespace = importlib_find_in_path("nspkg", &search_paths, false).expect("namespace spec");
+    assert!(namespace.is_package);
+    assert_eq!(namespace.origin, None);
+    assert_eq!(namespace.loader_kind, "namespace");
+    assert_eq!(
+        namespace.submodule_search_locations,
+        Some(vec![
+            left_ns.to_string_lossy().into_owned(),
+            right_ns.to_string_lossy().into_owned(),
+        ])
+    );
+
+    let module = importlib_find_in_path("nspkg.mod", &search_paths, false).expect("module spec");
+    let module_origin = module.origin.clone().expect("module origin");
+    assert!(module_origin.ends_with("mod.py"));
+    assert!(!module.is_package);
+    assert_eq!(module.loader_kind, "source");
+
+    std::fs::remove_dir_all(&tmp).expect("cleanup temp dir");
+}
+
+#[test]
+fn importlib_find_in_path_resolves_extension_module() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp = std::env::temp_dir().join(format!(
+        "molt_importlib_extension_spec_{}_{}",
+        std::process::id(),
+        stamp
+    ));
+    std::fs::create_dir_all(&tmp).expect("create temp dir");
+    let ext_path = tmp.join("extdemo.so");
+    std::fs::write(&ext_path, b"").expect("write extension placeholder");
+
+    let search_paths = vec![tmp.to_string_lossy().into_owned()];
+    let module = importlib_find_in_path("extdemo", &search_paths, false).expect("module spec");
+    let module_origin = module.origin.clone().expect("module origin");
+    assert!(module_origin.ends_with("extdemo.so"));
+    assert!(!module.is_package);
+    assert_eq!(module.submodule_search_locations, None);
+    assert_eq!(module.loader_kind, "extension");
+
+    std::fs::write(tmp.join("notext.fake.so"), b"").expect("write invalid extension name");
+    let missing = importlib_find_in_path("notext", &search_paths, false);
+    assert!(missing.is_none());
+
+    std::fs::remove_dir_all(&tmp).expect("cleanup temp dir");
 }
 
 #[test]
@@ -1638,6 +1700,246 @@ fn importlib_sha256_path_supports_zip_archive_members() {
 }
 
 #[test]
+fn importlib_find_in_path_package_context_resolves_submodule() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp = std::env::temp_dir().join(format!(
+        "molt_importlib_package_context_{}_{}",
+        std::process::id(),
+        stamp
+    ));
+    let pkg_root = tmp.join("pkg");
+    std::fs::create_dir_all(&pkg_root).expect("create package root");
+    std::fs::write(pkg_root.join("mod.py"), "value = 3\n").expect("write module file");
+
+    let search_paths = vec![pkg_root.to_string_lossy().into_owned()];
+    let module = importlib_find_in_path("pkg.mod", &search_paths, true).expect("module spec");
+    let module_origin = module.origin.clone().expect("module origin");
+    assert!(module_origin.ends_with("mod.py"));
+    assert!(!module.is_package);
+    assert_eq!(module.loader_kind, "source");
+
+    std::fs::remove_dir_all(&tmp).expect("cleanup temp dir");
+}
+
+#[test]
+fn importlib_spec_resolution_preserves_explicit_paths_over_bootstrap_roots() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp = std::env::temp_dir().join(format!(
+        "molt_importlib_package_context_module_roots_{}_{}",
+        std::process::id(),
+        stamp
+    ));
+    let stale_pkg = tmp.join("stale").join("nativepkg");
+    let staged_pkg = tmp.join("staged").join("nativepkg");
+    std::fs::create_dir_all(&stale_pkg).expect("create stale package root");
+    std::fs::create_dir_all(&staged_pkg).expect("create staged package root");
+    let stale_ext = stale_pkg.join("_native.so");
+    let staged_ext = staged_pkg.join("_native.so");
+    std::fs::write(&stale_ext, b"stale-extension").expect("write stale extension");
+    std::fs::write(&staged_ext, b"staged-extension").expect("write staged extension");
+    write_valid_extension_manifest(
+        &stale_pkg.join("extension_manifest.json"),
+        "nativepkg._native",
+        "_native.so",
+        &importlib_sha256_hex(b"stale-extension"),
+    );
+    write_valid_extension_manifest(
+        &staged_pkg.join("extension_manifest.json"),
+        "nativepkg._native",
+        "_native.so",
+        &importlib_sha256_hex(b"staged-extension"),
+    );
+    let staged_root = tmp.join("staged");
+    let module_roots = staged_root.to_string_lossy().into_owned();
+    let pwd = tmp.to_string_lossy().into_owned();
+    let staged_ext_text = staged_ext.to_string_lossy().into_owned();
+    let stale_ext_text = stale_ext.to_string_lossy().into_owned();
+    let stale_search_paths = vec![stale_pkg.to_string_lossy().into_owned()];
+
+    // Extension capabilities are admitted at cold bootstrap; the projected
+    // environment below independently controls import roots and cwd policy.
+    crate::test_support::RuntimeTestTransaction::with_cold_runtime_lifecycle(|| {
+        with_env_projection(
+            &[
+                ("PYTHONPATH", ""),
+                ("MOLT_MODULE_ROOTS", &module_roots),
+                ("MOLT_CAPABILITY_TIER", "full"),
+                ("PWD", &pwd),
+            ],
+            || {
+                crate::with_gil_entry_nopanic!(_py, {
+                    assert!(has_capability(_py, crate::CapabilityId::FsRead));
+                    let bootstrap = crate::with_gil_entry_nopanic!(py, {
+                        sys_bootstrap_state_from_module_file(py, Some(bootstrap_module_file()))
+                    });
+                    assert!(bootstrap.include_cwd);
+                    assert!(
+                        importlib_find_in_path("nativepkg._native", &[], true).is_none(),
+                        "bootstrap roots must not supply a raw path miss"
+                    );
+                    let stale =
+                        importlib_find_in_path("nativepkg._native", &stale_search_paths, true)
+                            .expect("stale extension");
+                    assert_eq!(stale.origin.as_deref(), Some(stale_ext_text.as_str()));
+                    let staged = importlib_find_in_path(
+                        "nativepkg._native",
+                        &[staged_pkg.to_string_lossy().into_owned()],
+                        true,
+                    )
+                    .expect("staged extension");
+                    assert_eq!(staged.origin.as_deref(), Some(staged_ext_text.as_str()));
+                    assert_eq!(staged.loader_kind, "extension");
+                });
+            },
+        );
+    });
+
+    std::fs::remove_dir_all(&tmp).expect("cleanup temp dir");
+}
+
+#[test]
+fn importlib_find_in_path_resolves_sourceless_bytecode() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp = std::env::temp_dir().join(format!(
+        "molt_importlib_bytecode_spec_{}_{}",
+        std::process::id(),
+        stamp
+    ));
+    std::fs::create_dir_all(&tmp).expect("create temp dir");
+    std::fs::write(tmp.join("bcmod.pyc"), b"bytecode").expect("write module bytecode");
+
+    let pkg_dir = tmp.join("bcpkg");
+    std::fs::create_dir_all(&pkg_dir).expect("create package dir");
+    std::fs::write(pkg_dir.join("__init__.pyc"), b"bytecode").expect("write package bytecode");
+
+    let search_paths = vec![tmp.to_string_lossy().into_owned()];
+    let module = importlib_find_in_path("bcmod", &search_paths, false).expect("module spec");
+    assert_eq!(module.loader_kind, "bytecode");
+    assert!(
+        module
+            .origin
+            .as_deref()
+            .unwrap_or("")
+            .ends_with("bcmod.pyc")
+    );
+
+    let package = importlib_find_in_path("bcpkg", &search_paths, false).expect("package spec");
+    assert_eq!(package.loader_kind, "bytecode");
+    assert!(package.is_package);
+    assert_eq!(
+        package.submodule_search_locations,
+        Some(vec![pkg_dir.to_string_lossy().into_owned()])
+    );
+
+    std::fs::remove_dir_all(&tmp).expect("cleanup temp dir");
+}
+
+#[cfg(feature = "stdlib_archive")]
+#[test]
+#[cfg_attr(miri, ignore)]
+fn importlib_find_in_path_resolves_zip_source_module_and_package() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp = std::env::temp_dir().join(format!(
+        "molt_importlib_zip_source_spec_{}_{}",
+        std::process::id(),
+        stamp
+    ));
+    std::fs::create_dir_all(&tmp).expect("create temp dir");
+    let archive = tmp.join("mods.zip");
+    let file = std::fs::File::create(&archive).expect("create zip file");
+    let mut writer = zip::ZipWriter::new(file);
+    let options: zip::write::SimpleFileOptions =
+        zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    writer
+        .start_file("zipmod.py", options)
+        .expect("start module zip entry");
+    writer
+        .write_all(b"value = 11\n")
+        .expect("write module source");
+    writer
+        .start_file("zpkg/__init__.py", options)
+        .expect("start package zip entry");
+    writer
+        .write_all(b"flag = 7\n")
+        .expect("write package source");
+    writer.finish().expect("finish zip file");
+
+    let archive_text = archive.to_string_lossy().into_owned();
+    let search_paths = vec![archive_text.clone()];
+    let module = importlib_find_in_path("zipmod", &search_paths, false).expect("module spec");
+    assert_eq!(module.loader_kind, "zip_source");
+    assert!(
+        module
+            .origin
+            .as_deref()
+            .unwrap_or("")
+            .ends_with("mods.zip/zipmod.py")
+    );
+
+    let package = importlib_find_in_path("zpkg", &search_paths, false).expect("package spec");
+    assert_eq!(package.loader_kind, "zip_source");
+    assert!(package.is_package);
+    assert_eq!(
+        package.submodule_search_locations,
+        Some(vec![format!("{archive_text}/zpkg")])
+    );
+
+    std::fs::remove_dir_all(&tmp).expect("cleanup temp dir");
+}
+
+#[cfg(feature = "stdlib_archive")]
+#[test]
+#[cfg_attr(miri, ignore)]
+fn importlib_zip_source_exec_payload_reads_source_and_resolution() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp = std::env::temp_dir().join(format!(
+        "molt_importlib_zip_exec_payload_{}_{}",
+        std::process::id(),
+        stamp
+    ));
+    std::fs::create_dir_all(&tmp).expect("create temp dir");
+    let archive = tmp.join("mods.zip");
+    let file = std::fs::File::create(&archive).expect("create zip file");
+    let mut writer = zip::ZipWriter::new(file);
+    let options: zip::write::SimpleFileOptions =
+        zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    writer
+        .start_file("zipmod.py", options)
+        .expect("start module zip entry");
+    writer
+        .write_all(b"value = 41\n")
+        .expect("write module source");
+    writer.finish().expect("finish zip file");
+
+    let archive_text = archive.to_string_lossy().into_owned();
+    let payload = importlib_zip_source_exec_payload("zipmod", &archive_text, "zipmod.py", false)
+        .expect("build zip source exec payload");
+    assert!(!payload.is_package);
+    assert_eq!(payload.module_package, "");
+    assert_eq!(payload.package_root, None);
+    assert!(payload.origin.ends_with("mods.zip/zipmod.py"));
+    let text = String::from_utf8(payload.source.clone()).expect("decode source text");
+    assert!(text.contains("value = 41"));
+
+    std::fs::remove_dir_all(&tmp).expect("cleanup temp dir");
+}
+
+#[test]
 fn importlib_search_paths_includes_bootstrap_roots_and_stdlib_candidates() {
     let sep = if sys_platform().is_windows() {
         ';'
@@ -1678,6 +1980,80 @@ fn importlib_search_paths_includes_bootstrap_roots_and_stdlib_candidates() {
             );
         },
     );
+}
+
+#[test]
+fn importlib_namespace_paths_finds_namespace_dirs() {
+    let _transaction = crate::test_support::RuntimeTestTransaction::new();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp = std::env::temp_dir().join(format!(
+        "molt_importlib_namespace_paths_{}_{}",
+        std::process::id(),
+        stamp
+    ));
+    let base_one = tmp.join("base_one");
+    let base_two = tmp.join("base_two");
+    let ns_one = base_one.join("nsdemo");
+    let ns_two = base_two.join("nsdemo");
+    std::fs::create_dir_all(&ns_one).expect("create namespace dir one");
+    std::fs::create_dir_all(&ns_two).expect("create namespace dir two");
+    let ns_one_text = ns_one.to_string_lossy().into_owned();
+    let ns_two_text = ns_two.to_string_lossy().into_owned();
+    let search_paths = vec![
+        base_one.to_string_lossy().into_owned(),
+        base_two.to_string_lossy().into_owned(),
+    ];
+    let resolved = crate::with_gil_entry_nopanic!(py, {
+        importlib_namespace_paths(py, "nsdemo", &search_paths, Some(bootstrap_module_file()))
+    });
+    assert!(resolved.iter().any(|entry| entry == &ns_one_text));
+    assert!(resolved.iter().any(|entry| entry == &ns_two_text));
+    std::fs::remove_dir_all(&tmp).expect("cleanup temp dirs");
+}
+
+#[cfg(feature = "stdlib_archive")]
+#[test]
+#[cfg_attr(miri, ignore)]
+fn importlib_namespace_paths_finds_zip_namespace_dirs() {
+    let _transaction = crate::test_support::RuntimeTestTransaction::new();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp = std::env::temp_dir().join(format!(
+        "molt_importlib_namespace_zip_paths_{}_{}",
+        std::process::id(),
+        stamp
+    ));
+    std::fs::create_dir_all(&tmp).expect("create temp dir");
+    let archive = tmp.join("mods.zip");
+    let file = std::fs::File::create(&archive).expect("create zip file");
+    let mut writer = zip::ZipWriter::new(file);
+    let options: zip::write::SimpleFileOptions = zip::write::FileOptions::default();
+    writer
+        .start_file("nszip/pkg/mod.py", options)
+        .expect("start namespace file");
+    writer
+        .write_all(b"value = 1\n")
+        .expect("write namespace file");
+    writer.finish().expect("finish zip archive");
+
+    let archive_text = archive.to_string_lossy().into_owned();
+    let expected = format!("{archive_text}/nszip/pkg");
+    let resolved = crate::with_gil_entry_nopanic!(py, {
+        importlib_namespace_paths(
+            py,
+            "nszip.pkg",
+            &[archive_text],
+            Some(bootstrap_module_file()),
+        )
+    });
+    assert!(resolved.iter().any(|entry| entry == &expected));
+
+    std::fs::remove_dir_all(&tmp).expect("cleanup temp dir");
 }
 
 #[test]
