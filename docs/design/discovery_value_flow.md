@@ -3792,6 +3792,151 @@ computed-selector guests still fail on missing `copyreg`. Explicit
 that run. The [December 28 replay](#import-cause-storage-and-order)
 measured 648 refusals in both after the keyword binding correction.
 
+### Large turns in the Flask solve (HF-1445, 2026-12-31)
+
+**Status: measured at `5c03d0aa9d` on ARM, 600 s limit, solve unfinished.
+The forms below are designs. None is built.** A turn is one value taken
+from the work list. The probe prints a turn that feeds 10 million objects
+or more. It printed 28.
+
+| Reader kind that leads | Turns | Objects fed | Time | Time for each object |
+| --- | ---: | ---: | ---: | ---: |
+| `Exported` | 7 | 726 M | 289.3 s | 398 ns |
+| `Bind` | 14 | 284 M | 1.0 s | 3.6 ns |
+| `Rebind` | 5 | 404 M | 1.3 s | 3.2 ns |
+| `Key` | 1 | 11 M | 0.5 s | 50 ns |
+
+The table has 27 rows of 28. **Objects fed is not time.** `Bind` has 57 %
+of all objects fed at 486 s, but it copies most of them as set words.
+`Exported` has 16 % and at least 68 % of the time: the seven turns, and
+41 s between 102 and 144 s when almost no other kind moved. The solve is
+in one more turn from 495 s to the limit. It costs the same for each
+object, but the probe prints a turn only at its end, so its kind is not
+known.
+
+#### `Exported`: requested names times modules times strings
+
+Almost all the work comes from one site. `doctest._normalize_module` calls
+`__import__(module, globals(), locals(), ["*"])` with an open name.
+
+1. The row of the open name holds the strings that unseen code can supply.
+   `ImportName` follows each one. This gives 9,490 requested names.
+2. `FromList` sees `"*"` and installs one `Exports` reader for each
+   requested name, on the registry cell of that name.
+3. An open store to `sys.modules` reaches every registry cell. So each cell
+   holds many modules, not only its own.
+4. For each requested name and each module, `Exports` installs one
+   `Exported` reader on the elements of that module's `__all__`.
+5. Unseen code can write `__all__` of a module that it holds. So the
+   elements are open too, with 10,927 inputs: 2,343 constants and the
+   marker, and 8,584 spellings from formatted strings.
+
+One turn is one module: 9,492 readers times 10,927 inputs is 103.7 million.
+Two of the readers are the star imports of `dis` and `tokenize`.
+
+**It is not one constraint that fires again.** The seven turns have seven
+different values, three IDs apart. Each is the element row of another
+module. The probe's `deliveries_again` misled us. A reader gets the
+constants in one delivery and each large group of spellings in another, so
+nine deliveries in the same turn count as eight repeats.
+
+**Nothing stores into the namespace of doctest.** The reader has the
+`Prepare` use, whose destination is void. The 9,430 new cells of a turn
+belong to the module that the turn reads. The read `M.name` makes a cell
+for each string. Each new cell then gets about four store edges from the
+open stores that already reach every module.
+
+**The product form.** `Exported` does two things. The attribute read needs
+the module and the string, not the requested name. The child import needs
+the requested name and the string, not the module. So the triple product
+is two pair products.
+
+- Install one read for each module and calling frame, without the
+  requested name. A turn falls from 103.7 million inputs to 32,781 with
+  the three frames here, about 3,164 times fewer.
+- Install one child reader for each requested name that is a package. Its
+  input is the union of the element rows of the modules in its registry
+  cell. The union costs set words. A name that is no package needs no
+  reader for a plain string, because `import_child` already returns early.
+  A dotted string still records its demand, so that case needs its own
+  check.
+
+This form keeps the meaning. It also serves a closed name and a listed
+`__all__`. Later work is one read for each new pair, not for each triple.
+
+**The held form.** If unseen code holds module `M`, it has every cell of
+`M`, its `__getattr__` and its type. A void read of an unknown name from
+`M` then adds no fact beyond the marker. The read needs the marker only,
+and a turn makes no cells. This needs proof that the child import and the
+native descriptors keep their demand.
+
+**No summary of exports is necessary.** With an open module name the
+result is a module of the registry. `unknown_import` already gives the
+registry to unseen code and opens the result. The star list has effects
+only.
+
+**An open question of meaning.** The rule (owner, 2026-12-18) says that an
+import whose name the compiler cannot list links nothing, and that known
+names are linked. Step 1 links a module for each string in the open row
+that names one. Some strings come from the site and some only from unseen
+code. The row does not keep the difference. If strings from unseen code
+do not count as known, the open name needs its marker only and all five
+steps disappear. This can also make the image smaller. Nobody has measured
+how many modules enter only this way. Measure that before a decision.
+
+#### `Bind`: one lookup result, many read sites
+
+The row that `Bind` watches is not `self`. It is what a lookup of one name
+in one class found. `self` is the `receiver` operand, and for an open
+receiver it is the marker already. The row is wide because unseen code can
+store any object into a class that it holds.
+
+`Bind` also has a projection already. For an open row it takes only
+callables, and it copies bound methods as set words. `Attribute`,
+`SetAttribute`, `Format`, `Defaults` and `Super` have none.
+
+The waste is repetition. In the 14 large turns 40,829 deliveries read
+4,649 distinct lookup results, 8.8 readers for each. All 40,829 are open.
+For the whole solve the file has 48.0 million `Bind` deliveries with a mean
+of 64 objects. It does not say how many of those are open. One counter in
+the probe would.
+
+**The form.** With the marker as receiver, the result depends on the lookup
+result and, for a native descriptor, on the calling frame. It does not
+depend on the class or the destination. So one derived value for each
+lookup result and frame does the dispatch once, and each site gets a copy
+edge. At the rate of the large turns all of `Bind` costs about 11 s of the
+486 s. Small deliveries cost more for each object, so this is not a bound.
+Price it again after `Exported` falls.
+
+#### `Rebind`: a reader that needs one object
+
+`Rebind` waits for a first default, then ignores all later objects. Yet it
+visits the whole row: 490.9 million objects at 486 s, about 1.6 s. The
+large turns are replays after merges. The form is a selection that takes
+one object and the marker, and nothing after that. The marker must stay,
+because it records an unlistable import.
+
+#### What each form touches, and the order
+
+| Order | Form | Files under `flow` | Needs |
+| ---: | --- | --- | --- |
+| 1 | `Exported` as two pair products | `solve.rs` for the variants, `solve/transfer.rs`, `solve/effects.rs`, a child entry in `solve/imports.rs` | A ruling for `solve.rs` and `imports.rs` |
+| 2 | An open import name reads its marker only | `solve/transfer.rs` | A probe arm that counts modules, then a ruling on meaning |
+| 3 | A held module reads its marker only | `solve/transfer.rs` | The proof above |
+| 4 | `Rebind` takes one object | `solve/transfer.rs`, `solve/values.rs` | None beyond review |
+| 5 | `Bind` shared by lookup result | `solve.rs` for the derived key, `solve/transfer.rs` | A new profile and a ruling for `solve.rs` |
+
+The failed type lookup below comes first. If its arms shrink the image,
+doctest leaves the Flask image and its cost leaves this solve. The defect
+stays for a program that imports doctest, so form 1 is due in both cases.
+
+Each form must give the same image on the admission programs in both work
+orders. Form 2 can remove modules by design, so it needs its own list.
+For form 1 the acceptance number is the `Exported` count of a program that
+imports doctest: it must grow with modules plus packages, not with their
+product.
+
 ### A failed type lookup opens the image (HF-1445, 2026-12-31)
 
 **Status: read from code at `21e38516db`, unmeasured.** The probe that
