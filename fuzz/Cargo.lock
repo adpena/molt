@@ -528,6 +528,7 @@ dependencies = [
  "ruff_source_file",
  "ruff_text_size",
  "ruff_unicode_names2",
+ "serde",
  "sha2",
 ]
 
@@ -589,6 +590,7 @@ dependencies = [
  "molt-artifact-publish",
  "molt-host-process",
  "molt-ir",
+ "rayon",
  "rmp-serde",
  "serde",
  "serde_json",

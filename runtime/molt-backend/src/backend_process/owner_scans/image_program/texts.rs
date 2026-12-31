@@ -21,7 +21,9 @@ use molt_ir::addressed_program::CompilerBodies;
 use serde::Serialize;
 
 use super::{Lowered, Refusal, Row, Unit, isolated, lost_sites, lowering_sites, wire};
-use crate::backend_process::syntax_facts::{bind_image_source, source_key, text_key};
+use crate::backend_process::syntax_facts::{
+    bind_image_source, source_key, syntax_refusal, text_key,
+};
 
 /// Why a call may refuse a text when it runs.
 #[derive(Clone, Serialize)]
@@ -29,14 +31,14 @@ use crate::backend_process::syntax_facts::{bind_image_source, source_key, text_k
 pub(super) enum Cause {
     /// The build does not know the text. The site is where it stopped.
     Unknown {
-        cause: String,
+        cause: MissCause,
         module: String,
         site: wire::SourceKey,
     },
     /// The text holds a surrogate, so it has no UTF-8 form.
     Encoding,
     /// CPython's compiler refuses the text too.
-    Source(String),
+    Source(wire::SyntaxRefusal),
     /// The text imports a name that this image may not answer as the file
     /// system does. The solve does not read texts.
     Import(String),
@@ -169,7 +171,7 @@ pub(super) fn install(
         let unit = &units[site.unit];
         let mut causes: Vec<Cause> = (site.misses.iter())
             .map(|&(module, miss)| Cause::Unknown {
-                cause: format!("{:?}", miss.cause),
+                cause: miss.cause,
                 module: units[module].name.to_owned(),
                 site: source_key(miss.span),
             })
@@ -229,7 +231,9 @@ fn lower(
     let text = text.as_utf8().ok_or(Cause::Encoding)?;
     let source = ProgramSyntax::admit_text(text, mode, target)
         .and_then(|syntax| bind_image_source(syntax, &[]))
-        .map_err(|refusal| Cause::Source(format!("{refusal:?}")))?;
+        .map_err(|refusal| {
+            Cause::Source(syntax_refusal(&refusal).expect("a text names no support root"))
+        })?;
     if let Some(name) = unanswered_import(&source, rows) {
         return Err(Cause::Import(name));
     }

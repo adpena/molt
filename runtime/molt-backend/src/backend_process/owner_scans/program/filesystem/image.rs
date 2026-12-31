@@ -106,7 +106,7 @@ pub(crate) enum ImageProvider<'a> {
 
 /// Why the search has no answer for one module, so that the image has none.
 /// A guest import error is not one of these: it is an answer.
-#[derive(Debug, serde::Serialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case", tag = "gap", content = "detail")]
 pub(crate) enum ProviderGap {
     /// The selected CPython release promises this file.
@@ -117,10 +117,39 @@ pub(crate) enum ProviderGap {
     NativeSupport,
     /// The runtime or a native artifact provides the module.
     NoSource,
+    /// The path of the source is not text.
+    PathNotText(String),
     /// The search itself failed.
     Search(String),
-    /// The search lost its own answer.
-    Internal(&'static str),
+    /// The search broke its own rule.
+    Internal(SearchFault),
+}
+
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SearchFault {
+    /// It admitted a source and does not have it.
+    LostSource,
+    /// It gave no provider, not even an absent one.
+    UnresolvedProvider,
+    /// No source id is left.
+    NoSourceId,
+}
+
+impl ProviderGap {
+    /// What failed, if it is the compiler or its toolchain and not the program.
+    pub(crate) fn fault(&self, module: &str) -> Option<String> {
+        match self {
+            Self::MissingPinnedSource { release, path } => Some(format!(
+                "the pinned CPython {release} has no source of {module}: {path}"
+            )),
+            Self::UnreadPinnedSource { release, error } => Some(format!(
+                "the pinned CPython {release} gave no source of {module}: {error}"
+            )),
+            Self::Internal(fault) => Some(format!("the search failed on {module}: {fault:?}")),
+            Self::NativeSupport | Self::NoSource | Self::PathNotText(_) | Self::Search(_) => None,
+        }
+    }
 }
 
 pub(crate) trait ImageSearch: Sources {
@@ -313,7 +342,7 @@ where
                     .sources
                     .get(name)
                     .filter(|source| source.input.id == id)
-                    .ok_or(ProviderGap::Internal("the admitted source is lost"))?
+                    .ok_or(ProviderGap::Internal(SearchFault::LostSource))?
                     .input;
                 Load::Source(Loaded {
                     runtime_imports: stage.upstream_runtime_imports(name),
@@ -352,7 +381,7 @@ where
             SourceAdmission::Leaf(_, ProgramLeafKind::RefusedSource) => Load::Invalid,
             SourceAdmission::Leaf(_, ProgramLeafKind::Namespace) => Load::Namespace,
             SourceAdmission::RequiresResolver => {
-                return Err(ProviderGap::Internal("the provider was not resolved"));
+                return Err(ProviderGap::Internal(SearchFault::UnresolvedProvider));
             }
         })
     }
@@ -381,5 +410,5 @@ fn source_id(slot: ModuleId) -> Result<SourceId, ProviderGap> {
     slot.0
         .try_into()
         .map(SourceId)
-        .map_err(|_| ProviderGap::Internal("no source id is left"))
+        .map_err(|_| ProviderGap::Internal(SearchFault::NoSourceId))
 }

@@ -64,7 +64,9 @@ use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::tir::lowering_model::refusals::RefusalKind;
 use serde::{Deserialize, Serialize};
 
-use super::program::{Admission, EntryGap, EntryGapCause, ImageProvider, ImageSearch, ProviderGap};
+use super::program::{
+    Admission, EntryGap, EntryGapCause, ImageProvider, ImageSearch, ProviderGap, SearchFault,
+};
 use super::source_bodies::lowering_sites;
 use super::{
     OwnerSession,
@@ -115,12 +117,12 @@ enum Unsealed {
     /// The search has no answer for a module.
     Source { module: String, gap: ProviderGap },
     /// The program or the runtime needs this module, and it has no body.
-    MissingRoot { module: String, state: &'static str },
+    MissingRoot { module: String, state: RootRefusal },
     /// The runtime needs this module, and the SDK has no source of it.
     MissingStartup(String),
     /// A reached operation has no result, and no proof that it raises.
     NoResult {
-        operation: &'static str,
+        operation: ResultKind,
         module: String,
         source: wire::SourceKey,
     },
@@ -133,7 +135,6 @@ impl Unsealed {
         let fault = |rule: &str| Self::Fault(rule.to_owned());
         match refusal {
             ImageRefusal::SourceFailure { module, reason } => match sources.gap.take() {
-                Some(ProviderGap::Internal(rule)) => Self::Fault(format!("{module}: {rule}")),
                 Some(gap) => Self::Source {
                     module: module.into(),
                     gap,
@@ -148,41 +149,14 @@ impl Unsealed {
             }
             ImageRefusal::MissingRoot(module, state) => Self::MissingRoot {
                 module: module.into(),
-                state: match state {
-                    RootRefusal::Absent => "absent",
-                    RootRefusal::Invalid => "invalid",
-                    RootRefusal::Excluded => "excluded",
-                    RootRefusal::Namespace => "namespace",
-                },
+                state,
             },
             ImageRefusal::Bottom(Bottom { source, node, kind }) => {
                 let Some((module, source)) = sources.search.origin(source) else {
                     return fault("an operation has no source");
                 };
                 Self::NoResult {
-                    operation: match kind {
-                        ResultKind::Object => "object",
-                        ResultKind::Constant => "constant",
-                        ResultKind::Format => "format",
-                        ResultKind::Any => "any",
-                        ResultKind::Open => "open",
-                        ResultKind::Copy => "copy",
-                        ResultKind::Global => "global",
-                        ResultKind::ClassName => "class_name",
-                        ResultKind::Attribute => "attribute",
-                        ResultKind::Item => "item",
-                        ResultKind::Contents => "contents",
-                        ResultKind::Iterate => "iterate",
-                        ResultKind::Unpack => "unpack",
-                        ResultKind::Slot => "slot",
-                        ResultKind::Call => "call",
-                        ResultKind::Import => "import",
-                        ResultKind::ImportFrom => "import_from",
-                        ResultKind::Binary => "binary",
-                        ResultKind::Await => "await",
-                        ResultKind::Unmodelled => "unmodelled",
-                        ResultKind::Caught => "caught",
-                    },
+                    operation: kind,
                     module: module.to_owned(),
                     source: source_key(source.tree().source_key(node)),
                 }
@@ -270,8 +244,39 @@ enum Uncompiled {
         module: Option<String>,
         message: String,
     },
+    /// The search has no answer for a module of the library.
+    Unanswered { module: String, gap: ProviderGap },
     /// The compiler wrote no body from what the front end lowered.
-    Initializer { module: String, message: String },
+    Initializer {
+        module: String,
+        step: BodyStep,
+        message: String,
+    },
+}
+
+/// The step of the compiler that wrote no body.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum BodyStep {
+    /// The lowered functions, as the document of one module.
+    Document,
+    /// The code objects that own a slot, and their numbers.
+    CodeSlots,
+    /// The registry row of the module.
+    Registry,
+    /// The declaration that a program links.
+    Declaration,
+    CodeGeneration,
+}
+
+impl BodyStep {
+    fn failed(self, module: &str, message: impl std::fmt::Display) -> Uncompiled {
+        Uncompiled::Initializer {
+            module: module.to_owned(),
+            step: self,
+            message: message.to_string(),
+        }
+    }
 }
 
 impl From<Uncompiled> for Refusal {
@@ -299,9 +304,10 @@ impl Uncompiled {
                 module: Some(module),
                 message,
             }
-            | Self::Initializer { module, message } => {
-                Some(format!("the compiler failed on {module}: {message}"))
-            }
+            | Self::Initializer {
+                module, message, ..
+            } => Some(format!("the compiler failed on {module}: {message}")),
+            Self::Unanswered { module, gap } => gap.fault(module),
             Self::Symbols(module) => Some(format!("the compiler named no code of {module}")),
             Self::PinnedSource(source) => {
                 Some(format!("the compiler does not read {}", source.path))
@@ -396,16 +402,7 @@ impl Refusal {
             Self::Unsealed(Unsealed::Fault(rule)) => {
                 Some(format!("the compiler solved no image: {rule}"))
             }
-            Self::Unsealed(Unsealed::Source { module, gap }) => match gap {
-                ProviderGap::MissingPinnedSource { release, path } => Some(format!(
-                    "the pinned CPython {release} has no source of {module}: {path}"
-                )),
-                ProviderGap::UnreadPinnedSource { release, error } => Some(format!(
-                    "the pinned CPython {release} gave no source of {module}: {error}"
-                )),
-                ProviderGap::Internal(rule) => Some(format!("{module}: {rule}")),
-                ProviderGap::NativeSupport | ProviderGap::NoSource | ProviderGap::Search(_) => None,
-            },
+            Self::Unsealed(Unsealed::Source { module, gap }) => gap.fault(module),
             Self::Unsealed(Unsealed::MissingStartup(module)) | Self::Startup(module) => {
                 Some(format!("the SDK has no source of {module}"))
             }
@@ -677,10 +674,7 @@ fn lower(unit: &Unit<'_>, target: &Target<'_>) -> Result<BoundModule, Uncompiled
         module: name.to_owned(),
         sites: lowering_sites(source, &refusal),
     })?;
-    let failed = |message| Uncompiled::Initializer {
-        module: name.to_owned(),
-        message,
-    };
+    let failed = |message: String| BodyStep::Document.failed(name, message);
     let lost = lost_sites(&initializer.declines);
     let (document, _) = initializer
         .into_document(imports, &globals, frame_locals_may_be_written)
@@ -1371,7 +1365,7 @@ fn compile_warnings(sources: &[Unit<'_>], minor: u8) -> Vec<CompileWarning> {
 /// Keep each cause, including embedding roots which have no source operation.
 #[derive(Serialize)]
 struct Unlistable {
-    cause: &'static str,
+    cause: ImportCause,
     site: Option<ImportSite>,
 }
 
@@ -1409,13 +1403,7 @@ impl Report {
             .unlistable()
             .iter()
             .map(|row| Unlistable {
-                cause: match row.cause {
-                    ImportCause::Open => "open",
-                    ImportCause::Native => "native",
-                    ImportCause::Export => "export",
-                    ImportCause::Target => "target",
-                    ImportCause::Anchor => "anchor",
-                },
+                cause: row.cause,
                 site: row.site.map(|site| ImportSite {
                     module: image.name(site.module).to_owned(),
                     operation: site.op,

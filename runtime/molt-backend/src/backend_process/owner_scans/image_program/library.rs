@@ -36,8 +36,9 @@ use molt_ir::tir::final_program::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    BoundModule, ImageProvider, ImageSearch, LostSites, OwnerSession, ProviderGap, Target,
-    Uncompiled, Unit, catalogue, is_builtin, isolated, live_requirements, lower, source_row, wire,
+    BodyStep, BoundModule, ImageProvider, ImageSearch, LostSites, OwnerSession, ProviderGap,
+    SearchFault, Target, Uncompiled, Unit, catalogue, is_builtin, isolated, live_requirements,
+    lower, source_row, wire,
 };
 use crate::backend_process::BackendResources;
 use crate::backend_process::input::ContentIdentity;
@@ -301,9 +302,9 @@ pub(in crate::backend_process) fn write_library(
     let admitted = session.with_image_sources(&request.revision, |search, _| {
         names.extend(search.pinned_names());
         let mut unread = Vec::new();
-        let unanswered = |name: &String, message| Uncompiled::InternalFault {
-            module: Some(name.clone()),
-            message,
+        let unanswered = |name: &String, gap| Uncompiled::Unanswered {
+            module: name.clone(),
+            gap,
         };
         let mut ids = Vec::with_capacity(names.len());
         for name in &names {
@@ -314,16 +315,30 @@ pub(in crate::backend_process) fn write_library(
                     Some(ImageProvider::Invalid {
                         source: Ok(source), ..
                     }) => unread.push(Uncompiled::PinnedSource(source)),
-                    _ => unread.push(unanswered(name, "its source cannot be read".to_owned())),
+                    Some(ImageProvider::Invalid {
+                        source: Err(path), ..
+                    }) => {
+                        let path = path.display().to_string();
+                        unread.push(unanswered(name, ProviderGap::PathNotText(path)));
+                    }
+                    Some(ImageProvider::Extension) => {
+                        unread.push(unanswered(name, ProviderGap::NoSource));
+                    }
+                    _ => unread.push(unanswered(
+                        name,
+                        ProviderGap::Internal(SearchFault::LostSource),
+                    )),
                 },
                 // This target has no such module, or it has no code.
                 Ok(Load::Absent | Load::Excluded | Load::Namespace) => {}
-                Ok(Load::Failed(cause)) => unread.push(unanswered(name, cause.into())),
+                Ok(Load::Failed(cause)) => {
+                    unread.push(unanswered(name, ProviderGap::Search(cause.into())));
+                }
                 Err(
                     gap @ (ProviderGap::MissingPinnedSource { .. }
                     | ProviderGap::UnreadPinnedSource { .. }),
                 ) => return Err(format!("{name}: {gap:?}")),
-                Err(gap) => unread.push(unanswered(name, format!("{gap:?}"))),
+                Err(gap) => unread.push(unanswered(name, gap)),
             }
         }
         let search: &dyn ImageSearch = search;
@@ -523,24 +538,24 @@ fn compile(
     resources: &BackendResources,
     sink: std::fs::File,
 ) -> Result<(Body, Vec<u8>, [u8; 32]), Uncompiled> {
-    let failed = |message: String| Uncompiled::Initializer {
-        module: unit.name.to_owned(),
-        message,
-    };
     let BoundModule {
         symbol,
         mut bodies,
         globals,
         lost,
     } = lower(unit, target)?;
-    let slots = bodies.code_slots(std::iter::empty()).map_err(failed)?;
+    let slots = bodies
+        .code_slots(std::iter::empty())
+        .map_err(|error| BodyStep::CodeSlots.failed(unit.name, error))?;
     let callables = bodies.take_callables();
     let code_slots = slots.iter().map(|(owner, _)| owner.to_owned()).collect();
     let row = source_row(unit, globals.clone(), Some(symbol.clone()));
     let registry = ApplicationRegistryPacker::pack(catalogue(vec![row]))
-        .map_err(|error| failed(error.to_string()))?;
+        .map_err(|error| BodyStep::Registry.failed(unit.name, error))?;
     // The row proves the slots of this module. The program owns the registry.
-    let mut document = bodies.bind(Some(registry), slots).map_err(failed)?;
+    let mut document = bodies
+        .bind(Some(registry), slots)
+        .map_err(|error| BodyStep::CodeSlots.failed(unit.name, error))?;
     let (roots, callables) = live_requirements(&document, &callables, &resources.environment);
     molt_backend::passes::eliminate_dead_functions_with_roots(
         &resources.environment,
@@ -552,9 +567,9 @@ fn compile(
         .functions
         .iter()
         .find(|function| function.name == symbol)
-        .ok_or_else(|| failed("no initializer".to_owned()))?
+        .ok_or_else(|| BodyStep::Declaration.failed(unit.name, "no initializer"))?
         .extern_declaration()
-        .map_err(failed)?;
+        .map_err(|error| BodyStep::Declaration.failed(unit.name, error))?;
     let mut backend = resources.object_compiler(&resources.environment, None);
     backend.program_scope = molt_backend::NativeProgramScope::LibraryModule;
     backend.skip_shared_stdlib_partition = true;
@@ -565,10 +580,10 @@ fn compile(
     };
     let output = backend
         .compile_checked(document.ir)
-        .map_err(|error| failed(error.to_string()))?;
+        .map_err(|error| BodyStep::CodeGeneration.failed(unit.name, error))?;
     let late_tir = output
         .late_tir
-        .ok_or_else(|| failed("no final TIR".to_owned()))?;
+        .ok_or_else(|| BodyStep::CodeGeneration.failed(unit.name, "no final TIR"))?;
     let body = Body {
         globals,
         initializer,

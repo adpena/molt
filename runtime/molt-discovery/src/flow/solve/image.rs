@@ -128,7 +128,8 @@ impl Answer {
 }
 
 /// Why the image cannot list the module names at this operation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ImportCause {
     /// The operation can dispatch on an unseen object.
     Open,
@@ -170,7 +171,8 @@ pub struct UnlistableImport {
 }
 /// An explicit program root is required even where a guest import of
 /// the same name could be caught.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RootRefusal {
     Absent,
     Invalid,

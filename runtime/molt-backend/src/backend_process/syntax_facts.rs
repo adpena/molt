@@ -107,6 +107,16 @@ impl From<&CodegenRefusal> for SyntaxRefusal {
     }
 }
 
+/// None: the caller named support roots that the source does not have.
+pub(super) fn syntax_refusal(refusal: &ProgramSourceRefusal) -> Option<SyntaxRefusal> {
+    match refusal {
+        ProgramSourceRefusal::Parse(error) => Some(error.into()),
+        ProgramSourceRefusal::SymbolTable(error) => Some(error.into()),
+        ProgramSourceRefusal::Codegen(error) => Some(error.into()),
+        ProgramSourceRefusal::UnknownSupportRoots(_) => None,
+    }
+}
+
 /// The records one wave computed. The carrier sends the response first and
 /// persists these after, off the caller's path.
 pub(crate) struct PendingRecords(Vec<(PathBuf, PersistedSyntaxFacts)>);
