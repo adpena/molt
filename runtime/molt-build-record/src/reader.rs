@@ -91,6 +91,19 @@ fn metadata_token(metadata: &Metadata) -> Option<StatToken> {
     })
 }
 
+/// The token of the bytes that `capture` read.
+pub(crate) fn capture_token(capture: &SourceCapture) -> Option<StatToken> {
+    let held = capture.generation();
+    Some(StatToken {
+        inode_hi: 0,
+        inode_lo: held.inode,
+        mode: held.mode,
+        size: held.size,
+        mtime_ns: stat_ns(held.mtime.0, held.mtime.1)?,
+        ctime_ns: stat_ns(held.ctime.0, held.ctime.1)?,
+    })
+}
+
 /// The SHA-256 of a regular file whose open handle and pathname held still.
 fn stable_sha256(path: &Path, current: &StatToken, buffer: &mut Vec<u8>) -> Option<[u8; 32]> {
     let mut file = open_regular_source(path).ok()?;
