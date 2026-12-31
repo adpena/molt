@@ -2711,6 +2711,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "tempfile",
+ "toml",
  "wasm-encoder 0.262.0",
  "wasmparser 0.262.0",
  "windows-sys 0.61.2",

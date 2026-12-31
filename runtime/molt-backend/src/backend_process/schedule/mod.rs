@@ -1,12 +1,13 @@
 //! One build: a typed request in, a program or every refusal out.
 //!
-//! The order of work is one line of calls: the toolchain receipt, the source
-//! roots, the image, the link. This module is the only caller of each stage,
+//! The order of work is one line of calls: the toolchain receipt, the project's
+//! config, the source roots, the image, the link. This module is the only caller of each stage,
 //! and no stage starts another. A cold build is one short process.
 //!
 //! A source of the request that no code here reads is a refusal that names it.
 //! The build never continues as a different program.
 
+mod config;
 mod sources;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,7 +33,8 @@ struct BuildRequest {
     /// The receipt that `molt internal-build-toolchain` wrote.
     toolchain: PathBuf,
     cwd: PathBuf,
-    entry: Entry,
+    /// Without one, the project's config names it.
+    entry: Option<Entry>,
     /// Without a project, the program's directory and the SDK are the search,
     /// as in CPython.
     project_root: Option<PathBuf>,
@@ -42,13 +44,16 @@ struct BuildRequest {
     lib_paths: Vec<PathBuf>,
     #[serde(default)]
     external_packages: Vec<String>,
-    stdlib_profile: StdlibProfile,
+    /// The Python that the caller asked for, if it did.
+    python_version: Option<String>,
+    /// Without one, the project's config or else the receipt names it.
+    stdlib_profile: Option<StdlibProfile>,
     /// The directory in which a build keeps what a later one can reuse.
     store: PathBuf,
     output: Output,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Entry {
     Script(PathBuf),
@@ -89,14 +94,18 @@ struct Toolchain {
     python: TargetPython,
     sdk: Sdk,
     runtime: RuntimeStep,
+    /// The files of a product that this build asked for. The link reads them.
+    #[serde(skip)]
+    provided: Option<tempfile::TempDir>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum RuntimeStep {
     Product(RuntimeProduct),
-    /// The resident command that chooses and provides the runtime for the
-    /// entries of one program. It writes a receipt with a product.
+    /// The resident command that provides a runtime: of the profile that a
+    /// project names, or the least one for the entries of one program. It
+    /// writes a receipt with a product.
     Choose(Vec<String>),
 }
 
@@ -192,6 +201,9 @@ enum BuildRefusal {
     MissingRoot(PathBuf),
     /// A `.pth` file that is not UTF-8, or the archive that one names.
     PathEntry(PathBuf),
+    /// Neither the request nor the project's config names an entry.
+    NoEntry,
+    Config(config::ConfigRefusal),
     /// The image's own report holds the causes.
     Image,
 }
@@ -200,7 +212,6 @@ enum BuildRefusal {
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Source {
-    ProjectConfig,
     /// An environment that also sees the packages of its base interpreter.
     SystemSitePackages,
 }
@@ -252,14 +263,19 @@ fn build(
     request: &BuildRequest,
     resources: &mut BackendResources,
 ) -> Result<BuildReply, BuildReply> {
-    let toolchain = Toolchain::admit(request, resources)
-        .map_err(|error| BuildReply::failed(Stage::Toolchain, error))?;
+    let mut toolchain =
+        Toolchain::admit(request).map_err(|error| BuildReply::failed(Stage::Toolchain, error))?;
     let mut refusals = Vec::new();
-    let roots = sources::roots(request, &toolchain.python, &mut refusals)
+    let settings = config::Settings::read(request, &toolchain.python, &mut refusals)
+        .map_err(|error| BuildReply::failed(Stage::Sources, error))?;
+    let roots = sources::roots(request, &settings, &toolchain.python, &mut refusals)
         .map_err(|error| BuildReply::failed(Stage::Sources, error))?;
     let Some(roots) = roots.filter(|_| refusals.is_empty()) else {
         return Err(BuildReply::refused(refusals));
     };
+    toolchain
+        .bind(settings.stdlib_profile, resources)
+        .map_err(|error| BuildReply::failed(Stage::Toolchain, error))?;
     let rows = Staged::admit(request.output.rows.as_deref())?;
     let program = Staged::admit(request.output.executable.as_deref())?;
     let output = ImageDestination {
@@ -324,22 +340,51 @@ fn compile_image(
 }
 
 impl Toolchain {
-    fn admit(request: &BuildRequest, resources: &mut BackendResources) -> io::Result<Self> {
+    fn admit(request: &BuildRequest) -> io::Result<Self> {
         let toolchain = Self::read(&request.toolchain)?;
-        if toolchain.stdlib_profile != request.stdlib_profile {
-            return Err(io::Error::other(
-                "the toolchain receipt has another stdlib profile",
-            ));
+        let python = &toolchain.python;
+        if let Some(named) = &request.python_version
+            && !python.is_named(named)
+        {
+            return Err(io::Error::other(format!(
+                "the toolchain receipt is for Python {}, not {named}",
+                python.version()
+            )));
+        }
+        Ok(toolchain)
+    }
+
+    /// Give the build the runtime of `profile`. A receipt without a runtime
+    /// serves each profile. Without a name, the receipt's own profile holds.
+    fn bind(
+        &mut self,
+        profile: Option<StdlibProfile>,
+        resources: &mut BackendResources,
+    ) -> io::Result<()> {
+        let profile = profile.unwrap_or(self.stdlib_profile);
+        if profile != self.stdlib_profile {
+            let RuntimeStep::Choose(command) = &self.runtime else {
+                return Err(io::Error::other(
+                    "the toolchain receipt has another stdlib profile",
+                ));
+            };
+            let name = serde_json::to_value(profile)?;
+            let name = name.as_str().expect("a profile is a name");
+            let directory = tempfile::tempdir()?;
+            let product = Self::provide(command, &directory, ["--stdlib-profile", name])?;
+            self.stdlib_profile = profile;
+            self.runtime = RuntimeStep::Product(product);
+            self.provided = Some(directory);
         }
         // Code generation admits this file against its digest.
-        if let RuntimeStep::Product(product) = &toolchain.runtime {
+        if let RuntimeStep::Product(product) = &self.runtime {
             let Callables { path, sha256 } = &product.callables;
             let environment = resources
                 .environment
                 .with_runtime(path.clone(), sha256.clone());
             resources.environment = Arc::new(environment);
         }
-        Ok(toolchain)
+        Ok(())
     }
 
     fn read(receipt: &Path) -> io::Result<Self> {
@@ -353,8 +398,30 @@ impl Toolchain {
         Ok(toolchain)
     }
 
-    /// Send the reached entries to the resident step, and read the runtime
-    /// that it chose. The link command names files in the directory.
+    /// Run the resident step, and read the runtime that it provides. The link
+    /// command names files in the directory.
+    fn provide<A: AsRef<std::ffi::OsStr>>(
+        command: &[String],
+        directory: &tempfile::TempDir,
+        choice: [A; 2],
+    ) -> io::Result<RuntimeProduct> {
+        let receipt = directory.path().join("toolchain.json");
+        let (program, arguments) = command
+            .split_first()
+            .ok_or_else(|| io::Error::other("the toolchain receipt has no runtime command"))?;
+        let mut step = Command::new(program);
+        step.args(arguments)
+            .args(choice)
+            .arg("--output")
+            .arg(&receipt);
+        finish("the runtime step", &mut step)?;
+        match Self::read(&receipt)?.runtime {
+            RuntimeStep::Product(product) => Ok(product),
+            RuntimeStep::Choose(_) => Err(io::Error::other("the runtime step provided no runtime")),
+        }
+    }
+
+    /// The least runtime that has the reached entries.
     fn choose(
         &self,
         command: &[String],
@@ -362,21 +429,9 @@ impl Toolchain {
     ) -> io::Result<(ChosenRuntime, (tempfile::TempDir, Link))> {
         let directory = tempfile::tempdir()?;
         let entries = directory.path().join("entries.json");
-        let receipt = directory.path().join("toolchain.json");
         std::fs::write(&entries, serde_json::to_vec(reached)?)?;
-        let (program, arguments) = command
-            .split_first()
-            .ok_or_else(|| io::Error::other("the toolchain receipt has no runtime command"))?;
-        let mut step = Command::new(program);
-        step.args(arguments)
-            .arg("--entries")
-            .arg(&entries)
-            .arg("--output")
-            .arg(&receipt);
-        finish("the runtime step", &mut step)?;
-        let RuntimeStep::Product(product) = Self::read(&receipt)?.runtime else {
-            return Err(io::Error::other("the runtime step chose no runtime"));
-        };
+        let choice = ["--entries".as_ref(), entries.as_os_str()];
+        let product = Self::provide(command, &directory, choice)?;
         let runtime = ChosenRuntime {
             callable_symbols: product.callables.path,
             sha256: product.callables.sha256,

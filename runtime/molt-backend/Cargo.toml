@@ -37,6 +37,7 @@ memmap2 = { version = "0.9", optional = true }
 rmp = "0.8"
 rmp-serde = "1"
 tempfile = "3"
+toml = "1"
 
 [dev-dependencies]
 object = { version = "0.40", default-features = false, features = ["read", "write", "std"] }

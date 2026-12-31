@@ -1,12 +1,14 @@
 //! Which directories a program can import from, and in which order.
 //!
 //! The program's own directory is first, then its project, then the SDK, then
-//! the packages of the project's environment, as in CPython. The image route places the pinned Lib and the startup modules itself, and it
-//! finds the runtime's own modules, so none of them is an input here.
+//! the packages of the project's environment, as in CPython. The image route
+//! places the pinned Lib and the startup modules itself, and it finds the
+//! runtime's own modules, so none of them is an input here.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
+use super::config::Settings;
 use super::{BuildRefusal, BuildRequest, Entry, Sdk, Source, TargetPython, wire};
 
 /// The user's part of the search, and the entry.
@@ -26,21 +28,16 @@ pub(super) struct Roots {
 /// itself gave one of them.
 pub(super) fn roots(
     request: &BuildRequest,
+    settings: &Settings,
     python: &TargetPython,
     refusals: &mut Vec<BuildRefusal>,
 ) -> io::Result<Option<Roots>> {
     use wire::ProgramRootKind::{External, Program};
-    if let Some(project) = &request.project_root {
-        let project = request.cwd.join(project);
-        let mut unwired = |names: &[&str], source| {
-            if names.iter().any(|name| project.join(name).exists()) {
-                refusals.push(BuildRefusal::Unwired(source));
-            }
-        };
-        unwired(&["pyproject.toml", "molt.toml"], Source::ProjectConfig);
-    }
+    let Some(entry) = &settings.entry else {
+        return Ok(None);
+    };
     // CPython's `sys.path[0]`, and the entry as the search reads it.
-    let (directory, kind, value) = match &request.entry {
+    let (directory, kind, value) = match entry {
         // The directory of the file that a link names.
         Entry::Script(script) => {
             let script = request.cwd.join(script);
@@ -95,7 +92,7 @@ pub(super) fn roots(
             }
         }
     }
-    for directory in external(&request.lib_paths, refusals)? {
+    for directory in external(&settings.lib_paths, refusals)? {
         place(External, &directory)?;
     }
     let mut environment = Vec::new();
