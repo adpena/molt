@@ -29,6 +29,9 @@ pub(super) struct Settings<'a> {
     pub(super) build_profile: Option<BuildProfile>,
     /// None leaves the choice to the toolchain receipt.
     pub(super) stdlib_profile: Option<StdlibProfile>,
+    /// The program's file, from `out_dir` or else from the project.
+    pub(super) output: Option<PathBuf>,
+    pub(super) out_dir: Option<PathBuf>,
 }
 
 #[derive(Serialize)]
@@ -76,10 +79,9 @@ enum Key {
     BuildProfile,
     Target,
     Emit,
-    // The caller's.
     Output,
     OutDir,
-    LinkedOutput,
+    // The caller's.
     Cache,
     CacheDir,
     CacheReport,
@@ -99,6 +101,7 @@ enum Key {
     SysrootPath,
     // No code reads these yet.
     IncludeModules,
+    LinkedOutput,
     EmitIr,
     Linked,
     RequireLinked,
@@ -133,6 +136,8 @@ struct Build {
     python_version: Option<String>,
     stdlib_profile: Option<StdlibProfile>,
     build_profile: Option<BuildProfile>,
+    output: Option<PathBuf>,
+    out_dir: Option<PathBuf>,
 }
 
 /// One file while it is read, with the causes that it gives.
@@ -158,6 +163,8 @@ impl<'a> Settings<'a> {
             lib_paths: request.lib_paths.clone(),
             stdlib_profile: request.stdlib_profile,
             build_profile: request.build_profile,
+            output: None,
+            out_dir: None,
         };
         if let (Some(name), None) = (&request.python_version, settings.python) {
             inputs.refusals.push(BuildRefusal::Python(name.clone()));
@@ -212,6 +219,8 @@ impl<'a> Settings<'a> {
                 .extend(build.lib_paths.into_iter().flatten());
             settings.stdlib_profile = settings.stdlib_profile.or(build.stdlib_profile);
             settings.build_profile = settings.build_profile.or(build.build_profile);
+            settings.output = build.output;
+            settings.out_dir = build.out_dir;
         }
         if let Some(python) = settings.python
             && python.upstream.is_none()
@@ -346,10 +355,9 @@ impl Reader<'_> {
             Key::Profile | Key::BuildProfile => store(&mut build.build_profile, parse(value)),
             Key::Target => only(value, "native"),
             Key::Emit => only(value, "bin"),
-            Key::Output
-            | Key::OutDir
-            | Key::LinkedOutput
-            | Key::Cache
+            Key::Output => store(&mut build.output, output_path(value)),
+            Key::OutDir => store(&mut build.out_dir, output_path(value).map(from_project)),
+            Key::Cache
             | Key::CacheDir
             | Key::CacheReport
             | Key::RespectPythonpath
@@ -365,6 +373,7 @@ impl Reader<'_> {
                 Err(ConfigCause::Toolchain)
             }
             Key::IncludeModules
+            | Key::LinkedOutput
             | Key::EmitIr
             | Key::Linked
             | Key::RequireLinked
@@ -392,6 +401,14 @@ fn spelled<'de, T: Deserialize<'de>>(name: &'de str) -> Option<T> {
 
 fn parse<'de, T: Deserialize<'de>>(value: &Value) -> Option<T> {
     value.clone().try_into().ok()
+}
+
+/// No code expands `~`, and a directory of that name is not what it says.
+fn output_path(value: &Value) -> Option<PathBuf> {
+    parse::<PathBuf>(value).filter(|path| {
+        let first = path.components().next();
+        first.is_some_and(|first| !first.as_os_str().as_encoded_bytes().starts_with(b"~"))
+    })
 }
 
 /// The one value of this key that the compiler has code for.

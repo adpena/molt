@@ -20,7 +20,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use molt_build_record::report;
-use molt_build_record::writer::{Product, Reads, RecordName, Unrecorded, generation, path_text};
+use molt_build_record::writer::{
+    Found, Product, Reads, RecordName, Unrecorded, generation, path_text,
+};
 use molt_ir::backend_environment::BackendEnv;
 use molt_ir::content_digest::{CompilationCacheKey, bytes_to_lower_hex};
 use molt_ir::runtime_fn_generated::RuntimeFn;
@@ -80,6 +82,11 @@ struct BuildRequest {
 impl BuildRequest {
     fn path_refusals(&self) -> Vec<BuildRefusal> {
         let Output { executable, rows } = &self.output;
+        let (executable, directory, bin) = match executable {
+            Some(Executable::At(path)) => (Some(path), None, None),
+            Some(Executable::Unnamed { directory, bin }) => (None, directory.as_ref(), Some(bin)),
+            None => (None, None, None),
+        };
         let script = match &self.entry {
             Some(Entry::Script(script)) => Some(script),
             Some(Entry::Module(_)) | None => None,
@@ -94,18 +101,16 @@ impl BuildRequest {
             .chain(&self.module_roots)
             .chain(&self.lib_paths)
             .chain([script, project, record].into_iter().flatten())
-            .chain([executable, rows].into_iter().flatten())
+            .chain(
+                [executable, directory, bin, rows.as_ref()]
+                    .into_iter()
+                    .flatten(),
+            )
             .filter(|path| !path.is_absolute())
             .map(|path| BuildRefusal::RelativePath(path.clone()))
             .collect();
-        match (executable, rows) {
-            (Some(executable), Some(rows))
-                if place(executable).is_some_and(|place| self::place(rows) == Some(place)) =>
-            {
-                refusals.push(BuildRefusal::SameOutput(rows.clone()));
-            }
-            (None, None) => refusals.push(BuildRefusal::NoOutput),
-            _ => {}
+        if self.output.executable.is_none() && rows.is_none() {
+            refusals.push(BuildRefusal::NoOutput);
         }
         refusals
     }
@@ -143,12 +148,58 @@ enum Entry {
     Module(String),
 }
 
+impl Entry {
+    /// The file name of a program that nobody named. A `__main__` is its
+    /// package's.
+    fn program_name(&self) -> Option<String> {
+        let (parent, name) = match self {
+            Self::Script(script) => {
+                let parent = script.parent().and_then(Path::file_name);
+                (
+                    parent.and_then(|name| name.to_str()),
+                    script.file_stem()?.to_str()?,
+                )
+            }
+            Self::Module(module) => match module.rsplit_once('.') {
+                Some((package, name)) => (package.rsplit('.').next(), name),
+                None => (None, module.as_str()),
+            },
+        };
+        let base = parent.filter(|_| name == "__main__").unwrap_or(name);
+        Some(format!("{base}_molt"))
+    }
+}
+
 /// What one image gives. A request names one of the two, or both.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Output {
-    executable: Option<PathBuf>,
+    executable: Option<Executable>,
     /// The complete addressed rows, for the reference judge.
+    rows: Option<PathBuf>,
+}
+
+/// Where the program goes.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Executable {
+    /// The file. A directory gets the default name.
+    At(PathBuf),
+    /// The project's config names the file, or else the program has its default name.
+    Unnamed {
+        /// The directory that the caller's user named. It wins over the config's.
+        directory: Option<PathBuf>,
+        /// Where a program goes that nobody gave a place.
+        bin: PathBuf,
+    },
+}
+
+/// Each file that a build made.
+#[derive(Serialize)]
+struct Products {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    executable: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     rows: Option<PathBuf>,
 }
 
@@ -364,6 +415,7 @@ struct ToolchainIdentity {
 #[serde(tag = "status", rename_all = "snake_case")]
 enum BuildReply {
     Built {
+        output: Products,
         image: Box<ImageReport>,
         toolchain: Box<ToolchainIdentity>,
         /// The link that made the executable, if the request asked for one.
@@ -610,8 +662,7 @@ fn build(
     inputs
         .refusals
         .extend(toolchain.conflicts(settings.build_profile, settings.stdlib_profile));
-    let rows = Staged::admit(request.output.rows.as_deref(), &mut inputs)?;
-    let program = Staged::admit(request.output.executable.as_deref(), &mut inputs)?;
+    let (rows, program) = outputs(request, &settings, &mut inputs)?;
     let Inputs {
         mut reads,
         refusals,
@@ -662,6 +713,10 @@ fn build(
         .product()
         .expect("an image has its runtime");
     let link = &product.link;
+    let output = Products {
+        executable: program.as_ref().map(|program| program.output.clone()),
+        rows: rows.as_ref().map(|rows| rows.output.clone()),
+    };
     *stage = Stage::Link;
     let published = program
         .as_ref()
@@ -674,7 +729,6 @@ fn build(
                 compiler: toolchain.identity.clone(),
                 product: product.identity.clone(),
             });
-            let output = &request.output;
             let report = request
                 .report
                 .then(|| {
@@ -698,6 +752,7 @@ fn build(
                 }
             });
             Ok(BuildReply::Built {
+                output,
                 link_fingerprint_sha256: image
                     .object
                     .as_ref()
@@ -879,20 +934,70 @@ fn finish(name: &str, command: &mut Command) -> io::Result<()> {
     Ok(())
 }
 
-/// A file of this build before it is visible. It is in a directory beside its
-/// output, so publication is one rename in one file system.
-struct Staged<'a> {
-    directory: tempfile::TempDir,
-    file: PathBuf,
-    output: &'a Path,
+/// The place of each file that this build makes: first the rows, then the program.
+fn outputs(
+    request: &BuildRequest,
+    settings: &config::Settings<'_>,
+    inputs: &mut Inputs,
+) -> Result<(Option<Staged>, Option<Staged>), BuildReply> {
+    let rows = Staged::admit(request.output.rows.clone(), inputs)?;
+    let program = Staged::admit(program_place(request, settings, inputs), inputs)?;
+    if let (Some(rows), Some(program)) = (&rows, &program)
+        && place(&rows.output).is_some_and(|rows| Some(rows) == place(&program.output))
+    {
+        let same = rows.output.clone();
+        inputs.refusals.push(BuildRefusal::SameOutput(same));
+    }
+    Ok((rows, program))
 }
 
-impl<'a> Staged<'a> {
-    fn beside(output: &'a Path) -> io::Result<Self> {
-        let parent = output.parent().ok_or(io::ErrorKind::IsADirectory)?;
+/// The file of the program. None: the request wants no program, or a refusal
+/// says why it has no name.
+fn program_place(
+    request: &BuildRequest,
+    settings: &config::Settings<'_>,
+    inputs: &mut Inputs,
+) -> Option<PathBuf> {
+    let name = settings.entry.as_ref().and_then(Entry::program_name);
+    let named = match request.output.executable.as_ref()? {
+        Executable::At(path) => path.clone(),
+        Executable::Unnamed { directory, bin } => {
+            let directory = directory.as_ref().or(settings.out_dir.as_ref());
+            match &settings.output {
+                Some(output) => directory.or(settings.project.as_ref())?.join(output),
+                None => return Some(directory.unwrap_or(bin).join(name?)),
+            }
+        }
+    };
+    let bytes = named.as_os_str().as_encoded_bytes();
+    let ends_as_directory = bytes
+        .last()
+        .is_some_and(|byte| std::path::is_separator(char::from(*byte)));
+    if !ends_as_directory {
+        if !named.is_dir() {
+            return Some(named);
+        }
+        // Without this directory, an equal request names another file.
+        inputs.reads.lookup(&named, false, Found::Directory);
+    }
+    Some(named.join(name?))
+}
+
+/// A file of this build before it is visible. It is in a directory beside its
+/// output, so publication is one rename in one file system.
+struct Staged {
+    directory: tempfile::TempDir,
+    file: PathBuf,
+    output: PathBuf,
+}
+
+impl Staged {
+    fn beside(output: PathBuf) -> io::Result<Self> {
         if output.is_dir() {
             return Err(io::ErrorKind::IsADirectory.into());
         }
+        let parent = output.parent().ok_or(io::ErrorKind::IsADirectory)?;
+        std::fs::create_dir_all(parent)?;
         let directory = tempfile::tempdir_in(parent)?;
         Ok(Self {
             file: directory.path().join("output"),
@@ -902,23 +1007,32 @@ impl<'a> Staged<'a> {
     }
 
     /// The caller chose the place, so a place that takes no file is its cause.
-    fn admit(output: Option<&'a Path>, inputs: &mut Inputs) -> Result<Option<Self>, BuildReply> {
+    fn admit(output: Option<PathBuf>, inputs: &mut Inputs) -> Result<Option<Self>, BuildReply> {
         use io::ErrorKind::{
-            IsADirectory, NotADirectory, NotFound, PermissionDenied, ReadOnlyFilesystem,
+            AlreadyExists, IsADirectory, NotADirectory, NotFound, PermissionDenied,
+            ReadOnlyFilesystem,
         };
-        let Some(output) = output else {
+        // A refused request makes no directory.
+        let is_absent = |output: &PathBuf| !output.parent().is_some_and(Path::is_dir);
+        let refused = !inputs.refusals.is_empty();
+        let Some(output) = output.filter(|output| !(refused && is_absent(output))) else {
             return Ok(None);
         };
-        match Self::beside(output) {
+        match Self::beside(output.clone()) {
             Ok(staged) => Ok(Some(staged)),
             Err(error)
                 if matches!(
                     error.kind(),
-                    IsADirectory | NotADirectory | NotFound | PermissionDenied | ReadOnlyFilesystem
+                    AlreadyExists
+                        | IsADirectory
+                        | NotADirectory
+                        | NotFound
+                        | PermissionDenied
+                        | ReadOnlyFilesystem
                 ) =>
             {
                 inputs.refusals.push(BuildRefusal::Output {
-                    path: output.to_owned(),
+                    path: output,
                     error: error.to_string(),
                 });
                 Ok(None)
@@ -937,14 +1051,14 @@ impl<'a> Staged<'a> {
     fn publish(rows: Option<Self>, program: Option<Self>) -> io::Result<Vec<Product>> {
         let visible = |staged: &Self| {
             let made = generation(&staged.file);
-            std::fs::rename(&staged.file, staged.output)?;
-            Ok(Product::new(staged.output.to_owned(), made))
+            std::fs::rename(&staged.file, &staged.output)?;
+            Ok(Product::new(staged.output.clone(), made))
         };
         let shown = rows.as_ref().map(visible).transpose()?;
         let program = program.as_ref().map(visible).transpose();
         let program = program.inspect_err(|_: &io::Error| {
             if let Some(rows) = &rows {
-                let _ = std::fs::remove_file(rows.output);
+                let _ = std::fs::remove_file(&rows.output);
             }
         })?;
         Ok(program.into_iter().chain(shown).collect())
@@ -960,7 +1074,7 @@ impl Link {
         bytes_to_lower_hex(&key.finish_bytes())
     }
 
-    fn run(&self, program: &Staged<'_>) -> io::Result<()> {
+    fn run(&self, program: &Staged) -> io::Result<()> {
         let object = program.object();
         let mut arguments = self.command.iter().map(|argument| {
             if *argument == self.object {

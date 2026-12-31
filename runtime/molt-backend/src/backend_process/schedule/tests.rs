@@ -2,11 +2,11 @@
 //! Python, and each cause at once.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::{BuildRequest, Inputs, TargetPython, config, sources};
+use super::{BuildRequest, Inputs, TargetPython, config, outputs, sources};
 
 /// The four pinned releases, as a receipt orders them.
 fn pythons() -> Vec<TargetPython> {
@@ -27,6 +27,15 @@ fn pythons() -> Vec<TargetPython> {
 
 /// The answer of the sources stage: its Python, its project and its causes.
 fn answer(root: &Path, fields: Value) -> (Option<String>, Option<String>, Vec<Value>) {
+    let (python, project, refusals, _) = whole_answer(root, fields);
+    (python, project, refusals)
+}
+
+/// Also the place of the program.
+fn whole_answer(
+    root: &Path,
+    fields: Value,
+) -> (Option<String>, Option<String>, Vec<Value>, Option<PathBuf>) {
     let mut request = json!({
         "toolchain": root.join("toolchain.json"), "cwd": root, "store": root.join("store"),
         "output": {"executable": root.join("program")},
@@ -41,6 +50,9 @@ fn answer(root: &Path, fields: Value) -> (Option<String>, Option<String>, Vec<Va
     };
     let settings = config::Settings::read(&request, &pythons, &mut inputs);
     sources::roots(&request, &settings, &mut inputs);
+    let Ok((_, program)) = outputs(&request, &settings, &mut inputs) else {
+        panic!("a fault of the host")
+    };
     let refusals = serde_json::to_value(&inputs.refusals).unwrap();
     (
         settings.python.map(TargetPython::version),
@@ -48,6 +60,7 @@ fn answer(root: &Path, fields: Value) -> (Option<String>, Option<String>, Vec<Va
             .project
             .map(|project| project.to_str().unwrap().into()),
         refusals.as_array().unwrap().clone(),
+        program.map(|program| program.output),
     )
 }
 
@@ -152,14 +165,15 @@ fn a_config_key_that_no_build_reads_is_refused() {
         (
             "pyproject.toml",
             format!(
-                "{build}target = 'native'\nemit = 'obj'\noutput = 'x'\n\
+                "{build}target = 'native'\nemit = 'obj'\nout_dir = '~/x'\ncache = false\n\
                  capabilities = ['fs']\ninclude-modules = ['a']\ntype_hints = 'trust'\n"
             ),
             &[
+                ("cache", "caller"),
                 ("capabilities", "toolchain"),
                 ("emit", "unwired"),
                 ("include-modules", "unwired"),
-                ("output", "caller"),
+                ("out_dir", "value"),
                 ("type_hints", "unwired"),
             ],
         ),
@@ -294,4 +308,58 @@ fn a_build_names_each_cause_at_once() {
             row("same_output", json!(root.join("one"))),
         ]
     );
+}
+
+/// The request's place wins, then the config's, then the default name.
+#[test]
+fn a_program_without_a_place_gets_one() {
+    let (_held, root) = directory();
+    let package = root.join("pack");
+    fs::create_dir(&package).unwrap();
+    fs::write(package.join("__main__.py"), "").unwrap();
+    fs::create_dir(root.join("made")).unwrap();
+    let (script, module) = (
+        json!({"script": root.join("app.py")}),
+        json!({"module": "a.b"}),
+    );
+    let main = json!({"script": package.join("__main__.py")});
+    let bin = root.join("bin");
+    let unnamed = json!({"bin": bin});
+    let chosen = json!({"bin": bin, "directory": root.join("dist")});
+    for (config, entry, executable, expected) in [
+        ("", &script, &unnamed, "bin/app_molt"),
+        ("", &module, &unnamed, "bin/b_molt"),
+        ("", &main, &unnamed, "bin/pack_molt"),
+        ("", &script, &chosen, "dist/app_molt"),
+        ("", &script, &json!(root.join("made")), "made/app_molt"),
+        (
+            "",
+            &script,
+            &json!(format!("{}/new/", root.display())),
+            "new/app_molt",
+        ),
+        ("output = 'deep/x'", &script, &unnamed, "deep/x"),
+        ("output = 'made'", &script, &unnamed, "made/app_molt"),
+        ("output = 'x'", &script, &chosen, "dist/x"),
+        ("output = 'x'", &script, &json!(root.join("mine")), "mine"),
+        ("out-dir = 'o'", &script, &unnamed, "o/app_molt"),
+        ("out-dir = 'o'\noutput = 'x'", &script, &unnamed, "o/x"),
+    ] {
+        let text = format!("[tool.molt.build]\n{config}\n");
+        fs::write(root.join("pyproject.toml"), text).unwrap();
+        let request = json!({
+            "entry": entry, "project_root": root, "output": {"executable": executable},
+        });
+        let (_, _, refusals, program) = whole_answer(&root, request);
+        assert_eq!(refusals, Vec::<Value>::new(), "{config}");
+        assert_eq!(program, Some(root.join(expected)), "{config} {executable}");
+    }
+    // A refused request makes no directory.
+    let request = json!({
+        "entry": {"script": root.join("none.py")}, "project_root": root,
+        "output": {"executable": root.join("absent/x")},
+    });
+    let (_, _, refusals) = answer(&root, request);
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    assert!(!root.join("absent").exists());
 }
