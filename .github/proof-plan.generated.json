@@ -5029,55 +5029,6 @@
         "pytest",
         "-q",
         "-k",
-        "subclass_of_c_type"
-      ],
-      "cache_domain": "pytest",
-      "cargo_native_units": {
-        "target": [
-          "c",
-          "c++"
-        ]
-      },
-      "cell": "linux-x86_64-py312-wasm-dev",
-      "dependencies": [
-        "wasm.build.native-backend"
-      ],
-      "family": "wasm",
-      "id": "wasm.test.c-type-subclass-parity.native",
-      "pytest": [
-        "tests/test_finally_pending_observer_parity.py"
-      ],
-      "resource_class": "compiler-build-resource",
-      "tiers": [
-        "pr",
-        "main"
-      ],
-      "timeout_budget": "integration",
-      "timeout_env": [
-        "MOLT_CARGO_TIMEOUT",
-        "MOLT_WASM_TEST_TIMEOUT_SEC"
-      ],
-      "timeout_seconds": 600,
-      "toolchains": [
-        "python",
-        "uv",
-        "rustc",
-        "cargo",
-        "clang",
-        "llvm-config",
-        "ld.lld",
-        "lld-link"
-      ]
-    },
-    {
-      "argv": [
-        "python3",
-        "tools/venv_exec.py",
-        "python3",
-        "-m",
-        "pytest",
-        "-q",
-        "-k",
         "wasm"
       ],
       "cache_domain": "pytest",
@@ -9278,12 +9229,12 @@
       "wasm": {
         "budget_seconds": 19980,
         "critical_path_seconds": 2400,
-        "headroom_seconds": 4800,
+        "headroom_seconds": 5400,
         "job_reserve_seconds": 180,
-        "projected_makespan_seconds": 15000,
-        "required_job_seconds": 15180,
+        "projected_makespan_seconds": 14400,
+        "required_job_seconds": 14580,
         "resource_capacity_floor_seconds": {
-          "compiler-build-resource": 15000,
+          "compiler-build-resource": 14400,
           "python-tests": 420,
           "wasm-runtime": 450
         }

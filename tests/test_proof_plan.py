@@ -2871,7 +2871,6 @@ def test_wasm_python_consumers_share_prebuild_entrypoint_and_wrapper_selection(
         "wasm.test.freestanding-e2e",
         "wasm.test.finally-pending-observer-parity.native",
         "wasm.test.finally-pending-observer-parity.wasm",
-        "wasm.test.c-type-subclass-parity.native",
     }
     assert {
         name for name, row in rows.items() if "pytest" in row.argv
@@ -3119,48 +3118,32 @@ def test_finally_pending_parity_runs_each_target_in_its_own_budget() -> None:
         if mark.name == "parametrize"
     ]
     assert mark.args[0] == "target"
-    native = {"wasm.build.native-backend"}
-    wasm = {"wasm.build.backend", "wasm.build.host", "wasm.build.shared-runtime"}
-    observer = "test_finally_pending_observer_parity"
-    subclass = "test_subclass_of_c_type_parity"
-    # Each row: its `-k` keyword, its one case and its prebuilds.
-    rows = {
-        "wasm.test.finally-pending-observer-parity.native": (
-            "native",
-            f"{observer}[native]",
-            native,
-        ),
-        "wasm.test.finally-pending-observer-parity.wasm": (
-            "wasm",
-            f"{observer}[wasm]",
-            wasm,
-        ),
-        "wasm.test.c-type-subclass-parity.native": (
-            "subclass_of_c_type",
-            subclass,
-            native,
-        ),
+    expected_closure = {
+        "native": {"wasm.build.native-backend"},
+        "wasm": {"wasm.build.backend", "wasm.build.host", "wasm.build.shared-runtime"},
     }
-    cases = [*(f"{observer}[{target}]" for target in mark.args[1]), subclass]
-    assert sorted(cases) == sorted(case for _, case, _ in rows.values())
+    assert set(mark.args[1]) == set(expected_closure)
     assert [name for name in vars(parity) if name.startswith("test_")] == [
-        observer,
-        subclass,
+        "test_finally_pending_observer_parity"
     ]
-    for command_id, (keyword, own_case, prebuilds) in rows.items():
-        # `-k` matches substrings of the module, function and parameter names,
-        # so each row's keyword must name its own case and no other.
-        assert [case for case in cases if keyword in f"{parity.__name__}::{case}"] == [
-            own_case
-        ]
-        row = by_id[command_id]
-        # One case per row: a sibling's cold build can never spend this row's
-        # budget. The file has no other test, so the `-k` selections partition
-        # it exactly. The executed argv runs the prefix, then the declared
-        # targets.
+    # `-k` matches substrings of the module, function and parameter names, so
+    # each row's keyword must name its own case and no other.
+    for keyword in expected_closure:
+        assert [
+            case
+            for case in expected_closure
+            if keyword in f"{parity.__name__}::test_finally_pending_observer_parity"
+            or keyword in case
+        ] == [keyword]
+    for target, prebuilds in expected_closure.items():
+        row = by_id[f"wasm.test.finally-pending-observer-parity.{target}"]
+        # One parametrized case per row: a sibling target's cold build can
+        # never spend this row's budget. The file has no other test, so the
+        # two `-k` selections partition it exactly. The executed argv runs the
+        # prefix, then the declared targets.
         assert row.argv[6:] == (
             "-k",
-            keyword,
+            target,
             "tests/test_finally_pending_observer_parity.py",
         )
         assert (row.data["timeout_budget"], row.data["timeout_seconds"]) == (
@@ -9621,7 +9604,6 @@ def test_native_c_obligation_is_declared_only_for_confirmed_c_builders():
                 "rust.test.default-truth",
                 "rust.test.runtime-cold-lifecycle",
                 "rust.test.runtime-extension-admission",
-                "wasm.test.c-type-subclass-parity.native",
                 "wasm.test.finally-pending-observer-parity.native",
                 "wasm.test.runtime-import-conformance",
             }

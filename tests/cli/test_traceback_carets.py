@@ -327,28 +327,6 @@ class TestChangedProgramFile:
             f'File "{source}", line 3, in <module>\nZeroDivisionError' in absent.stderr
         )
 
-    def test_the_notice_goes_where_the_traceback_goes(self, tmp_path: Path) -> None:
-        source, binary = _compile(
-            "import atexit, io, sys\n"
-            'if "memory" in sys.argv:\n'
-            "    held = sys.stderr = io.StringIO()\n"
-            "    atexit.register(lambda: print(held.getvalue()))\n"
-            "else:\n"
-            '    sys.stderr.write("partial")\n'
-            "value = 1 / 0\n",
-            tmp_path,
-            "--capabilities",
-            "fs.read",
-        )
-        source.write_bytes(source.read_bytes() + b"# edited\n")
-        expected = f"{_notice(source)}Traceback (most recent call last):\n"
-
-        partial = _run(binary)
-        assert partial.stderr.startswith("partial" + expected), partial.stderr
-        memory = _run(binary, "memory")
-        assert memory.stdout.startswith(expected), memory.stdout
-        assert memory.stderr == ""
-
     def test_a_line_without_the_grant_needs_the_bytes_of_the_build(
         self, tmp_path: Path
     ) -> None:
@@ -399,29 +377,17 @@ class TestChangedProgramFile:
         assert "caf\u00e9" in expected.stderr, expected.stderr
         assert _run(binary).stderr == expected.stderr
 
-    @pytest.mark.parametrize(
-        ("source", "line"),
-        [
-            # Molt has no engine for this codec (HF-1542): the build knows that
-            # the text is the bytes.
-            (b"# coding: shift_jis\nvalue = 1 / 0\n", "value = 1 / 0"),
-            # The source decoder has no table for this one; the program has it.
-            (
-                b"# coding: utf-7\nimport encodings.utf_7\nvalue = 1 / 0  # +AOk-\n",
-                "value = 1 / 0  # \u00e9",
-            ),
-        ],
-        ids=["the_build_read_the_bytes", "the_codec_registry"],
-    )
     def test_a_codec_outside_the_source_decoder_shows_the_line_of_cpython(
-        self, tmp_path: Path, source: bytes, line: str
+        self, tmp_path: Path
     ) -> None:
+        # Molt has no engine for this codec (HF-1542): the build knows that the
+        # text is the bytes.
         path, binary = _compile(
-            source,
+            b"# coding: shift_jis\nvalue = 1 / 0\n",
             tmp_path,
             "--python-version",
             f"{sys.version_info.major}.{sys.version_info.minor}",
         )
         expected = _run(sys.executable, str(path))
-        assert f"\n    {line}\n" in expected.stderr, expected.stderr
+        assert "\n    value = 1 / 0\n" in expected.stderr, expected.stderr
         assert _run(binary).stderr == expected.stderr

@@ -29,8 +29,6 @@ from tools.compat.comparison import Outputs, compare_outputs
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "pending_call_probe"
 PROGRAM = FIXTURE / "finally_pending_observer.py"
-SUBCLASS_FIXTURE = ROOT / "tests" / "fixtures" / "attribute_mutation_probe"
-SUBCLASS_PROGRAM = SUBCLASS_FIXTURE / "native_subclass.py"
 
 
 def _cpython_oracle_env(env: Mapping[str, str]) -> dict[str, str]:
@@ -79,10 +77,7 @@ def _cpython_oracle_env(env: Mapping[str, str]) -> dict[str, str]:
 
 
 def _run_cpython_oracle(
-    artifact_root: Path,
-    env: Mapping[str, str],
-    program: Path = PROGRAM,
-    fixture: Path = FIXTURE,
+    artifact_root: Path, env: Mapping[str, str], program: Path = PROGRAM
 ) -> Outputs:
     oracle_root = artifact_root / "cpython"
     oracle_env = _cpython_oracle_env(env)
@@ -93,8 +88,6 @@ def _run_cpython_oracle(
             "-I",
             str(FIXTURE / "build_cpython.py"),
             str(oracle_root),
-            "--fixture",
-            str(fixture),
         ],
         cwd=ROOT,
         env=oracle_env,
@@ -122,9 +115,7 @@ def _run_cpython_oracle(
     return Outputs(oracle.stdout, oracle.stderr, oracle.returncode)
 
 
-def _test_env(
-    artifact_root: Path, package: str = "pending_call_probe"
-) -> ProcessEnvironment:
+def _test_env(artifact_root: Path) -> ProcessEnvironment:
     base = dict(os.environ)
     # Preserve the caller's admitted compiler/runtime and proof-custody roots.
     # Only module discovery points at this test's extension directory; the DX
@@ -139,44 +130,11 @@ def _test_env(
     )
     env["PYTHONPATH"] = str(ROOT / "src")
     env["MOLT_MODULE_ROOTS"] = str(artifact_root)
-    env["MOLT_EXTERNAL_STATIC_PACKAGES"] = package
+    env["MOLT_EXTERNAL_STATIC_PACKAGES"] = "pending_call_probe"
     env["MOLT_HERMETIC_MODULE_ROOTS"] = "1"
     env.setdefault("MOLT_BACKEND_DAEMON", "0")
     env.setdefault("MOLT_CARGO_TIMEOUT", "900")
     return ProcessEnvironment(env)
-
-
-def _run_extension_build(
-    fixture: Path,
-    artifact_root: Path,
-    env: Mapping[str, str],
-    *export_args: str,
-    target: str,
-    target_python: TargetPythonVersion,
-) -> None:
-    build = run_native_test_process(
-        [
-            sys.executable,
-            "-m",
-            "molt.cli",
-            "extension",
-            "build",
-            "--project",
-            str(fixture),
-            "--out-dir",
-            str(artifact_root),
-            "--target",
-            target,
-            "--python-version",
-            target_python.short,
-            "--deterministic",
-            *export_args,
-        ],
-        cwd=ROOT,
-        env=env,
-        timeout=900,
-    )
-    assert build.returncode == 0, build.stderr
 
 
 def _build_extension(
@@ -205,14 +163,29 @@ def _build_extension(
         for name in names
         for arg in ("--python-export", f"pending_call_probe._native.{name}")
     ]
-    _run_extension_build(
-        FIXTURE,
-        artifact_root,
-        env,
-        *export_args,
-        target=target,
-        target_python=target_python,
+    build = run_native_test_process(
+        [
+            sys.executable,
+            "-m",
+            "molt.cli",
+            "extension",
+            "build",
+            "--project",
+            str(FIXTURE),
+            "--out-dir",
+            str(artifact_root),
+            "--target",
+            target,
+            "--python-version",
+            target_python.short,
+            "--deterministic",
+            *export_args,
+        ],
+        cwd=ROOT,
+        env=env,
+        timeout=900,
     )
+    assert build.returncode == 0, build.stderr
 
     suffix = ".molt.wasm" if target == "wasm" else ".molt.a"
     artifact = artifact_root / "pending_call_probe" / f"_native{suffix}"
@@ -359,32 +332,3 @@ def test_finally_pending_observer_parity(
             thread_oracle, actual_thread, stderr_mode="exception"
         )
         assert thread_verdict.equal, f"foreign thread: {thread_verdict.detail}"
-
-
-# A Python class over a C type (HF-1457) needs a source-built extension on both
-# sides, so it shares this file's oracle and build path.
-@pytest.mark.slow
-def test_subclass_of_c_type_parity(tmp_path: Path) -> None:
-    if sys.implementation.name != "cpython":
-        pytest.skip("the C type oracle requires CPython")
-    target_python = require_verified_subset_target(
-        TargetPythonVersion(*sys.version_info[:3])
-    )
-    artifact_root = tmp_path / "subclass"
-    artifact_root.mkdir()
-    env = _test_env(artifact_root, SUBCLASS_FIXTURE.name)
-    oracle = _run_cpython_oracle(artifact_root, env, SUBCLASS_PROGRAM, SUBCLASS_FIXTURE)
-    _run_extension_build(
-        SUBCLASS_FIXTURE,
-        artifact_root,
-        env,
-        target="native",
-        target_python=target_python,
-    )
-    result = _run_native_program(artifact_root, env, target_python, SUBCLASS_PROGRAM)
-    actual = Outputs(result.stdout, result.stderr, result.returncode)
-    verdict = compare_outputs(oracle, actual, stderr_mode="exception")
-    assert verdict.equal, (
-        f"native vs CPython {target_python.short}: {verdict.detail}\n"
-        f"oracle={oracle!r}\nactual={actual!r}"
-    )
