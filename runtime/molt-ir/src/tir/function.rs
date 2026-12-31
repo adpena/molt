@@ -636,6 +636,15 @@ impl TirFunction {
     }
 }
 
+/// What a fact about every caller, writer or observer of a module can rest on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModuleReach {
+    /// The module and its extern rows are all the code of the program.
+    Program,
+    /// Any program can link the module, so its bodies are not all the code.
+    Open,
+}
+
 /// A module: a collection of TIR functions.
 ///
 /// `table` is the function table of the document the module came from,
@@ -643,6 +652,7 @@ impl TirFunction {
 /// (HF-847 slice 1). Call edges name callees by those ids.
 #[derive(Debug, Clone)]
 pub struct TirModule {
+    pub reach: ModuleReach,
     names: Arc<TirNameInterner>,
     pub name: String,
     pub functions: Vec<TirFunction>,
@@ -664,6 +674,7 @@ impl TirModule {
             .map(crate::FunctionId::from_index)
             .collect();
         Self {
+            reach: ModuleReach::Program,
             names: Self::merge_names(&mut functions),
             name: name.into(),
             functions,
@@ -680,6 +691,7 @@ impl TirModule {
     ) -> Self {
         let (ids, mut functions): (Vec<_>, Vec<_>) = functions.into_iter().unzip();
         Self {
+            reach: ModuleReach::Program,
             names: Self::merge_names(&mut functions),
             name: name.into(),
             functions,

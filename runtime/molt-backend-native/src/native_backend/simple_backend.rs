@@ -59,10 +59,12 @@ pub use jit::{
 
 /// The archive parent receives source rows whose reachability is already closed.
 /// It owns module specialization, while reusable stdlib constituents own only drops.
+/// A library module specializes with the facts that it proves about itself.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum NativeProgramScope {
     WholeProgram,
     ApplicationArchive,
+    LibraryModule,
     ObjectConstituent,
 }
 

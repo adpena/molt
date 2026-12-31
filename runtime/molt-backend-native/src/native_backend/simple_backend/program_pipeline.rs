@@ -148,10 +148,16 @@ impl SimpleBackend {
                 module_name,
                 non_inlinable: &non_inlinable,
                 missing_tir_context: "final TIR preparation",
-                mode: if self.program_scope == NativeProgramScope::ObjectConstituent {
-                    TirOwnedModulePipelineMode::ObjectConstituent
-                } else {
-                    TirOwnedModulePipelineMode::ModulePhase
+                mode: match self.program_scope {
+                    NativeProgramScope::ObjectConstituent => {
+                        TirOwnedModulePipelineMode::ObjectConstituent
+                    }
+                    NativeProgramScope::LibraryModule => {
+                        TirOwnedModulePipelineMode::OpenModulePhase
+                    }
+                    NativeProgramScope::WholeProgram | NativeProgramScope::ApplicationArchive => {
+                        TirOwnedModulePipelineMode::ModulePhase
+                    }
                 },
                 linkage: Some(&signatures),
                 cell_registry: self.mutable_cell_layout(owns_cell_layout),

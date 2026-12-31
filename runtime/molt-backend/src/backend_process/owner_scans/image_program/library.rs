@@ -5,6 +5,9 @@
 //! program links the objects of the modules that its registry names. The facts
 //! file says what a program must know of a module that it does not lower.
 //!
+//! The module phase compiles a body with the facts that its own module proves:
+//! any program can link it, so no fact rests on what a program does not do.
+//!
 //! Both are in one directory of the compile cache, which has the name of its
 //! inputs: the digest of the compiler, then that of the request. No step
 //! changes a directory that is there, and no program build writes one. The
@@ -474,7 +477,7 @@ fn compile(
         .extern_declaration()
         .map_err(failed)?;
     let mut backend = resources.object_compiler(&resources.environment, None);
-    backend.program_scope = molt_backend::NativeProgramScope::ObjectConstituent;
+    backend.program_scope = molt_backend::NativeProgramScope::LibraryModule;
     backend.skip_shared_stdlib_partition = true;
     backend.emit_app_callable_resolver = false;
     let output = backend

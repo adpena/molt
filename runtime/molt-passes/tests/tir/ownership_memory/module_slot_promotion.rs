@@ -1,7 +1,7 @@
 use molt_ir::FunctionId;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_passes::tir::blocks::{BlockId, Terminator, TirBlock};
-use molt_passes::tir::function::{TirFunction, TirModule};
+use molt_passes::tir::function::{ModuleReach, TirFunction, TirModule};
 use molt_passes::tir::ops::{OpCode, TirOp};
 use molt_passes::tir::passes::alias_analysis::AliasAnalysisResult;
 use molt_passes::tir::passes::module_slot_promotion::run_module_slot_promotion;
@@ -166,6 +166,10 @@ fn promotes_bench_sum_shaped_loop() {
     let header = BlockId(1);
     let body = BlockId(2);
     let mut module = TirModule::with_own_table("m", vec![f]);
+    let mut open = module.clone();
+    open.reach = ModuleReach::Open;
+    let (_, changed) = run_module_slot_promotion(&Default::default(), &mut open);
+    assert!(changed.is_empty(), "an unseen thread can read the slots");
     let (stats, changed) = run_module_slot_promotion(&Default::default(), &mut module);
 
     assert_eq!(changed, vec![FunctionId(0)], "function promoted");
