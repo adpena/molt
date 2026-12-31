@@ -10,8 +10,7 @@ pub(super) struct GlobalWrites {
     pub(super) sources:
         indexmap::IndexMap<u32, u32, std::hash::BuildHasherDefault<crate::flow::IntHasher>>,
     observers: Vec<u32>,
-    /// The summary of each module whose names something enumerates.
-    enumerated: Vec<u32>,
+    enumerated: bool,
     held: bool,
 }
 
@@ -19,7 +18,7 @@ impl GlobalWrites {
     pub(super) fn bytes(&self) -> usize {
         // Payload capacities only. The ordered map also owns a hash index.
         self.sources.capacity() * size_of::<(u32, u32)>()
-            + (self.observers.capacity() + self.enumerated.capacity()) * size_of::<u32>()
+            + self.observers.capacity() * size_of::<u32>()
     }
 }
 
@@ -402,11 +401,8 @@ impl Solver<'_> {
         self.broadcasts.sources.insert(name, writes);
         self.edge(src, writes, STORE);
         self.project_store(name, GlobalStore::Frame(writes));
-        if !self.broadcasts.enumerated.is_empty() {
+        if self.broadcasts.enumerated {
             self.edge(writes, self.held_values, LOAD);
-            for i in 0..self.broadcasts.enumerated.len() {
-                self.edge(writes, self.broadcasts.enumerated[i], LOAD);
-            }
         }
         if name == self.words.rest {
             // Sealing tests the wildcard directly in every module.
@@ -476,14 +472,6 @@ impl Solver<'_> {
         out
     }
 
-    /// Does one value of its own hold all cells of this namespace? The
-    /// registry and the names of any frame have no such value. A display
-    /// has its aggregate, which already holds each entry.
-    pub(super) fn summarized(&self, object: u32) -> bool {
-        self.kind[object as usize] != Kind::Container
-            && ![self.registry, self.every_globals, self.every_locals].contains(&object)
-    }
-
     /// Every access to a container sees the same contents, including finite
     /// names, calls and future stores. A mapping can also carry unseen keys.
     pub(super) fn contents(&mut self, object: u32) -> u32 {
@@ -507,21 +495,18 @@ impl Solver<'_> {
         if self.every[object as usize] == NONE {
             // A container exposes all its entries to iteration and indexing.
             let every = match self.kind[object as usize] {
+                Kind::Class => self.value(),
                 Kind::Container => self.cell(object, self.words.rest),
-                _ if self.summarized(object) => self.value(),
                 _ => self.held_values,
             };
             self.every[object as usize] = every;
-            if self.kind[object as usize] != Kind::Class {
-                self.edge(every, self.held_values, LOAD);
-            }
-            // A store through the names of any frame can write this module.
-            // No module owns a synthetic cell because of its enumeration.
-            if self.kind[object as usize] == Kind::Module {
-                self.broadcasts.enumerated.push(every);
+            // All module enumerations use the same sink. No module owns a
+            // synthetic cell merely because its enumeration happened first.
+            if self.kind[object as usize] == Kind::Module
+                && !std::mem::replace(&mut self.broadcasts.enumerated, true)
+            {
                 for i in 0..self.broadcasts.sources.len() {
                     let writes = self.broadcasts.sources[i];
-                    self.edge(writes, self.held_values, LOAD);
                     self.edge(writes, every, LOAD);
                 }
             }

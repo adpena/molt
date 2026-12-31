@@ -788,16 +788,6 @@ impl Solver<'_> {
             Constraint::Key { space, src, dst } => {
                 let name = self.scalar_name(object);
                 self.typed = kind != Kind::Constant;
-                let key = self.constraints.key(id).0;
-                // An open key reads the summary and writes the aggregate,
-                // and each read by name includes that aggregate. So a name
-                // beside it needs no cell of its own.
-                if name.is_some() && self.keys_as_one(space, src) && self.open_key(key) {
-                    if src == NONE {
-                        self.read_every(space, dst);
-                    }
-                    return Flow::Before;
-                }
                 match (name, src) {
                     (Some(name), NONE) => self.read(self.a[space as usize], name, dst).into(),
                     (Some(name), src) => {
@@ -810,11 +800,6 @@ impl Solver<'_> {
                     }
                     (None, NONE) => {
                         let contents = self.contents(space);
-                        // The names that came first ask for the summary too,
-                        // so the order of the deliveries decides nothing.
-                        if self.open_key(key) && self.names_a_key(key) {
-                            self.read_every(space, dst);
-                        }
                         self.edge(contents, dst, LOAD).into()
                     }
                     (None, src) if self.kind[space as usize] == Kind::Container => {
@@ -1849,51 +1834,6 @@ impl Solver<'_> {
         given.into()
     }
 
-    fn owner(&self, space: u32) -> u32 {
-        match self.kind[space as usize] {
-            Kind::Space => self.a[space as usize],
-            _ => space,
-        }
-    }
-
-    /// Does a site with an open key on this namespace use one value for all
-    /// its names? A store does so if unseen code writes every cell: then a
-    /// name that came before the key opened left nothing that the open value
-    /// lacks. The registry keeps its names, because imports read them.
-    fn keys_as_one(&self, space: u32, src: u32) -> bool {
-        let owner = self.owner(space);
-        self.kind[owner as usize] != Kind::Container
-            && owner != self.registry
-            && (src == NONE || self.stored(owner))
-    }
-
-    fn read_every(&mut self, space: u32, dst: u32) {
-        if self.summarized(self.owner(space)) {
-            let every = self.members_of(space);
-            self.edge(every, dst, LOAD);
-        }
-    }
-
-    /// Can this key be any text?
-    fn open_key(&self, key: u32) -> bool {
-        let key = self.root(key);
-        self.sets.full(key).is_open() || self.sets.contains(key, ANY)
-    }
-
-    /// Is a known text beside the open key?
-    fn names_a_key(&self, key: u32) -> bool {
-        self.sets
-            .full(self.root(key))
-            .objects()
-            .any(|object| match self.kind[object as usize] {
-                Kind::Text => true,
-                Kind::Constant => {
-                    matches!(self.literal(self.a[object as usize]), Scalar::Str(_))
-                }
-                _ => false,
-            })
-    }
-
     /// Key identity is independent of whether a constant came from
     /// source or from a previous transformation. Never turn non-UTF-8
     /// Python strings into replacement characters.
@@ -2182,13 +2122,10 @@ impl Solver<'_> {
                     self.keyword_defaults(object, dst);
                 }
                 if kind == Kind::Module {
+                    let hook = self.cell(object, self.words.getattr);
                     let key = self.name_value(name);
                     let rows = self.pass(&[(Pass::Positional, key)]);
-                    // A store with an open key can also bind the hook.
-                    for hook in [self.words.getattr, self.words.rest] {
-                        let hook = self.cell(object, hook);
-                        self.call(hook, rows, dst, from);
-                    }
+                    self.call(hook, rows, dst, from);
                 }
                 let owner = self.native_type(object);
                 self.member_result(owner, name, object, MemberUse::Read, dst, from)

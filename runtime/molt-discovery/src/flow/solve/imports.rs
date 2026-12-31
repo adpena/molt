@@ -457,9 +457,6 @@ impl Solver<'_> {
             from,
             at,
         };
-        // A store with an open key is in the aggregate only.
-        let rest = self.cell(object, self.words.rest);
-        self.watch(rest, row);
         self.watch(package, row)
     }
 }

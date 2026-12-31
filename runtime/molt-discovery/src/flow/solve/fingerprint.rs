@@ -364,12 +364,9 @@ impl Solver<'_> {
         );
         for object in 0..self.kind.len() as u32 {
             let a = self.a[object as usize];
-            let every = self.every[object as usize];
-            if every != NONE && self.summarized(object) {
-                makers.insert(every, Maker::Every(object));
-            }
             if self.kind[object as usize] == Kind::Class {
                 let row = &self.classes[a as usize];
+                makers.insert(self.every[object as usize], Maker::Every(object));
                 makers.insert(row.bases, Maker::Bases(object));
                 makers.insert(row.metas, Maker::Metas(object));
                 makers.insert(row.prepared, Maker::Prepared(object));
