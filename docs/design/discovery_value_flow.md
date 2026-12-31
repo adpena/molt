@@ -485,7 +485,7 @@ no rule covered, and an empty value stopped both arms of a branch.
 
 | The page says | The slice does |
 | --- | --- |
-| An `absent` bit for each cell | No bit. A read always goes on to the next place. |
+| An `absent` bit for each cell | No bit. A read always goes on to the next place. See [the failed type lookup](#a-failed-type-lookup-opens-the-image-hf-1445-2026-12-31). |
 | A handler filters `raised` by class | Every handler gets every raised value. |
 | A folding table for constants | Comparison, `is` and truth of constants. Other operators give an unknown constant. |
 | Constant tuples | A tuple is a container with one cell for all parts. |
@@ -3791,6 +3791,83 @@ computed-selector guests still fail on missing `copyreg`. Explicit
 `copyreg` and `functools` each reached 419 modules and 649 refusals in
 that run. The [December 28 replay](#import-cause-storage-and-order)
 measured 648 refusals in both after the keyword binding correction.
+
+### A failed type lookup opens the image (HF-1445, 2026-12-31)
+
+**Status: read from code at `21e38516db`, unmeasured.** The probe that
+tests this has not run. Its numbers go here when they arrive.
+
+`from m import n` and `m.n` reach `attribute()` in `solve/transfer.rs`.
+For a module, a function or a bound method it reads the object's cell and
+the module's `__getattr__` cell. It then always asks the native type for
+the same name, even when the cell exists. A name with no row becomes an
+`Unmodelled` open operation. That operation returns an unknown value and
+gives the receiver to unseen code, with the cells that it holds. The first
+one also exposes the registry, the frame locals and every object
+allocated so far. A store, `m.x = v`, has the same miss.
+
+The product gives the solver no attribute row of any type. `Startup::new`
+passes only the builtin callables. So `"".join` and `[].append` open too.
+`NativeEffects` has one variant, `All`, so each open native gets every
+effect.
+
+The recorded openings agree with this reading but do not prove it. For
+functools the probe kept its first 32 openings. All are `Unmodelled` and
+30 are on `from ... import` lines, such as `from builtins import abs`.
+I also counted reads in 96 of the 305 modules of the lower arm. Import
+time has 392 imported names and 305 `module.attribute` reads. One of those
+697 names is an attribute of `ModuleType`.
+
+Two separate facts would close these lookups.
+
+| Fact | What CPython does | What the solver needs |
+| --- | --- | --- |
+| Lookup order | An instance entry wins unless the type has a data descriptor of that name. | Ask the type only for data descriptors when the entry exists. |
+| Completeness | A builtin type is immutable. A name that no cell, type or `__getattr__` supplies raises `AttributeError`. | A mark that the rows of a type are all its rows. |
+
+The order fact alone is a measurement, not a sound rule. The probe uses
+"the module's own code binds the name". In an import cycle that name can
+still be unbound at the read. Then CPython asks the type, and the arm does
+not. Completeness needs no such guess: the solver asks the type and a
+missing row adds no value. It is a constant of the table, so the solve
+stays monotone. A partial inventory still cannot prove an attribute
+missing.
+
+**The probe.** Each arm runs on hello, functools, re with json, and an
+import of a missing module.
+
+| Arm | Change | Use |
+| --- | --- | --- |
+| product | None | Base |
+| rows | Type rows from the oracle | Effect of rows alone |
+| 1a | Rows and lookup order | Effect of order alone |
+| 1 | Rows, order and completeness | Effect of both facts |
+| 2 | Rows, and an open operation gets its operands only, not the registry, frames or heap | Bound only, unsound |
+| 3 | Arms 1 and 2 together | Bound only, unsound |
+
+A miss on an unknown constant or on a native object that is not a type
+stays open in every arm. **The mechanism is refuted if arm 3 keeps
+functools at 305 modules or more.** The base is 419. If arm 3 falls, the
+remaining openings, ranked by the objects they hold, are the work list for
+native bodies. The earlier arm of 305 modules is no floor, because it kept
+the unknown value from every miss.
+
+**Where the rows come from today.** No generated table gives the compiler
+type members or completeness.
+
+- `intrinsics/manifest.pyi` lists 2,335 runtime symbols and no type member.
+- `public_objects.toml` lists 302 callables and 30 types and no method.
+- The `native_method_table!` and `native_method_families!` macros in the
+  runtime's `builtins/methods` declare the methods. Other code publishes
+  descriptors and exception fields.
+- `ClassDeclaration::NativeNamespacePublished` marks a complete class, but
+  only at run time.
+
+The product needs one authority: the runtime's own type definitions. If arm
+3 falls, the first slice moves these declarations into one source. That
+source generates the runtime tables, the compiler rows and the completeness
+mark. The oracle's inventory serves the probe only. I have not sized the
+slice.
 
 ## Sources
 
