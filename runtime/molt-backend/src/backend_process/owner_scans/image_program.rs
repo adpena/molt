@@ -221,8 +221,12 @@ enum Refusal {
         module: String,
         sites: Vec<wire::LoweringSite>,
     },
-    /// One source unwound. No part of the image can be used.
-    InternalFault { module: String, message: String },
+    /// The compiler unwound, on one source if it names one. No part of the
+    /// image can be used.
+    InternalFault {
+        module: Option<String>,
+        message: String,
+    },
     /// An initializer used a fact that the program does not have.
     Initializer { module: String, message: String },
     /// The names of the program do not fit one registry image.
@@ -289,11 +293,31 @@ impl From<RegistryPackError> for Refusal {
 }
 
 impl Refusal {
+    fn unwound(module: Option<&str>, panic: &(dyn std::any::Any + Send)) -> Self {
+        Self::InternalFault {
+            module: module.map(str::to_owned),
+            message: panic
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("non-string panic payload")
+                .to_owned(),
+        }
+    }
+
     /// What failed, if it is the compiler or its toolchain. No program can
     /// cause or repair this, so a build that has one was not refused.
     fn fault(&self) -> Option<String> {
         match self {
-            Self::InternalFault { module, message } | Self::Initializer { module, message } => {
+            Self::InternalFault {
+                module: None,
+                message,
+            } => Some(format!("the compiler failed: {message}")),
+            Self::InternalFault {
+                module: Some(module),
+                message,
+            }
+            | Self::Initializer { module, message } => {
                 Some(format!("the compiler failed on {module}: {message}"))
             }
             Self::Symbols(module) => Some(format!("the compiler named no code of {module}")),
@@ -732,17 +756,8 @@ fn isolated<T>(
     module: &str,
     work: impl FnOnce() -> Result<T, Refusal> + std::panic::UnwindSafe,
 ) -> Result<T, Refusal> {
-    std::panic::catch_unwind(work).unwrap_or_else(|panic| {
-        Err(Refusal::InternalFault {
-            module: module.to_owned(),
-            message: panic
-                .downcast_ref::<&str>()
-                .copied()
-                .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
-                .unwrap_or("non-string panic payload")
-                .to_owned(),
-        })
-    })
+    std::panic::catch_unwind(work)
+        .unwrap_or_else(|panic| Err(Refusal::unwound(Some(module), &*panic)))
 }
 
 /// Only a provisional assembly is mutable across this unwind boundary.
@@ -1430,8 +1445,10 @@ pub(in crate::backend_process) fn compile_request(
     let mut report = Report::default();
     let mut session = OwnerSession::default();
     let started = Instant::now();
-    let outcome = session
-        .with_image_sources(&revision, |search, entries| {
+    // A fault of any stage, code generation included, ends this image only.
+    // Its report says how far the image came. The session dies with it.
+    let work = std::panic::AssertUnwindSafe(|| {
+        session.with_image_sources(&revision, |search, entries| {
             report.admit_us = micros(started.elapsed());
             report.memory.push(memory("admit"));
             let entry = entries.first().ok_or("the search admitted no entry")?;
@@ -1546,7 +1563,14 @@ pub(in crate::backend_process) fn compile_request(
                 publish(product, &*search, output, &mut report, resources, retained)
             }))
         })
-        .map_err(io::Error::other)?;
+    });
+    let outcome = match std::panic::catch_unwind(work) {
+        Ok(outcome) => outcome.map_err(io::Error::other)?,
+        Err(panic) => {
+            let outcome = Err(report.reject(vec![Refusal::unwound(None, &*panic)]));
+            return Ok(Attempt { report, outcome });
+        }
+    };
     let outcome = match outcome {
         Admission::Held(outcome) => outcome,
         Admission::NoEntry(gap) => Err(report.reject(vec![Refusal::EntryModule(gap)])),
@@ -1676,7 +1700,7 @@ fn source_fault_discards_assembly_and_keeps_later_diagnostics() {
     };
     assert!(matches!(errors.as_slice(),
         [Refusal::InternalFault { module, message }, Refusal::Symbols(other)]
-        if module == "broken" && message == "source fault" && other == "later"));
+        if module.as_deref() == Some("broken") && message == "source fault" && other == "later"));
 }
 
 #[cfg(test)]
