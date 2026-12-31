@@ -274,12 +274,18 @@ pub(in crate::backend_process) fn write_library(
     resources: &mut BackendResources,
 ) -> io::Result<Library> {
     let (mut names, sdk) = sdk_modules(request.sdk)?;
-    let mut key = CompilationCacheKey::new(b"molt-library-v2");
+    let mut key = CompilationCacheKey::new(b"molt-library-v3");
     key.field(b"origin", &request.origin);
     key.field(
         b"settings",
         resources.environment.codegen_identity().as_bytes(),
     );
+    // The settings can say "this processor". This says which one it is.
+    let machine = molt_backend::SimpleBackend::object_codegen_identity(
+        Arc::clone(&resources.environment),
+        None,
+    );
+    key.field(b"machine", &serde_json::to_vec(&machine)?);
     key.field(b"sdk", &sdk);
     let key = key.finish_bytes();
     let entry = request

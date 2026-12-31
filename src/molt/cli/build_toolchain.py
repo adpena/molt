@@ -348,12 +348,9 @@ def write_build_toolchain(
             "identity": compiler_content,
         },
     }
-    # LLVM compiles the whole program, until the speed of a linked library is known.
-    library_store = (
-        None if codegen_backend == "llvm" else str(compiled_library_root(molt_root))
-    )
+    library_store = str(compiled_library_root(molt_root))
     # The compiler that asks for a runtime has its library already.
-    if main_stub is None and library_store and pythons[0]["upstream"]:
+    if main_stub is None and pythons[0]["upstream"]:
         request: dict[str, object] = {
             "identity": identity,
             "compiler_generation": generation,

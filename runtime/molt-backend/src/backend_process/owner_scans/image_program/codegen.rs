@@ -1,6 +1,6 @@
 //! Why code generation gave no object: each cause, on the wire.
 
-use molt_backend::NativeApplicationError;
+use molt_backend::{NativeApplicationError, ObjectStep};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -18,6 +18,8 @@ pub(super) enum CodegenCause {
     FinalProgram(String),
     /// The generator made no code of one body.
     Body { function: String, message: String },
+    /// Each body has code, and this step gave no object.
+    Object { step: ObjectStep, message: String },
 }
 
 /// Each cause of `error`. The match is closed, so a new cause of the code
@@ -42,6 +44,10 @@ pub(super) fn causes(error: &NativeApplicationError) -> Vec<CodegenCause> {
             message: row.shape.to_string(),
         },
         NativeApplicationError::FinalProgram(error) => CodegenCause::FinalProgram(error.clone()),
+        NativeApplicationError::Object(fault) => CodegenCause::Object {
+            step: fault.step,
+            message: fault.to_string(),
+        },
     };
     vec![cause]
 }
@@ -56,7 +62,9 @@ pub(super) fn text(causes: &[CodegenCause]) -> String {
             message,
         } => format!("function `{function}` op#{operation}: {message}"),
         CodegenCause::FinalProgram(message) => format!("final program: {message}"),
-        CodegenCause::Body { message, .. } => message.clone(),
+        CodegenCause::Body { message, .. } | CodegenCause::Object { message, .. } => {
+            message.clone()
+        }
     };
     causes.iter().map(line).collect::<Vec<_>>().join("\n")
 }

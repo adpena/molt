@@ -23,6 +23,48 @@ pub enum NativeApplicationError {
     /// The code generator refused these bodies, in the order of the program.
     #[cfg(feature = "native-backend")]
     Bodies(Vec<crate::BodyFault>),
+    /// Each body has code, and the object that holds them could not be made.
+    Object(ObjectFault),
+}
+
+/// Why the bodies of a program gave no object.
+#[derive(Debug)]
+pub struct ObjectFault {
+    pub step: ObjectStep,
+    pub cause: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObjectStep {
+    /// The module that lowering made is not valid.
+    Verify,
+    Optimize,
+    /// The optimizer made a module that is not valid.
+    VerifyOptimized,
+    Emit,
+}
+
+impl ObjectStep {
+    /// The refusal of a program that stopped here.
+    pub(crate) fn fault(self, cause: impl std::fmt::Display) -> NativeApplicationError {
+        NativeApplicationError::Object(ObjectFault {
+            step: self,
+            cause: cause.to_string(),
+        })
+    }
+}
+
+impl std::fmt::Display for ObjectFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let step = match self.step {
+            ObjectStep::Verify => "the lowered module is not valid",
+            ObjectStep::Optimize => "the optimizer failed",
+            ObjectStep::VerifyOptimized => "the optimized module is not valid",
+            ObjectStep::Emit => "the object was not emitted",
+        };
+        write!(f, "{step}: {}", self.cause)
+    }
 }
 
 impl std::fmt::Display for NativeApplicationError {
@@ -35,9 +77,10 @@ impl std::fmt::Display for NativeApplicationError {
             Self::FinalProgram(error) => write!(f, "final program: {error}"),
             #[cfg(feature = "native-backend")]
             Self::Bodies(faults) => {
-                f.write_str("Cranelift lowering failed:")?;
+                f.write_str("code generation failed:")?;
                 faults.iter().try_for_each(|fault| write!(f, "\n{fault}"))
             }
+            Self::Object(fault) => write!(f, "{fault}"),
         }
     }
 }

@@ -137,7 +137,7 @@ impl SimpleBackend {
         for source in ir.functions.iter_mut().filter(|source| !source.is_extern) {
             source.ops = Vec::new();
         }
-        let non_inlinable = if backend.uses_llvm() || self.skip_shared_stdlib_partition {
+        let non_inlinable = if self.skip_shared_stdlib_partition {
             HashSet::default()
         } else {
             shared_stdlib_external_symbols(&self.environment, ir)
@@ -194,7 +194,6 @@ impl SimpleBackend {
         timing: bool,
         compile_start: &std::time::Instant,
     ) -> Result<NativeCodegenProgram, crate::NativeApplicationError> {
-        let use_llvm = backend.uses_llvm();
         assert!(
             source_facts.is_none()
                 || (self.program_scope == NativeProgramScope::ApplicationArchive
@@ -285,7 +284,7 @@ impl SimpleBackend {
         // Inlining may erase a descriptor's publisher or move a lookup into
         // another body. Capture app resolver and embedded GPU identities on
         // the reachable source graph, where their transport is authoritative.
-        let native_manifest = (!use_llvm).then(|| {
+        let app_callable_manifest = {
             let manifest = self.take_app_callable_manifest(ir);
             let ids = molt_ir::function_table::function_ids_by_symbol(&ir.functions);
             let mut bind = |symbol: &str| {
@@ -303,7 +302,7 @@ impl SimpleBackend {
                 }
             }
             manifest
-        });
+        };
         // Capture task/closure custody from the unsplit body exactly once.
         // The first TIR lift must see bounded bodies, including the LLVM lane.
         mark("callable metadata", ir.functions.len());
@@ -355,23 +354,7 @@ impl SimpleBackend {
         detect_gpu_kernels(&ir.functions);
         dump_raw_ir_if_requested(&self.environment, &ir.functions);
 
-        // LLVM consumes the shared image's external declarations before its
-        // target-specific module phase. Cranelift retains those bodies for
-        // type flow until its terminal rows have been assembled.
-        if use_llvm && self.program_scope == NativeProgramScope::WholeProgram {
-            let map =
-                eliminate_dead_functions_with_roots(&self.environment, ir, &module_registry_roots);
-            module_registry_roots = module_registry_roots
-                .iter()
-                .filter_map(|id| map[id.index()])
-                .collect();
-        }
         let emit_resolver_here = self.emit_app_callable_resolver;
-        let app_callable_manifest =
-            native_manifest.unwrap_or_else(|| self.take_app_callable_manifest(ir));
-        if use_llvm && !self.skip_shared_stdlib_partition {
-            externalize_shared_stdlib_partition(&self.environment, ir, &module_registry_roots)?;
-        }
         let mut phases = crate::EmitPhases::default();
         let (mut final_functions, passes_fired, target_contract) = self.prepare_final_tir(
             ir,
@@ -385,12 +368,13 @@ impl SimpleBackend {
             &mut phases,
             &mut mark,
         );
-        if !use_llvm && self.program_scope == NativeProgramScope::WholeProgram {
+        if self.program_scope == NativeProgramScope::WholeProgram {
             final_functions.retain_reachable(&self.environment, &module_registry_roots);
         }
         mark("final functions", final_functions.ir().functions.len());
         dump_rewritten_tir_if_requested(&self.environment, final_functions.bodies());
-        if !use_llvm && !self.skip_shared_stdlib_partition {
+        // The bodies of the shared image stay for type flow until here.
+        if !self.skip_shared_stdlib_partition {
             final_functions.externalize_partition(
                 &self.environment,
                 self.program_scope != NativeProgramScope::WholeProgram,

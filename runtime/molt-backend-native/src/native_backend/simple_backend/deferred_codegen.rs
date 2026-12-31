@@ -153,12 +153,37 @@ pub enum BodyFault {
         function: String,
         cause: JoinError,
     },
+    /// The code generator panicked in this body.
+    Unwound {
+        function: String,
+        message: String,
+    },
+}
+
+impl BodyFault {
+    /// Run the work of one body. A panic is the fault of that body, so each
+    /// other body still gives its own.
+    pub(super) fn isolate<T>(
+        function: &str,
+        work: impl FnOnce() -> Result<T, Self>,
+    ) -> Result<T, Self> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|panic| {
+            let text = panic.downcast_ref::<String>().map(String::as_str);
+            let text = text.or_else(|| panic.downcast_ref::<&str>().copied());
+            Err(Self::Unwound {
+                function: function.to_owned(),
+                message: text.unwrap_or("a panic with no text").to_owned(),
+            })
+        })
+    }
 }
 
 impl BodyFault {
     pub fn function(&self) -> &str {
         match self {
-            Self::Lowering { function, .. } | Self::Join { function, .. } => function,
+            Self::Lowering { function, .. }
+            | Self::Join { function, .. }
+            | Self::Unwound { function, .. } => function,
             Self::Assembly(error) => &error.name,
         }
     }
@@ -170,6 +195,7 @@ impl std::fmt::Display for BodyFault {
             Self::Lowering { causes, .. } => formatter.write_str(&causes.join("\n")),
             Self::Assembly(error) => write!(formatter, "{error}"),
             Self::Join { function, cause } => write!(formatter, "define `{function}`: {cause}"),
+            Self::Unwound { function, message } => write!(formatter, "{function}: {message}"),
         }
     }
 }
@@ -288,7 +314,6 @@ impl SimpleBackend {
         cache: Option<&MachineCodeCache>,
         timing: bool,
     ) -> Result<(), Vec<BodyFault>> {
-        use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
         use std::time::{Duration, Instant};
 
         // Every body sees the same declarations, the frame sizes included.
@@ -312,7 +337,7 @@ impl SimpleBackend {
                 scope.spawn(move |_| {
                     while let Some((row, (id, definition))) = window.start() {
                         let start = Instant::now();
-                        let made = catch_unwind(AssertUnwindSafe(|| {
+                        let made = BodyFault::isolate(&definition.tir.name, || {
                             compile_body(
                                 environment,
                                 isa,
@@ -324,18 +349,18 @@ impl SimpleBackend {
                                 runtime,
                                 cache,
                             )
-                        }));
+                        });
                         drop(definition);
                         let bytes = match &made {
-                            Ok(Ok(body)) => body.bytes(),
-                            Ok(Err(_)) | Err(_) => 0,
+                            Ok(body) => body.bytes(),
+                            Err(_) => 0,
                         };
                         window.finish(row, (made, start.elapsed()), bytes);
                     }
                 });
             }
             window.join_each(rows, |(made, elapsed)| {
-                let body = match made.unwrap_or_else(|panic| resume_unwind(panic)) {
+                let body = match made {
                     Ok(body) => body,
                     Err(fault) => {
                         faults.push(fault);

@@ -40,7 +40,7 @@ pub use molt_backend_native::llvm_backend;
 pub use molt_backend_native::{
     CodegenTarget, CompileOutput, EmitPhases, NativeApplicationError, NativeBackendModuleContext,
     NativePreparedSource, NativeProgramScope, NativeSourceFunction, NativeTerminalArchive,
-    NativeTerminalObject, PreparedJitApplication, SimpleBackend, TerminalObjectRow,
+    NativeTerminalObject, ObjectStep, PreparedJitApplication, SimpleBackend, TerminalObjectRow,
     prepare_native_application_ir,
 };
 pub use molt_ir::runtime_callable_symbols::RuntimeCallableSymbols;
