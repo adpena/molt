@@ -300,8 +300,8 @@ def test_launcher_refuses_an_unknown_hook(tmp_path, checkout_run_context):
 
 @_NEEDS_POSIX_CHECKOUT
 def test_an_order_that_names_a_finding_carries_its_records(
-    tmp_path, checkout_run_context
-):
+    tmp_path: Path, checkout_run_context: dict[str, str]
+) -> None:
     """A worker order names a finding; the hook appends the notes that name it.
 
     On 2026-12-31 an order on a finding went out without the notes on its
@@ -317,7 +317,7 @@ def test_an_order_that_names_a_finding_carries_its_records(
         "Read before a ruling on HF-90001.\n", encoding="utf-8"
     )
 
-    def answer(tool: str, tool_input: dict, **more: str) -> str:
+    def answer(tool: str, tool_input: dict[str, str], **more: str) -> str:
         ran = _run_settings_command(
             order_hook,
             checkout,
