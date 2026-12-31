@@ -1,7 +1,7 @@
 """The reference run's guest: a program that the Rust compiler built.
 
-One program makes two calls of one command. The first writes the rows that the
-TIR judge reads. The second links the executable that runs. The reply is the
+One program makes one build. It writes the rows that the TIR judge reads and
+links the executable that runs, both from one document. The reply is the
 compiler's own typed result, and the row of the program keeps it unchanged.
 """
 
@@ -27,9 +27,6 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # The build command takes a fixed profile. The full one serves every program.
 DEFAULT_STDLIB_PROFILE = "full"
-
-# One program solves twice. These counts must not differ between the two.
-_SHAPE = ("functions", "operations", "code_slots", "registry_rows")
 
 Report = dict[str, Any]
 
@@ -69,8 +66,7 @@ class ImageRow(TypedDict):
     args: list[str]
     reached: str
     error: str | None
-    rows: dict[str, Any] | None
-    executable: dict[str, Any] | None
+    build: dict[str, Any] | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,16 +76,14 @@ class ImageObservation:
     reached: ImageStage
     args: tuple[str, ...] = ()
     error: str | None = None
-    rows: BuildReply | None = None
-    executable: BuildReply | None = None
+    build: BuildReply | None = None
 
     def row(self) -> ImageRow:
         return {
             "args": list(self.args),
             "reached": self.reached.value,
             "error": self.error,
-            "rows": msgspec.to_builtins(self.rows),
-            "executable": msgspec.to_builtins(self.executable),
+            "build": msgspec.to_builtins(self.build),
         }
 
 
@@ -98,7 +92,7 @@ def stage_counts(rows: Iterable[ImageRow]) -> dict[str, dict[str, int]]:
     order = list(ImageStage)
     counts = {stage.value: {"programs": 0, "modules": 0} for stage in order[1:]}
     for row in rows:
-        image = (row["rows"] or {}).get("image") or {}
+        image = (row["build"] or {}).get("image") or {}
         for stage in order[1 : order.index(ImageStage(row["reached"])) + 1]:
             counts[stage.value]["programs"] += 1
             counts[stage.value]["modules"] += image.get("modules", 0)
@@ -221,9 +215,9 @@ def _build(
         reply = msgspec.json.decode(done.stdout or "", type=BuildReply)
         if done.returncode != _EXIT[type(reply)]:
             raise ValueError(f"exit status {done.returncode} contradicts the reply")
-        ((_, path),) = request["output"].items()
-        if isinstance(reply, Built) != os.path.isfile(path):
-            raise ValueError("the output contradicts the reply")
+        for path in request["output"].values():
+            if isinstance(reply, Built) != os.path.isfile(path):
+                raise ValueError("the output contradicts the reply")
         return reply
     except (msgspec.DecodeError, ValueError) as error:
         return done.as_build_failure(
@@ -231,8 +225,34 @@ def _build(
         )
 
 
-def _reached(reply: BuildReply) -> ImageStage:
-    return ImageStage(reply.image["reached"]) if reply.image else ImageStage.NONE
+def _reached(reply: BuildReply | None) -> ImageStage:
+    if reply is None or reply.image is None:
+        return ImageStage.NONE
+    return ImageStage(reply.image["reached"])
+
+
+def _rejection(reply: Refused) -> str | None:
+    """The error that CPython prints, if the source is all that was refused."""
+    causes = (reply.image or {}).get("refusals", [])
+    if [cause["kind"] for cause in causes] != ["entry_source"]:
+        return None
+    source = causes[0]["detail"]
+    if (error := source["codegen_refusal"]) is None:
+        error = source["diagnostic"]
+        name = {"indentation": "IndentationError", "tab": "TabError"}.get(error["kind"])
+        return f"{name or 'SyntaxError'}: {error['message']}"
+    if (encoding := error["encoding_error"]) is None:
+        return f"SyntaxError: {error['message']}"
+    text = "".join(map(chr, encoding["object"]))
+    return "UnicodeEncodeError: " + str(
+        UnicodeEncodeError(
+            encoding["encoding"],
+            text,
+            encoding["start"],
+            encoding["end"],
+            encoding["reason"],
+        )
+    )
 
 
 def _explain(reply: Refused | Failed) -> str:
@@ -256,7 +276,7 @@ def run(
     toolchains: Mapping[ToolchainKey, Toolchain],
     replay: Callable[[Path, backends.BackendResult, str], backends.TirObservation],
 ) -> backends.BackendResult:
-    """Build one program twice, run it, and judge the rows of the same image."""
+    """Build one program, run it, and judge the rows of the same image."""
     return backends._with_adapter_scratch(
         "image",
         file_path,
@@ -277,55 +297,44 @@ def _run_owned(
     temporary.mkdir()
     for name in ("TMPDIR", "TEMP", "TMP"):
         env[name] = str(temporary)
-    paths = {
-        "rows": out_dir / "image.rows",
-        "executable": out_dir / f"{Path(file_path).stem}_molt",
-    }
-    replies: dict[str, BuildReply] = {}
-    shapes: list[tuple[int, ...]] = []
-
-    def observed(stage: ImageStage, error: str | None = None) -> ImageObservation:
-        return ImageObservation(
-            stage,
-            context.args,
-            error,
-            replies.get("rows"),
-            replies.get("executable"),
-        )
+    rows = out_dir / "image.rows"
+    executable = out_dir / f"{Path(file_path).stem}_molt"
 
     def stop(
-        reason: str, stage: ImageStage, failed: backends.BackendResult | None = None
+        reason: str,
+        reply: BuildReply | None = None,
+        failed: backends.BackendResult | None = None,
+        rejection: str | None = None,
     ) -> backends.BackendResult:
-        failed = failed or backends.BackendResult(None, reason, 1, build_failed=True)
+        failed = failed or backends.BackendResult(
+            None, reason, 1, build_failed=True, child_stderr=rejection
+        )
         return replace(
             failed,
             detail=reason,
-            tir=backends.TirObservation.refused(reason),
-            image=observed(stage, reason),
+            tir=backends.TirObservation.refused(reason)
+            if rejection is None
+            else backends.TirObservation.rejected_source(),
+            image=ImageObservation(_reached(reply), context.args, reason, reply),
         )
 
     if context.include_modules:
         # The build request names no module. Never drop the declaration.
-        return stop("the build request cannot include modules", ImageStage.NONE)
-    stage = ImageStage.NONE
+        return stop("the build request cannot include modules")
     toolchain = toolchains[
         ToolchainKey.select(context.environment, context.capabilities)
     ]
     request = _request(file_path, context, toolchain)
     request["store"] = str(out_dir / "store")
-    for kind, path in paths.items():
-        request["output"] = {kind: str(path)}
-        reply = _build(request, toolchain, context, env)
-        if isinstance(reply, backends.BackendResult):
-            return stop(reply.detail, stage, reply)
-        replies[kind] = reply
-        stage = _reached(reply)
-        if not isinstance(reply, Built):
-            return stop(_explain(reply), stage)
-        shapes.append(tuple(reply.image[name] for name in _SHAPE))
-    if shapes[0] != shapes[1]:
-        return stop(f"two builds of one program differ: {shapes}", stage)
-    executable = paths["executable"]
+    request["output"] = {"rows": str(rows), "executable": str(executable)}
+    reply = _build(request, toolchain, context, env)
+    if isinstance(reply, backends.BackendResult):
+        return stop(reply.detail, failed=reply)
+    if isinstance(reply, Refused):
+        return stop(_explain(reply), reply, rejection=_rejection(reply))
+    if isinstance(reply, Failed):
+        return stop(_explain(reply), reply)
+    stage = _reached(reply)
     result = backends._guarded_run(
         [str(executable), *context.args],
         prefix="MOLT_DIFF",
@@ -342,10 +351,12 @@ def _run_owned(
         or result.resource_failure
         or result.guard_signal
     ):
-        tir = replay(paths["rows"], result, str(executable))
+        tir = replay(rows, result, str(executable))
         if tir.outcome in (
             backends.TirOutcome.AGREED,
             backends.TirOutcome.DIFFERENCE,
         ):
             stage = ImageStage.JUDGED
-    return replace(result, tir=tir, image=observed(stage))
+    return replace(
+        result, tir=tir, image=ImageObservation(stage, context.args, None, reply)
+    )

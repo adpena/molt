@@ -165,10 +165,10 @@ through JSON to judge it. A missing body, trailing bytes or a format mismatch
 refuses that observation. The next request in the stream must still run.
 
 `tests/molt_diff.py --tir-reference` builds each program with
-`molt-backend --build`. It calls the command twice with one request. The first
-call writes the rows that the judge reads. The second links the guest that
-runs. Both reports must have the same shape. No Python stage lowers a program,
-and no other compiler builds the guest. This mode is native only.
+one call of `molt-backend --build`. The call writes the rows that the judge
+reads and links the guest that runs, both from one document. No Python stage
+lowers a program, and no other compiler builds the guest. This mode is native
+only.
 
 The selection includes the flagship programs. CPython, the guest and the judge
 get the same arguments and package directories, and the row records the
@@ -176,11 +176,15 @@ arguments. The sample always keeps a program that the list names on its own.
 
 Each program has one typed `image` row in `item_results`. `reached` names the
 last stage that it entered: `none`, `admit`, `image_bind`, `seal`, `published`,
-`judged` or `equal`. The two compiler replies stay in the row unchanged, with
+`judged` or `equal`. The compiler's reply stays in the row unchanged, with
 every refusal. The summary counts programs and modules for each stage in
 `tir.stages`. A refused program is uncalibrated, and the run is red. It is never
 an expected failure. A guest that ran and gave another output than CPython
 fails, even if the judge refused.
+
+A source that CPython rejects at compilation has no program to judge. The
+compiler must reject it too, with the same exception type and message. Its
+outcome is `rejected`. If CPython accepts the source, the run stays red.
 
 Replay inputs carry the program name in `argv0` and optional trailing
 arguments in `args`, an ordered array of strings. Supply the same operands

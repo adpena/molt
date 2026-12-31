@@ -2840,7 +2840,7 @@ def _molt_diff_execute_script():
     _script_bytes = _script_loader.get_data(_script_path)
     try:
         _script_code = compile(_script_bytes, _script_path, "exec")
-    except UnicodeEncodeError:
+    except (SyntaxError, UnicodeEncodeError):
         _sys.stderr.write("@COMPILE_REJECTION@")
         raise
     _main_globals = vars(_sys.modules["__main__"])
@@ -4907,7 +4907,7 @@ def run_diff(
         tir_by_path[path] = trace.row()
         if not isinstance(image, image_route.ImageObservation):
             image = image_route.ImageObservation(
-                image_route.ImageStage.NONE, f"{status} before the image build"
+                image_route.ImageStage.NONE, error=f"{status} before the image build"
             )
         image_by_path[path] = image.row()
         routes = " ".join(f"{name}={route.value}" for name, route in trace.routes)

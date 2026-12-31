@@ -138,6 +138,7 @@ class TirOutcome(StrEnum):
     DIFFERENCE = "difference"
     REFUSED = "refused"
     LIMIT = "limit"
+    REJECTED = "rejected"
 
 
 class TirRoute(StrEnum):
@@ -175,6 +176,8 @@ class TirObservation:
     unchecked: int = 0
     routes: tuple[tuple[str, TirRoute], ...] = ()
     fingerprints: tuple[tuple[str, str], ...] = ()
+    # The compiler rejects the source, so no program exists to execute.
+    rejected: bool = False
 
     @property
     def outcome(self) -> TirOutcome:
@@ -182,6 +185,8 @@ class TirObservation:
             return TirOutcome.DIFFERENCE
         if self.limited:
             return TirOutcome.LIMIT
+        if self.rejected:
+            return TirOutcome.REJECTED
         if self.error is not None or not self.observations:
             return TirOutcome.REFUSED
         return TirOutcome.AGREED
@@ -193,7 +198,7 @@ class TirObservation:
             "fingerprints": dict(self.fingerprints),
             "checks": self.checks,
             "unchecked": self.unchecked,
-            "agreed": self.outcome is TirOutcome.AGREED,
+            "agreed": self.outcome in (TirOutcome.AGREED, TirOutcome.REJECTED),
             "first_difference": self.difference,
             "observations": self.observations,
             "opcodes": self.opcodes,
@@ -216,6 +221,15 @@ class TirObservation:
         count = 0
         limited = False
         checks = unchecked = 0
+        # CPython rejects this source with the same exception.
+        if targets and all(
+            name not in differing
+            and (result := results.get(name)) is not None
+            and result.tir is not None
+            and result.tir.rejected
+            for name in targets
+        ):
+            return cls.rejected_source()
         for name in targets:
             result = results.get(name)
             if result is None:
@@ -272,6 +286,10 @@ class TirObservation:
     @classmethod
     def refused(cls, reason: str) -> TirObservation:
         return cls(0, (), None, reason)
+
+    @classmethod
+    def rejected_source(cls) -> TirObservation:
+        return cls(0, (), None, None, rejected=True)
 
 
 def _json_build_errors(stdout: str | None) -> list[str]:
