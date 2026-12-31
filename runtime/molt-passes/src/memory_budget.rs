@@ -104,6 +104,13 @@ pub fn backend_memory_limit_bytes(environment: &BackendEnvironment) -> Option<u6
     }
 }
 
+/// What the admitted limit leaves above the memory that the process has now.
+/// `None` is a process without a limit.
+pub fn backend_memory_headroom_bytes(environment: &BackendEnvironment) -> Option<u64> {
+    let limit = backend_memory_limit_bytes(environment)?;
+    Some(limit.saturating_sub(current_process_rss_bytes().unwrap_or(0)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{BackendEnvironment, memory_budget_bytes, worker_tree_budget_bytes};

@@ -837,7 +837,7 @@ impl SimpleBackend {
         }
         backend
             .define_bodies(definitions, table, linkage, &runtime, None, false)
-            .unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
+            .unwrap_or_else(|faults| panic!("{faults:?}"));
         emit_direct_object(backend)
     }
 }

@@ -18,6 +18,9 @@ pub enum NativeApplicationError {
     FunctionReferences(FunctionReferenceError),
     /// An operation or program slot fails admission.
     Admission(FunctionOpShapeDiagnostic),
+    /// The code generator refused these bodies, in the order of the program.
+    #[cfg(feature = "native-backend")]
+    Bodies(Vec<crate::BodyFault>),
 }
 
 impl std::fmt::Display for NativeApplicationError {
@@ -27,6 +30,11 @@ impl std::fmt::Display for NativeApplicationError {
                 write!(f, "native application decode failed: {error}")
             }
             Self::Admission(diagnostic) => write!(f, "{diagnostic}"),
+            #[cfg(feature = "native-backend")]
+            Self::Bodies(faults) => {
+                f.write_str("Cranelift lowering failed:")?;
+                faults.iter().try_for_each(|fault| write!(f, "\n{fault}"))
+            }
         }
     }
 }

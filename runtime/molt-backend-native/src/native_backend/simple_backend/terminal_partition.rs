@@ -589,7 +589,8 @@ impl SimpleBackend {
             late_tir: None,
         };
         let timing = backend_timing_enabled(&self.environment);
-        Ok(self.emit_prepared_object(program, backend, timing, std::time::Instant::now()))
+        self.emit_prepared_object(program, backend, timing, std::time::Instant::now())
+            .map_err(|error| error.to_string())
     }
 }
 

@@ -58,7 +58,8 @@ impl CodePlacement {
 /// The module that owns generated code. It is itself a
 /// `cranelift_module::Module`, so codegen never names the owner.
 pub(crate) enum CodeOwner {
-    Object(Box<ObjectModule>),
+    /// The module and its ISA, which bodies use while the module takes others.
+    Object(Box<ObjectModule>, isa::OwnedTargetIsa),
     #[cfg(feature = "jit")]
     ProcessMemory(Box<super::jit::JitCodeOwner>),
 }
@@ -67,7 +68,7 @@ impl CodeOwner {
     /// The object this compilation emits. Only the object driver calls it.
     pub(crate) fn into_object(self) -> ObjectModule {
         match self {
-            Self::Object(module) => *module,
+            Self::Object(module, _) => *module,
             #[cfg(feature = "jit")]
             Self::ProcessMemory(_) => {
                 panic!("native object emission requires an object code owner")
@@ -77,9 +78,19 @@ impl CodeOwner {
 }
 
 impl CodeOwner {
+    pub(super) fn object_parts(&mut self) -> (&mut ObjectModule, &dyn isa::TargetIsa) {
+        match self {
+            Self::Object(module, isa) => (module, &**isa),
+            #[cfg(feature = "jit")]
+            Self::ProcessMemory(_) => {
+                panic!("native object emission requires an object code owner")
+            }
+        }
+    }
+
     fn owner(&self) -> &dyn Module {
         match self {
-            Self::Object(module) => module.as_ref(),
+            Self::Object(module, _) => module.as_ref(),
             #[cfg(feature = "jit")]
             Self::ProcessMemory(owner) => &owner.module,
         }
@@ -87,7 +98,7 @@ impl CodeOwner {
 
     fn owner_mut(&mut self) -> &mut dyn Module {
         match self {
-            Self::Object(module) => module.as_mut(),
+            Self::Object(module, _) => module.as_mut(),
             #[cfg(feature = "jit")]
             Self::ProcessMemory(owner) => &mut owner.module,
         }
@@ -197,7 +208,7 @@ impl Module for CodeOwner {
         in_func: &mut Function,
     ) -> FuncRef {
         match self {
-            Self::Object(module) => import_object_function(module.declarations(), func, in_func),
+            Self::Object(module, _) => import_object_function(module.declarations(), func, in_func),
             #[cfg(feature = "jit")]
             Self::ProcessMemory(_) => self.owner_mut().declare_func_in_func(func, in_func),
         }
