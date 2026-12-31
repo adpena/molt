@@ -2933,6 +2933,7 @@ dependencies = [
 name = "molt-lang-obj-model"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
  "criterion",
  "memchr",
  "molt-codegen-abi",

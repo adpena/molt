@@ -13,6 +13,7 @@ memchr = "2"
 ryu = "1"
 
 [dev-dependencies]
+crc32fast = "1.5"
 criterion = "0.8"
 proptest = "1"
 
