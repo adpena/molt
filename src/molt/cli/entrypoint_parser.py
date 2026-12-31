@@ -21,7 +21,6 @@ from molt.cli.build_output_layout import (
     _DEPLOY_PROFILE_CHOICES,
 )
 from molt.cli.config_resolution import (
-    RUNTIME_STDLIB_PROFILE_TIERS,
     STDLIB_PROFILE_CHOICES,
 )
 from molt.cli.dx_cli import add_dx_parser
@@ -996,7 +995,7 @@ def _build_entrypoint_parser() -> argparse.ArgumentParser:
     )
     toolchain_parser.add_argument(
         "--stdlib-profile",
-        choices=list(RUNTIME_STDLIB_PROFILE_TIERS),
+        choices=list(STDLIB_PROFILE_CHOICES),
         required=True,
         help=argparse.SUPPRESS,
     )
@@ -1006,6 +1005,15 @@ def _build_entrypoint_parser() -> argparse.ArgumentParser:
     # One for each --output, in the same order, or none at all.
     toolchain_parser.add_argument(
         "--capabilities", action="append", default=None, help=argparse.SUPPRESS
+    )
+
+    # `molt-backend --build` sends these two for a program whose entries choose
+    # the profile: the entries, and the C main that the first receipt made.
+    toolchain_parser.add_argument(
+        "--entries", type=Path, default=None, help=argparse.SUPPRESS
+    )
+    toolchain_parser.add_argument(
+        "--main-stub", type=Path, default=None, help=argparse.SUPPRESS
     )
 
     # Prewarms the backend compiler `molt build --target/--backend` admits.

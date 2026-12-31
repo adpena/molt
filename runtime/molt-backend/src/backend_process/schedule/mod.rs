@@ -9,15 +9,18 @@
 
 mod sources;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
-use molt_ir::backend_environment::BackendEnv;
-use serde::{Deserialize, Serialize};
+use molt_ir::runtime_fn_generated::RuntimeFn;
+use serde::{Deserialize, Deserializer, Serialize};
 
-use super::owner_scans::{ImageDestination, ImageReport, ImageRequest, compile_request};
+use super::owner_scans::{
+    ChosenRuntime, ImageDestination, ImageReport, ImageRequest, ImageRuntime, compile_request,
+};
 use super::protocol::schema_generated as wire;
 use super::{BackendResources, read_bounded_request_bytes, stdin_request_limit_bytes};
 
@@ -61,9 +64,9 @@ struct Output {
     rows: Option<PathBuf>,
 }
 
-#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-enum StdlibProfile {
+pub(super) enum StdlibProfile {
     Auto,
     Micro,
     Edge,
@@ -71,6 +74,10 @@ enum StdlibProfile {
     Server,
     Full,
 }
+
+/// The entries that a runtime does not have, each with the smallest profile
+/// that has it. The manifest and the feature chain give it to the receipt.
+pub(super) type LeastProfiles = BTreeMap<RuntimeFn, StdlibProfile>;
 
 /// The compiler, SDK, runtime and linker of one target. Every fact here is
 /// independent of the program, so one receipt serves many builds.
@@ -81,8 +88,35 @@ struct Toolchain {
     stdlib_profile: StdlibProfile,
     python: TargetPython,
     sdk: Sdk,
-    runtime_callables: Callables,
+    runtime: RuntimeStep,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RuntimeStep {
+    Product(RuntimeProduct),
+    /// The resident command that chooses and provides the runtime for the
+    /// entries of one program. It writes a receipt with a product.
+    Choose(Vec<String>),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuntimeProduct {
+    callables: Callables,
     link: Link,
+    #[serde(deserialize_with = "least_profiles")]
+    least_profiles: LeastProfiles,
+}
+
+/// Admit the names of the receipt once. Like the callable file, it can name
+/// an export that no compiled code calls, and that one has no identity.
+fn least_profiles<'de, D: Deserializer<'de>>(decoder: D) -> Result<LeastProfiles, D::Error> {
+    let rows = BTreeMap::<String, StdlibProfile>::deserialize(decoder)?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(symbol, profile)| Some((RuntimeFn::from_symbol(&symbol)?, profile)))
+        .collect())
 }
 
 #[derive(Deserialize)]
@@ -164,7 +198,6 @@ enum BuildRefusal {
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Source {
-    AutoStdlibProfile,
     ProjectConfig,
     ProjectEnvironment,
 }
@@ -217,11 +250,6 @@ fn build(
     resources: &mut BackendResources,
 ) -> Result<BuildReply, BuildReply> {
     let mut refusals = Vec::new();
-    if request.stdlib_profile == StdlibProfile::Auto {
-        // The profile depends on the sealed image. The image route must first
-        // stop at the seal, so that the runtime can be selected there.
-        refusals.push(BuildRefusal::Unwired(Source::AutoStdlibProfile));
-    }
     let roots = sources::roots(request, &mut refusals)
         .map_err(|error| BuildReply::failed(Stage::Sources, error))?;
     let Some(roots) = roots.filter(|_| refusals.is_empty()) else {
@@ -237,10 +265,28 @@ fn build(
     };
     let image = image_request(request, &roots, &toolchain, output)
         .map_err(|error| BuildReply::failed(Stage::Sources, error))?;
-    let image = compile_image(image, resources)?;
+    // The files of a chosen runtime's link stay until the link has run.
+    let mut chosen = None;
+    let (image, link) = match &toolchain.runtime {
+        RuntimeStep::Product(product) => {
+            let runtime = ImageRuntime::Bound(&product.least_profiles);
+            (compile_image(image, resources, runtime)?, &product.link)
+        }
+        RuntimeStep::Choose(command) => {
+            let mut choose = |reached: &BTreeSet<RuntimeFn>| {
+                let (runtime, link) = toolchain.choose(command, reached)?;
+                chosen = Some(link);
+                Ok(runtime)
+            };
+            let runtime = ImageRuntime::Chosen(&mut choose);
+            let image = compile_image(image, resources, runtime)?;
+            let (_, link) = chosen.as_ref().expect("an image has its runtime");
+            (image, link)
+        }
+    };
     let published = program
         .as_ref()
-        .map_or(Ok(()), |program| toolchain.link.run(program))
+        .map_or(Ok(()), |program| link.run(program))
         .and_then(|()| Staged::publish(rows, program));
     match published {
         Ok(()) => Ok(BuildReply::Built { image }),
@@ -254,9 +300,10 @@ fn build(
 
 fn compile_image(
     request: ImageRequest,
-    resources: &BackendResources,
+    resources: &mut BackendResources,
+    runtime: ImageRuntime<'_>,
 ) -> Result<Box<ImageReport>, BuildReply> {
-    let attempt = compile_request(request, resources, None)
+    let attempt = compile_request(request, resources, None, runtime)
         .map_err(|error| BuildReply::failed(Stage::Image, error))?;
     let image = Box::new(attempt.report);
     match attempt.outcome.and_then(|published| published.0) {
@@ -275,29 +322,78 @@ fn compile_image(
 
 impl Toolchain {
     fn admit(request: &BuildRequest, resources: &mut BackendResources) -> io::Result<Self> {
-        let toolchain: Self = serde_json::from_slice(&std::fs::read(&request.toolchain)?)?;
-        if toolchain.compiler.canonicalize()? != std::env::current_exe()?.canonicalize()? {
-            return Err(io::Error::other(format!(
-                "the toolchain receipt is for another compiler: {}",
-                toolchain.compiler.display()
-            )));
-        }
+        let toolchain = Self::read(&request.toolchain)?;
         if toolchain.stdlib_profile != request.stdlib_profile {
             return Err(io::Error::other(
                 "the toolchain receipt has another stdlib profile",
             ));
         }
         // Code generation admits this file against its digest.
-        let environment = Arc::get_mut(&mut resources.environment)
-            .ok_or_else(|| io::Error::other("the build environment is in use"))?;
-        let Callables { path, sha256 } = &toolchain.runtime_callables;
-        environment.bind(BackendEnv::MOLT_RUNTIME_CALLABLE_SYMBOLS, path.clone());
-        environment.bind(
-            BackendEnv::MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256,
-            sha256.clone(),
-        );
+        if let RuntimeStep::Product(product) = &toolchain.runtime {
+            let Callables { path, sha256 } = &product.callables;
+            let environment = resources
+                .environment
+                .with_runtime(path.clone(), sha256.clone());
+            resources.environment = Arc::new(environment);
+        }
         Ok(toolchain)
     }
+
+    fn read(receipt: &Path) -> io::Result<Self> {
+        let toolchain: Self = serde_json::from_slice(&std::fs::read(receipt)?)?;
+        if toolchain.compiler.canonicalize()? != std::env::current_exe()?.canonicalize()? {
+            return Err(io::Error::other(format!(
+                "the toolchain receipt is for another compiler: {}",
+                toolchain.compiler.display()
+            )));
+        }
+        Ok(toolchain)
+    }
+
+    /// Send the reached entries to the resident step, and read the runtime
+    /// that it chose. The link command names files in the directory.
+    fn choose(
+        &self,
+        command: &[String],
+        reached: &BTreeSet<RuntimeFn>,
+    ) -> io::Result<(ChosenRuntime, (tempfile::TempDir, Link))> {
+        let directory = tempfile::tempdir()?;
+        let entries = directory.path().join("entries.json");
+        let receipt = directory.path().join("toolchain.json");
+        std::fs::write(&entries, serde_json::to_vec(reached)?)?;
+        let (program, arguments) = command
+            .split_first()
+            .ok_or_else(|| io::Error::other("the toolchain receipt has no runtime command"))?;
+        let mut step = Command::new(program);
+        step.args(arguments)
+            .arg("--entries")
+            .arg(&entries)
+            .arg("--output")
+            .arg(&receipt);
+        finish("the runtime step", &mut step)?;
+        let RuntimeStep::Product(product) = Self::read(&receipt)?.runtime else {
+            return Err(io::Error::other("the runtime step chose no runtime"));
+        };
+        let runtime = ChosenRuntime {
+            callable_symbols: product.callables.path,
+            sha256: product.callables.sha256,
+            least_profiles: product.least_profiles,
+        };
+        Ok((runtime, (directory, product.link)))
+    }
+}
+
+/// Run one tool to its end. Its messages are the error when it fails.
+fn finish(name: &str, command: &mut Command) -> io::Result<()> {
+    let result = command.stdin(Stdio::null()).output()?;
+    if !result.status.success() {
+        return Err(io::Error::other(format!(
+            "{name} failed ({}): {}",
+            result.status,
+            String::from_utf8_lossy(&result.stderr).trim_end()
+        )));
+    }
+    Ok(())
 }
 
 /// A file of this build before it is visible. It is in a directory beside its
@@ -362,18 +458,7 @@ impl Link {
         let linker = arguments
             .next()
             .ok_or_else(|| io::Error::other("the toolchain receipt has no link command"))?;
-        let result = Command::new(linker)
-            .args(arguments)
-            .stdin(Stdio::null())
-            .output()?;
-        if !result.status.success() {
-            return Err(io::Error::other(format!(
-                "the linker failed ({}): {}",
-                result.status,
-                String::from_utf8_lossy(&result.stderr).trim_end()
-            )));
-        }
-        Ok(())
+        finish("the linker", Command::new(linker).args(arguments))
     }
 }
 
