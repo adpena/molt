@@ -22,6 +22,7 @@ from __future__ import annotations
 from tools.landing_receipt import LandingBackendCargoProfile
 from tools.molt_dev_policy import (
     Deferred,
+    NotRun,
     GateEnvironment,
     LandingMode,
     Prerequisite,
@@ -164,6 +165,22 @@ class _SharedBatchHeld(Exception):
 
 class GateAdmissionDeadline(DriverError):
     """The host-work slot stayed occupied until the diagnostic deadline."""
+
+
+class GatesNotRun(DriverError):
+    """Every gate that ran passed, and the class can never hold the others.
+    It is neither a pass nor a candidate failure."""
+
+    def __init__(self, not_run: Sequence[NotRun]) -> None:
+        self.not_run = tuple(not_run)
+        super().__init__(
+            "\n".join(
+                [
+                    f"{len(self.not_run)} gate(s) not run:",
+                    *(item.diagnostic() for item in self.not_run),
+                ]
+            )
+        )
 
 
 class GateHandoverFailed(GateStopped):
@@ -679,6 +696,8 @@ class GateRuntime:
     exit_codes: dict[str, int | None] = field(default_factory=dict)
     # Clean candidate failures collected so far in keep_going mode.
     failed: list[CandidateFailure] = field(default_factory=list)
+    # Postsubmit only: the gates that the run's class can never hold.
+    not_run: list[NotRun] = field(default_factory=list)
     # Where passes are recorded and reused by key (tools/gate_result_cache.py);
     # None runs every gate and records nothing.
     result_cache: Path | None = None
@@ -1560,6 +1579,26 @@ def gate_dependency_closure(
     return tuple(command.gate for command in commands if command.id in needed)
 
 
+def _consumed_builds(
+    gates: Sequence[tuple[int, SelectedGate]], *, repo: Path
+) -> frozenset[SelectedGate]:
+    """The gates whose build a later gate of ``gates`` reads.
+
+    A pytest session on the shared target waits for every build before it. That
+    is an order between writers: it reads only the backend prebuild.
+    """
+    commands = [_local_command(ordinal, gate, "", repo=repo) for ordinal, gate in gates]
+    products = {c.id for c in commands if c.gate.command == backend_prebuild_command()}
+    read = {
+        build
+        for command in _shared_target_order(commands)
+        for build in command.dependencies
+        if build in products
+        or not (command.gate.pytest and command.gate.shares_cargo_target)
+    }
+    return frozenset(command.gate for command in commands if command.id in read)
+
+
 def _heavy_gate_batches(
     heavy: list[tuple[int, SelectedGate]],
     runtime: GateRuntime,
@@ -2053,8 +2092,12 @@ def run_selected_gates(
                 stop.reason.value if isinstance(stop, GateCancellation) else str(stop)
             )
             need = Prerequisite(PrerequisiteKind.EXECUTION_CELL, reason)
+            unfit = {
+                item.gate: Prerequisite(PrerequisiteKind.HOST_CLASS, item.diagnostic())
+                for item in runtime.not_run
+            }
             pending = [
-                Deferred(gate, (need,), None)
+                Deferred(gate, (unfit.get(gate, need),), None)
                 for gate in gates
                 if gate not in runtime.passed and display(gate.command) not in failed
             ]
@@ -2309,14 +2352,17 @@ def _run_selected_phases(
                 )
         raise
     _check_cancellation(runtime)
+    unproven = [*deadlines, *(item.diagnostic() for item in runtime.not_run)]
     if failures:
         failure = _collected_failure(failures)
-        if deadlines:
-            failure.args = ("\n".join([str(failure), *deadlines]),)
+        if unproven:
+            failure.args = ("\n".join([str(failure), *unproven]),)
             failure.incomplete = True
         raise failure
     if deadlines:
-        raise GateDeadline("\n".join(deadlines))
+        raise GateDeadline("\n".join(unproven))
+    if runtime.not_run:
+        raise GatesNotRun(runtime.not_run)
 
 
 def _batch_work_class(runtime: GateRuntime) -> HostWorkClass:
@@ -2350,15 +2396,43 @@ def _run_heavy_batches(
     postsubmit = runtime.mode is LandingMode.POSTSUBMIT and try_run is None
     from collections import deque
 
+    consumed = _consumed_builds(heavy, repo=runtime.repo)
     collect = keep_going and not runtime.retry_failures
+    batches = list(_heavy_gate_batches(heavy, runtime, host_limit, collect=collect))
+    observe_budget = (
+        _postsubmit_budget if postsubmit else host_capacity.HostBudget.observe
+    )
+    # Totals only: a later sample of live memory cannot change this answer.
+    budget = (
+        None
+        if host_capacity.holds_slot(host_capacity.host_work_dir(runtime.repo))
+        or not (initial_replays or any(demand for _batch, demand in batches))
+        else observe_budget()
+    )
+
+    def fits(
+        batch: list[tuple[int, SelectedGate]], demand: host_capacity.Demand | None
+    ) -> bool:
+        """Whether the class can hold the batch at all. Its gates share one
+        floor, so all of them fit or none does."""
+        if budget is None or demand is None:
+            return True
+        refusal = budget.never_fits(demand)
+        if refusal is None:
+            return True
+        if not postsubmit or any(gate in consumed for _, gate in batch):
+            shown = "; ".join(display(gate.command) for _, gate in batch)
+            raise GateStopped(f"{refusal}: {shown}") from refusal
+        for _, gate in batch:
+            runtime.not_run.append(
+                NotRun(gate, refusal.floor_bytes, refusal.class_bytes)
+            )
+            runtime.say(runtime.not_run[-1].diagnostic())
+        return False
+
     pending: deque[
         tuple[list[tuple[int, SelectedGate]], host_capacity.Demand | None, int | None]
-    ] = deque(
-        (batch, demand, None)
-        for batch, demand in _heavy_gate_batches(
-            heavy, runtime, host_limit, collect=collect
-        )
-    )
+    ] = deque((batch, demand, None) for batch, demand in batches if fits(batch, demand))
 
     def replay(
         ordinal: int, gate: SelectedGate, peak: int, lease: Lease | None
@@ -2373,7 +2447,9 @@ def _run_heavy_batches(
         if lease is not None and lease.limit_bytes is not None:
             target = GateObservation(peak, None).budget_bytes
             required = max(required, min(target, lease.limit_bytes))
-        pending.appendleft(([(ordinal, gate)], host_capacity.Demand(1, required), peak))
+        demand = host_capacity.Demand(1, required)
+        if fits([(ordinal, gate)], demand):
+            pending.appendleft(([(ordinal, gate)], demand, peak))
 
     for ordinal, gate, peak in reversed(initial_replays):
         replay(ordinal, gate, peak, runtime.host_lease)
@@ -2437,7 +2513,7 @@ def _run_heavy_batches(
                         say=runtime.say,
                         clock=try_run.clock if try_run else time.monotonic,
                         demand=demand,
-                        observe_budget=_postsubmit_budget if postsubmit else None,
+                        observe_budget=observe_budget,
                         check_wait=(
                             check_wait
                             if postsubmit or deadline is not None or try_run is not None
@@ -2451,6 +2527,7 @@ def _run_heavy_batches(
             except _SharedBatchHeld as held:
                 # The admission itself refused, so no other job can come
                 # between a check and the lease. The place keeps its arrival.
+                # The class holds the whole batch, so it holds each serial part.
                 runtime.say(f"    host-work: no shared batch beside {held}")
                 pending.extendleft(
                     reversed([(gates, alone, None) for gates, alone in held.serial])
@@ -2570,10 +2647,13 @@ def _run_heavy_batches(
 
 
 def _postsubmit_budget() -> HostBudget:
-    """Keep half the CPUs and one Cargo tree free for a concurrent landing."""
     from molt.host_capacity import HostBudget
 
-    host = HostBudget.observe()
+    return postsubmit_class(HostBudget.observe())
+
+
+def postsubmit_class(host: HostBudget) -> HostBudget:
+    """Keep half the CPUs and one Cargo tree free for a concurrent landing."""
     return replace(
         host,
         cpus=max(1, host.cpus // 2),

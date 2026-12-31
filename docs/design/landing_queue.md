@@ -372,7 +372,8 @@ batch on that host (`recorded_gate_work`). A pytest gate's work is its newest
 passing `child_cpu_seconds`. A comparison names other programs each time, so its
 work is the newest passing comparison's job-seconds for one program, times its
 programs. A receipt states how many programs a comparison ran, without the
-skipped ones (`compared_programs`). Only a comparison has that field, so no other differential command can give the cost.
+skipped ones (`compared_programs`). Only a comparison has that field, so no
+other differential command can give the cost.
 **No record, no join**, for a gate and for the comparison. So nothing joins
 before the first comparison that passes with this change.
 
@@ -476,6 +477,50 @@ farm CPUs for one batch of a landing try). `batch_cpus` in
 host that states none keeps half (`farm_worker_limit`), and so does work that is
 not a landing try. The run's record carries the value beside the host's
 snapshot, so placement and the worker read one fact.
+
+**A gate that its class can never hold (2026-12-30, HF-1602).** A class is a
+fixed part of the host. A gate's least demand (its CPUs, and the larger of its
+declared share and its measured peak with margin) can be more than the whole
+class. No wait helps such a gate. Until HF-1602 the first one ended the run: at
+b59fcaec93 the x86 run stopped after 8,853 s, and no gate got a verdict.
+
+The executor compares every heavy batch with the class once, before the first
+heavy gate. It compares the totals of the class, never the live free memory.
+What happens next depends on the run:
+
+| Run | A gate that cannot fit |
+| --- | --- |
+| Post-submit | does not run. Every other gate runs and gets its verdict. |
+| Try, or any other run that takes a share | stops the run before its first heavy gate. The landing is refused. |
+| Landing on the integration slot | takes no share, so no class bounds it |
+
+A later gate can read the build of an earlier one: the backend prebuild, or an
+earlier gate of the same rule. If such a producer cannot fit, a post-submit run
+stops too, with the same message, because its readers cannot run. A pytest
+session on the shared target waits for every earlier build. That is an order
+between writers, so it makes no producer.
+
+The gate is recorded as not run (`NotRun`: the gate, its floor and its class in
+bytes, and the farm host). Not run is never a pass:
+
+| Record | Every gate that ran passed | A gate failed |
+| --- | --- | --- |
+| Farm receipt and terminal (`TerminalStatus`) | `unproven`, with `not_run` | `failure`, with `not_run` |
+| Post-submit verdict (`PostsubmitStatus`) | `inconclusive`, with the gate in `not_run`, `deferred` and `error` | `red`, with `failures_complete` false and the gate in `deferred` |
+
+Neither verdict moves `refs/molt/last-green`. An inconclusive verdict also
+leaves an earlier red one in force. A gate with a refused toolchain is a
+different case: the Mac share runs it. A gate that is not run has no second
+host, so no share takes it over. The collector accepts `not_run` from a
+post-submit run only. A landing prints the gate, its floor and its class.
+
+The same tip gets the same answer, so it does not run again. The verdict in the
+evidence store is the key: its commit, its `last_green` (which selects the
+gates) and, for each gate of `not_run`, the floor and the class. Before a run,
+the queue reads each floor from the demand history and each class from one host
+probe (`trunk_landing.postsubmit_fit`). If one of them changed, or cannot be
+read, main runs again. A lost farm or any other stop leaves `not_run` empty and
+keeps its retry. On 2026-12-30 the tip 2a48f9991e ran twice.
 
 **Native corpus (2026-12-16).** The full corpus is a separate keyed action.
 The trunk verdict keeps changed-program comparisons and the selected smoke

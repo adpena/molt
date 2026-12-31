@@ -759,11 +759,16 @@ def _land_fast(
         compare_selection,
         needs_comparison,
     )
-    from tools.molt_dev_queue import follow_main, main_health_report, queue_paths
+    from tools.molt_dev_queue import (
+        follow_main,
+        main_health_report,
+        main_unproven_report,
+        queue_paths,
+    )
 
-    health = main_health_report(queue_paths(repo))
-    if health is not None:
-        _warn(health)
+    for report in (main_health_report, main_unproven_report):
+        if (line := report(queue_paths(repo))) is not None:
+            _warn(line)
     session_id = os.environ.get("MOLT_SESSION_ID", "devtool")
     if not args.dry_run:
         # The host that executes the try run decides: precheck_landing sends

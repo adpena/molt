@@ -113,7 +113,7 @@ writes `run.json` before any remote work; `collect` reads the worker's
    no acknowledgement and never publishes a terminal receipt keeps its stage
    until someone acts; a remote probe of the stage for a worker, or an age
    rule, would close it. No such run has been observed.
-5. `TerminalStatus` (`success`, `failure`, `infrastructure`) is the one
+5. `TerminalStatus` (`success`, `failure`, `unproven`, `infrastructure`) is the one
    vocabulary of `terminal.json` and the remote landing `receipt.json`.
 6. A collector holds the run's `collector.lock` while it waits; the OS frees
    it when the collector exits by any path. `cancel` takes the same lease, so a

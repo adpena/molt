@@ -264,7 +264,11 @@ between live processes: every checkout of the install shares the host-work
 directory, so main's pinned controller during a landing and the consumer
 gates of other checkouts read the leases this checkout publishes. Its keys
 change only with every reader at once. The budget (`HostBudget`) is this
-process's CPUs and physical memory less the reserve; `admit` caps the demand at the budget. The first
+process's CPUs and physical memory less the reserve; `admit` caps the demand at the budget.
+A demand whose least size exceeds the budget can never be admitted. `admit`
+raises `NeverFits`, which carries that size and the class. A gate run asks the
+same question before its first heavy gate
+([Postsubmit mechanics](landing_queue.md#postsubmit-mechanics)). The first
 waiter in line takes the class lock for an instant, reads the live leases and
 publishes its own when it is admitted, so two admissions never read the same
 free capacity. Pytest's `-n` then follows the lease's CPUs
