@@ -334,6 +334,18 @@ pub enum ImplicitClassName {
 }
 
 impl ImplicitClassName {
+    pub const STORES: [Self; 9] = [
+        Self::Module,
+        Self::Qualname,
+        Self::FirstLine,
+        Self::TypeParameters,
+        Self::Doc,
+        Self::Annotate,
+        Self::StaticAttributes,
+        Self::ClassDictCell,
+        Self::ClassCell,
+    ];
+
     pub fn text(self) -> &'static str {
         use molt_codegen_abi::NameId;
         match self {
