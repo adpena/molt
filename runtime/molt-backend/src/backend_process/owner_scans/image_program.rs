@@ -35,12 +35,13 @@ use molt_codegen_abi::{
 };
 use molt_discovery::catalog_generated::BUILTINS_MODULE_NAME;
 use molt_discovery::closed_world::program::ProgramSource;
+use molt_discovery::closed_world::program_texts::TextCaller;
 use molt_discovery::flow::solve::image::{
     Image, ImageRefusal, ImportCause, ImportSites, ProvidersOnly, RootRefusal,
 };
 use molt_discovery::flow::solve::{
-    Access, Bottom, ImportEntries, Load, NativeMember, ResultKind, SolveOptions, Solver, Sources,
-    Use,
+    Access, Bottom, ImportEntries, Load, NativeMember, ResultKind, SolveOptions, Solver, SourceId,
+    Sources, Use,
 };
 use molt_discovery::pinned_class::PinnedClass;
 use molt_discovery::{NodeId, TargetMinor};
@@ -372,6 +373,8 @@ struct Unit<'a> {
     name: &'a str,
     /// The name under which the search found the source.
     found: &'a str,
+    #[serde(skip)]
+    id: SourceId,
     /// The byte capture and binding roots identify this parse. Externally
     /// decoded text is ineligible for reuse.
     #[serde(skip)]
@@ -594,6 +597,8 @@ struct Namespace<'a> {
 struct Plan<'a> {
     sources: Vec<Unit<'a>>,
     namespaces: Vec<Namespace<'a>>,
+    /// What each `eval` and `exec` call can run.
+    texts: Vec<texts::Site>,
     refusals: Vec<Refusal>,
     absent: &'a [Box<str>],
     excluded: &'a [Box<str>],
@@ -607,6 +612,7 @@ fn plan<'a>(
     start: Start,
     c_modules: &[String],
     mut refusals: Vec<Refusal>,
+    text_callers: &[TextCaller],
 ) -> Plan<'a> {
     // The registry has no row that can replay a syntax diagnostic.
     refusals.extend(image.invalid().iter().map(|name| {
@@ -646,6 +652,7 @@ fn plan<'a>(
                 if let Some(filename) = filename.to_str() {
                     sources.push(Unit {
                         name,
+                        id,
                         found,
                         source,
                         filename,
@@ -679,6 +686,7 @@ fn plan<'a>(
         refusals.push(Refusal::Entry(entry.to_owned()));
     }
     Plan {
+        texts: texts::predict(&sources, text_callers),
         sources,
         namespaces,
         refusals,
@@ -843,7 +851,8 @@ fn lower_modules(
             origin: String::new(),
             portions: namespace.portions,
         }));
-    texts::install(&plan.sources, target.minor, &mut lowered).map_err(|fault| vec![fault])?;
+    texts::install(&plan.sources, &plan.texts, target.minor, &mut lowered)
+        .map_err(|fault| vec![fault])?;
     Ok(lowered)
 }
 
@@ -1378,6 +1387,7 @@ pub(in crate::backend_process) fn compile_request(
             };
             let starts: Vec<_> = package.into_iter().chain([MAIN.to_owned()]).collect();
             solver.solve(&starts);
+            let text_callers = solver.text_callers();
             report.bind_us = micros(started.elapsed());
             report.memory.push(memory("bind"));
             let started = Instant::now();
@@ -1418,7 +1428,15 @@ pub(in crate::backend_process) fn compile_request(
                 .sdk_search
                 .as_ref()
                 .map_or(&[][..], |search| &search.extension_modules);
-            let inputs = plan(&image, &*search, entry, start, c_modules, refusals);
+            let inputs = plan(
+                &image,
+                &*search,
+                entry,
+                start,
+                c_modules,
+                refusals,
+                &text_callers,
+            );
             report.plan_us = micros(started.elapsed());
             let prepared = prepare(inputs, &request.output, &target, &mut report, resources);
             drop(image);
@@ -1557,7 +1575,7 @@ fn source_fault_discards_assembly_and_keeps_later_diagnostics() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use molt_discovery::flow::solve::{Loaded, SourceId};
+    use molt_discovery::flow::solve::Loaded;
     use molt_discovery::pinned_class::MemberSource;
     use molt_discovery::{Node, Tree};
     use std::sync::Arc;
@@ -1620,7 +1638,7 @@ mod tests {
         let image = solver
             .seal_providers(ImportSites::Required)
             .expect("the program has an image");
-        let plan = plan(&image, &*app, "app", start, &[], Vec::new());
+        let plan = plan(&image, &*app, "app", start, &[], Vec::new(), &[]);
         let target = Target {
             store: "",
             minor: TargetMinor::Py315,

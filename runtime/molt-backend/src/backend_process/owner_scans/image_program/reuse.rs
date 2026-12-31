@@ -28,8 +28,8 @@ pub(super) struct Action {
 }
 
 impl Action {
-    /// This projection uses only the provider image. No read answer from
-    /// the flow solver reaches a body. Keep the binding and its inputs
+    /// This projection uses the provider image and the texts that calls
+    /// evaluate. No other answer of the flow solver reaches a body. Keep the binding and its inputs
     /// together if the lowerer starts to specialize those reads.
     pub(super) fn open(
         plan: &Plan<'_>,
@@ -83,6 +83,7 @@ impl Action {
                     plan.excluded,
                     &plan.sources,
                     &plan.namespaces,
+                    super::texts::key(&plan.texts),
                 ),
             )
             .map_err(|e| e.to_string())

@@ -3835,8 +3835,9 @@ The compiled body is open. It assumes nothing about the mapping, and it takes th
 
 ### The image route
 
-`image_program/texts.rs` compiles the literal texts of every module in the image and installs one table. A computed text has no
-body there yet. The solve does not read texts, so a text gets a body only if the registry rows answer each of its imports: a module that
+`image_program/texts.rs` compiles the texts of every module in the image and installs one table. A text is a literal at the call, or
+the evaluator's answer for a library function. `Solver::text_callers` gives the live calls that can run such a function, from the
+settled callee sets. The texts are in the reuse key of the image. The solve does not read texts, so a text gets a body only if the registry rows answer each of its imports: a module that
 only a text imports is a miss, not a false `ModuleNotFoundError`. The image report lists each miss as `text_misses`.
 
 ### What the solver must know

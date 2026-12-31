@@ -1,8 +1,8 @@
 //! The texts a program evaluates, by the call that evaluates them.
 //!
-//! This adapter feeds [`evaluated_texts`] from a settled demand solve and
+//! [`ProgramTexts`] feeds [`evaluated_texts`] from a settled demand solve and
 //! hands the texts back as sources of the next solve. The switch to
-//! demand-driven discovery deletes it (`docs/design/rust_compiler_pipeline.md`,
+//! demand-driven discovery deletes that type (`docs/design/rust_compiler_pipeline.md`,
 //! "Text that a call evaluates").
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -15,6 +15,7 @@ use super::transfer::SourceOrigin;
 use crate::PythonString;
 use crate::catalog_generated::canonical_import_identity;
 use crate::facts::result::Results;
+use crate::flow::solve::SourceId;
 use crate::tree::{Constant, Node, NodeId, SourceKey, Tree};
 use crate::value::Scalar;
 use molt_python_identity::PythonIdentity;
@@ -57,7 +58,7 @@ impl TextSite {
     }
 
     /// Why the build evaluates nothing for a call whose text is no literal.
-    fn unevaluated(&self, origin: SourceOrigin) -> Option<MissCause> {
+    pub fn unevaluated(&self, origin: SourceOrigin) -> Option<MissCause> {
         match (self.owner, origin) {
             (TextOwner::Function(_), SourceOrigin::PinnedLibrary) => None,
             (TextOwner::Function(_), SourceOrigin::Program) => Some(MissCause::ProgramFunction),
@@ -73,6 +74,14 @@ pub struct TextSource<'s> {
     pub identity: SourceIdentity<&'s str>,
     pub origin: SourceOrigin,
     pub source: &'s ProgramSource,
+}
+
+/// A live call that can run a function with an `eval` or `exec` call in it.
+/// Both nodes belong to the source that the search gave under the id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextCaller {
+    pub function: (SourceId, NodeId),
+    pub call: (SourceId, NodeId),
 }
 
 /// Every call that names the `eval` or `exec` builtin when the module starts.
@@ -410,7 +419,7 @@ impl ProgramTexts {
 }
 
 /// The argument values, or `None` for a call that unpacks a value.
-fn call_arguments(results: &mut Results, tree: &Tree, call: NodeId) -> Option<TextArguments> {
+pub fn call_arguments(results: &mut Results, tree: &Tree, call: NodeId) -> Option<TextArguments> {
     let Node::Call { args, keywords, .. } = tree.node(call) else {
         return None;
     };

@@ -3,6 +3,73 @@
 //! a frame can reach the caller from outside this argument binding.
 
 use super::*;
+use crate::closed_world::program_texts::TextCaller;
+
+impl Solver<'_> {
+    /// The live calls that can run a function with an `eval` or `exec` call in
+    /// it, in the order of the function and then of the call.
+    /// Ask a settled solve, before the seal. A possible callee is enough: an
+    /// open callee keeps the functions that seen code gave it.
+    pub fn text_callers(&self) -> Vec<TextCaller> {
+        let holders: IntMap<u32, (SourceId, NodeId)> = (0u32..)
+            .zip(&self.functions)
+            .filter_map(|(row, function)| {
+                let module = &self.modules[function.module as usize];
+                let &(ref source, id) = module.origin.as_ref()?;
+                let node = module.extent.functions[function.local as usize].node;
+                (source.text_sites().iter())
+                    .any(|site| site.function() == Some(node))
+                    .then_some((row, (id, node)))
+            })
+            .collect();
+        if holders.is_empty() {
+            return Vec::new();
+        }
+        let callees: Vec<(u32, (SourceId, NodeId))> = (0..self.kind.len() as u32)
+            .filter_map(|object| {
+                let function = match self.kind[object as usize] {
+                    Kind::Function => object,
+                    Kind::Bound => self.a[object as usize],
+                    _ => return None,
+                };
+                (function != NONE && self.kind[function as usize] == Kind::Function)
+                    .then(|| holders.get(&self.a[function as usize]))
+                    .flatten()
+                    .map(|&holder| (object, holder))
+            })
+            .collect();
+        let mut callers = Vec::new();
+        for module in &self.modules {
+            let Some(&(_, id)) = module.origin.as_ref() else {
+                continue;
+            };
+            let extent = &module.extent;
+            for (region, bounds) in extent.regions.windows(2).enumerate() {
+                if !self.live[module.region as usize + region] {
+                    continue;
+                }
+                for at in bounds[0]..bounds[1] {
+                    let Op::Call { callee, .. } = extent.ops[at as usize] else {
+                        continue;
+                    };
+                    let callee = self.root(module.value + callee);
+                    let call = (id, extent.op_nodes[at as usize]);
+                    callers.extend(
+                        (callees.iter())
+                            .filter(|&&(object, _)| self.sets.contains(callee, object))
+                            .map(|&(_, function)| TextCaller { function, call }),
+                    );
+                }
+            }
+        }
+        callers.sort_unstable_by_key(|row| {
+            let key = |(source, node): (SourceId, NodeId)| (source.0, node);
+            (key(row.function), key(row.call))
+        });
+        callers.dedup();
+        callers
+    }
+}
 
 pub(super) struct Binding {
     base: u32,
