@@ -74,6 +74,8 @@ pub struct CachedTirCustody {
     // Partitioning and module passes use the same authority.
     target_info: TargetInfo,
     pub environment: Arc<BackendEnvironment>,
+    /// The owner of the workers that the module and terminal phases map on.
+    thread_pools: Arc<CompileThreadPools>,
     target_contract: String,
     optimized_tir: BTreeMap<FunctionId, TirFunction>,
     /// The passes that changed any body here, on a miss or in the run that
@@ -101,6 +103,7 @@ impl CachedTirCustody {
         Self {
             target_info,
             environment,
+            thread_pools: Arc::default(),
             target_contract,
             optimized_tir: BTreeMap::new(),
             passes_fired: PassSet::default(),
@@ -721,6 +724,7 @@ where
         !options.tir_dump && !options.tir_stats && !environment.compilation_diagnostics_requested();
     let mut cached_tir_custody =
         CachedTirCustody::new(options.target_info, Arc::clone(&options.environment));
+    cached_tir_custody.thread_pools = Arc::clone(&options.thread_pools);
     let mut tir_cache = match &options.cache {
         TirCacheLocation::ProcessRoot => {
             CompilationCache::open_backend_namespace(environment, &options.product)
@@ -1246,7 +1250,8 @@ pub fn run_owned_module_pipeline_from_cached_tir<F: Borrow<FunctionIR>>(
         }
     }
     let mut module = TirModule::from_document(options.module_name, table, bodies);
-    match options.mode {
+    let pool = cached_tir.thread_pools.request_pool(environment);
+    pool.install(|| match options.mode {
         TirOwnedModulePipelineMode::ModulePhase => {
             let outcome = super::module_phase::run_module_pipeline(
                 environment,
@@ -1273,7 +1278,7 @@ pub fn run_owned_module_pipeline_from_cached_tir<F: Borrow<FunctionIR>>(
                 finalization_cache.as_mut(),
             );
         }
-    }
+    });
     for (id, function) in module.ids.into_iter().zip(module.functions) {
         rows[id.index()] = Some((false, function));
     }

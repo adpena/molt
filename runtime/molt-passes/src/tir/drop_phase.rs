@@ -44,7 +44,7 @@
 //! debug double-process guard (a function must not arrive already fully
 //! drop-inserted).
 
-use super::cache::CachedArtifact;
+use super::cache::{CachedArtifact, CompilationCache};
 use super::function::{TirFunction, TirModule};
 use super::passes::fast_path_expansion::{self, CalleeFacts, GuardedTargets};
 use super::passes::ip_summary::LocalFunctionSummary;
@@ -52,7 +52,10 @@ use super::target_info::TargetInfo;
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::content_digest::CompilationCacheKey;
 use molt_ir::{FunctionId, FunctionSet, FunctionTable, linkage_abi::FunctionSignatures};
+use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::RwLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 const FINAL_TIR_CACHE_MAGIC: &[u8] = b"MOLT:FINAL-TIR:v3\0";
@@ -192,7 +195,7 @@ impl FinalizationCalls {
 /// bodies are mutable. The target digest comes from the shared pipeline's
 /// exhaustive TargetInfo fingerprint, never a second target projection.
 pub struct FinalizationCache<'a> {
-    store: &'a mut super::cache::CompilationCache,
+    store: RwLock<&'a mut super::cache::CompilationCache>,
     key_prefix: CompilationCacheKey,
     // Names have frozen archive linkage. A module writer revokes only the
     // local digest, since the freshly encoded body can still qualify the hit.
@@ -200,7 +203,24 @@ pub struct FinalizationCache<'a> {
     archive_wire_budget: usize,
     archive_source_rows: usize,
     dump_rewritten_function: Option<String>,
+    /// The restored bytes that workers have claimed from the wire budget.
+    restored_claims: AtomicUsize,
     pins: ArchiveBodyPins,
+}
+
+/// What a worker leaves for the join in row order.
+struct FinishedBody {
+    changed: bool,
+    archived: Option<ArchiveTerminalBody>,
+}
+
+impl FinishedBody {
+    fn plain(changed: bool) -> Self {
+        Self {
+            changed,
+            archived: None,
+        }
+    }
 }
 
 /// Symbolic references and storage affinities consumed by application
@@ -479,7 +499,7 @@ impl<'a> FinalizationCache<'a> {
             .as_ref()
             .and_then(|_| environment.var(BackendEnv::MOLT_DUMP_REWRITTEN_FUNC).ok());
         Self {
-            store,
+            store: RwLock::new(store),
             key_prefix,
             archive_inputs: archive_inputs.map(|inputs| {
                 inputs
@@ -490,6 +510,7 @@ impl<'a> FinalizationCache<'a> {
             archive_wire_budget,
             archive_source_rows: 0,
             dump_rewritten_function,
+            restored_claims: AtomicUsize::new(0),
             pins: ArchiveBodyPins::default(),
         }
     }
@@ -563,8 +584,30 @@ impl<'a> FinalizationCache<'a> {
         key.finish_hex()
     }
 
+    /// Claim the wire budget for a restored body, so the join can keep each
+    /// one that a worker left undecoded.
+    fn claim_restored(&self, bytes: usize) -> bool {
+        self.restored_claims
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |claimed| {
+                claimed
+                    .checked_add(bytes)
+                    .filter(|claimed| *claimed <= self.archive_wire_budget)
+            })
+            .is_ok()
+    }
+
+    /// Keep the wire of a finished body. A published one that the budget
+    /// cannot hold still has its finalized CFG.
+    fn retain(&mut self, owner: FunctionId, body: ArchiveTerminalBody) {
+        if body.record.allocation_bytes()
+            <= self.pins.remaining(self.archive_wire_budget, body.origin)
+        {
+            self.pins.retain(owner, body, self.archive_wire_budget);
+        }
+    }
+
     fn finalize(
-        &mut self,
+        &self,
         environment: &BackendEnvironment,
         func: &mut TirFunction,
         owner: FunctionId,
@@ -572,7 +615,7 @@ impl<'a> FinalizationCache<'a> {
         symbol_ids: &molt_ir::deterministic_hash::HashMap<&str, FunctionId>,
         tti: &TargetInfo,
         calls: &FinalizationCalls,
-    ) -> bool {
+    ) -> FinishedBody {
         admit_terminal_drops(func);
         let key = self.key(owner, func, table, calls);
         let mut refused_archive_record = false;
@@ -583,7 +626,7 @@ impl<'a> FinalizationCache<'a> {
             && calls.has_observed_call_abis()
             && self.dump_rewritten_function.as_deref() != Some(func.name.as_str());
         let resolve = |symbol: &str| symbol_ids.get(symbol).copied();
-        if let Some(bytes) = self.store.get(&key) {
+        if let Some(bytes) = CompilationCache::get_shared(&self.store, &key) {
             let mut archived =
                 ArchiveTerminalBody::read(&bytes, TerminalWireOrigin::Restored, resolve);
             let restore = |body: &[u8]| {
@@ -607,13 +650,10 @@ impl<'a> FinalizationCache<'a> {
                 Some(restored)
             };
             if may_keep_wire
-                && bytes.allocation_bytes()
-                    <= self
-                        .pins
-                        .remaining(self.archive_wire_budget, TerminalWireOrigin::Restored)
                 && archived
                     .as_ref()
                     .is_some_and(|(_, body)| body.references_source_rows(self.archive_source_rows))
+                && self.claim_restored(bytes.allocation_bytes())
                 && let Some((changed, body)) = archived.take()
             {
                 #[cfg(debug_assertions)]
@@ -628,8 +668,10 @@ impl<'a> FinalizationCache<'a> {
                     debug_assert_eq!(callback_free_leaf(&verified), body.callback_free);
                     debug_assert_eq!(terminal_wire_digest(body.wire()), body.wire_digest());
                 }
-                self.pins.retain(owner, body, self.archive_wire_budget);
-                return changed;
+                return FinishedBody {
+                    changed,
+                    archived: Some(body),
+                };
             }
             let terminal = if let Some((changed, leaf)) = &archived {
                 Some((*changed, leaf.wire()))
@@ -643,7 +685,7 @@ impl<'a> FinalizationCache<'a> {
                 && let Some(restored) = restore(body)
             {
                 *func = restored;
-                return changed;
+                return FinishedBody::plain(changed);
             }
             refused_archive_record = bytes.starts_with(ARCHIVE_BODY_CACHE_MAGIC);
         }
@@ -651,7 +693,7 @@ impl<'a> FinalizationCache<'a> {
         if refused_archive_record {
             // A current projection can reject a previously valid provider
             // without owning the other request's record.
-            return changed;
+            return FinishedBody::plain(changed);
         }
         let bytes = if self.archive_inputs.is_some() && super::verify::verify_function(func).is_ok()
         {
@@ -671,20 +713,14 @@ impl<'a> FinalizationCache<'a> {
                 .unwrap_or_else(|error| panic!("final TIR output serialization: {error}"));
             bytes
         };
-        match self.store.put_owned(&key, bytes) {
-            Ok(Some(record))
-                if may_keep_wire
-                    && record.allocation_bytes()
-                        <= self
-                            .pins
-                            .remaining(self.archive_wire_budget, TerminalWireOrigin::Published) =>
-            {
-                if let Some((_, body)) =
+        let published = CompilationCache::exclusive(&self.store).put_owned(&key, bytes);
+        let mut archived = None;
+        match published {
+            Ok(Some(record)) if may_keep_wire => {
+                archived =
                     ArchiveTerminalBody::read(&record, TerminalWireOrigin::Published, resolve)
-                    && body.references_source_rows(self.archive_source_rows)
-                {
-                    self.pins.retain(owner, body, self.archive_wire_budget);
-                }
+                        .map(|(_, body)| body)
+                        .filter(|body| body.references_source_rows(self.archive_source_rows));
             }
             Ok(_) => {}
             Err(error) => match error {
@@ -702,7 +738,7 @@ impl<'a> FinalizationCache<'a> {
                 }
             },
         }
-        changed
+        FinishedBody { changed, archived }
     }
 }
 
@@ -1353,17 +1389,51 @@ pub fn finalize_document_drops<'a>(
     table: &molt_ir::FunctionTable,
     cache: Option<&mut FinalizationCache<'_>>,
 ) -> Vec<FunctionId> {
-    finalize_document_observed(
-        environment,
-        bodies,
-        tti,
-        linkage,
-        table,
-        cache,
-        |_, _, _| {},
-    )
+    finalize_document_observed(environment, bodies, tti, linkage, table, cache, None)
 }
 
+/// Sees one body at each boundary of its terminal phase. It is `&mut`, so an
+/// observed document finishes its bodies on one thread.
+pub(super) type TerminalObserver<'o> =
+    &'o mut dyn FnMut(FunctionId, TerminalBoundary, &TirFunction);
+
+/// A body in the terminal phase, with the callees that its answer depends on.
+struct TerminalRow<'a> {
+    index: usize,
+    id: FunctionId,
+    func: &'a mut TirFunction,
+    direct: BTreeSet<FunctionId>,
+    guarded: BTreeSet<FunctionId>,
+    caller: bool,
+    changed: bool,
+}
+
+impl<'a> TerminalRow<'a> {
+    fn new(index: usize, id: FunctionId, func: &'a mut TirFunction) -> Self {
+        let mut direct = BTreeSet::new();
+        let mut guarded = BTreeSet::new();
+        for op in func.blocks().flat_map(|block| &block.ops) {
+            if let Some(target) = super::call_targets::direct_callee(op) {
+                direct.insert(target);
+            } else if let Some(target) = fast_path_expansion::guarded_target(op) {
+                guarded.insert(target);
+            }
+        }
+        Self {
+            index,
+            id,
+            func,
+            caller: !direct.is_empty() || !guarded.is_empty(),
+            direct,
+            guarded,
+            changed: false,
+        }
+    }
+}
+
+/// Two parallel maps with one join between them. A body reads no other body.
+/// A caller reads only which callees are leaves, and each leaf has no calls,
+/// so the first map settles every leaf before the second one starts.
 pub(super) fn finalize_document_observed<'a>(
     environment: &BackendEnvironment,
     bodies: impl Iterator<Item = (molt_ir::FunctionId, &'a mut TirFunction)>,
@@ -1371,7 +1441,7 @@ pub(super) fn finalize_document_observed<'a>(
     linkage: Option<&molt_ir::linkage_abi::FunctionSignatures>,
     table: &molt_ir::FunctionTable,
     mut cache: Option<&mut FinalizationCache<'_>>,
-    mut observe: impl FnMut(FunctionId, TerminalBoundary, &TirFunction),
+    mut observe: Option<TerminalObserver<'_>>,
 ) -> Vec<FunctionId> {
     // A wire-decode projection, built once after module clones have their rows.
     // It carries no analysis facts and lives only through this document phase.
@@ -1381,88 +1451,93 @@ pub(super) fn finalize_document_observed<'a>(
             .map(|id| (table.symbol(id), id))
             .collect::<molt_ir::deterministic_hash::HashMap<_, _>>()
     });
-    let mut targets = FunctionSet::default();
-    let mut bodies: Vec<_> = bodies
-        .map(|(id, f)| {
-            let mut direct = BTreeSet::new();
-            let mut guarded = BTreeSet::new();
-            for op in f.blocks().flat_map(|block| &block.ops) {
-                if let Some(target) = super::call_targets::direct_callee(op) {
-                    direct.insert(target);
-                    targets.insert(target);
-                } else if let Some(target) = fast_path_expansion::guarded_target(op) {
-                    guarded.insert(target);
-                    targets.insert(target);
-                }
-            }
-            let caller = !direct.is_empty() || !guarded.is_empty();
-            (id, f, caller, false, direct, guarded)
-        })
-        .collect();
+    let bodies: Vec<_> = bodies.enumerate().collect();
     let total = bodies.len();
+    let mut rows: Vec<_> = bodies
+        .into_par_iter()
+        .map(|(index, (id, func))| TerminalRow::new(index, id, func))
+        .collect();
+    let mut targets = FunctionSet::default();
+    for &target in rows
+        .iter()
+        .flat_map(|row| row.direct.iter().chain(&row.guarded))
+    {
+        targets.insert(target);
+    }
     let mut leaves = FunctionSet::default();
     let audit_start = Instant::now();
     for callers in [false, true] {
-        for (index, (id, func, caller, changed, direct, guarded)) in bodies.iter_mut().enumerate() {
-            if *caller != callers {
-                continue;
-            }
-            emit_drop_function_audit(
-                environment,
-                "before-function",
-                func,
-                Some(index),
-                Some(total),
-                None,
-                Some(audit_start.elapsed().as_millis()),
-            );
+        let mut group: Vec<_> = rows
+            .iter_mut()
+            .filter(|row| row.caller == callers)
+            .collect();
+        let finish = |row: &mut TerminalRow<'_>, observe: Option<TerminalObserver<'_>>| {
+            let audit = |stage, func: &TirFunction, changed| {
+                emit_drop_function_audit(
+                    environment,
+                    stage,
+                    func,
+                    Some(row.index),
+                    Some(total),
+                    changed,
+                    Some(audit_start.elapsed().as_millis()),
+                )
+            };
+            audit("before-function", row.func, None);
             let calls = FinalizationCalls::new(
-                &func.name,
-                std::mem::take(direct),
-                std::mem::take(guarded),
+                &row.func.name,
+                std::mem::take(&mut row.direct),
+                std::mem::take(&mut row.guarded),
                 linkage,
                 &leaves,
             );
-            *changed = match cache.as_deref_mut() {
-                Some(cache) => cache.finalize(
+            let finished = match (cache.as_deref(), &symbol_ids) {
+                (Some(cache), Some(symbol_ids)) => cache.finalize(
                     environment,
-                    func,
-                    *id,
+                    row.func,
+                    row.id,
                     table,
-                    symbol_ids
-                        .as_ref()
-                        .expect("cache has its decode projection"),
+                    symbol_ids,
                     tti,
                     &calls,
                 ),
-                None => calls.finalize(environment, func, *id, tti, |phase, f| {
-                    observe(*id, phase, f)
+                _ => FinishedBody::plain(match observe {
+                    Some(observe) => {
+                        calls.finalize(environment, row.func, row.id, tti, |phase, f| {
+                            observe(row.id, phase, f)
+                        })
+                    }
+                    None => calls.finalize(environment, row.func, row.id, tti, |_, _| {}),
                 }),
             };
-            if !*caller
-                && targets.contains(*id)
-                && cache
-                    .as_deref()
-                    .and_then(|cache| cache.pins.bodies.get(id))
-                    .map_or_else(|| callback_free_leaf(func), |leaf| leaf.callback_free)
-            {
-                leaves.insert(*id);
+            audit("after-function", row.func, Some(finished.changed));
+            finished
+        };
+        let finished: Vec<_> = match observe.as_deref_mut() {
+            Some(observe) => group
+                .iter_mut()
+                .map(|row| finish(row, Some(&mut *observe)))
+                .collect(),
+            None => group.par_iter_mut().map(|row| finish(row, None)).collect(),
+        };
+        for (row, FinishedBody { changed, archived }) in group.into_iter().zip(finished) {
+            row.changed = changed;
+            let leaf = !callers
+                && targets.contains(row.id)
+                && archived
+                    .as_ref()
+                    .map_or_else(|| callback_free_leaf(row.func), |body| body.callback_free);
+            if leaf {
+                leaves.insert(row.id);
             }
-            emit_drop_function_audit(
-                environment,
-                "after-function",
-                func,
-                Some(index),
-                Some(total),
-                Some(*changed),
-                Some(audit_start.elapsed().as_millis()),
-            );
+            if let (Some(cache), Some(body)) = (cache.as_deref_mut(), archived) {
+                cache.retain(row.id, body);
+            }
         }
     }
-    bodies
-        .into_iter()
-        .filter(|row| row.3)
-        .map(|(id, ..)| id)
+    rows.into_iter()
+        .filter(|row| row.changed)
+        .map(|row| row.id)
         .collect()
 }
 
@@ -1587,18 +1662,20 @@ mod tests {
                     .iter()
                     .any(|operation| operation.kind == OpKind::StringSplitFieldSpan);
                 assert_eq!(uses_bounds, !disabled);
-                let mut cache =
+                let cache =
                     FinalizationCache::new(&environment, &mut store, "split-field-test-target");
                 assert_eq!(
-                    cache.finalize(
-                        &environment,
-                        &mut memoized,
-                        FunctionId(0),
-                        &table,
-                        &symbol_ids,
-                        &target,
-                        &FinalizationCalls::default()
-                    ),
+                    cache
+                        .finalize(
+                            &environment,
+                            &mut memoized,
+                            FunctionId(0),
+                            &table,
+                            &symbol_ids,
+                            &target,
+                            &FinalizationCalls::default()
+                        )
+                        .changed,
                     expected_change,
                 );
                 let bytes = |body: &TirFunction| {
@@ -1629,7 +1706,7 @@ mod tests {
         ));
         let mut store =
             super::super::cache::CompilationCache::open(&Default::default(), root.clone());
-        let mut cache = FinalizationCache::new(&Default::default(), &mut store, "test-target");
+        let cache = FinalizationCache::new(&Default::default(), &mut store, "test-target");
         let target = TargetInfo::native_release_fast();
         let table = molt_ir::FunctionTable::from_rows([("callee", Extern), ("caller", Body)]);
         let symbol_ids = table.ids().map(|id| (table.symbol(id), id)).collect();
@@ -1668,15 +1745,17 @@ mod tests {
         let mut seeded = source.clone();
         let calls = guarded_calls_for_test(&source, &signatures);
         assert_eq!(
-            cache.finalize(
-                &Default::default(),
-                &mut seeded,
-                FunctionId(1),
-                &table,
-                &symbol_ids,
-                &target,
-                &calls,
-            ),
+            cache
+                .finalize(
+                    &Default::default(),
+                    &mut seeded,
+                    FunctionId(1),
+                    &table,
+                    &symbol_ids,
+                    &target,
+                    &calls,
+                )
+                .changed,
             effect
         );
         let canonical = |body: &TirFunction, table: &molt_ir::FunctionTable| {
@@ -1689,21 +1768,32 @@ mod tests {
         let moved_signatures = vec![signatures[1], signatures[0]];
         let mut rebound = source.clone();
         rebound.block_mut(rebound.entry_block).ops[0].callee = Some(molt_ir::FunctionId(1));
-        let hits = cache.store.stats().telemetry.memory_hits;
+        let hits = CompilationCache::exclusive(&cache.store)
+            .stats()
+            .telemetry
+            .memory_hits;
         let calls = guarded_calls_for_test(&rebound, &moved_signatures);
         assert_eq!(
-            cache.finalize(
-                &Default::default(),
-                &mut rebound,
-                FunctionId(0),
-                &moved,
-                &moved_ids,
-                &target,
-                &calls,
-            ),
+            cache
+                .finalize(
+                    &Default::default(),
+                    &mut rebound,
+                    FunctionId(0),
+                    &moved,
+                    &moved_ids,
+                    &target,
+                    &calls,
+                )
+                .changed,
             effect
         );
-        assert_eq!(cache.store.stats().telemetry.memory_hits, hits + 1);
+        assert_eq!(
+            CompilationCache::exclusive(&cache.store)
+                .stats()
+                .telemetry
+                .memory_hits,
+            hits + 1
+        );
         assert_eq!(canonical(&rebound, &moved), canonical(&fresh, &table));
 
         for callee in [signature(1, true), signature(2, false)] {

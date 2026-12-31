@@ -25,13 +25,13 @@
 //! the cache is advisory, and verification turns any crash residue into a
 //! miss. Opening a cache performs no I/O.
 
-use std::borrow::Cow;
+use std::borrow::{Borrow, BorrowMut, Cow};
 use std::ffi::OsStr;
 use std::fs::{File, Metadata};
 use std::io::{self, Read, Write};
 use std::ops::{Deref, Range};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock, RwLockWriteGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
@@ -554,23 +554,65 @@ impl CompilationCache {
 
     /// Return the verified payload cached under `content_hash`, if any.
     pub fn get(&mut self, content_hash: &str) -> Option<CachedArtifact> {
+        if let Some(answer) = self.get_resident(content_hash) {
+            return answer;
+        }
+        let lookup = self.read_artifact(content_hash);
+        self.admit_read(content_hash, lookup)
+    }
+
+    /// [`Self::get`] for bodies on several threads. The file read and its
+    /// checksum hold no exclusive access.
+    pub fn get_shared<S: BorrowMut<Self>>(
+        store: &RwLock<S>,
+        content_hash: &str,
+    ) -> Option<CachedArtifact> {
+        let resident =
+            BorrowMut::<Self>::borrow_mut(&mut *Self::exclusive(store)).get_resident(content_hash);
+        if let Some(answer) = resident {
+            return answer;
+        }
+        let lookup = {
+            let store = store.read().unwrap_or_else(PoisonError::into_inner);
+            Borrow::<Self>::borrow(&*store).read_artifact(content_hash)
+        };
+        BorrowMut::<Self>::borrow_mut(&mut *Self::exclusive(store)).admit_read(content_hash, lookup)
+    }
+
+    pub fn exclusive<S: BorrowMut<Self>>(store: &RwLock<S>) -> RwLockWriteGuard<'_, S> {
+        store.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The answer that needs no file read, or `None` when the file decides.
+    fn get_resident(&mut self, content_hash: &str) -> Option<Option<CachedArtifact>> {
         if !is_canonical_cache_hash(content_hash) || self.activate_managed(false).is_err() {
             self.telemetry.misses = self.telemetry.misses.saturating_add(1);
-            return None;
+            return Some(None);
         }
         // Published resident hits allocate nothing.
         match self.probe_resident(content_hash) {
             ResidentLookup::Hit(bytes) => {
                 self.telemetry.memory_hits = self.telemetry.memory_hits.saturating_add(1);
-                return Some(bytes);
+                Some(Some(bytes))
             }
             ResidentLookup::Fenced => {
                 self.telemetry.misses = self.telemetry.misses.saturating_add(1);
-                return None;
+                Some(None)
             }
-            ResidentLookup::Vacant => {}
+            ResidentLookup::Vacant => None,
         }
-        match self.probe_disk(content_hash, |payload| CachedArtifact(Arc::new(payload))) {
+    }
+
+    fn read_artifact(&self, content_hash: &str) -> DiskLookup<CachedArtifact> {
+        self.probe_disk(content_hash, |payload| CachedArtifact(Arc::new(payload)))
+    }
+
+    fn admit_read(
+        &mut self,
+        content_hash: &str,
+        lookup: DiskLookup<CachedArtifact>,
+    ) -> Option<CachedArtifact> {
+        match lookup {
             DiskLookup::Hit(bytes) => {
                 self.store_memory_data(content_hash, bytes.clone(), ResidentBacking::Published);
                 self.telemetry.disk_hits = self.telemetry.disk_hits.saturating_add(1);

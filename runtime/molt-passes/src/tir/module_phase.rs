@@ -212,7 +212,7 @@ pub fn run_module_pipeline(
     cell_registry: Option<&mut molt_ir::ModuleRegistryIR>,
     finalization_cache: Option<&mut super::drop_phase::FinalizationCache<'_>>,
 ) -> ModulePhaseOutcome {
-    run_module_observed(
+    run_module_steps(
         ModuleInputs {
             environment,
             tti,
@@ -223,6 +223,7 @@ pub fn run_module_pipeline(
         cell_registry,
         finalization_cache,
         |_| {},
+        false,
     )
 }
 
@@ -281,12 +282,33 @@ pub enum ModuleStep<'a> {
     ),
 }
 
+#[cfg(any(test, feature = "reference"))]
 pub(super) fn run_module_observed(
+    inputs: ModuleInputs<'_>,
+    module: &mut TirModule,
+    cell_registry: Option<&mut molt_ir::ModuleRegistryIR>,
+    finalization_cache: Option<&mut super::drop_phase::FinalizationCache<'_>>,
+    observe: impl FnMut(ModuleStep<'_>),
+) -> ModulePhaseOutcome {
+    run_module_steps(
+        inputs,
+        module,
+        cell_registry,
+        finalization_cache,
+        observe,
+        true,
+    )
+}
+
+/// `observed` says that `observe` reads the terminal steps. Without a reader
+/// the terminal phase finishes its bodies in parallel.
+fn run_module_steps(
     inputs: ModuleInputs<'_>,
     module: &mut TirModule,
     mut cell_registry: Option<&mut molt_ir::ModuleRegistryIR>,
     mut finalization_cache: Option<&mut super::drop_phase::FinalizationCache<'_>>,
     mut observe: impl FnMut(ModuleStep<'_>),
+    observed: bool,
 ) -> ModulePhaseOutcome {
     let ModuleInputs {
         environment,
@@ -659,6 +681,9 @@ pub(super) fn run_module_observed(
     if let Some(cache) = finalization_cache.as_deref_mut() {
         cache.record_preterminal_writes(changed_functions.iter().copied());
     }
+    let mut terminal = |id, phase, body: &TirFunction| {
+        observe(ModuleStep::Terminal(id, phase, body));
+    };
     let drop_changed = super::drop_phase::finalize_document_observed(
         environment,
         module.ids.iter().copied().zip(module.functions.iter_mut()),
@@ -666,7 +691,7 @@ pub(super) fn run_module_observed(
         linkage,
         &module.table,
         finalization_cache,
-        |id, phase, body| observe(ModuleStep::Terminal(id, phase, body)),
+        observed.then_some(&mut terminal),
     );
     observe(ModuleStep::Module(ModuleBoundary::FinalizeDrops, module));
     emit_module_stage_audit(
