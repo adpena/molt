@@ -147,7 +147,19 @@ class GateDeadline(DriverError):
 
 
 class _SharedBatchHeld(Exception):
-    """Another job holds a part of the host that a shared batch needs."""
+    """The admission gave a shared batch no lease on its first attempt.
+
+    Another job holds a part of the host, is ahead in the queue, or held the
+    class lock for that instant. ``serial`` is what runs instead.
+    """
+
+    def __init__(
+        self,
+        holder: str,
+        serial: list[tuple[list[tuple[int, SelectedGate]], Demand | None]],
+    ) -> None:
+        super().__init__(holder)
+        self.serial = serial
 
 
 class GateAdmissionDeadline(DriverError):
@@ -473,6 +485,18 @@ def gate_logs(gate: SelectedGate, stdout: Path) -> dict[str, Path]:
     if gate.differential:
         logs["results.jsonl"] = stdout.with_suffix(".jsonl")
     return logs
+
+
+def programs_compared(gate: SelectedGate, stdout: Path) -> int | None:
+    """How many programs of ``gate`` ran, or None without its whole result log."""
+    from tools.compat import diff_results
+
+    try:
+        rows = diff_results.load_rows(gate_logs(gate, stdout)["results.jsonl"])
+        ended = diff_results.outcomes(rows).values()
+    except ValueError:
+        return None
+    return sum(outcome.status != "skipped" for outcome in ended)
 
 
 def programs_passed_at_one_job(gate: SelectedGate, stdout: Path) -> dict[str, str]:
@@ -2379,7 +2403,21 @@ def _run_heavy_batches(
 
         def on_wait(holder: str) -> None:
             if shared:
-                raise _SharedBatchHeld(holder)
+                serial = list(
+                    _heavy_gate_batches(
+                        [entry for entry in heavy if entry in batch],
+                        runtime,
+                        host_limit,
+                    )
+                )
+                # Queue again before this ticket goes, so no later arrival
+                # comes first in between.
+                if place is not None:
+                    try:
+                        place.reserve(serial[0][1])
+                    except OSError as exc:
+                        raise GateHandoverFailed(exc, runtime.passed, failures) from exc
+                raise _SharedBatchHeld(holder, serial)
             runtime.report_phase(TryPhase.WAITING, holder)
 
         runtime.report_phase(TryPhase.WAITING, "the host's gate lease")
@@ -2414,11 +2452,8 @@ def _run_heavy_batches(
                 # The admission itself refused, so no other job can come
                 # between a check and the lease. The place keeps its arrival.
                 runtime.say(f"    host-work: no shared batch beside {held}")
-                serial = _heavy_gate_batches(
-                    [entry for entry in heavy if entry in batch], runtime, host_limit
-                )
                 pending.extendleft(
-                    reversed([(gates, alone, None) for gates, alone in serial])
+                    reversed([(gates, alone, None) for gates, alone in held.serial])
                 )
                 continue
             runtime.report_phase(TryPhase.RUNNING, "")
@@ -3830,8 +3865,6 @@ def _run_executor_block(
                 record["differential_jobs"] = int(
                     environment.environment["MOLT_DIFF_MAX_JOBS"]
                 )
-            if command.gate.changed_differential:
-                record["compared_programs"] = len(command.gate.differential_programs)
             if (
                 cargo_jobs is not None
                 and command.gate.cargo_target_access is not CargoTargetAccess.NONE
@@ -3934,6 +3967,10 @@ def _run_executor_block(
             record["peak_rss_bytes"] = outcome.peak_rss_bytes
             if outcome.build_growth_bytes is not None:
                 record["build_growth_bytes"] = outcome.build_growth_bytes
+            if command.gate.changed_differential and streams is not None:
+                record["compared_programs"] = programs_compared(
+                    command.gate, streams[0]
+                )
             record["returncode"] = outcome.returncode
             record["dropped_output_bytes"] = outcome.guard_result.dropped_output_bytes
             launched = False

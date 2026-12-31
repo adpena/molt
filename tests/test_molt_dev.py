@@ -7330,6 +7330,7 @@ def test_a_red_comparison_keeps_the_results_of_the_gates_beside_it(
     from molt import host_capacity
     from tools import molt_dev_gates
     from tools.compat import admitted_clock
+    from tools.compat.diff_results import RESULTS_ENV
     from tools.molt_dev_policy import changed_differential_gate
 
     shares: dict[str, str | None] = {}
@@ -7348,6 +7349,18 @@ def test_a_red_comparison_keeps_the_results_of_the_gates_beside_it(
         shares["comparison" if red else "session"] = env.get(
             host_capacity.SHARED_JOBS_ENV
         )
+        if red:
+            rows = [
+                {"record_type": "test", "file": name, "resolved_status": status}
+                for name, status in (
+                    ("a.py", "fail"),
+                    ("b.py", "pass"),
+                    ("c.py", "skip"),
+                )
+            ]
+            Path(env[RESULTS_ENV]).write_text(
+                "".join(f"{json.dumps(row)}\n" for row in rows), encoding="utf-8"
+            )
         return _gate_outcome(int(red), "", "")
 
     compared = changed_differential_gate(
@@ -7383,7 +7396,8 @@ def test_a_red_comparison_keeps_the_results_of_the_gates_beside_it(
     receipt = json.loads((tmp_path / "receipt.heavy.json").read_text(encoding="utf-8"))
     red, green = receipt["commands"]
     assert (red["status"], green["status"]) == ("failure", "success")
-    assert (red["differential_jobs"], red["compared_programs"]) == (3, 9)
+    # A skipped program costs nothing.
+    assert (red["differential_jobs"], red["compared_programs"]) == (3, 2)
     assert shares == {"comparison": "2", "session": None}
 
 
