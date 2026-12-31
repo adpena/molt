@@ -18,7 +18,7 @@ mod semantics;
 #[cfg(feature = "reference")]
 pub use semantics::reference::{
     Completion, Effect, ExecutionHost, Program, ProgramStage, ProgramView, ReplayInputs,
-    ReplayScope, ReplaySubject, check_arithmetic, check_scalar_result, check_translation,
+    ReplayPhase, ReplayScope, ReplaySubject, check_arithmetic, check_scalar_result, check_translation,
     execute_terminal, execute_with, replay_document,
 };
 #[cfg(feature = "reference")]

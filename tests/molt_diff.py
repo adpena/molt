@@ -3620,6 +3620,14 @@ class _InterruptedReplay(RuntimeError):
 class _ReplayDeadline(_InterruptedReplay):
     """One program used its time. The next one gets a new stream."""
 
+    def __init__(self, seconds: float, reached: dict[str, Any] | None) -> None:
+        self.effort: compat_backends.TirEffort | None = None
+        phase = "before the first phase"
+        if reached is not None:
+            self.effort = {**reached["effort"], "running": reached["running"]}
+            phase = f"in the phase {reached['running']}"
+        super().__init__(f"the TIR judge did not answer in {seconds:.0f} s, {phase}")
+
 
 @contextlib.contextmanager
 def tir_products(
@@ -3760,23 +3768,37 @@ def _judge_stream(products: TirProducts) -> Generator[_Exchange, None, None]:
                     nonlocal row
                     if cancelled.is_set():
                         raise _InterruptedReplay("TIR stream already closed")
-                    try:
-                        if timeout is not None and timeout <= 0:
+                    started = time.monotonic()
+                    reached: dict[str, Any] | None = None
+
+                    def limit() -> None:
+                        # The replay has one deadline, not one for each line.
+                        if timeout is None:
+                            return channel.settimeout(None)
+                        left = timeout - (time.monotonic() - started)
+                        if left <= 0:
                             raise TimeoutError("no time left")
-                        channel.settimeout(timeout)
+                        channel.settimeout(left)
+
+                    try:
+                        limit()
                         channel.sendall(request)
-                        reply = replies.readline()
-                        if not reply:
-                            raise EOFError("TIR judge closed before replying")
-                        report = json.loads(reply)
-                        if (
-                            not isinstance(report, dict)
-                            or type(report.get("row")) is not int
-                            or report["row"] != row
-                        ):
-                            raise ValueError("unmatched TIR observation")
-                        row += 1
-                        return report
+                        while True:
+                            limit()
+                            reply = replies.readline()
+                            if not reply:
+                                raise EOFError("TIR judge closed before replying")
+                            report = json.loads(reply)
+                            if (
+                                not isinstance(report, dict)
+                                or type(report.get("row")) is not int
+                                or report["row"] != row
+                            ):
+                                raise ValueError("unmatched TIR observation")
+                            if "running" not in report:
+                                row += 1
+                                return report
+                            reached = report
                     except (EOFError, OSError, ValueError) as exc:
                         if not isinstance(exc, EOFError):
                             cancelled.set()
@@ -3793,7 +3815,7 @@ def _judge_stream(products: TirProducts) -> Generator[_Exchange, None, None]:
                             ) from exc
                         if isinstance(exc, TimeoutError):
                             raise _ReplayDeadline(
-                                f"the TIR judge did not answer in {timeout:.0f} s"
+                                time.monotonic() - started, reached
                             ) from exc
                         raise _InterruptedReplay(
                             f"TIR stream stopped at row {row} ({type(exc).__name__}, "
@@ -3877,7 +3899,10 @@ def _replay_tir(
             context.budget.limit(context.budget.policy.phase(backend, "first_run")),
         )
     except _ReplayDeadline as exc:
-        return compat_backends.TirObservation(0, (), None, str(exc), limited=True)
+        effort = () if exc.effort is None else ((backend, exc.effort),)
+        return compat_backends.TirObservation(
+            0, (), None, str(exc), limited=True, effort=effort
+        )
     except _InterruptedReplay as exc:
         return refuse(str(exc))
     try:
@@ -3944,6 +3969,7 @@ def _replay_tir(
             unchecked,
             routes,
             fingerprints,
+            effort=((backend, cast(compat_backends.TirEffort, payload["effort"])),),
         )
     except (ValueError, TypeError, KeyError) as error:
         return refuse(f"invalid interpreter observation: {error}")

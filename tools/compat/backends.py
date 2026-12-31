@@ -52,7 +52,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tools.memory_guard_core import harness_outcomes
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Callable, Literal, Protocol, TypedDict
+from typing import TYPE_CHECKING, Callable, Literal, NotRequired, Protocol, TypedDict
 
 if TYPE_CHECKING:
     import ctypes
@@ -149,6 +149,17 @@ class TirRoute(StrEnum):
     AGREED = "agreed"
 
 
+class TirEffort(TypedDict):
+    """What one replay cost, as the judge reports it. The judge owns the names
+    of the phases (`ReplayPhase`)."""
+
+    seconds: dict[str, float]
+    functions: int
+    steps: int
+    # The phase that the deadline stopped. A complete replay has none.
+    running: NotRequired[str]
+
+
 class TirRow(TypedDict):
     routes: dict[str, TirRoute]
     fingerprints: dict[str, str]
@@ -160,6 +171,7 @@ class TirRow(TypedDict):
     observations: int
     opcodes: tuple[str, ...]
     error: str | None
+    effort: dict[str, TirEffort]
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,6 +190,7 @@ class TirObservation:
     fingerprints: tuple[tuple[str, str], ...] = ()
     # The compiler rejects the source, so no program exists to execute.
     rejected: bool = False
+    effort: tuple[tuple[str, TirEffort], ...] = ()
 
     @property
     def outcome(self) -> TirOutcome:
@@ -203,6 +216,7 @@ class TirObservation:
             "observations": self.observations,
             "opcodes": self.opcodes,
             "error": self.error,
+            "effort": dict(self.effort),
         }
 
     @classmethod
@@ -214,6 +228,7 @@ class TirObservation:
     ) -> TirObservation:
         """Name the earliest observed difference independently on each route."""
         fingerprints: dict[str, str] = {}
+        effort: dict[str, TirEffort] = {}
         routes: dict[str, TirRoute] = dict.fromkeys(targets, TirRoute.UNRESOLVED)
         stages: list[str] = []
         reasons: list[str] = []
@@ -253,6 +268,7 @@ class TirObservation:
             ):
                 routes.update(trace.routes)
             fingerprints.update(trace.fingerprints)
+            effort.update(trace.effort)
             limited |= trace.limited
             checks += trace.checks
             unchecked += trace.unchecked
@@ -281,6 +297,7 @@ class TirObservation:
             unchecked,
             tuple(routes.items()),
             tuple(fingerprints.items()),
+            effort=tuple(effort.items()),
         )
 
     @classmethod

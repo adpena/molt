@@ -369,6 +369,8 @@ fn numeric_fault(code: OpCode, args: &[Value]) -> Option<NumericFault> {
 pub struct Program<'a> {
     entry: FunctionId,
     bodies: Vec<Option<ProgramRow<'a>>>,
+    /// Nanoseconds in the verifier, over all threads.
+    verifying: std::sync::atomic::AtomicU64,
 }
 
 // A function constructor reads the signature without entering the body.
@@ -421,6 +423,7 @@ impl<'a> Program<'a> {
         }
         Ok(Self {
             entry: view.entry,
+            verifying: Default::default(),
             bodies: bodies
                 .into_iter()
                 .map(|body| {
@@ -451,7 +454,14 @@ impl<'a> Program<'a> {
     fn enter(&self, id: FunctionId) -> Result<&'a TirFunction, String> {
         let row = self.row(id)?;
         row.verified
-            .get_or_init(|| verify(row.body).map_err(|e| format!("function {id:?}: {e}")))
+            .get_or_init(|| {
+                let started = std::time::Instant::now();
+                let verdict = verify(row.body).map_err(|e| format!("function {id:?}: {e}"));
+                let spent = started.elapsed().as_nanos() as u64;
+                self.verifying
+                    .fetch_add(spent, std::sync::atomic::Ordering::Relaxed);
+                verdict
+            })
             .as_ref()
             .map_err(Clone::clone)?;
         Ok(row.body)
@@ -459,6 +469,10 @@ impl<'a> Program<'a> {
 
     pub fn entry(&self) -> FunctionId {
         self.entry
+    }
+
+    pub fn verify_time(&self) -> std::time::Duration {
+        std::time::Duration::from_nanos(self.verifying.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     /// Reentrant callbacks borrow this same row index, validation cache
@@ -1030,6 +1044,23 @@ pub enum ReplayScope {
     Passes,
 }
 
+/// What a replay spends its time on.
+#[cfg(feature = "reference")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplayPhase {
+    /// Read the rows and prepare each body for the lift.
+    Read,
+    /// Lift each function and run its own passes.
+    Optimize,
+    /// The passes over the whole program.
+    Module,
+    /// Run the program and compare what it did. It contains no [`Self::Verify`].
+    Execute,
+    /// Verify each body when the program first enters it.
+    Verify,
+}
+
 /// Observe the entry of a complete backend input. The caller supplies the
 /// independent oracle and creates a fresh host per observation. Stop at
 /// the first difference or refusal, never attribute through a missing step.
@@ -1038,6 +1069,7 @@ pub fn replay_document(
     document: molt_ir::BackendIrDocument,
     target: &TargetInfo,
     scope: ReplayScope,
+    enter: impl Fn(ReplayPhase),
     mut compare: impl FnMut(
         ProgramStage,
         ProgramView<'_>,
@@ -1050,6 +1082,7 @@ pub fn replay_document(
     use crate::tir::type_refine::refine_types;
     use molt_ir::backend_environment::BackendEnvironment;
     let environment = BackendEnvironment::default();
+    enter(ReplayPhase::Optimize);
     let mut registry = document.module_registry;
     let declarations = document.ir.functions;
     let signatures = molt_ir::linkage_abi::document_signatures(&declarations);
@@ -1183,6 +1216,7 @@ pub fn replay_document(
             module.table
         }
     };
+    enter(ReplayPhase::Module);
     bind_captured_calls(&environment, &mut rows);
     let mut module = TirModule::from_document(
         molt_ir::PROGRAM_ENTRY_SYMBOL,

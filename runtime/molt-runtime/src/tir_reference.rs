@@ -3455,6 +3455,60 @@ fn replay_requires_the_declared_format_and_all_bodies() {
     assert_eq!(rows.ir.functions[0].name, molt_ir::PROGRAM_ENTRY_SYMBOL);
 }
 
+/// The time of one replay by phase. A caller that stops this process gets no
+/// report, so the channel also gets a line when a phase begins.
+#[cfg(unix)]
+struct Effort {
+    row: usize,
+    channel: std::os::unix::net::UnixStream,
+    now: molt_passes::tir::ReplayPhase,
+    since: std::time::Instant,
+    seconds: std::collections::BTreeMap<molt_passes::tir::ReplayPhase, f64>,
+    functions: usize,
+    steps: usize,
+}
+
+#[cfg(unix)]
+impl Effort {
+    /// End the present phase and return it, so that a nested one can go back.
+    fn enter(&mut self, phase: molt_passes::tir::ReplayPhase) -> molt_passes::tir::ReplayPhase {
+        use std::io::Write;
+        let first = !self.seconds.contains_key(&phase);
+        let now = std::time::Instant::now();
+        let spent = now.duration_since(std::mem::replace(&mut self.since, now));
+        *self.seconds.entry(self.now).or_default() += spent.as_secs_f64();
+        let before = std::mem::replace(&mut self.now, phase);
+        if first {
+            self.seconds.entry(phase).or_default();
+            let line = serde_json::json!({
+                "row": self.row, "running": phase, "effort": self.report(),
+            });
+            // The report fails on the same channel if its reader has gone.
+            let _ = writeln!(self.channel, "{line}");
+        }
+        before
+    }
+
+    /// The verifier runs inside the execution, which gives up that time.
+    fn executed(&mut self, verified: std::time::Duration, steps: usize) {
+        use molt_passes::tir::ReplayPhase::{Execute, Verify};
+        *self.seconds.entry(Execute).or_default() -= verified.as_secs_f64();
+        *self.seconds.entry(Verify).or_default() += verified.as_secs_f64();
+        self.steps += steps;
+    }
+
+    fn end(&mut self) -> serde_json::Value {
+        self.enter(self.now);
+        self.report()
+    }
+
+    fn report(&self) -> serde_json::Value {
+        serde_json::json!({
+            "seconds": self.seconds, "functions": self.functions, "steps": self.steps,
+        })
+    }
+}
+
 // HF-204 (95ef454b96). A correct pre-pass pair of lengths cannot rule out
 // an iterator bound cached across a writer. Only the guest's complete trace
 // through the transforming pass distinguishes those cases. The differential
@@ -3464,7 +3518,7 @@ fn replay_requires_the_declared_format_and_all_bodies() {
 #[test]
 #[ignore = "tests/molt_diff supplies the backend input and owns both output streams"]
 fn guest_output_survives_optimization() -> Result<(), String> {
-    use molt_passes::tir::{ReplaySubject, TargetInfo, replay_document};
+    use molt_passes::tir::{ReplayPhase, ReplaySubject, TargetInfo, replay_document};
     use std::fs::File;
     use std::io::{self, BufRead, Read, Seek, Write};
     use std::os::fd::AsFd;
@@ -3610,6 +3664,17 @@ fn guest_output_survives_optimization() -> Result<(), String> {
         let mut limited = false;
         let mut checks = 0usize;
         let mut unchecked = 0usize;
+        let effort = std::cell::RefCell::new(Effort {
+            row,
+            channel: stream.get_ref().try_clone().map_err(|e| e.to_string())?,
+            now: ReplayPhase::Read,
+            since: std::time::Instant::now(),
+            seconds: Default::default(),
+            functions: 0,
+            steps: 0,
+        });
+        let enter = |phase| effort.borrow_mut().enter(phase);
+        enter(ReplayPhase::Read);
         let verdict = (|| -> Result<(), String> {
             let target = [
                 TargetInfo::native_release_fast(),
@@ -3635,7 +3700,16 @@ fn guest_output_survives_optimization() -> Result<(), String> {
             }
             let initializers = crate::builtins::module_table::install_document(&document)?;
             let mut reads = molt_ir::deterministic_hash::HashSet::default();
-            replay_document(document, &target, scope, |stage, program, slots, layout| {
+            effort.borrow_mut().functions = (document.ir.functions.iter())
+                .filter(|f| !f.is_extern)
+                .count();
+            let begin = |phase| {
+                enter(phase);
+            };
+            let mut observe = |stage,
+                               program: molt_passes::tir::ProgramView<'_>,
+                               slots: &_,
+                               layout: &_| {
                 if program.changed_row().is_some_and(|id| !reads.contains(&id)) {
                     // Until a previously read row changes, execution makes the
                     // same selections. Keep the last real observation's read set.
@@ -3692,6 +3766,10 @@ fn guest_output_survives_optimization() -> Result<(), String> {
                     });
                 });
                 limited = image.exhausted.load(Ordering::Relaxed);
+                effort.borrow_mut().executed(
+                    image.program.verify_time(),
+                    steps.get() as usize - image.fuel.load(Ordering::Relaxed),
+                );
                 let retirement = crate::builtins::module_table::check_document_retired()
                     .and_then(|()| image.check_retired());
                 if let Err(retirement) = retirement {
@@ -3767,7 +3845,19 @@ fn guest_output_survives_optimization() -> Result<(), String> {
                 }
                 observations += 1;
                 Ok(())
-            })
+            };
+            replay_document(
+                document,
+                &target,
+                scope,
+                begin,
+                |stage, program, slots, layout| {
+                    let before = enter(ReplayPhase::Execute);
+                    let outcome = observe(stage, program, slots, layout);
+                    enter(before);
+                    outcome
+                },
+            )
         })();
         let mut opcodes: Vec<_> = reached.iter().map(|op| format!("{op:?}")).collect();
         opcodes.sort_unstable();
@@ -3775,6 +3865,7 @@ fn guest_output_survives_optimization() -> Result<(), String> {
             "row": row, "limited": limited, "checks": checks, "unchecked": unchecked, "observations": observations, "opcodes": opcodes,
             "difference": difference, "error": verdict.as_ref().err(),
             "compiled_match": compiled_match, "fingerprint": fingerprint,
+            "effort": effort.borrow_mut().end(),
         });
         writeln!(stream.get_mut(), "{report}").map_err(|e| e.to_string())?;
         row += 1;
