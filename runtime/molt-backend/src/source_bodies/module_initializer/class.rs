@@ -9,6 +9,7 @@ use crate::source_bodies::ClassNamespace;
 use molt_discovery::closed_world::program::{ClassStatementPlan, ProgramSource};
 use molt_discovery::closed_world::scope::{ScopeId, Storage};
 use molt_discovery::pinned_class::{MemberSource, PinnedClass};
+use molt_discovery::symtable::ImplicitClassName;
 use molt_discovery::{Node, NodeId, Position};
 use molt_ir::compiled_declaration::{CodeExecutionKind, CompiledDeclaration};
 use molt_ir::runtime_fn_generated::RuntimeFn;
@@ -303,43 +304,37 @@ impl<'t> Emitter<'t> {
         });
         // A refused suite must not leak its lexical owner to the next statement.
         let suite = (|| -> Lowered<()> {
-            let module_name = self.lookup_class_mapping(
-                namespace.clone(),
-                module.clone(),
-                molt_codegen_abi::NameId::DunderName.as_str(),
-                None,
-                Some(position),
-            )?;
-            self.store_mapping_entry(
-                namespace.clone(),
-                molt_codegen_abi::NameId::DunderModule.as_str(),
+            let module_name = self.load_module_name(id, module.clone(), Some(position))?;
+            self.store_implicit_name(
+                id,
+                ImplicitClassName::Module,
                 module_name.name,
                 Some(position),
-            );
+            )?;
             let qualified_name = self.string(&qualname);
-            self.store_mapping_entry(
-                namespace.clone(),
-                molt_codegen_abi::NameId::DunderQualname.as_str(),
+            self.store_implicit_name(
+                id,
+                ImplicitClassName::Qualname,
                 qualified_name,
                 Some(position),
-            );
+            )?;
             let source_keys = source.target().minor() >= 13;
             if source_keys {
                 let first_line = self.int(i64::from(first_line));
-                self.store_mapping_entry(
-                    namespace.clone(),
-                    molt_codegen_abi::NameId::DunderFirstlineno.as_str(),
+                self.store_implicit_name(
+                    id,
+                    ImplicitClassName::FirstLine,
                     first_line,
                     Some(position),
-                );
+                )?;
             }
             if let Some((_, tuple, _)) = generic {
-                self.store_mapping_entry(
-                    namespace.clone(),
-                    molt_discovery::catalog_generated::TYPE_PARAMETERS,
+                self.store_implicit_name(
+                    id,
+                    ImplicitClassName::TypeParameters,
                     tuple,
                     Some(position),
-                );
+                )?;
             }
             if layout.setup_annotations {
                 self.setup_annotation_mapping(namespace.clone(), Some(position));
@@ -357,12 +352,7 @@ impl<'t> Emitter<'t> {
             {
                 let doc_position = self.statement_line(first)?;
                 let doc = self.literal(doc, Some(doc_position));
-                self.store_mapping_entry(
-                    namespace.clone(),
-                    molt_codegen_abi::NameId::DunderDoc.as_str(),
-                    doc.name,
-                    Some(doc_position),
-                );
+                self.store_implicit_name(id, ImplicitClassName::Doc, doc.name, Some(doc_position))?;
                 statements = rest;
             }
             for &statement in statements {
@@ -371,12 +361,12 @@ impl<'t> Emitter<'t> {
             if !layout.deferred_annotations.is_empty() {
                 let evaluator =
                     self.namespace_annotation_function(owner, Some(&qualname), &layout)?;
-                self.store_mapping_entry(
-                    namespace.clone(),
-                    molt_discovery::symtable::CLASS_ANNOTATE,
+                self.store_implicit_name(
+                    id,
+                    ImplicitClassName::Annotate,
                     evaluator,
                     Some(position),
-                );
+                )?;
             }
             if source_keys {
                 let names: Vec<_> = static_attributes
@@ -384,28 +374,28 @@ impl<'t> Emitter<'t> {
                     .map(|name| self.string(name))
                     .collect();
                 let static_attributes = self.emit_value(OpKind::TupleNew, names, Some(position));
-                self.store_mapping_entry(
-                    namespace.clone(),
-                    molt_codegen_abi::NameId::DunderStaticAttributes.as_str(),
+                self.store_implicit_name(
+                    id,
+                    ImplicitClassName::StaticAttributes,
                     static_attributes,
                     Some(position),
-                );
+                )?;
             }
             if let Some(cell) = namespace_cell {
-                self.store_mapping_entry(
-                    namespace.clone(),
-                    molt_codegen_abi::NameId::DunderClassdictcell.as_str(),
+                self.store_implicit_name(
+                    id,
+                    ImplicitClassName::ClassDictCell,
                     cell,
                     Some(position),
-                );
+                )?;
             }
             if let Some(cell) = class_cell.as_ref() {
-                self.store_mapping_entry(
-                    namespace.clone(),
-                    molt_codegen_abi::NameId::DunderClasscell.as_str(),
+                self.store_implicit_name(
+                    id,
+                    ImplicitClassName::ClassCell,
                     cell.clone(),
                     Some(position),
-                );
+                )?;
             }
             Ok(())
         })();
@@ -553,8 +543,89 @@ impl<'t> Emitter<'t> {
         )))
     }
 
-    /// Class construction writes compiler-owned metadata directly into
-    /// the prepared namespace. It has no source binding or declaration.
+    /// `__name__` of a class prologue, by the rules of a source read.
+    fn load_module_name(
+        &mut self,
+        class: NodeId,
+        module: String,
+        pos: Option<Position>,
+    ) -> Lowered<Operand> {
+        use crate::source_bodies::NameOperation;
+        let name = ImplicitClassName::Name;
+        let namespace = self
+            .class_namespace
+            .as_ref()
+            .ok_or(BodyRefusal::MissingActivation)?;
+        let mapping = namespace.mapping.clone();
+        let symbols = self.source.lexical_scopes().symbols();
+        let (operation, id) = match symbols.implicit(class, name) {
+            Some((access, id)) => (NameOperation::lower(access, molt_discovery::Ctx::Load), id),
+            None => (NameOperation::Name, None),
+        };
+        match operation {
+            NameOperation::Name => {
+                self.lookup_class_mapping(mapping, module, name.text(), None, pos)
+            }
+            NameOperation::Global => self.load_module_global(module, name.text(), pos),
+            NameOperation::FromDictOrDeref => {
+                let cell = namespace
+                    .inherited_cell(id.ok_or(BodyRefusal::UnresolvedOwner)?)
+                    .ok_or(BodyRefusal::MissingCell)?;
+                self.lookup_class_mapping(mapping, module, name.text(), Some(cell), pos)
+            }
+            NameOperation::Unresolved => Err(BodyRefusal::UnresolvedOwner),
+            NameOperation::Fast | NameOperation::Deref | NameOperation::FromDictOrGlobals => {
+                Err(BodyRefusal::BindingStorage)
+            }
+        }
+    }
+
+    /// Store what the compiler itself puts in a class body. The body can
+    /// declare the name `global` or `nonlocal`, and the value goes there.
+    fn store_implicit_name(
+        &mut self,
+        class: NodeId,
+        name: ImplicitClassName,
+        value: String,
+        pos: Option<Position>,
+    ) -> Lowered<()> {
+        let namespace = self
+            .class_namespace
+            .as_ref()
+            .ok_or(BodyRefusal::MissingActivation)?;
+        let symbols = self.source.lexical_scopes().symbols();
+        let binding = match symbols.implicit(class, name) {
+            Some((access, id)) => namespace.binding(access, id)?,
+            None => ClassBinding::Namespace,
+        };
+        self.store_class_binding(binding, name.text(), value, pos)
+    }
+
+    fn store_class_binding(
+        &mut self,
+        binding: ClassBinding,
+        name: &str,
+        value: String,
+        pos: Option<Position>,
+    ) -> Lowered<()> {
+        match binding {
+            ClassBinding::Global => self.store_global(name, value, pos),
+            ClassBinding::Cell(cell) => {
+                self.runtime_call(RuntimeFn::CellSet, [cell, value], pos);
+            }
+            ClassBinding::Namespace => {
+                let mapping = self
+                    .class_namespace
+                    .as_ref()
+                    .ok_or(BodyRefusal::MissingActivation)?
+                    .mapping
+                    .clone();
+                self.store_mapping_entry(mapping, name, value, pos);
+            }
+        }
+        Ok(())
+    }
+
     fn store_mapping_entry(
         &mut self,
         mapping: String,
@@ -575,15 +646,8 @@ impl<'t> Emitter<'t> {
         pos: Option<Position>,
     ) -> Lowered<()> {
         if let Some(namespace) = &self.class_namespace {
-            match namespace.resolve_place(self.source.lexical_scopes(), site)? {
-                ClassBinding::Global => self.store_global(name, value, pos),
-                ClassBinding::Cell(cell) => {
-                    self.runtime_call(RuntimeFn::CellSet, [cell, value], pos);
-                }
-                ClassBinding::Namespace => {
-                    self.store_mapping_entry(namespace.mapping.clone(), name, value, pos);
-                }
-            }
+            let binding = namespace.resolve_place(self.source.lexical_scopes(), site)?;
+            self.store_class_binding(binding, name, value, pos)?;
         } else {
             use crate::source_bodies::NameOperation;
             match NameOperation::lower(

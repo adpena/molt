@@ -569,18 +569,18 @@ enum ClassBinding {
 
 impl ClassNamespace {
     fn resolve_place(&self, scopes: &ScopeTree, site: NodeId) -> Lowered<ClassBinding> {
-        match NameOperation::lower(scopes.symbols().resolve(site), Ctx::Store) {
+        let symbols = scopes.symbols();
+        self.binding(symbols.resolve(site), symbols.binding_id(site))
+    }
+
+    fn binding(&self, access: NameAccess, id: Option<BindingId>) -> Lowered<ClassBinding> {
+        match NameOperation::lower(access, Ctx::Store) {
             NameOperation::Unresolved => Err(BodyRefusal::UnresolvedOwner),
             NameOperation::Fast
             | NameOperation::FromDictOrDeref
             | NameOperation::FromDictOrGlobals => Err(BodyRefusal::BindingStorage),
             NameOperation::Deref => self
-                .inherited_cell(
-                    scopes
-                        .symbols()
-                        .binding_id(site)
-                        .ok_or(BodyRefusal::UnresolvedOwner)?,
-                )
+                .inherited_cell(id.ok_or(BodyRefusal::UnresolvedOwner)?)
                 .map(ClassBinding::Cell)
                 .ok_or(BodyRefusal::MissingCell),
             NameOperation::Global => Ok(ClassBinding::Global),
