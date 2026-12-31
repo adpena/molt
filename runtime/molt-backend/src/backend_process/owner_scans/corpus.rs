@@ -1502,11 +1502,11 @@ mod tests {
         let invalid = "def ):\n";
         std::fs::write(&broken, invalid).unwrap();
         let digest = molt_ir::content_digest::bytes_to_lower_hex(&Sha256::digest(invalid));
-        // A conditional annotation needs a class-owned activation.
+        // A module has no frame that can yield.
         std::fs::write(cwd.join("helper.py"), "value = 42\n").unwrap();
         std::fs::write(
             cwd.join("app.py"),
-            "import helper\nimport broken\nclass C:\n    if helper.value:\n        x: int\n",
+            "import helper\nimport broken\nyield helper.value\n",
         )
         .unwrap();
         let request = files(
@@ -1576,7 +1576,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let cwd = root.path().canonicalize().unwrap();
         let helper = cwd.join("helper.py");
-        let refused = "class C:\n    if flag:\n        x: int\n";
+        let refused = "yield 42\n";
         std::fs::write(&helper, refused).unwrap();
         std::fs::write(cwd.join("app.py"), "import helper\n").unwrap();
         let mut first = None;
@@ -1612,7 +1612,7 @@ mod tests {
                     assert_eq!(row.lowered, 1);
                     assert_eq!(row.not_examined.unwrap()[&CompilerStage::Verify], 1);
                     let [Diagnostic::Lowering { module, sites, .. }] = row.diagnostics else {
-                        panic!("expected the conditional annotation refusal")
+                        panic!("expected the refusal of the module yield")
                     };
                     assert_eq!(module, "helper");
                     assert!(!sites.is_empty());

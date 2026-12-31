@@ -2496,10 +2496,12 @@ mod tests {
             .filter(|op| op.kind == OpKind::ModuleSlot)
             .map(|op| op.s_value.as_deref().unwrap())
             .collect();
-        // The fromlist is a literal in the importing compilation unit.
+        // The module installs its tuple constants before it imports. The fromlist
+        // is a literal in the importing compilation unit.
         assert_eq!(
             slots,
             [
+                "__main__",
                 "package.leaf",
                 "package",
                 "other",
