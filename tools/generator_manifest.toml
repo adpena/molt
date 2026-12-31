@@ -1190,6 +1190,7 @@ outputs = [
   "docs/environment-variables.generated.md",
   "runtime/molt-runtime/src/runtime_flags_generated.rs",
   "runtime/molt-host-process/src/host_process_environment_generated.rs",
+  "runtime/molt-build-record/src/environment_generated.rs",
   "runtime/molt-launcher/src/selection_generated.rs",
 ]
 source = "src/molt/environment_registry.toml + src/molt/environment_registry.py + src/molt/dx.py + src/molt/custody_layout.py + src/molt/checkout_state.py + src/molt/disk_capacity.py + src/molt/durable_file_identity.py + src/molt/cli/entrypoint_parser.py + tools/generator_io.py"

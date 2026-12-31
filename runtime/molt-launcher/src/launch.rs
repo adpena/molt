@@ -27,7 +27,7 @@ use crate::key::{LauncherIdentity, host_identity, request_key};
 #[cfg(unix)]
 use crate::record::{Hit, Verdict, check, check_with_publication, stat_token};
 #[cfg(unix)]
-use crate::root::{RootInputs, compile_cache, record_path};
+use crate::root::{RootInputs, compile_cache};
 use crate::schema_generated::LaunchMode;
 #[cfg(unix)]
 use crate::schema_generated::{Handoff, SCHEMA_DIGEST};
@@ -40,8 +40,8 @@ mod bundle;
 pub(crate) mod control_socket;
 
 /// The variable that carries the handoff to the final compiler process.
-pub const HANDOFF_VARIABLE: &str = "MOLT_BUILD_RECORD_HANDOFF";
 pub use molt_build_record::PUBLICATION_VARIABLE;
+pub use molt_build_record::request::HANDOFF_VARIABLE;
 
 // The release source is the only authored bootstrap. Embedding it avoids a
 // second, mutable executable copy under lib/molt in the installed bundle.
@@ -415,7 +415,7 @@ fn admit_record(
         compiler_checkout: compiler,
     };
     let cache = compile_cache(&inputs).map_err(RecordMiss::Uncovered)?;
-    let record = record_path(cache.path(), &key);
+    let record = molt_build_record::request::record_path(cache.path(), &key);
     let read = if environment
         .iter()
         .any(|(name, value)| name == PUBLICATION_VARIABLE && !value.is_empty())

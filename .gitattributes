@@ -59,6 +59,7 @@ docs/agent/V1_HANDOFF_FINDINGS.md merge=molt-ledger
 "/include/molt/shared/_type_spec_abi.h" merge=binary
 "/runtime/molt-backend/src/backend_process/protocol/schema_generated.rs" merge=binary
 "/runtime/molt-backend/src/backend_process/stdlib_members_generated.rs" merge=binary
+"/runtime/molt-build-record/src/environment_generated.rs" merge=binary
 "/runtime/molt-build-record/src/schema_generated.rs" merge=binary
 "/runtime/molt-codegen-abi/src/attached_context_generated.rs" merge=binary
 "/runtime/molt-codegen-abi/src/exception_kinds_generated.rs" merge=binary

@@ -499,13 +499,3 @@ pub fn compile_cache(inputs: &RootInputs<'_>) -> Result<CacheSelection, &'static
         families,
     })
 }
-
-/// `build_record.record_path`: `<cache>/build_records/v19/<xx>/<key>.rec`.
-pub fn record_path(compile_cache: &Path, key: &[u8; 32]) -> PathBuf {
-    let hex: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
-    compile_cache
-        .join("build_records")
-        .join("v19")
-        .join(&hex[..2])
-        .join(format!("{hex}.rec"))
-}
