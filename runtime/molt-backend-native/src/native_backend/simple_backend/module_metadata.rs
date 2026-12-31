@@ -192,6 +192,10 @@ impl NativeFinalRow {
         if let Some(abi) = self.local_linkage.get() {
             return Some(abi);
         }
+        if self.body.is_none() {
+            let abi = NativeFunctionLinkageAbi::of_declaration(source)?;
+            return Some(self.local_linkage.get_or_init(|| abi));
+        }
         let body = self.materialized()?;
         Some(self.local_linkage.get_or_init(|| {
             body.carriers().linkage_abi(

@@ -37,6 +37,21 @@ pub struct NativeFunctionLinkageAbi {
 }
 
 impl NativeFunctionLinkageAbi {
+    /// The ABI that a declaration alone proves. A carrier is the choice of the
+    /// body that provides a parameter or a result. A function with neither, as
+    /// a module initializer, leaves its provider no choice. The declaration of
+    /// any other one has no ABI, so its provider must freeze it.
+    pub fn of_declaration(function: &crate::FunctionIR) -> Option<Self> {
+        let source_signature = function.extern_signature().ok()?;
+        (source_signature.arity == 0 && !source_signature.returns_value).then(|| Self {
+            source_signature,
+            parameter_custody: function.parameter_custody.clone(),
+            param_types: Vec::new(),
+            return_type: None,
+            return_availability: ReturnAvailability::EveryExit,
+        })
+    }
+
     pub fn checked_raw_return(&self) -> bool {
         self.return_availability != ReturnAvailability::EveryExit
     }
