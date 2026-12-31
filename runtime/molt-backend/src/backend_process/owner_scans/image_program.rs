@@ -765,10 +765,22 @@ enum ImageDestination {
     Rows(PathBuf),
 }
 
+/// The last stage that one image entered, in route order.
+#[derive(Clone, Copy, Default, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Reached {
+    #[default]
+    Admit,
+    ImageBind,
+    Seal,
+    Published,
+}
+
 /// What one run did, with the time of each stage in microseconds.
 #[derive(Default, Serialize)]
 struct Report {
     entry: String,
+    reached: Reached,
     modules: usize,
     /// Names that the program asks for and that have no source here.
     absent: usize,
@@ -1063,6 +1075,7 @@ fn publish(
     staged
         .persist_noclobber(path)
         .map_err(|error| error.error)?;
+    report.reached = Reached::Published;
     let published =
         Published(pending.map_or(Ok(()), |(action, key)| action.remember(key, report.shape)));
     report.publish_us = micros(started.elapsed());
@@ -1148,6 +1161,7 @@ fn compile_image(
                 .map(String::as_str)
                 .collect();
             solver.support(&roots);
+            report.reached = Reached::ImageBind;
             solver.solve(&[MAIN.to_owned()]);
             report.bind_us = micros(started.elapsed());
             report.memory.push(memory("bind"));
@@ -1171,6 +1185,7 @@ fn compile_image(
                 Ok(image) => image,
                 Err(refusal) => return Ok(Err(report.reject(vec![refusal]))),
             };
+            report.reached = Reached::Seal;
             report.modules = image.modules().count();
             report.absent = image.absent().len();
             report.excluded = image.excluded().len();
