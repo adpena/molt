@@ -1,6 +1,7 @@
 use super::backend_selection::{NativeCodegenBackend, select_native_codegen_backend};
 use super::machine_code_cache::MachineCodeCache;
 use super::*;
+use crate::ObjectStep;
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::linkage_abi::NativeFunctionLinkageAbi;
 
@@ -353,6 +354,7 @@ impl SimpleBackend {
             for body in functions.bodies() {
                 crate::llvm_backend::lowering::declare_tir_function(body, &llvm);
             }
+            let mut faults = Vec::new();
             for (_, function) in functions.into_local_functions() {
                 let tir_func = &function.tir;
                 if env_setting(&self.environment, BackendEnv::MOLT_TIR_DUMP).as_deref() == Some("1")
@@ -363,12 +365,21 @@ impl SimpleBackend {
                         crate::tir::printer::print_function(tir_func)
                     );
                 }
-                crate::llvm_backend::lowering::lower_prepared_tir_to_llvm(
-                    tir_func,
-                    function.carriers(),
-                    &llvm,
-                )
-                .unwrap_or_else(|err| panic!("{err}"));
+                let lowered = super::BodyFault::isolate(&tir_func.name, || {
+                    crate::llvm_backend::lowering::lower_prepared_tir_to_llvm(
+                        tir_func,
+                        function.carriers(),
+                        &llvm,
+                    )
+                    .map_err(|error| super::BodyFault::Lowering {
+                        function: tir_func.name.clone(),
+                        causes: error.into_diagnostics(),
+                    })
+                });
+                faults.extend(lowered.err());
+            }
+            if !faults.is_empty() {
+                return Err(crate::NativeApplicationError::Bodies(faults));
             }
 
             //  Per-app callable resolver
@@ -427,12 +438,9 @@ impl SimpleBackend {
                     start.elapsed()
                 );
             }
-            llvm.module.verify().unwrap_or_else(|msg| {
-                panic!(
-                    "LLVM module verification failed before optimization:\n{}",
-                    msg.to_string()
-                )
-            });
+            // The verifier names each function that it refuses.
+            let verified = llvm.module.verify();
+            verified.map_err(|cause| ObjectStep::Verify.fault(cause))?;
 
             let cache_start = timing.then(std::time::Instant::now);
             // The archive owner already publishes partitioned worker objects
@@ -471,13 +479,10 @@ impl SimpleBackend {
             }
 
             let optimization_start = timing.then(std::time::Instant::now);
-            llvm.optimize().unwrap_or_else(|err| panic!("{err}"));
-            llvm.module.verify().unwrap_or_else(|msg| {
-                panic!(
-                    "LLVM module verification failed after optimization:\n{}",
-                    msg.to_string()
-                )
-            });
+            llvm.optimize()
+                .map_err(|error| ObjectStep::Optimize.fault(error))?;
+            let verified = llvm.module.verify();
+            verified.map_err(|cause| ObjectStep::VerifyOptimized.fault(cause))?;
 
             if dump_ir {
                 write_ir_dump("llvm/after_opt.ll");
@@ -491,7 +496,8 @@ impl SimpleBackend {
             }
 
             let emit_start = timing.then(std::time::Instant::now);
-            let bytes = llvm.emit_object().expect("LLVM object emission failed");
+            let emitted = llvm.emit_object();
+            let bytes = emitted.map_err(|cause| ObjectStep::Emit.fault(cause))?;
 
             if let Some(start) = emit_start {
                 eprintln!(
@@ -521,7 +527,9 @@ impl SimpleBackend {
         let emit_start = std::time::Instant::now();
         let SimpleBackend { module, .. } = self;
         let product = finalize_native_object(module.into_object().finish());
-        let bytes = product.emit().unwrap();
+        let bytes = product
+            .emit()
+            .map_err(|error| ObjectStep::Emit.fault(error))?;
         if timing {
             let emit_elapsed = emit_start.elapsed();
             let total_elapsed = compile_start.elapsed();
