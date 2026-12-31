@@ -23,8 +23,8 @@ use std::time::{Duration, Instant};
 
 use molt_backend::module_registry::{ApplicationRegistryPacker, RegistryPackError};
 use molt_backend::source_bodies::{
-    ImportHook, ModuleEntry, ModuleImportPolicy, ModuleInitializerInput, emit_tuple_constants,
-    lower_module_initializer, module_global_layout, reserve_code_symbols,
+    ImportHook, ModuleEntry, ModuleImportPolicy, ModuleInitializerInput, lower_module_initializer,
+    module_global_layout, reserve_code_symbols,
 };
 use molt_build_record::writer::Reads;
 use molt_codegen_abi::module_registry::{
@@ -48,10 +48,10 @@ use molt_ir::addressed_program::{
     AppCallableRequirements, CompilerBodies, FunctionCallableFacts, write_complete_lease,
 };
 use molt_ir::content_digest::CompilationCacheKey;
+use molt_ir::ir::BackendIrDocument;
 use molt_ir::ir::registry_catalog::{
     ModuleRegistryCatalog, ModuleRegistryCatalogRow, RegistryCatalogPacker,
 };
-use molt_ir::ir::{BackendIrDocument, OpIR};
 use molt_ir::python_builtin_callables_generated::PYTHON_BUILTIN_CALLABLES;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use serde::{Deserialize, Serialize};
@@ -676,10 +676,8 @@ fn catalogue(mut rows: Vec<Row>) -> ModuleRegistryCatalog {
 /// the solve.
 #[derive(Default)]
 struct Lowered {
-    next_constant: usize,
     rows: Vec<Row>,
     bodies: CompilerBodies,
-    constants: Vec<OpIR>,
     /// The initializer of the first module.
     entry: Option<String>,
     /// The initializer of `sys`, when the image has that module.
@@ -687,7 +685,7 @@ struct Lowered {
 }
 
 /// The catalogue sorts rows by name. Only sources have an initializer,
-/// and their relative order determines constants and function order.
+/// and their relative order determines function order.
 struct Namespace<'a> {
     name: &'a str,
     portions: Vec<String>,
@@ -795,7 +793,7 @@ fn isolated<T>(
 }
 
 /// Only a provisional assembly is mutable across this unwind boundary.
-/// Its first failure destroys it, including the tuple temporary counter.
+/// Its first failure destroys it.
 fn attempt_source(
     assembly: &mut Result<Lowered, Vec<Refusal>>,
     module: &str,
@@ -822,16 +820,14 @@ fn lower_modules(
     let mut assembly = if plan.refusals.is_empty() {
         Ok(Lowered {
             rows: Vec::with_capacity(plan.sources.len() + plan.namespaces.len()),
-            // The entries use the values below this one.
-            next_constant: 10,
             ..Lowered::default()
         })
     } else {
         Err(plan.refusals)
     };
     // Limit in-flight source products even when a failure arrives late.
-    // Workers borrow held syntax. Only this ordered fold assigns constants
-    // and appends bodies, independently of worker completion order.
+    // Workers borrow held syntax. Only this ordered fold appends bodies,
+    // independently of worker completion order.
     let budget =
         molt_backend::tir::pipeline_cache::tir_optimization_resource_plan(&resources.environment);
     let mut remaining = plan.sources.as_slice();
@@ -863,12 +859,6 @@ fn lower_modules(
                 else {
                     return Ok(());
                 };
-                emit_tuple_constants(
-                    unit.source,
-                    unit.name,
-                    &mut output.next_constant,
-                    &mut output.constants,
-                );
                 output.bodies.append(bodies);
                 if unit.name == MAIN {
                     output.entry = Some(symbol.clone());
@@ -944,7 +934,6 @@ fn program(
     let Lowered {
         rows,
         bodies,
-        constants,
         entry: entry_symbol,
         system,
         ..
@@ -992,7 +981,7 @@ fn program(
     let entries = application_entries::build(
         &entries,
         target.minor,
-        constants,
+        Vec::new(),
         application_entries::EntrySlots::Complete,
         package,
     )
