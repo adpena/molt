@@ -2,7 +2,7 @@
 
 use super::{
     BodyRefusal, CodeSite, Emitter, FrameLocations, Lowered, ModuleCallableDeclarations,
-    ModuleInitializerInput, Operand, SourceOp, location_marker,
+    ModuleCallableEntry, ModuleInitializerInput, Operand, SourceOp, location_marker,
 };
 use crate::source_bodies::ClassBinding;
 use crate::source_bodies::ClassNamespace;
@@ -12,9 +12,11 @@ use molt_discovery::pinned_class::{MemberSource, PinnedClass};
 use molt_discovery::symtable::ImplicitName;
 use molt_discovery::{Node, NodeId, Position};
 use molt_ir::compiled_declaration::{CodeExecutionKind, CompiledDeclaration};
+use molt_ir::function_table::FunctionId;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::tir::op_kinds_generated::ExceptionEdgeKind;
 use molt_ir::{FunctionIR, OpIR, OpKind};
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 #[derive(Default)]
@@ -24,13 +26,52 @@ pub(in crate::source_bodies) struct NamespaceDeclarations {
     pub(super) functions: Vec<FunctionIR>,
     pub(super) regions: Vec<ClassRegion>,
     pub(super) published: ModuleCallableDeclarations,
+    pub(super) issued: BTreeMap<ModuleCallableEntry, IssuedBody>,
     pub(super) entry: Option<super::EntryOrigins>,
+}
+
+/// What a creation site needs of a body that an earlier site issued. A
+/// `finally` suite is emitted once for each way out of its `try`, so one
+/// definition in it has several creation sites and one body.
+#[derive(Clone)]
+pub(super) struct IssuedBody {
+    pub function: FunctionId,
+    pub line_table: Vec<u8>,
+    pub task: Option<super::task::TaskLayout>,
 }
 
 pub(super) struct ClassRegion {
     body: Range<usize>,
     table_op: usize,
     first_line: i64,
+}
+
+impl NamespaceDeclarations {
+    /// Record the body of `entry` once. Later sites name the same function.
+    pub(super) fn issue(
+        &mut self,
+        entry: ModuleCallableEntry,
+        body: Option<FunctionIR>,
+        line_table: Vec<u8>,
+        task: Option<super::task::TaskLayout>,
+    ) -> FunctionId {
+        if let Some(issued) = self.issued.get(&entry) {
+            return issued.function;
+        }
+        self.functions
+            .push(body.expect("the first site lowers the body"));
+        // The initializer is function zero.
+        let function = FunctionId::from_index(self.functions.len());
+        self.issued.insert(
+            entry,
+            IssuedBody {
+                function,
+                line_table,
+                task,
+            },
+        );
+        function
+    }
 }
 
 /// The statements that the Python class body supplies. The runtime class
