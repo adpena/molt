@@ -1150,6 +1150,12 @@ fn program(
         entry_symbol,
         trampoline_target: None,
         sys_initializer: system,
+        // The body of the pinned `multiprocessing.spawn` only defines names, so
+        // a child that entered it would end and do nothing. No child starts
+        // yet: `_posixsubprocess.fork_exec` refuses the call of the pinned
+        // library in the parent (HF-1379). A child needs an entry that calls
+        // `spawn.freeze_support` and runs the main body as `__mp_main__`
+        // (HF-1186).
         spawn_initializer: None,
         registry_imports,
         source_imports: None,
