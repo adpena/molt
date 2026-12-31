@@ -79,8 +79,8 @@ use molt_backend::RuntimeCallableSymbols;
 use molt_ir::backend_product::LoadedBackendProduct;
 use tempfile::NamedTempFile;
 
-use library::Module;
-pub(in crate::backend_process) use library::{Library, LibraryRequest, write_library};
+use library::Body;
+pub(in crate::backend_process) use library::{Library, LibraryRequest, LibraryUse, write_library};
 
 /// The name of the row that the application enters.
 const MAIN: &str = "__main__";
@@ -227,13 +227,33 @@ enum Refusal {
     /// An imported module does not parse, or has a construct with no code. The
     /// registry has no row that can raise its error.
     Source(Box<wire::ProgramRefusedSource>),
-    /// The compiler does not read a source of its own library.
-    PinnedSource(Box<wire::ProgramRefusedSource>),
     /// The program imports its first file by the name of the search. CPython
     /// runs that body again as a second module; no row here is that module.
     EntryImported(String),
     /// A file name or a portion is not text.
     Path(String),
+    /// The names of the program do not fit one registry image.
+    RegistryLimit(RegistryLimit),
+    /// The compiler wrote rows that contradict each other.
+    Registry(String),
+    /// The application entries, or the admission of the whole program.
+    Program(String),
+    /// The linked runtime supplied no admitted set of callable entries.
+    RuntimeEntries(String),
+    /// The program reaches entries that its runtime does not have.
+    RuntimeMissing(Vec<MissingEntry>),
+    /// One module has no body. On the wire this is the cause itself.
+    #[serde(untagged)]
+    Module(Uncompiled),
+}
+
+/// Why one source has no body. No fact of a program is in it, so the library
+/// keeps the value, and each program that imports the module reports it.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind", content = "detail")]
+enum Uncompiled {
+    /// The compiler does not read a source of its own library.
+    PinnedSource(Box<wire::ProgramRefusedSource>),
     /// Two code objects of a source need one symbol.
     Symbols(String),
     /// The front end lowers no initializer for the source: each site, with
@@ -248,18 +268,45 @@ enum Refusal {
         module: Option<String>,
         message: String,
     },
-    /// An initializer used a fact that the program does not have.
+    /// The compiler wrote no body from what the front end lowered.
     Initializer { module: String, message: String },
-    /// The names of the program do not fit one registry image.
-    RegistryLimit(RegistryLimit),
-    /// The compiler wrote rows that contradict each other.
-    Registry(String),
-    /// The application entries, or the admission of the whole program.
-    Program(String),
-    /// The linked runtime supplied no admitted set of callable entries.
-    RuntimeEntries(String),
-    /// The program reaches entries that its runtime does not have.
-    RuntimeMissing(Vec<MissingEntry>),
+}
+
+impl From<Uncompiled> for Refusal {
+    fn from(cause: Uncompiled) -> Self {
+        Self::Module(cause)
+    }
+}
+
+impl Uncompiled {
+    fn unwound(module: Option<&str>, panic: &(dyn std::any::Any + Send)) -> Self {
+        Self::InternalFault {
+            module: module.map(str::to_owned),
+            message: panic_message(panic).to_owned(),
+        }
+    }
+
+    /// As [`Refusal::fault`].
+    fn fault(&self) -> Option<String> {
+        match self {
+            Self::InternalFault {
+                module: None,
+                message,
+            } => Some(format!("the compiler failed: {message}")),
+            Self::InternalFault {
+                module: Some(module),
+                message,
+            }
+            | Self::Initializer { module, message } => {
+                Some(format!("the compiler failed on {module}: {message}"))
+            }
+            Self::Symbols(module) => Some(format!("the compiler named no code of {module}")),
+            Self::PinnedSource(source) => {
+                Some(format!("the compiler does not read {}", source.path))
+            }
+            Self::Lowering { .. } => None,
+        }
+    }
 }
 
 /// The program compiles third-party code only for a direct import of its entry,
@@ -334,29 +381,11 @@ pub(in crate::backend_process) fn panic_message(panic: &(dyn std::any::Any + Sen
 }
 
 impl Refusal {
-    fn unwound(module: Option<&str>, panic: &(dyn std::any::Any + Send)) -> Self {
-        Self::InternalFault {
-            module: module.map(str::to_owned),
-            message: panic_message(panic).to_owned(),
-        }
-    }
-
     /// What failed, if it is the compiler or its toolchain. No program can
     /// cause or repair this, so a build that has one was not refused.
     fn fault(&self) -> Option<String> {
         match self {
-            Self::InternalFault {
-                module: None,
-                message,
-            } => Some(format!("the compiler failed: {message}")),
-            Self::InternalFault {
-                module: Some(module),
-                message,
-            }
-            | Self::Initializer { module, message } => {
-                Some(format!("the compiler failed on {module}: {message}"))
-            }
-            Self::Symbols(module) => Some(format!("the compiler named no code of {module}")),
+            Self::Module(cause) => cause.fault(),
             Self::Registry(message) => Some(format!("the compiler wrote no registry: {message}")),
             Self::Program(message) => Some(format!("the compiler wrote no program: {message}")),
             Self::RuntimeEntries(message) => {
@@ -375,9 +404,6 @@ impl Refusal {
                 ProviderGap::Internal(rule) => Some(format!("{module}: {rule}")),
                 ProviderGap::NativeSupport | ProviderGap::NoSource | ProviderGap::Search(_) => None,
             },
-            Self::PinnedSource(source) => {
-                Some(format!("the compiler does not read {}", source.path))
-            }
             Self::Unsealed(Unsealed::MissingStartup(module)) | Self::Startup(module) => {
                 Some(format!("the SDK has no source of {module}"))
             }
@@ -394,7 +420,6 @@ impl Refusal {
             | Self::Source(_)
             | Self::EntryImported(_)
             | Self::Path(_)
-            | Self::Lowering { .. }
             | Self::RegistryLimit(_)
             | Self::RuntimeMissing(_) => None,
         }
@@ -543,7 +568,7 @@ struct BoundModule {
 
 /// One spelling order binds the body, its nested code and its registry row.
 /// The worker admits the bodies while it holds them.
-fn lower(unit: &Unit<'_>, target: &Target<'_>) -> Result<BoundModule, Refusal> {
+fn lower(unit: &Unit<'_>, target: &Target<'_>) -> Result<BoundModule, Uncompiled> {
     let Unit {
         name,
         source,
@@ -553,8 +578,8 @@ fn lower(unit: &Unit<'_>, target: &Target<'_>) -> Result<BoundModule, Refusal> {
         ..
     } = *unit;
     let (symbol, prefix) = symbols(name);
-    let reserved =
-        reserve_code_symbols(source, &prefix).ok_or_else(|| Refusal::Symbols(name.to_owned()))?;
+    let reserved = reserve_code_symbols(source, &prefix)
+        .ok_or_else(|| Uncompiled::Symbols(name.to_owned()))?;
     let code_symbols = reserved
         .iter()
         .map(|(site, symbol)| (*site, symbol.as_str()))
@@ -594,19 +619,20 @@ fn lower(unit: &Unit<'_>, target: &Target<'_>) -> Result<BoundModule, Refusal> {
             pinned_classes,
         },
     )
-    .map_err(|refusal| Refusal::Lowering {
+    .map_err(|refusal| Uncompiled::Lowering {
         module: name.to_owned(),
         sites: lowering_sites(source, &refusal),
     })?;
+    let failed = |message| Uncompiled::Initializer {
+        module: name.to_owned(),
+        message,
+    };
     let (document, _) = initializer
         .into_document(imports, &globals, frame_locals_may_be_written)
-        .map_err(|refusal| Refusal::Initializer {
-            module: name.to_owned(),
-            message: format!("{refusal:?}"),
-        })?;
+        .map_err(|refusal| failed(format!("{refusal:?}")))?;
     Ok(BoundModule {
         symbol,
-        bodies: CompilerBodies::admit(document.ir.functions).map_err(Refusal::Program)?,
+        bodies: CompilerBodies::admit(document.ir.functions).map_err(failed)?,
         globals,
     })
 }
@@ -728,7 +754,7 @@ struct Lowered<'l> {
     /// The initializer of `sys`, when the image has that module.
     system: Option<String>,
     /// The modules whose bodies the program links.
-    linked: Vec<&'l Module>,
+    linked: Vec<&'l Body>,
 }
 
 /// The catalogue sorts rows by name. Only sources have an initializer,
@@ -758,7 +784,7 @@ fn plan<'a>(
         match search.provider(&name) {
             Some(ImageProvider::Extension) => Refusal::CompiledExtension(name),
             Some(ImageProvider::Invalid { source, stdlib }) => match source {
-                Ok(source) if stdlib => Refusal::PinnedSource(source),
+                Ok(source) if stdlib => Uncompiled::PinnedSource(source).into(),
                 Ok(source) => Refusal::Source(source),
                 Err(path) => Refusal::Path(path.display().to_string()),
             },
@@ -831,12 +857,12 @@ fn plan<'a>(
 }
 
 /// No writer or shared publication state crosses a source boundary.
-fn isolated<T>(
+fn isolated<T, E: From<Uncompiled>>(
     module: &str,
-    work: impl FnOnce() -> Result<T, Refusal> + std::panic::UnwindSafe,
-) -> Result<T, Refusal> {
+    work: impl FnOnce() -> Result<T, E> + std::panic::UnwindSafe,
+) -> Result<T, E> {
     std::panic::catch_unwind(work)
-        .unwrap_or_else(|panic| Err(Refusal::unwound(Some(module), &*panic)))
+        .unwrap_or_else(|panic| Err(Uncompiled::unwound(Some(module), &*panic).into()))
 }
 
 /// Only a provisional assembly is mutable across this unwind boundary.
@@ -865,17 +891,26 @@ fn lower_modules<'l>(
     resources: &BackendResources,
     library: Option<&'l Library>,
 ) -> Result<Lowered<'l>, Vec<Refusal>> {
+    let mut refusals = plan.refusals;
     let mut provided = Lowered {
         rows: Vec::with_capacity(plan.sources.len() + plan.namespaces.len()),
         ..Lowered::default()
     };
     // The library has the body of each module that no input of this program
-    // changed. Every other module is the program's own.
+    // changed, or the cause that it has none. Every other module is the
+    // program's own.
     let mut sources = Vec::with_capacity(plan.sources.len());
     for unit in plan.sources {
-        let Some(module) = library.and_then(|library| library.module(&unit)) else {
-            sources.push(unit);
-            continue;
+        let module = match library.and_then(|library| library.module(&unit)) {
+            None => {
+                sources.push(unit);
+                continue;
+            }
+            Some(Err(cause)) => {
+                refusals.push(cause.clone().into());
+                continue;
+            }
+            Some(Ok(module)) => module,
         };
         let symbol = &module.initializer.name;
         if unit.name == RuntimeRoot::Sys.name() {
@@ -887,10 +922,10 @@ fn lower_modules<'l>(
             .push(source_row(&unit, globals, Some(symbol.clone())));
         provided.linked.push(module);
     }
-    let mut assembly = if plan.refusals.is_empty() {
+    let mut assembly = if refusals.is_empty() {
         Ok(provided)
     } else {
-        Err(plan.refusals)
+        Err(refusals)
     };
     // Limit in-flight source products even when a failure arrives late.
     // Workers borrow held syntax. Only this ordered fold appends bodies,
@@ -1003,6 +1038,13 @@ fn program(
                 .ok_or_else(|| Refusal::Entry(package.to_owned()))
         })
         .transpose()?;
+    // The entry calls the body of `sys`. Only the registry names the others.
+    let called = linked
+        .iter()
+        .map(|body| &body.initializer)
+        .filter(|initializer| Some(&initializer.name) == system.as_ref())
+        .cloned()
+        .collect();
     let mut registry_imports = vec![wire::ProgramApplicationImport {
         module: MAIN.to_owned(),
         symbol: entry_symbol.clone(),
@@ -1036,12 +1078,6 @@ fn program(
     .map_err(Refusal::Program)?;
     let mut program = CompilerBodies::admit(entries).map_err(Refusal::Program)?;
     program.append(bodies);
-    // The entry calls the body of `sys`. Only the registry names the others.
-    let called = linked
-        .iter()
-        .filter(|module| module.name == RuntimeRoot::Sys.name())
-        .map(|module| module.initializer.clone())
-        .collect();
     program.append(CompilerBodies::admit(called).map_err(Refusal::Program)?);
     let registry = ApplicationRegistryPacker::pack(catalogue(rows))?;
     let callables = program.take_callables();
@@ -1120,6 +1156,8 @@ pub(in crate::backend_process) struct Report {
     /// Actual object producer. Rows and failed admission have no producer.
     #[serde(skip_serializing_if = "Option::is_none")]
     codegen: Option<crate::backend_process::origin::CodegenOrigin>,
+    /// What the image took from the library of its receipt, if there is one.
+    pub(in crate::backend_process) library: Option<LibraryUse>,
     /// The program that the object holds.
     #[serde(skip_serializing_if = "Option::is_none")]
     late_tir: Option<crate::backend_process::origin::LateTirOrigin>,
@@ -1349,6 +1387,7 @@ fn prepare(
     let started = Instant::now();
     report.registry_rows = lowered.rows.len();
     let linked = lowered.linked.clone();
+    report.library = library.map(|library| library.used(linked.len()));
     let program = program(lowered, target);
     report.program_us = micros(started.elapsed());
     report.ended(Stage::Program, None);
@@ -1708,7 +1747,7 @@ pub(in crate::backend_process) fn compile_request(
     let outcome = match std::panic::catch_unwind(work) {
         Ok(outcome) => outcome.map_err(io::Error::other)?,
         Err(panic) => {
-            let outcome = Err(report.reject(vec![Refusal::unwound(None, &*panic)]));
+            let outcome = Err(report.reject(vec![Uncompiled::unwound(None, &*panic).into()]));
             return Ok(Attempt { report, outcome });
         }
     };
@@ -1841,13 +1880,16 @@ fn source_fault_discards_assembly_and_keeps_later_diagnostics() {
     });
     attempt_source(&mut assembly, "later", |output| {
         assert!(output.is_none());
-        Err(Refusal::Symbols("later".into()))
+        Err(Uncompiled::Symbols("later".into()).into())
     });
     let Err(errors) = assembly else {
         panic!("published partial assembly")
     };
     assert!(matches!(errors.as_slice(),
-        [Refusal::InternalFault { module, message }, Refusal::Symbols(other)]
+        [
+            Refusal::Module(Uncompiled::InternalFault { module, message }),
+            Refusal::Module(Uncompiled::Symbols(other)),
+        ]
         if module.as_deref() == Some("broken") && message == "source fault" && other == "later"));
 }
 

@@ -32,7 +32,7 @@ use serde_json::json;
 
 use super::owner_scans::{
     ChosenRuntime, ImageDestination, ImageReport, ImageRequest, ImageRuntime, Library,
-    LibraryRequest, StageEnd, compile_request, ended, panic_message, write_library,
+    LibraryRequest, LibraryUse, StageEnd, compile_request, ended, panic_message, write_library,
 };
 use super::protocol::schema_generated as wire;
 use super::{BackendResources, read_bounded_request_bytes, stdin_request_limit_bytes};
@@ -356,14 +356,14 @@ struct TargetPython {
 }
 
 /// What the receipt step asks of `--library`: the fields of its receipt that
-/// select a library body, and the place of the facts.
+/// select a library body, and the directory of the cache for libraries.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LibraryStep {
     identity: CompilerIdentity,
     python: TargetPython,
     sdk: Sdk,
-    facts: PathBuf,
+    store: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -691,8 +691,8 @@ pub(crate) fn run_build(mut resources: BackendResources) -> i32 {
     reply.unwrap_or_else(|reply| reply).send()
 }
 
-/// Serve `--library`: compile the library of one Python, unless its files are
-/// already those of this request. The reply names each file that the step owns.
+/// Serve `--library`: compile the library of one Python, unless the cache has
+/// that of this request. The reply names each file that the step owns.
 pub(crate) fn run_library(mut resources: BackendResources) -> io::Result<()> {
     let raw = read_bounded_request_bytes(
         &mut io::stdin().lock(),
@@ -703,7 +703,7 @@ pub(crate) fn run_library(mut resources: BackendResources) -> io::Result<()> {
         identity,
         python,
         sdk,
-        facts,
+        store,
     } = serde_json::from_slice(&raw)?;
     let generator = identity.selected_profiles.backend.setting();
     resources.environment = Arc::new(resources.environment.with([generator]));
@@ -721,15 +721,15 @@ pub(crate) fn run_library(mut resources: BackendResources) -> io::Result<()> {
             filesystem: Some(filesystem),
         },
         inputs: &raw,
+        compiler: &identity.compiler.identity.sha256,
         sdk: Path::new(&sdk.stdlib),
-        facts: &facts,
+        store: &store,
         version_micro: python.micro,
         version_release: &python.release,
         version_serial: python.serial,
     };
-    let (library, absent) = write_library(request, &mut resources)?;
-    let absent: BTreeMap<_, _> = absent.into_iter().collect();
-    let reply = json!({"facts": facts, "archive": library.archive, "absent": absent});
+    let (facts, library) = write_library(request, &mut resources)?;
+    let reply = json!({"facts": facts, "archive": library.archive});
     writeln!(io::stdout().lock(), "{reply}")
 }
 
@@ -790,17 +790,9 @@ fn build(
     // no library.
     let library = python.library.as_ref().filter(|_| rows.is_none());
     let library = library.map(|facts| Library::read(facts)).transpose();
-    let library = library
-        .map_err(|error| BuildReply::failed(Stage::Toolchain, error))?
-        .filter(|library| {
-            let same = library.has_settings(&unbound);
-            if !same {
-                eprintln!(
-                    "The library has other code generation settings. This build compiles it."
-                );
-            }
-            same
-        });
+    let library = library.map_err(|error| BuildReply::failed(Stage::Toolchain, error))?;
+    let other_settings = (library.as_ref()).is_some_and(|found| !found.has_settings(&unbound));
+    let library = library.filter(|_| !other_settings);
     ended(&mut progress, StageEnd::Toolchain, None);
     let output = ImageDestination {
         object: program.as_ref().map(Staged::object),
@@ -842,6 +834,9 @@ fn build(
         return Err(BuildReply::refused(vec![BuildRefusal::Capabilities(cause)]));
     }
     let mut image = image?;
+    if other_settings {
+        image.library = Some(LibraryUse::OtherSettings);
+    }
     let provided = provided.or(chosen);
     let product = provided
         .as_ref()

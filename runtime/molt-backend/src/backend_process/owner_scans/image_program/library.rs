@@ -5,8 +5,10 @@
 //! program links the objects of the modules that its registry names. The facts
 //! file says what a program must know of a module that it does not lower.
 //!
-//! The compiler binary owns both files. The receipt step replaces them when an
-//! input of their identity changes, and no program build writes them.
+//! Both are in one directory of the compile cache, which has the name of its
+//! inputs: the digest of the compiler, then that of the request. No step
+//! changes a directory that is there, and no program build writes one. The
+//! retention of the cache can remove a directory that no build used for a day.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -26,25 +28,38 @@ use molt_ir::runtime_fn_generated::RuntimeFn;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    BoundModule, ImageProvider, ImageSearch, OwnerSession, ProviderGap, Refusal, Target, Unit,
-    catalogue, is_builtin, live_requirements, lower, panic_message, source_row, wire,
+    BoundModule, ImageProvider, ImageSearch, OwnerSession, ProviderGap, Target, Uncompiled, Unit,
+    catalogue, is_builtin, isolated, live_requirements, lower, source_row, wire,
 };
 use crate::backend_process::BackendResources;
 use crate::backend_process::input::ContentIdentity;
 use crate::backend_process::native_batch::{MappedObject, write_native_archive_objects};
+use crate::backend_process::shared_stdlib_cache::refresh_cache_entry_recency;
+
+/// The files of one directory.
+const FACTS: &str = "facts";
+const ARCHIVE: &str = "library.a";
 
 /// The stack of a thread that compiles modules, as a compiler pool has it.
 const DRIVER_STACK_BYTES: usize = molt_backend::tir::pipeline_cache::COMPILE_THREAD_STACK_BYTES;
 
-/// One module of the archive, with every input that selects its body.
+/// One module of the library, with every input that selects its body.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Module {
-    pub(super) name: String,
+struct Module {
+    name: String,
     sha256: [u8; 32],
-    pub(super) filename: String,
-    pub(super) is_package: bool,
-    pub(super) builtin: bool,
+    filename: String,
+    is_package: bool,
+    builtin: bool,
+    /// The member of the archive, or why it has none.
+    body: Result<Body, Uncompiled>,
+}
+
+/// What a program must know of a body that it links.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Body {
     pub(super) globals: Vec<String>,
     /// The declaration of the body that the registry names.
     pub(super) initializer: FunctionIR,
@@ -53,24 +68,48 @@ pub(super) struct Module {
     pub(super) callables: AppCallableRequirements,
 }
 
-/// The facts file, and the archive that it names.
+/// The facts file, and the archive beside it.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::backend_process) struct Library {
-    /// Of the request that made it, the code generation settings and the SDK.
-    identity: [u8; 32],
     /// The settings alone. A program that has others compiles its own bodies.
     settings: [u8; 32],
+    #[serde(skip)]
     pub(in crate::backend_process) archive: PathBuf,
     pub(in crate::backend_process) content: ContentIdentity,
     /// In the order of their names.
     modules: Vec<Module>,
+    /// Why a name of the library has no source to compile.
+    unread: Vec<Uncompiled>,
+}
+
+/// What one image took from a library.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::backend_process) enum LibraryUse {
+    /// Its code has other settings than this build, which compiled each module.
+    OtherSettings,
+    Linked {
+        /// The modules with a body, and those that the image took.
+        modules: usize,
+        linked: usize,
+        /// Each module without a body. A program that has it reports the cause.
+        absent: Vec<Absent>,
+    },
+}
+
+/// The file of a module that the library lacks, if it was compiled, and why.
+#[derive(Serialize)]
+pub(in crate::backend_process) struct Absent {
+    path: Option<String>,
+    cause: Uncompiled,
 }
 
 impl Library {
     pub(in crate::backend_process) fn read(facts: &Path) -> io::Result<Self> {
-        let library: Self =
+        let mut library: Self =
             rmp_serde::from_slice(&std::fs::read(facts)?).map_err(io::Error::other)?;
+        library.archive = facts.with_file_name(ARCHIVE);
         let size = library.archive.metadata()?.len();
         if size != library.content.size {
             return Err(io::Error::other(format!(
@@ -79,7 +118,28 @@ impl Library {
                 facts.display()
             )));
         }
+        if let Some(directory) = facts.parent() {
+            refresh_cache_entry_recency(directory);
+        }
         Ok(library)
+    }
+
+    pub(super) fn used(&self, linked: usize) -> LibraryUse {
+        let absent = self.modules.iter().filter_map(|module| {
+            let cause = module.body.as_ref().err()?;
+            Some((Some(&module.filename), cause))
+        });
+        let absent = absent.chain(self.unread.iter().map(|cause| (None, cause)));
+        LibraryUse::Linked {
+            modules: self.modules.iter().filter(|row| row.body.is_ok()).count(),
+            linked,
+            absent: absent
+                .map(|(path, cause)| Absent {
+                    path: path.cloned(),
+                    cause: cause.clone(),
+                })
+                .collect(),
+        }
     }
 
     pub(in crate::backend_process) fn has_settings(
@@ -89,8 +149,8 @@ impl Library {
         self.settings == *environment.codegen_identity().as_bytes()
     }
 
-    /// The module that has the same body as `unit` would give.
-    pub(super) fn module(&self, unit: &Unit<'_>) -> Option<&Module> {
+    /// What `unit` would give, if the library compiled the same source.
+    pub(super) fn module(&self, unit: &Unit<'_>) -> Option<Result<&Body, &Uncompiled>> {
         let index = self
             .modules
             .binary_search_by(|module| module.name.as_str().cmp(unit.name))
@@ -102,7 +162,7 @@ impl Library {
             && module.filename == unit.filename
             && module.is_package == unit.is_package
             && module.builtin == unit.builtin)
-            .then_some(module)
+            .then(|| module.body.as_ref())
     }
 }
 
@@ -112,8 +172,11 @@ pub(in crate::backend_process) struct LibraryRequest<'a> {
     pub(in crate::backend_process) revision: wire::ProgramRevisionRequest,
     /// Every input of the request, by content.
     pub(in crate::backend_process) inputs: &'a [u8],
+    /// The digest of this binary.
+    pub(in crate::backend_process) compiler: &'a str,
     pub(in crate::backend_process) sdk: &'a Path,
-    pub(in crate::backend_process) facts: &'a Path,
+    /// The directory of the cache that has a directory for each library.
+    pub(in crate::backend_process) store: &'a Path,
     pub(in crate::backend_process) version_micro: u8,
     pub(in crate::backend_process) version_release: &'a str,
     pub(in crate::backend_process) version_serial: u8,
@@ -152,28 +215,32 @@ fn sdk_modules(root: &Path) -> io::Result<(BTreeSet<String>, [u8; 32])> {
     Ok((names, digest.finish_bytes()))
 }
 
-/// Write the archive and its facts, unless the facts already have this
-/// identity. The result has the modules without a member, and why.
+/// Write the library of this request, unless it is there. The result is its
+/// facts file.
 pub(in crate::backend_process) fn write_library(
     request: LibraryRequest<'_>,
     resources: &mut BackendResources,
-) -> io::Result<(Library, Vec<(String, String)>)> {
+) -> io::Result<(PathBuf, Library)> {
     let (mut names, sdk) = sdk_modules(request.sdk)?;
     let settings = *resources.environment.codegen_identity().as_bytes();
     let mut identity = CompilationCacheKey::new(b"molt-library-v1");
     identity.field(b"request", request.inputs);
     identity.field(b"settings", &settings);
     identity.field(b"sdk", &sdk);
-    let identity = identity.finish_bytes();
-    // Facts that no reader can take are those of an earlier compiler.
-    let earlier = Library::read(request.facts).ok();
-    let earlier = match earlier {
-        Some(library) if library.identity == identity => return Ok((library, Vec::new())),
-        other => other.map(|library| library.archive),
-    };
+    let identity = bytes_to_lower_hex(&identity.finish_bytes());
+    let entry = request
+        .store
+        .join(format!("{}-{identity}", request.compiler));
+    let facts = entry.join(FACTS);
+    if let Ok(library) = Library::read(&facts) {
+        return Ok((facts, library));
+    }
 
-    let directory = request.facts.parent().unwrap_or(Path::new("."));
-    let work = tempfile::tempdir_in(directory)?;
+    std::fs::create_dir_all(request.store)?;
+    let staged = tempfile::Builder::new()
+        .prefix(".library-")
+        .tempdir_in(request.store)?;
+    let work = tempfile::tempdir_in(staged.path())?;
     // A body names each entry of the whole contract. The program that links
     // the body checks its needs against the runtime that it has.
     let entries: Vec<_> = RuntimeFn::ALL.iter().map(|entry| entry.symbol()).collect();
@@ -204,17 +271,30 @@ pub(in crate::backend_process) fn write_library(
     let mut session = OwnerSession::default();
     let admitted = session.with_image_sources(&request.revision, |search, _| {
         names.extend(search.pinned_names());
-        let mut absent = Vec::new();
+        let mut unread = Vec::new();
+        let unanswered = |name: &String, message| Uncompiled::InternalFault {
+            module: Some(name.clone()),
+            message,
+        };
         let mut ids = Vec::with_capacity(names.len());
         for name in &names {
             match search.select(name, Use::Root) {
                 Ok(Load::Source(source)) => ids.push((name.as_str(), source.source)),
-                Ok(_) => {}
+                // The file is there, and the compiler does not read it.
+                Ok(Load::Invalid) => match search.provider(name) {
+                    Some(ImageProvider::Invalid {
+                        source: Ok(source), ..
+                    }) => unread.push(Uncompiled::PinnedSource(source)),
+                    _ => unread.push(unanswered(name, "its source cannot be read".to_owned())),
+                },
+                // This target has no such module, or it has no code.
+                Ok(Load::Absent | Load::Excluded | Load::Namespace) => {}
+                Ok(Load::Failed(cause)) => unread.push(unanswered(name, cause.into())),
                 Err(
                     gap @ (ProviderGap::MissingPinnedSource { .. }
                     | ProviderGap::UnreadPinnedSource { .. }),
                 ) => return Err(format!("{name}: {gap:?}")),
-                Err(gap) => absent.push((name.clone(), format!("{gap:?}"))),
+                Err(gap) => unread.push(unanswered(name, format!("{gap:?}"))),
             }
         }
         let search: &dyn ImageSearch = search;
@@ -244,47 +324,47 @@ pub(in crate::backend_process) fn write_library(
             })
             .collect();
         let members = members(&units, &target, work.path(), resources);
+        let members = members.map_err(|error| error.to_string())?;
         search.unchanged(None)?;
-        Ok((members, absent))
+        Ok((members, unread))
     });
-    let (members, mut absent) = match admitted.map_err(io::Error::other)? {
+    let (members, unread) = match admitted.map_err(io::Error::other)? {
         super::Admission::Held(held) => held,
         _ => return Err(io::Error::other("the library search has no entry")),
     };
     let mut modules = Vec::with_capacity(members.len());
     let mut objects = Vec::with_capacity(members.len());
-    for (name, member) in members {
-        match member {
-            Ok((module, object)) => {
-                modules.push(module);
-                objects.push(object);
-            }
-            Err(cause) => absent.push((name, cause)),
-        }
+    for (module, object) in members {
+        modules.push(module);
+        objects.extend(object);
     }
 
-    // The archive has the name of its identity, so a build that read earlier
-    // facts links its own archive or none.
-    let mut archive = request.facts.as_os_str().to_owned();
-    archive.push(format!(".{}.a", &bytes_to_lower_hex(&identity)[..16]));
-    let archive = PathBuf::from(archive);
-    let content = write_native_archive_objects(&archive, &objects)?;
+    let content = write_native_archive_objects(&staged.path().join(ARCHIVE), &objects)?;
+    drop(objects);
+    work.close()?;
     let library = Library {
-        identity,
         settings,
-        archive,
+        archive: PathBuf::new(),
         content,
         modules,
+        unread,
     };
-    let facts = rmp_serde::to_vec_named(&library).map_err(io::Error::other)?;
-    molt_artifact_publish::write_bytes_atomically(request.facts, &facts)?;
-    if let Some(earlier) = earlier.filter(|earlier| *earlier != library.archive) {
-        std::fs::remove_file(earlier)?;
+    let bytes = rmp_serde::to_vec_named(&library).map_err(io::Error::other)?;
+    std::fs::write(staged.path().join(FACTS), &bytes)?;
+    // What is there now is a library that another step made, or a part of one
+    // that the retention did not finish to remove.
+    if Library::read(&facts).is_err() && entry.exists() {
+        std::fs::remove_dir_all(&entry)?;
     }
-    Ok((library, absent))
+    let published = molt_artifact_publish::publish_directory_exclusive(staged.path(), &entry);
+    match Library::read(&facts) {
+        Ok(library) => Ok((facts, library)),
+        Err(error) => published.and(Err(error)),
+    }
 }
 
-type Member = Result<(Module, MappedObject), String>;
+/// A module, and its object if it has a body.
+type Member = (Module, Option<MappedObject>);
 
 /// Compile each module on its own. A driver thread waits in the compiler pool
 /// for the bodies of its module, so no pool thread starts a second module while
@@ -294,7 +374,7 @@ fn members(
     target: &Target<'_>,
     directory: &Path,
     resources: &BackendResources,
-) -> Vec<(String, Member)> {
+) -> io::Result<Vec<Member>> {
     let threads =
         molt_backend::tir::pipeline_cache::tir_optimization_resource_plan(&resources.environment)
             .threads;
@@ -306,13 +386,14 @@ fn members(
             let Some(unit) = units.get(index) else {
                 return;
             };
-            let object = directory.join(format!("{index}.o"));
-            let work = std::panic::AssertUnwindSafe(|| member(unit, target, &object, resources));
-            // A program that has this module compiles it and gives the cause.
-            let member = std::panic::catch_unwind(work)
-                .unwrap_or_else(|panic| Err(panic_message(&*panic).to_owned()));
+            let member = member(
+                unit,
+                target,
+                &directory.join(format!("{index}.o")),
+                resources,
+            );
             let mut members = members.lock().unwrap_or_else(PoisonError::into_inner);
-            members.push((unit.name.to_owned(), member));
+            members.push((index, member));
         }
     };
     std::thread::scope(|scope| {
@@ -325,32 +406,59 @@ fn members(
         }
     });
     let mut members = members.into_inner().unwrap_or_else(PoisonError::into_inner);
-    members.sort_by(|(left, _), (right, _)| left.cmp(right));
-    members
+    members.sort_unstable_by_key(|(index, _)| *index);
+    members.into_iter().map(|(_, member)| member).collect()
 }
 
+/// A failure of the host ends the step. A failure of the compiler is a fact of
+/// this module.
 fn member(
     unit: &Unit<'_>,
     target: &Target<'_>,
     object: &Path,
     resources: &BackendResources,
-) -> Member {
-    let refused = |refusal: Refusal| {
-        serde_json::to_string(&refusal).unwrap_or_else(|error| error.to_string())
+) -> io::Result<Member> {
+    let work = std::panic::AssertUnwindSafe(|| compile(unit, target, resources));
+    let (body, object) = match isolated(unit.name, work) {
+        Ok((body, bytes)) => {
+            std::fs::write(object, bytes)?;
+            (Ok(body), Some(MappedObject::file(object)?))
+        }
+        Err(cause) => (Err(cause), None),
+    };
+    let module = Module {
+        name: unit.name.to_owned(),
+        sha256: *unit.sha256,
+        filename: unit.filename.to_owned(),
+        is_package: unit.is_package,
+        builtin: unit.builtin,
+        body,
+    };
+    Ok((module, object))
+}
+
+fn compile(
+    unit: &Unit<'_>,
+    target: &Target<'_>,
+    resources: &BackendResources,
+) -> Result<(Body, Vec<u8>), Uncompiled> {
+    let failed = |message: String| Uncompiled::Initializer {
+        module: unit.name.to_owned(),
+        message,
     };
     let BoundModule {
         symbol,
         mut bodies,
         globals,
-    } = lower(unit, target).map_err(refused)?;
-    let slots = bodies.code_slots(std::iter::empty())?;
+    } = lower(unit, target)?;
+    let slots = bodies.code_slots(std::iter::empty()).map_err(failed)?;
     let callables = bodies.take_callables();
     let code_slots = slots.iter().map(|(owner, _)| owner.to_owned()).collect();
     let row = source_row(unit, globals.clone(), Some(symbol.clone()));
-    let registry =
-        ApplicationRegistryPacker::pack(catalogue(vec![row])).map_err(|error| error.to_string())?;
+    let registry = ApplicationRegistryPacker::pack(catalogue(vec![row]))
+        .map_err(|error| failed(error.to_string()))?;
     // The row proves the slots of this module. The program owns the registry.
-    let mut document = bodies.bind(Some(registry), slots)?;
+    let mut document = bodies.bind(Some(registry), slots).map_err(failed)?;
     let (roots, callables) = live_requirements(&document, &callables, &resources.environment);
     molt_backend::passes::eliminate_dead_functions_with_roots(
         &resources.environment,
@@ -362,27 +470,21 @@ fn member(
         .functions
         .iter()
         .find(|function| function.name == symbol)
-        .ok_or("the module has no initializer")?
-        .extern_declaration()?;
+        .ok_or_else(|| failed("no initializer".to_owned()))?
+        .extern_declaration()
+        .map_err(failed)?;
     let mut backend = resources.object_compiler(&resources.environment, None);
     backend.program_scope = molt_backend::NativeProgramScope::ObjectConstituent;
     backend.skip_shared_stdlib_partition = true;
     backend.emit_app_callable_resolver = false;
     let output = backend
         .compile_checked(document.ir)
-        .map_err(|error| error.to_string())?;
-    std::fs::write(object, &output.bytes).map_err(|error| error.to_string())?;
-    let object = MappedObject::file(object).map_err(|error| error.to_string())?;
-    let module = Module {
-        name: unit.name.to_owned(),
-        sha256: *unit.sha256,
-        filename: unit.filename.to_owned(),
-        is_package: unit.is_package,
-        builtin: unit.builtin,
+        .map_err(|error| failed(error.to_string()))?;
+    let body = Body {
         globals,
         initializer,
         code_slots,
         callables,
     };
-    Ok((module, object))
+    Ok((body, output.bytes))
 }

@@ -24,7 +24,7 @@ pub(super) fn sha256_file_hex(path: &Path) -> io::Result<String> {
 /// existing publication stripe; immutable archive/object bytes are never touched.
 /// Match cache_eviction.AUTOMATIC_PRUNE_INTERVAL_SECONDS to avoid metadata writes
 /// on every hot lookup. Optional recency failure cannot revoke admitted bytes.
-pub(super) fn refresh_cache_entry_recency(directory: &Path) {
+pub(crate) fn refresh_cache_entry_recency(directory: &Path) {
     use std::time::{Duration, SystemTime};
 
     let refresh = || -> io::Result<()> {

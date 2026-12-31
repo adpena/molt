@@ -344,6 +344,10 @@ def backend_source_identity_cache_root(compiler_root: Path) -> Path:
     return compiler_tooling_cache_root(compiler_root) / "backend_source_identities"
 
 
+def compiled_library_root(compiler_root: Path) -> Path:
+    return compiler_tooling_cache_root(compiler_root) / COMPILED_LIBRARY_CACHE_DIRECTORY
+
+
 def runtime_wasm_link_input_root(compiler_root: Path) -> Path:
     return compiler_tooling_cache_root(compiler_root) / "wasm_runtime_link_inputs"
 
@@ -401,6 +405,9 @@ NATIVE_STDLIB_OBJECT_CACHE_DIRECTORY = "native-stdlib-objects-v1"
 NATIVE_STDLIB_ARCHIVE_CACHE_DIRECTORY = "native-stdlib-archives-v1"
 SHARED_STDLIB_CACHE_DIRECTORY = "shared-stdlib"
 BUILD_ARTIFACTS_CACHE_DIRECTORY = "build"
+# The compiled libraries that programs link. The compiler makes each directory
+# (``molt-backend --library``) and names it by its own digest and the request's.
+COMPILED_LIBRARY_CACHE_DIRECTORY = "compiled-libraries"
 
 
 def toolchain_symbol_facts_cache_entry(
