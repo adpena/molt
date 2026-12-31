@@ -18,7 +18,7 @@ pub struct CodeSlotBindings(BTreeMap<String, u64>);
 
 /// The program-owned slots used by one operation. The declaration and count
 /// checks can be composed without reopening the body that produced them.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) struct CodeSlotUse {
     index: usize,
     kind: crate::OpKind,

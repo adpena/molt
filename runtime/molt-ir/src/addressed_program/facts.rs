@@ -22,7 +22,6 @@ pub(super) struct FunctionAdmissionFacts {
 /// Only the facts needed to bind a complete set of symbolic bodies.
 /// Addresses, retained export metadata and copied headers belong to the
 /// separate case where a body can outlive this program.
-#[derive(PartialEq)]
 pub(super) struct ProgramUses {
     references: Vec<FunctionReference>,
     calls: Vec<CrossFunctionUse<'static>>,
@@ -35,7 +34,6 @@ pub(super) struct ProgramUses {
     builtin_loads: Vec<super::builtin_loads::BuiltinLoad>,
 }
 
-#[derive(PartialEq)]
 struct FunctionReference {
     index: usize,
     kind: OpKind,
@@ -67,27 +65,14 @@ impl FunctionAdmissionFacts {
 
 impl ProgramUses {
     pub(super) fn of(function: &FunctionIR, dominance: Option<&SimpleExecutionDominance>) -> Self {
-        Self::with(
-            function,
-            FunctionCellPublications::of(function, dominance),
-            super::builtin_loads::BuiltinLoad::of(function, dominance),
-        )
-    }
-
-    /// Everything here but the two proofs is a copy of single operations.
-    pub(super) fn with(
-        function: &FunctionIR,
-        publications: FunctionCellPublications,
-        builtin_loads: Vec<super::builtin_loads::BuiltinLoad>,
-    ) -> Self {
         let mut facts = Self {
             references: Vec::new(),
             calls: Vec::new(),
             code_slots: Vec::new(),
             module_slots: Vec::new(),
             class_symbols: Vec::new(),
-            publications,
-            builtin_loads,
+            publications: FunctionCellPublications::of(function, dominance),
+            builtin_loads: super::builtin_loads::BuiltinLoad::of(function, dominance),
         };
         for (index, op) in function.ops.iter().enumerate() {
             let role = op.function_reference_role();
@@ -107,14 +92,6 @@ impl ProgramUses {
             facts.class_symbols.extend(class_symbol(op).map(Box::from));
         }
         facts
-    }
-
-    pub(super) fn publications(&self) -> &FunctionCellPublications {
-        &self.publications
-    }
-
-    pub(super) fn builtin_loads(&self) -> &[super::builtin_loads::BuiltinLoad] {
-        &self.builtin_loads
     }
 
     pub(super) fn code_slots(&self) -> &[CodeSlotUse] {

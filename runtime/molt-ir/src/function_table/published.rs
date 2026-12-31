@@ -41,38 +41,16 @@ enum Written<'a> {
     Ambiguous,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub(crate) struct FunctionCellPublications {
     reads: Vec<(usize, GlobalSlotRef)>,
-    writes: Vec<(GlobalSlotRef, Option<Creation>)>,
+    writes: Vec<(
+        GlobalSlotRef,
+        Option<(PublicationProvider, PythonSignature)>,
+    )>,
 }
 
-/// The one `func_new` whose result a store publishes.
-#[derive(Debug, PartialEq)]
-struct Creation {
-    operation: usize,
-    provider: PublicationProvider,
-    signature: PythonSignature,
-}
-
-impl Creation {
-    fn at(function: &FunctionIR, operation: usize) -> Option<Self> {
-        let op = function.ops.get(operation)?;
-        if op.kind != OpKind::FuncNew || op.cold().task_kind.is_some() {
-            return None;
-        }
-        Some(Self {
-            operation,
-            provider: match op.callee {
-                Some(id) => PublicationProvider::Bound(id),
-                None => PublicationProvider::Symbol(op.s_value.clone()?),
-            },
-            signature: op.cold().python_signature.clone()?,
-        })
-    }
-}
-
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 enum PublicationProvider {
     Bound(FunctionId),
     Symbol(String),
@@ -80,45 +58,37 @@ enum PublicationProvider {
 
 impl FunctionCellPublications {
     pub(crate) fn of(function: &FunctionIR, dominance: Option<&SimpleExecutionDominance>) -> Self {
+        let mut facts = Self {
+            reads: Vec::new(),
+            writes: Vec::new(),
+        };
         let definitions = OnceCell::new();
         let execution = OnceCell::new();
-        Self::with(function, |name, store| {
+        let creation = |name: &str,
+                        store: usize|
+         -> Option<(PublicationProvider, PythonSignature)> {
             let definitions = definitions
                 .get_or_init(|| SimpleDefinitionFacts::compute(&function.params, &function.ops));
             let definition = definitions.unique_definition(name)?;
             let SimpleDefinitionSite::Operation(index) = definition else {
                 return None;
             };
-            let creation = Creation::at(function, index)?;
+            let op = &function.ops[index];
+            if op.kind != OpKind::FuncNew || op.cold().task_kind.is_some() {
+                return None;
+            }
+            let provider = if let Some(id) = op.callee {
+                PublicationProvider::Bound(id)
+            } else {
+                PublicationProvider::Symbol(op.s_value.clone()?)
+            };
+            let signature = op.cold().python_signature.as_ref()?;
             let points = dominance.unwrap_or_else(|| {
                 execution.get_or_init(|| CFG::build(&function.ops).execution_points(&function.ops))
             });
             points
                 .definition_available(definition, SimpleProgramPoint::Before(store))
-                .then_some(creation)
-        })
-    }
-
-    /// The facts of a body whose stores were proven before: the `func_new` of
-    /// each one, in the order of the stores, as [`Self::creations`] gives them.
-    pub(crate) fn proven(
-        function: &FunctionIR,
-        mut creations: impl Iterator<Item = Option<usize>>,
-    ) -> Self {
-        Self::with(function, |_, _| Creation::at(function, creations.next()??))
-    }
-
-    pub(crate) fn creations(&self) -> impl Iterator<Item = Option<usize>> + '_ {
-        (self.writes.iter()).map(|(_, creation)| Some(creation.as_ref()?.operation))
-    }
-
-    fn with(
-        function: &FunctionIR,
-        mut creation: impl FnMut(&str, usize) -> Option<Creation>,
-    ) -> Self {
-        let mut facts = Self {
-            reads: Vec::new(),
-            writes: Vec::new(),
+                .then(|| (provider, signature.clone()))
         };
         for (index, op) in function.ops.iter().enumerate() {
             if let Some(slot) = dominated_cell(op) {
@@ -139,18 +109,17 @@ impl FunctionCellPublications {
                 .iter()
                 .map(|(_, slot)| slot.module.capacity())
                 .sum::<usize>()
-            + self.writes.capacity() * size_of::<(GlobalSlotRef, Option<Creation>)>()
+            + self.writes.capacity()
+                * size_of::<(
+                    GlobalSlotRef,
+                    Option<(PublicationProvider, PythonSignature)>,
+                )>()
             + self
                 .writes
                 .iter()
                 .map(|(slot, value)| {
                     slot.module.capacity()
-                        + value.as_ref().map_or(0, |creation| {
-                            let Creation {
-                                provider,
-                                signature,
-                                ..
-                            } = creation;
+                        + value.as_ref().map_or(0, |(provider, signature)| {
                             let symbol = match provider {
                                 PublicationProvider::Bound(_) => 0,
                                 PublicationProvider::Symbol(symbol) => symbol.capacity(),
@@ -204,12 +173,12 @@ pub(crate) fn resolve_publications<'a>(
             *written = match written {
                 Written::Unwritten => creation
                     .as_ref()
-                    .and_then(|creation| {
-                        match &creation.provider {
+                    .and_then(|(provider, signature)| {
+                        match provider {
                             PublicationProvider::Bound(id) => Some(*id),
                             PublicationProvider::Symbol(symbol) => resolve(symbol),
                         }
-                        .map(|id| Written::Function(id, &creation.signature))
+                        .map(|id| Written::Function(id, signature))
                     })
                     .unwrap_or(Written::Ambiguous),
                 _ => Written::Ambiguous,
