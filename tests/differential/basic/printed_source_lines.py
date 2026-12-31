@@ -47,7 +47,8 @@ sys.stderr = stderr
 warned.show()
 ignored.show("Traceback")
 
-# The harness takes its oracle for an exit status of 1 from the real stderr.
+# The harness takes its oracle for an exit status of 1 from the real stderr. It
+# runs CPython through `exec`, so its own entries stand above the program's.
 sys.stderr = uncaught = Lines(stderr)
-atexit.register(uncaught.show)
+atexit.register(uncaught.show, f'  File "{PROGRAM}"')
 raise ValueError("uncaught")
