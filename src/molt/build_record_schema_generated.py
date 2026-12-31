@@ -10,7 +10,7 @@ import msgspec
 
 # The SHA-256 of the schema and pass-registry TOML; a record and its key bind it.
 SCHEMA_DIGEST: Final = bytes.fromhex(
-    "32e13d514f187278280a55284fc4c012f2c244184d392049d9726edd13254988"
+    "475d24735bab59b32607575814518cf27093f38ed2b47866fd1c42284ea4622b"
 )
 # The path field value that names no path.
 NO_PATH: Final = 0xFFFFFFFF
@@ -289,6 +289,8 @@ class BuildRecord(
     maintained_at_ns: I64
     # The successful structured build response, bound to the recorded output family.
     result_json: str | None
+    # Each warning that the build printed to stderr, as printed. A hit prints them again.
+    warnings: tuple[str, ...]
     # The backend's late-TIR facts; absent when no backend emission reported them.
     late_tir: LateTirFacts | None
 

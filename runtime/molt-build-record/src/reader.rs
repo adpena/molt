@@ -28,6 +28,7 @@ use super::schema_generated::{
     MAX_BUILD_RECORD_BYTES, MissKind, NO_PATH, PathNode, ProbeKind, ProbeRow,
     RECORD_REFRESH_INTERVAL_NS, SCHEMA_DIGEST, StatToken,
 };
+use super::writer::Answer;
 
 /// A current record: what the success line names, and the environment stamp
 /// a hit renews.
@@ -35,6 +36,8 @@ use super::schema_generated::{
 pub struct Hit {
     pub consumer: PathBuf,
     pub result_json: Option<String>,
+    /// What the build printed to stderr, for each hit to print again.
+    pub warnings: Vec<String>,
     pub use_stamp: Option<PathBuf>,
     pub native_run: Option<Box<NativeRunHit>>,
     pub publication: Option<Box<PublishedBuildCertificate>>,
@@ -368,11 +371,15 @@ enum Asker {
 }
 
 /// The report in a record that the compiler wrote for itself.
-pub(super) fn check_own(record_path: &Path, key: &[u8; 32], cwd: &Path) -> Result<String, Miss> {
+pub(super) fn check_own(record_path: &Path, key: &[u8; 32], cwd: &Path) -> Result<Answer, Miss> {
     match check_before_close(record_path, key, cwd, Asker::Compiler, || {}) {
-        Verdict::Hit(hit) => hit
-            .result_json
-            .ok_or_else(|| Miss::at(MissKind::Unreadable, Some(record_path))),
+        Verdict::Hit(hit) => match hit.result_json {
+            Some(reply) => Ok(Answer {
+                reply,
+                warnings: hit.warnings,
+            }),
+            None => Err(Miss::at(MissKind::Unreadable, Some(record_path))),
+        },
         Verdict::Miss(miss) => Err(miss),
     }
 }
@@ -829,6 +836,7 @@ fn check_before_close(
     Verdict::Hit(Hit {
         consumer,
         result_json,
+        warnings: record.warnings.clone(),
         use_stamp: record
             .use_stamp
             .as_ref()
@@ -936,6 +944,7 @@ mod tests {
             output_token: stat_token(output).expect("output token"),
             consumer: output_id,
             result_json: None,
+            warnings: Vec::new(),
             late_tir: None,
             products: Vec::<ProductRow>::new(),
             files: vec![FileRow {
@@ -1170,6 +1179,7 @@ mod tests {
             Verdict::Hit(Hit {
                 consumer: output.clone(),
                 result_json: None,
+                warnings: Vec::new(),
                 use_stamp: None,
                 native_run: None,
                 publication: None,

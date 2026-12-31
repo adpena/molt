@@ -213,6 +213,8 @@ class FactSink(Protocol):
 
     def build_result_json(self, result: str, /) -> None: ...
 
+    def printed_warning(self, text: str, /) -> None: ...
+
     def late_tir(self, facts: LateTirFacts, /) -> None: ...
 
     def build_stage(self, stage: Path, /) -> None: ...
@@ -994,6 +996,12 @@ def report_build_result_json(result: str) -> None:
     """Report the already rendered success from the parent build process."""
     if _SINK is not None:
         _SINK.build_result_json(result)
+
+
+def report_printed_warning(text: str) -> None:
+    """Report a warning as the build printed it, so that a hit prints it again."""
+    if _SINK is not None:
+        _SINK.printed_warning(text)
 
 
 def report_late_tir(facts: LateTirFacts) -> None:
