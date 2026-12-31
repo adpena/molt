@@ -12,6 +12,7 @@ pub(crate) fn prepare_native_application_ir(
         options.environment,
         ir,
         options.module_registry.as_ref(),
+        options.app_callable_manifest.as_ref(),
         &options.code_slots,
         options.stdlib_split_enabled,
     )

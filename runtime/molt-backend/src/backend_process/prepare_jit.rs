@@ -75,6 +75,7 @@ pub(crate) fn prepare(
         environment,
         &mut complete,
         options.module_registry.as_ref(),
+        options.app_callable_manifest.as_ref(),
         &options.code_slots,
         true,
     )
