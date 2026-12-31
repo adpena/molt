@@ -3703,14 +3703,28 @@ impl<'t> Emitter<'t> {
         attr: &str,
         pos: Option<Position>,
     ) -> [String; 2] {
+        let pair = [self.temp(), self.temp()];
+        self.load_method_into(&pair, kind, operands, attr, pos);
+        pair
+    }
+
+    /// Define `pair` by one load. Loads on the two arms of a branch define the
+    /// same pair, so SSA joins both words on the same edges and no operation
+    /// reads the second word, which can be no Python value (HF-1043).
+    fn load_method_into(
+        &mut self,
+        [callable, receiver]: &[String; 2],
+        kind: OpKind,
+        operands: Vec<String>,
+        attr: &str,
+        pos: Option<Position>,
+    ) {
         let mut load = OpIR::new(kind);
         load.args = Some(operands);
         load.s_value = Some(attr.to_owned());
-        let pair = [self.temp(), self.temp()];
-        load.var = Some(pair[0].clone());
-        load.out = Some(pair[1].clone());
+        load.var = Some(callable.clone());
+        load.out = Some(receiver.clone());
         self.effect(load, pos);
-        pair
     }
 
     fn call_loaded(

@@ -195,20 +195,15 @@ impl Emitter<'_> {
         let tag = self.int(BuiltinTypeTag::Super as i64);
         let builtin = self.emit_value(OpKind::BuiltinType, [tag], pos);
         let same = self.emit_value(OpKind::Is, [operands.callable.clone(), builtin], pos);
+        let pair = [self.temp(), self.temp()];
         self.begin_if(same, pos);
         let direct = vec![operands.cell.clone(), operands.first.clone()];
-        let direct = self.load_method(OpKind::LoadSuperMethod, direct, attr, pos);
+        self.load_method_into(&pair, OpKind::LoadSuperMethod, direct, attr, pos);
         self.push(OpIR::new(OpKind::Else), pos);
         let object = self.super_call(&site, operands);
-        let called = self.load_method(OpKind::LoadMethod, vec![object], attr, pos);
+        self.load_method_into(&pair, OpKind::LoadMethod, vec![object], attr, pos);
         self.push(OpIR::new(OpKind::EndIf), pos);
-        let [callable, receiver] = direct;
-        let [other_callable, other_receiver] = called;
-        // Both words of one load join over the same edges (HF-1043).
-        Ok([
-            self.emit_value(OpKind::Phi, [callable, other_callable], None),
-            self.emit_value(OpKind::Phi, [receiver, other_receiver], None),
-        ])
+        Ok(pair)
     }
 
     pub(super) fn guardable_builtin(&self, site: NodeId, name: &str) -> bool {
