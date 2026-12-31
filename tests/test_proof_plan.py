@@ -9400,7 +9400,7 @@ def test_differential_proofs_select_their_host_compiler_profile_explicitly() -> 
     expected = {
         "tir.reference.corpus": "dev",
         "tir.reference.sample": "dev",
-        "wasm.test.runtime-import-conformance": "dev",
+        "wasm.test.runtime-import-conformance": "release",
         "runtime.public-consumers.native": "release",
         "runtime.public-consumers.wasm": "release",
         # The JIT tier is a development tier: its twin gate runs the dev compiler.

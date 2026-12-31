@@ -5074,7 +5074,7 @@
         "python3",
         "tests/molt_diff.py",
         "--compiler-profile",
-        "dev",
+        "release",
         "--build-profile",
         "dev",
         "--stdlib-profile",
@@ -5101,7 +5101,11 @@
         ]
       },
       "cell": "linux-x86_64-py312-wasm-dev",
-      "dependencies": [],
+      "dependencies": [
+        "wasm.build.backend",
+        "wasm.build.native-backend",
+        "wasm.build.shared-runtime"
+      ],
       "env": {
         "MOLT_BACKEND_DAEMON": "0",
         "MOLT_COMPAT_WASM_RUN_TIMEOUT_SEC": "60",
