@@ -7389,7 +7389,7 @@ def test_a_shared_batch_never_waits_for_its_width(
     held: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Behind a second try the wait can outlast all that the batch saves."""
-    from collections.abc import Iterator
+    from collections.abc import Generator
     from contextlib import contextmanager
     from dataclasses import replace
 
@@ -7420,7 +7420,7 @@ def test_a_shared_batch_never_waits_for_its_width(
         demand: host_capacity.Demand,
         on_wait: Callable[[str], None],
         **_kwargs: object,
-    ) -> Iterator[host_capacity.HostWorkAdmission]:
+    ) -> Generator[host_capacity.HostWorkAdmission]:
         if held:
             on_wait("a second try")
         yield host_capacity.HostWorkAdmission(
