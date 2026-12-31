@@ -1198,9 +1198,11 @@ The replacement must pass on the original command and execution cell.
 The comparison prints each accepted absence. A renamed pass never counts
 as a repaired failure.
 
-Every failed gate leaves an identity that both arms can state, or a typed
-reason why it cannot (`Unobserved`, 2026-12-30). The undecided message prints
-each such gate with its reason. Landing 215 was undecided because one file did
+A gate that runs to its end and fails leaves an identity that both arms can
+state, or a typed reason why it cannot (`Unobserved`, 2026-12-30). The
+undecided message prints each such gate with its reason. A gate that a guard
+stops, or that is cancelled, leaves neither. The message then says "no reason
+recorded", and the landing stays undecided. Landing 215 was undecided because one file did
 not collect on main or on the candidate, and neither arm recorded anything.
 
 The identity of a collection failure is the file that did not collect, or the
@@ -1213,9 +1215,11 @@ class of one. pytest's own JUnit record names it; nothing reads its text.
   candidate that adds one is refused.
 - The tests of that file neither passed nor were lost, because none ran.
 - The failure ends when the candidate reports a result of the file, or when the
-  file is gone from the candidate's tree. A deletion needs no retired-test row:
-  no pass leaves, and there is no test ID to name. The receipt records it. If
-  the file collects but one of its tests fails, that failure is new and refuses.
+  file is gone from the candidate's tree. The receipt records a deletion.
+  A file that does not collect has no passing test on the base, so no pass
+  leaves main when it is deleted. A deletion therefore needs no `Retires:` row.
+  A single red test still needs its row, because it could pass elsewhere in its
+  history. If the file collects but one of its tests fails, that failure is new and refuses.
 - A command that names one test of a broken file (`F::test`) makes pytest stop
   before every other test. The collection finds that file first, and both the
   second collection and the run then name the file whole.

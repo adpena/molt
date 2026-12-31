@@ -459,8 +459,11 @@ def test_junit_names_each_test_by_its_collected_node_id(
 
 
 @pytest.mark.parametrize("workers", [("-n", "0"), ("-n", "2")])
+@pytest.mark.parametrize(
+    "source", ["import a_module_that_does_not_exist\n", "an_undefined_name\n"]
+)
 def test_a_file_that_does_not_collect_is_a_failure_both_arms_can_state(
-    tmp_path: Path, workers: tuple[str, ...]
+    tmp_path: Path, source: str, workers: tuple[str, ...]
 ) -> None:
     """Landing 215 was undecided: its gate and the base's gate each met a file
     that does not collect, and neither arm recorded anything."""
@@ -511,7 +514,7 @@ def test_a_file_that_does_not_collect_is_a_failure_both_arms_can_state(
             git, "base", "head", {gate: gate}, before, after, failed
         ).outcome
 
-    red = arm("red", "import a_module_that_does_not_exist\n")
+    red = arm("red", source)
     green = arm("green", "def test_x():\n    pass\n")
     # The other file of the gate still has all its results.
     assert [set(unit.passed_tests) for unit in red] == [ALL_NODES]

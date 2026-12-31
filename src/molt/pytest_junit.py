@@ -73,12 +73,13 @@ def uncollected_id(case: ElementTree.Element) -> str | None:
 
     pytest writes a collection error as a testcase of the collector, with one
     fixed message and no item properties (``_pytest.junitxml``). It names a
-    module only by ``file`` and by its dotted path as ``name``.
+    module only by ``file`` and by its dotted path as ``name``. Under xdist each
+    worker collects the file, so one testcase can hold one error per worker.
     """
     errors = case.findall("error")
     if (
-        len(errors) != 1
-        or errors[0].get("message") != "collection failure"
+        not errors
+        or any(error.get("message") != "collection failure" for error in errors)
         or collected_nodeid(case) is not None
     ):
         return None
