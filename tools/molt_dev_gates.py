@@ -1118,6 +1118,9 @@ def widest_batch(demands: Sequence[Demand], worker_limit: int) -> Demand:
         memory_floor_bytes=max(
             (demand.memory_floor_bytes for demand in demands), default=0
         ),
+        declared_floor_bytes=max(
+            (demand.declared_floor_bytes for demand in demands), default=0
+        ),
     )
 
 
@@ -1135,7 +1138,8 @@ def _gate_work_demand(
 
     ``class_bytes`` is all that the job's class holds. A measured peak asks for
     no more than that: it can come from a larger grant, and only a run in the
-    class shows whether the gate fits there. A declared size is not capped.
+    class shows whether the gate fits there. A declared size is not capped, and
+    the demand carries it: no job starts with less.
 
     A Cargo tree shares one memory envelope across its jobs. A pytest session
     counts its xdist workers at their declared memory, Cargo access or not:
@@ -1149,17 +1153,15 @@ def _gate_work_demand(
     from tools.proof_command_argv import pytest_allocation_request
 
     uses_cargo = gate.cargo_target_access is not CargoTargetAccess.NONE
-    floor = LOCAL_CARGO_GATE_BYTES if uses_cargo else 0
-    capped = None
+    declared = LOCAL_CARGO_GATE_BYTES if uses_cargo else 0
+    if gate.pytest_grant is not None:
+        declared = max(declared, gate.pytest_grant.memory_bytes)
+    floor = declared
     if observation is not None:
         measured = observation.budget_bytes
-        if class_bytes is not None and measured > class_bytes:
-            measured = class_bytes
-            # What the gate can start with if the class holds nothing else.
-            capped = floor
+        if class_bytes is not None:
+            measured = min(measured, class_bytes)
         floor = max(floor, measured)
-    if gate.pytest_grant is not None:
-        floor = max(floor, gate.pytest_grant.memory_bytes)
     if gate.differential and shard_bytes is None:
         # Each job owns a whole compiler tree. The grant is the pool: no
         # compile starts without its tree's memory in it.
@@ -1169,22 +1171,31 @@ def _gate_work_demand(
         )
     if shard_bytes is not None:
         return Demand(
-            worker_limit, shard_bytes, minimum_cpus=1, memory_floor_bytes=floor
+            worker_limit,
+            shard_bytes,
+            minimum_cpus=1,
+            memory_floor_bytes=floor,
+            declared_floor_bytes=max(declared, shard_bytes),
         )
     if not gate_runs_pytest(gate, repo=repo):
-        unit = floor if capped is None else capped
         if not uses_cargo:
             return Demand(
                 1,
-                max(CONCURRENT_GATE_BYTES, unit),
-                memory_floor_bytes=0 if capped is None else floor,
+                max(CONCURRENT_GATE_BYTES, floor),
+                declared_floor_bytes=max(CONCURRENT_GATE_BYTES, declared),
             )
         cpus = (
             min(worker_limit, observation.cpus)
             if observation and observation.cpus
             else worker_limit
         )
-        return Demand(cpus, unit // cpus, minimum_cpus=1, memory_floor_bytes=floor)
+        return Demand(
+            cpus,
+            floor // cpus,
+            minimum_cpus=1,
+            memory_floor_bytes=floor,
+            declared_floor_bytes=declared,
+        )
     argv = shlex.split(gate.command) if isinstance(gate.command, str) else gate.command
     _arguments, worker_memory, requested = pytest_allocation_request(argv, root=repo)
     workers = (
@@ -1192,11 +1203,13 @@ def _gate_work_demand(
     )
     # A direct farm cell passes the lease to pytest via --cpu-grant. Only
     # automatic workers can shrink with live capacity, never an exact replay.
+    unit = max(CONCURRENT_GATE_BYTES, worker_memory)
     return Demand(
         workers,
-        max(CONCURRENT_GATE_BYTES, worker_memory),
+        unit,
         minimum_cpus=1 if requested is None and gate.pytest_grant is None else None,
         memory_floor_bytes=floor,
+        declared_floor_bytes=max(declared, unit),
     )
 
 
@@ -1521,6 +1534,9 @@ def _heavy_gate_batches(
                 bytes_per_cpu=memory,
                 memory_floor_bytes=floor,
                 minimum_cpus=1,
+                declared_floor_bytes=max(
+                    demand.declared_floor_bytes for _, _, demand in group
+                ),
             ),
         )
 
@@ -2268,6 +2284,7 @@ def _run_heavy_batches(
             1,
             declared.bytes_per_cpu,
             memory_floor_bytes=max(declared.memory_bytes, whole or 0),
+            declared_floor_bytes=declared.declared_floor_bytes,
         )
         if fits([(ordinal, gate)], demand):
             pending.appendleft(([(ordinal, gate)], demand, peak))

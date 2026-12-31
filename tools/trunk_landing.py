@@ -322,9 +322,11 @@ def placement_score(
     cpus: int,
     comparison: bool,
     widest: Demand,
+    declared: int = 0,
 ) -> tuple[int, ...]:
     """Prefer a host that can overlap both arms of a ``comparison``, then
-    immediate admission, then less contention. Name breaks ties."""
+    immediate admission, then less contention. Name breaks ties. ``declared``
+    is the part of ``memory`` that no job starts below."""
     from molt.host_capacity import Demand, HostWorkClass, Refusal, admit
 
     occupied = len(state.busy_slots) if numbered else 0
@@ -340,7 +342,7 @@ def placement_score(
         widest
         if state.enforcement is MemoryEnforcement.CGROUP
         and purpose.work_class is HostWorkClass.TRY_RUN
-        else Demand(1, max(1, memory))
+        else Demand(1, max(1, memory), declared_floor_bytes=declared)
     )
     grant = (
         admit(budget, phase, state.leases, work=purpose.work_class) if memory else None
@@ -735,6 +737,7 @@ def place_run(
                 for g, seen in zip(gates, observed, strict=True)
             ]
             memory = max((w.memory_for(1) for w in work), default=0)
+            declared = max((w.declared_floor_bytes for w in work), default=0)
             cpus = max((w.cpus for w in work), default=1)
             limit = farm_worker_limit(state.cpus)
             # The farm host decides its differential jobs. The bound assumes
@@ -765,6 +768,7 @@ def place_run(
                     cpus=cpus,
                     comparison=comparison,
                     widest=widest,
+                    declared=declared,
                 )
             except ValueError as exc:
                 facts[host.name] = dict(asdict(state), refused=str(exc))
@@ -775,6 +779,7 @@ def place_run(
                 asdict(state),
                 backing_margin=backing,
                 minimum_memory=memory,
+                declared_memory=declared,
                 widest_batch=widest.record(),
                 parallel_comparison=(
                     purpose is FarmPurpose.PRECHECK

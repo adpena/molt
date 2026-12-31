@@ -770,17 +770,22 @@ _HELD_SLOTS: set[str] = set()
 class Demand:
     """What one job asks of the host: ``minimum_cpus`` to ``cpus`` workers
     (``None``: exactly ``cpus``), each with its declared peak memory
-    (``--molt-worker-memory-gb``). Memory scales with the granted CPUs."""
+    (``--molt-worker-memory-gb``). Memory scales with the granted CPUs.
+
+    ``declared_floor_bytes`` is the least memory that the job's own declaration
+    lets it start with. The other sizes can come from a measured peak. 0: the
+    demand names no such size, so it starts with nothing less than it asks."""
 
     cpus: int
     bytes_per_cpu: int
     minimum_cpus: int | None = None
     memory_floor_bytes: int = 0
+    declared_floor_bytes: int = 0
 
     def __post_init__(self) -> None:
         if self.cpus < 1 or self.bytes_per_cpu < 1:
             raise ValueError("a host demand needs a CPU and a byte")
-        if self.memory_floor_bytes < 0:
+        if self.memory_floor_bytes < 0 or self.declared_floor_bytes < 0:
             raise ValueError("a host demand needs a nonnegative memory floor")
         if self.minimum_cpus is not None and not 1 <= self.minimum_cpus <= self.cpus:
             raise ValueError("a host demand's minimum must fit its CPUs")
@@ -802,6 +807,7 @@ class Demand:
             "cpus": self.cpus,
             "bytes_per_cpu": self.bytes_per_cpu,
             "memory_floor_bytes": self.memory_floor_bytes,
+            "declared_floor_bytes": self.declared_floor_bytes,
         }
 
     @classmethod
@@ -810,6 +816,8 @@ class Demand:
             record["cpus"],
             record["bytes_per_cpu"],
             memory_floor_bytes=record["memory_floor_bytes"],
+            # A live claim of an older controller has no such size.
+            declared_floor_bytes=record.get("declared_floor_bytes", 0),
         )
 
 
@@ -1002,8 +1010,8 @@ def admit(
     hold raises at once rather than wait without end.
 
     A demand for the whole class waits for every peer. Then it starts with
-    what the live sample leaves, down to one worker's memory: an idle host
-    never shows its whole budget free, so no longer wait gives it more.
+    what the live sample leaves, but never below its declared floor: an idle
+    host never shows its whole budget free, so no longer wait gives it more.
     """
     if (refusal := budget.never_fits(demand)) is not None:
         raise refusal
@@ -1036,11 +1044,11 @@ def admit(
         and budget.memory_bytes is not None
         and not held
         and not reserved
+        and demand.declared_floor_bytes
         and demand.memory_for(floor) >= budget.memory_bytes
     ):
-        least = 0
-        if unit >= budget.memory_bytes:
-            unit = max(1, free_memory)
+        least = demand.declared_floor_bytes
+        unit = min(unit, least)
     cpus = min(top, free_cpus)
     if free_memory is not None:
         cpus = min(cpus, free_memory // unit)
@@ -1451,7 +1459,7 @@ def _kept_for(tries: Sequence[WaitingTry]) -> str:
 def development_window(
     state_dir: Path,
     work: HostWorkClass,
-    minimum_memory: int,
+    minimum: Demand,
     enforcement: MemoryEnforcement = MemoryEnforcement.GUARD,
     on_locked: Callable[[], None] = lambda: None,
 ) -> Generator[str | None]:
@@ -1473,7 +1481,7 @@ def development_window(
         reserved = _reserved(lock, enforcement, work, held)
         verdict = admit(
             observed,
-            Demand(1, max(1, minimum_memory)),
+            minimum,
             held,
             work=work,
             reserved=[waiting.demand for waiting in reserved],

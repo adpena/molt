@@ -194,10 +194,17 @@ def farm_work_dir(host: cross_run.Host) -> Path:
     return Path(host.custody_root) / SCRATCH_DIRNAME / HOST_WORK_DIRNAME
 
 
-def placed_minimum(record: dict, host: str) -> int:
+def placed_minimum(record: dict, host: str) -> Demand:
     """The largest one-worker phase that placement projected for a run."""
+    from molt.host_capacity import Demand
+
     placement = record.get("placement") or {}
-    return placement.get("candidates", {}).get(host, {}).get("minimum_memory", 0)
+    facts = placement.get("candidates", {}).get(host, {})
+    return Demand(
+        1,
+        max(1, facts.get("minimum_memory", 0)),
+        declared_floor_bytes=facts.get("declared_memory", 0),
+    )
 
 
 def placed_batch(record: dict, host: str) -> Demand:
@@ -4654,7 +4661,7 @@ POSTSUBMIT_RUN_LOCK = "trunk-worker.postsubmit.lock"
 
 class WorkerAdmission(NamedTuple):
     work_dir: Path
-    minimum_memory: int
+    minimum: Demand
     commitment: int
     enforcement: MemoryEnforcement
 
@@ -4712,7 +4719,6 @@ def _acquire_worker_slot(
         _try_acquire_file_lock,
     )
     from molt.host_capacity import (
-        Demand,
         HostWorkClass,
         MemoryEnforcement,
         _claim,
@@ -4768,7 +4774,7 @@ def _acquire_worker_slot(
         else min(cost_seconds, int(ORPHANED_RUN_AGE.total_seconds())),
         claim=b""
         if admission is None
-        else _claim(purpose.work_class, Demand(1, max(1, admission.minimum_memory))),
+        else _claim(purpose.work_class, admission.minimum),
     )
     passes = try_passes(enforcement, purpose.work_class)
 
@@ -4789,7 +4795,7 @@ def _acquire_worker_slot(
             development_window(
                 admission.work_dir,
                 purpose.work_class,
-                admission.minimum_memory,
+                admission.minimum,
                 enforcement,
                 on_locked,
             )

@@ -865,7 +865,7 @@ def test_development_work_enters_beside_a_try_only_if_a_waiting_try_still_fits(
 
     def refusal() -> str | None:
         with host_capacity.development_window(
-            tmp_path, HostWorkClass.DEVELOPMENT, 20 * _GIB_BYTES, _KERNEL.enforcement
+            tmp_path, HostWorkClass.DEVELOPMENT, _demand(1, 20), _KERNEL.enforcement
         ) as verdict:
             return verdict
 
@@ -1056,19 +1056,32 @@ def test_a_compiler_tree_memory_floor_does_not_cap_pytest_cpus() -> None:
     )
 
 
-def test_a_demand_for_the_whole_class_starts_on_an_idle_host() -> None:
+def test_a_demand_for_the_whole_class_starts_at_its_declared_floor() -> None:
     """HF-1455: an idle host never shows its whole budget free, so such a
-    demand waited without end. It still waits for every peer."""
+    demand waited without end. It still waits for every peer, and no job starts
+    below its declared floor, however small one CPU's part of it is."""
     gib = _GIB_BYTES
-    budget = host_capacity.HostBudget(8, 24 * gib, 22 * gib)
-    demand = host_capacity.Demand(1, 8 * gib, memory_floor_bytes=24 * gib)
-    lease = host_capacity.admit(budget, demand, ())
-    assert _share(lease) == (1, 22 * gib)
+    demand = host_capacity.Demand(
+        12,
+        24 * gib // 12,
+        minimum_cpus=1,
+        memory_floor_bytes=24 * gib,
+        declared_floor_bytes=8 * gib,
+    )
+    idle = host_capacity.HostBudget(12, 24 * gib, 22 * gib)
+    assert _share(host_capacity.admit(idle, demand, ())) == (11, 22 * gib)
+    exact = replace(idle, available_bytes=8 * gib)
+    assert _share(host_capacity.admit(exact, demand, ())) == (4, 8 * gib)
+    low = replace(idle, available_bytes=8 * gib - 1)
     peer = host_capacity.Lease(1, gib, gib)
-    low = host_capacity.HostBudget(8, 24 * gib, 7 * gib)
-    for observed, held in ((budget, (peer,)), (low, ())):
+    undeclared = replace(demand, declared_floor_bytes=0)
+    for observed, asked, held in (
+        (idle, demand, (peer,)),
+        (low, demand, ()),
+        (idle, undeclared, ()),
+    ):
         assert isinstance(
-            host_capacity.admit(observed, demand, held), host_capacity.Refusal
+            host_capacity.admit(observed, asked, held), host_capacity.Refusal
         )
 
 
