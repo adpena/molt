@@ -308,9 +308,15 @@ The host reserve and live free-memory check still apply. Release the grant
 at each batch boundary so a waiting build can acquire capacity that later
 gates do not need.
 
-**Gates that share a batch (2026-12-30, HF-1094).** Heavy batches run one after
-another, and each held gates of one demand only. A comparison is bound by
-memory: at 14 GiB per job it leaves CPUs idle. The light pytest gates can use
+**Gates that share a batch (2026-12-30, HF-1094).** Two things change for a
+landing's try. One batch may take 7 of the 12 CPUs of `molt-linux`: 346 s less
+in the model below. And light pytest gates can run beside a comparison. **The
+second is correct but seldom happens today**, because few gates have a record of
+their work (HF-1603, below). Count on the first only.
+
+Heavy batches run one after another, and each held gates of one demand only. A
+comparison is bound by memory: at 14 GiB per job it leaves CPUs idle. The light
+pytest gates can use
 them. So a changed-program comparison can share its batch with pytest gates.
 Two facts of the run must hold. The host's definition states the CPUs of one
 batch for this work (below), and the run collects its failures. A Mac try and a
@@ -365,16 +371,34 @@ The records are the receipts of the newest 50 runs with more than one heavy
 batch on that host (`recorded_gate_work`). A pytest gate's work is its newest
 passing `child_cpu_seconds`. A comparison names other programs each time, so its
 work is the newest passing comparison's job-seconds for one program, times its
-programs. **No record, no join**, for a gate and for the comparison. Two effects
-follow. A new test file runs alone once. And the newest passing comparison of
-2026-12-30 took 39.6 s for each program, before library objects had a key. At
-that rate landing 212 would need 3,433 CPU-seconds and would not join. The first
-comparison that passes at the new speed corrects the record.
+programs. A receipt states the program count of a comparison only
+(`compared_programs`), so no other differential command can give the cost.
+**No record, no join**, for a gate and for the comparison. So nothing joins
+before the first comparison that passes with this change.
+
+After that, a join stays rare. The record's key is the exact command, and test
+selection changes the command from landing to landing. A review of 2026-12-30
+counted the light work that has a record in seven candidate runs:
+
+| Run | Light gates known | CPU-seconds known |
+| --- | --- | --- |
+| `57a6985ba1` | 3 of 17 | 59 of 522 |
+| `01b88db8da` | 11 of 19 | 202 of 552 |
+| `8b2961377e` | 1 of 14 | 51 of 838 |
+| `8d51f0f7b6` (has a comparison) | 4 of 28 | 87 of 3,626 |
+| `aa685bf314` (has a comparison) | 26 of 28 | 3,778 of 3,952 |
+| `b78e8bb03a` | 8 of 31 | 310 of 2,545 |
+| `8fcdb46c3e` (landing 212) | 22 of 32 | 1,187 of 2,563 |
+
+Landing 212 would not join: 1,187 is below 1,510. Mainly a run that repeats an
+earlier selection joins. HF-1603 owns the repair: one reader of the history,
+keyed on the identity of a gate.
 
 A model from the receipts of 2026-12-30 compares the partners. Its inputs are
 the 32 light gates of landing 212 (2,563 CPU-seconds), 93 programs at 17.4 s
 each with 60 s for the shared stdlib, and the bootstrap file at 12,000
-worker-seconds. It is no measured landing.
+worker-seconds. It is no measured landing. The third row assumes that all the
+light gates join, and today's records do not allow that.
 
 | Plan, 7 CPUs | Seconds |
 | --- | --- |
@@ -389,30 +413,29 @@ lever, and it is not built.
 
 `molt-gate` has 24 GiB. A shared batch does not fit there, so nothing changes.
 
-The batch asks for its exact size, so it waits for its full width and never
-starts narrower. **The wait has a cost.** On `molt-linux` the batch needs 7 CPUs
-and 59.5 GiB. A base comparison of the same try takes up to 5 CPUs and 70 GiB,
-and a second try takes as much as the first. The batch waits for each of them,
-and the strict queue of a `guard` host holds later work behind it. The join
-saves about 272 s in the model below, so it loses when the batch waits longer
-than that and the serial order would not have waited. The base arm of landing
-212 took 514.5 s. A base arm now replays only the open tests: in landing 213 it
-took 0.8 s for 6 gates. A base comparison of 18 programs is 680 job-seconds, or
-136 s at 5 jobs. Both are below 272 s. The worst case on paper is 330 s, a
-loss of about 58 s. So the batch waits, and there is no fallback to the serial
-order: a comparison that starts beside the base arm gets few CPUs for its life.
-The receipts of the first landings must show this wait.
+The batch asks for its exact size, and **it never waits for it**. A lease keeps
+its width for life, so a narrow start is no choice, and a wait can cost more
+than the join saves (272 s in the model). Behind the base arm the wait on paper
+is up to 330 s. Behind the bootstrap file of a second try it is about 1,700 s
+(12,000 worker-seconds on 7 CPUs). So the admission decides at the batch's turn.
+If the full width is free, the batch starts. If the admission refuses its first
+attempt, the same gates run in the serial order, which can start narrower. The
+refusal comes from the admission itself. No other job can take the host between
+a check and the lease, and there is no timer.
 
 *A landing on a green main gains nothing from the join.* That run stops at its
 first failure. In a shared batch the failure would cancel its peers, so it keeps
 the serial order, cheapest gates first. The 7 CPUs of one batch do apply there:
 346 s less in the model (3,010 s to 2,664 s).
 
-*Disk.* Each writer of a farm run has its own target, so the slot reserves the
-growth of all gates that can write at once: the comparison and as many pytest
-sessions as the plan runs together (`FarmDemand`). It was the largest single
-growth. With no records that is 4.05 GB instead of 1.35 GB. The floor is the
-same.
+*Disk.* Each writer of a farm run has its own target, so the slot reserves for
+all gates that can write at once: the comparison and as many pytest sessions as
+the plan runs together (`FarmDemand`). It was the largest single growth. With no
+records that is 4.05 GB instead of 1.35 GB. The sum is a bound, not a sum of
+per-gate facts: each record is the change of the whole slot, so it can count a
+peer twice. It also applies where nothing joins, because the reservation comes
+before the batches. The floor is the same. So a try on a nearly full host can
+now reclaim space first, and it is refused if that does not free enough.
 
 The comparison starts first. While it runs, its CPUs are
 reserved, and the sessions share the rest. When it ends, later sessions get its
