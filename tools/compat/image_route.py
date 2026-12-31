@@ -25,8 +25,8 @@ from tools.compat import backends
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
-# The build command takes a fixed profile. The full one serves every program.
-DEFAULT_STDLIB_PROFILE = "full"
+# The entries that a program reaches choose its runtime.
+DEFAULT_STDLIB_PROFILE = "auto"
 
 Report = dict[str, Any]
 
