@@ -190,6 +190,8 @@ enum Stage {
 enum BuildRefusal {
     Unwired(Source),
     MissingRoot(PathBuf),
+    /// A `.pth` file that is not UTF-8, or the archive that one names.
+    PathEntry(PathBuf),
     /// The image's own report holds the causes.
     Image,
 }
@@ -199,7 +201,8 @@ enum BuildRefusal {
 #[serde(rename_all = "snake_case")]
 enum Source {
     ProjectConfig,
-    ProjectEnvironment,
+    /// An environment that also sees the packages of its base interpreter.
+    SystemSitePackages,
 }
 
 impl BuildReply {
@@ -249,14 +252,14 @@ fn build(
     request: &BuildRequest,
     resources: &mut BackendResources,
 ) -> Result<BuildReply, BuildReply> {
+    let toolchain = Toolchain::admit(request, resources)
+        .map_err(|error| BuildReply::failed(Stage::Toolchain, error))?;
     let mut refusals = Vec::new();
-    let roots = sources::roots(request, &mut refusals)
+    let roots = sources::roots(request, &toolchain.python, &mut refusals)
         .map_err(|error| BuildReply::failed(Stage::Sources, error))?;
     let Some(roots) = roots.filter(|_| refusals.is_empty()) else {
         return Err(BuildReply::refused(refusals));
     };
-    let toolchain = Toolchain::admit(request, resources)
-        .map_err(|error| BuildReply::failed(Stage::Toolchain, error))?;
     let rows = Staged::admit(request.output.rows.as_deref())?;
     let program = Staged::admit(request.output.executable.as_deref())?;
     let output = ImageDestination {

@@ -1,13 +1,13 @@
 //! Which directories a program can import from, and in which order.
 //!
-//! The program's own directory is first, then its project, then the SDK. The
-//! image route places the pinned Lib and the startup modules itself, and it
+//! The program's own directory is first, then its project, then the SDK, then
+//! the packages of the project's environment, as in CPython. The image route places the pinned Lib and the startup modules itself, and it
 //! finds the runtime's own modules, so none of them is an input here.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::{BuildRefusal, BuildRequest, Entry, Sdk, Source, wire};
+use super::{BuildRefusal, BuildRequest, Entry, Sdk, Source, TargetPython, wire};
 
 /// The user's part of the search, and the entry.
 pub(super) struct Roots {
@@ -15,6 +15,8 @@ pub(super) struct Roots {
     selector: wire::ProgramEntrySelector,
     /// In search order. A directory has one place, the first.
     search: Vec<(wire::ProgramRootKind, String)>,
+    /// The installed packages. The standard library comes before them.
+    environment: Vec<String>,
     /// The project owns the sources below it. It is not a place to import from.
     project: Option<String>,
     external_packages: Vec<String>,
@@ -24,6 +26,7 @@ pub(super) struct Roots {
 /// itself gave one of them.
 pub(super) fn roots(
     request: &BuildRequest,
+    python: &TargetPython,
     refusals: &mut Vec<BuildRefusal>,
 ) -> io::Result<Option<Roots>> {
     use wire::ProgramRootKind::{External, Program};
@@ -35,7 +38,6 @@ pub(super) fn roots(
             }
         };
         unwired(&["pyproject.toml", "molt.toml"], Source::ProjectConfig);
-        unwired(&[".venv", ".molt-venv"], Source::ProjectEnvironment);
     }
     // CPython's `sys.path[0]`, and the entry as the search reads it.
     let (directory, kind, value) = match &request.entry {
@@ -96,6 +98,18 @@ pub(super) fn roots(
     for directory in external(&request.lib_paths, refusals)? {
         place(External, &directory)?;
     }
+    let mut environment = Vec::new();
+    for name in [".venv", ".molt-venv"] {
+        let Some(project) = &project else { break };
+        for directory in site_directories(&project.join(name), python, refusals)? {
+            let directory = text(&directory)?;
+            if !environment.contains(&directory)
+                && !search.iter().any(|(_, path)| *path == directory)
+            {
+                environment.push(directory);
+            }
+        }
+    }
     let project = project.as_deref().map(text).transpose()?;
     for (kind, path) in &mut search {
         if project.as_ref() == Some(path) {
@@ -109,9 +123,85 @@ pub(super) fn roots(
         cwd: text(&request.cwd.canonicalize()?)?,
         selector: wire::ProgramEntrySelector { kind, value },
         search,
+        environment,
         project,
         external_packages,
     }))
+}
+
+/// What a virtual environment adds to `sys.path`, in order: its packages for
+/// the target's Python, then the directories that its `.pth` files name.
+///
+/// A program starts without `site`, so no line of a `.pth` file runs. A line
+/// that names a directory is no code: it says where a package is.
+fn site_directories(
+    environment: &Path,
+    python: &TargetPython,
+    refusals: &mut Vec<BuildRefusal>,
+) -> io::Result<Vec<PathBuf>> {
+    let settings = match std::fs::read_to_string(environment.join("pyvenv.cfg")) {
+        Ok(settings) => settings,
+        // Without this file CPython sees no environment.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let system = settings
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .filter(|(key, _)| {
+            key.trim()
+                .eq_ignore_ascii_case("include-system-site-packages")
+        })
+        .last();
+    if system.is_none_or(|(_, value)| value.trim().eq_ignore_ascii_case("true")) {
+        refusals.push(BuildRefusal::Unwired(Source::SystemSitePackages));
+    }
+    let packages = environment.join(if python.sys_platform == "win32" {
+        "Lib/site-packages".to_owned()
+    } else {
+        format!("lib/python3.{}/site-packages", python.minor)
+    });
+    if !packages.is_dir() {
+        // CPython of the target does not read it either.
+        eprintln!(
+            "{} has no packages for Python 3.{}",
+            environment.display(),
+            python.minor
+        );
+        return Ok(Vec::new());
+    }
+    let packages = packages.canonicalize()?;
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(&packages)? {
+        let name = entry?.file_name();
+        if name
+            .to_str()
+            .is_some_and(|name| name.ends_with(".pth") && !name.starts_with('.'))
+        {
+            files.push(packages.join(name));
+        }
+    }
+    files.sort_unstable();
+    let mut directories = vec![packages.clone()];
+    for file in files {
+        let Ok(lines) = String::from_utf8(std::fs::read(&file)?) else {
+            refusals.push(BuildRefusal::PathEntry(file));
+            continue;
+        };
+        for line in lines.trim_start_matches('\u{feff}').lines().map(str::trim) {
+            let code = line.starts_with("import ") || line.starts_with("import\t");
+            if line.is_empty() || line.starts_with('#') || code {
+                continue;
+            }
+            match packages.join(line).canonicalize() {
+                Ok(path) if path.is_dir() => directories.push(path),
+                Ok(path) => refusals.push(BuildRefusal::PathEntry(path)),
+                // CPython leaves a name of nothing out of `sys.path`.
+                Err(_) => {}
+            }
+        }
+    }
+    Ok(directories)
 }
 
 /// The physical path of an input that the request names, or its refusal.
@@ -128,7 +218,7 @@ fn existing(path: &Path, refusals: &mut Vec<BuildRefusal>) -> io::Result<Option<
 
 impl Roots {
     pub(super) fn filesystem(&self, sdk: &Sdk) -> io::Result<wire::ProgramFilesystemInputs> {
-        use wire::ProgramRootKind::{Alias, Program, Search, Stdlib, Upstream};
+        use wire::ProgramRootKind::{Alias, External, Program, Search, Stdlib, Upstream};
         let toolchain = Path::new(&sdk.stdlib)
             .parent()
             .and_then(Path::parent)
@@ -148,8 +238,16 @@ impl Roots {
             .map(|(kind, path)| place(*kind, path))
             .collect();
         search.push(place(Stdlib, &sdk.stdlib));
+        search.extend(self.environment.iter().map(|path| {
+            // An editable install can name the project itself.
+            let owned = self.project.as_ref() == Some(path);
+            place(if owned { Program } else { External }, path)
+        }));
         let toolchain = text(toolchain)?;
-        let placed = |path: &str| self.search.iter().any(|(_, held)| held == path);
+        let placed = |path: &str| {
+            let held = self.search.iter().map(|(_, held)| held);
+            held.chain(&self.environment).any(|held| held == path)
+        };
         if let Some(project) = &self.project
             && !placed(project)
         {
