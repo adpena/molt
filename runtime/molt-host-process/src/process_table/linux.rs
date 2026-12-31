@@ -32,7 +32,32 @@ fn clock() -> (u64, u64) {
     })
 }
 
-fn parse(pid: u32, stat: &[u8], ticks: u64, page_size: u64) -> Option<ProcessRow> {
+/// `<linux/kcmp.h>`: compare the address spaces of two processes.
+const KCMP_VM: libc::c_long = 1;
+/// `kcmp`'s two index arguments, which `KCMP_VM` does not read.
+const UNUSED: libc::c_long = 0;
+
+/// The kernel's answer on whether two processes run in one address space.
+enum MemorySharing {
+    Shared,
+    Separate,
+    /// A process ended, or the kernel has no `kcmp`. The caller counts the
+    /// process's own row.
+    Unknown,
+}
+
+fn memory_sharing(pid: u32, parent: u32) -> MemorySharing {
+    let (pid, parent) = (pid as libc::pid_t, parent as libc::pid_t);
+    // SAFETY: kcmp takes five integers and touches no memory of this process.
+    match unsafe { libc::syscall(libc::SYS_kcmp, pid, parent, KCMP_VM, UNUSED, UNUSED) } {
+        0 => MemorySharing::Shared,
+        1.. => MemorySharing::Separate,
+        _ => MemorySharing::Unknown,
+    }
+}
+
+/// One stat row, and whether its process still waits for its first `exec`.
+fn parse(pid: u32, stat: &[u8], ticks: u64, page_size: u64) -> Option<(ProcessRow, bool)> {
     let command_start = stat.iter().position(|&byte| byte == b'(')? + 1;
     let command_end = stat.iter().rposition(|&byte| byte == b')')?;
     let command = OsString::from_vec(stat.get(command_start..command_end)?.to_vec());
@@ -43,13 +68,14 @@ fn parse(pid: u32, stat: &[u8], ticks: u64, page_size: u64) -> Option<ProcessRow
     let exited = matches!(fields.next()?, b"Z" | b"X" | b"x");
     let parent = proc_value(fields.next()?)?;
     let group = proc_value(fields.next()?)?;
-    let start_ticks: u64 = proc_value(fields.nth(16)?)?;
+    let flags: u32 = proc_value(fields.nth(3)?)?;
+    let start_ticks: u64 = proc_value(fields.nth(12)?)?;
     let started_at_ns = (u128::from(start_ticks) * 1_000_000_000)
         .checked_div(u128::from(ticks))?
         .try_into()
         .ok()?;
     let pages: i64 = proc_value(fields.nth(1)?)?;
-    Some(ProcessRow {
+    let row = ProcessRow {
         pid,
         parent: Some(parent),
         group,
@@ -57,10 +83,36 @@ fn parse(pid: u32, stat: &[u8], ticks: u64, page_size: u64) -> Option<ProcessRow
         exited,
         command,
         rss_bytes: Some((pages.max(0) as u64).saturating_mul(page_size)),
-    })
+    };
+    Some((row, flags & libc::PF_FORKNOEXEC as u32 != 0))
 }
 
+/// One process now. Its resident set belongs to an address space: a child that
+/// runs in its parent's memory until `exec` reads the parent's whole resident
+/// set, so its row says 0 and a sum over processes counts each address space
+/// once. `molt.process_model` applies the same rule.
 pub(super) fn process(pid: u32) -> io::Result<Option<ProcessRow>> {
+    let Some((mut row, before_exec)) = stat_row(pid)? else {
+        return Ok(None);
+    };
+    let Some(parent) = row.parent.filter(|_| before_exec && !row.exited) else {
+        return Ok(Some(row));
+    };
+    match memory_sharing(pid, parent) {
+        MemorySharing::Shared => row.rss_bytes = Some(0),
+        // The row may predate an `exec` that the kernel's answer follows:
+        // read the resident set that the process has now.
+        MemorySharing::Separate => {
+            return Ok(stat_row(pid)?
+                .map(|(fresh, _)| fresh)
+                .filter(|fresh| fresh.identity == row.identity));
+        }
+        MemorySharing::Unknown => {}
+    }
+    Ok(Some(row))
+}
+
+fn stat_row(pid: u32) -> io::Result<Option<(ProcessRow, bool)>> {
     let Some(stat) = from_proc(format!("/proc/{pid}/stat"))? else {
         return Ok(None);
     };

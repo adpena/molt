@@ -177,6 +177,10 @@ and explain the code left in a hot path. Check [linked code identity](docs/desig
 on the first measured regression before adding profiling infrastructure.
 Keep external readers optional and off the build path.
 
+Move closed-world [constant construction into linked data](docs/design/rust_compiler_pipeline.md#constants-are-image-data)
+under HF-856. Preserve identity and collector visibility across isolates,
+then compare cold startup before retiring the bootstrap builders.
+
 ### Typed identity comes first
 
 String-literal identity is absolute poison. Op kinds, exceptions, classes,

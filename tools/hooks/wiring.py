@@ -5,7 +5,8 @@
 projects it into ``.claude/settings.json``, which Claude Code reads; the tests
 read this module, never the settings text. The hooks stay this small on
 purpose (owner, 2026-10-21): a hook must never stop work, and each one costs
-time on every event it runs for.
+time on every event it runs for. The second hook (owner, 2026-12-31) attaches
+the records of earlier work to a worker order; it refuses nothing.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ import json
 from dataclasses import dataclass
 from typing import Literal
 
-HookEvent = Literal["SessionStart"]
+HookEvent = Literal["SessionStart", "PreToolUse"]
 
 SETTINGS_SCHEMA = "https://json.schemastore.org/claude-code-settings.json"
 LAUNCHER = '"${CLAUDE_PROJECT_DIR}/tools/hooks/run.sh"'
@@ -43,7 +44,13 @@ class HookCommand:
 
 HOOKS: tuple[HookCommand, ...] = (
     HookCommand("SessionStart", None, "session_digest", 15),
+    # A matcher is a list of exact tool names: the two tools that carry an order.
+    HookCommand("PreToolUse", "Agent|SendMessage", "order_records", 30),
 )
+
+# Directories of notes on earlier work that `order_records` searches, beside
+# the session's own memory files. The ledger and the designs name this one.
+NOTES: tuple[str, ...] = ("logs/agents/flagship-20261206/handoff-20261208",)
 
 
 # Permissions are enforced by the session, independently of hook execution.

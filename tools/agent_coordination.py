@@ -2850,11 +2850,14 @@ def recall(
     *,
     notes: Sequence[Path] = (),
     mailbox: Path | None = None,
+    worktrees: bool = True,
 ) -> dict[str, list[str]]:
     """Search every place prior work on a topic can live, in one pass.
 
     Terms are alternatives, matched without case. Each surface answers with
     at most ``limit`` lines and its total, so an empty surface is a finding.
+    ``worktrees=False`` leaves that surface empty: its status reads cost
+    seconds, which a hook on every order must not pay.
     """
     if not terms or any(not term.strip() for term in terms):
         raise ValueError("recall needs at least one non-empty term")
@@ -2900,11 +2903,15 @@ def recall(
         "--format=%h %cs %S: %s",
     )
     found["refs"] = names + unlanded
-    worktrees = [
-        Path(line.split(" ", 1)[1])
-        for line in _recall_git(repo_root, "worktree", "list", "--porcelain")
-        if line.startswith("worktree ")
-    ]
+    checkouts = (
+        [
+            Path(line.split(" ", 1)[1])
+            for line in _recall_git(repo_root, "worktree", "list", "--porcelain")
+            if line.startswith("worktree ")
+        ]
+        if worktrees
+        else []
+    )
 
     def uncommitted(path: Path) -> list[str]:
         if not path.is_dir():
@@ -2920,7 +2927,7 @@ def recall(
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         found["worktrees"] = [
-            line for lines in pool.map(uncommitted, worktrees) for line in lines
+            line for lines in pool.map(uncommitted, checkouts) for line in lines
         ]
     found["notes"] = []
     for root in notes:

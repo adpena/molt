@@ -501,7 +501,9 @@ pub(crate) struct RuntimeState {
     pub(crate) codec_error_handlers: Mutex<HashMap<String, u64>>,
     pub(crate) argv: Mutex<Vec<Vec<u8>>>,
     pub(crate) sys_version_info: TargetVersion,
-    pub(crate) hash_secret: OnceLock<HashSecret>,
+    // An immortal key caches its hash in the object. All isolates that can
+    // observe that key need one lazy seed, scoped to this runtime lifetime.
+    pub(crate) hash_secret: Arc<OnceLock<HashSecret>>,
     pub(crate) utf8_index_cache: Mutex<Utf8CacheStore>,
     pub(crate) utf8_count_cache: Vec<Mutex<Utf8CountCacheStore>>,
     pub(crate) scheduler: OnceLock<MoltScheduler>,
@@ -578,7 +580,7 @@ impl RuntimeState {
     }
 
     pub(crate) fn new() -> Self {
-        Self::with_process_registry(ProcessRegistry::new())
+        Self::with_process_registry(ProcessRegistry::new(), Arc::default())
     }
 
     /// The process-unique serial thread records cache their state by.
@@ -594,7 +596,10 @@ impl RuntimeState {
     pub(crate) fn new_isolate(lifetime: &RuntimeLifetimeLease) -> Self {
         let primary: &RuntimeState =
             unsafe { &*std::ptr::with_exposed_provenance::<RuntimeState>(lifetime.runtime_owner) };
-        let state = Self::with_process_registry(primary.process_registry.new_isolate());
+        let state = Self::with_process_registry(
+            primary.process_registry.new_isolate(),
+            Arc::clone(&primary.hash_secret),
+        );
         assert!(state.policy.set(primary.policy().clone()).is_ok());
         assert!(
             state
@@ -626,7 +631,10 @@ impl RuntimeState {
         state
     }
 
-    fn with_process_registry(process_registry: ProcessRegistry) -> Self {
+    fn with_process_registry(
+        process_registry: ProcessRegistry,
+        hash_secret: Arc<OnceLock<HashSecret>>,
+    ) -> Self {
         let pending_work = std::sync::Arc::new(super::pending_work::PendingWork::new());
         Self {
             policy: OnceLock::new(),
@@ -669,7 +677,7 @@ impl RuntimeState {
             }),
             argv: Mutex::new(Vec::new()),
             sys_version_info: TargetVersion::default(),
-            hash_secret: OnceLock::new(),
+            hash_secret,
             utf8_index_cache: Mutex::new(Utf8CacheStore::new()),
             utf8_count_cache: build_utf8_count_cache(),
             scheduler: OnceLock::new(),

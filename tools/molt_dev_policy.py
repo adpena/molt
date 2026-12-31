@@ -172,7 +172,9 @@ PRECHECK_BUDGET = PrecheckBudget(seconds=10 * 60)
 # The ceiling of one `land --fast` attempt's try run (docs/design/
 # landing_queue.md, section 9). A fast landing pushes only a complete run, so
 # a refusal at this ceiling fails the landing instead of queueing its gates.
-FAST_LANDING_BUDGET = PrecheckBudget(seconds=90 * 60)
+# 150 minutes since 2026-12-30 (owner): a compiler batch's try did not fit 90.
+# The value is room, not a target: a try over 5,400 s is a defect to explain.
+FAST_LANDING_BUDGET = PrecheckBudget(seconds=150 * 60)
 
 
 @dataclass(frozen=True, slots=True)

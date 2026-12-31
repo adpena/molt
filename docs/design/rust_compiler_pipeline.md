@@ -2315,7 +2315,7 @@ Binding resolves optional aliases before locations are sealed. Frames
 without a selected relocation retain the original encoded operations.
 This avoids rewalking a Python body or requesting a second lowering pass.
 
-#### Sheet: constants are image data (2026-12-23; for a fresh critic, no code)
+#### Constants are image data
 
 Second form. A critic read 7b39554597 and asked for twelve changes; this text has them.
 
@@ -2346,11 +2346,11 @@ order of this work changes.
 **Why it can be data.** The header is 16 bytes: type number, count, flags, size class, auxiliary kind. It holds no
 pointer. The immortal count exists. A `str` keeps its text inline.
 
-**First, one of each per process.** Three facts of today make a shared object wrong, and they change before any image:
+**Ownership before sharing.**
 
-1. *Hash secret.* `RuntimeState` owns `hash_secret`, and each isolate draws its own, while a `str` keeps its hash in the
-   object. A shared string would carry one isolate's hash into the dictionaries of another. The secret becomes one per
-   process, drawn once.
+1. *Hash secret.* A string caches its hash in the object. The primary runtime and its isolates share a single lazy
+   seed under the primary lifetime lease. No heap, dictionary or capability grant moves with it. A new runtime
+   lifetime needs fresh object hash state. Never serialize a seed or a cached hash into the linked image.
 2. *Canonical objects.* Each `RuntimeState` has its own slots for them. They become image objects, and the slots go.
 3. *Wide `int`.* Its digits sit in a Rust `BigInt`, in memory of its own. It gets a layout with the digits inline.
 
@@ -2402,6 +2402,32 @@ slots of `RuntimeState`.
 runtime in two isolates. Then the region of the 388-module program: its address words, the size of the bitmap against the
 format's own relocations, the loop's instructions, the page faults and the wall time of the start. *Prediction:* the loop
 runs under 0.5 M instructions; the region adds fewer than 200 page faults. **It refutes the design if wall time rises.**
+
+##### Linked constant experiment (HF-856)
+
+An arm64 macOS experiment used the 420 import source records from the
+`importlib_default_finders_insert_first.py` image at tree `658e9993b4` and
+the Rust tuple inventory at `256f66715e`. The 3,694 bootstrap tuple sites
+break down into 3,303 source slots plus 391 module pools. Two isolates
+read 3,297 slots from a writable Mach-O data region (303,800 bytes,
+4,758 tagged addresses, 4,752 bitmap bytes). Each ran 4,643 successful
+dictionary lookups using equal independently allocated strings. Before
+seed sharing the second isolate missed an equal key with randomized
+hashing. A fixed seed hid that failure.
+
+Six slots still need five references to the canonical ellipsis and one
+wide integer in `zipfile` (2⁶⁴ − 1). Resolve those by value kind. Do not
+duplicate singletons or add a module-specific initializer. One tuple
+and string passed ELF and Wasm layout readback. Wasm's global base was
+624 bytes short of the exported region address. Resolve that address
+from the final immutable global and its active data segment at link
+time. Check the exact input bytes before applying tagged offsets once.
+
+These experiments measured representation and host reads. They leave
+the public build, canonical identity, linked guest execution, page faults
+and cold wall time open. On CPython 3.15.2 the constant tuple was visible
+in `gc.get_objects()` before collection and absent afterward, including
+on bytecode import. Physical immortality cannot decide that logical view.
 
 **Predictions, weakly held.**
 
