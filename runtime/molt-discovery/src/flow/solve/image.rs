@@ -2971,7 +2971,7 @@ first('dom')
                 if name == RuntimeRoot::Typing.name() {
                     return Load::Source(Loaded {
                         runtime_imports: &[],
-                        source: Arc::new(source),
+                        source: Arc::new(ProgramSource::parse("", TargetMinor::Py315).unwrap()),
                         is_package: false,
                         id: SourceId(15),
                     });
@@ -3051,6 +3051,7 @@ first('dom')
                 let library = RuntimeRoot::StringTemplatelib.name();
                 if name == library || library.split('.').next() == Some(name) {
                     return Load::Source(Loaded {
+                        runtime_imports: &[],
                         source: Arc::new(ProgramSource::parse("", TargetMinor::Py315).unwrap()),
                         is_package: name != library,
                         id: SourceId(15 + u32::from(name == library)),
