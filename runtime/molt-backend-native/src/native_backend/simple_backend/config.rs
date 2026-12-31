@@ -305,7 +305,7 @@ impl SimpleBackend {
             module_registry: None,
             external_program_storage: false,
             code_slots: None,
-            final_program: None,
+            final_program: Default::default(),
             module_context: None,
             defined_func_names: std::collections::BTreeSet::new(),
             #[cfg(test)]

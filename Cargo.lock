@@ -3012,6 +3012,7 @@ dependencies = [
  "libloading 0.9.0",
  "libm",
  "memchr",
+ "memmap2",
  "mimalloc",
  "mio",
  "molt-backend",

@@ -61,6 +61,7 @@ use molt_ir::ir::registry_catalog::{
 };
 use molt_ir::python_builtin_callables_generated::PYTHON_BUILTIN_CALLABLES;
 use molt_ir::runtime_fn_generated::RuntimeFn;
+use molt_ir::tir::final_program::FinalDestination;
 use molt_ir::tir::lowering_model::refusals::RefusalKind;
 use serde::{Deserialize, Serialize};
 
@@ -1650,7 +1651,7 @@ fn publish(
     reads: Option<&mut Reads>,
 ) -> io::Result<()> {
     let mut staged = Vec::with_capacity(2);
-    let mut final_program = None;
+    let mut final_program = FinalDestination::default();
     match &output.rows {
         Some(Rows::Source(path)) => {
             let started = Instant::now();
@@ -1663,7 +1664,7 @@ fn publish(
         Some(Rows::Final(path)) => {
             let (file, place) = stage(path)?.into_parts();
             staged.push((place, path));
-            final_program = Some(file);
+            final_program.file = Some(file);
         }
         None => {}
     }

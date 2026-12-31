@@ -4,16 +4,23 @@
 //! The digest binds each body, each declaration without a body, each compiled
 //! entry role and the program facts outside the bodies. Equal digests mean
 //! equal final TIR (design 25, "Program digest and early cutoff"). The file
-//! holds all of that, so its reader computes the digest again from the bytes
-//! that it runs and needs no trust in the writer.
+//! holds all of that, so its reader computes the digest again and needs no
+//! trust in the writer.
 //!
 //! Layout: the magic, the bodies in row order, the footer, and the length of
 //! the footer as a little-endian `u64`. The footer follows the bodies because
-//! only then does the writer know their lengths.
+//! only then does the writer know their lengths. It has the SHA-256 of each
+//! body, so a reader checks the footer first and a body when it decodes it.
+//!
+//! A program that links the compiled library names the final file of that
+//! library and does not hold its bodies. The digest binds the digest of that
+//! file and never its path.
 
 use std::io::Write;
 use std::ops::Range;
+use std::path::PathBuf;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -22,11 +29,10 @@ use super::function::TirFunction;
 use super::serialize::{deserialize_tir_function, write_tir_function};
 use crate::code_slots::CodeSlotBindings;
 use crate::content_digest::CompilationCacheKey;
-use crate::deterministic_hash::HashMap;
 use crate::runtime_callable_abi_generated::CompiledExecutionEntry;
 use crate::{FunctionIR, FunctionId, FunctionTable, ModuleRegistryIR};
 
-const MAGIC: &[u8] = b"molt-final-program-v1\n";
+const MAGIC: &[u8] = b"molt-final-program-v2\n";
 
 /// The facts of a program outside its bodies: the target plan, the module
 /// registry (initialization order and slot tables) and the slot bindings.
@@ -37,6 +43,25 @@ pub struct ProgramFacts<'a> {
     pub target_plan: &'a str,
     pub module_registry: Option<&'a ModuleRegistryIR>,
     pub code_slots: Option<&'a CodeSlotBindings>,
+    /// The library that the program links.
+    pub library: Option<&'a LibraryFile>,
+}
+
+/// The final file of a compiled library, and its digest.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LibraryFile {
+    pub path: PathBuf,
+    pub digest: [u8; 32],
+}
+
+/// What a build does with its final TIR beside the object.
+#[derive(Debug, Default)]
+pub struct FinalDestination {
+    /// The library that the object is linked with.
+    pub library: Option<LibraryFile>,
+    /// Takes the program for a reader outside this process.
+    pub file: Option<std::fs::File>,
 }
 
 /// One row of the program, beside its declaration.
@@ -57,6 +82,7 @@ struct FooterRef<'a> {
     target_plan: &'a str,
     module_registry: Option<&'a ModuleRegistryIR>,
     code_slots: Option<&'a CodeSlotBindings>,
+    library: Option<&'a LibraryFile>,
     declarations: &'a [FunctionIR],
     rows: Vec<FooterRow>,
 }
@@ -67,6 +93,7 @@ struct Footer {
     target_plan: String,
     module_registry: Option<ModuleRegistryIR>,
     code_slots: Option<CodeSlotBindings>,
+    library: Option<LibraryFile>,
     declarations: Vec<FunctionIR>,
     rows: Vec<FooterRow>,
 }
@@ -75,8 +102,15 @@ struct Footer {
 #[serde(deny_unknown_fields)]
 struct FooterRow {
     entry: Option<String>,
-    /// The bytes of the body. None: another object defines the function.
-    body: Option<u64>,
+    /// None: another object defines the function.
+    body: Option<FooterBody>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FooterBody {
+    bytes: u64,
+    sha256: [u8; 32],
 }
 
 struct ProgramDigest(CompilationCacheKey);
@@ -94,6 +128,9 @@ impl ProgramDigest {
             if let Some(facts) = facts {
                 key.field(label, &facts.expect("serializable program facts"));
             }
+        }
+        if let Some(library) = facts.library {
+            key.precomputed_digest_field(b"library", &library.digest);
         }
         Self(key)
     }
@@ -153,7 +190,10 @@ pub fn write_final_program<'a>(
                 if let Some(sink) = &mut sink {
                     sink.write_all(bytes).map_err(|error| error.to_string())?;
                 }
-                Some(bytes.len() as u64)
+                Some(FooterBody {
+                    bytes: bytes.len() as u64,
+                    sha256,
+                })
             }
             FinalBody::Tir(body) => {
                 let mut tee = Tee {
@@ -168,8 +208,12 @@ pub fn write_final_program<'a>(
                     .and_then(|()| buffered.flush().map_err(|error| error.to_string()))
                     .map_err(|error| format!("final body `{}`: {error}", body.name))?;
                 drop(buffered);
-                digest.body(&tee.digest.finalize().into());
-                Some(tee.bytes)
+                let sha256 = tee.digest.finalize().into();
+                digest.body(&sha256);
+                Some(FooterBody {
+                    bytes: tee.bytes,
+                    sha256,
+                })
             }
         };
         footer.push(FooterRow {
@@ -185,6 +229,7 @@ pub fn write_final_program<'a>(
             target_plan: facts.target_plan,
             module_registry: facts.module_registry,
             code_slots: facts.code_slots,
+            library: facts.library,
             declarations,
             rows: footer,
         })
@@ -219,21 +264,40 @@ impl Write for Tee<'_> {
     }
 }
 
-/// The file of one program. Its bodies are still encoded.
+/// The file of one program or of one library. Its bodies are still encoded.
 pub struct FinalProgram {
-    bytes: Vec<u8>,
+    bytes: Box<dyn AsRef<[u8]> + Send + Sync>,
+    digest: [u8; 32],
     pub declarations: Vec<FunctionIR>,
     pub module_registry: Option<ModuleRegistryIR>,
     pub code_slots: CodeSlotBindings,
-    bodies: Vec<Option<Range<usize>>>,
+    /// The library that the program links. Its bodies are in that file.
+    pub library: Option<LibraryFile>,
+    entries: Vec<Option<CompiledExecutionEntry>>,
+    bodies: Vec<Option<EncodedBody>>,
+    /// The rows in the order of their symbols, each of which is there once.
+    by_symbol: Vec<u32>,
+}
+
+struct EncodedBody {
+    place: Range<usize>,
+    sha256: [u8; 32],
+    /// A reader found the bytes and the form of the body good. The programs
+    /// that link one library read one [`FinalProgram`], so they check it once.
+    admitted: AtomicBool,
 }
 
 impl FinalProgram {
-    /// Admit a file whose digest is `expected`, the one that the build reply
-    /// gives with the object, in hexadecimal.
-    pub fn read(bytes: Vec<u8>, expected: &str) -> Result<Self, String> {
+    /// Admit a file whose digest is `expected`: the one that the build reply
+    /// gives with the object, or the one of a [`LibraryFile`]. This reads the
+    /// footer. A body is checked when it is decoded.
+    pub fn read(
+        bytes: impl AsRef<[u8]> + Send + Sync + 'static,
+        expected: &[u8; 32],
+    ) -> Result<Self, String> {
         let malformed = || "malformed final program".to_owned();
-        let (rest, length) = bytes.split_last_chunk::<8>().ok_or_else(malformed)?;
+        let file = bytes.as_ref();
+        let (rest, length) = file.split_last_chunk::<8>().ok_or_else(malformed)?;
         let end = usize::try_from(u64::from_le_bytes(*length))
             .ok()
             .and_then(|length| rest.len().checked_sub(length))
@@ -243,6 +307,7 @@ impl FinalProgram {
             target_plan,
             module_registry,
             code_slots,
+            library,
             declarations,
             rows,
         } = rmp_serde::from_slice(&rest[end..]).map_err(|error| error.to_string())?;
@@ -253,10 +318,12 @@ impl FinalProgram {
             target_plan: &target_plan,
             module_registry: module_registry.as_ref(),
             code_slots: code_slots.as_ref(),
+            library: library.as_ref(),
         });
         let mut next = MAGIC.len();
+        let mut entries = Vec::with_capacity(rows.len());
         let mut bodies = Vec::with_capacity(rows.len());
-        for (row, declaration) in rows.iter().zip(&declarations) {
+        for (row, declaration) in rows.into_iter().zip(&declarations) {
             if row.body.is_none() != declaration.is_extern || !declaration.ops.is_empty() {
                 return Err(malformed());
             }
@@ -267,81 +334,172 @@ impl FinalProgram {
                 None => None,
             };
             digest.entry(entry);
+            entries.push(entry);
             bodies.push(match row.body {
                 None => {
                     digest.external(declaration)?;
                     None
                 }
-                Some(length) => {
-                    let range = usize::try_from(length)
+                Some(FooterBody { bytes, sha256 }) => {
+                    let place = usize::try_from(bytes)
                         .ok()
                         .and_then(|length| next.checked_add(length))
                         .filter(|&stop| stop <= end)
                         .map(|stop| next..stop)
                         .ok_or_else(malformed)?;
-                    next = range.end;
-                    digest.body(&Sha256::digest(&rest[range.clone()]).into());
-                    Some(range)
+                    next = place.end;
+                    digest.body(&sha256);
+                    Some(EncodedBody {
+                        place,
+                        sha256,
+                        admitted: AtomicBool::new(false),
+                    })
                 }
             });
         }
         if next != end {
             return Err(malformed());
         }
-        if digest.0.finish_hex() != expected {
+        if digest.0.finish_bytes() != *expected {
             return Err("the final program is not the one that the object holds".into());
         }
+        let symbol = |&row: &u32| declarations[row as usize].name.as_str();
+        let mut by_symbol: Vec<u32> = (0..).take(declarations.len()).collect();
+        by_symbol.sort_unstable_by(|left, right| symbol(left).cmp(symbol(right)));
+        if by_symbol
+            .windows(2)
+            .any(|pair| symbol(&pair[0]) == symbol(&pair[1]))
+        {
+            return Err("the final program has duplicate symbols".into());
+        }
         Ok(Self {
-            bytes,
+            bytes: Box::new(bytes),
+            digest: *expected,
             declarations,
             module_registry,
             code_slots: code_slots.unwrap_or_default(),
+            library,
+            entries,
             bodies,
+            by_symbol,
         })
+    }
+
+    pub fn digest(&self) -> &[u8; 32] {
+        &self.digest
+    }
+
+    /// Each row as [`write_final_program`] takes it, with no body decoded. The
+    /// bytes of a body are not checked against their digest. The reader of the
+    /// file that they go to does that.
+    pub fn rows(&self) -> impl Iterator<Item = (&FunctionIR, FinalRow<'_>)> {
+        let bytes = (*self.bytes).as_ref();
+        self.declarations
+            .iter()
+            .zip(self.entries.iter().zip(&self.bodies))
+            .map(move |(declaration, (&entry, body))| {
+                let body = body.as_ref().map_or(FinalBody::Extern, |body| {
+                    FinalBody::Wire(&bytes[body.place.clone()], body.sha256)
+                });
+                (declaration, FinalRow { entry, body })
+            })
+    }
+
+    fn position(&self, symbol: &str) -> Option<usize> {
+        let found = self
+            .by_symbol
+            .binary_search_by(|&row| self.declarations[row as usize].name.as_str().cmp(symbol));
+        found.ok().map(|at| self.by_symbol[at] as usize)
+    }
+
+    /// The row that holds the body of `symbol`.
+    fn local(&self, symbol: &str) -> Option<usize> {
+        self.position(symbol)
+            .filter(|&row| self.bodies[row].is_some())
     }
 }
 
-/// The bodies of a [`FinalProgram`], each decoded once, when a reader first
-/// asks for it.
+/// The bodies that one program can enter, each decoded once, when a reader
+/// first asks for it. The rows of the library come first, so the program does
+/// not change the number of a library function.
 pub struct FinalBodies<'a> {
     program: &'a FinalProgram,
-    ids: HashMap<&'a str, FunctionId>,
+    library: Option<&'a FinalProgram>,
     decoded: Vec<OnceLock<Result<TirFunction, String>>>,
 }
 
 impl<'a> FinalBodies<'a> {
-    pub fn of(program: &'a FinalProgram) -> Result<Self, String> {
-        let ids = crate::function_table::function_ids_by_symbol(&program.declarations);
-        if ids.len() != program.declarations.len() {
-            return Err("the final program has duplicate symbols".into());
+    /// `library` is the file that `program` names.
+    pub fn of(
+        program: &'a FinalProgram,
+        library: Option<&'a FinalProgram>,
+    ) -> Result<Self, String> {
+        let named = program.library.as_ref().map(|library| &library.digest);
+        if named != library.map(FinalProgram::digest) {
+            return Err("the library is not the one that the program links".into());
         }
+        let rows = library.map_or(0, |library| library.bodies.len()) + program.bodies.len();
         Ok(Self {
             program,
-            ids,
-            decoded: program.bodies.iter().map(|_| OnceLock::new()).collect(),
+            library,
+            decoded: (0..rows).map(|_| OnceLock::new()).collect(),
         })
     }
 
-    pub fn id(&self, symbol: &str) -> Option<FunctionId> {
-        self.ids.get(symbol).copied()
+    pub fn program(&self) -> &'a FinalProgram {
+        self.program
     }
 
-    /// Each row in order, and whether the program has its body.
+    fn first_own(&self) -> usize {
+        self.library.map_or(0, |library| library.bodies.len())
+    }
+
+    /// What a body of the program means by `symbol`: a body of the program,
+    /// then a body of the library.
+    pub fn id(&self, symbol: &str) -> Option<FunctionId> {
+        let own = |row| self.first_own() + row;
+        let row = (self.program.local(symbol).map(own))
+            .or_else(|| self.library?.local(symbol))
+            .or_else(|| self.program.position(symbol).map(own));
+        row.map(FunctionId::from_index)
+    }
+
+    /// Each row in order, and whether it has its body.
     pub fn rows(&self) -> impl Iterator<Item = bool> {
-        self.program.bodies.iter().map(Option::is_some)
+        let files = self.library.into_iter().chain([self.program]);
+        files.flat_map(|file| file.bodies.iter().map(Option::is_some))
+    }
+
+    fn encoded(
+        &self,
+        id: FunctionId,
+    ) -> Result<(&'a FinalProgram, usize, &'a EncodedBody), String> {
+        let (file, row) = match (id.index().checked_sub(self.first_own()), self.library) {
+            (None, Some(library)) => (library, id.index()),
+            (row, _) => (self.program, row.unwrap_or(id.index())),
+        };
+        let body = file.bodies.get(row).and_then(Option::as_ref);
+        body.map(|body| (file, row, body))
+            .ok_or_else(|| format!("missing compiled body {id:?}"))
     }
 
     pub fn body(&self, id: FunctionId) -> Result<&TirFunction, String> {
-        let range = self
-            .program
-            .bodies
-            .get(id.index())
-            .and_then(Option::as_ref)
-            .ok_or_else(|| format!("missing compiled body {id:?}"))?;
+        let (file, row, encoded) = self.encoded(id)?;
         self.decoded[id.index()]
             .get_or_init(|| {
-                let declaration = &self.program.declarations[id.index()];
-                deserialize_tir_function(&self.program.bytes[range.clone()], &|name| self.id(name))
+                let declaration = &file.declarations[row];
+                let bytes = &(*file.bytes).as_ref()[encoded.place.clone()];
+                let good = encoded.admitted.load(Ordering::Relaxed)
+                    || <[u8; 32]>::from(Sha256::digest(bytes)) == encoded.sha256;
+                // A library body names only bodies of the library.
+                let resolve = |name: &str| match self.library {
+                    Some(library) if std::ptr::eq(file, library) => {
+                        library.local(name).map(FunctionId::from_index)
+                    }
+                    _ => self.id(name),
+                };
+                good.then(|| deserialize_tir_function(bytes, &resolve))
+                    .flatten()
                     .filter(|body| {
                         body.name == declaration.name
                             && body.return_abi == declaration.return_abi
@@ -351,6 +509,22 @@ impl<'a> FinalBodies<'a> {
             })
             .as_ref()
             .map_err(Clone::clone)
+    }
+
+    /// The body, after `check` found its form good. A body that one program
+    /// admitted is good for each program that reads the same file.
+    pub fn admitted(
+        &self,
+        id: FunctionId,
+        check: impl FnOnce(&TirFunction) -> Result<(), String>,
+    ) -> Result<&TirFunction, String> {
+        let (_, _, encoded) = self.encoded(id)?;
+        let body = self.body(id)?;
+        if !encoded.admitted.load(Ordering::Relaxed) {
+            check(body)?;
+            encoded.admitted.store(true, Ordering::Relaxed);
+        }
+        Ok(body)
     }
 }
 
@@ -377,6 +551,7 @@ mod tests {
             target_plan: "target",
             module_registry: None,
             code_slots: None,
+            library: None,
         };
         let write = |sink| {
             let row = FinalRow {
@@ -389,14 +564,18 @@ mod tests {
         let mut file = Vec::new();
         let digest = write(Some(&mut file as &mut dyn Write));
         assert_eq!(digest, write(None));
-        let expected: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
 
-        let program = FinalProgram::read(file.clone(), &expected).unwrap();
-        let bodies = FinalBodies::of(&program).unwrap();
+        let program = FinalProgram::read(file.clone(), &digest).unwrap();
+        let bodies = FinalBodies::of(&program, None).unwrap();
         let id = bodies.id("main").unwrap();
         assert_eq!(bodies.body(id).unwrap().name, "main");
 
-        file[MAGIC.len()] ^= 1;
-        assert!(FinalProgram::read(file, &expected).is_err());
+        // The digest binds the footer, and the footer binds the body.
+        let mut other = file.clone();
+        other[MAGIC.len()] ^= 1;
+        let program = FinalProgram::read(other, &digest).unwrap();
+        let bodies = FinalBodies::of(&program, None).unwrap();
+        assert!(bodies.body(id).is_err());
+        assert!(FinalProgram::read(file, &[0; 32]).is_err());
     }
 }

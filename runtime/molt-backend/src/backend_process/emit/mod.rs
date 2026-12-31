@@ -19,8 +19,9 @@ pub(crate) struct BackendTargetEmitRequest<'a> {
     pub(crate) callables: Option<molt_backend::passes::AppCallableManifest>,
     pub(crate) output_path: Option<&'a str>,
     pub(crate) target: BackendTarget,
-    /// Takes the final TIR that the artifact is made from.
-    pub(crate) final_program: Option<std::fs::File>,
+    /// The library that the artifact is linked with, and the file that takes
+    /// its final TIR.
+    pub(crate) final_program: molt_ir::tir::final_program::FinalDestination,
 }
 
 pub(crate) fn emit_backend_target(

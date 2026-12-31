@@ -3451,6 +3451,22 @@ fn replay_requires_the_declared_format_and_all_bodies() {
     assert_eq!(rows.ir.functions[0].name, molt_ir::PROGRAM_ENTRY_SYMBOL);
 }
 
+/// Admit a final file. The map reads no body before a program enters it.
+#[cfg(unix)]
+fn open_final(
+    path: &std::path::Path,
+    digest: &[u8; 32],
+) -> Result<molt_ir::tir::final_program::FinalProgram, String> {
+    let admit = || {
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        // SAFETY: a writer gives a complete file its name and never writes it
+        // again. A replacement is another file.
+        let map = unsafe { memmap2::Mmap::map(&file) }.map_err(|e| e.to_string())?;
+        molt_ir::tir::final_program::FinalProgram::read(map, digest)
+    };
+    admit().map_err(|error| format!("{}: {error}", path.display()))
+}
+
 /// The time of one replay by phase. A caller that stops this process gets no
 /// report, so the channel also gets a line when a phase begins.
 #[cfg(unix)]
@@ -3523,9 +3539,9 @@ fn guest_output_survives_optimization() -> Result<(), String> {
     use std::os::fd::AsFd;
     use std::os::unix::fs::{FileExt, MetadataExt};
 
-    enum Judged {
+    enum Judged<'a> {
         Source(molt_ir::BackendIrDocument),
-        Final(FinalProgram),
+        Final(FinalBodies<'a>),
     }
 
     // The memory guard already provides two seekable anonymous files.
@@ -3539,6 +3555,20 @@ fn guest_output_survives_optimization() -> Result<(), String> {
     }
 
     use sha2::{Digest, Sha256};
+
+    fn sha256(text: &str) -> Result<[u8; 32], String> {
+        let mut digest = [0; 32];
+        let (digits, rest) = text.as_bytes().as_chunks::<2>();
+        let hex = |digit: u8| char::from(digit).to_digit(16);
+        if !rest.is_empty() || digits.len() != digest.len() {
+            return Err("invalid digest of a final program".into());
+        }
+        for (byte, &[high, low]) in digest.iter_mut().zip(digits) {
+            let value = hex(high).zip(hex(low)).map(|(high, low)| high * 16 + low);
+            *byte = value.ok_or("invalid digest of a final program")? as u8;
+        }
+        Ok(digest)
+    }
 
     // The same pass over the anonymous file checks the oracle, compares the
     // compiled guest when available and fingerprints the full observation.
@@ -3618,6 +3648,9 @@ fn guest_output_survives_optimization() -> Result<(), String> {
     let channel = UnixStream::connect(endpoint.trim_end()).map_err(|e| e.to_string())?;
     let mut stream = io::BufReader::new(channel);
     let mut row = 0usize;
+    // The library of the last program that links one, with the verdict on each
+    // of its bodies. The next program that links it does not check them again.
+    let mut library: Option<FinalProgram> = None;
     loop {
         let mut header = String::new();
         if stream.read_line(&mut header).map_err(|e| e.to_string())? == 0 {
@@ -3689,6 +3722,7 @@ fn guest_output_survives_optimization() -> Result<(), String> {
             .ok_or("unknown target pipeline")?;
             // Read inside the verdict after both output frames. Bad input
             // refuses just this row without losing the following request.
+            let opened;
             let program = match subject {
                 ReplaySubject::Source(path) => {
                     let mut document = read_source_rows(&path)?;
@@ -3707,18 +3741,33 @@ fn guest_output_survives_optimization() -> Result<(), String> {
                     Judged::Source(document)
                 }
                 ReplaySubject::Final { path, digest } => {
-                    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-                    Judged::Final(FinalProgram::read(bytes, &digest)?)
+                    opened = open_final(&path, &sha256(&digest)?)?;
+                    if let Some(named) = &opened.library
+                        && library.as_ref().map(FinalProgram::digest) != Some(&named.digest)
+                    {
+                        library = None;
+                        library = Some(open_final(&named.path, &named.digest)?);
+                    }
+                    let library = library.as_ref().filter(|_| opened.library.is_some());
+                    Judged::Final(FinalBodies::of(&opened, library)?)
                 }
             };
-            let (declarations, registry) = match &program {
+            use crate::builtins::module_table::install_document;
+            let (declarations, initializers) = match &program {
                 Judged::Source(document) => {
-                    (&document.ir.functions, document.module_registry.as_ref())
+                    let functions = &document.ir.functions;
+                    let ids = molt_ir::function_table::function_ids_by_symbol(functions);
+                    let body = |symbol: &str| ids.get(symbol).copied();
+                    let registry = document.module_registry.as_ref();
+                    (functions, install_document(body, registry)?)
                 }
-                Judged::Final(program) => (&program.declarations, program.module_registry.as_ref()),
+                Judged::Final(bodies) => {
+                    let own = bodies.program();
+                    let body = |symbol: &str| bodies.id(symbol);
+                    let registry = own.module_registry.as_ref();
+                    (&own.declarations, install_document(body, registry)?)
+                }
             };
-            let initializers =
-                crate::builtins::module_table::install_document(declarations, registry)?;
             let mut reads = molt_ir::deterministic_hash::HashSet::default();
             effort.borrow_mut().functions = declarations.iter().filter(|f| !f.is_extern).count();
             // Only a program that runs once has a whole observation to compare
@@ -3876,8 +3925,8 @@ fn guest_output_survives_optimization() -> Result<(), String> {
             };
             match program {
                 Judged::Source(document) => replay_document(document, &target, begin, compare),
-                Judged::Final(program) => {
-                    let bodies = FinalBodies::of(&program)?;
+                Judged::Final(bodies) => {
+                    let program = bodies.program();
                     let layout: Vec<_> = (program.module_registry.iter())
                         .flat_map(|registry| &registry.rows)
                         .map(|row| row.static_cells)

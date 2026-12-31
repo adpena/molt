@@ -475,22 +475,24 @@ impl<'a> Program<'a> {
     }
 
     fn enter(&self, id: FunctionId) -> Result<&'a TirFunction, String> {
-        self.row(id)?
-            .verified
-            .get_or_init(|| {
-                let started = std::time::Instant::now();
-                let outcome = self
-                    .body(id)
-                    .and_then(|body| verify(body).map_err(|e| format!("function {id:?}: {e}")));
-                self.verifying.fetch_add(
-                    started.elapsed().as_nanos() as u64,
-                    std::sync::atomic::Ordering::Relaxed,
-                );
-                outcome
-            })
-            .as_ref()
-            .map_err(Clone::clone)?;
-        self.body(id)
+        let check = |body: &TirFunction| {
+            let started = std::time::Instant::now();
+            let outcome = verify(body).map_err(|e| format!("function {id:?}: {e}"));
+            self.verifying.fetch_add(
+                started.elapsed().as_nanos() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            outcome
+        };
+        let row = self.row(id)?;
+        match row.body {
+            RowBody::Held(body) => {
+                let verified = row.verified.get_or_init(|| check(body));
+                verified.as_ref().map_err(Clone::clone)?;
+                Ok(body)
+            }
+            RowBody::Encoded(bodies) => bodies.admitted(id, check),
+        }
     }
 
     pub fn entry(&self) -> FunctionId {

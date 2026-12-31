@@ -26,8 +26,8 @@ pub(crate) struct NativeApplicationArtifactOptions<'a> {
     pub(crate) module_context: Option<NativeBackendModuleContext>,
     /// Source preparation facts reindexed with this application's function rows.
     pub(crate) source_facts: Option<Vec<molt_backend::NativeSourceFunction>>,
-    /// Takes the final TIR of the program. Only the route of one object has it.
-    pub(crate) final_program: Option<std::fs::File>,
+    /// Only the route of one object links a library or writes its final TIR.
+    pub(crate) final_program: molt_ir::tir::final_program::FinalDestination,
 }
 
 /// Source stdlib constituents keep their independent content keys. Application

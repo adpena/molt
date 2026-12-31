@@ -216,7 +216,7 @@ fn compile_ir_document(
         callables: None,
         output_path: request.output_path,
         target: request.target,
-        final_program: None,
+        final_program: Default::default(),
     };
     let emitted = emit_backend_target(emission, &resources)?;
     if let Some((path, input)) = capture {

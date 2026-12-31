@@ -45,10 +45,10 @@ pub(crate) fn compile_native_application_artifact_to_path(
         );
     }
 
-    if options.final_program.is_some() {
+    if options.final_program.file.is_some() || options.final_program.library.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "an archive has no file of its final program",
+            "an archive has no library and no file of its final program",
         ));
     }
     let batch_size = resolved_batch_size_limit(options.environment, DEFAULT_BACKEND_BATCH_SIZE);
