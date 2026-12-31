@@ -10,6 +10,7 @@
 //! be called, read and written by unseen code, and its result is [`STAR`].
 
 pub mod extent;
+pub mod room;
 pub mod sets;
 pub mod solve;
 

@@ -6,6 +6,8 @@
 
 use std::num::NonZeroU32;
 
+use super::room::{Table, room_exact};
+
 /// `(object >> 6, bits)`.
 pub type Chunk = (u32, u64);
 
@@ -822,11 +824,11 @@ fn reserve_columns<A, B>(left: &mut Vec<A>, right: &mut Vec<B>, end: usize) {
         // A move can keep both allocations live. Grow the larger
         // current allocation before its partner consumes more space.
         if right.capacity() * size_of::<B>() > left.capacity() * size_of::<A>() {
-            right.reserve_exact(target - right.len());
-            left.reserve_exact(target - left.len());
+            room_exact(Table::Sets, right, target);
+            room_exact(Table::Sets, left, target);
         } else {
-            left.reserve_exact(target - left.len());
-            right.reserve_exact(target - right.len());
+            room_exact(Table::Sets, left, target);
+            room_exact(Table::Sets, right, target);
         }
     }
 }

@@ -217,8 +217,10 @@ impl Solver<'_> {
             });
         };
         let start = self.forwarding.target_end();
-        self.forwarding.targets.extend([(name, dst), second]);
-        self.forwarding.targets.extend(sinks);
+        for sink in [(name, dst), second].into_iter().chain(sinks) {
+            room(Table::Keywords, &mut self.forwarding.targets, 1);
+            self.forwarding.targets.push(sink);
+        }
         let run = self.forwarding.run(start);
         self.forwarding.targets[run.range()].sort_unstable_by_key(|&(name, _)| name);
         let rest = self.derive(Derived::KeywordRest(arguments)).0;
@@ -523,7 +525,9 @@ impl Solver<'_> {
             }
             let field = self.cell(pack, name);
             self.edge(field, target, LOAD);
+            room(Table::Keywords, &mut self.forwarding.covered, 1);
             if self.forwarding.covered.insert((pack, name)) {
+                room(Table::Keywords, &mut self.forwarding.targets, 1);
                 self.forwarding.targets.push((name, field));
             }
             if matches!(keys, Keywords::Forwarded { .. }) {

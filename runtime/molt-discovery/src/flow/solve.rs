@@ -35,6 +35,7 @@ use molt_python_identity::PythonIdentity;
 use ruff_python_ast::ConversionFlag;
 
 use super::extent::{self, Argument, CompareOrder, Extent, Op, Operator, Pass, Run, Site};
+use super::room::{Exhausted, Refused, Table, admit, buckets, room, room_exact};
 use super::sets::{self, Chunk, Sets};
 use super::{ANY, IntMap, IntSet, Literal, NONE, Names, STAR};
 use crate::catalog_generated::{
@@ -327,6 +328,8 @@ struct CallSites(indexmap::IndexSet<CallOperands, std::hash::BuildHasherDefault<
 
 impl CallSites {
     fn intern(&mut self, operands: CallOperands) -> CallSiteId {
+        let request = 2 * self.0.capacity() * (size_of::<CallOperands>() + size_of::<usize>());
+        admit(Table::CallSites, self.0.try_reserve(1), || request);
         let (index, _) = self.0.insert_full(operands);
         CallSiteId(u32::try_from(index).expect("call site ID overflow"))
     }
@@ -1241,6 +1244,8 @@ pub struct Solver<'a> {
     members: Vec<u32>,
     edge_counts: [usize; 4],
     end: Option<Instant>,
+    /// What the tables may hold.
+    memory: Option<usize>,
     /// The work at which the sources get the next counts.
     next_pulse: u64,
     /// The region whose operation runs now.
@@ -1393,6 +1398,7 @@ enum Completion {
     ConflictingMember(u32, u32),
     SourceFailure(u32, Box<str>),
     MissingRoot(u32, image::RootRefusal),
+    Exhausted(Exhausted),
 }
 
 impl<'a> Solver<'a> {
@@ -1523,6 +1529,7 @@ impl<'a> Solver<'a> {
             members: Vec::new(),
             edge_counts: [0; 4],
             end: None,
+            memory: None,
             next_pulse: 0,
             now: NONE,
             comparisons: Vec::new(),
@@ -1667,12 +1674,60 @@ impl<'a> Solver<'a> {
         }
     }
 
+    /// End the solve when its tables hold more than `bytes`.
+    pub fn memory_budget(&mut self, bytes: usize) {
+        if self.fresh() {
+            self.memory = Some(bytes);
+        }
+    }
+
     /// The fixed point of the programs that start with these modules.
     pub fn solve(&mut self, roots: &[String]) {
         if !self.fresh() {
             return;
         }
         self.completion = Completion::Running;
+        // A table without room unwinds from the middle of a transfer. The
+        // completion then refuses each later use of the half-done state.
+        let run = std::panic::AssertUnwindSafe(|| self.fixed_point(roots));
+        if let Err(panic) = std::panic::catch_unwind(run) {
+            match panic.downcast::<Refused>() {
+                Ok(refused) => self.exhaust(refused.table, Some(refused.bytes)),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+    }
+
+    fn exhaust(&mut self, table: Table, request_bytes: Option<usize>) {
+        let tables = self.tables();
+        self.report.unfinished = true;
+        self.completion = Completion::Exhausted(Exhausted {
+            table,
+            table_bytes: tables
+                .iter()
+                .find(|row| row.0 == table)
+                .map_or(0, |row| row.1),
+            request_bytes,
+            held_bytes: tables.iter().map(|row| row.1).sum(),
+            budget_bytes: self.memory,
+        });
+    }
+
+    /// Small allocations have no refusal of their own, so the sum of all
+    /// tables has a bound too.
+    fn weigh(&mut self) {
+        let Some(budget) = self.memory else {
+            return;
+        };
+        let tables = self.tables();
+        if tables.iter().map(|row| row.1).sum::<usize>() > budget
+            && let Some(&(largest, _)) = tables.iter().max_by_key(|row| row.1)
+        {
+            self.exhaust(largest, None);
+        }
+    }
+
+    fn fixed_point(&mut self, roots: &[String]) {
         let start = Instant::now();
         self.end = self.options.limit.map(|limit| start + limit);
         // Every global name continues in the builtins.

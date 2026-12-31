@@ -2,8 +2,10 @@
 //! operation. Sharing a watcher must neither forget its other requesters
 //! nor repeat a transfer for every value of every requester.
 use super::image::{ImportCause, NameId};
+use super::watchers::Column;
 use super::{CALL, ExposureCause, STAR};
 use super::{COPY, Constraint, FormatUse, IntMap, Kind, NONE, Op, Run, Solver};
+use crate::flow::room::{Table, room};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum NativeEffects {
@@ -206,12 +208,14 @@ impl Delivery {
 /// order, including repeats. Extending a list leaves old heads valid.
 #[derive(Default)]
 struct Links {
-    rows: Vec<(u32, u32)>,
-    delivery: Vec<Delivery>,
+    // The reader lists of every effect are the longest table of a large
+    // program. Blocks keep their place, so growth never copies them.
+    rows: Column<(u32, u32)>,
+    delivery: Column<Delivery>,
     // A bounded directory of recent heads. Separate the first link
     // from extensions so a promotion cannot evict its own tail.
     recent: Vec<[u32; 2]>,
-    sites: Vec<(u32, u32)>,
+    sites: Column<(u32, u32)>,
 }
 
 impl Links {
@@ -221,11 +225,7 @@ impl Links {
             Reader::Computation(Origin::Shared(id)) => (Destination::Shared, id),
             Reader::Computation(Origin::Dispatch(id)) => (Destination::Dispatch, id),
             Reader::Environment => (Destination::Environment, 0),
-            Reader::Source(module, at) => {
-                let id = u32::try_from(self.sites.len()).expect("effect source index overflow");
-                self.sites.push((module, at));
-                (Destination::Source, id)
-            }
+            Reader::Source(module, at) => (Destination::Source, self.sites.push((module, at))),
         }
     }
 
@@ -236,7 +236,7 @@ impl Links {
             Destination::Dispatch => Reader::Computation(Origin::Dispatch(id)),
             Destination::Environment => Reader::Environment,
             Destination::Source => {
-                let (module, at) = self.sites[id as usize];
+                let (module, at) = self.sites.get(id);
                 Reader::Source(module, at)
             }
         }
@@ -254,27 +254,32 @@ impl Links {
         let bucket = (hash >> (u32::BITS - BITS)) as usize;
         let entry = &mut self.recent[bucket][usize::from(next != 0)];
         if *entry != 0 {
-            let slot = (*entry - 1) as usize;
-            if self.rows[slot] == (index, next) && self.delivery[slot].destination() == destination
+            let slot = *entry - 1;
+            if self.rows.get(slot) == (index, next)
+                && self.delivery.get(slot).destination() == destination
             {
                 return *entry;
             }
         }
-        self.rows.push((index, next));
+        let slot = self.rows.push((index, next));
         self.delivery.push(Delivery::new(destination));
-        *entry = u32::try_from(self.rows.len()).expect("effect link index overflow");
+        *entry = slot.checked_add(1).expect("effect link index overflow");
         *entry
     }
 
     fn get(&self, first: u32) -> (Reader, u32) {
-        let slot = (first - 1) as usize;
-        let (index, next) = self.rows[slot];
-        (self.reader(self.delivery[slot].destination(), index), next)
+        let slot = first - 1;
+        let (index, next) = self.rows.get(slot);
+        (
+            self.reader(self.delivery.get(slot).destination(), index),
+            next,
+        )
     }
 
     fn bytes(&self) -> usize {
-        (self.rows.capacity() + self.sites.capacity()) * size_of::<(u32, u32)>()
-            + self.delivery.capacity() * size_of::<Delivery>()
+        self.rows.bytes()
+            + self.sites.bytes()
+            + self.delivery.bytes()
             + self.recent.capacity() * size_of::<[u32; 2]>()
     }
 }
@@ -332,6 +337,7 @@ impl Notices {
         match origin {
             Origin::Watch(id) => self.watch.get(id),
             Origin::Shared(id) => {
+                room(Table::EffectNotices, &mut self.shared, 1);
                 let (state, address) = self.shared.entry(id).or_default();
                 (state, address)
             }
@@ -341,18 +347,28 @@ impl Notices {
 }
 
 impl Effects {
-    pub(super) fn bytes(&self) -> usize {
-        self.source.capacity() * size_of::<Vec<Causes>>()
-            + self
-                .source
-                .iter()
+    pub(super) fn tables(&self) -> [(Table, usize); 3] {
+        let sources = self.source.iter();
+        let notices = self.source.capacity() * size_of::<Vec<Causes>>()
+            + sources
                 .map(|row| row.capacity() * size_of::<Causes>())
                 .sum::<usize>()
             + self.notices.watch.bytes()
             + self.notices.dispatch.bytes()
-            + self.notices.shared.capacity() * (size_of::<(u32, (Notice, u32))>() + 1)
-            + self.links.bytes()
-            + self.pending.capacity() * size_of::<Work>()
+            + self.notices.shared.capacity() * (size_of::<(u32, (Notice, u32))>() + 1);
+        [
+            (Table::EffectNotices, notices),
+            (Table::EffectLinks, self.links.bytes()),
+            (
+                Table::EffectQueue,
+                self.pending.capacity() * size_of::<Work>(),
+            ),
+        ]
+    }
+
+    fn queue(&mut self, work: Work) {
+        room(Table::EffectQueue, &mut self.pending, 1);
+        self.pending.push(work);
     }
 
     fn raise(&mut self, reader: Reader, cause: ImportCause) {
@@ -366,16 +382,17 @@ impl Effects {
                 // A source holds its operands on the first cause. Its mask
                 // stays nonempty even after that work leaves the queue.
                 let known = slot(slot(&mut self.source, module), at);
-                if known.0 == 0 {
-                    self.pending.push(Work::Hold(module, at));
-                }
+                let first = known.0 == 0;
                 known.0 |= causes.0;
+                if first {
+                    self.queue(Work::Hold(module, at));
+                }
             }
             Reader::Environment => self.environment.0 |= causes.0,
             Reader::Computation(origin) => {
                 let (notice, _) = self.notices.get(origin);
                 if notice.join(causes) {
-                    self.pending.push(Work::Propagate(origin));
+                    self.queue(Work::Propagate(origin));
                 }
             }
         }
@@ -411,8 +428,7 @@ impl Effects {
                             while link != 0 {
                                 // join only queues work. No propagation can
                                 // re-enter until this entire walk finishes.
-                                remaining =
-                                    self.links.delivery[(link - 1) as usize].delta(remaining);
+                                remaining = self.links.delivery.at_mut(link - 1).delta(remaining);
                                 if remaining.0 == 0 {
                                     break;
                                 }
@@ -917,7 +933,9 @@ mod tests {
             assert!(notice.subscribe(&mut address, reader, &mut links));
             assert!(!notice.subscribe(&mut address, reader, &mut links));
         }
-        assert_eq!(links.sites, [(u32::MAX, 0), (0, u32::MAX)]);
+        assert_eq!(links.sites.len(), 2);
+        assert_eq!(links.sites.get(0), (u32::MAX, 0));
+        assert_eq!(links.sites.get(1), (0, u32::MAX));
         assert_eq!(links.rows.len(), readers.len());
         assert_eq!(links.delivery.len(), links.rows.len());
         let mut at = address;

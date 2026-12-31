@@ -41,6 +41,7 @@ use molt_codegen_abi::{
 use molt_discovery::catalog_generated::BUILTINS_MODULE_NAME;
 use molt_discovery::closed_world::program::{ExitStatement, ProgramSource, SourceWarningKind};
 use molt_discovery::closed_world::program_texts::TextCaller;
+use molt_discovery::flow::room::Exhausted;
 use molt_discovery::flow::solve::image::{
     Image, ImageRefusal, ImportCause, ImportSites, ProvidersOnly, RootRefusal,
 };
@@ -67,6 +68,7 @@ use molt_ir::tir::lowering_model::refusals::RefusalKind;
 use serde::{Deserialize, Serialize};
 
 use self::codegen::CodegenCause;
+use super::super::memory_guard::solve_memory_budget;
 use super::program::{
     Admission, EntryGap, EntryGapCause, ImageProvider, ImageSearch, ProviderGap, SearchFault,
 };
@@ -129,6 +131,8 @@ enum Unsealed {
         module: String,
         source: wire::SourceKey,
     },
+    /// The program needs more memory than this build may use.
+    Memory(Exhausted),
     /// The compiler broke its own rule for a solve.
     Fault(String),
 }
@@ -170,6 +174,7 @@ impl Unsealed {
             ImageRefusal::ConflictingMember { owner, name } => {
                 Self::Fault(format!("{owner}.{name} has two native members"))
             }
+            ImageRefusal::Exhausted(why) => Self::Memory(why),
             ImageRefusal::Unfinished => fault("the solve did not finish"),
             ImageRefusal::Extended => fault("the solve started before its last request"),
         }
@@ -423,7 +428,9 @@ impl Refusal {
             Self::Unsealed(Unsealed::MissingStartup(module)) | Self::Startup(module) => {
                 Some(format!("the SDK has no source of {module}"))
             }
-            Self::Unsealed(Unsealed::MissingRoot { .. } | Unsealed::NoResult { .. })
+            Self::Unsealed(
+                Unsealed::MissingRoot { .. } | Unsealed::NoResult { .. } | Unsealed::Memory(_),
+            )
             | Self::Changed(_)
             | Self::Provider(_)
             | Self::CompiledExtension(_)
@@ -1889,6 +1896,7 @@ pub(in crate::backend_process) fn compile_request(
         application_entries: None,
         filesystem: Some(request.filesystem),
     };
+    let memory = solve_memory_budget(&resources.environment);
     let mut report = Report::default();
     let mut session = OwnerSession::default();
     let started = Instant::now();
@@ -1950,6 +1958,7 @@ pub(in crate::backend_process) fn compile_request(
                 };
                 let mut solver =
                     Solver::new(&mut sources, &startup.members, SolveOptions::default());
+                solver.memory_budget(memory);
                 solver.support(&startup.providers);
                 solver.import_system(ImportEntries {
                     search: RuntimeCallable::molt_importlib_import_transaction,

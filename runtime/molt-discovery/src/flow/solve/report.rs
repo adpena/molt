@@ -3,6 +3,90 @@
 use super::*;
 
 impl Solver<'_> {
+    /// The bytes of each table: the one account that the report adds up and
+    /// the memory budget reads.
+    pub(super) fn tables(&self) -> Vec<(Table, usize)> {
+        let modules = self.modules.iter().map(|m| {
+            m.extent.return_ops.capacity() * size_of::<u32>()
+                + m.extent.functions.capacity() * size_of::<Run>()
+        });
+        let mut tables = vec![
+            (
+                Table::Values,
+                (self.parent.capacity() + self.watchers.capacity()) * size_of::<u32>()
+                    + self.queued.capacity() * size_of::<Pending>(),
+            ),
+            (Table::Sets, self.sets.bytes()),
+            (Table::CopyEdges, self.edges.bytes()),
+            (
+                Table::CycleSearch,
+                self.cycle_search.bytes() + buckets::<(u32, u32)>(self.cycle_tried.capacity(), 0),
+            ),
+            (
+                Table::Queue,
+                (self.queue.capacity() + self.escapes.capacity()) * size_of::<u32>(),
+            ),
+            (
+                Table::Objects,
+                self.kind.capacity() * 19
+                    + buckets::<((u8, u32, u32), u32)>(self.made.capacity(), 0)
+                    + self.import_masks.capacity() * size_of::<transfer::ImportMask>()
+                    + self.operand_masks.capacity() * size_of::<transfer::OperandMask>()
+                    + buckets::<(u32, FieldDemand)>(self.fields.capacity(), 0),
+            ),
+            (
+                Table::Cells,
+                self.cell_rows.capacity() * size_of::<(u32, u32, u32)>()
+                    + buckets::<((u32, u32), u32)>(self.cells.capacity(), 0),
+            ),
+            (
+                Table::Globals,
+                self.globals_named.bytes() + self.star_targets.bytes() + self.broadcasts.bytes(),
+            ),
+            (
+                Table::Lookups,
+                buckets::<((u32, u32), u32)>(self.lookups.capacity(), 0),
+            ),
+            (
+                Table::BoundLookups,
+                buckets::<((u32, u32), u32)>(self.bound_lookups.capacity(), 0),
+            ),
+            (
+                Table::Derived,
+                buckets::<(Derived, u32)>(self.derived.capacity(), 0),
+            ),
+            (
+                Table::NamesRead,
+                buckets::<(u32, u32)>(self.names_read.capacity(), 0),
+            ),
+            (
+                Table::Constraints,
+                self.constraints.bytes() + self.binding_rows.bytes(),
+            ),
+            (Table::Subscriptions, self.links.bytes()),
+            (Table::CallSites, self.call_sites.bytes()),
+            (Table::Dispatches, self.called.bytes()),
+            (
+                Table::Arguments,
+                self.arguments.capacity() * size_of::<Argument>()
+                    + buckets::<(Box<[Argument]>, Run)>(self.runs.capacity(), 0),
+            ),
+            (Table::Keywords, self.forwarding.bytes()),
+            (Table::ImportCalls, self.import_calls.bytes()),
+            (
+                Table::Sources,
+                modules.sum::<usize>()
+                    + (self.scalar_types.capacity()
+                        + self.scalar_names.capacity()
+                        + self.reflected.capacity())
+                        * size_of::<u32>()
+                    + buckets::<(u32, spellings::Row)>(self.spellings.capacity(), 0),
+            ),
+        ];
+        tables.extend(self.effects.tables());
+        tables
+    }
+
     /// The first process-wide transfer in this work order, even on an unfinished solve.
     pub fn first_exposure(&self) -> Option<ProcessExposure<'_>> {
         let first = match self.exposure {
@@ -223,49 +307,9 @@ impl Solver<'_> {
             *self.report.kinds.entry(label).or_default() += 1;
         }
         self.report.edges = EDGE_FAMILIES.into_iter().zip(self.edge_counts).collect();
-        let set_bytes = self.sets.bytes();
         self.report.words = self.sets.words_joined;
         self.report.cost = self.cost();
-        self.report.bytes = set_bytes
-            + (self.scalar_types.capacity()
-                + self.scalar_names.capacity()
-                + self.reflected.capacity())
-                * size_of::<u32>()
-            + self.cycle_search.bytes()
-            + self
-                .modules
-                .iter()
-                .map(|m| {
-                    m.extent.return_ops.capacity() * size_of::<u32>()
-                        + m.extent.functions.capacity() * size_of::<Run>()
-                })
-                .sum::<usize>()
-            + self.spellings.capacity() * (size_of::<(u32, spellings::Row)>() + 1)
-            + self.fields.capacity() * (size_of::<(u32, FieldDemand)>() + 1)
-            + self.forwarding.bytes()
-            + self.derived.capacity() * (size_of::<(Derived, u32)>() + 1)
-            + self.effects.bytes()
-            + self.import_calls.bytes()
-            + self.parent.capacity() * size_of::<u32>()
-            + self.queued.capacity() * size_of::<Pending>()
-            + self.watchers.capacity() * size_of::<u32>()
-            + self.edges.bytes()
-            + self.links.bytes()
-            + self.constraints.bytes()
-            + self.import_masks.capacity() * size_of::<transfer::ImportMask>()
-            + self.operand_masks.capacity() * size_of::<transfer::OperandMask>()
-            + self.binding_rows.bytes()
-            + self.kind.capacity() * 19
-            + self.cell_rows.capacity() * 12
-            + self.globals_named.bytes()
-            + self.star_targets.bytes()
-            + self.broadcasts.bytes()
-            + self.arguments.capacity() * size_of::<Argument>()
-            + self.cycle_tried.capacity() * 9
-            + self.call_sites.bytes()
-            + self.called.bytes()
-            + (self.cells.capacity() + self.lookups.capacity() + self.bound_lookups.capacity())
-                * 13;
+        self.report.bytes = self.tables().iter().map(|row| row.1).sum();
         let mut largest: Vec<(usize, u32)> = (0..self.parent.len() as u32)
             .filter(|&value| self.parent[value as usize] == value)
             .map(|value| (self.sets.len(value), value))

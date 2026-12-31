@@ -48,6 +48,7 @@ impl Solver<'_> {
             return value;
         }
         let value = self.value();
+        room(Table::Lookups, &mut self.lookups, 1);
         self.lookups.insert((class, name), value);
         self.shared(value, |this| this.look(class, name, value));
         value
@@ -119,6 +120,7 @@ impl Solver<'_> {
             return value;
         }
         let value = self.value();
+        room(Table::BoundLookups, &mut self.bound_lookups, 1);
         self.bound_lookups.insert((receiver, name), value);
         let types = if self.kind[receiver as usize] == Kind::Class {
             self.classes[self.a[receiver as usize] as usize].metas
@@ -302,6 +304,8 @@ impl Solver<'_> {
             start: self.arguments.len() as u32,
             length: rows.len() as u32,
         };
+        room(Table::Arguments, &mut self.arguments, rows.len());
+        room(Table::Arguments, &mut self.runs, 1);
         self.arguments.extend_from_slice(rows);
         self.runs.insert(rows.into(), run);
         run
@@ -313,6 +317,7 @@ impl Solver<'_> {
             return (value, false);
         }
         let value = self.value();
+        room(Table::Derived, &mut self.derived, 1);
         self.derived.insert(key, value);
         (value, true)
     }

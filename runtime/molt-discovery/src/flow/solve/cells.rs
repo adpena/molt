@@ -153,6 +153,7 @@ impl Solver<'_> {
             return object;
         }
         let object = self.object(kind, a, b);
+        room(Table::Objects, &mut self.made, 1);
         self.made.insert((kind as u8, a, b), object);
         object
     }
@@ -189,6 +190,8 @@ impl Solver<'_> {
             return value;
         }
         let value = binding.unwrap_or_else(|| self.value());
+        room(Table::Cells, &mut self.cells, 1);
+        room(Table::Cells, &mut self.cell_rows, 1);
         self.cells.insert((object, name), value);
         self.cell_rows
             .push((name, value, self.object_cells[object as usize]));
@@ -222,6 +225,7 @@ impl Solver<'_> {
     /// Lazy imports belong to module globals. Record reads even before
     /// the import is registered, but only for a possible binding owner.
     fn demand(&mut self, object: u32, name: u32) {
+        room(Table::NamesRead, &mut self.names_read, 1);
         if self.kind[object as usize] == Kind::Module
             && self.names_read.insert((object, name))
             && let Some(rows) = self.lazies.remove(&(object, name))
@@ -233,6 +237,7 @@ impl Solver<'_> {
     }
 
     pub(super) fn demand_all(&mut self, object: u32) {
+        room(Table::NamesRead, &mut self.names_read, 1);
         let rest = self.words.rest;
         if self.kind[object as usize] == Kind::Module && self.names_read.insert((object, rest)) {
             let names: Vec<u32> = self

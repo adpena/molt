@@ -117,7 +117,7 @@ fn grow_column<T: Default + Clone>(column: &mut Vec<T>, end: usize) {
         let limit = isize::MAX as usize / size_of::<T>();
         let extra = column.capacity() / 2;
         let target = column.capacity().saturating_add(extra).min(limit).max(end);
-        column.reserve_exact(target - column.len());
+        room_exact(Table::CopyEdges, column, target);
     }
     column.resize(end, T::default());
 }
@@ -442,11 +442,16 @@ impl Solver<'_> {
     }
 
     pub(super) fn grow_values(&mut self, length: usize) {
-        self.parent.extend(self.parent.len() as u32..length as u32);
+        let more = length - self.parent.len();
+        room(Table::Values, &mut self.parent, more);
+        room(Table::Values, &mut self.queued, more);
+        room(Table::Values, &mut self.watchers, more);
         self.sets.grow(length);
-        self.queued.resize(length, Pending::Idle);
         self.edges.grow(length);
+        self.queued.resize(length, Pending::Idle);
         self.watchers.resize(length, NONE);
+        // The other columns already have the row when its id exists.
+        self.parent.extend(self.parent.len() as u32..length as u32);
     }
 
     pub(super) fn find(&mut self, mut value: u32) -> u32 {
@@ -477,9 +482,11 @@ impl Solver<'_> {
         }
         if value == self.held_values || self.sets.delta(value).is_open() {
             *state = Pending::Escape;
+            room(Table::Queue, &mut self.escapes, 1);
             self.escapes.push_back(value);
         } else if *state == Pending::Idle {
             *state = Pending::Copy;
+            room(Table::Queue, &mut self.queue, 1);
             if self.options.order == WorkOrder::Newest {
                 self.queue.push_front(value);
             } else {
@@ -707,6 +714,7 @@ impl Solver<'_> {
         if left.len() != right.len() || self.cycle_tried.contains(&(src, dst)) || left != right {
             return;
         }
+        room(Table::CycleSearch, &mut self.cycle_tried, 1);
         self.cycle_tried.insert((src, dst));
         let degree = self.edges.rows[dst as usize].len;
         if degree == 0 || self.cycle_search.is_closed(dst) {
@@ -1106,6 +1114,7 @@ impl Solver<'_> {
         if work >= self.next_pulse {
             self.next_pulse = work + (1 << 26);
             self.pulse(false);
+            self.weigh();
         }
     }
 

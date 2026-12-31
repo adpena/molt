@@ -3,6 +3,7 @@
 
 use super::{CallSiteId, Constraint, Invocation};
 use crate::flow::IntHasher;
+use crate::flow::room::{Table, admit, buckets, room};
 use hashbrown::HashTable;
 use hashbrown::hash_table::Entry;
 use std::hash::{BuildHasher, BuildHasherDefault};
@@ -46,6 +47,7 @@ impl Dispatches {
         let slot = object % u32::BITS;
         let bit = 1u32 << slot;
         let next = self.len();
+        room(Table::Dispatches, &mut self.groups, 1);
         let group = self
             .groups
             .entry((site, object / u32::BITS))
@@ -76,6 +78,7 @@ impl Dispatches {
                 origin += 1;
                 bits &= bits - 1;
             }
+            room(Table::Dispatches, &mut self.rows, 1);
             self.rows.push(row);
             group.origins = Origins::Indexed(index);
         }
@@ -255,7 +258,7 @@ const BLOCK: usize = 1024;
 
 /// Stable positions across growth. Only the directory and the first
 /// partially filled block ever need to move.
-struct Column<T> {
+pub(super) struct Column<T> {
     blocks: Vec<Vec<T>>,
 }
 
@@ -266,12 +269,15 @@ impl<T> Default for Column<T> {
 }
 
 impl<T> Column<T> {
-    fn push(&mut self, value: T) -> u32 {
-        let next = self
-            .blocks
+    pub(super) fn len(&self) -> usize {
+        self.blocks
             .last()
-            .map_or(0, |tail| (self.blocks.len() - 1) * BLOCK + tail.len());
-        let id = u32::try_from(next).expect("watcher column overflow");
+            .map_or(0, |tail| (self.blocks.len() - 1) * BLOCK + tail.len())
+    }
+
+    pub(super) fn push(&mut self, value: T) -> u32 {
+        let next = self.len();
+        let id = u32::try_from(next).expect("column overflow");
         if next.is_multiple_of(BLOCK) {
             self.blocks.push(Vec::with_capacity(next.min(BLOCK)));
         }
@@ -283,14 +289,18 @@ impl<T> Column<T> {
         &self.blocks[id as usize / BLOCK][id as usize % BLOCK]
     }
 
-    fn bytes(&self) -> usize {
+    pub(super) fn at_mut(&mut self, id: u32) -> &mut T {
+        &mut self.blocks[id as usize / BLOCK][id as usize % BLOCK]
+    }
+
+    pub(super) fn bytes(&self) -> usize {
         self.blocks.capacity() * size_of::<Vec<T>>()
             + self.blocks.iter().map(Vec::capacity).sum::<usize>() * size_of::<T>()
     }
 }
 
 impl<T: Copy> Column<T> {
-    fn get(&self, id: u32) -> T {
+    pub(super) fn get(&self, id: u32) -> T {
         *self.at(id)
     }
 }
@@ -317,6 +327,9 @@ impl Watchers {
     }
 
     fn intern(&mut self, key: Key, tag: u32, cause: u32) -> (u32, bool) {
+        let request = buckets::<WatchSlot>(self.index.capacity(), 1);
+        let grown = (self.index).try_reserve(1, |row| WatchSlot::hash(row.tag));
+        admit(Table::Constraints, grown, || request);
         let rows = &self.rows;
         let operands = &self.operands;
         let slot = match self.index.entry(

@@ -198,6 +198,8 @@ pub enum ImageRefusal {
         reason: Box<str>,
     },
     Bottom(super::Bottom),
+    /// The tables of the solve need more memory than there is.
+    Exhausted(crate::flow::room::Exhausted),
 }
 
 struct Body {
@@ -320,6 +322,7 @@ impl Solver<'_> {
             Completion::MissingRoot(name, why) => {
                 return Err(ImageRefusal::MissingRoot(self.names.text(name).into(), why));
             }
+            Completion::Exhausted(why) => return Err(ImageRefusal::Exhausted(why)),
             Completion::Settled => {}
         }
         if let Some(&site) = self.report.bottom.first() {
@@ -3137,6 +3140,40 @@ first('dom')
             assert!(image.modules().any(|m| image.name(m) == "ns.child"));
             assert!(image.absent().iter().any(|n| &**n == "missing"));
         }
+    }
+
+    /// Without a completion of its own, a table that cannot grow aborts the
+    /// process, and the build has no reply.
+    #[test]
+    fn a_solve_without_memory_names_the_table() {
+        use crate::flow::room::{Table, room};
+        struct Full;
+        impl Sources for Full {
+            fn load(&mut self, name: &str, usage: Use) -> Load {
+                if name == "helper" {
+                    room(Table::Cells, &mut Vec::<u64>::new(), usize::MAX);
+                }
+                Program("import helper\n").load(name, usage)
+            }
+        }
+        let mut sources = Full;
+        let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
+        solver.solve(&["__main__".into()]);
+        let Err(ImageRefusal::Exhausted(why)) = solver.seal() else {
+            panic!("the allocation failed");
+        };
+        assert_eq!((why.table, why.budget_bytes), (Table::Cells, None));
+        assert_eq!(why.request_bytes, Some(usize::MAX));
+
+        let mut sources = Program("import helper\n");
+        let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
+        solver.memory_budget(1);
+        solver.solve(&["__main__".into()]);
+        let Err(ImageRefusal::Exhausted(why)) = solver.seal() else {
+            panic!("the tables hold more than one byte");
+        };
+        assert!(why.held_bytes >= why.table_bytes && why.table_bytes > 1);
+        assert_eq!((why.request_bytes, why.budget_bytes), (None, Some(1)));
     }
 
     #[test]
