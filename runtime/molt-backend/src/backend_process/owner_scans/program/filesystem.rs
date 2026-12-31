@@ -360,6 +360,9 @@ impl<I: SourceDemand> Observed<'_, I> {
                     ProviderSelection::Catalog(SourceAdmission::ObservedAbsent),
                     FilesystemProvider::Absent,
                 ) => true,
+                (ProviderSelection::Extension(before), FilesystemProvider::Extension(now)) => {
+                    *before == now
+                }
                 (
                     ProviderSelection::ExcludedSource {
                         file: selected,
@@ -899,6 +902,8 @@ enum ProviderSelection {
         is_package: bool,
         external: bool,
     },
+    /// The search found only this compiled module. No source is admitted.
+    Extension(PathBuf),
 }
 
 /// Search determines the physical provider. Admission determines whether
@@ -1137,6 +1142,9 @@ impl ProviderSelection {
         match self {
             Self::Catalog(admission) => *admission,
             Self::ExcludedSource { .. } => SourceAdmission::PolicyExcluded,
+            // The graph has no provider for the name. The image reads the
+            // selection itself and refuses it.
+            Self::Extension(_) => SourceAdmission::ObservedAbsent,
         }
     }
 }
@@ -1687,6 +1695,7 @@ impl<I: SourceDemand> DiscoveryStage<'_, I> {
                 FilesystemProvider::Absent => {
                     ProviderSelection::Catalog(SourceAdmission::ObservedAbsent)
                 }
+                FilesystemProvider::Extension(file) => ProviderSelection::Extension(file),
                 FilesystemProvider::Namespace(paths) => {
                     ProviderSelection::Catalog(SourceAdmission::Leaf(
                         self.admit_namespace(name, paths)?,
@@ -2579,6 +2588,7 @@ fn apply_sdk_search(
     target: TargetMinor,
     roots: &RootTable,
 ) -> Result<(), String> {
+    plan.find_extensions(policy.extension_suffixes.clone());
     let toolchain = module_name(&policy.toolchain_package)?;
     let tests = module_name(&policy.regression_package)?;
     let fixtures = module_name(&policy.regression_data)?;

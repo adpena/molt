@@ -133,6 +133,14 @@ enum Refusal {
     RuntimeEntries(String),
 }
 
+impl Refusal {
+    /// Whether the compiler or its toolchain failed. No program can cause or
+    /// repair this, so a build that has one was not refused.
+    fn is_fault(&self) -> bool {
+        matches!(self, Self::InternalFault { .. } | Self::RuntimeEntries(_))
+    }
+}
+
 /// Runtime startup publishes the selected callables on builtins. The
 /// defining module may differ from the owner of the public binding.
 struct Startup {
@@ -453,12 +461,11 @@ fn plan<'a>(
     c_modules: &[String],
     mut refusals: Vec<Refusal>,
 ) -> Plan<'a> {
-    // The registry has no row that can replay a syntax diagnostic. An invalid
-    // module for which the search has no source is a compiled extension.
+    // The registry has no row that can replay a syntax diagnostic.
     refusals.extend(image.invalid().iter().map(|name| {
         let name = name.to_string();
         match search.provider(&name) {
-            Some(ImageProvider::ObservedAbsent) => Refusal::CompiledExtension(name),
+            Some(ImageProvider::Extension) => Refusal::CompiledExtension(name),
             _ => Refusal::Provider(name),
         }
     }));
@@ -784,13 +791,13 @@ pub(in crate::backend_process) struct Request {
     pub(in crate::backend_process) trace_imports: bool,
 }
 
-/// A build has exactly one publication. The judge can request a complete
-/// lease in place of native emission without a second commit or rollback.
+/// The files that one image gives, and at least one of them. The rows are the
+/// document that code generation reads, so both describe one program.
 #[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(in crate::backend_process) enum ImageDestination {
-    Object(PathBuf),
-    Rows(PathBuf),
+#[serde(deny_unknown_fields)]
+pub(in crate::backend_process) struct ImageDestination {
+    pub(in crate::backend_process) object: Option<PathBuf>,
+    pub(in crate::backend_process) rows: Option<PathBuf>,
 }
 
 /// The last stage that one image entered, in route order.
@@ -868,17 +875,21 @@ struct ImportSite {
 }
 
 impl Report {
-    /// The program was refused. An error with no refusal is a fault.
+    /// The program was refused, and no part of the compiler failed.
     pub(in crate::backend_process) fn refused(&self) -> bool {
-        !self.refusals.is_empty()
+        !self.refusals.is_empty() && !self.refusals.iter().any(Refusal::is_fault)
     }
 
     fn reject(&mut self, refusals: Vec<Refusal>) -> io::Error {
         self.refusals = refusals;
-        io::Error::other(format!(
-            "{} refusals gave no image program",
-            self.refusals.len()
-        ))
+        let fault = self.refusals.iter().find_map(|refusal| match refusal {
+            Refusal::InternalFault { module, message } => Some((module, message)),
+            _ => None,
+        });
+        io::Error::other(match fault {
+            Some((module, message)) => format!("the compiler failed on {module}: {message}"),
+            None => format!("{} refusals gave no image program", self.refusals.len()),
+        })
     }
     fn record_imports(&mut self, image: &Image<ProvidersOnly>) -> Vec<Refusal> {
         let mut refusals = Vec::new();
@@ -963,11 +974,10 @@ fn stage(path: &Path) -> io::Result<NamedTempFile> {
 }
 
 /// Preparation either keeps the original admitted object or owns the
-/// complete new document until its single destination consumes it.
+/// complete new document until its destinations consume it.
 enum Prepared {
     Restored(molt_backend::CompileOutput),
-    Object(BackendIrDocument, Option<Box<reuse::Action>>),
-    Rows(BackendIrDocument),
+    Document(BackendIrDocument, Option<Box<reuse::Action>>),
 }
 
 fn prepare(
@@ -995,7 +1005,8 @@ fn prepare(
         entries
     });
     let mut action = None;
-    if let (ImageDestination::Object(_), Some(Ok(count))) = (output, &entries) {
+    // A stored object has no document, so a build that writes rows lowers.
+    if let (None, Some(Ok(count))) = (&output.rows, &entries) {
         let started = Instant::now();
         action = reuse::Action::open(&plan, target, resources)?;
         let hit = action
@@ -1037,13 +1048,11 @@ fn prepare(
     report.runtime_entries = entries
         .expect("only a clean plan produces a program")
         .map_err(|error| {
+            let failure = format!("runtime callable admission failed: {error}");
             report.refusals.push(Refusal::RuntimeEntries(error));
-            io::Error::other("runtime callable admission failed")
+            io::Error::other(failure)
         })?;
-    Ok(match output {
-        ImageDestination::Object(_) => Prepared::Object(document, action.map(Box::new)),
-        ImageDestination::Rows(_) => Prepared::Rows(document),
-    })
+    Ok(Prepared::Document(document, action.map(Box::new)))
 }
 
 /// The destination is visible even if updating the optional object index failed.
@@ -1052,52 +1061,50 @@ pub(in crate::backend_process) struct Published(pub(in crate::backend_process) i
 fn publish(
     prepared: Prepared,
     search: &dyn ImageSearch,
-    path: &Path,
+    output: &ImageDestination,
     report: &mut Report,
     resources: &BackendResources,
     retained: Option<&LoadedBackendProduct>,
 ) -> io::Result<Published> {
-    let started = Instant::now();
-    let mut staged = stage(path)?;
+    let mut staged = Vec::with_capacity(2);
     let mut pending = None;
-    let staged = match prepared {
-        Prepared::Restored(object) => {
-            let staged = staged.into_temp_path();
-            let artifact = crate::backend_process::origin::EmittedArtifact::write_object(
-                &staged, object, None,
-            )?;
-            report.codegen = Some(artifact.codegen);
-            staged
-        }
-        Prepared::Rows(document) => {
-            write_complete_lease(&document, &mut staged)?;
-            report.write_us = micros(started.elapsed());
-            report.memory.push(memory("write"));
-            staged.into_temp_path()
-        }
-        Prepared::Object(document, action) => {
-            let staged = staged.into_temp_path();
-            let artifact = emit_backend_target(
-                BackendTargetEmitRequest {
-                    document,
-                    output_path: Some(
-                        staged
-                            .to_str()
-                            .ok_or_else(|| io::Error::other("invalid staging path"))?,
-                    ),
-                    target: BackendTarget::Native(NativeTargetOptions {
-                        target_triple: None,
-                        output_kind: crate::backend_process::NativeArtifactKind::Object,
-                    }),
-                },
-                resources,
-            )?;
-
-            report.codegen = Some(artifact.codegen);
-            pending = action.zip(artifact.standalone_key);
-            staged
-        }
-    };
+    if let (Prepared::Document(document, _), Some(path)) = (&prepared, &output.rows) {
+        let started = Instant::now();
+        let mut file = stage(path)?;
+        write_complete_lease(document, &mut file)?;
+        staged.push((file.into_temp_path(), path));
+        report.write_us = micros(started.elapsed());
+        report.memory.push(memory("write"));
+    }
+    let started = Instant::now();
+    if let Some(path) = &output.object {
+        let file = stage(path)?.into_temp_path();
+        let artifact = match prepared {
+            Prepared::Restored(object) => {
+                crate::backend_process::origin::EmittedArtifact::write_object(&file, object, None)?
+            }
+            Prepared::Document(document, action) => {
+                let artifact = emit_backend_target(
+                    BackendTargetEmitRequest {
+                        document,
+                        output_path: Some(
+                            file.to_str()
+                                .ok_or_else(|| io::Error::other("invalid staging path"))?,
+                        ),
+                        target: BackendTarget::Native(NativeTargetOptions {
+                            target_triple: None,
+                            output_kind: crate::backend_process::NativeArtifactKind::Object,
+                        }),
+                    },
+                    resources,
+                )?;
+                pending = action.zip(artifact.standalone_key.clone());
+                artifact
+            }
+        };
+        report.codegen = Some(artifact.codegen);
+        staged.push((file, path));
+    }
     if let Err(cause) = search.unchanged() {
         report.refusals.push(Refusal::Changed(cause));
         return Err(io::Error::other("1 refusal gave no object"));
@@ -1105,9 +1112,9 @@ fn publish(
     if let Some(product) = retained {
         product.verify_current().map_err(io::Error::other)?;
     }
-    staged
-        .persist_noclobber(path)
-        .map_err(|error| error.error)?;
+    for (file, path) in staged {
+        file.persist_noclobber(path).map_err(|error| error.error)?;
+    }
     report.reached = Reached::Published;
     let published =
         Published(pending.map_or(Ok(()), |(action, key)| action.remember(key, report.shape)));
@@ -1136,6 +1143,9 @@ pub(in crate::backend_process) fn compile_request(
         [selector] if selector.kind == wire::ProgramEntrySelectorKind::Module => Start::Module,
         _ => return Err(invalid("an image has one entry selector")),
     };
+    if request.output.object.is_none() && request.output.rows.is_none() {
+        return Err(invalid("an image request names no output"));
+    }
     if request.filesystem.upstream_stdlib.is_none() {
         return Err(invalid(
             "image startup requires the pinned upstream CPython Lib",
@@ -1240,11 +1250,9 @@ pub(in crate::backend_process) fn compile_request(
             report.plan_us = micros(started.elapsed());
             let prepared = prepare(inputs, &request.output, &target, &mut report, resources);
             drop(image);
-            let path = match &request.output {
-                ImageDestination::Object(path) | ImageDestination::Rows(path) => path,
-            };
             Ok(prepared.and_then(|product| {
-                publish(product, &*search, path, &mut report, resources, retained)
+                let output = &request.output;
+                publish(product, &*search, output, &mut report, resources, retained)
             }))
         })
         .map_err(io::Error::other)?;

@@ -119,6 +119,7 @@ impl Sources for Directories<'_> {
                 self.parse(name, file, is_package)
             }
             Ok(FilesystemProvider::Namespace(_)) => Load::Namespace,
+            Ok(FilesystemProvider::Extension(_)) => Load::Invalid,
             Ok(FilesystemProvider::Absent) => Load::Absent,
             Err(error) => Load::Failed(error.to_string().into()),
         }

@@ -47,10 +47,10 @@ from molt.cli.rust_cpu_policy import resolve_rust_cpu_policy
 from molt.compilation_target import native_target_spec
 from molt.compiler_distribution import installed_compiler
 from molt.file_publication import atomic_write_bytes
-from molt.native_target import NativeArtifactKind
+from molt.native_target import NativeArtifactKind, NativeTargetSpec
 from molt.source_root import compiler_source_root
 from molt.stdlib_sources import upstream_lib
-from molt.target_python import _parse_target_python_version
+from molt.target_python import _parse_target_python_version, extension_suffixes
 
 _COMMAND = "internal-build-toolchain"
 
@@ -65,7 +65,7 @@ def _capability_policy(capabilities: str | None) -> ResolvedRuntimePolicy:
     return CapabilityManifest().resolve(parsed.policy, tier=tier.strip().casefold())
 
 
-def _sdk(python_version: str) -> dict[str, object]:
+def _sdk(python_version: str, target: NativeTargetSpec) -> dict[str, object]:
     target_python = _parse_target_python_version(python_version)
     release = ".".join(map(str, CPYTHON_RELEASES[target_python.short][:3]))
     stdlib = _stdlib_root_path().resolve()
@@ -98,6 +98,7 @@ def _sdk(python_version: str) -> dict[str, object]:
                 }
             ),
             "extension_modules": sorted(CPYTHON_C_MODULES[target_python.short]),
+            "extension_suffixes": extension_suffixes(target_python, target),
             "toolchain_package": "molt",
             "guest_sources": [
                 ".".join(root.relative_to(sources).with_suffix("").parts)
@@ -130,7 +131,8 @@ def write_build_toolchain(
         return fail(error, False, command=_COMMAND)
     try:
         policy = _capability_policy(capabilities)
-        sdk = _sdk(python_version)
+        spec = native_target_spec(target)
+        sdk = _sdk(python_version, spec)
         rust_cpu, _warning = resolve_rust_cpu_policy(target, os.environ)
     except (OSError, RuntimeError, ValueError) as exc:
         return fail(str(exc), False, command=_COMMAND)
@@ -150,7 +152,6 @@ def write_build_toolchain(
     if not compiler:
         return fail(compiler.message, False, command=_COMMAND)
 
-    spec = native_target_spec(target)
     state = _initialize_runtime_artifact_state(
         is_wasm=False,
         emit_mode="bin",

@@ -1489,6 +1489,7 @@ fn selected_sdk_package_keeps_one_root_and_validates_only_that_scope() {
     let policy = wire::ProgramSdkSearch {
         stdlib_modules: vec!["sealed".into()],
         extension_modules: vec!["optional".into()],
+        extension_suffixes: Vec::new(),
         toolchain_package: "distribution".into(),
         guest_sources: vec!["distribution.public".into(), "library".into()],
         regression_package: "suite".into(),
