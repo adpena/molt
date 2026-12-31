@@ -246,7 +246,8 @@ fn the_record_of_an_image_misses_each_changed_input() {
     };
     fs::write(&step.record_path, rmp_serde::to_vec(&published).unwrap()).unwrap();
 
-    let plan = SearchPlan::new(vec![cwd.clone()]);
+    let mut plan = SearchPlan::new(vec![cwd.clone()]);
+    plan.find_extensions(vec![".abi3.so".into(), ".so".into()]);
     let target = TargetMinor::Py315;
     let mut resolver = FilesystemResolver::new(&cwd, target).unwrap();
     let mut reads = Reads::default();
@@ -300,6 +301,7 @@ fn the_record_of_an_image_misses_each_changed_input() {
         (&entry, Some("import dep\n"), MissKind::FileChanged),
         (&cwd.join("late.py"), None, MissKind::LookupChanged),
         (&cwd.join("dep/__init__.py"), None, MissKind::LookupChanged),
+        (&cwd.join("dep.so"), None, MissKind::LookupChanged),
     ] {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, "value = 2\n").unwrap();

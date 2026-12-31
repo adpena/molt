@@ -763,7 +763,7 @@ impl FilesystemSearch<'_> {
     ) -> Result<FilesystemProvider, LookupError> {
         let directory = self.path_kind(root, check)? == ProviderPathKind::Directory;
         if directory {
-            if let Some(file) = self.extension(root, "__init__") {
+            if let Some(file) = self.extension(root, "__init__")? {
                 return Ok(FilesystemProvider::Extension(file));
             }
             let package = root.join("__init__.py");
@@ -775,7 +775,7 @@ impl FilesystemSearch<'_> {
             }
         }
         if let Some((parent, name)) = root.parent().zip(root.file_name().and_then(OsStr::to_str))
-            && let Some(file) = self.extension(parent, name)
+            && let Some(file) = self.extension(parent, name)?
         {
             return Ok(FilesystemProvider::Extension(file));
         }
@@ -794,19 +794,16 @@ impl FilesystemSearch<'_> {
 
     /// The file by which the target's Python loads `name` as compiled code.
     /// Its finder tries these suffixes, in this order, before the source. A
-    /// file with the tag of another interpreter is no candidate.
-    fn extension(&self, directory: &Path, name: &str) -> Option<PathBuf> {
-        if self.suffixes.is_empty() {
-            return None;
+    /// file with the tag of another interpreter is no candidate. Each file that
+    /// this did not find is a premise of the source that it selects.
+    fn extension(&self, directory: &Path, name: &str) -> Result<Option<PathBuf>, LookupError> {
+        for suffix in self.suffixes {
+            let file = directory.join(format!("{name}{suffix}"));
+            if self.path_kind(&file, ProviderCheck::Entry)? == ProviderPathKind::File {
+                return Ok(Some(file));
+            }
         }
-        let db = &self.resolver.db;
-        let system = SystemPath::from_std_path(directory)?;
-        let entries = directory_listing(db, system).ok()?;
-        let file = self.suffixes.iter().find_map(|suffix| {
-            let file = format!("{name}{suffix}");
-            entries.entry_is_file(db, system, &file).then_some(file)
-        })?;
-        Some(directory.join(file))
+        Ok(None)
     }
 
     fn resolve(&self, name: &str) -> Result<FilesystemProvider, LookupError> {
