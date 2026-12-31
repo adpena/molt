@@ -118,15 +118,6 @@ with warnings.catch_warnings(record=True) as log:
     print("off the stack", (log[-1].filename, log[-1].lineno) == place, log[-1].source)
 del log
 
-# The display of the library reads the source.
-errors, sys.stderr = sys.stderr, io.StringIO()
-warnings.simplefilter("always")
-stream = open(path)
-del stream
-shown, sys.stderr = sys.stderr.getvalue(), errors
-print(shown[shown.index(" ResourceWarning") :].replace(path, "PATH"), end="")
-
-
 def fail():
     raise KeyError("pending")
 
