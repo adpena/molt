@@ -978,8 +978,8 @@ fn finalize_through_tir(mut functions: Vec<FunctionIR>) -> NativeFinalFunctions 
             tir_dump: false,
             tir_stats: false,
             progress_prefix: None,
-            resource_plan: crate::tir::pipeline_cache::tir_optimization_resource_plan_from_limits(
-                1, None,
+            resource_plan: crate::tir::pipeline_cache::tir_optimization_resource_plan_for_threads(
+                1,
             ),
         },
         |function| preprocess_backend_tir_input(&Default::default(), function),
