@@ -205,8 +205,7 @@ def test_run_cpython_uses_script_directory_as_import_authority(
         "    and __loader__.path == __file__\n"
         "    and globals().get('__cached__', 0) is (0 if sys.version_info >= (3, 15) else None)\n"
         "    and __builtins__ is builtins\n"
-        ")\n"
-        "print('_molt_diff_execute_script' not in globals())\n",
+        ")\n",
         encoding="utf-8",
     )
     requested_path = (
@@ -228,7 +227,6 @@ def test_run_cpython_uses_script_directory_as_import_authority(
         "True",
         "True",
         requested_path,
-        "True",
         "True",
         "True",
         "True",

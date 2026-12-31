@@ -2790,7 +2790,13 @@ def run_cpython(
     )
 
 
-_COMPILE_REJECTION = "\x1eMOLT_DIFF_COMPILE_REJECTION\n"
+# A refused source and an uncaught exception both exit with 1. CPython's own
+# compiler tells them apart.
+_COMPILES = """
+import sys
+with open(sys.argv[1], "rb") as source:
+    compile(source.read(), sys.argv[1], "exec")
+"""
 
 
 def _run_cpython_owned(
@@ -2815,72 +2821,34 @@ def _run_cpython_owned(
     env.update(_collect_env_overrides(file_path))
     env["PYTHONPATH"] = inputs.python_path(env["PYTHONPATH"])
     diff_output_layout.enforce_child(env, repo_root=_repo_root())
-    bootstrap = """
-def _molt_diff_execute_script():
-    # CPython holds this module before any script. `import importlib` would
-    # rename it, so the guest would see a module it never imported.
-    import _frozen_importlib_external as _machinery
-    import builtins as _builtins
-    import os as _os
-    import sys as _sys
-
-    _script_arg = _sys.argv[1]
-    _script_path = _os.path.abspath(_script_arg)
-    _script_dir = _os.path.dirname(_script_path)
-    # ``python -c`` makes the current working directory sys.path[0].  A
-    # directly executed script instead owns that slot with its containing
-    # directory, while argv[0] retains the spelling supplied by the caller.
-    if _sys.path:
-        _sys.path[0] = _script_dir
-    else:
-        _sys.path.insert(0, _script_dir)
-    _sys.argv[:] = [_script_arg, *_sys.argv[2:]]
-
-    _script_loader = _machinery.SourceFileLoader("__main__", _script_path)
-    _script_bytes = _script_loader.get_data(_script_path)
-    try:
-        _script_code = compile(_script_bytes, _script_path, "exec")
-    except (SyntaxError, UnicodeEncodeError):
-        _sys.stderr.write("@COMPILE_REJECTION@")
-        raise
-    _main_globals = vars(_sys.modules["__main__"])
-    _main_globals.update(
-        __name__="__main__",
-        __file__=_script_path,
-        __doc__=None,
-        __loader__=_script_loader,
-        __package__=None,
-        __spec__=None,
-        __builtins__=_builtins,
-    )
-    if _sys.version_info < (3, 15):
-        _main_globals["__cached__"] = None
-    # The helper frame retains everything needed to execute the script.  Drop
-    # the sole bootstrap global first so user globals and atexit callbacks see
-    # the same persistent __main__ namespace as direct CPython script entry.
-    del _main_globals["_molt_diff_execute_script"]
-    exec(_script_code, _main_globals, _main_globals)
-
-
-_molt_diff_execute_script()
-"""
-    bootstrap = bootstrap.replace('"@COMPILE_REJECTION@"', repr(_COMPILE_REJECTION))
     timeout = budget.limit(budget.policy.cpython)
     if timeout == 0:
         return budget.exhausted_result()
     result = _run_subprocess(
         # E3: declared roots are import inputs. Site startup must not run
         # their hooks and preload modules before the guest chooses its path.
-        [*python_command, "-S", "-c", bootstrap, file_path, *inputs.args],
+        [*python_command, "-S", file_path, *inputs.args],
         env=env,
         timeout=timeout,
         deadline_clock=budget.clock,
     )
     outcome = compat_backends.BackendResult.from_process(result)
-    child_stderr = outcome.child_stderr or ""
-    if _COMPILE_REJECTION in child_stderr:
-        child_stderr = child_stderr.replace(_COMPILE_REJECTION, "", 1)
-        return replace(outcome, build_failed=True, child_stderr=child_stderr)
+    if outcome.returncode != 1:
+        return outcome
+    timeout = budget.limit(budget.policy.cpython)
+    if timeout == 0:
+        return budget.exhausted_result()
+    compiled = _run_subprocess(
+        [*python_command, "-S", "-W", "ignore", "-c", _COMPILES, file_path],
+        env=env,
+        timeout=timeout,
+        deadline_clock=budget.clock,
+    )
+    if compiled.returncode not in (0, 1):
+        # Without an answer the program has no oracle.
+        return compiled
+    if compiled.returncode == 1:
+        return replace(outcome, build_failed=True)
     return outcome
 
 
