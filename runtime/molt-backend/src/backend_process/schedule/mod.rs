@@ -57,6 +57,9 @@ struct BuildRequest {
     /// The record that the launcher did not find for this request. The launcher
     /// answers the next equal request from it, with no compiler and no linker.
     record: Option<RecordName>,
+    /// Also write a line to stderr when each stage of the image ends.
+    #[serde(default)]
+    progress: bool,
 }
 
 #[derive(Clone, Deserialize)]
@@ -682,5 +685,6 @@ fn image_request(
         filesystem: roots.filesystem(python, sdk)?,
         output,
         trace_imports: false,
+        progress: request.progress,
     })
 }

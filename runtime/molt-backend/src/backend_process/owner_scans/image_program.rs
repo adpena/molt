@@ -1050,6 +1050,9 @@ pub(in crate::backend_process) struct Request {
     /// lists the imports whose target, anchor or export has no known name.
     #[serde(default)]
     pub(in crate::backend_process) trace_imports: bool,
+    /// Write a line to stderr when each stage ends, as [`Progress`] has it.
+    #[serde(default)]
+    pub(in crate::backend_process) progress: bool,
 }
 
 /// The files that one image gives, and at least one of them. The rows are the
@@ -1120,6 +1123,9 @@ pub(in crate::backend_process) struct Report {
     pub(in crate::backend_process) object: Option<crate::backend_process::input::ContentIdentity>,
     /// The memory of this process at the end of each stage.
     memory: Vec<Memory>,
+    /// The end of the stage before this one, if the request asked for progress.
+    #[serde(skip)]
+    progress: Option<Instant>,
     open_import_sites: usize,
     native_import_sites: usize,
     /// The imports whose names the build cannot list. They refuse nothing:
@@ -1150,6 +1156,26 @@ impl Report {
     /// The program was refused, and no part of the compiler failed.
     pub(in crate::backend_process) fn refused(&self) -> bool {
         !self.refusals.is_empty() && self.refusals.iter().all(|cause| cause.fault().is_none())
+    }
+
+    fn ended(&mut self, stage: Stage, solved: Option<Solved>) {
+        let kib = |bytes: Option<u64>| bytes.unwrap_or_default() / 1024;
+        let memory = Memory {
+            stage,
+            resident_kib: kib(molt_host_process::current_process_rss_bytes()),
+            peak_kib: kib(molt_host_process::current_process_peak_rss_bytes()),
+        };
+        if let Some(before) = &mut self.progress {
+            let now = Instant::now();
+            let seconds = now.duration_since(std::mem::replace(before, now));
+            Progress::Ended {
+                seconds: seconds.as_secs_f64(),
+                memory: &memory,
+                solved,
+            }
+            .write();
+        }
+        self.memory.push(memory);
     }
 
     fn reject(&mut self, refusals: Vec<Refusal>) -> io::Error {
@@ -1192,10 +1218,29 @@ impl Report {
     }
 }
 
+/// A stage of one image. A stage that does not run has no row and no line.
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Stage {
+    Admit,
+    Bind,
+    Seal,
+    Plan,
+    /// The runtime's entries, with the step that makes the runtime.
+    Entries,
+    /// Only a stored object that answers the request ends this stage.
+    Restore,
+    Lower,
+    Program,
+    Open,
+    Write,
+    Publish,
+}
+
 /// The memory of this process at the end of one stage.
 #[derive(Serialize)]
 struct Memory {
-    stage: &'static str,
+    stage: Stage,
     /// What is resident at that moment. It holds freed blocks that the
     /// allocator kept, so it is an upper limit of what stays.
     resident_kib: u64,
@@ -1203,12 +1248,37 @@ struct Memory {
     peak_kib: u64,
 }
 
-fn memory(stage: &'static str) -> Memory {
-    let kib = |bytes: Option<u64>| bytes.unwrap_or_default() / 1024;
-    Memory {
-        stage,
-        resident_kib: kib(molt_host_process::current_process_rss_bytes()),
-        peak_kib: kib(molt_host_process::current_process_peak_rss_bytes()),
+/// One line of JSON on stderr. The reply has the same facts, but a build that
+/// never ends gives none.
+#[derive(Serialize)]
+#[serde(tag = "progress", rename_all = "snake_case")]
+enum Progress<'a> {
+    Ended {
+        /// The time since the line before, so these add up to the whole.
+        seconds: f64,
+        #[serde(flatten)]
+        memory: &'a Memory,
+        #[serde(flatten)]
+        solved: Option<Solved>,
+    },
+    /// The search changed under the solve, so this round starts from nothing.
+    Restarted { round: usize },
+}
+
+/// What one solve counted for its own report.
+#[derive(Serialize)]
+struct Solved {
+    round: usize,
+    modules: usize,
+    steps: usize,
+}
+
+impl Progress<'_> {
+    /// A closed stderr does not stop a build.
+    fn write(&self) {
+        if let Ok(line) = serde_json::to_string(self) {
+            let _ = writeln!(io::stderr().lock(), "{line}");
+        }
     }
 }
 
@@ -1266,21 +1336,21 @@ fn prepare(
         if let Some((object, shape)) = hit {
             report.shape = shape;
             report.runtime_entries = symbols.runtime_fn_set().len();
-            report.memory.push(memory("restore"));
+            report.ended(Stage::Restore, None);
             return Ok(Prepared::Restored(object));
         }
     }
     let started = Instant::now();
     let lowered = lower_modules(plan, target, &mut report.source_attempts, resources);
     report.lower_us = micros(started.elapsed());
-    report.memory.push(memory("lower"));
+    report.ended(Stage::Lower, None);
     let mut lowered = lowered.map_err(|refusals| report.reject(refusals))?;
     report.text_misses = std::mem::take(&mut lowered.text_misses);
     let started = Instant::now();
     report.shape.registry_rows = lowered.rows.len();
     let program = program(lowered, target);
     report.program_us = micros(started.elapsed());
-    report.memory.push(memory("program"));
+    report.ended(Stage::Program, None);
     let document = program.map_err(|refusal| report.reject(vec![refusal]))?;
     let started = Instant::now();
     report.shape.functions = document.ir.functions.len();
@@ -1292,7 +1362,7 @@ fn prepare(
         .sum();
     report.shape.code_slots = document.code_slots.len();
     report.open_us = micros(started.elapsed());
-    report.memory.push(memory("open"));
+    report.ended(Stage::Open, None);
 
     let reached = reached_entries(&document, resources);
     let entries = match runtime.choose {
@@ -1341,6 +1411,7 @@ fn runtime_entries(
             Ok(symbols)
         });
     report.entries_us = micros(started.elapsed());
+    report.ended(Stage::Entries, None);
     entries
 }
 
@@ -1389,7 +1460,7 @@ fn publish(
         write_complete_lease(document, &mut file)?;
         staged.push((file.into_temp_path(), path));
         report.write_us = micros(started.elapsed());
-        report.memory.push(memory("write"));
+        report.ended(Stage::Write, None);
     }
     let started = Instant::now();
     if let Some(path) = &output.object {
@@ -1438,7 +1509,7 @@ fn publish(
     let published =
         Published(pending.map_or(Ok(()), |(action, key)| action.remember(key, report.shape)));
     report.publish_us = micros(started.elapsed());
-    report.memory.push(memory("publish"));
+    report.ended(Stage::Publish, None);
     Ok(published)
 }
 
@@ -1503,12 +1574,13 @@ pub(in crate::backend_process) fn compile_request(
     let mut report = Report::default();
     let mut session = OwnerSession::default();
     let started = Instant::now();
+    report.progress = request.progress.then_some(started);
     // A fault of any stage, code generation included, ends this image only.
     // Its report says how far the image came. The session dies with it.
     let work = std::panic::AssertUnwindSafe(|| {
         session.with_image_sources(&revision, |search, entries| {
             report.admit_us = micros(started.elapsed());
-            report.memory.push(memory("admit"));
+            report.ended(Stage::Admit, None);
             let entry = entries.first().ok_or("the search admitted no entry")?;
             report.entry.clone_from(entry);
             let package = matches!(
@@ -1548,6 +1620,7 @@ pub(in crate::backend_process) fn compile_request(
                 ImportSites::Required
             };
             // Each new solve follows a new admission, so the last one comes.
+            let mut round = 1;
             let (image, unadmitted, text_callers) = loop {
                 let started = Instant::now();
                 let mut sources = ExecutionSources {
@@ -1567,15 +1640,24 @@ pub(in crate::backend_process) fn compile_request(
                 solver.solve(&starts);
                 let text_callers = solver.text_callers();
                 report.bind_us += micros(started.elapsed());
-                report.memory.push(memory("bind"));
+                let solved = Solved {
+                    round,
+                    modules: solver.report().modules.len(),
+                    steps: solver.report().steps,
+                };
+                report.ended(Stage::Bind, Some(solved));
                 let started = Instant::now();
                 let image = solver
                     .seal_providers(sites)
                     .map_err(|refusal| Refusal::Unsealed(Unsealed::new(refusal, &mut sources)));
                 report.seal_us += micros(started.elapsed());
-                report.memory.push(memory("seal"));
+                report.ended(Stage::Seal, None);
                 if !sources.superseded() {
                     break (image, sources.refusals(), text_callers);
+                }
+                round += 1;
+                if report.progress.is_some() {
+                    Progress::Restarted { round }.write();
                 }
             };
             let image = image.and_then(|image| {
@@ -1619,6 +1701,7 @@ pub(in crate::backend_process) fn compile_request(
                 &text_callers,
             );
             report.plan_us = micros(started.elapsed());
+            report.ended(Stage::Plan, None);
             let prepared = prepare(
                 inputs,
                 &request.output,

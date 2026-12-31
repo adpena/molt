@@ -1497,6 +1497,11 @@ and site provenance. Set `trace_imports` to `true` to add the open and
 native sites. A site can have multiple causes. Neither mode makes an
 open call pure.
 
+Set `progress` to `true`, here or in a `--build` request, to get one JSON
+line on stderr when each stage ends, and one when the solve starts again.
+A build that never ends gives no reply, so the last line names the stage
+before the one that still runs.
+
 A listed import refuses nothing (owner, 2026-12-18). Section 3.3 of the
 [import contract](../spec/areas/compat/contracts/import_system_contract.md)
 gives the rule: the unknown part adds no module, and the run time
