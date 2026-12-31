@@ -3792,7 +3792,7 @@ computed-selector guests still fail on missing `copyreg`. Explicit
 that run. The [December 28 replay](#import-cause-storage-and-order)
 measured 648 refusals in both after the keyword binding correction.
 
-### Large turns in the Flask solve (HF-1445, 2026-12-31)
+### Large turns in the Flask solve (HF-1606, 2026-12-31)
 
 **Status: measured at `5c03d0aa9d` on ARM, 600 s limit, solve unfinished.
 The forms below are designs. None is built.** A turn is one value taken
@@ -3819,8 +3819,8 @@ known.
 Almost all the work comes from one site. `doctest._normalize_module` calls
 `__import__(module, globals(), locals(), ["*"])` with an open name.
 
-1. The row of the open name holds the strings that unseen code can supply.
-   `ImportName` follows each one. This gives 9,490 requested names.
+1. The row of the open name holds the marker and many strings.
+   `ImportName` follows each string. This gives 9,490 requested names.
 2. `FromList` sees `"*"` and installs one `Exports` reader for each
    requested name, on the registry cell of that name.
 3. An open store to `sys.modules` reaches every registry cell. So each cell
@@ -3875,14 +3875,58 @@ result is a module of the registry. `unknown_import` already gives the
 registry to unseen code and opens the result. The star list has effects
 only.
 
-**An open question of meaning.** The rule (owner, 2026-12-18) says that an
-import whose name the compiler cannot list links nothing, and that known
-names are linked. Step 1 links a module for each string in the open row
-that names one. Some strings come from the site and some only from unseen
-code. The row does not keep the difference. If strings from unseen code
-do not count as known, the open name needs its marker only and all five
-steps disappear. This can also make the image smaller. Nobody has measured
-how many modules enter only this way. Measure that before a decision.
+**What an open name lists.** An import whose name the compiler cannot list
+links nothing by itself (owner, 2026-12-18). The open part of a name asks
+for one thing: any module in the image. A string that the solver follows to
+the name is listed. A string that only unseen code can supply is not.
+
+The row keeps that difference already. By reading: unseen code gives a value
+the marker only. No edge leaves the set of held values, so a string that
+unseen code holds never enters the row of a name. `ImportName` reads the
+marker as `unknown_import`, which gives the registry to unseen code and
+installs no reader for a name. So each of the 9,490 names came along edges
+from code that the solver reads.
+
+An older solver did link the held strings, through a `held_names` set
+(`56247c403a`, on `lane/typed-image-admission-2` only). This solver has no
+such set. That commit is a donor for the child reader of form 1: it looks
+for children only when the name is a package.
+
+Not each of these edges is exact. Three kinds exist because an operand is
+unknown:
+
+- `x.name = s` with an unknown `x` stores `s` in that cell of each held
+  object (`Derived::Store`).
+- A store to the globals of an unknown frame reaches each module
+  (`broadcast`).
+- A store with an unknown name or key goes to the `rest` cell, which each
+  read of the object takes.
+
+The solver sees such a string, but not that it reaches the name. **The row
+cannot tell this case from an exact flow.** Nobody has measured how many of
+the 9,490 names come only this way. The rule does not say if they are
+listed, so that needs a ruling.
+
+Two ways can carry the fact:
+
+- One more bit for each member of each row. It doubles the set words of the
+  whole solve, and a member must be delivered again when its bit changes.
+- A second row, only for the values that can reach an import name. It has
+  the exact edges and leaves out the three kinds. Its cost is the size of
+  that backward slice, which nobody has counted. This is the better form.
+
+**The probe arm `6_unseen_strings_unlisted`, not written.** It runs on
+functools and on Flask with a limit of 300 s. It has two parts, because the
+marker rule alone changes nothing:
+
+- `6a`, a bound: a name with the marker lists no string. If the modules and
+  the `Exported` count stay, no provenance can help.
+- `6b`: a string is listed only if it is in the second row. It also prints
+  the size of the slice and the names that the arm drops.
+
+`6a` must wait until the work list is empty before it asks for a string of
+a row without the marker. Otherwise a string that arrives before the marker
+is asked for, and the result depends on the work order.
 
 #### `Bind`: one lookup result, many read sites
 
@@ -3922,7 +3966,7 @@ because it records an unlistable import.
 | Order | Form | Files under `flow` | Needs |
 | ---: | --- | --- | --- |
 | 1 | `Exported` as two pair products | `solve.rs` for the variants, `solve/transfer.rs`, `solve/effects.rs`, a child entry in `solve/imports.rs` | A ruling for `solve.rs` and `imports.rs` |
-| 2 | An open import name reads its marker only | `solve/transfer.rs` | A probe arm that counts modules, then a ruling on meaning |
+| 2 | A string that reaches a name only through an unknown operand is not listed | `solve.rs`, `solve/cells.rs`, `solve/unseen.rs`, `solve/transfer.rs` | Arm 6, then a ruling on meaning and for `solve.rs` |
 | 3 | A held module reads its marker only | `solve/transfer.rs` | The proof above |
 | 4 | `Rebind` takes one object | `solve/transfer.rs`, `solve/values.rs` | None beyond review |
 | 5 | `Bind` shared by lookup result | `solve.rs` for the derived key, `solve/transfer.rs` | A new profile and a ruling for `solve.rs` |
