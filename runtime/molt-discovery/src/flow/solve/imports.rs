@@ -38,7 +38,22 @@ impl Solver<'_> {
         if matches!(result, Known::Absent) {
             self.missing.insert(name);
         }
+        if usage.is_none() && matches!(result, Known::Absent | Known::Excluded) {
+            self.search_modules();
+        }
         result
+    }
+
+    pub(super) fn search_modules(&mut self) {
+        if let Some(entries) = self.import_entries {
+            self.enter_runtime(entries.search);
+        }
+    }
+
+    fn enter_runtime(&mut self, entry: RuntimeCallable) {
+        let symbol = entry.importing_symbol().expect("an entry with roots");
+        let native = self.names.id(symbol);
+        self.reach(native);
     }
 
     fn resolve_import(&mut self, name: u32, usage: Option<Use>) -> Known {
@@ -166,6 +181,11 @@ impl Solver<'_> {
             let cell = self.cell(package, leaf);
             self.add(cell, child);
         }
+        if self.modules[module as usize].origin.is_none()
+            && let Some(entries) = self.import_entries
+        {
+            self.enter_runtime(entries.namespace);
+        }
         let completed = RuntimeRoot::COMPLETED
             .iter()
             .find(|root| root.name() == text);
@@ -257,6 +277,12 @@ impl Solver<'_> {
         if self.resolve_import(child, None).module().is_some() {
             let cell = self.cell(self.registry, child);
             self.edge(cell, dst, LOAD);
+        } else if let Some(&Known::Module(package)) = self.by_name.get(&full)
+            && self.modules[package as usize].package == full
+        {
+            let object = self.modules[package as usize].object;
+            let attribute = self.cell(object, member);
+            self.probed.insert(attribute);
         }
     }
 

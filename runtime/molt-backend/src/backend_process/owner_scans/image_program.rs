@@ -29,11 +29,15 @@ use molt_backend::source_bodies::{
 use molt_codegen_abi::module_registry::{
     MODULE_REGISTRY_SCHEMA_VERSION, RegistryFlag, RegistryKind,
 };
-use molt_codegen_abi::{INTRINSIC_MANIFEST_FINGERPRINT, RUNTIME_ROOTS_FINGERPRINT, RuntimeRoot};
+use molt_codegen_abi::{
+    INTRINSIC_MANIFEST_FINGERPRINT, RUNTIME_ROOTS_FINGERPRINT, RuntimeCallable, RuntimeRoot,
+};
 use molt_discovery::catalog_generated::BUILTINS_MODULE_NAME;
 use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::flow::solve::image::{Image, ImportCause, ImportSites, ProvidersOnly};
-use molt_discovery::flow::solve::{Access, Load, NativeMember, SolveOptions, Solver, Sources, Use};
+use molt_discovery::flow::solve::{
+    Access, ImportEntries, Load, NativeMember, SolveOptions, Solver, Sources, Use,
+};
 use molt_discovery::pinned_class::PinnedClass;
 use molt_discovery::{NodeId, TargetMinor};
 use molt_ir::FunctionIR;
@@ -1176,6 +1180,10 @@ pub(in crate::backend_process) fn compile_request(
             let mut sources = ExecutionSources { search, entry };
             let mut solver = Solver::new(&mut sources, &startup.members, SolveOptions::default());
             solver.support(&startup.providers);
+            solver.import_system(ImportEntries {
+                search: RuntimeCallable::molt_importlib_import_transaction,
+                namespace: RuntimeCallable::molt_importlib_path_finder_get_spec,
+            });
             let filesystem = revision.filesystem.as_ref().expect("filesystem request");
             let roots: Vec<_> = filesystem
                 .explicit_roots
