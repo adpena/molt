@@ -616,11 +616,11 @@ def test_gated_core_symbols_carry_compile_time_absence_probes() -> None:
     ("features", "definition", "diagnostic"),
     [
         ((), "declared", None),
-        (("stdlib_dbm",), "declared", None),
+        (("stdlib_ast",), "declared", None),
         (("stdlib_net",), "declared", None),
-        (("stdlib_dbm", "stdlib_net"), "declared", None),
+        (("stdlib_ast", "stdlib_net"), "declared", None),
         ((), "leaked", "ambiguous"),
-        (("stdlib_dbm",), "missing", "cannot find value"),
+        (("stdlib_ast",), "missing", "cannot find value"),
     ],
 )
 def test_absence_sentinels_have_exact_cfg_and_reject_surviving_definitions(
@@ -637,7 +637,7 @@ def test_absence_sentinels_have_exact_cfg_and_reject_surviving_definitions(
     rustc = shutil.which("rustc")
     assert rustc is not None, "owning intrinsic-registry proof requires rustc"
     entries = parse_intrinsic_manifest(
-        '# cfg: feature = "stdlib_dbm"\n'
+        '# cfg: feature = "stdlib_ast"\n'
         "def molt_probe_a() -> Any: ...\n"
         '# cfg: feature = "stdlib_net"\n'
         "def molt_probe_b() -> Any: ...\n"
@@ -665,7 +665,7 @@ def test_absence_sentinels_have_exact_cfg_and_reject_surviving_definitions(
     )
     if definition != "missing":
         if definition != "leaked":
-            source += '#[cfg(feature = "stdlib_dbm")]\n'
+            source += '#[cfg(feature = "stdlib_ast")]\n'
         source += "pub fn molt_probe_a() {}\n"
     unit = tmp_path / "probe.rs"
     unit.write_text(source, encoding="utf-8")
