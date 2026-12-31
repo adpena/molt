@@ -2,6 +2,10 @@
 
 import _tokenize
 
+# The registry finds a codec by a name that it computes, so the program names
+# the module of a codec that `_codecs` does not implement.
+import encodings.rot_13  # noqa: F401
+
 TokenizerIter = _tokenize.TokenizerIter
 
 

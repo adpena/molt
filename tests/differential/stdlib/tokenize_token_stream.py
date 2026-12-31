@@ -1,5 +1,8 @@
 """Purpose: `tokenize.tokenize` and `tokenize.generate_tokens` over the native `_tokenize`."""
 
+# The registry finds a codec by a name that it computes, so the program names
+# the module of a codec that `_codecs` does not implement.
+import encodings.cp1252  # noqa: F401
 import io
 import token
 import tokenize

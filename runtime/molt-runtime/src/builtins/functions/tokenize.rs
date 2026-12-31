@@ -169,7 +169,8 @@ fn tokenizer_class(py: &crate::PyToken<'_>) -> u64 {
         &types_state(py).tokenizer_iterator_class,
         "TokenizerIter",
         RuntimeClassLayout {
-            semantics: ClassSemanticPolicy::static_type(false),
+            // CPython makes it from a type spec, so its dictionary has `__module__`.
+            semantics: ClassSemanticPolicy::heap(true, false),
             native_module: Some("_tokenize"),
             layout_size: size_of::<Tokenizer>() as i64,
             native_state: Some(ObjectShapeId::TypesTokenizerIterator),
