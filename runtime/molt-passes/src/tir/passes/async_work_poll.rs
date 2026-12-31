@@ -14,7 +14,8 @@ use crate::tir::analysis::AnalysisManager;
 use crate::tir::blocks::{BlockId, Terminator};
 use crate::tir::cfg::CFG;
 use crate::tir::exception_regions::{
-    ExceptionBoundaryHandler, ExceptionOpPosition, ExceptionRegionFacts, ExceptionRegions,
+    ExceptionBoundaryHandler, ExceptionChecks, ExceptionOpPosition, ExceptionRegionFacts,
+    ExceptionRegions,
 };
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::opcode_requires_async_work_poll_after_table;
@@ -551,21 +552,44 @@ fn placement_plan(
     environment: &BackendEnvironment,
     func: &TirFunction,
     am: &mut AnalysisManager,
-) -> PollPlacementPlan {
-    let region_facts = am.get::<ExceptionRegions>(func).clone();
+) -> Option<PollPlacementPlan> {
     let predecessors = crate::tir::dominators::build_pred_map(func);
-    let raise = RaiseFacts::of(func);
     let latches = polled_latches(func, &predecessors);
+    let mut handler = |position| {
+        reachable_lexical_handler(
+            environment,
+            am.get::<ExceptionRegions>(func),
+            func,
+            position,
+        )
+    };
+    let call_sites = call_poll_boundaries(func, &mut handler);
+    let latch_sites = latch_boundaries(func, latches, handler);
+    // Resume dispatch may enter a loop mid-body. Its authored end or
+    // continue can need preservation even without a DFS latch here.
+    if call_sites.is_empty() && latch_sites.is_empty() && func.loop_pairs.is_empty() {
+        return None;
+    }
+    Some(PollPlacementPlan {
+        call_sites,
+        latch_sites,
+        predecessors,
+        raise: RaiseFacts::of(func),
+    })
+}
 
-    let call_sites = call_poll_boundaries(environment, func, &region_facts);
+fn latch_boundaries(
+    func: &TirFunction,
+    latches: BTreeSet<(BlockId, BlockId)>,
+    mut handler: impl FnMut(ExceptionOpPosition) -> Option<Option<i64>>,
+) -> Vec<(BlockId, BTreeSet<BlockId>, Option<i64>)> {
     let mut latch_sites_by_block: BTreeMap<_, (BTreeSet<_>, Option<i64>)> = BTreeMap::new();
     for (latch, header) in latches {
         let position = ExceptionOpPosition {
             block: latch,
             op_index: func.block(latch).ops.len(),
         };
-        let Some(target) = reachable_lexical_handler(environment, &region_facts, func, position)
-        else {
+        let Some(target) = handler(position) else {
             continue;
         };
         let entry = latch_sites_by_block
@@ -577,24 +601,16 @@ fn placement_plan(
         );
         entry.0.insert(header);
     }
-    let latch_sites = latch_sites_by_block
+    latch_sites_by_block
         .into_iter()
         .map(|(latch, (headers, target))| (latch, headers, target))
-        .collect();
-
-    PollPlacementPlan {
-        call_sites,
-        latch_sites,
-        predecessors,
-        raise,
-    }
+        .collect()
 }
 
 /// One lexical authority for authored call-return checks and the verifier.
 fn call_poll_boundaries(
-    environment: &BackendEnvironment,
     func: &TirFunction,
-    region_facts: &ExceptionRegionFacts,
+    mut handler: impl FnMut(ExceptionOpPosition) -> Option<Option<i64>>,
 ) -> Vec<(BlockId, usize, Option<i64>)> {
     // Native glue returns to its caller before observing pending work.
     let mut call_sites = Vec::new();
@@ -606,9 +622,7 @@ fn call_poll_boundaries(
                         block: block_id,
                         op_index: index + 1,
                     };
-                    if let Some(target) =
-                        reachable_lexical_handler(environment, region_facts, func, position)
-                    {
+                    if let Some(target) = handler(position) {
                         call_sites.push((block_id, index, target));
                     }
                 }
@@ -655,18 +669,24 @@ pub(crate) fn check_coverage(
     environment: &BackendEnvironment,
     func: &TirFunction,
 ) -> Result<(), UncoveredPoll> {
-    if func.execution_kind.polls_call_returns() {
-        let mut analyses = AnalysisManager::new();
-        let sites = call_poll_boundaries(environment, func, analyses.get::<ExceptionRegions>(func));
-        if !sites.is_empty() {
-            let predecessors = crate::tir::dominators::build_pred_map(func);
-            let raise = RaiseFacts::of(func);
-            for (block, op_index, _) in sites {
-                if !post_operation_observation(func, block, op_index, &predecessors, &raise)
-                    .is_some_and(|observation| observation_is_marked(func, observation))
-                {
-                    return Err(UncoveredPoll::Call { block, op_index });
-                }
+    verify_coverage(environment, &ExceptionChecks::new(func))
+}
+
+pub(crate) fn verify_coverage(
+    environment: &BackendEnvironment,
+    checks: &ExceptionChecks<'_>,
+) -> Result<(), UncoveredPoll> {
+    let func = checks.body();
+    let sites = call_poll_boundaries(func, |position| {
+        reachable_lexical_handler(environment, checks.regions(), func, position)
+    });
+    if !sites.is_empty() {
+        let predecessors = crate::tir::dominators::build_pred_map(func);
+        for (block, op_index, _) in sites {
+            if !post_operation_observation(func, block, op_index, &predecessors, checks.raise())
+                .is_some_and(|observation| observation_is_marked(func, observation))
+            {
+                return Err(UncoveredPoll::Call { block, op_index });
             }
         }
     }
@@ -743,13 +763,18 @@ pub(super) fn check_fused_coverage(
     environment: &BackendEnvironment,
     func: &TirFunction,
 ) -> Result<(), UncoveredPoll> {
-    check_coverage(environment, func)?;
-    let plan = placement_plan(environment, func, &mut AnalysisManager::new());
-    for (latch, headers, _) in &plan.latch_sites {
-        if latch_check_site(func, *latch, &plan.predecessors, &plan.raise)
+    let checks = ExceptionChecks::new(func);
+    // Refuse a bad candidate before asking placement for latch custody.
+    verify_coverage(environment, &checks)?;
+    let predecessors = crate::tir::dominators::build_pred_map(func);
+    let latches = latch_boundaries(func, polled_latches(func, &predecessors), |pos| {
+        reachable_lexical_handler(environment, checks.regions(), func, pos)
+    });
+    for (latch, headers, _) in &latches {
+        if latch_check_site(func, *latch, &predecessors, checks.raise())
             .is_some_and(|(block, index)| func.block(block).ops[index].is_async_work_poll())
             || super::spliced_frame::ends_with_poll_bracket(&func.block(*latch).ops)
-            || has_conditional_latch_poll(func, *latch, &plan.predecessors)
+            || has_conditional_latch_poll(func, *latch, &predecessors)
         {
             continue;
         }
@@ -884,8 +909,10 @@ pub(crate) fn materialize_before_ssa(
     }
 
     let mut am = AnalysisManager::new();
-    let plan = placement_plan(environment, preview, &mut am);
-    let simple_cfg = CFG::build(&ir.ops);
+    let Some(plan) = placement_plan(environment, preview, &mut am) else {
+        return PreSsaMaterialization::default();
+    };
+    let simple_cfg = std::cell::OnceCell::new();
     let mut insertions: BTreeMap<usize, Target> = BTreeMap::new();
     let mut markers_changed = 0;
 
@@ -933,14 +960,15 @@ pub(crate) fn materialize_before_ssa(
     for (latch, _, target) in &plan.latch_sites {
         if latch_check_site(preview, *latch, &plan.predecessors, &plan.raise).is_none() {
             record(
-                latch_insertion_index(ir, &simple_cfg, *latch),
+                latch_insertion_index(ir, simple_cfg.get_or_init(|| CFG::build(&ir.ops)), *latch),
                 target.map_or(Target::FunctionExit, Target::Handler),
             );
         }
     }
 
-    if stateful {
-        markers_changed += preserve_resumed_latch_checks(ir, preview, &simple_cfg, &plan);
+    if stateful && !preview.loop_pairs.is_empty() {
+        let cfg = simple_cfg.get_or_init(|| CFG::build(&ir.ops));
+        markers_changed += preserve_resumed_latch_checks(ir, preview, cfg, &plan);
     }
 
     if insertions.is_empty() {
@@ -1011,7 +1039,9 @@ pub fn run(
 ) -> PassStats {
     let mut stats = PassStats::default();
 
-    let plan = placement_plan(environment, func, am);
+    let Some(plan) = placement_plan(environment, func, am) else {
+        return stats;
+    };
     for (block_id, index, _) in plan.call_sites {
         let observation =
             post_operation_observation(func, block_id, index, &plan.predecessors, &plan.raise);
@@ -1686,7 +1716,8 @@ mod tests {
             );
             assert_publication_reaches_matcher(&func);
             let mut am = AnalysisManager::new();
-            let plan = placement_plan(&Default::default(), &func, &mut am);
+            let plan = placement_plan(&Default::default(), &func, &mut am)
+                .expect("call and loop poll sites");
             assert_eq!(
                 plan.call_sites.len(),
                 1,
@@ -1739,6 +1770,39 @@ mod tests {
             },
         });
         (func, header, latch)
+    }
+
+    #[test]
+    fn fusion_refuses_an_unpolled_cycle_before_resolving_its_anonymous_handler() {
+        let mut func = TirFunction::new(
+            "candidate".into(),
+            vec![],
+            TirType::None,
+            molt_ir::FunctionReturnAbi::Void,
+        );
+        let entry = func.entry_block;
+        let latch = func.fresh_block();
+        func.block_mut(entry).ops.push(op(OpCode::TryStart));
+        func.block_mut(entry).terminator = Terminator::Branch {
+            target: latch,
+            args: vec![],
+        };
+        func.insert_block(TirBlock {
+            id: latch,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Branch {
+                target: latch,
+                args: vec![],
+            },
+        });
+        assert_eq!(
+            check_fused_coverage(&Default::default(), &func),
+            Err(UncoveredPoll::Cycle {
+                from: latch,
+                to: latch
+            })
+        );
     }
 
     #[test]
@@ -2441,8 +2505,7 @@ mod tests {
             let mut am = AnalysisManager::new();
             assert!(
                 placement_plan(&Default::default(), &func, &mut am)
-                    .latch_sites
-                    .is_empty()
+                    .is_none_or(|plan| plan.latch_sites.is_empty())
             );
             run(&Default::default(), &mut func, &mut am);
             assert!(

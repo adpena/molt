@@ -51,6 +51,85 @@ fn raise_transport_check(label: i64) -> TirOp {
 }
 
 #[test]
+fn coverage_demands_regions_only_for_polled_calls() {
+    use crate::tir::passes::async_work_poll::verify_coverage;
+    let mut func = TirFunction::new(
+        "coverage".into(),
+        vec![],
+        TirType::None,
+        molt_ir::FunctionReturnAbi::Void,
+    );
+    let entry = func.entry_block;
+    func.block_mut(entry).terminator = Terminator::Return { values: vec![] };
+    let env = Default::default();
+    let checks = ExceptionChecks::new(&func);
+    assert_eq!(verify_coverage(&env, &checks), Ok(()));
+    assert!(checks.facts.get().is_none());
+
+    func.block_mut(entry)
+        .ops
+        .push(op(OpCode::Call).with_callee(molt_ir::FunctionId(0)));
+    let checks = ExceptionChecks::new(&func);
+    assert!(verify_coverage(&env, &checks).is_err());
+    let (regions, raise) = checks
+        .facts
+        .get()
+        .expect("call boundary needs lexical custody");
+    assert!(std::ptr::eq(regions, checks.regions()));
+    assert!(std::ptr::eq(raise, checks.raise()));
+}
+
+#[test]
+fn later_poll_upgrades_a_custody_only_landing_to_an_event_path() {
+    let mut func = TirFunction::new(
+        "two_transfers".into(),
+        vec![],
+        TirType::None,
+        molt_ir::FunctionReturnAbi::Void,
+    );
+    let entry = func.entry_block;
+    let landing = func.fresh_block();
+    let exit = func.fresh_block();
+    func.label_id_map.insert(landing.0, 7);
+    func.label_id_map.insert(exit.0, 8);
+    func.block_mut(entry).ops = vec![check_exception(7)];
+    func.block_mut(entry).terminator = Terminator::Return { values: vec![] };
+    for (id, ops) in [(landing, vec![check_exception(8)]), (exit, vec![])] {
+        func.insert_block(TirBlock {
+            id,
+            args: vec![],
+            ops,
+            terminator: Terminator::Return { values: vec![] },
+        });
+    }
+    let site = ExceptionOpPosition {
+        block: landing,
+        op_index: 0,
+    };
+    let physical = compute_exception_region_facts(&func);
+    assert!(physical.lexical_handlers_before.contains_key(&site));
+    assert!(
+        physical.diagnostics.is_empty(),
+        "{:?}",
+        physical.diagnostics
+    );
+
+    // Same state at the same landing, this time with a real pending source.
+    // The landing wrongly declares Origin for the incoming Unwind.
+    let mut poll = check_exception(7);
+    poll.mark_async_work_poll();
+    func.block_mut(entry).ops.push(poll);
+    let observed = compute_exception_region_facts(&func);
+    assert!(
+        observed
+            .diagnostics
+            .iter()
+            .any(|error| error.position == site
+                && error.kind == ExceptionRegionDiagnosticKind::AmbiguousEventSource)
+    );
+}
+
+#[test]
 fn exceptional_check_rejects_mixed_origin_and_unwind_predecessors() {
     let mut func = TirFunction::new(
         "mixed_event_source".into(),

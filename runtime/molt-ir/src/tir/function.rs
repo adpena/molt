@@ -184,6 +184,13 @@ impl TirFunction {
     }
 
     pub fn intern_name(&mut self, name: &str) -> TirNameId {
+        if let Some(names) = Arc::get_mut(&mut self.names) {
+            return names.intern(name);
+        }
+        // A lookup hit must not detach an entire module for one body.
+        if let Some(id) = self.names.find(name) {
+            return id;
+        }
         self.names_mut().intern(name)
     }
 
@@ -737,6 +744,48 @@ mod tests {
     use crate::tir::ops::TirOp;
     use crate::tir::types::TirType;
     use crate::tir::values::ValueId;
+
+    #[test]
+    fn name_identity_survives_hits_and_prefix_imports_but_not_reordering() {
+        let make = || {
+            TirFunction::new(
+                "body".into(),
+                vec![],
+                TirType::None,
+                crate::FunctionReturnAbi::Void,
+            )
+        };
+        let mut original = make();
+        let a = original.intern_name("a");
+        let b = original.intern_name("b");
+        let mut copy = original.clone();
+        assert_eq!(copy.intern_name("a"), a);
+        assert!(Arc::ptr_eq(&copy.names, &original.names));
+        copy.intern_name("c");
+        assert_ne!(copy, original);
+        assert!(original.names().find("c").is_none());
+        let extended = copy.shared_names();
+        assert!(copy.import_names(&original).is_none());
+        assert!(Arc::ptr_eq(&extended, &copy.names));
+
+        let mut shorter = original.clone();
+        assert!(shorter.import_names(&copy).is_none());
+        assert!(Arc::ptr_eq(&extended, &shorter.names));
+        assert_eq!(shorter.names().resolve(b), "b");
+        let mut other = make();
+        let other_b = other.intern_name("b");
+        let other_a = other.intern_name("a");
+        assert_ne!(original, other);
+        let map = original.import_names(&other).expect("different indices");
+        assert_eq!(map.resolve(other_a), a);
+        assert_eq!(map.resolve(other_b), b);
+
+        let mut independent = make();
+        independent.intern_name("a");
+        independent.intern_name("b");
+        assert_eq!(independent, original);
+        assert!(independent.import_names(&original).is_none());
+    }
 
     #[test]
     fn function_new_creates_entry_block_with_params() {

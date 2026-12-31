@@ -167,6 +167,13 @@ translate a program through JSON to judge it. A missing body, trailing bytes
 or a format mismatch refuses that observation. The next request in the
 stream must still run.
 
+Replay inputs carry the program name in `argv0` and optional trailing
+arguments in `args`, an ordered array of strings. Supply the same operands
+to CPython and the linked program. Each observation replaces the whole
+argument vector, including empty arguments. Omitting `args` resets it to
+the program name alone. Final replay owns one set of local bodies. Only
+pass-by-pass inspection needs a separate view of the other functions.
+
 For a three-way comparison, feed the same rows to the native backend with
 `--ir-file`, link the object, and supply both the pinned CPython observation
 and the guest's exit code and raw streams to final replay. Require a positive
