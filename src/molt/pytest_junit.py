@@ -27,6 +27,8 @@ class PytestOutcome(StrEnum):
     PASSED = "passed"
     FAILED = "failed"
     SKIPPED = "skipped"
+    # A file, or a class of one, that pytest could not collect.
+    UNCOLLECTED = "uncollected"
 
 
 def collected_nodeid(case: ElementTree.Element) -> str | None:
@@ -66,6 +68,31 @@ def crashed_nodeid(case: ElementTree.Element) -> str | None:
     return "::".join((file, *classes, name))
 
 
+def uncollected_id(case: ElementTree.Element) -> str | None:
+    """The file, or the class of one, that this testcase reports as not collected.
+
+    pytest writes a collection error as a testcase of the collector, with one
+    fixed message and no item properties (``_pytest.junitxml``). It names a
+    module only by ``file`` and by its dotted path as ``name``.
+    """
+    errors = case.findall("error")
+    if (
+        len(errors) != 1
+        or errors[0].get("message") != "collection failure"
+        or collected_nodeid(case) is not None
+    ):
+        return None
+    file = case.get("file", "")
+    module = file.removesuffix(".py").replace("/", ".")
+    if (
+        file.endswith(".py")
+        and not case.get("classname")
+        and case.get("name") == module
+    ):
+        return file
+    return crashed_nodeid(case)
+
+
 @dataclass(frozen=True, slots=True)
 class PytestFailure:
     """Pytest-authored call failure evidence from one collected node."""
@@ -86,6 +113,7 @@ def junit_results(
     require_call_outcomes: bool = False,
     require_complete: bool = False,
     allow_setup_errors: bool = False,
+    allow_uncollected: bool = False,
 ) -> dict[str, PytestResult]:
     """Every executed test of one report, by collected node ID.
 
@@ -96,6 +124,9 @@ def junit_results(
     rejects errors outside the call. A complete retirement inventory may
     include named setup failures without a call diagnostic. Teardown errors
     could conceal a passing call and remain inadmissible.
+
+    ``allow_uncollected`` also returns each collector that pytest could not
+    collect, by its own ID. It ran no test, so it is no part of the count.
     """
     try:
         tree = ElementTree.parse(path)
@@ -104,6 +135,9 @@ def junit_results(
     require_call_outcomes = require_call_outcomes or require_complete
     outcomes: dict[str, PytestResult] = {}
     for case in tree.iter("testcase"):
+        if allow_uncollected and (collector := uncollected_id(case)) is not None:
+            outcomes[collector] = PytestResult(PytestOutcome.UNCOLLECTED, None)
+            continue
         errors = case.findall("error")
         error = bool(errors)
         phases = [
@@ -161,7 +195,11 @@ def junit_results(
             for prop in tree.findall(".//testsuite/properties/property")
             if prop.get("name") == COLLECTED_PROPERTY
         }
-        if not outcomes or recorded != {str(len(outcomes))}:
+        executed = sum(
+            result.outcome is not PytestOutcome.UNCOLLECTED
+            for result in outcomes.values()
+        )
+        if not outcomes or recorded != {str(executed)}:
             raise ValueError(f"{path}: incomplete pytest session")
     return outcomes
 

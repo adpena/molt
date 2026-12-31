@@ -330,7 +330,7 @@ def pytest_configure_node(node: Any) -> None:
 
 @pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(
-    config: pytest.Config, items: list[pytest.Item]
+    session: pytest.Session, config: pytest.Config, items: list[pytest.Item]
 ) -> None:
     _select_nodes(config, items)
     # Resolve before replay inventory, including on workers. Keep the literal
@@ -362,7 +362,9 @@ def pytest_collection_modifyitems(
         raise pytest.UsageError("--molt-replay-open requires the replay inventory")
     if inventory is not None or part is not None:
         nodes = sorted(item.nodeid for item in items)
-        if not nodes or len(set(nodes)) != len(nodes):
+        # A file that does not collect is a result of its own, so a base whose
+        # files all fail that way is a comparison with no node.
+        if (not nodes and not session.testsfailed) or len(set(nodes)) != len(nodes):
             raise pytest.UsageError("base comparison requires distinct collected nodes")
         digest = hashlib.sha256(json.dumps(nodes).encode()).hexdigest()
         if inventory is not None:
@@ -394,7 +396,7 @@ def pytest_collection_modifyitems(
             if config.getoption("molt_replay_digest") != digest:
                 raise pytest.UsageError("base collection changed during replay")
             index, count = map(int, part.split("/"))
-            if not 0 <= index < count <= len(nodes):
+            if not 0 <= index < count <= max(1, len(nodes)):
                 raise pytest.UsageError("invalid base comparison partition")
             chosen = set(nodes[index::count])
             dropped = [item for item in items if item.nodeid not in chosen]
