@@ -3680,8 +3680,16 @@ def tir_products(
         except ValueError:
             continue  # The program reports its own invalid metadata.
         keys.add(image_route.ToolchainKey.select(item, _diff_capabilities(item)))
+    started = time.monotonic()
     with image_route.toolchains(keys, python, env) as toolchains:
-        yield TirProducts(build_tir_reference(), toolchains)
+        ready = time.monotonic()
+        judge = build_tir_reference()
+        _emit_line(
+            f"[TIR] toolchains={len(toolchains)} toolchain_s={ready - started:.1f} "
+            f"judge_s={time.monotonic() - ready:.1f}",
+            None,
+        )
+        yield TirProducts(judge, toolchains)
 
 
 @contextlib.contextmanager
