@@ -196,7 +196,7 @@ records that time as wait. On a `cgroup` host the try passes it. A second try ca
 an older development run it waits for the first try and then for that run.
 
 The place has the bound its try has: what is left of the run budget and of the
-one wait bound, 16,200 s at most. Each part of it is stopped by its writer. The
+one wait bound, 19,800 s at most. Each part of it is stopped by its writer. The
 landing's clock ends the arms and closes the place. After a `kill -9` of the
 landing, the farm session ends with its input, and this host's ticket with its
 lock. A farm run goes on alone. The controller sent the seconds that were
@@ -852,7 +852,15 @@ commit, gate and execution cell. A missing observation requires execution.
 #### Wait and run
 
 On 2026-12-30 the owner approved this rule: a landing's wait for a busy
-farm host does not count against its 5,400 s budget. The value stays.
+farm host does not count against its run budget. The value stayed at 5,400 s.
+
+Later on 2026-12-30 the owner approved a run budget of 9,000 s. The question:
+"May a landing try run up to 9,000 seconds instead of 5,400?" The answer: "Yes
+but it still shouldn't take that long and some things can be landed directly
+and proactively". A compiler batch of nine lanes was modelled at 5,300 to
+6,600 s, and its first part was refused at 5,400 s. The value is room, not a
+target. A try over 5,400 s is a defect: its report names the gates that took
+the time. No memory cap, guard value, floor, margin or class changed.
 `TryRunClock` (`tools/molt_dev_try_run.py`) owns the whole try, its base
 replay included. A try is in one phase.
 
@@ -879,7 +887,7 @@ on the same merge writes `.failed.json` beside it. Main moves when the
 approval is used or withdrawn, so nothing cites the file again, and the
 receipt store's 30-day limit removes it.
 
-One attempt can last 10,800 s of wait plus 5,400 s of run, 16,200 s in all,
+One attempt can last 10,800 s of wait plus 9,000 s of run, 19,800 s in all,
 and the static gates before them. Only an attempt that holds the lock for its
 whole try keeps other landings out that long (see "Parallel tries"). The
 10,800 s is the worker queue's existing limit (`WORKER_SLOT_WAIT_S`), not a
@@ -1043,7 +1051,7 @@ quoted JSON object. Record the owner's verbatim `quote`, ISO `date`, named
 `change`, full pre-approval `source` SHA, `reason` and explicit pytest node IDs in `tests`,
 including the `defect` node ID. An integrator or worker cannot grant this.
 Only `budget` qualifies. The ordinary farm comparison must have reached
-its 5,400-second run budget. A try that ended while it waited does not
+its 9,000-second run budget. A try that ended while it waited does not
 qualify. The forced receipt cites the digest of that
 failed receipt for this tree and base. Publish the ruling before the attempt.
 The tested commit must be the exact clean merge of that source and this
@@ -1187,7 +1195,7 @@ eight strides of the sorted base node IDs. Seven known build cases then
 fall into groups of at most two. The strides divide the open nodes. Each
 stride closes under its own guard. Every attempt recollects the base, and
 every executed stride checks the digest of what it runs. All strides must
-report before comparison. The 5,400 second run budget applies to each attempt.
+report before comparison. The 9,000 second run budget applies to each attempt.
 Build one selection for both sides. The base replays the candidate's
 commands. An edited test file stands whole unless the dependency graph
 names single tests of it. The graph does so only when the change is the
@@ -2311,7 +2319,7 @@ Steps:
    readers form a try-run cohort with the rule's own envelope and selector,
    and the rest stays with the batch, which runs both.
 7. **Run** through `precheck_landing(..., budget=FAST_LANDING_BUDGET)`, and
-   fail unless the result is `complete`: static gates first, then the try run under a 90 min
+   fail unless the result is `complete`: static gates first, then the try run under a 150 min
    ceiling (`FAST_LANDING_BUDGET` in `molt_dev_policy`, beside
    `PRECHECK_BUDGET`; the default `budget=None` keeps meaning the policy's
    900 s). Any refusal (budget or disk capacity) or failure stops the landing;
@@ -2370,7 +2378,7 @@ Lane retirement after a fast landing stays the integrator's `lane retire
 <slug>` (the lane is landed by ancestry); `land --fast` prints the command.
 
 Goal (not an acceptance gate): a tools-only lane in minutes and a runtime
-or frontend lane well under the 90 min ceiling on a warm target. The proof
+or frontend lane well under the 150 min ceiling on a warm target. The proof
 measures three recent lanes against their retained precheck receipts. The
 receipt's evidence is censored (the budget cut the cohort at 599 s), so the
 numbers come from the measurement, not from it. A miss is reported with its
