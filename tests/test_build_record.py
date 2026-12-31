@@ -523,8 +523,8 @@ def test_stat_only_selection_misses_when_an_absent_input_appears(
     elif kind == "linked-checkout":
         git = tmp_path / "repository"
         git.mkdir()
-        (git / "HEAD").write_text("ref: refs/heads/main\n")
-        (root / ".git").write_text(f"gitdir: {git}\n")
+        (git / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        (root / ".git").write_text(f"gitdir: {git}\n", encoding="utf-8")
         subject = git / "commondir"
         repository_toolchain_root(root, require_exists=False)
     elif kind == "tool-directory":

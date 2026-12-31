@@ -109,12 +109,12 @@ pub enum Found {
 const RACY_WINDOW: Duration = Duration::from_secs(2);
 
 /// A file whose bytes the build used.
-// No record of a Windows build has a row yet (HF-1040).
-#[cfg_attr(not(unix), allow(dead_code))]
 struct FileRead {
     sha256: [u8; 32],
     /// The token of the handle that gave the bytes. One of a later time would
-    /// join another content to this digest.
+    /// join another content to this digest. A host without a port of the record's
+    /// checks has none (HF-1040).
+    #[cfg(unix)]
     token: Option<StatToken>,
 }
 
@@ -193,13 +193,14 @@ impl Reads {
     }
 
     pub fn file(&mut self, capture: &SourceCapture) {
-        #[cfg(unix)]
-        let token = super::reader::capture_token(capture);
-        #[cfg(not(unix))]
-        let token = None;
         let sha256 = *capture.sha256();
-        let read = self.files.entry(capture.path().to_owned());
-        if read.or_insert(FileRead { sha256, token }).sha256 != sha256 {
+        let read = FileRead {
+            sha256,
+            #[cfg(unix)]
+            token: super::reader::capture_token(capture),
+        };
+        let held = self.files.entry(capture.path().to_owned());
+        if held.or_insert(read).sha256 != sha256 {
             self.changed(capture.path());
         }
     }
@@ -225,7 +226,6 @@ impl Reads {
     }
 
     /// If the token proves its content: no later write can have an equal one.
-    #[cfg_attr(not(unix), allow(dead_code))]
     fn is_settled(&self, token: &StatToken) -> bool {
         self.began
             .checked_sub(RACY_WINDOW)
@@ -333,8 +333,6 @@ pub fn generation(path: &Path) -> Option<StatToken> {
 }
 
 /// One published file of the build.
-// No record of a Windows build has a row yet (HF-1040).
-#[cfg_attr(not(unix), allow(dead_code))]
 pub struct Product {
     path: PathBuf,
     token: Option<StatToken>,
