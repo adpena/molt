@@ -162,9 +162,13 @@ impl Directories<'_> {
         match source {
             Err(reason) => Load::Failed(reason),
             Ok(Some(source)) => {
-                // This search admits each source for each use.
-                let id = SourceId(self.given.len() as u32);
-                self.given.push(name.to_owned());
+                // This search admits each source for each use. A name keeps its
+                // id: modules that complete each other ask for one twice.
+                let known = self.given.iter().position(|given| given == name);
+                let id = SourceId(known.unwrap_or(self.given.len()) as u32);
+                if known.is_none() {
+                    self.given.push(name.to_owned());
+                }
                 Load::Source(Loaded {
                     runtime_imports: &[],
                     source,
