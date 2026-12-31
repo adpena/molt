@@ -66,10 +66,12 @@ from molt.cli.config_resolution import (
     StdlibProfile,
     _select_codegen_backend,
 )
+from molt.cli.dependency_files import parse_make_depfile
 from molt.cli.installed_runtime_contract import InstalledRuntimeError
 from molt.cli.module_registry import RUNTIME_BUILTIN_MODULES
 from molt.cli.module_resolution import _runtime_owned_module_roots, _stdlib_root_path
 from molt.cli.native_link_command import _build_native_link_plan
+from molt.cli.native_link_plan import native_link_read_list
 from molt.cli.native_link_tool_identity import native_link_tool_facts
 from molt.cli.native_main_stub import _render_native_main_stub
 from molt.cli.output import CliFailure, fail
@@ -96,6 +98,7 @@ from molt.target_python import (
     _SUPPORTED_TARGET_PYTHON_VERSIONS,
     extension_suffixes,
 )
+from molt.temporary_artifacts import OwnedTemporaryDirectory
 from molt.toolchain_identity import executable_content_identity
 
 _COMMAND = "internal-build-toolchain"
@@ -436,6 +439,15 @@ def write_build_toolchain(
         linker = Path(str(driver))
         linker_content = executable_content_identity(linker, label="build linker")
         command = [str(part) for part in plan.command]
+        # The program's `main` is the same for each program of this receipt.
+        main_object = stub_path.with_name(stub_path.name + ".o")
+        if main_object not in published:
+            driver_arguments = command[: command.index(str(stub_path))]
+            _publish(
+                published,
+                main_object,
+                _compiled_main(driver_arguments, stub_path, cargo_timeout),
+            )
         # The same command by content: a path of this receipt selects nothing.
         content = {
             str(program_object): "object",
@@ -451,6 +463,12 @@ def write_build_toolchain(
             command[sidecar.command_index] = f"{sidecar.operand_prefix}{path}"
             digest = hashlib.sha256(sidecar.content).hexdigest()
             linked[sidecar.command_index - 1] = f"{sidecar.operand_prefix}{digest}"
+        command[command.index(str(stub_path))] = str(main_object)
+        # The list is about a link, and no part of what it makes.
+        read_list = base.with_name(base.name + ".program.reads")
+        reads = native_link_read_list(plan, read_list)
+        if reads is not None:
+            command += reads[1]
         for place in (program_object, program):
             if str(place) not in command:
                 raise ValueError(f"the link command does not name {place}")
@@ -463,6 +481,14 @@ def write_build_toolchain(
                 "command": command,
                 "object": str(program_object),
                 "executable": str(program),
+                "reads": {"path": str(read_list), "format": reads[0]}
+                if reads is not None
+                else None,
+                "tools": [
+                    tool["path"]
+                    for tool in tools
+                    if tool["role"] in {"driver", "linker"} and tool["path"] is not None
+                ],
                 "sha256": canonical_json_sha256(
                     [linked, [[tool["role"], tool["sha256"]] for tool in tools]]
                 ),
@@ -526,6 +552,35 @@ def write_build_toolchain(
         return _record(recording, written[0][0], published)
     except (OSError, RuntimeError, ValueError) as exc:
         return fail(str(exc), False, command=_COMMAND)
+
+
+def _compiled_main(driver: Sequence[str], source: Path, timeout: float | None) -> bytes:
+    """The object of the C ``main``. Each file that the compiler read is an input
+    of this step.
+
+    Raises ``RuntimeError`` with the compiler's own messages.
+    """
+    with OwnedTemporaryDirectory(prefix="molt-main-") as directory:
+        made, listed = Path(directory) / "main.o", Path(directory) / "main.d"
+        result = _run_completed_command(
+            [*driver, "-c", str(source), "-o", str(made), "-MD", "-MF", str(listed)],
+            env=None,
+            cwd=None,
+            capture_output=True,
+            memory_guard_prefix=None,
+            timeout=timeout,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"cannot compile {source}: {result.stderr.rstrip()}")
+        rows, error = parse_make_depfile(
+            listed, cwd=Path.cwd(), producer="the C compiler"
+        )
+        if rows is None:
+            raise RuntimeError(error)
+        for row in rows:
+            if row.resolved != source.resolve():
+                input_report.report_data_file(row.lexical)
+        return made.read_bytes()
 
 
 class _RuntimeNotBuilt(Exception):

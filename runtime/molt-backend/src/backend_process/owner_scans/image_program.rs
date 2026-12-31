@@ -1232,7 +1232,7 @@ pub(in crate::backend_process) struct ImageDestination {
 }
 
 /// The file of the program for the reference judge, in one of two forms.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(in crate::backend_process) enum Rows {
     /// The document that code generation reads: a complete lease of bodies

@@ -340,7 +340,7 @@ impl Row<'_> {
 
 const WORKERS: usize = 8;
 
-fn now_ns() -> i64 {
+pub(super) fn now_ns() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos() as i64)
@@ -348,11 +348,33 @@ fn now_ns() -> i64 {
 
 /// The one build-record check (I1, I5, I6). Never panics.
 pub fn check(record_path: &Path, key: &[u8; 32], cwd: &Path) -> Verdict {
-    check_before_close(record_path, key, cwd, false, || {})
+    check_before_close(record_path, key, cwd, Asker::Launcher, || {})
 }
 
 pub fn check_with_publication(record_path: &Path, key: &[u8; 32], cwd: &Path) -> Verdict {
-    check_before_close(record_path, key, cwd, true, || {})
+    check_before_close(record_path, key, cwd, Asker::Publication, || {})
+}
+
+/// Who asks, and so what a hit gives.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asker {
+    /// It prints the report of the build, and it starts the maintenance that is
+    /// due by a miss.
+    Launcher,
+    /// Also the proof of the hit, for the build that started this one.
+    Publication,
+    /// The compiler, whose own report the record has. It maintains nothing.
+    Compiler,
+}
+
+/// The report in a record that the compiler wrote for itself.
+pub(super) fn check_own(record_path: &Path, key: &[u8; 32], cwd: &Path) -> Result<String, Miss> {
+    match check_before_close(record_path, key, cwd, Asker::Compiler, || {}) {
+        Verdict::Hit(hit) => hit
+            .result_json
+            .ok_or_else(|| Miss::at(MissKind::Unreadable, Some(record_path))),
+        Verdict::Miss(miss) => Err(miss),
+    }
 }
 
 /// The input observations of a build record admitted under the exact request
@@ -653,11 +675,11 @@ fn check_before_close(
     record_path: &Path,
     key: &[u8; 32],
     cwd: &Path,
-    capture_publication: bool,
+    asker: Asker,
     before_close: impl FnOnce(),
 ) -> Verdict {
     let (certificate, record_file, metadata) =
-        match open_record(record_path, key, None, capture_publication) {
+        match open_record(record_path, key, None, asker == Asker::Publication) {
             Ok(opened) => opened,
             Err(reason) => return Verdict::Miss(reason),
         };
@@ -724,10 +746,13 @@ fn check_before_close(
     // more than one period ahead is a wrong clock at write time; it would
     // otherwise never come due, so it is due (HF-1118).
     let age = now_ns().saturating_sub(record.maintained_at_ns);
-    if !(-MAINTENANCE_INTERVAL_NS..MAINTENANCE_INTERVAL_NS).contains(&age) {
+    if asker != Asker::Compiler
+        && !(-MAINTENANCE_INTERVAL_NS..MAINTENANCE_INTERVAL_NS).contains(&age)
+    {
         return miss(MissKind::MaintenanceDue, None);
     }
     let (result_json, native_plan) = match record.result_json.as_deref() {
+        Some(text) if asker == Asker::Compiler => (Some(text.to_owned()), None),
         Some(text) => {
             let Some((rendered, native_plan)) =
                 render_build_result(text, &output, &consumer, &products)
@@ -1391,13 +1416,14 @@ mod tests {
             }
             fs::write(&record_path, rmp_serde::to_vec(&record).expect("encode")).expect("record");
             let replaced = if additional { &product } else { &output };
-            let verdict = check_before_close(&record_path, &key, &scratch.path, false, || {
-                // A legal single-output publisher can atomically replace its
-                // destination without leaving a multi-product journal.
-                let stage = scratch.path.join("replacement");
-                fs::write(&stage, b"another build's binary").expect("stage");
-                fs::rename(stage, replaced).expect("publish");
-            });
+            let verdict =
+                check_before_close(&record_path, &key, &scratch.path, Asker::Launcher, || {
+                    // A legal single-output publisher can atomically replace its
+                    // destination without leaving a multi-product journal.
+                    let stage = scratch.path.join("replacement");
+                    fs::write(&stage, b"another build's binary").expect("stage");
+                    fs::rename(stage, replaced).expect("publish");
+                });
             let Verdict::Miss(reason) = verdict else {
                 panic!("replaced product replayed");
             };
@@ -1446,9 +1472,9 @@ mod tests {
         let stage = sidecars.join(".molt-artifact-publication-v3-0123456789abcdef0123456789abcdef.json.stage-0123456789abcdef0123456789abcdef.tmp");
         let file = File::create(&record_path).unwrap();
         fs::write(&record_path, rmp_serde::to_vec(&record).unwrap()).unwrap();
-        for (capture, residue) in [(true, &stage), (false, &journal)] {
+        for (asker, residue) in [(Asker::Publication, &stage), (Asker::Launcher, &journal)] {
             file.set_modified(UNIX_EPOCH).unwrap();
-            let verdict = check_before_close(&record_path, &key, &scratch.path, capture, || {
+            let verdict = check_before_close(&record_path, &key, &scratch.path, asker, || {
                 fs::write(residue, b"{}").unwrap();
             });
             assert_eq!(verdict, miss(MissKind::PublicationResidue, Some(residue)));

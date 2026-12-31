@@ -8,6 +8,7 @@
 //! The build never continues as a different program.
 
 mod config;
+mod link;
 mod sources;
 #[cfg(test)]
 mod tests;
@@ -20,9 +21,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use molt_build_record::report;
+use molt_build_record::request::{keyed_environment, record_path};
 use molt_build_record::schema_generated::StatToken;
 use molt_build_record::writer::{
-    Found, Product, Reads, RecordName, Unrecorded, generation, path_text,
+    Found, Product, Reads, RecordName, Unanswered, Unrecorded, answer, generation, path_text,
 };
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::content_digest::{CompilationCacheKey, bytes_to_lower_hex};
@@ -42,7 +44,10 @@ use super::{BackendResources, read_bounded_request_bytes, stdin_request_limit_by
 /// What the caller wants built. It names no search root and no module that
 /// the program did not name. Each path is absolute: a relative one is refused,
 /// because the caller and the compiler can have different directories.
-#[derive(Deserialize)]
+///
+/// Serialized, it is a part of the key of the build. So a new field is in the
+/// key, and only one that changes no file of the build may stay out.
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct BuildRequest {
     /// The receipt that `molt internal-build-toolchain` wrote.
@@ -72,16 +77,17 @@ struct BuildRequest {
     output: Output,
     /// The record that the launcher did not find for this request. The launcher
     /// answers the next equal request from it, with no compiler and no linker.
+    #[serde(skip_serializing)]
     record: Option<RecordName>,
     /// The caller asked for the structured report (`--json`). The reply and the
     /// record have the same text.
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     report: bool,
     /// Leave out the packages of the project's `.venv` and `.molt-venv`.
     #[serde(default)]
     skip_environment: bool,
     /// Also write a line to stderr when each stage ends.
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     progress: bool,
 }
 
@@ -119,6 +125,34 @@ impl BuildRequest {
         }
         refusals
     }
+
+    /// The record of this build in its store, and the key: each input that is
+    /// known before the build reads a source. The receipt names the compiler,
+    /// the SDK, the runtimes, the link, the profile and the target. The linker
+    /// and the runtime step read the environment.
+    fn own_record(
+        &self,
+        toolchain: &Toolchain,
+        settings: &Arc<BackendEnvironment>,
+    ) -> io::Result<RecordName> {
+        let receipt = toolchain.capture.as_ref().expect("a receipt was read");
+        // The settings can say "this processor". This says which one it is.
+        let machine =
+            molt_backend::SimpleBackend::object_codegen_identity(Arc::clone(settings), None);
+        let mut key = CompilationCacheKey::new(b"molt-build-v1");
+        key.field(b"request", &serde_json::to_vec(self)?);
+        key.field(b"receipt", receipt.sha256());
+        key.field(b"machine", &serde_json::to_vec(&machine)?);
+        for entry in keyed_environment(&std::env::vars_os().collect::<Vec<_>>()) {
+            key.field(b"name", &entry.name);
+            key.field(b"value", &entry.value);
+        }
+        let key = key.finish_bytes();
+        Ok(RecordName {
+            record_path: record_path(&self.store, &key),
+            key,
+        })
+    }
 }
 
 /// Where a rename to `output` puts its file: a link in the directories is
@@ -129,7 +163,7 @@ fn place(output: &Path) -> Option<PathBuf> {
 }
 
 /// The project that has the config, the `src` directory and the environment.
-#[derive(Default)]
+#[derive(Default, Serialize)]
 enum Project {
     /// The caller did not choose, so the entry's place does.
     #[default]
@@ -146,7 +180,7 @@ impl<'de> Deserialize<'de> for Project {
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Entry {
     Script(PathBuf),
@@ -176,7 +210,7 @@ impl Entry {
 }
 
 /// What one image gives. A request names one of the two, or both.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Output {
     executable: Option<Executable>,
@@ -184,7 +218,7 @@ struct Output {
 }
 
 /// Where the program goes.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(untagged)]
 enum Executable {
     /// The file. A directory gets the default name.
@@ -199,7 +233,7 @@ enum Executable {
 }
 
 /// Each file that a build made.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 struct Products {
     #[serde(skip_serializing_if = "Option::is_none")]
     executable: Option<PathBuf>,
@@ -423,6 +457,10 @@ struct Link {
     command: Vec<String>,
     object: String,
     executable: String,
+    /// The list of the files that the linker read. None: it can give none.
+    reads: Option<link::ReadList>,
+    /// The programs of the link, which are in no list.
+    tools: Vec<PathBuf>,
     /// The link without the object of a build: the arguments, with the content
     /// of the stub, the sidecars and the runtime in the place of their paths,
     /// and the content of each tool.
@@ -536,6 +574,10 @@ enum BuildReply {
         /// If the request named one.
         #[serde(skip_serializing_if = "Option::is_none")]
         record: Option<RecordResult>,
+        /// Why this build did its work.
+        reuse: Reuse,
+        /// If the next equal request to this compiler does none.
+        kept: RecordResult,
     },
     Refused {
         refusals: Vec<BuildRefusal>,
@@ -546,10 +588,21 @@ enum BuildReply {
         error: String,
         image: Option<Box<ImageReport>>,
     },
+    /// The reply of the build that made the files, which no input changed since.
+    #[serde(untagged)]
+    Unchanged(serde_json::Map<String, serde_json::Value>),
 }
 
-/// If the launcher can answer the next equal request.
+/// If an earlier build did the work of this one.
 #[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Reuse {
+    Hit,
+    Miss(Unanswered),
+}
+
+/// If a record can answer the next equal request.
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum RecordResult {
     Written,
@@ -569,7 +622,7 @@ enum Stage {
 
 /// What a build left out and did not refuse. A later refusal can come from it,
 /// so each reply has the notes.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", content = "detail", rename_all = "snake_case")]
 enum BuildNote {
     /// The environment has no packages for the Python of the target.
@@ -722,6 +775,14 @@ impl Inputs {
     }
 }
 
+/// What the caller reads, and what the record of the build keeps.
+#[derive(Serialize)]
+struct Line<'a> {
+    #[serde(flatten)]
+    reply: &'a BuildReply,
+    notes: &'a [BuildNote],
+}
+
 impl BuildReply {
     fn refused(refusals: Vec<BuildRefusal>) -> Self {
         Self::Refused {
@@ -741,12 +802,6 @@ impl BuildReply {
     /// Write the reply. The result is the exit status of the process: a reply
     /// that no one can read is a fault too.
     fn send(&self, notes: &[BuildNote]) -> i32 {
-        #[derive(Serialize)]
-        struct Line<'a> {
-            #[serde(flatten)]
-            reply: &'a BuildReply,
-            notes: &'a [BuildNote],
-        }
         let mut out = io::stdout().lock();
         let written = serde_json::to_writer(&mut out, &Line { reply: self, notes })
             .map_err(io::Error::from)
@@ -757,7 +812,7 @@ impl BuildReply {
             return 2;
         }
         match self {
-            Self::Built { .. } => 0,
+            Self::Built { .. } | Self::Unchanged(_) => 0,
             Self::Refused { .. } => 1,
             Self::Failed { .. } => 2,
         }
@@ -910,6 +965,21 @@ fn build(
     };
     let toolchain = Toolchain::read(&request.toolchain)
         .map_err(|error| BuildReply::failed(Stage::Toolchain, error))?;
+    // The code of a library has the settings of its own step, which has no
+    // runtime. So these are the settings before this build binds one.
+    let generator = toolchain.identity.selected_profiles.backend.setting();
+    let unbound = Arc::new(resources.environment.with([generator]));
+    let own = request
+        .own_record(&toolchain, &unbound)
+        .map_err(|error| BuildReply::failed(Stage::Toolchain, error))?;
+    let unanswered = match answer(&own, &request.cwd) {
+        Ok(reply) => {
+            ended(&mut progress, StageEnd::Toolchain, None);
+            return unchanged(request, &toolchain, &own, &reply, notes)
+                .map_err(|error| BuildReply::failed(Stage::Toolchain, error));
+        }
+        Err(cause) => cause,
+    };
     ended(&mut progress, StageEnd::Toolchain, None);
     *stage = Stage::Sources;
     let settings = config::Settings::read(request, &toolchain.pythons, &mut inputs);
@@ -934,10 +1004,6 @@ fn build(
     };
     ended(&mut progress, StageEnd::Sources, None);
     *stage = Stage::Toolchain;
-    // The code of a library has the settings of its own step, which has no
-    // runtime. So these are the settings before this build binds one.
-    let generator = toolchain.identity.selected_profiles.backend.setting();
-    let unbound = Arc::new(resources.environment.with([generator]));
     let provided = toolchain
         .bind(&settings, resources)
         .map_err(|error| match error {
@@ -1009,7 +1075,9 @@ fn build(
     *stage = Stage::Link;
     let published = program
         .as_ref()
-        .map_or(Ok(()), |program| link.run(program, library.as_ref()))
+        .map_or(Ok(()), |program| {
+            link.run(program, library.as_ref(), &mut reads)
+        })
         .and_then(|()| Staged::publish(rows, program));
     ended(&mut image.progress, StageEnd::Link, None);
     match published {
@@ -1018,37 +1086,24 @@ fn build(
                 compiler: toolchain.identity.clone(),
                 product: product.identity.clone(),
             });
-            let report = request
-                .report
-                .then(|| {
-                    let (executable, rows) = (output.executable.as_deref(), output.rows.as_deref());
-                    let warnings = image.warnings.iter().map(ToString::to_string);
-                    let warnings = notes.iter().map(ToString::to_string).chain(warnings);
-                    let warnings = warnings.collect();
-                    report::built(executable, rows, warnings, &toolchain_identity)
-                })
-                .transpose()
+            // The record keeps the report also for a later request that asks.
+            let (executable, rows) = (output.executable.as_deref(), output.rows.as_deref());
+            let warnings = image.warnings.iter().map(ToString::to_string);
+            let warnings = notes.iter().map(ToString::to_string).chain(warnings);
+            let warnings = warnings.collect();
+            let report = report::built(executable, rows, warnings, &toolchain_identity)
                 .expect("the paths and the identity came from JSON");
-            let record = request.record.as_ref().map(|record| {
-                reads.file(toolchain.capture.as_ref().expect("a receipt was read"));
-                reads.step(toolchain.record.clone());
-                if let Provided::Step {
-                    capture, record, ..
-                } = &provided
-                {
-                    reads.file(capture);
-                    reads.step(record.clone());
-                }
-                // The program is complete, so its build did not fail.
-                match write_record(record, &request.cwd, reads, &products, report.clone()) {
-                    Ok(()) => RecordResult::Written,
-                    Err(cause) => {
-                        eprintln!("Build record not written: {cause}");
-                        RecordResult::NotWritten(cause)
-                    }
-                }
-            });
-            Ok(BuildReply::Built {
+            reads.file(toolchain.capture.as_ref().expect("a receipt was read"));
+            // No row of a program tells if the runtime that the step gave is
+            // still the one of its sources. The step's own record does.
+            if let Provided::Step {
+                capture, record, ..
+            } = &provided
+            {
+                reads.file(capture);
+                reads.step(record.clone());
+            }
+            let mut reply = BuildReply::Built {
                 output,
                 link_fingerprint_sha256: image
                     .object
@@ -1056,9 +1111,36 @@ fn build(
                     .map(|object| link.fingerprint(&object.sha256, library.as_ref())),
                 image,
                 toolchain: toolchain_identity,
+                report: Some(report),
+                record: None,
+                reuse: Reuse::Miss(unanswered),
+                kept: RecordResult::Written,
+            };
+            let line = Line {
+                reply: &reply,
+                notes,
+            };
+            let text = serde_json::to_string(&line).expect("a reply is JSON");
+            // The program is complete, so its build did not fail.
+            let written = write_record(&own, &request.cwd, reads, &products, Some(text));
+            if let BuildReply::Built {
                 report,
                 record,
-            })
+                kept,
+                ..
+            } = &mut reply
+            {
+                *kept = RecordResult::of(written);
+                *record = request.record.as_ref().map(|record| match kept {
+                    RecordResult::Written => {
+                        let report = report.clone().filter(|_| request.report);
+                        for_launcher(record, request, &toolchain, &own, &products, report)
+                    }
+                    RecordResult::NotWritten(_) => kept.clone(),
+                });
+                *report = report.take().filter(|_| request.report);
+            }
+            Ok(reply)
         }
         Err(error) => Err(BuildReply::Failed {
             stage: Stage::Link,
@@ -1093,6 +1175,68 @@ fn compile_image(
             image: Some(image),
         }),
     }
+}
+
+impl RecordResult {
+    fn of(written: Result<(), Unrecorded>) -> Self {
+        match written {
+            Ok(()) => Self::Written,
+            Err(cause) => {
+                eprintln!("Build record not written: {cause}");
+                Self::NotWritten(cause)
+            }
+        }
+    }
+}
+
+/// Write the record that the launcher asked for. The launcher does not know if
+/// the receipt is current, so its record also has the rows of the receipt's step.
+fn for_launcher(
+    record: &RecordName,
+    request: &BuildRequest,
+    toolchain: &Toolchain,
+    own: &RecordName,
+    products: &[Product],
+    report: Option<String>,
+) -> RecordResult {
+    let mut reads = Reads::default();
+    reads.step(toolchain.record.clone());
+    reads.step(Some(own.clone()));
+    RecordResult::of(write_record(record, &request.cwd, reads, products, report))
+}
+
+/// The reply of a build whose files an earlier one made, from what that one
+/// replied.
+fn unchanged(
+    request: &BuildRequest,
+    toolchain: &Toolchain,
+    own: &RecordName,
+    reply: &str,
+    notes: &mut Vec<BuildNote>,
+) -> io::Result<BuildReply> {
+    let mut reply: serde_json::Map<String, serde_json::Value> = serde_json::from_str(reply)?;
+    // The line of this process gets them again.
+    if let Some(kept) = reply.remove("notes") {
+        *notes = serde_json::from_value(kept)?;
+    }
+    let made: Products = serde_json::from_value(reply["output"].clone())?;
+    let report = reply.remove("report").filter(|_| request.report);
+    let text = report.as_ref().and_then(|report| report.as_str());
+    if let Some(record) = &request.record {
+        let made = [made.executable, made.rows].into_iter().flatten();
+        let products: Vec<_> = made
+            .map(|path| {
+                let token = generation(&path);
+                Product::new(path, token)
+            })
+            .collect();
+        let text = text.map(str::to_owned);
+        let result = for_launcher(record, request, toolchain, own, &products, text);
+        reply.insert("record".to_owned(), serde_json::to_value(result)?);
+    }
+    reply.extend(report.map(|report| ("report".to_owned(), report)));
+    reply.insert("reuse".to_owned(), serde_json::to_value(Reuse::Hit)?);
+    Ok(BuildReply::Unchanged(reply))
 }
 
 /// A record that no build completed is not visible.
@@ -1397,43 +1541,6 @@ impl Staged {
             }
         })?;
         Ok(program.into_iter().chain(shown).collect())
-    }
-}
-
-impl Link {
-    /// Every input of one link, by content.
-    fn fingerprint(&self, object_sha256: &str, library: Option<&Library>) -> String {
-        let mut key = CompilationCacheKey::new(b"molt-program-link-v1");
-        key.field(b"link", self.sha256.as_bytes());
-        key.field(b"object", object_sha256.as_bytes());
-        if let Some(library) = library {
-            key.field(b"library", library.content.sha256.as_bytes());
-        }
-        bytes_to_lower_hex(&key.finish_bytes())
-    }
-
-    /// The library comes after the object, which asks for its members, and
-    /// before the runtime, which they ask for theirs.
-    fn run(&self, program: &Staged, library: Option<&Library>) -> io::Result<()> {
-        let object = program.object();
-        let mut arguments = self.command.iter().flat_map(|argument| {
-            let (argument, library) = if *argument == self.object {
-                (object.as_os_str(), library)
-            } else if *argument == self.executable {
-                (program.file.as_os_str(), None)
-            } else {
-                (argument.as_ref(), None)
-            };
-            [argument]
-                .into_iter()
-                .chain(library.map(|library| library.archive.as_os_str()))
-        });
-        let linker = arguments
-            .next()
-            .ok_or_else(|| io::Error::other("the toolchain receipt has no link command"))?;
-        let mut command = Command::new(linker);
-        let result = command.args(arguments).stdin(Stdio::null()).output()?;
-        finished("the linker", &result)
     }
 }
 
