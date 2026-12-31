@@ -3437,8 +3437,7 @@ fn replay_requires_the_declared_format_and_all_bodies() {
     use molt_ir::addressed_program::{encode_complete_lease, encode_lease};
     let file = tempfile::NamedTempFile::new().unwrap();
     let path = file.path();
-    let read =
-        || read_subject(serde_json::from_value(serde_json::json!({"rows": path})).unwrap());
+    let read = || read_subject(serde_json::from_value(serde_json::json!({"rows": path})).unwrap());
     let json = br#"{"functions":[{"name":"molt_main","params":[],"return_abi":"void","ops":[{"kind":"ret_void"}]}]}"#;
     std::fs::write(path, json).unwrap();
     assert!(read().is_err());
