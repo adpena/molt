@@ -2975,6 +2975,7 @@ dependencies = [
  "molt-codegen-abi",
  "molt-host-process",
  "molt-ir",
+ "rayon",
  "rmp-serde",
  "serde",
  "serde_json",

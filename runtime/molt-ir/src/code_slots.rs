@@ -45,6 +45,11 @@ impl CodeSlotUse {
         })
     }
 
+    pub(crate) fn owners(&self) -> impl Iterator<Item = &str> {
+        let owners = self.class.iter().chain(self.code.iter().flatten());
+        owners.map(String::as_str)
+    }
+
     pub(crate) fn retained_bytes(&self) -> usize {
         self.class.as_ref().map_or(0, String::capacity)
             + self
@@ -88,14 +93,14 @@ impl<'de> Deserialize<'de> for CodeSlotBindings {
 }
 
 impl CodeSlotBindings {
-    /// Give each owner that `uses` names its dense index, by the order of text.
-    pub(crate) fn number<'a>(uses: impl Iterator<Item = &'a CodeSlotUse>) -> Result<Self, String> {
+    /// Give each owner its dense index, by the order of text.
+    /// One owner can have several binds: a `finally` suite is lowered once for
+    /// each exit. The symbol table refuses two bodies of one symbol.
+    pub(crate) fn number<'a>(names: impl Iterator<Item = &'a str>) -> Result<Self, String> {
         let mut owners = BTreeMap::new();
-        for site in uses {
-            for owner in site.class.iter().chain(site.code.iter().flatten()) {
-                if !owners.contains_key(owner) {
-                    owners.insert(owner.clone(), 0);
-                }
+        for owner in names {
+            if !owners.contains_key(owner) {
+                owners.insert(owner.to_owned(), 0);
             }
         }
         for (index, slot) in owners.values_mut().enumerate() {

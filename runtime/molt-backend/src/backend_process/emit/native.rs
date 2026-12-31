@@ -10,6 +10,7 @@ use super::super::shared_stdlib_cache::{
 
 pub(super) fn emit_native_target(
     mut ir: SimpleIR,
+    callables: Option<molt_backend::passes::AppCallableManifest>,
     module_registry: Option<molt_backend::ModuleRegistryIR>,
     code_slots: molt_ir::code_slots::CodeSlotBindings,
     output_file: &str,
@@ -48,6 +49,9 @@ pub(super) fn emit_native_target(
         },
     )?;
     compile_options.final_program = final_program;
+    if callables.is_some() {
+        compile_options.app_callable_manifest = callables;
+    }
 
     compile_native_application_artifact_to_path(ir, Path::new(output_file), compile_options)
 }

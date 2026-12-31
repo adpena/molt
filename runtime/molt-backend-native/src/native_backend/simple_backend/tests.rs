@@ -1,9 +1,7 @@
 use super::backend_selection::{NativeCodegenBackend, select_native_codegen_backend};
+use super::deferred_codegen::assemble_definition;
 use super::program_pipeline::preprocess_backend_tir_input;
-use super::{
-    DEFERRED_CODEGEN_FLUSH_FUNCTION_LIMIT, DEFERRED_CODEGEN_FLUSH_OP_BUDGET,
-    NativeBackendModuleContext, NativeFinalFunctions, SimpleBackend, should_flush_deferred_codegen,
-};
+use super::{DeferredDefine, NativeBackendModuleContext, NativeFinalFunctions, SimpleBackend};
 use crate::GENERATOR_CONTROL_BYTES;
 use crate::ir::{FunctionIR, OpIR, SimpleIR};
 use cranelift_codegen::flowgraph::ControlFlowGraph;
@@ -739,10 +737,53 @@ fn compile_with_provider(backend: &mut SimpleBackend, caller: FunctionIR, provid
     }
 }
 
-/// Complete the same deferred codegen used by production without rerunning
-/// preprocessing over the directly compiled test functions.
+impl SimpleBackend {
+    /// Lower one body into the object's own ids and keep its Cranelift IR, so
+    /// a test can name the imports that the instructions call.
+    fn build_walker_definition(
+        &mut self,
+        id: FuncId,
+        definition: &super::NativeFinalFunction,
+        table: &molt_ir::FunctionTable,
+        linkage: &BTreeMap<String, molt_ir::linkage_abi::NativeFunctionLinkageAbi>,
+        runtime: &molt_ir::runtime_callable_symbols::RuntimeFnSet,
+    ) -> Result<(), Vec<String>> {
+        let func = Self::lower_cranelift_definition(
+            &self.environment,
+            &mut self.module,
+            &mut self.import_ids,
+            id,
+            definition,
+            table,
+            linkage,
+            runtime,
+        )?;
+        Self::emit_walker_metadata(&mut self.module, &definition.tir);
+        self.deferred_defines.push(DeferredDefine {
+            func_id: id,
+            func,
+            name: definition.tir.name.clone(),
+        });
+        Ok(())
+    }
+}
+
+/// Assemble the inspected bodies as the JIT does, without a second run of the
+/// preprocessing.
 pub(in crate::native_backend) fn emit_direct_object(mut backend: SimpleBackend) -> Vec<u8> {
-    backend.flush_deferred_defines(None);
+    for define in std::mem::take(&mut backend.deferred_defines) {
+        let compiled = assemble_definition(define, backend.module.isa(), None)
+            .unwrap_or_else(|error| panic!("{error}"));
+        backend
+            .module
+            .define_function_bytes(
+                compiled.func_id,
+                compiled.alignment,
+                &compiled.code,
+                &compiled.relocs,
+            )
+            .unwrap_or_else(|error| panic!("define `{}`: {error}", compiled.name));
+    }
     backend
         .module
         .into_object()
@@ -762,6 +803,7 @@ impl SimpleBackend {
     ) -> Vec<u8> {
         let mut backend = Self::new(None, Default::default());
         let runtime = crate::codegen_ssa::differential::every_runtime_entry();
+        let mut definitions = Vec::new();
         for tir in bodies {
             let signature = crate::native_backend::codegen_builder::linkage_signature(
                 &backend.module,
@@ -791,10 +833,11 @@ impl SimpleBackend {
             .into_local_functions()
             .next()
             .expect("typed fixture definition");
-            backend
-                .build_walker_definition(id, &definition, table, linkage, &runtime)
-                .unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
+            definitions.push((id, definition));
         }
+        backend
+            .define_bodies(definitions, table, linkage, &runtime, None, false)
+            .unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
         emit_direct_object(backend)
     }
 }
@@ -978,8 +1021,8 @@ fn finalize_through_tir(mut functions: Vec<FunctionIR>) -> NativeFinalFunctions 
             tir_dump: false,
             tir_stats: false,
             progress_prefix: None,
-            resource_plan: crate::tir::pipeline_cache::tir_optimization_resource_plan_from_limits(
-                1, None,
+            resource_plan: crate::tir::pipeline_cache::tir_optimization_resource_plan_for_threads(
+                1,
             ),
         },
         |function| preprocess_backend_tir_input(&Default::default(), function),
@@ -1070,7 +1113,6 @@ mod call_family_objects;
 mod call_operand_custody;
 mod codegen_regressions;
 mod compile_pipeline;
-mod deferred_codegen;
 mod fail_closed_codegen;
 #[cfg(feature = "llvm")]
 mod llvm_backend;

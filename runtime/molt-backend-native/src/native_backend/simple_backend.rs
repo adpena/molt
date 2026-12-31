@@ -38,13 +38,11 @@ mod deferred_codegen;
 pub use deferred_codegen::AssemblyError;
 mod machine_code_cache;
 mod thread_record;
-pub(in crate::native_backend) use deferred_codegen::inspect_native_cfg;
 #[cfg(test)]
-pub(crate) use deferred_codegen::{
-    DEFERRED_CODEGEN_FLUSH_FUNCTION_LIMIT, DEFERRED_CODEGEN_FLUSH_OP_BUDGET,
-};
-pub(crate) use deferred_codegen::{DeferredDefine, should_flush_deferred_codegen};
+pub(crate) use deferred_codegen::DeferredDefine;
+pub(in crate::native_backend) use deferred_codegen::inspect_native_cfg;
 mod app_resolver;
+mod body_module;
 mod code_owner;
 mod module_registry;
 mod program_pipeline;
@@ -151,10 +149,8 @@ pub struct SimpleBackend {
     /// Track which functions have been given a body (defined), so we can fail
     /// closed if any exported declaration is left without codegen.
     pub(crate) defined_func_names: std::collections::BTreeSet<String>,
-    /// Deferred Cranelift function definitions for parallel compilation.
-    /// Instead of compiling each function immediately in `define_function`,
-    /// we collect the finalized IR here and compile them all in parallel
-    /// via `flush_deferred_defines()`.
+    /// The Cranelift IR of each body that a test inspects.
+    #[cfg(test)]
     pub(crate) deferred_defines: Vec<DeferredDefine>,
     /// The machine the LLVM lane generates for; Cranelift ignores it.
     #[cfg(feature = "llvm")]

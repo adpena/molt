@@ -160,7 +160,7 @@ pub(super) fn install(
     units: &[Unit<'_>],
     sites: &[Site],
     target: TargetMinor,
-    lowered: &mut Lowered,
+    lowered: &mut Lowered<'_>,
 ) -> Result<(), Refusal> {
     let mut bodies = Vec::new();
     let mut compiled: BTreeMap<(TextMode, &PythonString), Result<usize, Cause>> = BTreeMap::new();
@@ -204,12 +204,14 @@ pub(super) fn install(
         }));
     }
     if let Some(unit) = units.first() {
+        // The entry owns the names below this one.
+        let mut next = 10;
         emit_text_table(
             unit.source,
             &bodies,
             &rows,
-            &mut lowered.next_constant,
-            &mut lowered.constants,
+            &mut next,
+            &mut lowered.text_table,
         );
     }
     let functions = bodies.into_iter().flat_map(|body| body.functions).collect();

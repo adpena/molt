@@ -86,6 +86,12 @@ fn main() -> io::Result<()> {
                 unsafe { BackendResources::at_process_entry(Default::default(), environment) };
             std::process::exit(run_build(resources))
         }
+        BackendCommand::Library => {
+            // SAFETY: this command creates its sole compiler owner at process entry.
+            let resources =
+                unsafe { BackendResources::at_process_entry(Default::default(), environment) };
+            run_library(resources)
+        }
         BackendCommand::Image(input) => {
             // SAFETY: this command creates its sole compiler owner at process entry.
             let resources =
@@ -207,6 +213,7 @@ fn compile_ir_document(
     }
     let emission = BackendTargetEmitRequest {
         document,
+        callables: None,
         output_path: request.output_path,
         target: request.target,
         final_program: None,

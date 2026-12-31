@@ -85,6 +85,8 @@ pub(crate) enum ImageProvider<'a> {
         is_package: bool,
         stdlib: bool,
         pinned_classes: &'a [(NodeId, PinnedClass)],
+        /// Of the bytes of the source.
+        sha256: &'a [u8; 32],
     },
     Namespace(&'a [PathBuf]),
     RuntimeOnly,
@@ -131,6 +133,9 @@ pub(crate) trait ImageSearch: Sources {
     /// Report the decision already made for this name. Never start another lookup.
     fn provider(&self, name: &str) -> Option<ImageProvider<'_>>;
 
+    /// Each module that the pinned release gives, with its frozen names.
+    fn pinned_names(&self) -> Vec<String>;
+
     /// Refuse a source or a provider that changed after its capture. The
     /// graph route has the same check. Both borrow the admitted captures.
     /// `reads` takes each source and each lookup that this confirms.
@@ -167,6 +172,7 @@ where
                 is_package: source.input.package,
                 pinned_classes: &source.pinned_classes,
                 stdlib: is_stdlib(path),
+                sha256: source.capture.sha256(),
             });
         }
         let selection = stage.resolved.get(name)?;
@@ -201,6 +207,17 @@ where
             }
             SourceAdmission::Admitted(_) | SourceAdmission::RequiresResolver => return None,
         })
+    }
+
+    fn pinned_names(&self) -> Vec<String> {
+        let upstream = self.stage.admission.upstream.iter();
+        upstream
+            .flat_map(|upstream| {
+                let members = upstream.members.iter().map(|member| member.name);
+                members.chain(upstream.frozen.iter().map(|(name, _)| *name))
+            })
+            .map(str::to_owned)
+            .collect()
     }
 
     fn unchanged(&self, reads: Option<&mut Reads>) -> Result<(), String> {

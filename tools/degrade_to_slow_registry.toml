@@ -156,20 +156,6 @@ loud recorder.
 """
 
 [[site]]
-file = "runtime/molt-backend-native/src/native_backend/simple_backend/deferred_codegen.rs"
-symbol = "should_flush_deferred_codegen"
-signature = "pub(crate) fn should_flush_deferred_codegen(deferred_count: usize, deferred_ops: usize) -> bool  (FLUSH_FUNCTION_LIMIT=16, FLUSH_OP_BUDGET=4_000)"
-classification = "sound_keep"
-justification = """
-Deferred-codegen flush bounds. The backend accumulates deferred function
-defines and flushes when the accumulated count (>=16) or op budget (>=4000) is
-reached. This is a memory/latency BOUND on how much codegen is batched before
-emission, not a fast/slow lowering choice -- the same code is generated either
-way; only the flush cadence changes. Bounded batching, not a capability
-degrade.
-"""
-
-[[site]]
 file = "runtime/molt-passes/src/tir/passes/copy_prop.rs"
 symbol = "run"
 signature = "for _ in 0..20 { ... } // iterate copy-propagation to fixpoint, max 20 rounds"

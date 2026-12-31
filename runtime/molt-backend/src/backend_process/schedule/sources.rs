@@ -227,6 +227,22 @@ fn site_directories(
 }
 
 impl Roots {
+    /// The search of the library alone. It needs an entry, and each module of
+    /// the library is one of its roots all the same.
+    pub(super) fn library(sdk: &Sdk) -> Self {
+        Self {
+            cwd: sdk.stdlib.clone(),
+            selector: wire::ProgramEntrySelector {
+                kind: wire::ProgramEntrySelectorKind::Module,
+                value: "os".to_owned(),
+            },
+            search: Vec::new(),
+            environment: Vec::new(),
+            project: None,
+            external_packages: Vec::new(),
+        }
+    }
+
     pub(super) fn filesystem(
         &self,
         python: &TargetPython,

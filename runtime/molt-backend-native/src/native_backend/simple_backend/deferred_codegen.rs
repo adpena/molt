@@ -1,6 +1,8 @@
+use super::body_module::{BodyModule, CompiledBody};
 use super::machine_code_cache::MachineCodeCache;
 use super::*;
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
+use molt_ir::linkage_abi::NativeFunctionLinkageAbi;
 
 pub(super) fn debug_file_stem(name: &str) -> String {
     name.chars()
@@ -71,18 +73,6 @@ pub(super) fn record_compiled_function(
 }
 
 #[cfg(feature = "native-backend")]
-pub(crate) const DEFERRED_CODEGEN_FLUSH_FUNCTION_LIMIT: usize = 16;
-#[cfg(feature = "native-backend")]
-pub(crate) const DEFERRED_CODEGEN_FLUSH_OP_BUDGET: usize = 4_000;
-
-#[cfg(feature = "native-backend")]
-pub(crate) fn should_flush_deferred_codegen(deferred_count: usize, deferred_ops: usize) -> bool {
-    deferred_count > 0
-        && (deferred_count >= DEFERRED_CODEGEN_FLUSH_FUNCTION_LIMIT
-            || deferred_ops >= DEFERRED_CODEGEN_FLUSH_OP_BUDGET)
-}
-
-#[cfg(feature = "native-backend")]
 pub(crate) struct DeferredDefine {
     pub(crate) func_id: cranelift_module::FuncId,
     pub(crate) func: cranelift_codegen::ir::Function,
@@ -95,6 +85,33 @@ pub(super) struct CompiledDefinition {
     pub(super) alignment: u64,
     pub(super) code: Vec<u8>,
     pub(super) relocs: Vec<cranelift_module::ModuleReloc>,
+}
+
+impl CompiledDefinition {
+    /// The bytes and relocations of the function that `context` compiled.
+    pub(super) fn of_context(
+        func_id: cranelift_module::FuncId,
+        name: String,
+        context: &Context,
+    ) -> Self {
+        let buffer = &context
+            .compiled_code()
+            .expect("successful Cranelift compilation")
+            .buffer;
+        Self {
+            func_id,
+            name,
+            alignment: buffer.min_alignment as u64,
+            code: buffer.data().to_vec(),
+            relocs: buffer
+                .relocs()
+                .iter()
+                .map(|reloc| {
+                    cranelift_module::ModuleReloc::from_mach_reloc(reloc, &context.func, func_id)
+                })
+                .collect(),
+        }
+    }
 }
 
 /// Cranelift rejected a compiled body.
@@ -143,24 +160,7 @@ pub(super) fn assemble_definition(
             cause: error.inner,
         });
     }
-    let compiled = context
-        .compiled_code()
-        .expect("successful Cranelift compilation");
-    let alignment = compiled.buffer.min_alignment as u64;
-    let code = compiled.buffer.data().to_vec();
-    let relocs = compiled
-        .buffer
-        .relocs()
-        .iter()
-        .map(|reloc| cranelift_module::ModuleReloc::from_mach_reloc(reloc, &context.func, func_id))
-        .collect();
-    Ok(CompiledDefinition {
-        func_id,
-        name,
-        alignment,
-        code,
-        relocs,
-    })
+    Ok(CompiledDefinition::of_context(func_id, name, &context))
 }
 
 /// Complete actual CFG ownership after FunctionBuilder has released SSA custody.
@@ -185,69 +185,121 @@ pub(super) fn complete_native_control_flow(
         .unwrap_or_else(|error| panic!("native CFG completion failed for '{name}': {error:?}"));
 }
 
+/// Take one body from final TIR to machine code. It reads only the program's
+/// declarations, so any worker can run it.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the immutable facts of the program"
+)]
+fn compile_body(
+    environment: &BackendEnvironment,
+    isa: &dyn isa::TargetIsa,
+    program: &cranelift_module::ModuleDeclarations,
+    id: cranelift_module::FuncId,
+    definition: &NativeFinalFunction,
+    table: &molt_ir::FunctionTable,
+    linkage: &BTreeMap<String, NativeFunctionLinkageAbi>,
+    runtime: &molt_ir::runtime_callable_symbols::RuntimeFnSet,
+    cache: Option<&MachineCodeCache>,
+) -> Result<CompiledBody, Vec<String>> {
+    let mut module = BodyModule::new(isa, program);
+    let func_id = module
+        .program_function(id)
+        .unwrap_or_else(|error| panic!("declare `{}`: {error}", definition.tir.name));
+    let func = SimpleBackend::lower_cranelift_definition(
+        environment,
+        &mut module,
+        &mut RuntimeImportIds::default(),
+        func_id,
+        definition,
+        table,
+        linkage,
+        runtime,
+    )?;
+    let name = definition.tir.name.clone();
+    record_compiled_function(environment, &name, &func);
+    let define = DeferredDefine {
+        func_id,
+        func,
+        name,
+    };
+    let compiled = assemble_definition(define, isa, cache).unwrap_or_else(|error| {
+        let _ = environment
+            .debug_artifacts()
+            .append("native/cranelift_errors.txt", format!("{error}\n"));
+        panic!("{error}");
+    });
+    Ok(module.finish(compiled))
+}
+
 #[cfg(feature = "native-backend")]
 impl SimpleBackend {
-    /// Both code owners publish a body through the same deferred verifier and compiler.
-    pub(in crate::native_backend) fn queue_compiled_definition(
+    /// Compile every body on the request's pool, then join them to the object
+    /// in row order. Any failure stops the build: no object has a placeholder.
+    pub(in crate::native_backend::simple_backend) fn define_bodies(
         &mut self,
-        id: cranelift_module::FuncId,
-        name: &str,
-        function: Function,
-    ) {
-        record_compiled_function(&self.environment, name, &function);
-        self.deferred_defines.push(DeferredDefine {
-            func_id: id,
-            func: function,
-            name: name.to_owned(),
-        });
-    }
-
-    /// Compile all deferred function definitions in parallel using rayon,
-    /// then define the resulting bytes sequentially via `define_function_bytes`.
-    /// Any Cranelift compile failure aborts codegen instead of producing a
-    /// partial object file with runtime-aborting placeholders.
-    pub(in crate::native_backend::simple_backend) fn flush_deferred_defines(
-        &mut self,
+        bodies: Vec<(cranelift_module::FuncId, NativeFinalFunction)>,
+        table: &molt_ir::FunctionTable,
+        linkage: &BTreeMap<String, NativeFunctionLinkageAbi>,
+        runtime: &molt_ir::runtime_callable_symbols::RuntimeFnSet,
         cache: Option<&MachineCodeCache>,
-    ) {
+        timing: bool,
+    ) -> Result<(), Vec<String>> {
         use rayon::prelude::*;
 
-        let deferred: Vec<DeferredDefine> = std::mem::take(&mut self.deferred_defines);
-        if deferred.is_empty() {
-            return;
+        // Every body sees the same declarations, the frame sizes included.
+        for (_, definition) in &bodies {
+            Self::emit_walker_metadata(&mut self.module, &definition.tir);
         }
-
-        // The AOT workers share an immutable ISA and define the bytes in
-        // source order after parallel machine-code compilation.
-        let results: Vec<CompiledDefinition> = {
-            let compile_isa = self.module.isa();
+        let start = std::time::Instant::now();
+        let compiled: Vec<_> = {
             let environment = self.environment.as_ref();
-            let pool = self.compile_threads.request_pool(environment);
-            // Indexed collection preserves the input order for publication.
-            pool.install(|| {
-                deferred
+            let isa = self.module.isa();
+            let program = self.module.declarations();
+            self.compile_threads.request_pool(environment).install(|| {
+                bodies
                     .into_par_iter()
-                    .map(|item| {
-                        assemble_definition(item, compile_isa, cache).unwrap_or_else(|error| {
-                            let _ = environment
-                                .debug_artifacts()
-                                .append("native/cranelift_errors.txt", format!("{error}\n"));
-                            panic!("{error}");
-                        })
+                    .map(|(id, definition)| {
+                        let start = std::time::Instant::now();
+                        compile_body(
+                            environment,
+                            isa,
+                            program,
+                            id,
+                            &definition,
+                            table,
+                            linkage,
+                            runtime,
+                            cache,
+                        )
+                        .map(|body| (body, start.elapsed()))
                     })
                     .collect()
             })
         };
-
-        // Sequential phase: define compiled functions in original order.
-        for cf in results {
-            self.module
-                .define_function_bytes(cf.func_id, cf.alignment, &cf.code, &cf.relocs)
-                .unwrap_or_else(|err| {
-                    panic!("define_function_bytes failed for `{}`: {err}", cf.name)
-                });
+        let compile_time = start.elapsed();
+        let start = std::time::Instant::now();
+        let mut slowest: Option<(String, std::time::Duration)> = None;
+        for body in compiled {
+            let (body, elapsed) = body?;
+            let name = body.name().to_owned();
+            body.publish(&mut self.module)
+                .unwrap_or_else(|error| panic!("define `{name}`: {error}"));
             self.defined_func_names
-                .insert(compiled_execution_symbol(&cf.name));
+                .insert(compiled_execution_symbol(&name));
+            if slowest.as_ref().is_none_or(|(_, most)| elapsed > *most) {
+                slowest = Some((name, elapsed));
+            }
         }
+        if timing {
+            eprintln!(
+                "MOLT_BACKEND_TIMING: Cranelift bodies took {compile_time:.2?}, their join {:.2?}",
+                start.elapsed()
+            );
+            if let Some((name, elapsed)) = slowest {
+                eprintln!("MOLT_BACKEND_TIMING: slowest function: `{name}` ({elapsed:.2?})");
+            }
+        }
+        Ok(())
     }
 }

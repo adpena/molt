@@ -31,10 +31,10 @@ use super::target_info::TargetInfo;
 
 pub const TIR_OPTIMIZATION_BATCH_FUNCTION_LIMIT: usize = 128;
 pub const TIR_OPTIMIZATION_BATCH_OP_BUDGET: usize = 8_000;
-pub const TIR_OPTIMIZATION_BASELINE_MEMORY_BYTES: u64 = 4 * 1024 * 1024 * 1024;
-pub const TIR_OPTIMIZATION_WORKER_MEMORY_BYTES: u64 = 8 * 1024 * 1024 * 1024;
-pub const TIR_OPTIMIZATION_WAVE_FUNCTIONS_PER_THREAD: usize = 1;
-pub const TIR_OPTIMIZATION_WAVE_OPS_PER_THREAD: usize = 1_000;
+/// A wave ends at a barrier, so it gives each thread many bodies. It bounds the
+/// results that wait for the store's one writer.
+pub const TIR_OPTIMIZATION_WAVE_FUNCTIONS_PER_THREAD: usize = 64;
+pub const TIR_OPTIMIZATION_WAVE_OPS_PER_THREAD: usize = 16_000;
 
 const TIR_PIPELINE_SEMANTIC_EPOCH: &[u8] = b"molt-tir-pipeline-semantics-v10";
 
@@ -74,6 +74,8 @@ pub struct CachedTirCustody {
     // Partitioning and module passes use the same authority.
     target_info: TargetInfo,
     pub environment: Arc<BackendEnvironment>,
+    /// The owner of the workers that the module and terminal phases map on.
+    thread_pools: Arc<CompileThreadPools>,
     target_contract: String,
     optimized_tir: BTreeMap<FunctionId, TirFunction>,
     /// The passes that changed any body here, on a miss or in the run that
@@ -101,6 +103,7 @@ impl CachedTirCustody {
         Self {
             target_info,
             environment,
+            thread_pools: Arc::default(),
             target_contract,
             optimized_tir: BTreeMap::new(),
             passes_fired: PassSet::default(),
@@ -598,42 +601,24 @@ pub fn tir_optimization_cpu_thread_limit(environment: &BackendEnvironment) -> us
     .max(1)
 }
 
-pub fn tir_optimization_resource_plan_from_limits(
-    cpu_threads: usize,
-    memory_limit_bytes: Option<u64>,
-) -> TirOptimizationResourcePlan {
-    let cpu_threads = cpu_threads.max(1);
-    let memory_threads = memory_limit_bytes
-        .map(|limit| {
-            if limit <= TIR_OPTIMIZATION_BASELINE_MEMORY_BYTES {
-                1
-            } else {
-                let worker_threads = ((limit - TIR_OPTIMIZATION_BASELINE_MEMORY_BYTES)
-                    / TIR_OPTIMIZATION_WORKER_MEMORY_BYTES)
-                    .max(1);
-                usize::try_from(worker_threads).unwrap_or(usize::MAX)
-            }
-        })
-        .unwrap_or(cpu_threads);
-    let threads = cpu_threads.min(memory_threads).max(1);
+/// One worker holds one body and its pass state. A final operation costs about
+/// 1.2 KiB of the process (8.5 GiB for 7,295,808 operations, HF-982), so a body
+/// at the split limit is megabytes. The shared program image fills the memory,
+/// and its size does not change with the thread count. The CPU limit alone
+/// chooses the threads.
+pub fn tir_optimization_resource_plan_for_threads(threads: usize) -> TirOptimizationResourcePlan {
+    let threads = threads.max(1);
     TirOptimizationResourcePlan {
         threads,
-        wave_function_limit: TIR_OPTIMIZATION_BATCH_FUNCTION_LIMIT
-            .min(threads.saturating_mul(TIR_OPTIMIZATION_WAVE_FUNCTIONS_PER_THREAD))
-            .max(1),
-        wave_op_budget: TIR_OPTIMIZATION_BATCH_OP_BUDGET
-            .min(threads.saturating_mul(TIR_OPTIMIZATION_WAVE_OPS_PER_THREAD))
-            .max(1),
+        wave_function_limit: threads.saturating_mul(TIR_OPTIMIZATION_WAVE_FUNCTIONS_PER_THREAD),
+        wave_op_budget: threads.saturating_mul(TIR_OPTIMIZATION_WAVE_OPS_PER_THREAD),
     }
 }
 
 pub fn tir_optimization_resource_plan(
     environment: &BackendEnvironment,
 ) -> TirOptimizationResourcePlan {
-    tir_optimization_resource_plan_from_limits(
-        tir_optimization_cpu_thread_limit(environment),
-        molt_passes::memory_budget::backend_memory_limit_bytes(environment),
-    )
+    tir_optimization_resource_plan_for_threads(tir_optimization_cpu_thread_limit(environment))
 }
 
 pub fn trace_tir_function_enabled(environment: &BackendEnvironment, name: &str) -> bool {
@@ -739,6 +724,7 @@ where
         !options.tir_dump && !options.tir_stats && !environment.compilation_diagnostics_requested();
     let mut cached_tir_custody =
         CachedTirCustody::new(options.target_info, Arc::clone(&options.environment));
+    cached_tir_custody.thread_pools = Arc::clone(&options.thread_pools);
     let mut tir_cache = match &options.cache {
         TirCacheLocation::ProcessRoot => {
             CompilationCache::open_backend_namespace(environment, &options.product)
@@ -1264,7 +1250,8 @@ pub fn run_owned_module_pipeline_from_cached_tir<F: Borrow<FunctionIR>>(
         }
     }
     let mut module = TirModule::from_document(options.module_name, table, bodies);
-    match options.mode {
+    let pool = cached_tir.thread_pools.request_pool(environment);
+    pool.install(|| match options.mode {
         TirOwnedModulePipelineMode::ModulePhase => {
             let outcome = super::module_phase::run_module_pipeline(
                 environment,
@@ -1291,7 +1278,7 @@ pub fn run_owned_module_pipeline_from_cached_tir<F: Borrow<FunctionIR>>(
                 finalization_cache.as_mut(),
             );
         }
-    }
+    });
     for (id, function) in module.ids.into_iter().zip(module.functions) {
         rows[id.index()] = Some((false, function));
     }
@@ -2454,50 +2441,6 @@ mod tests {
             waves
                 .iter()
                 .all(|wave| wave.iter().map(|item| item.op_count).sum::<usize>() <= 6)
-        );
-    }
-
-    #[test]
-    fn resource_plan_caps_inflight_work_by_memory_limit() {
-        let memory_limit =
-            TIR_OPTIMIZATION_BASELINE_MEMORY_BYTES + (2 * TIR_OPTIMIZATION_WORKER_MEMORY_BYTES);
-
-        let plan = tir_optimization_resource_plan_from_limits(8, Some(memory_limit));
-
-        assert_eq!(plan.threads, 2);
-        assert_eq!(
-            plan.wave_function_limit,
-            2 * TIR_OPTIMIZATION_WAVE_FUNCTIONS_PER_THREAD
-        );
-        assert_eq!(
-            plan.wave_op_budget,
-            2 * TIR_OPTIMIZATION_WAVE_OPS_PER_THREAD
-        );
-    }
-
-    #[test]
-    fn resource_plan_serializes_under_twelve_gb_guard() {
-        let memory_limit = 12 * 1024 * 1024 * 1024;
-
-        let plan = tir_optimization_resource_plan_from_limits(8, Some(memory_limit));
-
-        assert_eq!(plan.threads, 1);
-        assert_eq!(plan.wave_function_limit, 1);
-        assert_eq!(plan.wave_op_budget, TIR_OPTIMIZATION_WAVE_OPS_PER_THREAD);
-    }
-
-    #[test]
-    fn resource_plan_keeps_cpu_parallelism_without_memory_limit() {
-        let plan = tir_optimization_resource_plan_from_limits(3, None);
-
-        assert_eq!(plan.threads, 3);
-        assert_eq!(
-            plan.wave_function_limit,
-            3 * TIR_OPTIMIZATION_WAVE_FUNCTIONS_PER_THREAD
-        );
-        assert_eq!(
-            plan.wave_op_budget,
-            3 * TIR_OPTIMIZATION_WAVE_OPS_PER_THREAD
         );
     }
 

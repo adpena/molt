@@ -14,6 +14,7 @@
 //! The judge always receives the complete addressed rows. Both destinations
 //! use the same final provider fence and exclusive publication.
 
+mod library;
 mod texts;
 
 use std::collections::BTreeMap;
@@ -25,8 +26,8 @@ use std::time::{Duration, Instant};
 
 use molt_backend::module_registry::{ApplicationRegistryPacker, RegistryPackError};
 use molt_backend::source_bodies::{
-    ImportHook, ModuleEntry, ModuleImportPolicy, ModuleInitializerInput, emit_tuple_constants,
-    lower_module_initializer, module_global_layout, reserve_code_symbols,
+    ImportHook, ModuleEntry, ModuleImportPolicy, ModuleInitializerInput, lower_module_initializer,
+    module_global_layout, reserve_code_symbols,
 };
 use molt_build_record::writer::Reads;
 use molt_codegen_abi::module_registry::{
@@ -47,14 +48,17 @@ use molt_discovery::flow::solve::{
 };
 use molt_discovery::pinned_class::PinnedClass;
 use molt_discovery::{NodeId, TargetMinor};
+use molt_ir::FunctionSet;
 use molt_ir::addressed_program::{
-    AppCallableRequirements, CompilerBodies, FunctionCallableFacts, write_complete_lease,
+    AppCallableManifest, AppCallableRequirements, CompilerBodies, FunctionCallableFacts,
+    admit_app_callable_requirements, visit_gpu_descriptor_body_symbols, write_complete_lease,
 };
+use molt_ir::backend_environment::BackendEnvironment;
 use molt_ir::content_digest::CompilationCacheKey;
+use molt_ir::ir::BackendIrDocument;
 use molt_ir::ir::registry_catalog::{
     ModuleRegistryCatalog, ModuleRegistryCatalogRow, RegistryCatalogPacker,
 };
-use molt_ir::ir::{BackendIrDocument, OpIR};
 use molt_ir::python_builtin_callables_generated::PYTHON_BUILTIN_CALLABLES;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::tir::lowering_model::refusals::RefusalKind;
@@ -77,6 +81,9 @@ use crate::backend_process::{ImageInput, protocol::read_daemon_request_bytes};
 use molt_backend::RuntimeCallableSymbols;
 use molt_ir::backend_product::LoadedBackendProduct;
 use tempfile::NamedTempFile;
+
+use library::Module;
+pub(in crate::backend_process) use library::{Library, LibraryRequest, write_library};
 
 /// The name of the row that the application enters.
 const MAIN: &str = "__main__";
@@ -546,6 +553,8 @@ struct Unit<'a> {
     found: &'a str,
     id: SourceId,
     source: &'a ProgramSource,
+    /// Of the bytes of the source.
+    sha256: &'a [u8; 32],
     stdlib: bool,
     /// CPython implements the module in C. Its spec and its attributes are
     /// those of a built-in module.
@@ -635,6 +644,41 @@ fn lower(unit: &Unit<'_>, target: &Target<'_>) -> Result<BoundModule, Refusal> {
     })
 }
 
+/// CPython implements the module in C, or the runtime owns its namespace.
+fn is_builtin(name: &str, stdlib: bool, c_modules: &[String]) -> bool {
+    name == RuntimeRoot::Sys.name()
+        || name == BUILTINS_MODULE_NAME
+        || stdlib && c_modules.iter().any(|module| module == name)
+}
+
+/// The row of one source. `symbol` is that of its body, if the row has one.
+fn source_row(unit: &Unit<'_>, globals: Vec<String>, symbol: Option<String>) -> Row {
+    let mut flags = RegistryFlag::HasLocation.mask();
+    if symbol.is_some() {
+        flags |= RegistryFlag::HasBody.mask();
+    }
+    if unit.is_package {
+        flags |= RegistryFlag::Package.mask();
+    }
+    if unit.stdlib {
+        flags |= RegistryFlag::StdlibProvider.mask();
+    }
+    Row {
+        name: unit.name.to_owned(),
+        globals,
+        init_symbol: symbol,
+        runs: None,
+        flags,
+        kind: if unit.builtin {
+            RegistryKind::RuntimeBuiltin
+        } else {
+            RegistryKind::Source
+        },
+        origin: unit.filename.to_owned(),
+        portions: Vec::new(),
+    }
+}
+
 /// Seal: the rows in the order of their names, as the registry image.
 fn catalogue(mut rows: Vec<Row>) -> ModuleRegistryCatalog {
     rows.sort_by(|left, right| left.name.cmp(&right.name));
@@ -709,21 +753,23 @@ fn catalogue(mut rows: Vec<Row>) -> ModuleRegistryCatalog {
 /// What the lowering leaves of an image: no tree, no source and no answer of
 /// the solve.
 #[derive(Default)]
-struct Lowered {
-    next_constant: usize,
+struct Lowered<'l> {
     rows: Vec<Row>,
     bodies: CompilerBodies,
-    constants: Vec<OpIR>,
     /// The initializer of the first module.
     entry: Option<String>,
     /// The initializer of `sys`, when the image has that module.
     system: Option<String>,
     /// The calls of `eval` and `exec` that find no compiled text.
     text_misses: Vec<texts::Miss>,
+    /// The operations of the entry that install the compiled texts.
+    text_table: Vec<molt_ir::OpIR>,
+    /// The modules whose bodies the program links.
+    linked: Vec<&'l Module>,
 }
 
 /// The catalogue sorts rows by name. Only sources have an initializer,
-/// and their relative order determines constants and function order.
+/// and their relative order determines function order.
 struct Namespace<'a> {
     name: &'a str,
     portions: Vec<String>,
@@ -781,6 +827,7 @@ fn plan<'a>(
                     is_package,
                     stdlib,
                     pinned_classes,
+                    sha256,
                 }),
                 Some(source),
             ) if image.source_id(module) == Some(id) && provided == found => {
@@ -790,12 +837,11 @@ fn plan<'a>(
                         id,
                         found,
                         source,
+                        sha256,
                         filename,
                         is_package,
                         stdlib,
-                        builtin: name == RuntimeRoot::Sys.name()
-                            || name == BUILTINS_MODULE_NAME
-                            || stdlib && c_modules.iter().any(|module| module == name),
+                        builtin: is_builtin(name, stdlib, c_modules),
                         pinned_classes,
                         start,
                     });
@@ -836,11 +882,11 @@ fn isolated<T>(
 }
 
 /// Only a provisional assembly is mutable across this unwind boundary.
-/// Its first failure destroys it, including the tuple temporary counter.
+/// Its first failure destroys it.
 fn attempt_source(
-    assembly: &mut Result<Lowered, Vec<Refusal>>,
+    assembly: &mut Result<Lowered<'_>, Vec<Refusal>>,
     module: &str,
-    attempt: impl FnOnce(Option<&mut Lowered>) -> Result<(), Refusal>,
+    attempt: impl FnOnce(Option<&mut Lowered<'_>>) -> Result<(), Refusal>,
 ) {
     let Err(refusal) = isolated(
         module,
@@ -854,28 +900,46 @@ fn attempt_source(
     }
 }
 
-fn lower_modules(
+fn lower_modules<'l>(
     plan: Plan<'_>,
     target: &Target<'_>,
     attempted: &mut usize,
     resources: &BackendResources,
-) -> Result<Lowered, Vec<Refusal>> {
+    library: Option<&'l Library>,
+) -> Result<Lowered<'l>, Vec<Refusal>> {
+    let mut provided = Lowered {
+        rows: Vec::with_capacity(plan.sources.len() + plan.namespaces.len()),
+        ..Lowered::default()
+    };
+    // The library has the body of each module that no input of this program
+    // changed. Every other module is the program's own.
+    let mut sources = Vec::with_capacity(plan.sources.len());
+    for unit in &plan.sources {
+        let Some(module) = library.and_then(|library| library.module(unit)) else {
+            sources.push(unit);
+            continue;
+        };
+        let symbol = &module.initializer.name;
+        if unit.name == RuntimeRoot::Sys.name() {
+            provided.system = Some(symbol.clone());
+        }
+        let globals = module.globals.clone();
+        provided
+            .rows
+            .push(source_row(unit, globals, Some(symbol.clone())));
+        provided.linked.push(module);
+    }
     let mut assembly = if plan.refusals.is_empty() {
-        Ok(Lowered {
-            rows: Vec::with_capacity(plan.sources.len() + plan.namespaces.len()),
-            // The entries use the values below this one.
-            next_constant: 10,
-            ..Lowered::default()
-        })
+        Ok(provided)
     } else {
         Err(plan.refusals)
     };
     // Limit in-flight source products even when a failure arrives late.
-    // Workers borrow held syntax. Only this ordered fold assigns constants
-    // and appends bodies, independently of worker completion order.
+    // Workers borrow held syntax. Only this ordered fold appends bodies,
+    // independently of worker completion order.
     let budget =
         molt_backend::tir::pipeline_cache::tir_optimization_resource_plan(&resources.environment);
-    let mut remaining = plan.sources.as_slice();
+    let mut remaining = sources.as_slice();
     while !remaining.is_empty() {
         let keep = assembly.is_ok();
         // Once blocked, workers retain only independent errors. Feed them
@@ -904,24 +968,11 @@ fn lower_modules(
                 else {
                     return Ok(());
                 };
-                emit_tuple_constants(
-                    unit.source,
-                    unit.name,
-                    &mut output.next_constant,
-                    &mut output.constants,
-                );
                 output.bodies.append(bodies);
                 if unit.name == MAIN {
                     output.entry = Some(symbol.clone());
                 } else if unit.name == RuntimeRoot::Sys.name() {
                     output.system = Some(symbol.clone());
-                }
-                let mut flags = RegistryFlag::HasBody.mask() | RegistryFlag::HasLocation.mask();
-                if unit.is_package {
-                    flags |= RegistryFlag::Package.mask();
-                }
-                if unit.stdlib {
-                    flags |= RegistryFlag::StdlibProvider.mask();
                 }
                 let runs = match unit.start {
                     // The row describes the module that runs. The program
@@ -929,31 +980,16 @@ fn lower_modules(
                     Some(Start::Module) if unit.found != unit.name => {
                         output.rows.push(Row {
                             name: unit.found.to_owned(),
-                            globals: Vec::new(),
-                            init_symbol: None,
-                            runs: None,
-                            flags: flags & !RegistryFlag::HasBody.mask(),
                             kind: RegistryKind::Source,
-                            origin: unit.filename.to_owned(),
-                            portions: Vec::new(),
+                            ..source_row(unit, Vec::new(), None)
                         });
                         Some(unit.found.to_owned())
                     }
                     _ => None,
                 };
                 output.rows.push(Row {
-                    name: unit.name.to_owned(),
-                    globals,
-                    init_symbol: Some(symbol),
                     runs,
-                    flags,
-                    kind: if unit.builtin {
-                        RegistryKind::RuntimeBuiltin
-                    } else {
-                        RegistryKind::Source
-                    },
-                    origin: unit.filename.to_owned(),
-                    portions: Vec::new(),
+                    ..source_row(unit, globals, Some(symbol))
                 });
                 Ok(())
             });
@@ -978,18 +1014,26 @@ fn lower_modules(
 }
 
 /// The whole program: each module's row and initializer, the application
-/// entries, the code slots and the registry, admitted as one.
-fn program(lowered: Lowered, target: &Target<'_>) -> Result<BackendIrDocument, Refusal> {
+/// entries, the code slots and the registry, admitted as one. The callable
+/// facts are in the order of its bodies.
+fn program(
+    lowered: Lowered<'_>,
+    target: &Target<'_>,
+) -> Result<(BackendIrDocument, Vec<FunctionCallableFacts>), Refusal> {
     let Lowered {
         rows,
         bodies,
-        constants,
         entry: entry_symbol,
         system,
-        ..
+        text_misses: _,
+        text_table,
+        linked,
     } = lowered;
     let entry_symbol = entry_symbol.expect("plan admitted the entry and every source lowered");
-    let slots = bodies.code_slots().map_err(Refusal::Program)?;
+    let linked_slots = linked.iter().flat_map(|module| &module.code_slots);
+    let slots = bodies
+        .code_slots(linked_slots.map(String::as_str))
+        .map_err(Refusal::Program)?;
     // `-m` names a module. A dotted name has a package, which starts first.
     let package = rows
         .iter()
@@ -1031,17 +1075,26 @@ fn program(lowered: Lowered, target: &Target<'_>) -> Result<BackendIrDocument, R
     let entries = application_entries::build(
         &entries,
         target.minor,
-        constants,
+        text_table,
         application_entries::EntrySlots::Complete,
         package,
     )
     .map_err(Refusal::Program)?;
     let mut program = CompilerBodies::admit(entries).map_err(Refusal::Program)?;
     program.append(bodies);
+    // The entry calls the body of `sys`. Only the registry names the others.
+    let called = linked
+        .iter()
+        .filter(|module| module.name == RuntimeRoot::Sys.name())
+        .map(|module| module.initializer.clone())
+        .collect();
+    program.append(CompilerBodies::admit(called).map_err(Refusal::Program)?);
     let registry = ApplicationRegistryPacker::pack(catalogue(rows))?;
-    program
+    let callables = program.take_callables();
+    let document = program
         .bind(Some(registry), slots)
-        .map_err(Refusal::Program)
+        .map_err(Refusal::Program)?;
+    Ok((document, callables))
 }
 
 /// One program, as the build names it.
@@ -1473,22 +1526,25 @@ fn prepare(
     report: &mut Report,
     resources: &mut BackendResources,
     runtime: Runtime<'_>,
-) -> io::Result<BackendIrDocument> {
+    library: Option<&Library>,
+) -> io::Result<(BackendIrDocument, AppCallableManifest)> {
     // Diagnose a lowering refusal before any associated runtime error.
     let bound = runtime.choose.is_none() && plan.refusals.is_empty();
     let entries = bound.then(|| runtime_entries(resources, report));
     let started = Instant::now();
-    let lowered = lower_modules(plan, target, &mut report.source_attempts, resources);
+    let attempts = &mut report.source_attempts;
+    let lowered = lower_modules(plan, target, attempts, resources, library);
     report.lower_us = micros(started.elapsed());
     report.ended(Stage::Lower, None);
     let mut lowered = lowered.map_err(|refusals| report.reject(refusals))?;
     report.text_misses = std::mem::take(&mut lowered.text_misses);
     let started = Instant::now();
     report.registry_rows = lowered.rows.len();
+    let linked = lowered.linked.clone();
     let program = program(lowered, target);
     report.program_us = micros(started.elapsed());
     report.ended(Stage::Program, None);
-    let document = program.map_err(|refusal| report.reject(vec![refusal]))?;
+    let (document, callables) = program.map_err(|refusal| report.reject(vec![refusal]))?;
     let started = Instant::now();
     report.functions = document.ir.functions.len();
     report.operations = document
@@ -1501,7 +1557,11 @@ fn prepare(
     report.open_us = micros(started.elapsed());
     report.ended(Stage::Open, None);
 
-    let reached = reached_entries(&document, resources);
+    let (_, mut requirements) = live_requirements(&document, &callables, &resources.environment);
+    for module in linked {
+        requirements.append(&module.callables);
+    }
+    let reached = &requirements.intrinsic_entries | &requirements.builtin_trampolines;
     let entries = match runtime.choose {
         None => entries.expect("only a clean plan produces a program"),
         Some(choose) => {
@@ -1531,7 +1591,8 @@ fn prepare(
     if !missing.is_empty() {
         return Err(report.reject(vec![Refusal::RuntimeMissing(missing)]));
     }
-    Ok(document)
+    let callables = admit_app_callable_requirements(requirements, &resources.environment);
+    Ok((document, callables))
 }
 
 fn runtime_entries(
@@ -1552,13 +1613,15 @@ fn runtime_entries(
     entries
 }
 
-/// The runtime entries that the bodies of the program name. Code generation
-/// starts from the same roots, so a body that it drops asks for nothing.
-/// `builtins` publishes only what the runtime has, so that is no request.
-fn reached_entries(
+/// The initializers that the registry names, and what the bodies that they
+/// reach ask of the runtime. Code generation starts from the same roots, so a
+/// body that it drops asks for nothing. `builtins` publishes only what the
+/// runtime has, so that is no request.
+fn live_requirements(
     document: &BackendIrDocument,
-    resources: &BackendResources,
-) -> BTreeSet<RuntimeFn> {
+    callables: &[FunctionCallableFacts],
+    environment: &BackendEnvironment,
+) -> (FunctionSet, AppCallableRequirements) {
     let functions = &document.ir.functions;
     let ids = molt_ir::function_table::function_ids_by_symbol(functions);
     let roots = document
@@ -1567,18 +1630,18 @@ fn reached_entries(
         .map(|registry| registry.initializer_roots(|symbol| ids.get(symbol).copied()))
         .unwrap_or_default();
     let mut requirements = AppCallableRequirements::default();
-    let live = molt_backend::passes::reachable_functions(&resources.environment, functions, &roots);
+    let live = molt_backend::passes::reachable_functions(environment, functions, &roots);
     for id in live.iter() {
-        FunctionCallableFacts::of(&functions[id.index()])
-            .contribute(&mut requirements, |name| ids.contains_key(name));
+        callables[id.index()].contribute(&mut requirements, |name| ids.contains_key(name));
+        visit_gpu_descriptor_body_symbols(&functions[id.index()], |symbol| {
+            requirements.compiled_body_symbols.insert(symbol.to_owned());
+        });
     }
-    let mut entries = requirements.intrinsic_entries;
-    entries.extend(requirements.builtin_trampolines);
-    entries
+    (roots, requirements)
 }
 
 fn publish(
-    document: BackendIrDocument,
+    (document, callables): (BackendIrDocument, AppCallableManifest),
     search: &dyn ImageSearch,
     output: &ImageDestination,
     report: &mut Report,
@@ -1611,6 +1674,7 @@ fn publish(
         let artifact = emit_backend_target(
             BackendTargetEmitRequest {
                 document,
+                callables: Some(callables),
                 output_path: Some(
                     file.to_str()
                         .ok_or_else(|| io::Error::other("invalid staging path"))?,
@@ -1654,12 +1718,14 @@ pub(in crate::backend_process) struct Attempt {
 
 /// Each image owns its source revision and all intermediate state. Nothing
 /// from this request can answer a provider lookup in the next one. `reads`
-/// takes what the search found, if this request gives an output.
+/// takes what the search found, if this request gives an output. The caller
+/// links the archive of `library` with the object.
 pub(in crate::backend_process) fn compile_request(
     request: Request,
     resources: &mut BackendResources,
     retained: Option<&LoadedBackendProduct>,
     runtime: Runtime<'_>,
+    library: Option<&Library>,
     reads: Option<&mut Reads>,
 ) -> io::Result<Attempt> {
     let invalid = |message: &str| io::Error::new(io::ErrorKind::InvalidInput, message.to_owned());
@@ -1846,12 +1912,12 @@ pub(in crate::backend_process) fn compile_request(
             report.warnings = compile_warnings(&inputs.sources, request.target_minor);
             report.plan_us = micros(started.elapsed());
             report.ended(Stage::Plan, None);
-            let document = prepare(inputs, &target, &mut report, resources, runtime);
+            let program = prepare(inputs, &target, &mut report, resources, runtime, library);
             drop(image);
-            Ok(document.and_then(|document| {
+            Ok(program.and_then(|program| {
                 let output = &request.output;
                 publish(
-                    document,
+                    program,
                     &*search,
                     output,
                     &mut report,
@@ -1907,6 +1973,7 @@ fn compile_image(
             least_profiles: &no_other_profile,
             choose: None,
         },
+        None,
         None,
     )
 }
@@ -2052,7 +2119,12 @@ mod tests {
                 is_package: false,
                 stdlib: false,
                 pinned_classes: &self.pinned_classes,
+                sha256: &[0; 32],
             })
+        }
+
+        fn pinned_names(&self) -> Vec<String> {
+            Vec::new()
         }
 
         fn unchanged(&self, _: Option<&mut Reads>) -> Result<(), String> {
@@ -2061,7 +2133,7 @@ mod tests {
     }
 
     /// Solve, plan and lower, as a build does.
-    fn lowered(app: &mut App, start: Start) -> Lowered {
+    fn lowered(app: &mut App, start: Start) -> Lowered<'static> {
         let mut sources = ExecutionSources {
             search: app,
             entry: "app",
@@ -2083,7 +2155,7 @@ mod tests {
             version_release: "final",
             version_serial: 0,
         };
-        lower_modules(plan, &target, &mut 0, &BackendResources::default())
+        lower_modules(plan, &target, &mut 0, &BackendResources::default(), None)
             .unwrap_or_else(|_| panic!("the program has a lowering"))
     }
 

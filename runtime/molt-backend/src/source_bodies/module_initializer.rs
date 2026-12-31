@@ -555,6 +555,8 @@ fn lower_initializer(
     emit.push(enter, None);
     emit.check(SOURCE_FAILURE);
 
+    emit.install_tuple_constants(input.module);
+
     // The runtime publishes the metadata of the registry row here.
     let publication_index = emit.ops.len();
     emit.emit_effect(OpKind::FrameLocalsSet, [globals.clone()], None);

@@ -308,6 +308,7 @@ impl SimpleBackend {
             final_program: None,
             module_context: None,
             defined_func_names: std::collections::BTreeSet::new(),
+            #[cfg(test)]
             deferred_defines: Vec::new(),
             #[cfg(feature = "llvm")]
             llvm_target: crate::CodegenTarget::Host,
