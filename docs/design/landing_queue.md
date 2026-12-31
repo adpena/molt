@@ -311,8 +311,12 @@ gates do not need.
 **Gates that share a batch (2026-12-30, HF-1094).** Heavy batches run one after
 another, and each held gates of one demand only. A comparison is bound by
 memory: at 14 GiB per job it leaves CPUs idle. The light pytest gates can use
-them. So in a run that collects its failures, a changed-program comparison
-shares its batch with every pytest gate that meets three conditions:
+them. So a changed-program comparison can share its batch with pytest gates.
+Two facts of the run must hold. The host's definition states the CPUs of one
+batch for this work (below), and the run collects its failures. A Mac try and a
+host without that statement keep the old batches: a shared batch asks for an
+exact width, and there it would ask for the whole host. Every pytest gate that
+meets three conditions can join:
 
 1. *It states its demand.* It declares its worker memory
    (`--molt-worker-memory-gb`).
@@ -323,8 +327,9 @@ shares its batch with every pytest gate that meets three conditions:
    memory at all the CPUs of the batch than comparison jobs would need on the
    CPUs that the comparison leaves. The jobs' memory plus the sessions' memory
    at full width leaves one Cargo tree (8 GiB) of the host free, as a
-   post-submit does. The place of the try (`widest_batch`) still covers the
-   batch.
+   post-submit does. The place of the try (`widest_batch`) states the most
+   CPUs and the most memory that one batch gets on that host. It counts the
+   shared batch, which both sides form with one function (`shared_batch`).
 
 The third condition picks the partner. **A pytest session keeps its launch
 width for life:** xdist takes its worker count at the start, and nothing adds a
@@ -334,8 +339,37 @@ and its low memory per worker marks it as light. With 7 CPUs on `molt-linux`
 the comparison runs 3 jobs (42 GiB), and gates of up to 2.5 GiB per worker join
 (17.5 GiB, less than 4 jobs or 56 GiB). The native bootstrap file (8 GiB per worker, 56 GiB) and the gates
 of 18 GiB per worker do not. The bootstrap file then runs alone on all 7 CPUs.
-The proxy is not exact, because no gate states its time. A long gate with a small worker would join too, and it
-would start narrow if the comparison still runs.
+The memory test is a proxy: a long gate with a small worker joins too, and it
+starts narrow if the comparison still runs.
+
+*The light gates must be worth the CPUs that the comparison loses.* The
+comparison also keeps its width for life. One light gate of 3 s would hold 93
+programs at 3 jobs: about 599 s, against 384 s alone at 5 jobs. So the join
+needs the recorded work of both sides. `W` is the work of the comparison in
+job-seconds, and `L` is the work of the joined gates in CPU-seconds. The batch
+has `N` CPUs. The comparison gets `j` jobs in the batch and `a` jobs alone (the
+CPUs of the batch, or fewer where the host's memory holds fewer jobs).
+
+- One after another: `W/a + L/N`.
+- Together, if the light gates end first: `W/j`.
+- Together, if the comparison ends first: `(W + L)/N`. This is never more than
+  the time one after another, because `a` is at most `N`.
+
+So the gates join if `W/j < W/a + L/N`. The rule counts all of `W` as work that
+more jobs make faster. The shared stdlib build is not, so the rule asks for a
+little too much light work, never for too little. For 93 programs at 17.4 s, 3
+jobs, 5 jobs alone and 7 CPUs, `L` must be above 1,510 CPU-seconds. Landing 212
+had 2,563.
+
+The records are the receipts of the newest 50 runs with more than one heavy
+batch on that host (`recorded_gate_work`). A pytest gate's work is its newest
+passing `child_cpu_seconds`. A comparison names other programs each time, so its
+work is the newest passing comparison's job-seconds for one program, times its
+programs. **No record, no join**, for a gate and for the comparison. Two effects
+follow. A new test file runs alone once. And the newest passing comparison of
+2026-12-30 took 39.6 s for each program, before library objects had a key. At
+that rate landing 212 would need 3,433 CPU-seconds and would not join. The first
+comparison that passes at the new speed corrects the record.
 
 A model from the receipts of 2026-12-30 compares the partners. Its inputs are
 the 32 light gates of landing 212 (2,563 CPU-seconds), 93 programs at 17.4 s
@@ -356,7 +390,31 @@ lever, and it is not built.
 `molt-gate` has 24 GiB. A shared batch does not fit there, so nothing changes.
 
 The batch asks for its exact size, so it waits for its full width and never
-starts narrower. The comparison starts first. While it runs, its CPUs are
+starts narrower. **The wait has a cost.** On `molt-linux` the batch needs 7 CPUs
+and 59.5 GiB. A base comparison of the same try takes up to 5 CPUs and 70 GiB,
+and a second try takes as much as the first. The batch waits for each of them,
+and the strict queue of a `guard` host holds later work behind it. The join
+saves about 272 s in the model below, so it loses when the batch waits longer
+than that and the serial order would not have waited. The base arm of landing
+212 took 514.5 s. A base arm now replays only the open tests: in landing 213 it
+took 0.8 s for 6 gates. A base comparison of 18 programs is 680 job-seconds, or
+136 s at 5 jobs. Both are below 272 s. The worst case on paper is 330 s, a
+loss of about 58 s. So the batch waits, and there is no fallback to the serial
+order: a comparison that starts beside the base arm gets few CPUs for its life.
+The receipts of the first landings must show this wait.
+
+*A landing on a green main gains nothing from the join.* That run stops at its
+first failure. In a shared batch the failure would cancel its peers, so it keeps
+the serial order, cheapest gates first. The 7 CPUs of one batch do apply there:
+346 s less in the model (3,010 s to 2,664 s).
+
+*Disk.* Each writer of a farm run has its own target, so the slot reserves the
+growth of all gates that can write at once: the comparison and as many pytest
+sessions as the plan runs together (`FarmDemand`). It was the largest single
+growth. With no records that is 4.05 GB instead of 1.35 GB. The floor is the
+same.
+
+The comparison starts first. While it runs, its CPUs are
 reserved, and the sessions share the rest. When it ends, later sessions get its
 CPUs. Each compiler of the comparison sizes itself to its part:
 `MOLT_HOST_SHARED_JOBS` is the shares of the batch times the jobs of the
@@ -377,6 +435,11 @@ A pytest gate with shared Cargo access waits for the shared builds ordered
 before it. A comparison is no longer such a build. It makes no product that a
 test declares as its input. The backend prebuild keeps its own edge. The old
 edge dates from the time when all gates wrote one Cargo target (`d3cf8e3133`).
+That is still so outside the farm's run workspace. There a second build can
+replace a file between the first one's exit and its read (HF-1051), so the edge
+stays. The rule reads the target of each gate (`shared_cargo_target`): a session
+waits for a comparison when both write one target. Two sessions that share one
+target still overlap there, as before.
 
 *The CPUs of one batch are a fact of the host* (owner, 2026-12-30: 7 of the 12
 farm CPUs for one batch of a landing try). `batch_cpus` in
