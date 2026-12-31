@@ -300,8 +300,27 @@ enum Stage {
 enum BuildRefusal {
     Unwired(Source),
     MissingRoot(PathBuf),
-    /// A `.pth` file that is not UTF-8, or the archive that one names.
+    /// The host does not let this build read the path.
+    Unreadable {
+        path: PathBuf,
+        error: String,
+    },
+    /// The stages after this one name each path as text, and this is none.
+    NotText(PathBuf),
+    /// A file of an environment that is not UTF-8, or the archive that a
+    /// `.pth` file names.
     PathEntry(PathBuf),
+    /// No file of this build can be at the path that the request names.
+    Output {
+        path: PathBuf,
+        error: String,
+    },
+    /// The receipt has the runtime of one profile, and the build asks for
+    /// another.
+    Profile {
+        requested: StdlibProfile,
+        receipt: StdlibProfile,
+    },
     /// Neither the request nor the project's config names an entry.
     NoEntry,
     /// The toolchain has no Python of the version that the request names.
@@ -320,16 +339,67 @@ enum BuildRefusal {
 enum Source {
     /// An environment that also sees the packages of its base interpreter.
     SystemSitePackages,
+    /// CPython runs the `__main__.py` of a directory.
+    EntryDirectory,
+}
+
+/// What a build took from the request's files, and each cause that stops it.
+/// A reader here records the read and names what is wrong with it, so a stage
+/// goes on to its next input.
+#[derive(Default)]
+struct Inputs {
+    reads: Reads,
+    refusals: Vec<BuildRefusal>,
+}
+
+impl Inputs {
+    fn unread<T>(&mut self, path: &Path, result: io::Result<T>) -> Option<T> {
+        result
+            .map_err(|error| {
+                self.refusals.push(BuildRefusal::Unreadable {
+                    path: path.to_owned(),
+                    error: error.to_string(),
+                });
+            })
+            .ok()
+    }
+
+    fn look(&mut self, path: &Path) -> Option<PathBuf> {
+        let found = self.reads.look(path);
+        self.unread(path, found).flatten()
+    }
+
+    fn read(&mut self, path: &Path) -> Option<Vec<u8>> {
+        let content = self.reads.read(path);
+        self.unread(path, content).flatten()
+    }
+
+    fn names(&mut self, directory: &Path) -> Vec<std::ffi::OsString> {
+        let names = self.reads.names(directory);
+        self.unread(directory, names).unwrap_or_default()
+    }
+
+    /// The physical path of an input that the request or its project names.
+    fn existing(&mut self, path: &Path) -> Option<PathBuf> {
+        let found = self.reads.look(path);
+        let found = self.unread(path, found)?;
+        if found.is_none() {
+            self.refusals
+                .push(BuildRefusal::MissingRoot(path.to_owned()));
+        }
+        found
+    }
+
+    fn text(&mut self, path: &Path) -> Option<String> {
+        let text = path.to_str().map(str::to_owned);
+        if text.is_none() {
+            self.refusals.push(BuildRefusal::NotText(path.to_owned()));
+        }
+        text
+    }
 }
 
 impl BuildReply {
-    fn refused(refusals: Vec<BuildRefusal>) -> Self {
-        Self::Refused {
-            refusals,
-            image: None,
-        }
-    }
-
     fn failed(stage: Stage, error: impl ToString) -> Self {
         Self::Failed {
             stage,
@@ -393,24 +463,32 @@ fn build(
     let toolchain = Toolchain::read(&request.toolchain)
         .map_err(|error| BuildReply::failed(Stage::Toolchain, error))?;
     *stage = Stage::Sources;
-    let mut refusals = Vec::new();
-    let mut reads = Reads::default();
-    let settings = config::Settings::read(request, &toolchain.pythons, &mut reads, &mut refusals)
-        .map_err(|error| BuildReply::failed(Stage::Sources, error))?;
-    let Some(python) = settings.python else {
-        return Err(BuildReply::refused(refusals));
-    };
-    let roots = sources::roots(request, &settings, python, &mut reads, &mut refusals)
-        .map_err(|error| BuildReply::failed(Stage::Sources, error))?;
-    let Some(roots) = roots.filter(|_| refusals.is_empty()) else {
-        return Err(BuildReply::refused(refusals));
+    let mut inputs = Inputs::default();
+    let settings = config::Settings::read(request, &toolchain.pythons, &mut inputs);
+    let roots = sources::roots(request, &settings, &mut inputs);
+    inputs
+        .refusals
+        .extend(toolchain.conflict(settings.stdlib_profile));
+    let rows = Staged::admit(request.output.rows.as_deref(), &mut inputs)?;
+    let program = Staged::admit(request.output.executable.as_deref(), &mut inputs)?;
+    let Inputs {
+        mut reads,
+        refusals,
+    } = inputs;
+    if !refusals.is_empty() {
+        return Err(BuildReply::Refused {
+            refusals,
+            image: None,
+        });
+    }
+    let (Some(python), Some(roots)) = (settings.python, roots) else {
+        let error = "an input is absent and no cause names it";
+        return Err(BuildReply::failed(Stage::Sources, error));
     };
     *stage = Stage::Toolchain;
     let provided = toolchain
         .bind(settings.stdlib_profile, resources)
         .map_err(|error| BuildReply::failed(Stage::Toolchain, error))?;
-    let rows = Staged::admit(request.output.rows.as_deref())?;
-    let program = Staged::admit(request.output.executable.as_deref())?;
     let output = ImageDestination {
         object: program.as_ref().map(Staged::object),
         rows: rows.as_ref().map(|rows| rows.file.clone()),
@@ -539,6 +617,14 @@ fn write_record(
 }
 
 impl Toolchain {
+    /// A receipt with a runtime serves only the profile of that runtime.
+    fn conflict(&self, profile: Option<StdlibProfile>) -> Option<BuildRefusal> {
+        let receipt = self.stdlib_profile;
+        let requested = profile.filter(|profile| *profile != receipt)?;
+        matches!(self.runtime, RuntimeStep::Product(_))
+            .then_some(BuildRefusal::Profile { requested, receipt })
+    }
+
     /// Bind the runtime that the build has before its image: that of
     /// `profile`, or of the receipt without a name. The result is the receipt
     /// of that profile, if this one does not have the runtime. The program
@@ -550,12 +636,7 @@ impl Toolchain {
     ) -> io::Result<Option<Self>> {
         let profile = profile.unwrap_or(self.stdlib_profile);
         let provided = match &self.runtime {
-            RuntimeStep::Product(_) if profile == self.stdlib_profile => None,
-            RuntimeStep::Product(_) => {
-                return Err(io::Error::other(
-                    "the toolchain receipt has another stdlib profile",
-                ));
-            }
+            RuntimeStep::Product(_) => None,
             RuntimeStep::Provide(_) if profile == StdlibProfile::Auto => return Ok(None),
             RuntimeStep::Provide(_) => Some(self.provide(profile)?),
         };
@@ -646,7 +727,10 @@ struct Staged<'a> {
 
 impl<'a> Staged<'a> {
     fn beside(output: &'a Path) -> io::Result<Self> {
-        let parent = output.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        let parent = output.parent().ok_or(io::ErrorKind::IsADirectory)?;
+        if output.is_dir() {
+            return Err(io::ErrorKind::IsADirectory.into());
+        }
         let directory = tempfile::tempdir_in(parent)?;
         Ok(Self {
             file: directory.path().join("output"),
@@ -655,11 +739,30 @@ impl<'a> Staged<'a> {
         })
     }
 
-    fn admit(output: Option<&'a Path>) -> Result<Option<Self>, BuildReply> {
-        output
-            .map(Self::beside)
-            .transpose()
-            .map_err(|error| BuildReply::failed(Stage::Image, error))
+    /// The caller chose the place, so a place that takes no file is its cause.
+    fn admit(output: Option<&'a Path>, inputs: &mut Inputs) -> Result<Option<Self>, BuildReply> {
+        use io::ErrorKind::{
+            IsADirectory, NotADirectory, NotFound, PermissionDenied, ReadOnlyFilesystem,
+        };
+        let Some(output) = output else {
+            return Ok(None);
+        };
+        match Self::beside(output) {
+            Ok(staged) => Ok(Some(staged)),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    IsADirectory | NotADirectory | NotFound | PermissionDenied | ReadOnlyFilesystem
+                ) =>
+            {
+                inputs.refusals.push(BuildRefusal::Output {
+                    path: output.to_owned(),
+                    error: error.to_string(),
+                });
+                Ok(None)
+            }
+            Err(error) => Err(BuildReply::failed(Stage::Sources, error)),
+        }
     }
 
     fn object(&self) -> PathBuf {

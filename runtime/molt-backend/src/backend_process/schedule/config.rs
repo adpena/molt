@@ -6,15 +6,13 @@
 //! told. So a build key in `molt.toml` is refused with its home.
 
 use std::cmp::Ordering;
-use std::io;
 use std::path::{Path, PathBuf};
 
-use molt_build_record::writer::Reads;
 use serde::de::value::{Error as NameError, StrDeserializer};
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
-use super::{BuildRefusal, BuildRequest, Entry, StdlibProfile, TargetPython};
+use super::{BuildRefusal, BuildRequest, Entry, Inputs, StdlibProfile, TargetPython};
 
 /// The request and its project's config as one.
 pub(super) struct Settings<'a> {
@@ -74,17 +72,15 @@ struct Build {
 /// One file while it is read, with the causes that it gives.
 struct Reader<'a> {
     file: PathBuf,
-    reads: &'a mut Reads,
-    refusals: &'a mut Vec<BuildRefusal>,
+    inputs: &'a mut Inputs,
 }
 
 impl<'a> Settings<'a> {
     pub(super) fn read(
         request: &BuildRequest,
         pythons: &'a [TargetPython],
-        reads: &mut Reads,
-        refusals: &mut Vec<BuildRefusal>,
-    ) -> io::Result<Self> {
+        inputs: &mut Inputs,
+    ) -> Self {
         let named = |name: &String| pythons.iter().find(|python| python.is_named(name));
         let mut settings = Self {
             python: match &request.python_version {
@@ -96,22 +92,20 @@ impl<'a> Settings<'a> {
             stdlib_profile: request.stdlib_profile,
         };
         if let (Some(name), None) = (&request.python_version, settings.python) {
-            refusals.push(BuildRefusal::Python(name.clone()));
+            inputs.refusals.push(BuildRefusal::Python(name.clone()));
         }
         if let Some(project) = &request.project_root {
             let project = request.cwd.join(project);
             Reader {
                 file: project.join("molt.toml"),
-                reads: &mut *reads,
-                refusals: &mut *refusals,
+                inputs: &mut *inputs,
             }
-            .refuse_moved()?;
+            .refuse_moved();
             let mut reader = Reader {
                 file: project.join("pyproject.toml"),
-                reads: &mut *reads,
-                refusals: &mut *refusals,
+                inputs: &mut *inputs,
             };
-            let table = reader.table()?.unwrap_or_default();
+            let table = reader.table().unwrap_or_default();
             let build = reader
                 .section(&table, "tool")
                 .and_then(|tool| reader.section(tool, "molt"))
@@ -152,41 +146,43 @@ impl<'a> Settings<'a> {
         if let Some(python) = settings.python
             && python.upstream.is_none()
         {
-            refusals.push(BuildRefusal::PythonSources(python.version()));
+            (inputs.refusals).push(BuildRefusal::PythonSources(python.version()));
         }
         if settings.entry.is_none() {
-            refusals.push(BuildRefusal::NoEntry);
+            inputs.refusals.push(BuildRefusal::NoEntry);
         }
-        Ok(settings)
+        settings
     }
 }
 
 impl Reader<'_> {
     fn refuse(&mut self, key: &str, cause: ConfigCause) {
-        self.refusals.push(BuildRefusal::Config(ConfigRefusal {
-            file: self.file.clone(),
-            key: Some(key.to_owned()),
-            cause,
-        }));
+        self.inputs
+            .refusals
+            .push(BuildRefusal::Config(ConfigRefusal {
+                file: self.file.clone(),
+                key: Some(key.to_owned()),
+                cause,
+            }));
     }
 
-    fn table(&mut self) -> io::Result<Option<Table>> {
-        let Some(content) = self.reads.read(&self.file)? else {
-            return Ok(None);
-        };
+    fn table(&mut self) -> Option<Table> {
+        let content = self.inputs.read(&self.file)?;
         let error = match String::from_utf8(content) {
             Ok(text) => match text.parse() {
-                Ok(table) => return Ok(Some(table)),
+                Ok(table) => return Some(table),
                 Err(error) => error.to_string(),
             },
             Err(error) => error.to_string(),
         };
-        self.refusals.push(BuildRefusal::Config(ConfigRefusal {
-            file: self.file.clone(),
-            key: None,
-            cause: ConfigCause::Syntax(error),
-        }));
-        Ok(None)
+        self.inputs
+            .refusals
+            .push(BuildRefusal::Config(ConfigRefusal {
+                file: self.file.clone(),
+                key: None,
+                cause: ConfigCause::Syntax(error),
+            }));
+        None
     }
 
     fn section<'t>(&mut self, table: &'t Table, name: &str) -> Option<&'t Table> {
@@ -212,9 +208,9 @@ impl Reader<'_> {
 
     /// `molt.toml` had the build keys in `[build]`, in `[tool.molt.build]`, or
     /// in no table.
-    fn refuse_moved(&mut self) -> io::Result<()> {
-        let Some(root) = self.table()? else {
-            return Ok(());
+    fn refuse_moved(&mut self) {
+        let Some(root) = self.table() else {
+            return;
         };
         let nested = |path: &[&str]| {
             path.iter()
@@ -225,7 +221,6 @@ impl Reader<'_> {
         for name in keys.chain(unassigned(&root)) {
             self.refuse(name, ConfigCause::Moved(HOME));
         }
-        Ok(())
     }
 
     fn setting(&mut self, build: &mut Build, project: &Path, name: &str, value: &Value) {
