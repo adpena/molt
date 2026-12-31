@@ -11164,6 +11164,55 @@ def test_executor_runs_ready_pytest_beside_cargo_gates_at_their_declared_demand(
     assert allocations[tests.id].memory_bytes == 4 * gib
 
 
+def test_executor_gives_a_finished_gates_cpus_to_the_next_session(
+    tmp_path: Path,
+) -> None:
+    other = _synthetic_executor_command("synthetic.comparison")
+    sessions = [
+        replace(command, data={**command.data, "pytest": ["t.py"]})
+        for command in (
+            _synthetic_executor_command("synthetic.beside", resource_class="py"),
+            _synthetic_executor_command("synthetic.after", resource_class="py"),
+        )
+    ]
+    plan = _synthetic_executor_plan(
+        (other, *sessions), limits={"resource-a": 1, "py": 1}, max_workers=3
+    )
+    together = threading.Barrier(2)
+    ended = threading.Event()
+    widths: dict[str, int | None] = {}
+
+    def run(
+        _plan: proof_plan.ProofPlan,
+        command: proof_receipts.ReceiptCommand,
+        _event: threading.Event | None,
+        allocation: proof_executor.CommandAllocation,
+    ) -> dict[str, object]:
+        widths[command.id] = allocation.pytest_cpus
+        if command.id != sessions[1].id:
+            together.wait(timeout=10)
+        if command.id == other.id:
+            ended.set()
+        elif command.id == sessions[0].id:
+            # The scheduler must see the comparison end first.
+            assert ended.wait(timeout=10)
+            time.sleep(0.2)
+        return _successful_synthetic_record(command)
+
+    assert (
+        _execute_synthetic_policy_commands(
+            plan,
+            (other, *sessions),
+            tmp_path / "receipt.json",
+            run,
+            granted_cpus=7,
+            _command_cpus=lambda _command: 3,
+        )
+        == 0
+    )
+    assert widths == {other.id: None, sessions[0].id: 4, sessions[1].id: 7}
+
+
 def test_executor_grants_a_pytest_command_its_demand_or_waits_for_it(
     tmp_path: Path,
 ) -> None:

@@ -308,6 +308,176 @@ The host reserve and live free-memory check still apply. Release the grant
 at each batch boundary so a waiting build can acquire capacity that later
 gates do not need.
 
+**Gates that share a batch (2026-12-30, HF-1094).** Two things change for a
+landing's try. One batch may take 7 of the 12 CPUs of `molt-linux`: 346 s less
+in the model below. And light pytest gates can run beside a comparison. **The
+second is correct but seldom happens today**, because few gates have a record of
+their work (HF-1603, below). Count on the first only.
+
+Heavy batches run one after another, and each held gates of one demand only. A
+comparison is bound by memory: at 14 GiB per job it leaves CPUs idle. The light
+pytest gates can use
+them. So a changed-program comparison can share its batch with pytest gates.
+Two facts of the run must hold. The host's definition states the CPUs of one
+batch for this work (below), and the run collects its failures. A Mac try and a
+host without that statement keep the old batches: a shared batch asks for an
+exact width, and there it would ask for the whole host. Every pytest gate that
+meets three conditions can join:
+
+1. *It states its demand.* It declares its worker memory
+   (`--molt-worker-memory-gb`).
+2. *It has no dependency.* It belongs to no ordered rule, and it is no exact
+   replay.
+3. *It is light, and it fits at full width.* The comparison takes half of the
+   batch's CPUs, or fewer if it has fewer programs. A light gate needs less
+   memory at all the CPUs of the batch than comparison jobs would need on the
+   CPUs that the comparison leaves. The jobs' memory plus the sessions' memory
+   at full width leaves one Cargo tree (8 GiB) of the host free, as a
+   post-submit does. The place of the try (`widest_batch`) states the most
+   CPUs and the most memory that one batch gets on that host. It counts the
+   shared batch, which both sides form with one function (`shared_batch`).
+
+The third condition picks the partner. **A pytest session keeps its launch
+width for life:** xdist takes its worker count at the start, and nothing adds a
+worker later. A long session that starts beside a comparison stays narrow after
+the comparison ends. So a session joins only where it could have all the CPUs,
+and its low memory per worker marks it as light. With 7 CPUs on `molt-linux`
+the comparison runs 3 jobs (42 GiB), and gates of up to 2.5 GiB per worker join
+(17.5 GiB, less than 4 jobs or 56 GiB). The native bootstrap file (8 GiB per worker, 56 GiB) and the gates
+of 18 GiB per worker do not. The bootstrap file then runs alone on all 7 CPUs.
+The memory test is a proxy: a long gate with a small worker joins too, and it
+starts narrow if the comparison still runs.
+
+*The light gates must be worth the CPUs that the comparison loses.* The
+comparison also keeps its width for life. One light gate of 3 s would hold 93
+programs at 3 jobs: about 599 s, against 384 s alone at 5 jobs. So the join
+needs the recorded work of both sides. `W` is the work of the comparison in
+job-seconds, and `L` is the work of the joined gates in CPU-seconds. The batch
+has `N` CPUs. The comparison gets `j` jobs in the batch and `a` jobs alone (the
+CPUs of the batch, or fewer where the host's memory holds fewer jobs).
+
+- One after another: `W/a + L/N`.
+- Together, if the light gates end first: `W/j`.
+- Together, if the comparison ends first: `(W + L)/N`. This is never more than
+  the time one after another, because `a` is at most `N`.
+
+So the gates join if `W/j < W/a + L/N`. The rule counts all of `W` as work that
+more jobs make faster. The shared stdlib build is not, so the rule asks for a
+little too much light work, never for too little. For 93 programs at 17.4 s, 3
+jobs, 5 jobs alone and 7 CPUs, `L` must be above 1,510 CPU-seconds. Landing 212
+had 2,563.
+
+The records are the receipts of the newest 50 runs with more than one heavy
+batch on that host (`recorded_gate_work`). A pytest gate's work is its newest
+passing `child_cpu_seconds`. A comparison names other programs each time, so its
+work is the newest passing comparison's job-seconds for one program, times its
+programs. A receipt states how many programs a comparison ran, without the
+skipped ones (`compared_programs`). Only a comparison has that field, so no
+other differential command can give the cost.
+**No record, no join**, for a gate and for the comparison. So nothing joins
+before the first comparison that passes with this change.
+
+After that, a join stays rare. The record's key is the exact command, and test
+selection changes the command from landing to landing. A review of 2026-12-30
+counted the light work that has a record in seven candidate runs:
+
+| Run | Light gates known | CPU-seconds known |
+| --- | --- | --- |
+| `57a6985ba1` | 3 of 17 | 59 of 522 |
+| `01b88db8da` | 11 of 19 | 202 of 552 |
+| `8b2961377e` | 1 of 14 | 51 of 838 |
+| `8d51f0f7b6` (has a comparison) | 4 of 28 | 87 of 3,626 |
+| `aa685bf314` (has a comparison) | 26 of 28 | 3,778 of 3,952 |
+| `b78e8bb03a` | 8 of 31 | 310 of 2,545 |
+| `8fcdb46c3e` (landing 212) | 22 of 32 | 1,187 of 2,563 |
+
+Landing 212 would not join: 1,187 is below 1,510. Mainly a run that repeats an
+earlier selection joins. HF-1603 owns the repair: one reader of the history,
+keyed on the identity of a gate.
+
+A model from the receipts of 2026-12-30 compares the partners. Its inputs are
+the 32 light gates of landing 212 (2,563 CPU-seconds), 93 programs at 17.4 s
+each with 60 s for the shared stdlib, and the bootstrap file at 12,000
+worker-seconds. It is no measured landing. The third row assumes that all the
+light gates join, and today's records do not allow that.
+
+| Plan, 7 CPUs | Seconds |
+| --- | --- |
+| One after another | 2,664 (3,010 with 6 CPUs) |
+| Comparison (1 job) beside the bootstrap file (6 workers) | 2,485 |
+| Comparison (3 jobs) beside the light gates, then the bootstrap file | 2,392 |
+| All work divided by 7 CPUs | 2,320 |
+
+A session that can add workers while it runs would change the answer. The
+bootstrap file could then start beside anything and widen. That is the next
+lever, and it is not built.
+
+`molt-gate` has 24 GiB. A shared batch does not fit there, so nothing changes.
+
+The batch asks for its exact size, and **it never waits for it**. A lease keeps
+its width for life, so a narrow start is no choice, and a wait can cost more
+than the join saves (272 s in the model). Behind the base arm the wait on paper
+is up to 330 s. Behind the bootstrap file of a second try it is about 1,700 s
+(12,000 worker-seconds on 7 CPUs). So the admission decides at the batch's turn.
+If the full width is free, the batch starts. If its first attempt gets no lease,
+the joined gates run in the serial order, which can start narrower. That attempt
+fails in three cases: too little of the host is free, another job is ahead in the
+queue, or another process holds the class lock for that instant. The third can
+give up a join on a free host. The answer comes from the admission itself. No
+other job can take the host between a check and the lease, and there is no timer.
+The try queues for its first serial batch before it leaves the queue, and it
+keeps its arrival time. The serial batches have the old widths but are not
+exactly the old batches: gates that did not join have already run apart. So a
+refused join can cost one more batch.
+
+*A landing on a green main gains nothing from the join.* That run stops at its
+first failure. In a shared batch the failure would cancel its peers, so it keeps
+the serial order, cheapest gates first. The 7 CPUs of one batch do apply there:
+346 s less in the model (3,010 s to 2,664 s).
+
+*Disk.* Each writer of a farm run has its own target, so the slot reserves for
+all gates that can write at once: the comparison and as many pytest sessions as
+the plan runs together (`FarmDemand`). It was the largest single growth. With no
+records that is 4.05 GB instead of 1.35 GB. The sum is a bound, not a sum of
+per-gate facts: each record is the change of the whole slot, so it can count a
+peer twice. It also applies where nothing joins, because the reservation comes
+before the batches. The floor is the same. So a try on a nearly full host can
+now reclaim space first, and it is refused if that does not free enough.
+
+The comparison starts first. While it runs, its CPUs are
+reserved, and the sessions share the rest. When it ends, later sessions get its
+CPUs. Each compiler of the comparison sizes itself to its part:
+`MOLT_HOST_SHARED_JOBS` is the shares of the batch times the jobs of the
+harness. The pytest sessions do not get the variable. Their worker count already
+is their part, and a test that reads the CPU count of the host must read the
+real one. The second run of a mismatch is still at one job of its gate, but
+sessions can run beside it.
+
+Only one comparison shares a batch: a second one would take CPUs from the
+sessions while it runs. These gates stay alone:
+
+- A pytest gate that declares no worker memory. The split WASM bootstrap test is
+  one. It used 8.3 CPUs, and its 900 s bound has about 9 % left.
+- A Cargo gate. It declares one envelope for its tree, not a demand per worker.
+- The backend prebuild, and every gate of a run that stops at its first failure.
+
+A pytest gate with shared Cargo access waits for the shared builds ordered
+before it. A comparison is no longer such a build. It makes no product that a
+test declares as its input. The backend prebuild keeps its own edge. The old
+edge dates from the time when all gates wrote one Cargo target (`d3cf8e3133`).
+That is still so outside the farm's run workspace. There a second build can
+replace a file between the first one's exit and its read (HF-1051), so the edge
+stays. The rule reads the target of each gate (`shared_cargo_target`): a session
+waits for a comparison when both write one target. Two sessions that share one
+target still overlap there, as before.
+
+*The CPUs of one batch are a fact of the host* (owner, 2026-12-30: 7 of the 12
+farm CPUs for one batch of a landing try). `batch_cpus` in
+[the inventory](../../tools/cross_hosts.toml) states them for `molt-linux`. A
+host that states none keeps half (`farm_worker_limit`), and so does work that is
+not a landing try. The run's record carries the value beside the host's
+snapshot, so placement and the worker read one fact.
+
 **A gate that its class can never hold (2026-12-30, HF-1602).** A class is a
 fixed part of the host. A gate's least demand (its CPUs, and the larger of its
 declared share and its measured peak with margin) can be more than the whole

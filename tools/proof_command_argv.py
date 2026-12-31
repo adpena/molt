@@ -755,6 +755,13 @@ def pytest_run_selection(arguments: Sequence[str], *, root: Path) -> PytestRunSe
     return PytestRunSelection(tuple(selections), run.effective.filters_cases)
 
 
+def declares_worker_memory(argv: Sequence[str]) -> bool:
+    """Whether a pytest launch states its worker's memory itself."""
+    from tools.proof_plan import PYTEST_WORKER_MEMORY_OPTION as option
+
+    return any(word == option or word.startswith(f"{option}=") for word in argv)
+
+
 def pytest_allocation_request(
     argv: Sequence[str], *, root: Path
 ) -> tuple[tuple[str, ...], int, int | None]:

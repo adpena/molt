@@ -76,8 +76,9 @@ if TYPE_CHECKING:
 # v4: the record's host snapshot carries gate_purposes and lima_vm, not
 # default_gate. A controller reads only its own schema's records: another
 # version's host snapshot does not construct its Host. ``memory_enforcement``
-# stands beside the snapshot, so a version without it reads the record. A
-# record without it is from a controller that knows only the guard.
+# and ``batch_cpus`` stand beside the snapshot, so a version without them reads
+# the record. A record without them is from a controller that knows only the
+# guard and half of the CPUs.
 SCHEMA = "molt.trunk-run.v4"
 
 
@@ -1978,12 +1979,20 @@ class FarmDemand:
         return cls.from_gates(
             gates,
             [item.get("build_growth_bytes") if item else None for item in measurements],
+            # A record from before this fact asks for one session.
+            sessions=landing.get("sessions", 1),
         )
 
     @classmethod
     def from_gates(
-        cls, gates: Sequence[SelectedGate], sizes: Sequence[int | None] | None = None
+        cls,
+        gates: Sequence[SelectedGate],
+        sizes: Sequence[int | None] | None = None,
+        *,
+        sessions: int = 1,
     ) -> FarmDemand:
+        """``sizes`` are the recorded growths. ``sessions`` is how many pytest
+        sessions run at once."""
         from tools.proof_plan import CargoTargetAccess
         from tools.molt_dev_gates import gate_build_bytes
 
@@ -1991,17 +2000,20 @@ class FarmDemand:
             return cls(CargoTargetAccess.SHARED)
         if sizes is not None and len(gates) != len(sizes):
             raise ValueError("growth observations differ from gate selection")
-        # Each sample is a delta of the entire slot, including concurrent
-        # writers. Charge that filesystem once. Guard closure retires each
-        # private workspace, and nested writes still face live admission.
-        peak = max(
-            (
-                gate_build_bytes(sizes[i] if sizes is not None else None)
-                for i, gate in enumerate(gates)
-                if gate.cargo_target_access is not CargoTargetAccess.NONE
-            ),
-            default=0,
-        )
+        # Guard closure retires each private workspace, so only gates that run
+        # at once add up: a comparison and the pytest sessions beside it
+        # (``shared_batch``). A sample is a delta of the entire slot, so it can
+        # count a peer twice: the sum is a bound. Nested writes still face live
+        # admission.
+        growths = [
+            (gate, gate_build_bytes(sizes[i] if sizes is not None else None))
+            for i, gate in enumerate(gates)
+            if gate.cargo_target_access is not CargoTargetAccess.NONE
+        ]
+        pytest = sorted(size for gate, size in growths if gate.pytest)
+        compared = [size for gate, size in growths if gate.changed_differential]
+        together = max(compared, default=0) + sum(pytest[-sessions:])
+        peak = max([together, *(size for _gate, size in growths)])
         return cls(
             CargoTargetAccess.union([gate.cargo_target_access for gate in gates]),
             build_bytes=peak,
@@ -2151,6 +2163,7 @@ def start(
         created = datetime.now(UTC)
         snapshot = asdict(host)
         enforcement = snapshot.pop("memory_enforcement")
+        batch_cpus = snapshot.pop("batch_cpus")
         record = {
             "schema": SCHEMA,
             "commit": subject,
@@ -2158,6 +2171,7 @@ def start(
             "controller_commit": controller,
             "host": snapshot,
             "memory_enforcement": enforcement,
+            "batch_cpus": batch_cpus,
             "nonce": transport._nonce,
             "stage": transport.execution_dir,
             "checkout": checkout,
@@ -2455,6 +2469,7 @@ def record_host(record: dict):
     data["proof_cells"] = tuple(data["proof_cells"])
     data["gate_purposes"] = tuple(map(cross.FarmPurpose, data["gate_purposes"]))
     data["memory_enforcement"] = record_enforcement(record)
+    data["batch_cpus"] = record.get("batch_cpus")
     return cross.Host(**data)
 
 
