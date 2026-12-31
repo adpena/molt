@@ -17,6 +17,7 @@ use molt_discovery::closed_world::program_texts::{TextCaller, call_arguments};
 use molt_discovery::closed_world::transfer::SourceOrigin;
 use molt_discovery::facts::result::Results;
 use molt_discovery::{Node, NodeId, PythonString, SourceKey, TargetMinor, Tree};
+use molt_ir::addressed_program::CompilerBodies;
 use serde::Serialize;
 
 use super::{Lowered, Refusal, Row, Unit, isolated, lowering_sites, wire};
@@ -211,9 +212,8 @@ pub(super) fn install(
             &mut lowered.constants,
         );
     }
-    lowered
-        .bodies
-        .extend(bodies.into_iter().flat_map(|body| body.functions));
+    let functions = bodies.into_iter().flat_map(|body| body.functions).collect();
+    (lowered.bodies).append(CompilerBodies::admit(functions).map_err(Refusal::Program)?);
     Ok(())
 }
 

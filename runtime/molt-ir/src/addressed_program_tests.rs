@@ -39,6 +39,12 @@ fn document(functions: Vec<FunctionIR>) -> BackendIrDocument {
     }
 }
 
+/// The image route: admit the bodies alone, then bind them as one program.
+fn resolve_compiler_document(document: BackendIrDocument) -> Result<BackendIrDocument, String> {
+    CompilerBodies::admit(document.ir.functions)?
+        .bind(document.module_registry, document.code_slots)
+}
+
 fn three_functions() -> BackendIrDocument {
     document(vec![
         function("molt_main", vec![op(crate::OpKind::RetVoid)]),

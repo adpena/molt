@@ -93,6 +93,10 @@ impl ProgramUses {
         }
         facts
     }
+
+    pub(super) fn code_slots(&self) -> &[CodeSlotUse] {
+        &self.code_slots
+    }
 }
 
 impl FunctionAdmissionFacts {
