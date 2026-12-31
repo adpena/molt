@@ -4434,7 +4434,9 @@ def diff_test(
         # observations. Neither requires the program to produce stdout.
         if cp_ret == 1 and not cpython.build_failed:
             signature = compat_comparison.extract_exception_signature(cp_err)
-            observes_error = stderr_mode == "exception_signature" and signature
+            # The reference gate compares every stream exactly. The program's
+            # own declaration says that its uncaught error is the observation.
+            observes_error = meta.stderr_mode == "exception_signature" and signature
             if not observes_error and (not cp_out or stderr_mode == "ignore"):
                 record["raw_status"] = record["resolved_status"] = "uncalibrated"
                 record["reason_tag"] = "no_oracle"
