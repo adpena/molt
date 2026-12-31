@@ -279,6 +279,14 @@ impl OwnerSession {
         let mut undiagnosed = Vec::new();
         let base = self.filesystem.admitted.clone();
         let image = matches!(consumer, Consume::Image(_));
+        let toolchain = image.then(|| ToolchainPaths {
+            stdlib: root,
+            upstream: admission.upstream.as_ref().map(|held| held.lib.as_path()),
+            package: input
+                .sdk_search
+                .as_ref()
+                .map(|policy| &*policy.toolchain_package),
+        });
         let native = &admission.native;
         let revision = FilesystemRevisionRequest {
             operation: request.operation,
@@ -316,7 +324,7 @@ impl OwnerSession {
                     native_support::NativeBinding::Excluded => return Ok(None),
                 };
                 Ok(Some(SourceBinding {
-                    logical_filename: None,
+                    logical_filename: toolchain.as_ref().and_then(|paths| paths.logical(path)),
                     support_roots,
                     pinned,
                     analysis: SourceAnalysis {

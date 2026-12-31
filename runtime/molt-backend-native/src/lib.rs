@@ -75,16 +75,16 @@ pub use crate::ir::{
     BackendIrDocument, FunctionIR, ModuleRegistryIR, OpIR, PgoProfileIR, SimpleIR,
     validate_simple_ir,
 };
-#[cfg(feature = "jit")]
-pub use crate::native_backend::{
-    AssemblyError, JIT_FAILURE_STATUS, JitCompileError, JitEntryPoints, JitProgram,
-    JitSymbolLookup, probe_jit_execution,
-};
 #[cfg(feature = "native-backend")]
 pub use crate::native_backend::{
-    CompileOutput, EmitPhases, NativeBackendModuleContext, NativePreparedSource,
-    NativeProgramScope, NativeSourceFunction, NativeTerminalArchive, NativeTerminalObject,
-    PreparedJitApplication, SimpleBackend, TerminalObjectRow,
+    AssemblyError, BodyFault, CompileOutput, EmitPhases, JoinError, NativeBackendModuleContext,
+    NativePreparedSource, NativeProgramScope, NativeSourceFunction, NativeTerminalArchive,
+    NativeTerminalObject, PreparedJitApplication, SimpleBackend, TerminalObjectRow,
+};
+#[cfg(feature = "jit")]
+pub use crate::native_backend::{
+    JIT_FAILURE_STATUS, JitCompileError, JitEntryPoints, JitProgram, JitSymbolLookup,
+    probe_jit_execution,
 };
 pub use crate::passes::{
     apply_profile_order, compute_app_callable_manifest, compute_app_callable_manifest_checked,

@@ -16,12 +16,23 @@ pub(super) enum CodegenCause {
     },
     /// The file of the final program has no complete content.
     FinalProgram(String),
+    /// The generator made no code of one body.
+    Body { function: String, message: String },
 }
 
 /// Each cause of `error`. The match is closed, so a new cause of the code
 /// generator needs its wire form here.
 pub(super) fn causes(error: &NativeApplicationError) -> Vec<CodegenCause> {
-    vec![match error {
+    let cause = match error {
+        NativeApplicationError::Bodies(faults) => {
+            return faults
+                .iter()
+                .map(|fault| CodegenCause::Body {
+                    function: fault.function().to_owned(),
+                    message: fault.to_string(),
+                })
+                .collect();
+        }
         NativeApplicationError::FunctionReferences(error) => {
             CodegenCause::Reference(error.to_string())
         }
@@ -31,7 +42,8 @@ pub(super) fn causes(error: &NativeApplicationError) -> Vec<CodegenCause> {
             message: row.shape.to_string(),
         },
         NativeApplicationError::FinalProgram(error) => CodegenCause::FinalProgram(error.clone()),
-    }]
+    };
+    vec![cause]
 }
 
 /// One line for each cause.
@@ -44,6 +56,7 @@ pub(super) fn text(causes: &[CodegenCause]) -> String {
             message,
         } => format!("function `{function}` op#{operation}: {message}"),
         CodegenCause::FinalProgram(message) => format!("final program: {message}"),
+        CodegenCause::Body { message, .. } => message.clone(),
     };
     causes.iter().map(line).collect::<Vec<_>>().join("\n")
 }

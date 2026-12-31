@@ -20,20 +20,21 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use molt_build_record::report;
+use molt_build_record::schema_generated::StatToken;
 use molt_build_record::writer::{
     Found, Product, Reads, RecordName, Unrecorded, generation, path_text,
 };
-use molt_ir::backend_environment::BackendEnv;
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::content_digest::{CompilationCacheKey, bytes_to_lower_hex};
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_source_capture::SourceCapture;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::json;
 
+use super::input::ContentIdentity;
 use super::owner_scans::{
     ChosenRuntime, ImageDestination, ImageReport, ImageRequest, ImageRuntime, Library,
-    LibraryRequest, LibraryUse, Rows, StageEnd, compile_request, ended, panic_message,
-    write_library,
+    LibraryRequest, Rows, StageEnd, compile_request, ended, panic_message, write_library,
 };
 use super::protocol::schema_generated as wire;
 use super::{BackendResources, read_bounded_request_bytes, stdin_request_limit_bytes};
@@ -291,15 +292,19 @@ pub(super) type LeastProfiles = BTreeMap<RuntimeFn, StdlibProfile>;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Toolchain {
-    compiler: PathBuf,
     stdlib_profile: StdlibProfile,
     /// The default first, then from the newest.
     pythons: Vec<TargetPython>,
     sdk: Sdk,
+    /// The directory of the cache that has the compiled library of each Python.
+    /// None: a program compiles each module that it has.
+    library_store: Option<PathBuf>,
     identity: CompilerIdentity,
     #[serde(deserialize_with = "least_profiles")]
     least_profiles: LeastProfiles,
     runtime: RuntimeStep,
+    /// The compiler file when the step hashed it.
+    compiler_generation: Option<StatToken>,
     /// The record of the step that wrote this receipt. None: the step cannot
     /// have one.
     record: Option<RecordName>,
@@ -349,20 +354,18 @@ struct TargetPython {
     /// The pinned Lib of this release. None: it is not installed.
     upstream: Option<String>,
     search: wire::ProgramSdkSearch,
-    /// The facts of the compiled library of this release. None: a program
-    /// compiles each module that it has.
-    library: Option<PathBuf>,
 }
 
 /// What the receipt step asks of `--library`: the fields of its receipt that
-/// select a library body, and the directory of the cache for libraries.
+/// select a library.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LibraryStep {
     identity: CompilerIdentity,
+    compiler_generation: Option<StatToken>,
     python: TargetPython,
     sdk: Sdk,
-    store: PathBuf,
+    library_store: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -444,6 +447,29 @@ struct SelectedProfiles {
 struct CompilerIdentity {
     selected_profiles: SelectedProfiles,
     compiler: Observed<ExecutableContent>,
+}
+
+impl CompilerIdentity {
+    /// Refuse the identity of another compiler, or of an earlier one at the
+    /// same path. `hashed` is the file when the caller hashed it, so only a
+    /// file that changed is hashed again.
+    fn admit(&self, hashed: Option<&StatToken>) -> io::Result<()> {
+        let running = std::env::current_exe()?.canonicalize()?;
+        let named = Path::new(&self.compiler.path).canonicalize()?;
+        let unchanged = hashed.is_some() && generation(&running).as_ref() == hashed;
+        if named == running
+            && (unchanged
+                || ContentIdentity::of_file(&running)?.sha256 == self.compiler.identity.sha256)
+        {
+            return Ok(());
+        }
+        Err(io::Error::other(format!(
+            "the toolchain receipt is for another compiler than {}: {} with the SHA-256 {}",
+            running.display(),
+            self.compiler.path,
+            self.compiler.identity.sha256
+        )))
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -729,8 +755,9 @@ pub(crate) fn run_build(mut resources: BackendResources) -> i32 {
     reply.unwrap_or_else(|reply| reply).send(&notes)
 }
 
-/// Serve `--library`: compile the library of one Python, unless the cache has
-/// that of this request. The reply names each file that the step owns.
+/// Serve `--library`: make the library of one Python, unless the cache has it. A
+/// build makes one that it needs. The receipt step asks for that of the default
+/// Python, so the time of no program contains it.
 pub(crate) fn run_library(mut resources: BackendResources) -> io::Result<()> {
     let raw = read_bounded_request_bytes(
         &mut io::stdin().lock(),
@@ -739,13 +766,50 @@ pub(crate) fn run_library(mut resources: BackendResources) -> io::Result<()> {
     )?;
     let LibraryStep {
         identity,
+        compiler_generation,
         python,
         sdk,
-        store,
+        library_store,
     } = serde_json::from_slice(&raw)?;
+    identity.admit(compiler_generation.as_ref())?;
     let generator = identity.selected_profiles.backend.setting();
     resources.environment = Arc::new(resources.environment.with([generator]));
-    let filesystem = sources::Roots::library(&sdk).filesystem(&python, &sdk)?;
+    make_library(&identity, &python, &sdk, &library_store, &mut resources).map(drop)
+}
+
+/// The compiler and the target of a library. No path of this host is an input,
+/// so each checkout of one compiler has one library. The compiler has the digest
+/// of each pinned source, and the library takes the content of the SDK.
+fn library_origin(
+    identity: &CompilerIdentity,
+    python: &TargetPython,
+    sdk: &Sdk,
+) -> io::Result<[u8; 32]> {
+    let inputs = json!({
+        "backend": identity.selected_profiles.backend,
+        "target": identity.selected_profiles.target,
+        "release": [python.minor, python.micro, python.serial],
+        "level": python.release,
+        "sys_platform": python.sys_platform,
+        "search": python.search,
+        "alias": sdk.alias,
+    });
+    let mut origin = CompilationCacheKey::new(b"molt-library-origin-v1");
+    origin.field(b"compiler", identity.compiler.identity.sha256.as_bytes());
+    origin.field(b"inputs", &serde_json::to_vec(&inputs)?);
+    Ok(origin.finish_bytes())
+}
+
+/// Make the library of `python`, unless `store` has it. The environment of
+/// `resources` has the settings of its code.
+fn make_library(
+    identity: &CompilerIdentity,
+    python: &TargetPython,
+    sdk: &Sdk,
+    store: &Path,
+    resources: &mut BackendResources,
+) -> io::Result<Library> {
+    let filesystem = sources::Roots::library(sdk).filesystem(python, sdk)?;
     let request = LibraryRequest {
         revision: wire::ProgramRevisionRequest {
             operation: 1,
@@ -758,21 +822,33 @@ pub(crate) fn run_library(mut resources: BackendResources) -> io::Result<()> {
             application_entries: None,
             filesystem: Some(filesystem),
         },
-        inputs: &raw,
+        origin: library_origin(identity, python, sdk)?,
         compiler: &identity.compiler.identity.sha256,
         sdk: Path::new(&sdk.stdlib),
-        store: &store,
+        store,
         version_micro: python.micro,
         version_release: &python.release,
         version_serial: python.serial,
     };
-    let (facts, library) = write_library(request, &mut resources)?;
-    let reply = json!({
-        "facts": facts,
-        "archive": library.archive,
-        "final_tir": library.final_tir().path,
-    });
-    writeln!(io::stdout().lock(), "{reply}")
+    write_library(request, resources)
+}
+
+impl Toolchain {
+    /// The library of `python`. `unbound` has the settings of its code.
+    fn library(
+        &self,
+        python: &TargetPython,
+        unbound: Arc<BackendEnvironment>,
+        resources: &mut BackendResources,
+    ) -> io::Result<Option<Library>> {
+        let Some(store) = &self.library_store else {
+            return Ok(None);
+        };
+        let bound = std::mem::replace(&mut resources.environment, unbound);
+        let made = make_library(&self.identity, python, &self.sdk, store, resources);
+        resources.environment = bound;
+        made.map(Some)
+    }
 }
 
 /// The reply of a build that did not start. The result is the exit status.
@@ -825,7 +901,7 @@ fn build(
     // The code of a library has the settings of its own step, which has no
     // runtime. So these are the settings before this build binds one.
     let generator = toolchain.identity.selected_profiles.backend.setting();
-    let unbound = resources.environment.with([generator]);
+    let unbound = Arc::new(resources.environment.with([generator]));
     let provided = toolchain
         .bind(&settings, resources)
         .map_err(|error| match error {
@@ -836,12 +912,11 @@ fn build(
         })?;
     // The source form holds each body before TIR, and the library has none of
     // those. The final form is of the program that a build without rows makes.
-    let source_rows = matches!(request.output.rows, Some(Rows::Source(_)));
-    let library = python.library.as_ref().filter(|_| !source_rows);
-    let library = library.map(|facts| Library::read(facts)).transpose();
+    let library = match request.output.rows {
+        Some(Rows::Source(_)) => Ok(None),
+        _ => toolchain.library(python, unbound, resources),
+    };
     let library = library.map_err(|error| BuildReply::failed(Stage::Toolchain, error))?;
-    let other_settings = (library.as_ref()).is_some_and(|found| !found.has_settings(&unbound));
-    let library = library.filter(|_| !other_settings);
     ended(&mut progress, StageEnd::Toolchain, None);
     let output = ImageDestination {
         object: program.as_ref().map(Staged::object),
@@ -884,9 +959,6 @@ fn build(
         return Err(BuildReply::refused(vec![BuildRefusal::Capabilities(cause)]));
     }
     let mut image = image?;
-    if other_settings {
-        image.library = Some(LibraryUse::OtherSettings);
-    }
     let provided = provided.or(chosen);
     let product = provided
         .as_ref()
@@ -1066,12 +1138,8 @@ impl Toolchain {
         let receipt = receipt.canonicalize()?;
         let (capture, content) = SourceCapture::read(&receipt)?;
         let mut toolchain: Self = serde_json::from_slice(&content)?;
-        if toolchain.compiler.canonicalize()? != std::env::current_exe()?.canonicalize()? {
-            return Err(io::Error::other(format!(
-                "the toolchain receipt is for another compiler: {}",
-                toolchain.compiler.display()
-            )));
-        }
+        let hashed = toolchain.compiler_generation.as_ref();
+        toolchain.identity.admit(hashed)?;
         toolchain.receipt = receipt;
         toolchain.capture = Some(capture);
         Ok(toolchain)

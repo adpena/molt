@@ -837,7 +837,7 @@ impl SimpleBackend {
         }
         backend
             .define_bodies(definitions, table, linkage, &runtime, None, false)
-            .unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
+            .unwrap_or_else(|faults| panic!("{faults:?}"));
         emit_direct_object(backend)
     }
 }
@@ -1053,7 +1053,9 @@ fn finalize_through_tir(mut functions: Vec<FunctionIR>) -> NativeFinalFunctions 
             module_name: "native_module",
             non_inlinable: &non_inlinable,
             missing_tir_context: "native final function custody",
-            mode: crate::tir::pipeline_cache::TirOwnedModulePipelineMode::ModulePhase,
+            mode: crate::tir::pipeline_cache::TirOwnedModulePipelineMode::ModulePhase(
+                crate::tir::function::ModuleReach::Program,
+            ),
             linkage: Some(&molt_ir::linkage_abi::document_signatures(&functions)),
         },
     );

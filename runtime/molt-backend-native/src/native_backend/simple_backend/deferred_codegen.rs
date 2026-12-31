@@ -1,4 +1,7 @@
-use super::body_module::{BodyModule, CompiledBody};
+use super::body_module::{
+    BodyModule, CompiledBody, JoinError, SharedDefinitions, program_declarations,
+};
+use super::codegen_window::CodegenWindow;
 use super::machine_code_cache::MachineCodeCache;
 use super::*;
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
@@ -137,6 +140,40 @@ impl std::error::Error for AssemblyError {
     }
 }
 
+/// Why one body is not in the object.
+#[derive(Debug)]
+pub enum BodyFault {
+    /// The lowering gives each cause that it has.
+    Lowering {
+        function: String,
+        causes: Vec<String>,
+    },
+    Assembly(AssemblyError),
+    Join {
+        function: String,
+        cause: JoinError,
+    },
+}
+
+impl BodyFault {
+    pub fn function(&self) -> &str {
+        match self {
+            Self::Lowering { function, .. } | Self::Join { function, .. } => function,
+            Self::Assembly(error) => &error.name,
+        }
+    }
+}
+
+impl std::fmt::Display for BodyFault {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Lowering { causes, .. } => formatter.write_str(&causes.join("\n")),
+            Self::Assembly(error) => write!(formatter, "{error}"),
+            Self::Join { function, cause } => write!(formatter, "define `{function}`: {cause}"),
+        }
+    }
+}
+
 pub(super) fn assemble_definition(
     definition: DeferredDefine,
     isa: &dyn isa::TargetIsa,
@@ -201,7 +238,7 @@ fn compile_body(
     linkage: &BTreeMap<String, NativeFunctionLinkageAbi>,
     runtime: &molt_ir::runtime_callable_symbols::RuntimeFnSet,
     cache: Option<&MachineCodeCache>,
-) -> Result<CompiledBody, Vec<String>> {
+) -> Result<CompiledBody, BodyFault> {
     let mut module = BodyModule::new(isa, program);
     let func_id = module
         .program_function(id)
@@ -215,7 +252,11 @@ fn compile_body(
         table,
         linkage,
         runtime,
-    )?;
+    )
+    .map_err(|causes| BodyFault::Lowering {
+        function: definition.tir.name.clone(),
+        causes,
+    })?;
     let name = definition.tir.name.clone();
     record_compiled_function(environment, &name, &func);
     let define = DeferredDefine {
@@ -223,19 +264,21 @@ fn compile_body(
         func,
         name,
     };
-    let compiled = assemble_definition(define, isa, cache).unwrap_or_else(|error| {
+    let compiled = assemble_definition(define, isa, cache).map_err(|error| {
         let _ = environment
             .debug_artifacts()
             .append("native/cranelift_errors.txt", format!("{error}\n"));
-        panic!("{error}");
-    });
+        BodyFault::Assembly(error)
+    })?;
     Ok(module.finish(compiled))
 }
 
 #[cfg(feature = "native-backend")]
 impl SimpleBackend {
-    /// Compile every body on the request's pool, then join them to the object
-    /// in row order. Any failure stops the build: no object has a placeholder.
+    /// Compile the bodies on the request's pool, and join them to the object in
+    /// row order as they become ready. The calling thread is the writer, so it
+    /// is not a thread of that pool. The result has the fault of each body that
+    /// has one, and then there is no object.
     pub(in crate::native_backend::simple_backend) fn define_bodies(
         &mut self,
         bodies: Vec<(cranelift_module::FuncId, NativeFinalFunction)>,
@@ -244,62 +287,96 @@ impl SimpleBackend {
         runtime: &molt_ir::runtime_callable_symbols::RuntimeFnSet,
         cache: Option<&MachineCodeCache>,
         timing: bool,
-    ) -> Result<(), Vec<String>> {
-        use rayon::prelude::*;
+    ) -> Result<(), Vec<BodyFault>> {
+        use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+        use std::time::{Duration, Instant};
 
         // Every body sees the same declarations, the frame sizes included.
         for (_, definition) in &bodies {
             Self::emit_walker_metadata(&mut self.module, &definition.tir);
         }
-        let start = std::time::Instant::now();
-        let compiled: Vec<_> = {
-            let environment = self.environment.as_ref();
-            let isa = self.module.isa();
-            let program = self.module.declarations();
-            self.compile_threads.request_pool(environment).install(|| {
-                bodies
-                    .into_par_iter()
-                    .map(|(id, definition)| {
-                        let start = std::time::Instant::now();
-                        compile_body(
-                            environment,
-                            isa,
-                            program,
-                            id,
-                            &definition,
-                            table,
-                            linkage,
-                            runtime,
-                            cache,
-                        )
-                        .map(|body| (body, start.elapsed()))
-                    })
-                    .collect()
-            })
-        };
-        let compile_time = start.elapsed();
-        let start = std::time::Instant::now();
-        let mut slowest: Option<(String, std::time::Duration)> = None;
-        for body in compiled {
-            let (body, elapsed) = body?;
-            let name = body.name().to_owned();
-            body.publish(&mut self.module)
-                .unwrap_or_else(|error| panic!("define `{name}`: {error}"));
-            self.defined_func_names
-                .insert(compiled_execution_symbol(&name));
-            if slowest.as_ref().is_none_or(|(_, most)| elapsed > *most) {
-                slowest = Some((name, elapsed));
+        let environment = self.environment.as_ref();
+        let pool = self.compile_threads.request_pool(environment);
+        let (module, isa) = self.module.object_parts();
+        let program = &program_declarations(module.declarations());
+        let rows = bodies.len();
+        let room = molt_tir::memory_budget::backend_memory_headroom_bytes(environment);
+        let window = &CodegenWindow::new(bodies, room);
+        let start = Instant::now();
+        let mut join_time = Duration::ZERO;
+        let mut slowest: Option<(String, Duration)> = None;
+        let mut faults = Vec::new();
+        let mut shared = SharedDefinitions::default();
+        pool.in_place_scope(|scope| {
+            for _ in 0..pool.current_num_threads() {
+                scope.spawn(move |_| {
+                    while let Some((row, (id, definition))) = window.start() {
+                        let start = Instant::now();
+                        let made = catch_unwind(AssertUnwindSafe(|| {
+                            compile_body(
+                                environment,
+                                isa,
+                                program,
+                                id,
+                                &definition,
+                                table,
+                                linkage,
+                                runtime,
+                                cache,
+                            )
+                        }));
+                        drop(definition);
+                        let bytes = match &made {
+                            Ok(Ok(body)) => body.bytes(),
+                            Ok(Err(_)) | Err(_) => 0,
+                        };
+                        window.finish(row, (made, start.elapsed()), bytes);
+                    }
+                });
             }
-        }
+            window.join_each(rows, |(made, elapsed)| {
+                let body = match made.unwrap_or_else(|panic| resume_unwind(panic)) {
+                    Ok(body) => body,
+                    Err(fault) => {
+                        faults.push(fault);
+                        return false;
+                    }
+                };
+                // There is no object, but a later body can have its own fault.
+                if !faults.is_empty() {
+                    return false;
+                }
+                let start = Instant::now();
+                let name = body.name().to_owned();
+                if let Err(cause) = body.publish(module, &mut shared) {
+                    faults.push(BodyFault::Join {
+                        function: name,
+                        cause,
+                    });
+                    return false;
+                }
+                self.defined_func_names
+                    .insert(compiled_execution_symbol(&name));
+                join_time += start.elapsed();
+                if slowest.as_ref().is_none_or(|(_, most)| elapsed > *most) {
+                    slowest = Some((name, elapsed));
+                }
+                true
+            });
+        });
         if timing {
             eprintln!(
-                "MOLT_BACKEND_TIMING: Cranelift bodies took {compile_time:.2?}, their join {:.2?}",
+                "MOLT_BACKEND_TIMING: Cranelift bodies took {:.2?}, their join {join_time:.2?} of it",
                 start.elapsed()
             );
             if let Some((name, elapsed)) = slowest {
                 eprintln!("MOLT_BACKEND_TIMING: slowest function: `{name}` ({elapsed:.2?})");
             }
         }
-        Ok(())
+        if faults.is_empty() {
+            Ok(())
+        } else {
+            Err(faults)
+        }
     }
 }

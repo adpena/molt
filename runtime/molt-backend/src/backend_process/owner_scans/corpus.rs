@@ -578,6 +578,7 @@ impl Compiler<'_> {
             let mut fragment = TirModule::with_own_table(row.name, functions);
             run_module_pipeline(
                 self.environment,
+                molt_backend::tir::function::ModuleReach::Program,
                 &mut fragment,
                 &target,
                 &Default::default(),

@@ -160,7 +160,8 @@ def toolchains(
                     f"no image toolchain for {group} ({done.returncode})\n{done.stderr}"
                 )
             for key, receipt in zip(group, receipts, strict=True):
-                compiler = json.loads(receipt.read_bytes())["compiler"]
+                identity = json.loads(receipt.read_bytes())["identity"]
+                compiler = identity["compiler"]["path"]
                 found[key] = Toolchain(receipt, compiler, step)
         yield found
 

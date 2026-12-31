@@ -278,7 +278,7 @@ impl SimpleBackend {
         let mut ir = ir;
         let program =
             self.prepare_native_codegen(&mut ir, None, backend, true, timing, &compile_start)?;
-        Ok(self.emit_prepared_object(program, backend, timing, compile_start))
+        self.emit_prepared_object(program, backend, timing, compile_start)
     }
 
     pub(super) fn emit_prepared_object(
@@ -287,7 +287,7 @@ impl SimpleBackend {
         backend: NativeCodegenBackend,
         timing: bool,
         compile_start: std::time::Instant,
-    ) -> CompileOutput {
+    ) -> Result<CompileOutput, crate::NativeApplicationError> {
         #[cfg(not(feature = "llvm"))]
         let _ = backend;
         let late_tir = program.late_tir;
@@ -463,12 +463,12 @@ impl SimpleBackend {
                         bytes.len()
                     );
                 }
-                return CompileOutput {
+                return Ok(CompileOutput {
                     bytes,
                     reused_object_key: Some(key),
                     late_tir,
                     phases: phases(),
-                };
+                });
             }
             if let Some(start) = cache_start
                 && object_artifact.is_some()
@@ -517,16 +517,16 @@ impl SimpleBackend {
             if let Some(artifact) = object_artifact.as_mut() {
                 artifact.publish(&bytes);
             }
-            return CompileOutput {
+            return Ok(CompileOutput {
                 bytes,
                 reused_object_key: None,
                 late_tir,
                 phases: phases(),
-            };
+            });
         }
         let (func_count, total_ops) = self
             .emit_cranelift_program(program, timing)
-            .unwrap_or_else(|errors| panic!("Cranelift lowering failed:\n{}", errors.join("\n")));
+            .map_err(crate::NativeApplicationError::Bodies)?;
 
         let emit_start = std::time::Instant::now();
         let SimpleBackend { module, .. } = self;
@@ -542,12 +542,12 @@ impl SimpleBackend {
                 bytes.len()
             );
         }
-        CompileOutput {
+        Ok(CompileOutput {
             bytes,
             reused_object_key: None,
             late_tir,
             phases: phases(),
-        }
+        })
     }
 
     /// Preserve the full program's type flow at preparation time, then omit
@@ -644,7 +644,7 @@ impl SimpleBackend {
         &mut self,
         program: NativeCodegenProgram,
         timing: bool,
-    ) -> Result<(usize, usize), Vec<String>> {
+    ) -> Result<(usize, usize), Vec<super::BodyFault>> {
         let NativeCodegenProgram {
             emit_resolver_here,
             app_callable_manifest,

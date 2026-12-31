@@ -32,10 +32,11 @@ pub(crate) use method_site::*;
 mod refcount;
 pub(crate) use refcount::*;
 mod backend_selection;
+mod codegen_window;
 mod config;
 mod deferred_codegen;
-#[cfg(feature = "jit")]
-pub use deferred_codegen::AssemblyError;
+pub use body_module::JoinError;
+pub use deferred_codegen::{AssemblyError, BodyFault};
 mod machine_code_cache;
 mod thread_record;
 #[cfg(test)]

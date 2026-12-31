@@ -205,10 +205,8 @@ pub struct TirPipelineRunOptions<'a> {
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum TirOwnedModulePipelineMode {
-    ModulePhase,
-    /// The module phase of a module that any program can link: it has only the
-    /// facts that the module proves about itself.
-    OpenModulePhase,
+    /// An open module has only the facts that it proves about itself.
+    ModulePhase(ModuleReach),
     /// An independently emitted object binds published callees against
     /// its declarations, then finalizes lifetimes in its own bodies.
     ObjectConstituent,
@@ -711,6 +709,37 @@ enum PreparationKey {
     NativeAuthored,
 }
 
+/// Write one optimized body to the store, on the worker that made it.
+fn persist_local_tir(
+    store: &Mutex<&mut CompilationCache>,
+    output: &TirOptimizationOutput,
+    summary: Option<LocalFunctionSummary>,
+    table: &molt_ir::FunctionTable,
+) -> Option<LocalTirAnswer> {
+    let name = &output.tir_func.name;
+    let mut bytes = super::serialize::serialize_tir_function(&output.tir_func, table)
+        .unwrap_or_else(|error| panic!("cached TIR serialization failed for '{name}': {error}"));
+    let local_answer = summary.map(|summary| {
+        let answer = LocalTirAnswer::of_wire(&bytes);
+        let offset = bytes.len() as u64;
+        rmp_serde::encode::write_named(&mut bytes, &summary)
+            .expect("local TIR summary serialization");
+        bytes.extend_from_slice(&offset.to_le_bytes());
+        answer.with_summary(summary)
+    });
+    bytes.extend_from_slice(&output.fired.bits().to_le_bytes());
+    match CompilationCache::put_shared(store, &output.content_hash, bytes) {
+        Ok(_) => {}
+        Err(CompilationCacheWriteError::Integrity(error)) => {
+            panic!("persistent TIR cache rejected artifact for '{name}': {error}")
+        }
+        Err(CompilationCacheWriteError::Unavailable(error)) => {
+            eprintln!("MOLT_CACHE: TIR cache unavailable for '{name}': {error}");
+        }
+    }
+    local_answer
+}
+
 fn run_cached_tir_pipeline_with_preparation<F>(
     functions: &[FunctionIR],
     options: TirPipelineRunOptions<'_>,
@@ -1008,6 +1037,11 @@ where
                     }
                 }
                 let optimization_start = report_admission.then(std::time::Instant::now);
+                let store = tir_cache.as_mut().map(Mutex::new);
+                let persist = |output: &_, summary| {
+                    let store = store.as_ref()?;
+                    persist_local_tir(store, output, summary, &table)
+                };
                 let results: Vec<_> = tir_pool.install(|| {
                     misses
                         .into_par_iter()
@@ -1037,54 +1071,18 @@ where
                             );
                             let summary = retain_local_inputs
                                 .then(|| LocalFunctionSummary::of_body(&output.tir_func, &table));
-                            (output, summary)
+                            let local_answer = persist(&output, summary);
+                            (output, local_answer)
                         })
                         .collect()
                 });
 
-                for (output, summary) in results {
+                for (output, local_answer) in results {
                     let func_ir = &functions[output.id.index()];
                     assert_eq!(
                         func_ir.return_abi, output.tir_func.return_abi,
                         "optimized TIR must preserve the authored function return ABI"
                     );
-                    let name = &func_ir.name;
-                    let local_answer = tir_cache.as_mut().and_then(|cache| {
-                        let mut bytes =
-                            super::serialize::serialize_tir_function(&output.tir_func, &table)
-                                .unwrap_or_else(|error| {
-                                    panic!(
-                                        "cached TIR serialization failed for '{}': {error}",
-                                        output.tir_func.name
-                                    )
-                                });
-                        let local_answer = summary.map(|summary| {
-                            let answer = LocalTirAnswer::of_wire(&bytes);
-                            let offset = bytes.len() as u64;
-                            rmp_serde::encode::write_named(&mut bytes, &summary)
-                                .expect("local TIR summary serialization");
-                            bytes.extend_from_slice(&offset.to_le_bytes());
-                            answer.with_summary(summary)
-                        });
-                        bytes.extend_from_slice(&output.fired.bits().to_le_bytes());
-                        if let Err(error) = cache.put_owned(&output.content_hash, bytes) {
-                            match error {
-                                CompilationCacheWriteError::Integrity(error) => {
-                                    panic!(
-                                        "persistent TIR cache rejected artifact for '{}': {error}",
-                                        name
-                                    )
-                                }
-                                CompilationCacheWriteError::Unavailable(error) => {
-                                    eprintln!(
-                                        "MOLT_CACHE: TIR cache unavailable for '{}': {error}",
-                                        name
-                                    );
-                                }
-                            }
-                        }
-                        local_answer
-                    });
                     cached_tir_custody.insert(
                         output.id,
                         output.tir_func,
@@ -1218,7 +1216,10 @@ pub fn run_owned_module_pipeline_from_cached_tir<F: Borrow<FunctionIR>>(
     let captured_writes =
         super::passes::call_binding::bind_captured_calls(environment, &mut tir_functions);
     let archive_inputs = cached_tir.archive_local_inputs.take();
-    assert!(archive_inputs.is_none() || options.mode == TirOwnedModulePipelineMode::ModulePhase);
+    assert!(
+        archive_inputs.is_none()
+            || options.mode == TirOwnedModulePipelineMode::ModulePhase(ModuleReach::Program)
+    );
     let target_info = &cached_tir.target_info;
     // Finalization consumes this custody. Retire the resident cache before
     // LLVM/Cranelift codegen starts retaining its own module-sized products.
@@ -1255,12 +1256,10 @@ pub fn run_owned_module_pipeline_from_cached_tir<F: Borrow<FunctionIR>>(
     let mut module = TirModule::from_document(options.module_name, table, bodies);
     let pool = cached_tir.thread_pools.request_pool(environment);
     pool.install(|| match options.mode {
-        TirOwnedModulePipelineMode::ModulePhase | TirOwnedModulePipelineMode::OpenModulePhase => {
-            if options.mode == TirOwnedModulePipelineMode::OpenModulePhase {
-                module.reach = ModuleReach::Open;
-            }
+        TirOwnedModulePipelineMode::ModulePhase(reach) => {
             let outcome = super::module_phase::run_module_pipeline(
                 environment,
+                reach,
                 &mut module,
                 target_info,
                 options.non_inlinable,
@@ -1841,7 +1840,7 @@ mod tests {
                     module_name: "archive-local-answer",
                     non_inlinable: &HashSet::default(),
                     missing_tir_context: "archive local answer test",
-                    mode: TirOwnedModulePipelineMode::ModulePhase,
+                    mode: TirOwnedModulePipelineMode::ModulePhase(ModuleReach::Program),
                     linkage: None,
                 },
             );
@@ -1977,7 +1976,7 @@ mod tests {
         assert_eq!(diagnostic.uncached_count, 2);
         assert_eq!(cached_body_bytes(&diagnostic), expected_tir);
         for mode in [
-            TirOwnedModulePipelineMode::ModulePhase,
+            TirOwnedModulePipelineMode::ModulePhase(ModuleReach::Program),
             TirOwnedModulePipelineMode::ObjectConstituent,
         ] {
             let directory = cache_dir.join(format!("{mode:?}"));
@@ -2143,7 +2142,7 @@ mod tests {
         };
         for mode in [
             TirOwnedModulePipelineMode::ObjectConstituent,
-            TirOwnedModulePipelineMode::ModulePhase,
+            TirOwnedModulePipelineMode::ModulePhase(ModuleReach::Program),
         ] {
             let options = || TirOwnedModulePipelineOptions {
                 cell_registry: None,

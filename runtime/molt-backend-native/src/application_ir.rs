@@ -20,6 +20,9 @@ pub enum NativeApplicationError {
     Admission(FunctionOpShapeDiagnostic),
     /// The file of the final program could not be made.
     FinalProgram(String),
+    /// The code generator refused these bodies, in the order of the program.
+    #[cfg(feature = "native-backend")]
+    Bodies(Vec<crate::BodyFault>),
 }
 
 impl std::fmt::Display for NativeApplicationError {
@@ -30,6 +33,11 @@ impl std::fmt::Display for NativeApplicationError {
             }
             Self::Admission(diagnostic) => write!(f, "{diagnostic}"),
             Self::FinalProgram(error) => write!(f, "final program: {error}"),
+            #[cfg(feature = "native-backend")]
+            Self::Bodies(faults) => {
+                f.write_str("Cranelift lowering failed:")?;
+                faults.iter().try_for_each(|fault| write!(f, "\n{fault}"))
+            }
         }
     }
 }

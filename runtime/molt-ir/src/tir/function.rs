@@ -637,6 +637,7 @@ impl TirFunction {
 }
 
 /// What a fact about every caller, writer or observer of a module can rest on.
+/// The caller of the module pipeline states it there, and the pipeline sets it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModuleReach {
     /// The module and its extern rows are all the code of the program.

@@ -4,10 +4,11 @@
 an SDK, a runtime and a link command, and none of them depends on the program.
 This resident step provides them and writes one receipt. It compiles no program.
 
-It also has the compiler write the library of the default Python: each module of
-the pinned Lib and of the SDK, compiled once, which programs link. It lies in the
-compile cache under the digest of the compiler, so a compiler that nobody can
-write beside has one too, and equal receipts name the same files.
+The receipt also names the directory of the compiled libraries: each module of a
+pinned Lib and of the SDK, compiled once, which programs link. It lies in the
+compile cache, so a compiler that nobody can write beside has libraries too. A
+build makes the library of its Python when the cache has none. This step has the
+compiler make that of the default Python before any program waits for it.
 
 The build profile (``dev`` or ``release``) selects the code generator, the runtime
 and the link together. It is a fact of the receipt, so nothing after this step
@@ -22,11 +23,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from molt import input_report
+from msgspec.structs import asdict
+
+from molt import build_record, input_report
 from molt._python_release_generated import CPYTHON_C_MODULES, STDLIB_PREPATH_BY_TARGET
 from molt._runtime_feature_gates import (
     RUNTIME_SYMBOL_FEATURES,
@@ -215,32 +219,27 @@ def _least_profiles(target: NativeTargetSpec) -> dict[str, RuntimeStdlibProfile]
     }
 
 
-def _library(
-    compiler: Path,
-    identity: dict[str, object],
-    python: dict[str, object],
-    sdk: dict[str, object],
-) -> list[Path]:
-    """The facts and the archive of the library. The compiler makes them, unless
-    the cache has those of this request.
+def _library(compiler: Path, request: dict[str, object], timeout: float | None) -> None:
+    """Have the compiler make the library of ``request``, unless the cache has it.
 
     Raises ``RuntimeError`` with the compiler's own messages.
     """
-    store = compiled_library_root(compiler_source_root())
-    result = _run_completed_command(
-        [str(compiler), "--library"],
-        env=None,
-        cwd=None,
-        capture_output=True,
-        memory_guard_prefix=None,
-        input=json.dumps(
-            {"identity": identity, "python": python, "sdk": sdk, "store": str(store)}
-        ),
-    )
+    try:
+        result = _run_completed_command(
+            [str(compiler), "--library"],
+            env=None,
+            cwd=None,
+            capture_output=True,
+            memory_guard_prefix="MOLT_BUILD",
+            input=json.dumps(request),
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"the compiler made no library in {exc.timeout:.0f} s (MOLT_CARGO_TIMEOUT)"
+        ) from exc
     if result.returncode != 0:
-        raise RuntimeError(f"the compiler wrote no library: {result.stderr.rstrip()}")
-    reply = json.loads(result.stdout)
-    return [Path(reply[name]) for name in ("facts", "archive", "final_tir")]
+        raise RuntimeError(f"the compiler made no library: {result.stderr.rstrip()}")
 
 
 def write_build_toolchain(
@@ -314,7 +313,9 @@ def write_build_toolchain(
     if not compiler or compiler.binary is None:
         return fail(compiler.message, False, command=_COMMAND)
     # Each file of the receipts, as it was before this step read its content.
-    published = {compiler.binary: input_report.stat_token(compiler.binary)}
+    token = input_report.stat_token(compiler.binary)
+    published = {compiler.binary: token}
+    generation = asdict(build_record._wire_token(token)) if token else None
     try:
         compiler_content = executable_content_identity(
             compiler.binary,
@@ -343,21 +344,30 @@ def write_build_toolchain(
             "identity": compiler_content,
         },
     }
-    # The compiler that asks for a runtime has read its library already. LLVM
-    # compiles the whole program, until the speed of a linked library is known.
-    if main_stub is None and codegen_backend != "llvm" and pythons[0]["upstream"]:
+    # LLVM compiles the whole program, until the speed of a linked library is known.
+    library_store = (
+        None if codegen_backend == "llvm" else str(compiled_library_root(molt_root))
+    )
+    # The compiler that asks for a runtime has its library already.
+    if main_stub is None and library_store and pythons[0]["upstream"]:
+        request: dict[str, object] = {
+            "identity": identity,
+            "compiler_generation": generation,
+            "python": pythons[0],
+            "sdk": sdk,
+            "library_store": library_store,
+        }
         try:
-            library = _library(compiler.binary, identity, pythons[0], sdk)
-        except (OSError, RuntimeError, ValueError) as exc:
+            _library(compiler.binary, request, cargo_timeout)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
             return fail(str(exc), False, command=_COMMAND)
-        published.update((path, input_report.stat_token(path)) for path in library)
-        pythons[0]["library"] = str(library[0])
     receipt: dict[str, object] = {
         "record": record,
-        "compiler": str(compiler.binary),
+        "compiler_generation": generation,
         "stdlib_profile": stdlib_profile,
         "pythons": pythons,
         "sdk": sdk,
+        "library_store": library_store,
         "least_profiles": least_profiles,
         "identity": identity,
     }

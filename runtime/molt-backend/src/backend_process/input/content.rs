@@ -15,6 +15,12 @@ impl ContentIdentity {
             size: bytes.len() as u64,
         }
     }
+    pub(crate) fn of_file(path: &std::path::Path) -> std::io::Result<Self> {
+        let mut reader = ContentReader::new(std::fs::File::open(path)?);
+        let mut buffer = vec![0; 1 << 20];
+        while reader.read(&mut buffer)? != 0 {}
+        Ok(reader.identity())
+    }
 }
 pub(crate) struct ContentReader<R> {
     reader: R,

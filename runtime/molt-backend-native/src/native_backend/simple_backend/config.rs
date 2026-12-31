@@ -70,7 +70,7 @@ impl SimpleBackend {
         let target = if llvm_target.is_wasm() { None } else { target };
         let isa = Self::native_isa(&environment, target, CodePlacement::Object);
         let mut builder = ObjectBuilder::new(
-            isa,
+            std::sync::Arc::clone(&isa),
             "molt_output",
             cranelift_module::default_libcall_names(),
         )
@@ -80,7 +80,7 @@ impl SimpleBackend {
         builder.per_function_section(true);
         #[allow(unused_mut)]
         let mut backend = Self::with_code_owner(
-            CodeOwner::Object(Box::new(ObjectModule::new(builder))),
+            CodeOwner::Object(Box::new(ObjectModule::new(builder)), isa),
             environment,
             compile_threads,
             product,

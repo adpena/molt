@@ -10,11 +10,11 @@ use molt_ir::content_digest::CompilationCacheKey;
 use molt_tir::tir::cache::{CompilationCache, CompilationCacheWriteError};
 use molt_tir::tir::pipeline_cache::TirCacheLocation;
 use std::borrow::Cow;
-use std::sync::RwLock;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub(super) struct MachineCodeCache {
-    artifacts: RwLock<CompilationCache>,
+    artifacts: Mutex<CompilationCache>,
     placement: CodePlacement,
     hits: AtomicUsize,
     misses: AtomicUsize,
@@ -62,7 +62,7 @@ impl MachineCodeCache {
             store_identity(cranelift_codegen::VERSION),
         )?;
         Some(Self {
-            artifacts: RwLock::new(artifacts),
+            artifacts: Mutex::new(artifacts),
             placement,
             hits: AtomicUsize::new(0),
             misses: AtomicUsize::new(0),
@@ -123,7 +123,7 @@ impl CacheKvStore for CacheAdapter<'_> {
 
     fn insert(&mut self, key: &[u8], value: Vec<u8>) {
         let key = self.0.key(key);
-        let stored = CompilationCache::exclusive(&self.0.artifacts).put(&key, &value);
+        let stored = CompilationCache::put_shared(&self.0.artifacts, &key, value);
         if let Err(CompilationCacheWriteError::Integrity(error)) = stored {
             panic!("Cranelift machine-code cache integrity failure: {error}");
         }

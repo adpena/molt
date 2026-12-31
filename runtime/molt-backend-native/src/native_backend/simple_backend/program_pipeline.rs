@@ -53,6 +53,7 @@ impl SimpleBackend {
         phases: &mut crate::EmitPhases,
         mark: &mut impl FnMut(&str, usize),
     ) -> (NativeFinalFunctions, molt_tir::tir::PassSet, String) {
+        use crate::tir::function::ModuleReach;
         use crate::tir::pipeline_cache::{
             TirOwnedModulePipelineMode, TirOwnedModulePipelineOptions, TirPipelineCacheFlavor,
             TirPipelineRunOptions, run_cached_addressed_native_archive_tir_pipeline,
@@ -158,10 +159,10 @@ impl SimpleBackend {
                         TirOwnedModulePipelineMode::ObjectConstituent
                     }
                     NativeProgramScope::LibraryModule => {
-                        TirOwnedModulePipelineMode::OpenModulePhase
+                        TirOwnedModulePipelineMode::ModulePhase(ModuleReach::Open)
                     }
                     NativeProgramScope::WholeProgram | NativeProgramScope::ApplicationArchive => {
-                        TirOwnedModulePipelineMode::ModulePhase
+                        TirOwnedModulePipelineMode::ModulePhase(ModuleReach::Program)
                     }
                 },
                 linkage: Some(&signatures),
