@@ -936,7 +936,7 @@ impl Solver<'_> {
         }
     }
 
-    pub(super) fn projects(&self, value: u32) -> bool {
+    fn projects(&self, value: u32) -> bool {
         self.sets.full(value).is_open()
             && ![self.root(self.held_values), self.root(self.allocated)].contains(&value)
     }
@@ -1242,7 +1242,7 @@ mod tests {
         for high in [0, 3] {
             for (pos, kind) in [(0, Kind::Star), (21, Kind::Class), (63, Kind::Text)] {
                 let actual = if high == 0 { kind } else { Kind::Container };
-                masks[high].register(high * 64 + pos, actual, NONE, false);
+                masks[high].register(high * 64 + pos, actual, NONE);
             }
         }
         let mut remaining = 2;
@@ -1267,7 +1267,7 @@ mod tests {
             (68, Kind::Native, 3),
             (129, Kind::Function, NONE),
         ] {
-            masks[object / 64].register(object, kind, b, false);
+            masks[object / 64].register(object, kind, b);
         }
         let mut rows = BindingRows::default();
         rows.partition(&masks, &[(0, 1 | 8 | 1 << 63), (1, 18), (2, 2)]);

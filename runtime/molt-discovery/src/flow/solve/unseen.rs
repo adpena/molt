@@ -177,9 +177,6 @@ impl Solver<'_> {
             }
             Kind::Space => {
                 self.hold_cells(a);
-                if self.namespace(object) {
-                    self.join_namespaces(a);
-                }
             }
             Kind::Native => {
                 self.reach(a);

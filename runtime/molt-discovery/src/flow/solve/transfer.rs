@@ -102,8 +102,6 @@ pub(super) struct OperandMask {
     columns: [u64; Filter::COLUMNS.len()],
     pub(super) direct: u64,
     pub(super) projected: u64,
-    /// The namespaces of one object, and native methods bound to them.
-    pub(super) namespaces: u64,
 }
 
 impl OperandMask {
@@ -111,11 +109,8 @@ impl OperandMask {
         self.columns[filter as usize] & bits
     }
 
-    pub(super) fn register(&mut self, index: usize, kind: Kind, b: u32, namespace: bool) {
+    pub(super) fn register(&mut self, index: usize, kind: Kind, b: u32) {
         let flag = 1u64 << (index % 64);
-        if namespace {
-            self.namespaces |= flag;
-        }
         for filter in Filter::COLUMNS {
             if filter.accepts(kind) {
                 self.columns[filter as usize] |= flag;
@@ -318,8 +313,6 @@ impl Solver<'_> {
             let kind = self.kind[at];
             self.sorts[at] = match kind {
                 Kind::Star | Kind::Module | Kind::Class | Kind::Instance | Kind::Finder => OWN,
-                // The registry and the names of any frame are no one object.
-                Kind::Space if !self.namespace(object) => OWN,
                 _ => {
                     let next = (self.sort_ids.len() as u32).min(u32::from(OWN)) as u8;
                     let key = (kind as u8, self.native_type(object));
@@ -420,12 +413,9 @@ impl Solver<'_> {
 
     /// Execute the remaining concrete obligation. Some projected cases
     /// preserve only part of the operation, the rest use the ordinary rule.
-    fn project_operand(&mut self, id: u32, object: u32, row: Constraint) -> Projection {
+    fn project_operand(&mut self, object: u32, row: Constraint) -> Projection {
         use Constraint as C;
         use Projection::{Absorbed, Transfer};
-        if self.namespace(object) && self.share_namespace(id, object, row) {
-            return Absorbed;
-        }
         let kind = self.kind[object as usize];
         match (kind, row) {
             (Kind::Class, C::Call { site }) => {
@@ -474,68 +464,6 @@ impl Solver<'_> {
             }
             _ => Transfer,
         }
-    }
-
-    /// An open operand can be the namespace of any held object. Run the
-    /// operation on the one that stands for all of them. Its members are
-    /// held already, so this adds no escape.
-    fn share_namespace(&mut self, id: u32, object: u32, row: Constraint) -> bool {
-        use Constraint as C;
-        let any = self.any_namespace();
-        let shared = match (self.kind[object as usize], row) {
-            (
-                Kind::Space,
-                C::Attribute { .. } | C::Item { .. } | C::SetItem { .. } | C::DeleteItem { .. },
-            ) => any,
-            (Kind::Native, C::Call { .. }) => {
-                self.unique(Kind::Native, self.a[object as usize], any)
-            }
-            _ => return false,
-        };
-        let origin = self.origin;
-        self.transfer(row, shared);
-        // The marker of the same operand already opened the result.
-        let _ = self.apply_one(id, row, shared);
-        self.origin = origin;
-        // Every other namespace does the same here.
-        self.typed = self.kind[object as usize] == Kind::Space;
-        true
-    }
-
-    /// The marker can arrive after a namespace did. The result must not
-    /// depend on that, so the marker looks for the ones before it.
-    fn share_earlier_namespaces(&mut self, id: u32, row: Constraint) {
-        use Constraint as C;
-        if !matches!(
-            row,
-            C::Attribute { .. }
-                | C::Item { .. }
-                | C::SetItem { .. }
-                | C::DeleteItem { .. }
-                | C::Call { .. }
-        ) {
-            return;
-        }
-        let (receiver, _) = self.constraints.key(id);
-        let value = self.find(receiver);
-        if !self.projects(value) {
-            return;
-        }
-        let known: Vec<Chunk> = (self.sets.full(value).iter())
-            .map(|(high, bits)| (high, bits & self.operand_masks[high as usize].namespaces))
-            .filter(|&(_, bits)| bits != 0)
-            .collect();
-        let mut spaces = false;
-        for object in sets::objects(&known) {
-            if self.report.unfinished {
-                return;
-            }
-            // One view is enough. A native method also has its own name.
-            if self.kind[object as usize] != Kind::Space || !std::mem::replace(&mut spaces, true) {
-                self.share_namespace(id, object, row);
-            }
-        }
-        self.typed = false;
     }
 
     /// The open arm accounts for unknown writes. Keep the initial
@@ -659,7 +587,7 @@ impl Solver<'_> {
         let origin = self.origin.replace(effects::Origin::Watch(id));
         let flow = if projected
             && matches!(
-                self.project_operand(id, object, constraint),
+                self.project_operand(object, constraint),
                 Projection::Absorbed
             ) {
             Flow::Before
@@ -670,9 +598,6 @@ impl Solver<'_> {
             self.materialize_text(members);
             self.subscribe(members, id).into()
         } else {
-            if object == STAR {
-                self.share_earlier_namespaces(id, constraint);
-            }
             self.transfer(constraint, object);
             self.apply_one(id, constraint, object)
         };

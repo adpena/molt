@@ -1191,8 +1191,6 @@ pub struct Solver<'a> {
     classes_made: IntSet<u32>,
     /// Stores through the globals of any frame.
     broadcasts: cells::GlobalWrites,
-    /// The namespaces that an open operand can stand for.
-    namespaces: cells::Namespaces,
     /// The slots of an object that show its annotations.
     annotation_names: [u32; 3],
     dict_name: u32,
@@ -1483,7 +1481,6 @@ impl<'a> Solver<'a> {
             indefinite_all: IntSet::default(),
             classes_made: IntSet::default(),
             broadcasts: cells::GlobalWrites::default(),
-            namespaces: cells::Namespaces::default(),
             annotation_names,
             dict_name,
             class_name,
@@ -1559,7 +1556,6 @@ impl<'a> Solver<'a> {
         solver.registry = solver.object(Kind::Names, NONE, NONE);
         solver.every_globals = solver.object(Kind::Names, NONE, NONE);
         solver.every_locals = solver.object(Kind::Names, NONE, NONE);
-        solver.open_namespaces();
         // The runtime prints an exception that no handler takes.
         let raised = solver.raised;
         solver.edge(raised, held, COPY);
