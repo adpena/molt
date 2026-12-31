@@ -9,7 +9,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::config::Settings;
-use super::{BuildRefusal, BuildRequest, Entry, Inputs, Sdk, Source, TargetPython, wire};
+use super::{
+    BuildNote, BuildRefusal, BuildRequest, Entry, Inputs, Sdk, Source, TargetPython, wire,
+};
 
 /// The user's part of the search, and the entry.
 pub(super) struct Roots {
@@ -183,11 +185,10 @@ fn site_directories(
     });
     let Some(packages) = inputs.look(&packages).filter(|path| path.is_dir()) else {
         // CPython of the target does not read it either.
-        eprintln!(
-            "{} has no packages for Python 3.{}",
-            environment.display(),
-            python.minor
-        );
+        inputs.notes.push(BuildNote::NoPackages {
+            environment: environment.to_owned(),
+            python: python.minor,
+        });
         return Vec::new();
     };
     let mut files = Vec::new();

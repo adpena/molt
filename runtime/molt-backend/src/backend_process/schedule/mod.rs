@@ -510,6 +510,35 @@ enum Stage {
     Link,
 }
 
+/// What a build left out and did not refuse. A later refusal can come from it,
+/// so each reply has the notes.
+#[derive(Serialize)]
+#[serde(tag = "kind", content = "detail", rename_all = "snake_case")]
+enum BuildNote {
+    /// The environment has no packages for the Python of the target.
+    NoPackages {
+        #[serde(serialize_with = "path_text")]
+        environment: PathBuf,
+        /// The minor version.
+        python: u8,
+    },
+}
+
+impl std::fmt::Display for BuildNote {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoPackages {
+                environment,
+                python,
+            } => write!(
+                f,
+                "{} has no packages for Python 3.{python}",
+                environment.display()
+            ),
+        }
+    }
+}
+
 /// Why a request gives no program. One build reports each cause that it has.
 #[derive(Serialize)]
 #[serde(tag = "kind", content = "detail", rename_all = "snake_case")]
@@ -586,6 +615,7 @@ enum Source {
 struct Inputs {
     reads: Reads,
     refusals: Vec<BuildRefusal>,
+    notes: Vec<BuildNote>,
 }
 
 impl Inputs {
@@ -653,9 +683,15 @@ impl BuildReply {
 
     /// Write the reply. The result is the exit status of the process: a reply
     /// that no one can read is a fault too.
-    fn send(&self) -> i32 {
+    fn send(&self, notes: &[BuildNote]) -> i32 {
+        #[derive(Serialize)]
+        struct Line<'a> {
+            #[serde(flatten)]
+            reply: &'a BuildReply,
+            notes: &'a [BuildNote],
+        }
         let mut out = io::stdout().lock();
-        let written = serde_json::to_writer(&mut out, self)
+        let written = serde_json::to_writer(&mut out, &Line { reply: self, notes })
             .map_err(io::Error::from)
             .and_then(|()| writeln!(out))
             .and_then(|()| out.flush());
@@ -675,6 +711,7 @@ impl BuildReply {
 /// result is the exit status of the process.
 pub(crate) fn run_build(mut resources: BackendResources) -> i32 {
     let mut stage = Stage::Request;
+    let mut notes = Vec::new();
     let work = std::panic::AssertUnwindSafe(|| {
         let raw = read_bounded_request_bytes(
             &mut io::stdin().lock(),
@@ -683,13 +720,13 @@ pub(crate) fn run_build(mut resources: BackendResources) -> i32 {
         );
         let request = raw.and_then(|raw| Ok(serde_json::from_slice::<BuildRequest>(&raw)?));
         let request = request.map_err(|error| BuildReply::failed(Stage::Request, error))?;
-        build(&request, &mut resources, &mut stage)
+        build(&request, &mut resources, &mut stage, &mut notes)
     });
     let reply = std::panic::catch_unwind(work).unwrap_or_else(|panic| {
         let message = format!("the compiler failed: {}", panic_message(&*panic));
         Err(BuildReply::failed(stage, message))
     });
-    reply.unwrap_or_else(|reply| reply).send()
+    reply.unwrap_or_else(|reply| reply).send(&notes)
 }
 
 /// Serve `--library`: compile the library of one Python, unless the cache has
@@ -740,13 +777,14 @@ pub(crate) fn run_library(mut resources: BackendResources) -> io::Result<()> {
 
 /// The reply of a build that did not start. The result is the exit status.
 pub(crate) fn fail_build(error: &io::Error) -> i32 {
-    BuildReply::failed(Stage::Request, error).send()
+    BuildReply::failed(Stage::Request, error).send(&[])
 }
 
 fn build(
     request: &BuildRequest,
     resources: &mut BackendResources,
     stage: &mut Stage,
+    notes: &mut Vec<BuildNote>,
 ) -> Result<BuildReply, BuildReply> {
     *stage = Stage::Toolchain;
     let refusals = request.path_refusals();
@@ -764,11 +802,16 @@ fn build(
     *stage = Stage::Sources;
     let settings = config::Settings::read(request, &toolchain.pythons, &mut inputs);
     let roots = sources::roots(request, &settings, &mut inputs);
+    notes.append(&mut inputs.notes);
+    for note in &*notes {
+        eprintln!("{note}");
+    }
     inputs.refusals.extend(toolchain.conflicts(&settings));
     let (rows, program) = outputs(request, &settings, &mut inputs)?;
     let Inputs {
         mut reads,
         refusals,
+        ..
     } = inputs;
     if !refusals.is_empty() {
         return Err(BuildReply::refused(refusals));
@@ -871,7 +914,9 @@ fn build(
                 .report
                 .then(|| {
                     let (executable, rows) = (output.executable.as_deref(), output.rows.as_deref());
-                    let warnings = image.warnings.iter().map(ToString::to_string).collect();
+                    let warnings = image.warnings.iter().map(ToString::to_string);
+                    let warnings = notes.iter().map(ToString::to_string).chain(warnings);
+                    let warnings = warnings.collect();
                     report::built(executable, rows, warnings, &toolchain_identity)
                 })
                 .transpose()
