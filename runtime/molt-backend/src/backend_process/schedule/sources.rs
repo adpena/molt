@@ -33,10 +33,6 @@ pub(super) fn roots(
         !request.external_packages.is_empty(),
         Source::ExternalPackages,
     );
-    unwired(
-        matches!(request.entry, Entry::Module(_)),
-        Source::ModuleEntry,
-    );
     if let Some(project) = &request.project_root {
         let holds = |names: &[&str]| names.iter().any(|name| project.join(name).exists());
         unwired(
@@ -49,44 +45,56 @@ pub(super) fn roots(
             Source::VendorRoots,
         );
     }
-    let Entry::Script(script) = &request.entry else {
-        return Ok(None);
-    };
-    let script = request.cwd.join(script);
-    // CPython's `sys.path[0]`: the directory of the file that a link names.
-    let physical = match script.canonicalize() {
-        Ok(physical) => physical,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            refusals.push(BuildRefusal::MissingRoot(script));
-            return Ok(None);
-        }
-        Err(error) => return Err(error),
-    };
-    let directory = physical
-        .parent()
-        .ok_or_else(|| io::Error::other("the script has no directory"))?;
-    let mut program = vec![text(directory)?];
-    if let Some(project) = &request.project_root {
-        let source = match project.canonicalize() {
-            Ok(project) => project.join("src"),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                refusals.push(BuildRefusal::MissingRoot(project.clone()));
+    // CPython's `sys.path[0]`, and the entry as the search reads it.
+    let (directory, kind, value) = match &request.entry {
+        // The directory of the file that a link names.
+        Entry::Script(script) => {
+            let script = request.cwd.join(script);
+            let Some(physical) = existing(&script, refusals)? else {
                 return Ok(None);
-            }
-            Err(error) => return Err(error),
+            };
+            let directory = physical
+                .parent()
+                .ok_or_else(|| io::Error::other("the script has no directory"))?;
+            (
+                directory.to_owned(),
+                wire::ProgramEntrySelectorKind::File,
+                text(&script)?,
+            )
+        }
+        Entry::Module(name) => (
+            request.cwd.canonicalize()?,
+            wire::ProgramEntrySelectorKind::Module,
+            name.clone(),
+        ),
+    };
+    let mut program = vec![text(&directory)?];
+    if let Some(project) = &request.project_root {
+        let Some(project) = existing(project, refusals)? else {
+            return Ok(None);
         };
+        let source = project.join("src");
         if source != directory && source.is_dir() {
             program.push(text(&source)?);
         }
     }
     Ok(Some(Roots {
         cwd: text(&request.cwd.canonicalize()?)?,
-        selector: wire::ProgramEntrySelector {
-            kind: wire::ProgramEntrySelectorKind::File,
-            value: text(&script)?,
-        },
+        selector: wire::ProgramEntrySelector { kind, value },
         program,
     }))
+}
+
+/// The physical path of an input that the request names, or its refusal.
+fn existing(path: &Path, refusals: &mut Vec<BuildRefusal>) -> io::Result<Option<PathBuf>> {
+    match path.canonicalize() {
+        Ok(path) => Ok(Some(path)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            refusals.push(BuildRefusal::MissingRoot(path.to_owned()));
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 impl Roots {

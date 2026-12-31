@@ -47,9 +47,13 @@ use molt_ir::ir::{BackendIrDocument, OpIR, SimpleIR};
 use molt_ir::python_builtin_callables_generated::PYTHON_BUILTIN_CALLABLES;
 use serde::{Deserialize, Serialize};
 
-use super::program::{ImageProvider, ImageSearch};
+use super::program::{Admission, ImageProvider, ImageSearch};
 use super::source_bodies::lowering_sites;
-use super::{OwnerSession, application_entries, wire};
+use super::{
+    OwnerSession,
+    application_entries::{self, EntryPackage},
+    wire,
+};
 use crate::backend_process::syntax_facts::source_key;
 use crate::backend_process::{
     BackendResources, BackendTarget, BackendTargetEmitRequest, NativeTargetOptions,
@@ -98,6 +102,10 @@ enum Refusal {
     UnlistableImport(Unlistable),
     /// The entry is no module of the image, or it has no body.
     Entry(String),
+    /// The first file is no program: its syntax, or a construct with no code.
+    EntrySource(Box<wire::ProgramRefusedSource>),
+    /// The parser rejects these sources, and no diagnosis of them is known.
+    Undiagnosed(Vec<wire::ProgramUndiagnosedSource>),
     /// The program imports its first file by the name of the search. CPython
     /// runs that body again as a second module; no row here is that module.
     EntryImported(String),
@@ -693,6 +701,21 @@ fn program(lowered: Lowered, target: &Target<'_>) -> Result<BackendIrDocument, R
     } = lowered;
     let entry_symbol = entry_symbol.expect("plan admitted the entry and every source lowered");
     let slots = code_slots(&bodies, &constants)?;
+    // `-m` names a module. A dotted name has a package, which starts first.
+    let package = rows
+        .iter()
+        .find(|row| row.name == MAIN)
+        .and_then(|main| main.runs.as_deref()?.rsplit_once('.'))
+        .map(|(package, _)| {
+            rows.iter()
+                .find(|row| row.name == package)
+                .map(|row| match row.kind {
+                    RegistryKind::NamespaceParent => EntryPackage::Namespace(package),
+                    _ => EntryPackage::Source(package),
+                })
+                .ok_or_else(|| Refusal::Entry(package.to_owned()))
+        })
+        .transpose()?;
     let mut registry_imports = vec![wire::ProgramApplicationImport {
         module: MAIN.to_owned(),
         symbol: entry_symbol.clone(),
@@ -721,6 +744,7 @@ fn program(lowered: Lowered, target: &Target<'_>) -> Result<BackendIrDocument, R
         target.minor,
         constants,
         application_entries::EntrySlots::Complete,
+        package,
     )
     .map_err(Refusal::Program)?;
     functions.append(&mut bodies);
@@ -1145,11 +1169,6 @@ pub(in crate::backend_process) fn compile_request(
             report.admit_us = micros(started.elapsed());
             report.memory.push(memory("admit"));
             let entry = entries.first().ok_or("the search admitted no entry")?;
-            if matches!(start, Start::Module) && entry.contains('.') {
-                return Err(format!(
-                    "cannot run -m {entry}: image entry does not initialize parent packages"
-                ));
-            }
             report.entry.clone_from(entry);
             let started = Instant::now();
             let startup = Startup::new(minor);
@@ -1165,7 +1184,14 @@ pub(in crate::backend_process) fn compile_request(
                 .collect();
             solver.support(&roots);
             report.reached = Reached::ImageBind;
-            solver.solve(&[MAIN.to_owned()]);
+            let package = match start {
+                Start::Module => entry
+                    .rsplit_once('.')
+                    .map(|(package, _)| package.to_owned()),
+                Start::Script => None,
+            };
+            let starts: Vec<_> = package.into_iter().chain([MAIN.to_owned()]).collect();
+            solver.solve(&starts);
             report.bind_us = micros(started.elapsed());
             report.memory.push(memory("bind"));
             let started = Instant::now();
@@ -1218,6 +1244,14 @@ pub(in crate::backend_process) fn compile_request(
             }))
         })
         .map_err(io::Error::other)?;
+    let outcome = match outcome {
+        Admission::Held(outcome) => outcome,
+        Admission::Rejected(source) => Err(report.reject(vec![Refusal::EntrySource(source)])),
+        Admission::NeedsAssessment(sources) => {
+            Err(report.reject(vec![Refusal::Undiagnosed(sources)]))
+        }
+        Admission::Providers(_) => return Err(invalid("an image requires a source entry")),
+    };
     Ok(Attempt { report, outcome })
 }
 
