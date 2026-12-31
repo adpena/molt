@@ -7303,9 +7303,6 @@ def test_a_comparison_shares_its_batch_only_with_gates_that_fit_at_full_width(
         )
 
     monkeypatch.setattr(admitted_clock, "starvation_reported", lambda: True)
-    # The gate that runs this test exports its own part of the host.
-    monkeypatch.delenv(host_capacity.MEMORY_SLICE_ENV, raising=False)
-    monkeypatch.delenv(host_capacity.SHARED_JOBS_ENV, raising=False)
     monkeypatch.setattr(host_capacity, "cpu_count", lambda: 12)
     light, lighter = tests("test_light", "2.5"), tests("test_lighter", "0.5")
     long, silent = tests("test_long", "8"), tests("test_silent", None)
@@ -7330,11 +7327,8 @@ def test_a_comparison_shares_its_batch_only_with_gates_that_fit_at_full_width(
     def batches(
         total_gib: int, selected: list[SelectedGate], *, collect: bool = True
     ) -> list[tuple[list[SelectedGate], host_capacity.Demand | None]]:
-        monkeypatch.setattr(
-            host_capacity,
-            "_probe_memory_bytes",
-            lambda: (total_gib * GIB, total_gib * GIB),
-        )
+        host = host_capacity.HostBudget(12, total_gib * GIB, total_gib * GIB)
+        monkeypatch.setattr(host_capacity.HostBudget, "observe", lambda: host)
         return [
             ([gate for _ordinal, gate in batch], demand)
             for batch, demand in molt_dev_gates._heavy_gate_batches(
@@ -7531,7 +7525,7 @@ def test_a_shared_batch_never_waits_for_its_width(
     from tools.compat import admitted_clock
     from tools.molt_dev_policy import changed_differential_gate
 
-    memory = 80 << 30
+    host = host_capacity.HostBudget(12, 80 << 30, 80 << 30)
     compared = changed_differential_gate(
         [f"tests/differential/basic/p{n}.py" for n in range(9)],
         LandingMode.PRESUBMIT,
@@ -7561,11 +7555,8 @@ def test_a_shared_batch_never_waits_for_its_width(
         )
 
     monkeypatch.setattr(admitted_clock, "starvation_reported", lambda: True)
-    # The gate that runs this test exports its own part of the host.
-    monkeypatch.delenv(host_capacity.MEMORY_SLICE_ENV, raising=False)
-    monkeypatch.delenv(host_capacity.SHARED_JOBS_ENV, raising=False)
     monkeypatch.setattr(host_capacity, "cpu_count", lambda: 12)
-    monkeypatch.setattr(host_capacity, "_probe_memory_bytes", lambda: (memory, memory))
+    monkeypatch.setattr(host_capacity.HostBudget, "observe", lambda: host)
     monkeypatch.setattr(host_capacity, "host_work_slot", slot)
     monkeypatch.setattr(
         molt_dev_gates,
