@@ -10,6 +10,7 @@ use super::super::shared_stdlib_cache::{
 
 pub(super) fn emit_native_target(
     mut ir: SimpleIR,
+    callables: Option<molt_backend::passes::AppCallableManifest>,
     module_registry: Option<molt_backend::ModuleRegistryIR>,
     code_slots: molt_ir::code_slots::CodeSlotBindings,
     output_file: &str,
@@ -28,7 +29,7 @@ pub(super) fn emit_native_target(
         .unwrap_or_else(|_| "__main__".to_string());
     let explicit_stdlib_modules = molt_backend::stdlib_modules_from_env(environment)
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
-    let compile_options = prepare_native_application_artifact(
+    let mut compile_options = prepare_native_application_artifact(
         &mut ir,
         NativeStdlibCachePrepare {
             environment,
@@ -46,6 +47,9 @@ pub(super) fn emit_native_target(
             code_slots,
         },
     )?;
+    if callables.is_some() {
+        compile_options.app_callable_manifest = callables;
+    }
 
     compile_native_application_artifact_to_path(ir, Path::new(output_file), compile_options)
 }

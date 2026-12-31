@@ -10,7 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Backend-independent, possible runtime-callable reachability. These edges
 /// retain targets; they never specialize a mutable Python binding.
-#[derive(Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AppCallableRequirements {
     pub builtin_trampolines: BTreeSet<RuntimeFn>,
     /// Namespace publication exposes only providers admitted by the target;
@@ -35,6 +36,16 @@ impl AppCallableRequirements {
         } else {
             self.builtin_trampolines.extend(builtin_callable_family());
         }
+    }
+
+    /// The requirements of two sets of bodies that no reference joins.
+    pub fn append(&mut self, other: &Self) {
+        self.builtin_trampolines.extend(&other.builtin_trampolines);
+        self.builtin_namespace_trampolines
+            .extend(&other.builtin_namespace_trampolines);
+        self.intrinsic_entries.extend(&other.intrinsic_entries);
+        self.compiled_body_symbols
+            .extend(other.compiled_body_symbols.iter().cloned());
     }
 
     fn into_entries(self) -> BTreeSet<RuntimeFn> {

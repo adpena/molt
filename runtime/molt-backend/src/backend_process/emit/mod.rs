@@ -14,6 +14,9 @@ use native::emit_native_target;
 /// `BackendTarget::admit_document`.
 pub(crate) struct BackendTargetEmitRequest<'a> {
     pub(crate) document: BackendIrDocument,
+    /// What the bodies of the whole program ask of the runtime, if the caller
+    /// links bodies that the document does not have.
+    pub(crate) callables: Option<molt_backend::passes::AppCallableManifest>,
     pub(crate) output_path: Option<&'a str>,
     pub(crate) target: BackendTarget,
 }
@@ -24,6 +27,7 @@ pub(crate) fn emit_backend_target(
 ) -> io::Result<super::origin::EmittedArtifact> {
     let BackendTargetEmitRequest {
         document,
+        callables,
         output_path,
         target,
     } = request;
@@ -39,6 +43,7 @@ pub(crate) fn emit_backend_target(
         #[cfg(feature = "native-backend")]
         BackendTarget::Native(options) => emit_native_target(
             document.ir,
+            callables,
             document.module_registry,
             document.code_slots,
             output_file,

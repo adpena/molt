@@ -4,6 +4,10 @@
 an SDK, a runtime and a link command, and none of them depends on the program.
 This resident step provides them and writes one receipt. It compiles no program.
 
+It also has the compiler write the library of the default Python: each module of
+the pinned Lib and of the SDK, compiled once, which programs link. The compiler
+binary owns those files, so every receipt of one compiler names the same ones.
+
 The build profile (``dev`` or ``release``) selects the code generator, the runtime
 and the link together. It is a fact of the receipt, so nothing after this step
 selects one of them again.
@@ -48,7 +52,7 @@ from molt.cli.command_record import (
     compiler_product_roots,
     write_command_record,
 )
-from molt.cli.command_runtime import _resolve_timeout_env
+from molt.cli.command_runtime import _resolve_timeout_env, _run_completed_command
 from molt.cli.config_resolution import (
     AUTO_STDLIB_PROFILE,
     RUNTIME_STDLIB_PROFILE_TIERS,
@@ -209,6 +213,39 @@ def _least_profiles(target: NativeTargetSpec) -> dict[str, RuntimeStdlibProfile]
     }
 
 
+def _library(
+    compiler: Path,
+    identity: dict[str, object],
+    python: dict[str, object],
+    sdk: dict[str, object],
+    build_profile: BuildProfile,
+) -> list[Path]:
+    """The facts and the archive of the library. The compiler writes both, and it
+    leaves files that are already those of this request.
+
+    Raises ``RuntimeError`` with the compiler's own messages.
+    """
+    release = f"3.{python['minor']}.{python['micro']}"
+    facts = compiler.with_name(f"{compiler.name}.library-{release}-{build_profile}")
+    result = _run_completed_command(
+        [str(compiler), "--library"],
+        env=None,
+        cwd=None,
+        capture_output=True,
+        memory_guard_prefix=None,
+        input=json.dumps(
+            {"identity": identity, "python": python, "sdk": sdk, "facts": str(facts)}
+        ),
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"the compiler wrote no library: {result.stderr.rstrip()}")
+    reply = json.loads(result.stdout)
+    for name, cause in reply["absent"].items():
+        # A program that imports the module compiles it and has the same cause.
+        print(f"The library has no {name}: {cause}", file=sys.stderr)
+    return [Path(reply["facts"]), Path(reply["archive"])]
+
+
 def write_build_toolchain(
     *,
     outputs: Sequence[Path],
@@ -296,6 +333,30 @@ def write_build_toolchain(
         if recording is not None and recording.ledger is not None
         else None
     )
+    identity: dict[str, object] = {
+        "selected_profiles": {
+            "backend": "llvm" if codegen_backend == "llvm" else target_name(target),
+            "target": target_name(target),
+            "guest_profile": build_profile,
+            "compiler_profile": backend_cargo_profile,
+            "runtime_profile": runtime_cargo_profile,
+        },
+        "compiler": {
+            "path": str(compiler.binary),
+            "identity": compiler_content,
+        },
+    }
+    # The compiler that asks for a runtime has read its library already. LLVM
+    # compiles the whole program, until the speed of a linked library is known.
+    if main_stub is None and codegen_backend != "llvm" and pythons[0]["upstream"]:
+        try:
+            library = _library(
+                compiler.binary, identity, pythons[0], sdk, build_profile
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            return fail(str(exc), False, command=_COMMAND)
+        published.update((path, input_report.stat_token(path)) for path in library)
+        pythons[0]["library"] = str(library[0])
     receipt: dict[str, object] = {
         "record": record,
         "compiler": str(compiler.binary),
@@ -303,19 +364,7 @@ def write_build_toolchain(
         "pythons": pythons,
         "sdk": sdk,
         "least_profiles": least_profiles,
-        "identity": {
-            "selected_profiles": {
-                "backend": "llvm" if codegen_backend == "llvm" else target_name(target),
-                "target": target_name(target),
-                "guest_profile": build_profile,
-                "compiler_profile": backend_cargo_profile,
-                "runtime_profile": runtime_cargo_profile,
-            },
-            "compiler": {
-                "path": str(compiler.binary),
-                "identity": compiler_content,
-            },
-        },
+        "identity": identity,
     }
     written = []
     for output, stub in zip(outputs, stubs, strict=True):

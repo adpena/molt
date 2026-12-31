@@ -31,8 +31,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::json;
 
 use super::owner_scans::{
-    ChosenRuntime, ImageDestination, ImageReport, ImageRequest, ImageRuntime, StageEnd,
-    compile_request, ended, panic_message,
+    ChosenRuntime, ImageDestination, ImageReport, ImageRequest, ImageRuntime, Library,
+    LibraryRequest, StageEnd, compile_request, ended, panic_message, write_library,
 };
 use super::protocol::schema_generated as wire;
 use super::{BackendResources, read_bounded_request_bytes, stdin_request_limit_bytes};
@@ -350,6 +350,20 @@ struct TargetPython {
     /// The pinned Lib of this release. None: it is not installed.
     upstream: Option<String>,
     search: wire::ProgramSdkSearch,
+    /// The facts of the compiled library of this release. None: a program
+    /// compiles each module that it has.
+    library: Option<PathBuf>,
+}
+
+/// What the receipt step asks of `--library`: the fields of its receipt that
+/// select a library body, and the place of the facts.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LibraryStep {
+    identity: CompilerIdentity,
+    python: TargetPython,
+    sdk: Sdk,
+    facts: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -677,6 +691,48 @@ pub(crate) fn run_build(mut resources: BackendResources) -> i32 {
     reply.unwrap_or_else(|reply| reply).send()
 }
 
+/// Serve `--library`: compile the library of one Python, unless its files are
+/// already those of this request. The reply names each file that the step owns.
+pub(crate) fn run_library(mut resources: BackendResources) -> io::Result<()> {
+    let raw = read_bounded_request_bytes(
+        &mut io::stdin().lock(),
+        stdin_request_limit_bytes(),
+        "library",
+    )?;
+    let LibraryStep {
+        identity,
+        python,
+        sdk,
+        facts,
+    } = serde_json::from_slice(&raw)?;
+    let generator = identity.selected_profiles.backend.setting();
+    resources.environment = Arc::new(resources.environment.with([generator]));
+    let filesystem = sources::Roots::library(&sdk).filesystem(&python, &sdk)?;
+    let request = LibraryRequest {
+        revision: wire::ProgramRevisionRequest {
+            operation: 1,
+            revision: 1,
+            previous: None,
+            target_minor: python.minor,
+            target_sys_platform: Some(python.sys_platform.clone()),
+            initializers: None,
+            callables: None,
+            application_entries: None,
+            filesystem: Some(filesystem),
+        },
+        inputs: &raw,
+        sdk: Path::new(&sdk.stdlib),
+        facts: &facts,
+        version_micro: python.micro,
+        version_release: &python.release,
+        version_serial: python.serial,
+    };
+    let (library, absent) = write_library(request, &mut resources)?;
+    let absent: BTreeMap<_, _> = absent.into_iter().collect();
+    let reply = json!({"facts": facts, "archive": library.archive, "absent": absent});
+    writeln!(io::stdout().lock(), "{reply}")
+}
+
 /// The reply of a build that did not start. The result is the exit status.
 pub(crate) fn fail_build(error: &io::Error) -> i32 {
     BuildReply::failed(Stage::Request, error).send()
@@ -718,6 +774,10 @@ fn build(
     };
     ended(&mut progress, StageEnd::Sources, None);
     *stage = Stage::Toolchain;
+    // The code of a library has the settings of its own step, which has no
+    // runtime. So these are the settings before this build binds one.
+    let generator = toolchain.identity.selected_profiles.backend.setting();
+    let unbound = resources.environment.with([generator]);
     let provided = toolchain
         .bind(&settings, resources)
         .map_err(|error| match error {
@@ -726,6 +786,21 @@ fn build(
             }
             StepError::Fault(error) => BuildReply::failed(Stage::Toolchain, error),
         })?;
+    // The rows hold each body of the program, so a build that gives them links
+    // no library.
+    let library = python.library.as_ref().filter(|_| rows.is_none());
+    let library = library.map(|facts| Library::read(facts)).transpose();
+    let library = library
+        .map_err(|error| BuildReply::failed(Stage::Toolchain, error))?
+        .filter(|library| {
+            let same = library.has_settings(&unbound);
+            if !same {
+                eprintln!(
+                    "The library has other code generation settings. This build compiles it."
+                );
+            }
+            same
+        });
     ended(&mut progress, StageEnd::Toolchain, None);
     let output = ImageDestination {
         object: program.as_ref().map(Staged::object),
@@ -762,7 +837,7 @@ fn build(
         },
     };
     *stage = Stage::Image;
-    let image = compile_image(image, resources, runtime, &mut reads);
+    let image = compile_image(image, resources, runtime, library.as_ref(), &mut reads);
     if let Some(cause) = refused {
         return Err(BuildReply::refused(vec![BuildRefusal::Capabilities(cause)]));
     }
@@ -781,7 +856,7 @@ fn build(
     *stage = Stage::Link;
     let published = program
         .as_ref()
-        .map_or(Ok(()), |program| link.run(program))
+        .map_or(Ok(()), |program| link.run(program, library.as_ref()))
         .and_then(|()| Staged::publish(rows, program));
     ended(&mut image.progress, StageEnd::Link, None);
     match published {
@@ -817,7 +892,7 @@ fn build(
                 link_fingerprint_sha256: image
                     .object
                     .as_ref()
-                    .map(|object| link.fingerprint(&object.sha256)),
+                    .map(|object| link.fingerprint(&object.sha256, library.as_ref())),
                 image,
                 toolchain: toolchain_identity,
                 report,
@@ -836,9 +911,10 @@ fn compile_image(
     request: ImageRequest,
     resources: &mut BackendResources,
     runtime: ImageRuntime<'_>,
+    library: Option<&Library>,
     reads: &mut Reads,
 ) -> Result<Box<ImageReport>, BuildReply> {
-    let attempt = compile_request(request, resources, None, runtime, Some(reads))
+    let attempt = compile_request(request, resources, None, runtime, library, Some(reads))
         .map_err(|error| BuildReply::failed(Stage::Image, error))?;
     let image = Box::new(attempt.report);
     match attempt.outcome {
@@ -1160,23 +1236,31 @@ impl Staged {
 
 impl Link {
     /// Every input of one link, by content.
-    fn fingerprint(&self, object_sha256: &str) -> String {
+    fn fingerprint(&self, object_sha256: &str, library: Option<&Library>) -> String {
         let mut key = CompilationCacheKey::new(b"molt-program-link-v1");
         key.field(b"link", self.sha256.as_bytes());
         key.field(b"object", object_sha256.as_bytes());
+        if let Some(library) = library {
+            key.field(b"library", library.content.sha256.as_bytes());
+        }
         bytes_to_lower_hex(&key.finish_bytes())
     }
 
-    fn run(&self, program: &Staged) -> io::Result<()> {
+    /// The library comes after the object, which asks for its members, and
+    /// before the runtime, which they ask for theirs.
+    fn run(&self, program: &Staged, library: Option<&Library>) -> io::Result<()> {
         let object = program.object();
-        let mut arguments = self.command.iter().map(|argument| {
-            if *argument == self.object {
-                object.as_os_str()
+        let mut arguments = self.command.iter().flat_map(|argument| {
+            let (argument, library) = if *argument == self.object {
+                (object.as_os_str(), library)
             } else if *argument == self.executable {
-                program.file.as_os_str()
+                (program.file.as_os_str(), None)
             } else {
-                argument.as_ref()
-            }
+                (argument.as_ref(), None)
+            };
+            [argument]
+                .into_iter()
+                .chain(library.map(|library| library.archive.as_os_str()))
         });
         let linker = arguments
             .next()

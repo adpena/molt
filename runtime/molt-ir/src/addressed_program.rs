@@ -27,7 +27,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest as _, Sha256};
 
 use crate::FunctionId;
-use crate::code_slots::CodeSlotBindings;
+use crate::code_slots::{CodeSlotBindings, CodeSlotUse};
 use crate::content_digest::bytes_to_lower_hex;
 use crate::ir::registry_catalog::{
     NoRegistryPacker, ReadCatalog, RegistryCatalogPacker, admit_single_registry,
@@ -702,9 +702,14 @@ impl CompilerBodies {
 
     /// Number the symbols that own a slot of the program's code table, in the
     /// order of their text. A body names a slot by its symbol, and only the
-    /// whole program gives it a number.
-    pub fn code_slots(&self) -> Result<CodeSlotBindings, String> {
-        CodeSlotBindings::number(self.uses.iter().flat_map(facts::ProgramUses::code_slots))
+    /// whole program gives it a number. `linked` owns slots in bodies that the
+    /// program links and does not hold.
+    pub fn code_slots<'a>(
+        &'a self,
+        linked: impl Iterator<Item = &'a str>,
+    ) -> Result<CodeSlotBindings, String> {
+        let uses = self.uses.iter().flat_map(facts::ProgramUses::code_slots);
+        CodeSlotBindings::number(uses.flat_map(CodeSlotUse::owners).chain(linked))
     }
 
     /// Bind the complete program in its original allocation. No consumer
