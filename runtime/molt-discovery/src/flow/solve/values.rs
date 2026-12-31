@@ -915,17 +915,21 @@ impl Solver<'_> {
         if chunks.is_empty() || watchers.is_empty() {
             return;
         }
+        self.join_twins(watchers, chunks);
         // A nested subscription gets its own partition until its parent
         // has consumed this snapshot. Only binding readers acquire one.
         let mut bindings = None;
         if let &[id] = watchers {
-            if self.admit_delivery(chunks.len()) {
+            if !self.constraints.is_joined(id) && self.admit_delivery(chunks.len()) {
                 self.feed(id, chunks, None, &mut bindings, shared);
             }
         } else {
             let mut members = std::mem::take(&mut self.members);
             members.clear();
             for &id in watchers {
+                if self.constraints.is_joined(id) {
+                    continue;
+                }
                 if !self.admit_delivery(chunks.len()) {
                     break;
                 }
@@ -941,6 +945,76 @@ impl Solver<'_> {
         }
         if let Some(rows) = bindings {
             self.binding_rows = rows;
+        }
+    }
+
+    /// A merge can make two rules of one value equal: the same operation on
+    /// the same current values, for the same region. Each object of the value
+    /// reaches both, so one of them does the work of both. The other one
+    /// leaves the list and depends on its twin for the effects.
+    ///
+    /// The search reads each rule of the value. It runs only before a delivery
+    /// that feeds many times that number of objects. A merge cannot decide
+    /// this: the turn that caused it can hold a list of rules in flight.
+    fn join_twins(&mut self, watchers: &[u32], chunks: &[Chunk]) {
+        const OBJECTS_PER_RULE: u64 = 256;
+        let most = |objects: u64| (watchers.len() as u64 * objects / OBJECTS_PER_RULE) as usize;
+        // The runtime loads a module for a native here, and that request is
+        // not the request of a region.
+        if self.rooted != NONE || most(chunks.len() as u64 * u64::from(u64::BITS)) < 2 {
+            return;
+        }
+        let objects = chunks.iter().map(|row| u64::from(row.1.count_ones()));
+        let most = most(objects.sum());
+        let value = self.root(self.constraints.key(watchers[0]).0);
+        let mut links = Vec::new();
+        let mut at = self.watchers[value as usize];
+        while at != NONE {
+            if links.len() == most {
+                return;
+            }
+            links.push(at);
+            at = self.links.get(at).1;
+        }
+        if links.len() < 2 {
+            return;
+        }
+        // A rule outside this delivery had these objects, or its own replay
+        // has them. It goes first, so the work that is done already counts.
+        let delivered: IntSet<u32> = watchers.iter().copied().collect();
+        let mut rules = IntMap::<(Constraint, u32), u32>::default();
+        let before = self.constraints.twins();
+        for now in [false, true] {
+            for &at in links.iter().rev() {
+                let id = self.links.get(at).0;
+                let (receiver, rule) = self.constraints.key(id);
+                // A private row of spellings also lists rules of other values.
+                if delivered.contains(&id) != now
+                    || self.constraints.is_joined(id)
+                    || self.root(receiver) != value
+                {
+                    continue;
+                }
+                let rule = rule.current(|value| self.root(value));
+                let key = (rule, self.constraints.cause(id));
+                let twin = *rules.entry(key).or_insert(id);
+                if twin != id {
+                    self.constraints.join(id);
+                    let outer = self.origin.replace(effects::Origin::Watch(id));
+                    self.requester(twin);
+                    self.origin = outer;
+                }
+            }
+        }
+        if self.constraints.twins() != before {
+            let mut head = NONE;
+            for &at in links.iter().rev() {
+                if !self.constraints.is_joined(self.links.get(at).0) {
+                    self.links.relink(at, head);
+                    head = at;
+                }
+            }
+            self.watchers[value as usize] = head;
         }
     }
 
@@ -1240,6 +1314,77 @@ mod tests {
                 assert_eq!(solver.fed - before, u64::from(marker.is_some()));
                 assert_eq!(solver.held[STAR as usize], marker.is_some());
             }
+        }
+    }
+
+    /// A module set cannot show a lost effect or a rule that left without an
+    /// equal one, because another reader often reaches the same module.
+    #[test]
+    fn a_rule_joins_only_an_equal_rule_of_its_value() {
+        use crate::flow::solve::image::tests::Program;
+        const OBJECTS: usize = 600;
+        for (one_result, one_cause) in [(true, true), (false, true), (true, false)] {
+            let mut sources = Program("a = 1\nb = 2\nc = 3\n");
+            let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
+            solver.solve(&["__main__".to_owned()]);
+            let module = (solver.modules.iter())
+                .position(|module| solver.names.text(module.name) == "__main__")
+                .unwrap();
+            let region = solver.modules[module].region;
+            let receivers = [solver.value(), solver.value()];
+            let results = [solver.value(), solver.value()];
+            let mut ids = Vec::new();
+            for side in 0..2 {
+                let rule = Constraint::Contents { dst: results[side] };
+                solver.now = if side == 0 || one_cause { region } else { NONE };
+                let id = (solver.constraints)
+                    .register(receivers[side], rule, solver.now)
+                    .0;
+                solver.site = side as u32;
+                solver.now = region;
+                solver.requester(id);
+                solver.subscribe(receivers[side], id);
+                ids.push(id);
+            }
+            (solver.now, solver.site) = (NONE, NONE);
+            let list = solver.words.list;
+            for _ in 0..OBJECTS {
+                let object = solver.object(Kind::Container, list, NONE);
+                solver.add(receivers[0], object);
+            }
+            solver.settle();
+            if one_result {
+                solver.merge(results[0], results[1]);
+            }
+            let before = solver.fed;
+            solver.merge(receivers[0], receivers[1]);
+            solver.settle();
+            let joined = one_result && one_cause;
+            assert_eq!(solver.constraints.twins(), usize::from(joined));
+            let fed = if joined { 0 } else { OBJECTS as u64 };
+            assert_eq!(solver.fed - before, fed);
+            // Both statements still get what the remaining rules find.
+            let late = solver.object(Kind::Container, list, NONE);
+            let rest = solver.cell(late, solver.words.rest);
+            solver.add(rest, ANY);
+            solver.add(receivers[0], late);
+            solver.settle();
+            for result in results {
+                assert!(solver.sets.contains(solver.root(result), ANY));
+            }
+            solver.origin = Some(effects::Origin::Watch(ids[0]));
+            solver.unlistable(ImportCause::Target);
+            solver.origin = Some(effects::Origin::Watch(ids[1]));
+            solver.unlistable(ImportCause::Anchor);
+            solver.origin = None;
+            solver.settle();
+            let reached = |site, cause| {
+                (solver.effects.sites())
+                    .any(|(at, found)| at == Some((module as u32, site)) && found == cause)
+            };
+            assert!(reached(0, ImportCause::Target) && reached(1, ImportCause::Anchor));
+            assert_eq!(reached(1, ImportCause::Target), joined);
+            assert!(!reached(0, ImportCause::Anchor));
         }
     }
 

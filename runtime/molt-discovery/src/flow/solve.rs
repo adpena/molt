@@ -135,6 +135,8 @@ pub struct Pulse {
     pub edges: [usize; 4],
     pub queued: usize,
     pub missed: usize,
+    /// Rules that a merge made equal to another rule of the same value.
+    pub twins: usize,
     pub set_bytes: usize,
     pub edge_bytes: usize,
     pub watcher_bytes: usize,
@@ -1292,6 +1294,54 @@ const CONSTANT_TYPES: [&str; 8] = [
 ];
 
 impl Constraint {
+    /// The rule with the current ID of each value that it names. Objects,
+    /// names and frames have one ID for life. A run of arguments, a call site
+    /// and an operand not listed here keep theirs, so equal means equal work,
+    /// and unequal proves nothing.
+    fn current(mut self, root: impl Fn(u32) -> u32) -> Self {
+        use Constraint as C;
+        let values = match &mut self {
+            C::Key { src, dst, .. } => [Some(src), Some(dst)],
+            C::Item { key, dst, .. } => [Some(key), Some(dst)],
+            C::SetItem { key, src, .. } => [Some(key), Some(src)],
+            C::SetAttribute { src, .. } => [Some(src), None],
+            C::DeleteItem { key, .. } => [Some(key), None],
+            C::Attribute { dst, .. }
+            | C::Format { dst, .. }
+            | C::Contents { dst }
+            | C::Keyword { dst, .. }
+            | C::First { dst, .. }
+            | C::Resume { dst, .. }
+            | C::Iterate { dst, .. }
+            | C::Spread { dst }
+            | C::Next { dst, .. }
+            | C::Await { dst, .. }
+            | C::Slot { dst, .. }
+            | C::Super { dst, .. }
+            | C::SuperOf { dst, .. }
+            | C::Accept { dst }
+            | C::InheritAfter { dst, .. }
+            | C::InheritAll { dst, .. }
+            | C::Inherit { dst, .. }
+            | C::Meta { dst, .. }
+            | C::Bind { dst, .. }
+            | C::Find { dst, .. }
+            | C::PackageParent { dst }
+            | C::Level { dst, .. }
+            | C::ImportName { dst, .. }
+            | C::FromList { dst, .. }
+            | C::ExportSequence { dst }
+            | C::Relative { dst, .. } => [Some(dst), None],
+            _ => [None, None],
+        };
+        for value in values.into_iter().flatten() {
+            if *value != NONE {
+                *value = root(*value);
+            }
+        }
+        self
+    }
+
     /// The value that an object of the watched value must reach. `None`: the
     /// constraint only acts, or another constraint of the same operation has
     /// the duty.
@@ -1851,6 +1901,7 @@ impl<'a> Solver<'a> {
             edges: self.edge_counts,
             queued: self.queue.len() + self.escapes.len(),
             missed: self.missed.len(),
+            twins: self.constraints.twins(),
             set_bytes: self.sets.bytes(),
             edge_bytes: self.edges.bytes(),
             watcher_bytes: self.constraints.bytes() + self.links.bytes(),

@@ -317,9 +317,30 @@ pub(super) struct Watchers {
     rows: Column<Watcher>,
     operands: Operands,
     index: HashTable<WatchSlot>,
+    /// One bit per ID: an equal rule on the same value does the work.
+    joined: Vec<u64>,
+    twins: usize,
 }
 
 impl Watchers {
+    /// The rule never runs again. Its twin stays on the list of the value.
+    pub(super) fn join(&mut self, id: u32) {
+        let (word, bit) = (id as usize / 64, 1u64 << (id % 64));
+        if self.joined.len() <= word {
+            self.joined.resize(word + 1, 0);
+        }
+        self.twins += usize::from(self.joined[word] & bit == 0);
+        self.joined[word] |= bit;
+    }
+
+    pub(super) fn is_joined(&self, id: u32) -> bool {
+        (self.joined.get(id as usize / 64)).is_some_and(|word| word >> (id % 64) & 1 != 0)
+    }
+
+    pub(super) fn twins(&self) -> usize {
+        self.twins
+    }
+
     pub(super) fn register(&mut self, receiver: u32, rule: Constraint, cause: u32) -> (u32, bool) {
         let key = (receiver, rule);
         let tag = BuildHasherDefault::<IntHasher>::default().hash_one(key) as u32;
@@ -425,6 +446,7 @@ impl Watchers {
             + self.progress.capacity() * size_of::<Option<Box<Progress>>>()
             + self.progress.iter().flatten().count() * size_of::<Progress>()
             + self.index.allocation_size()
+            + self.joined.capacity() * size_of::<u64>()
     }
 
     #[cfg(test)]
