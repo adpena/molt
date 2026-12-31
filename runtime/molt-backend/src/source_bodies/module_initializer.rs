@@ -1948,12 +1948,9 @@ mod tests {
 
     #[test]
     fn retained_declaration_rechecks_frame_locals_writer_on_proxy_targets() {
-        let compile = |minor, frame_locals_may_be_written| {
-            let source = ProgramSource::parse(
-                "def identity(item):\n    return item\n",
-                TargetMinor::from_minor(minor).unwrap(),
-            )
-            .unwrap();
+        let compile = |minor, frame_locals_may_be_written, text: &str| {
+            let source =
+                ProgramSource::parse(text, TargetMinor::from_minor(minor).unwrap()).unwrap();
             let symbols = definitions([(source.callable_owners()[0].0, "py.main.identity")]);
             lower_module_initializer(
                 &source,
@@ -1973,23 +1970,36 @@ mod tests {
             )
             .unwrap()
         };
-        let read_home = |module: &ModuleInitializer| {
+        let has = |module: &ModuleInitializer, kind| {
             module.declared_functions[0]
                 .ops
                 .iter()
-                .any(|op| op.kind == OpKind::FrameHomeLoad)
+                .any(|op| op.kind == kind)
         };
-        let read_only = compile(15, false);
-        let writable = compile(15, true);
-        assert!(!read_home(&read_only));
-        assert!(read_home(&writable));
+        let identity = "def identity(item):\n    return item\n";
+        let read_only = compile(15, false, identity);
+        let writable = compile(15, true, identity);
+        assert!(!has(&read_only, OpKind::FrameHomeLoad));
+        assert!(has(&writable, OpKind::FrameHomeLoad));
+        assert!(!has(&writable, OpKind::Missing));
+        let deleted = compile(
+            15,
+            true,
+            "def identity(item):\n    del item\n    return item\n",
+        );
+        assert!(has(&deleted, OpKind::Missing));
+        let message = "def identity(item):\n    assert item, (x := 1)\n    return x\n";
+        for exposed in [false, true] {
+            let conditional = compile(15, exposed, message);
+            assert!(has(&conditional, OpKind::Missing));
+        }
         assert_eq!(
             read_only.into_fragment(OPEN_IMPORTS, &[], true).err(),
             Some(ModulePublicationRefusal::FrameLocalsWriterChanged)
         );
         assert!(writable.into_fragment(OPEN_IMPORTS, &[], true).is_ok());
-        let snapshot_locals = compile(12, true);
-        assert!(!read_home(&snapshot_locals));
+        let snapshot_locals = compile(12, true, identity);
+        assert!(!has(&snapshot_locals, OpKind::FrameHomeLoad));
         assert!(
             snapshot_locals
                 .into_fragment(OPEN_IMPORTS, &[], false)

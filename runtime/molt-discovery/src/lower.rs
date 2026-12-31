@@ -111,6 +111,7 @@ fn annotation_text(lower: &Lower, root: NodeId) -> Option<Box<str>> {
     enum Level {
         Tuple,
         Union,
+        Unary,
         Primary,
     }
     fn write(lower: &Lower, id: NodeId, level: Level, out: &mut String) -> Option<()> {
@@ -121,6 +122,16 @@ fn annotation_text(lower: &Lower, root: NodeId) -> Option<Box<str>> {
                 Constant::True => out.push_str("True"),
                 Constant::False => out.push_str("False"),
                 Constant::Ellipsis => out.push_str("..."),
+                Constant::Int(value) => {
+                    use std::fmt::Write;
+                    // The sign is a separate syntax node. Include the magnitude
+                    // of i64::MIN without unbounded decimal conversion.
+                    match value {
+                        PyInt::Small(n) => write!(out, "{n}").ok()?,
+                        PyInt::Big(n) if n.bits() <= u64::BITS.into() => write!(out, "{n}").ok()?,
+                        PyInt::Big(_) => return None,
+                    }
+                }
                 // Other code points require the target's printability table.
                 Constant::Str(s) if s.as_surrogatepass_bytes().is_ascii() => {
                     if lower.unicode_literals.contains(&id) {
@@ -132,6 +143,15 @@ fn annotation_text(lower: &Lower, root: NodeId) -> Option<Box<str>> {
             },
             Node::Attribute { value, attr, .. } => {
                 write(lower, *value, Level::Primary, out)?;
+                // Separate the attribute delimiter from a decimal token.
+                if matches!(
+                    lower.tree.node(*value),
+                    Node::Constant {
+                        value: Constant::Int(_)
+                    }
+                ) {
+                    out.push(' ');
+                }
                 out.push('.');
                 out.push_str(attr);
             }
@@ -140,6 +160,22 @@ fn annotation_text(lower: &Lower, root: NodeId) -> Option<Box<str>> {
                 out.push('[');
                 write(lower, *slice, Level::Tuple, out)?;
                 out.push(']');
+            }
+            Node::UnaryOp { op, operand } => {
+                let sign = match op {
+                    ast::UnaryOp::UAdd => '+',
+                    ast::UnaryOp::USub => '-',
+                    _ => return None,
+                };
+                let group = level > Level::Unary;
+                if group {
+                    out.push('(');
+                }
+                out.push(sign);
+                write(lower, *operand, Level::Unary, out)?;
+                if group {
+                    out.push(')');
+                }
             }
             Node::BinOp {
                 left,
@@ -152,7 +188,7 @@ fn annotation_text(lower: &Lower, root: NodeId) -> Option<Box<str>> {
                 }
                 write(lower, *left, Level::Union, out)?;
                 out.push_str(" | ");
-                write(lower, *right, Level::Primary, out)?;
+                write(lower, *right, Level::Unary, out)?;
                 if group {
                     out.push(')');
                 }
@@ -1485,6 +1521,8 @@ mod tests {
             "proj: Callable [ [Missing, (A, B)], dict[str, T] | (U | V) ] = 1\n",
             "shapes: [{A:B},{C,D},tuple[E,],tuple[()],\"a'b\"]\n",
             "prefix: Literal[u'a' 'b', U'c', 'd' u'e']\n",
+            "numbers: Tags[0x20, 6_4, (1).real, (-1).real, -0, +-1, -0x8000000000000000]\n",
+            "signed: Literal[1, -1, T | -1, -(A | B), (-1)[x]]\n",
             "fallback: build_type()\n",
         );
         for target in TargetMinor::ALL {
@@ -1511,6 +1549,8 @@ mod tests {
                     Some("Callable[[Missing, (A, B)], dict[str, T] | (U | V)]"),
                     Some(r#"[{A: B}, {C, D}, tuple[E,], tuple[()], "a'b"]"#),
                     Some("Literal[u'ab', 'c', 'de']"),
+                    Some("Tags[32, 64, 1 .real, (-1).real, -0, +-1, -9223372036854775808]"),
+                    Some("Literal[1, -1, T | -1, -(A | B), (-1)[x]]"),
                     None,
                 ]
             );

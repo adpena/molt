@@ -687,6 +687,8 @@ enum StatementExit {
 
 /// A home can be allocated without a value. Entry views survive only
 /// while no incoming path has overwritten the parameter.
+/// A PEP 667 proxy can replace a fast local but cannot remove it. Exposure
+/// selects where to load the value. Only control flow can lose the binding.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Home {
     Entry,
@@ -1546,6 +1548,9 @@ impl<'t> Emitter<'t> {
                 let truth = self.condition(*test)?;
                 let failed = self.emit_value(OpKind::Not, [truth.name], Some(pos));
                 self.begin_if(failed, Some(pos));
+                // Message evaluation runs only on the exceptional edge.
+                // Keep its stores visible to handlers, never to fallthrough.
+                let success = msg.map(|_| self.homes.clone());
                 let message = msg.map(|expr| self.captured_expression(expr)).transpose()?;
                 self.raise_builtin(
                     BuiltinExc::AssertionError,
@@ -1553,6 +1558,10 @@ impl<'t> Emitter<'t> {
                     Some(pos),
                 );
                 self.push(OpIR::new(OpKind::EndIf), Some(pos));
+                if let Some(homes) = success {
+                    self.homes = homes;
+                    self.homes.resize(self.slots.len(), Home::MaybeUnbound);
+                }
                 Ok(StatementExit::Normal)
             }
             Node::Import { .. } | Node::ImportFrom { .. } => {
@@ -2242,7 +2251,7 @@ impl<'t> Emitter<'t> {
                     return Ok(());
                 }
                 let slot = self.fast_slot(self.binding(target)?)?;
-                if self.writable_frame || self.homes[slot] == Home::MaybeUnbound {
+                if self.homes[slot] == Home::MaybeUnbound {
                     self.load_local(slot, name, pos);
                 }
                 self.clear_local(slot, pos);
@@ -3082,7 +3091,7 @@ impl<'t> Emitter<'t> {
             borrows: false,
         };
         // Lexical resolution alone cannot prove that a store ran.
-        if self.writable_frame || self.homes[slot] == Home::MaybeUnbound {
+        if self.homes[slot] == Home::MaybeUnbound {
             self.check_local(&view, name, pos);
         }
         view

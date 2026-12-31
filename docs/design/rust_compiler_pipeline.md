@@ -317,6 +317,16 @@ account for aliases, callbacks, native code and escaping proxies. Preserve
 the computed frame writer witness and the exact cold and retained import
 edges when enabling the proof in the Rust-led build.
 
+For a synchronous fast local, distinguish the location of the current
+value from the existence of a binding. A PEP 667 proxy can replace the
+value of a bound local, so a writable frame still requires a live load.
+The proxy cannot delete that binding. Only a potentially unbound home
+needs a missing-value test. A source deletion, a skipped assignment or
+an exceptional predecessor can still require it. The successful edge of
+an assertion sees the bindings after the test. Only the failing edge
+evaluates its message. This rule does not change cell or suspended-frame
+reads.
+
 In a matched release LLVM probe, the conservative policy at `5123b1a145`
 raised the imported integer loop from 36.92 to 225.99 retired instructions
 per iteration. Both builds returned the same results, including the
