@@ -25,6 +25,7 @@ use sha2::{Digest, Sha256};
 
 use super::owner_scans::{
     ChosenRuntime, ImageDestination, ImageReport, ImageRequest, ImageRuntime, compile_request,
+    panic_message,
 };
 use super::protocol::schema_generated as wire;
 use super::{BackendResources, read_bounded_request_bytes, stdin_request_limit_bytes};
@@ -285,6 +286,8 @@ enum BuildReply {
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Stage {
+    /// The process read no request.
+    Request,
     Toolchain,
     Sources,
     Image,
@@ -335,7 +338,18 @@ impl BuildReply {
         }
     }
 
-    fn exit_status(&self) -> i32 {
+    /// Write the reply. The result is the exit status of the process: a reply
+    /// that no one can read is a fault too.
+    fn send(&self) -> i32 {
+        let mut out = io::stdout().lock();
+        let written = serde_json::to_writer(&mut out, self)
+            .map_err(io::Error::from)
+            .and_then(|()| writeln!(out))
+            .and_then(|()| out.flush());
+        if let Err(error) = written {
+            eprintln!("cannot write the build reply: {error}");
+            return 2;
+        }
         match self {
             Self::Built { .. } => 0,
             Self::Refused { .. } => 1,
@@ -346,28 +360,39 @@ impl BuildReply {
 
 /// Serve `--build`: one request on stdin, one reply line on stdout. The
 /// result is the exit status of the process.
-pub(crate) fn run_build(mut resources: BackendResources) -> io::Result<i32> {
-    let raw = read_bounded_request_bytes(
-        &mut io::stdin().lock(),
-        stdin_request_limit_bytes(),
-        "build",
-    )?;
-    let request: BuildRequest = serde_json::from_slice(&raw)?;
-    drop(raw);
-    let reply = build(&request, &mut resources).unwrap_or_else(|reply| reply);
-    let mut out = io::stdout().lock();
-    serde_json::to_writer(&mut out, &reply)?;
-    writeln!(out)?;
-    out.flush()?;
-    Ok(reply.exit_status())
+pub(crate) fn run_build(mut resources: BackendResources) -> i32 {
+    let mut stage = Stage::Request;
+    let work = std::panic::AssertUnwindSafe(|| {
+        let raw = read_bounded_request_bytes(
+            &mut io::stdin().lock(),
+            stdin_request_limit_bytes(),
+            "build",
+        );
+        let request = raw.and_then(|raw| Ok(serde_json::from_slice::<BuildRequest>(&raw)?));
+        let request = request.map_err(|error| BuildReply::failed(Stage::Request, error))?;
+        build(&request, &mut resources, &mut stage)
+    });
+    let reply = std::panic::catch_unwind(work).unwrap_or_else(|panic| {
+        let message = format!("the compiler failed: {}", panic_message(&*panic));
+        Err(BuildReply::failed(stage, message))
+    });
+    reply.unwrap_or_else(|reply| reply).send()
+}
+
+/// The reply of a build that did not start. The result is the exit status.
+pub(crate) fn fail_build(error: &io::Error) -> i32 {
+    BuildReply::failed(Stage::Request, error).send()
 }
 
 fn build(
     request: &BuildRequest,
     resources: &mut BackendResources,
+    stage: &mut Stage,
 ) -> Result<BuildReply, BuildReply> {
+    *stage = Stage::Toolchain;
     let toolchain = Toolchain::read(&request.toolchain)
         .map_err(|error| BuildReply::failed(Stage::Toolchain, error))?;
+    *stage = Stage::Sources;
     let mut refusals = Vec::new();
     let mut reads = Reads::default();
     let settings = config::Settings::read(request, &toolchain.pythons, &mut reads, &mut refusals)
@@ -380,6 +405,7 @@ fn build(
     let Some(roots) = roots.filter(|_| refusals.is_empty()) else {
         return Err(BuildReply::refused(refusals));
     };
+    *stage = Stage::Toolchain;
     let provided = toolchain
         .bind(settings.stdlib_profile, resources)
         .map_err(|error| BuildReply::failed(Stage::Toolchain, error))?;
@@ -409,6 +435,7 @@ fn build(
             Err(_) => Some(&mut choose),
         },
     };
+    *stage = Stage::Image;
     let image = compile_image(image, resources, runtime, &mut reads)?;
     let provided = provided.or(chosen);
     let product = provided
@@ -417,6 +444,7 @@ fn build(
         .product()
         .expect("an image has its runtime");
     let link = &product.link;
+    *stage = Stage::Link;
     let published = program
         .as_ref()
         .map_or(Ok(()), |program| link.run(program))
