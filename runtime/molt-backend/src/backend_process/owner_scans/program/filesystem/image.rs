@@ -233,7 +233,7 @@ where
         };
         let sources = stage.sources.values().map(|source| &source.capture);
         for capture in sources.chain(stage.refused.values().map(|refused| &refused.capture)) {
-            reads.file(capture.path(), *capture.sha256());
+            reads.file(capture);
         }
         for (path, check, kind) in lookups.into_paths() {
             let found = match kind {

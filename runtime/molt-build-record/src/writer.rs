@@ -8,9 +8,10 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use molt_source_capture::SourceCapture;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 use super::schema_generated::StatToken;
 
@@ -32,11 +33,25 @@ pub enum Found {
     At(PathBuf),
 }
 
-/// What one build read.
-#[derive(Default)]
+/// A content that changed this short a time before the build began can change
+/// again with an equal token, because a file system rounds its times. The rule
+/// is that of `docs/design/build_early_cutoff.md`.
+const RACY_WINDOW: Duration = Duration::from_secs(2);
+
+/// A file whose bytes the build used.
+// No record of a Windows build has a row yet (HF-1040).
+#[cfg_attr(not(unix), allow(dead_code))]
+struct FileRead {
+    sha256: [u8; 32],
+    /// The token of the handle that gave the bytes. One of a later time would
+    /// join another content to this digest.
+    token: Option<StatToken>,
+}
+
+/// What one build read. It exists before the first read.
 pub struct Reads {
-    /// The digest is of the bytes that the build used.
-    files: BTreeMap<PathBuf, [u8; 32]>,
+    began: SystemTime,
+    files: BTreeMap<PathBuf, FileRead>,
     directories: BTreeMap<PathBuf, StatToken>,
     /// An exact lookup compares the name with the directory's entry, also on a
     /// file system that folds case.
@@ -46,15 +61,43 @@ pub struct Reads {
     refusal: Option<String>,
 }
 
+impl Default for Reads {
+    fn default() -> Self {
+        Self {
+            began: SystemTime::now(),
+            files: BTreeMap::new(),
+            directories: BTreeMap::new(),
+            lookups: BTreeMap::new(),
+            steps: Vec::new(),
+            refusal: None,
+        }
+    }
+}
+
 impl Reads {
     pub fn refuse(&mut self, cause: impl Into<String>) {
         self.refusal.get_or_insert_with(|| cause.into());
     }
 
-    pub fn file(&mut self, path: &Path, sha256: [u8; 32]) {
-        if *self.files.entry(path.to_owned()).or_insert(sha256) != sha256 {
-            self.changed(path);
+    pub fn file(&mut self, capture: &SourceCapture) {
+        #[cfg(unix)]
+        let token = super::reader::capture_token(capture);
+        #[cfg(not(unix))]
+        let token = None;
+        let sha256 = *capture.sha256();
+        let read = self.files.entry(capture.path().to_owned());
+        if read.or_insert(FileRead { sha256, token }).sha256 != sha256 {
+            self.changed(capture.path());
         }
+    }
+
+    /// If the token proves its content: no later write can have an equal one.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    fn is_settled(&self, token: &StatToken) -> bool {
+        self.began
+            .checked_sub(RACY_WINDOW)
+            .and_then(|limit| limit.duration_since(UNIX_EPOCH).ok())
+            .is_some_and(|limit| i128::from(token.ctime_ns) < limit.as_nanos() as i128)
     }
 
     pub fn lookup(&mut self, path: &Path, exact: bool, found: Found) {
@@ -78,9 +121,9 @@ impl Reads {
 
     /// The content of a file. None: there is no file.
     pub fn read(&mut self, path: &Path) -> io::Result<Option<Vec<u8>>> {
-        match std::fs::read(path) {
-            Ok(bytes) => {
-                self.file(path, Sha256::digest(&bytes).into());
+        match SourceCapture::read(path) {
+            Ok((capture, bytes)) => {
+                self.file(&capture);
                 Ok(Some(bytes))
             }
             Err(error) if is_absent(&error) => {
@@ -277,15 +320,28 @@ mod encoding {
         for step in &reads.steps {
             rows.step(step)?;
         }
-        for (path, sha256) in &reads.files {
+        for (path, read) in &reads.files {
+            let token = read.token.clone().ok_or_else(|| changed(path))?;
             rows.files.push(FileRow {
                 path: rows.paths.intern(path.as_os_str().as_bytes()),
-                token: generation(path).ok_or_else(|| changed(path))?,
-                validation: FileValidation::Checksum,
-                sha256: Some(ByteArray::new(*sha256)),
+                validation: if reads.is_settled(&token) {
+                    FileValidation::Metadata
+                } else {
+                    FileValidation::Checksum
+                },
+                token,
+                sha256: Some(ByteArray::new(read.sha256)),
             });
         }
-        for (path, token) in reads.directories {
+        for (path, token) in &reads.directories {
+            // A directory has no digest that can take the token's place.
+            if !reads.is_settled(token) {
+                return Err(format!(
+                    "the names in {} changed less than 2 s before the build",
+                    path.display()
+                ));
+            }
+            let token = token.clone();
             let path = rows.paths.intern(path.as_os_str().as_bytes());
             rows.directories.push(DirectoryRow { path, token });
         }
@@ -455,4 +511,23 @@ mod encoding {
             Ok(())
         }
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn a_file_keeps_the_token_of_its_read_and_a_new_one_proves_nothing() {
+    let path = std::env::temp_dir().join(format!("molt-read-{}", std::process::id()));
+    std::fs::write(&path, "first").unwrap();
+    let mut reads = Reads::default();
+    assert_eq!(reads.read(&path).unwrap().as_deref(), Some(&b"first"[..]));
+    let read = generation(&path);
+    std::fs::write(&path, "another content").unwrap();
+    let token = reads.files[&path].token.clone();
+    assert_eq!(token, read);
+    assert_ne!(token, generation(&path));
+    std::fs::remove_file(&path).unwrap();
+    let token = token.unwrap();
+    assert!(!reads.is_settled(&token));
+    reads.began += RACY_WINDOW * 2;
+    assert!(reads.is_settled(&token));
 }

@@ -24,8 +24,8 @@ use molt_build_record::writer::{Product, Reads, RecordName, generation};
 use molt_ir::backend_environment::BackendEnv;
 use molt_ir::content_digest::{CompilationCacheKey, bytes_to_lower_hex};
 use molt_ir::runtime_fn_generated::RuntimeFn;
+use molt_source_capture::SourceCapture;
 use serde::{Deserialize, Deserializer, Serialize};
-use sha2::{Digest, Sha256};
 
 use super::owner_scans::{
     ChosenRuntime, ImageDestination, ImageReport, ImageRequest, ImageRuntime, StageEnd,
@@ -217,8 +217,9 @@ struct Toolchain {
     /// Where this receipt is.
     #[serde(skip)]
     receipt: PathBuf,
+    /// The read of it.
     #[serde(skip)]
-    receipt_sha256: [u8; 32],
+    capture: Option<SourceCapture>,
 }
 
 #[derive(Deserialize)]
@@ -584,14 +585,14 @@ fn build(
         return Err(BuildReply::refused(refusals));
     }
     let mut progress = request.progress.then(Instant::now);
-    let toolchain = Toolchain::read(&request.toolchain)
-        .map_err(|error| BuildReply::failed(Stage::Toolchain, error))?;
-    ended(&mut progress, StageEnd::Toolchain, None);
-    *stage = Stage::Sources;
     let mut inputs = Inputs {
         refusals,
         ..Inputs::default()
     };
+    let toolchain = Toolchain::read(&request.toolchain)
+        .map_err(|error| BuildReply::failed(Stage::Toolchain, error))?;
+    ended(&mut progress, StageEnd::Toolchain, None);
+    *stage = Stage::Sources;
     let settings = config::Settings::read(request, &toolchain.pythons, &mut inputs);
     let roots = sources::roots(request, &settings, &mut inputs);
     inputs
@@ -672,7 +673,7 @@ fn build(
                 .expect("the paths and the identity came from JSON");
             if let Some(record) = &request.record {
                 for receipt in [Some(&toolchain), provided.as_ref()].into_iter().flatten() {
-                    reads.file(&receipt.receipt, receipt.receipt_sha256);
+                    reads.file(receipt.capture.as_ref().expect("a receipt was read"));
                     reads.step(receipt.record.clone());
                 }
                 // The program is complete, so its build did not fail.
@@ -802,7 +803,8 @@ impl Toolchain {
     }
 
     fn read(receipt: &Path) -> io::Result<Self> {
-        let content = std::fs::read(receipt)?;
+        let receipt = receipt.canonicalize()?;
+        let (capture, content) = SourceCapture::read(&receipt)?;
         let mut toolchain: Self = serde_json::from_slice(&content)?;
         if toolchain.compiler.canonicalize()? != std::env::current_exe()?.canonicalize()? {
             return Err(io::Error::other(format!(
@@ -810,8 +812,8 @@ impl Toolchain {
                 toolchain.compiler.display()
             )));
         }
-        toolchain.receipt = receipt.canonicalize()?;
-        toolchain.receipt_sha256 = Sha256::digest(&content).into();
+        toolchain.receipt = receipt;
+        toolchain.capture = Some(capture);
         Ok(toolchain)
     }
 
