@@ -42,14 +42,14 @@ _REGISTRY_JSON = r"""{
       "values": []
     },
     {
-      "audience": "developer",
+      "audience": "user",
       "default": "",
       "kind": "float",
       "output_neutral": true,
       "owner": "tools/harness_memory_guard.py",
       "root_fallback": "MOLT_MAX_PROCESS_RSS_GB",
       "suffix": "_MAX_PROCESS_RSS_GB",
-      "summary": "Per-process RSS budget in GB for the scope; default is the adaptive live-memory budget, clamped below the tree budget.",
+      "summary": "Memory in GB that one process of the scope may use, the compiler of molt build included; default is the adaptive live-memory budget, and the tree budget caps each value.",
       "values": []
     },
     {
