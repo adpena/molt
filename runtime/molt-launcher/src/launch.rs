@@ -511,6 +511,10 @@ fn check_record(
             let _ = serde_json::to_writer(&mut file, publication);
         }
     }
+    // A build prints its warnings in every presentation, so a hit does too.
+    for warning in &hit.warnings {
+        let _ = writeln!(io::stderr().lock(), "{warning}");
+    }
     if let Some(result) = &hit.result_json {
         if writeln!(io::stdout().lock(), "{result}").is_err() {
             return Ok(1);

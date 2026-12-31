@@ -91,7 +91,7 @@ impl RecordedCommand {
 pub fn built(
     executable: Option<&Path>,
     rows: Option<&Path>,
-    warnings: Vec<String>,
+    warnings: &[String],
     toolchain: &impl Serialize,
 ) -> Result<String, String> {
     let output = executable.or(rows).ok_or("the build has no product")?;

@@ -109,6 +109,7 @@ class InputLedger:
     )
     products: BuildProducts | None = None
     result_json: str | None = None
+    warnings: list[str] = field(default_factory=list)
     late_tir_facts: _schema.LateTirFacts | None = None
     import_topologies: dict[int, ImportTopologyEvidence] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
@@ -301,6 +302,10 @@ class InputLedger:
             if self.result_json is not None:
                 self.refusals.append("build published more than one structured result")
             self.result_json = result
+
+    def printed_warning(self, text: str, /) -> None:
+        with self._lock:
+            self.warnings.append(text)
 
     def late_tir(self, facts: _schema.LateTirFacts, /) -> None:
         with self._lock:
@@ -883,6 +888,7 @@ def write_record(
         output_token=_wire_token(output_token),
         consumer=table.intern(consumer),
         result_json=ledger.result_json,
+        warnings=tuple(ledger.warnings),
         late_tir=ledger.late_tir_facts,
         products=tuple(products),
         files=tuple(

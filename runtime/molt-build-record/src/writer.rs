@@ -131,9 +131,16 @@ fn miss_name<S: Serializer>(kind: &MissKind, encoder: S) -> Result<S::Ok, S::Err
     encoder.collect_str(&format_args!("{kind:?}"))
 }
 
+/// What a build reported.
+pub struct Answer {
+    pub reply: String,
+    /// The texts that it printed to stderr. Who gives the answer prints them.
+    pub warnings: Vec<String>,
+}
+
 /// What the build of an equal request reported, if each input and each product
 /// is what that build left.
-pub fn answer(record: &RecordName, cwd: &Path) -> Result<String, Unanswered> {
+pub fn answer(record: &RecordName, cwd: &Path) -> Result<Answer, Unanswered> {
     #[cfg(unix)]
     return super::reader::check_own(&record.record_path, &record.key, cwd).map_err(|miss| {
         Unanswered {
@@ -353,19 +360,20 @@ impl Product {
 
 impl Reads {
     /// The record for `key`. Its first product is the output. A hit prints
-    /// `report`, if there is one.
+    /// `report`, if there is one, and always `warnings`.
     pub fn encode(
         self,
         key: &[u8; 32],
         cwd: &Path,
         products: &[Product],
         report: Option<String>,
+        warnings: &[String],
     ) -> Result<Vec<u8>, Unrecorded> {
         #[cfg(unix)]
-        return encoding::encode(self, key, cwd, products, report);
+        return encoding::encode(self, key, cwd, products, report, warnings);
         #[cfg(not(unix))]
         {
-            let _ = (self, key, cwd, products, report);
+            let _ = (self, key, cwd, products, report, warnings);
             Err(Unrecorded::Platform)
         }
     }
@@ -441,6 +449,7 @@ mod encoding {
         cwd: &Path,
         products: &[Product],
         report: Option<String>,
+        warnings: &[String],
     ) -> Result<Vec<u8>, Unrecorded> {
         if let Some(cause) = reads.refusal {
             return Err(cause);
@@ -514,6 +523,7 @@ mod encoding {
             use_stamp: rows.use_stamp,
             maintained_at_ns: rows.maintained_at_ns.unwrap_or_else(now_ns),
             result_json: report,
+            warnings: warnings.to_vec(),
             late_tir: None,
         };
         let bytes =

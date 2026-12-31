@@ -24,7 +24,8 @@ use molt_build_record::report;
 use molt_build_record::request::{keyed_environment, record_path};
 use molt_build_record::schema_generated::StatToken;
 use molt_build_record::writer::{
-    Found, Product, Reads, RecordName, Unanswered, Unrecorded, answer, generation, path_text,
+    Answer, Found, Product, Reads, RecordName, Unanswered, Unrecorded, answer, generation,
+    path_text,
 };
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::content_digest::{CompilationCacheKey, bytes_to_lower_hex};
@@ -974,6 +975,9 @@ fn build(
         .map_err(|error| BuildReply::failed(Stage::Toolchain, error))?;
     let unanswered = match answer(&own, &request.cwd) {
         Ok(reply) => {
+            for warning in &reply.warnings {
+                eprintln!("{warning}");
+            }
             ended(&mut progress, StageEnd::Toolchain, None);
             return unchanged(request, &toolchain, &own, &reply, notes)
                 .map_err(|error| BuildReply::failed(Stage::Toolchain, error));
@@ -1090,8 +1094,8 @@ fn build(
             let (executable, rows) = (output.executable.as_deref(), output.rows.as_deref());
             let warnings = image.warnings.iter().map(ToString::to_string);
             let warnings = notes.iter().map(ToString::to_string).chain(warnings);
-            let warnings = warnings.collect();
-            let report = report::built(executable, rows, warnings, &toolchain_identity)
+            let warnings: Vec<_> = warnings.collect();
+            let report = report::built(executable, rows, &warnings, &toolchain_identity)
                 .expect("the paths and the identity came from JSON");
             reads.file(toolchain.capture.as_ref().expect("a receipt was read"));
             // No row of a program tells if the runtime that the step gave is
@@ -1122,7 +1126,7 @@ fn build(
             };
             let text = serde_json::to_string(&line).expect("a reply is JSON");
             // The program is complete, so its build did not fail.
-            let written = write_record(&own, &request.cwd, reads, &products, Some(text));
+            let written = write_record(&own, &request.cwd, reads, &products, Some(text), &warnings);
             if let BuildReply::Built {
                 report,
                 record,
@@ -1134,7 +1138,9 @@ fn build(
                 *record = request.record.as_ref().map(|record| match kept {
                     RecordResult::Written => {
                         let report = report.clone().filter(|_| request.report);
-                        for_launcher(record, request, &toolchain, &own, &products, report)
+                        for_launcher(
+                            record, request, &toolchain, &own, &products, report, &warnings,
+                        )
                     }
                     RecordResult::NotWritten(_) => kept.clone(),
                 });
@@ -1198,11 +1204,19 @@ fn for_launcher(
     own: &RecordName,
     products: &[Product],
     report: Option<String>,
+    warnings: &[String],
 ) -> RecordResult {
     let mut reads = Reads::default();
     reads.step(toolchain.record.clone());
     reads.step(Some(own.clone()));
-    RecordResult::of(write_record(record, &request.cwd, reads, products, report))
+    RecordResult::of(write_record(
+        record,
+        &request.cwd,
+        reads,
+        products,
+        report,
+        warnings,
+    ))
 }
 
 /// The reply of a build whose files an earlier one made, from what that one
@@ -1211,7 +1225,7 @@ fn unchanged(
     request: &BuildRequest,
     toolchain: &Toolchain,
     own: &RecordName,
-    reply: &str,
+    Answer { reply, warnings }: &Answer,
     notes: &mut Vec<BuildNote>,
 ) -> io::Result<BuildReply> {
     let mut reply: serde_json::Map<String, serde_json::Value> = serde_json::from_str(reply)?;
@@ -1231,7 +1245,7 @@ fn unchanged(
             })
             .collect();
         let text = text.map(str::to_owned);
-        let result = for_launcher(record, request, toolchain, own, &products, text);
+        let result = for_launcher(record, request, toolchain, own, &products, text, warnings);
         reply.insert("record".to_owned(), serde_json::to_value(result)?);
     }
     reply.extend(report.map(|report| ("report".to_owned(), report)));
@@ -1246,8 +1260,9 @@ fn write_record(
     reads: Reads,
     products: &[Product],
     report: Option<String>,
+    warnings: &[String],
 ) -> Result<(), Unrecorded> {
-    let bytes = reads.encode(&record.key, cwd, products, report)?;
+    let bytes = reads.encode(&record.key, cwd, products, report, warnings)?;
     let publish = || {
         let shard = record.record_path.parent();
         let shard = shard.ok_or(io::ErrorKind::InvalidInput)?;

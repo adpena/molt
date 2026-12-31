@@ -273,6 +273,7 @@ fn the_record_of_an_image_misses_each_changed_input() {
         use_stamp: None,
         maintained_at_ns: now,
         result_json: None,
+        warnings: Vec::new(),
         late_tir: None,
     };
     fs::write(&step.record_path, rmp_serde::to_vec(&published).unwrap()).unwrap();
@@ -318,13 +319,16 @@ fn the_record_of_an_image_misses_each_changed_input() {
     fs::write(&program, "program").unwrap();
     let product = Product::new(program.clone(), stat_token(&program));
     let (record, key) = (root.join("record"), [2; 32]);
-    let report = molt_build_record::report::built(Some(&program), None, Vec::new(), &()).unwrap();
-    let held = reads.encode(&key, &cwd, &[product], Some(report)).unwrap();
+    let report = molt_build_record::report::built(Some(&program), None, &[], &()).unwrap();
+    let warnings = ["app.py:1: a warning".to_owned()];
+    let held = reads.encode(&key, &cwd, &[product], Some(report), &warnings);
+    let held = held.unwrap();
     fs::write(&record, held).unwrap();
     let miss = || match check(&record, &key, &cwd) {
         Verdict::Hit(hit) => {
             assert_eq!(hit.consumer, program);
             assert!(hit.result_json.is_some());
+            assert_eq!(hit.warnings, warnings);
             None
         }
         Verdict::Miss(miss) => Some((miss.kind, miss.path.unwrap())),
