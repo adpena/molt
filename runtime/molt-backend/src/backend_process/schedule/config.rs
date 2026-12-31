@@ -1,9 +1,9 @@
 //! What a project says about its own build.
 //!
-//! One rule merges the sources: the first one that names a field wins. The
-//! request is first, then `[tool.molt.build]` of `pyproject.toml`, then
-//! `[build]` of `molt.toml`. Directories add up in the same order. A key that
-//! nothing here reads is a refusal: the build never ignores what it was told.
+//! `[tool.molt.build]` of `pyproject.toml` is the one source. A field that the
+//! request names wins over it. Directories add up, the request's first. A key
+//! that nothing here reads is a refusal: the build never ignores what it was
+//! told. So a build key in `molt.toml` is refused with its home.
 
 use std::cmp::Ordering;
 use std::io;
@@ -42,7 +42,12 @@ enum ConfigCause {
     Repeated,
     /// The project does not take the Python of this toolchain.
     Python(String),
+    /// This file is no source of the build. The key belongs in
+    /// `pyproject.toml`, in the table of this name.
+    Moved(&'static str),
 }
+
+const HOME: &str = "tool.molt.build";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -54,9 +59,9 @@ enum Key {
     StdlibProfile,
 }
 
-/// The answers of one file.
+/// What the project's build table says.
 #[derive(Default)]
-struct Layer {
+struct Build {
     entry: Option<Entry>,
     lib_paths: Option<Vec<PathBuf>>,
     python_version: Option<String>,
@@ -80,56 +85,46 @@ impl Settings {
             lib_paths: request.lib_paths.clone(),
             stdlib_profile: request.stdlib_profile,
         };
-        let mut version = request.python_version.clone();
         if let Some(project) = &request.project_root {
             let project = request.cwd.join(project);
-            let mut requires = None;
-            for name in ["pyproject.toml", "molt.toml"] {
-                let mut reader = Reader {
-                    file: project.join(name),
-                    refusals,
-                };
-                let Some(table) = reader.table()? else {
-                    continue;
-                };
-                let layer = if name == "molt.toml" {
-                    reader.layer(&project, &table)
-                } else {
-                    requires = reader
-                        .section(&table, "project")
-                        .and_then(|project| project.get("requires-python"))
-                        .map(|value| (reader.file.clone(), value.clone()));
-                    reader
-                        .section(&table, "tool")
-                        .and_then(|tool| reader.section(tool, "molt"))
-                        .map(|molt| reader.layer(&project, molt))
-                        .unwrap_or_default()
-                };
-                if version.is_none()
-                    && let Some(named) = &layer.python_version
-                    && !python.is_named(named)
+            Reader {
+                file: project.join("molt.toml"),
+                refusals: &mut *refusals,
+            }
+            .refuse_moved()?;
+            let mut reader = Reader {
+                file: project.join("pyproject.toml"),
+                refusals: &mut *refusals,
+            };
+            let table = reader.table()?.unwrap_or_default();
+            let build = reader
+                .section(&table, "tool")
+                .and_then(|tool| reader.section(tool, "molt"))
+                .map(|molt| reader.build(&project, molt))
+                .unwrap_or_default();
+            // The caller chose this toolchain for the Python that it names.
+            if request.python_version.is_none() {
+                let other = || ConfigCause::Python(python.version());
+                if let Some(named) = &build.python_version {
+                    if !python.is_named(named) {
+                        reader.refuse("python-version", other());
+                    }
+                } else if let Some(requires) = reader
+                    .section(&table, "project")
+                    .and_then(|project| project.get("requires-python"))
                 {
-                    reader.refuse("python-version", ConfigCause::Python(python.version()));
-                }
-                version = version.or(layer.python_version);
-                settings.entry = settings.entry.or(layer.entry);
-                settings
-                    .lib_paths
-                    .extend(layer.lib_paths.into_iter().flatten());
-                settings.stdlib_profile = settings.stdlib_profile.or(layer.stdlib_profile);
-            }
-            if version.is_none()
-                && let Some((file, value)) = requires
-            {
-                let cause = match value.as_str().and_then(|text| python.is_admitted(text)) {
-                    Some(true) => None,
-                    Some(false) => Some(ConfigCause::Python(python.version())),
-                    None => Some(ConfigCause::Value),
-                };
-                if let Some(cause) = cause {
-                    Reader { file, refusals }.refuse("requires-python", cause);
+                    match requires.as_str().and_then(|text| python.is_admitted(text)) {
+                        Some(true) => {}
+                        Some(false) => reader.refuse("requires-python", other()),
+                        None => reader.refuse("requires-python", ConfigCause::Value),
+                    }
                 }
             }
+            settings.entry = settings.entry.or(build.entry);
+            settings
+                .lib_paths
+                .extend(build.lib_paths.into_iter().flatten());
+            settings.stdlib_profile = settings.stdlib_profile.or(build.stdlib_profile);
         }
         if settings.entry.is_none() {
             refusals.push(BuildRefusal::NoEntry);
@@ -175,24 +170,36 @@ impl Reader<'_> {
     }
 
     /// Molt's own table. Each table in it is of one command.
-    fn layer(&mut self, project: &Path, molt: &Table) -> Layer {
-        let mut layer = Layer::default();
-        if let Some(build) = self.section(molt, "build") {
-            for (name, value) in build {
-                self.setting(&mut layer, project, name, value);
-            }
+    fn build(&mut self, project: &Path, molt: &Table) -> Build {
+        let mut build = Build::default();
+        for (name, value) in self.section(molt, "build").into_iter().flatten() {
+            self.setting(&mut build, project, name, value);
         }
-        for (name, value) in molt {
-            // `molt.toml` is Molt's table, so it has no `tool` in it.
-            let other_command = value.is_table() && name != "capabilities" && name != "tool";
-            if name != "build" && !other_command {
-                self.refuse(name, ConfigCause::Unread);
-            }
+        for name in unassigned(molt) {
+            self.refuse(name, ConfigCause::Unread);
         }
-        layer
+        build
     }
 
-    fn setting(&mut self, layer: &mut Layer, project: &Path, name: &str, value: &Value) {
+    /// `molt.toml` had the build keys in `[build]`, in `[tool.molt.build]`, or
+    /// in no table.
+    fn refuse_moved(&mut self) -> io::Result<()> {
+        let Some(root) = self.table()? else {
+            return Ok(());
+        };
+        let nested = |path: &[&str]| {
+            path.iter()
+                .try_fold(&root, |table, name| table.get(*name)?.as_table())
+        };
+        let tables = [nested(&["build"]), nested(&["tool", "molt", "build"])];
+        let keys = tables.into_iter().flatten().flat_map(Table::keys);
+        for name in keys.chain(unassigned(&root)) {
+            self.refuse(name, ConfigCause::Moved(HOME));
+        }
+        Ok(())
+    }
+
+    fn setting(&mut self, build: &mut Build, project: &Path, name: &str, value: &Value) {
         let spelling = name.replace('_', "-");
         let Ok(key) = Key::deserialize(StrDeserializer::<NameError>::new(&spelling)) else {
             return self.refuse(name, ConfigCause::Unread);
@@ -202,21 +209,28 @@ impl Reader<'_> {
         let stored = match key {
             Key::EntryFile => {
                 let script = |path| Entry::Script(from_project(path));
-                store(&mut layer.entry, parse(value).map(script))
+                store(&mut build.entry, parse(value).map(script))
             }
-            Key::EntryModule => store(&mut layer.entry, parse(value).map(Entry::Module)),
+            Key::EntryModule => store(&mut build.entry, parse(value).map(Entry::Module)),
             Key::LibPaths => {
                 let paths = parse::<Vec<PathBuf>>(value);
                 let paths = paths.map(|paths| paths.into_iter().map(from_project).collect());
-                store(&mut layer.lib_paths, paths)
+                store(&mut build.lib_paths, paths)
             }
-            Key::PythonVersion => store(&mut layer.python_version, parse(value)),
-            Key::StdlibProfile => store(&mut layer.stdlib_profile, parse(value)),
+            Key::PythonVersion => store(&mut build.python_version, parse(value)),
+            Key::StdlibProfile => store(&mut build.stdlib_profile, parse(value)),
         };
         if let Err(cause) = stored {
             self.refuse(name, cause);
         }
     }
+}
+
+/// The keys of Molt's table that are in no table of a command.
+fn unassigned(molt: &Table) -> impl Iterator<Item = &String> {
+    molt.iter()
+        .filter(|(name, value)| !value.is_table() || *name == "capabilities")
+        .map(|(name, _)| name)
 }
 
 fn parse<'de, T: Deserialize<'de>>(value: &Value) -> Option<T> {
