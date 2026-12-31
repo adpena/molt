@@ -2,7 +2,9 @@
 //!
 //! No row of the registry is fixed, so each import runs the import system and
 //! no body names a body of another module. Thus one module is one object, and a
-//! program links the objects of the modules that its registry names. The facts
+//! program links the objects of the modules that its registry names. A body can
+//! read the registry slot of another module, as the syntax of a type alias does.
+//! The program defines the symbol of each slot, so that name is an import. The facts
 //! file says what a program must know of a module that it does not lower. The
 //! file of final TIR has the bodies of the archive for the reference judge, so
 //! the program that it judges is the one that a user builds.
@@ -85,6 +87,9 @@ pub(super) struct Body {
     pub(super) initializer: FunctionIR,
     /// The symbols that own a code slot. The program gives them their numbers.
     pub(super) code_slots: Vec<String>,
+    /// The other modules whose slot the code reads. The registry of the program
+    /// must have a row for each.
+    pub(super) module_slots: BTreeSet<String>,
     pub(super) callables: AppCallableRequirements,
     /// The report of each program that links the body has these sites.
     pub(super) lost: LostSites,
@@ -620,6 +625,7 @@ fn compile(
         .code_slots(std::iter::empty())
         .map_err(|error| BodyStep::CodeSlots.failed(unit.name, error))?;
     let callables = bodies.take_callables();
+    let module_slots = bodies.take_module_imports(unit.name);
     let code_slots = slots.iter().map(|(owner, _)| owner.to_owned()).collect();
     let row = source_row(unit, globals.clone(), Some(symbol.clone()));
     let registry = ApplicationRegistryPacker::pack(catalogue(vec![row]))
@@ -666,6 +672,7 @@ fn compile(
         globals,
         initializer,
         code_slots,
+        module_slots,
         callables,
         lost,
     };

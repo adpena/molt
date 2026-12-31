@@ -18,6 +18,7 @@
 //! ([`AddressedProgram::assemble`]).
 
 use crate::deterministic_hash::{HashMap, HashSet};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::io::BufReader;
 use std::marker::PhantomData;
@@ -700,6 +701,18 @@ impl CompilerBodies {
         std::mem::take(&mut self.callables)
     }
 
+    /// The other modules whose registry slot a body of the module `own` reads.
+    /// Only a program gives a module its slot, so a module that is bound alone
+    /// leaves these to each program that links it. Binding then does not check
+    /// them, and the program must have a row for each.
+    pub fn take_module_imports(&mut self, own: &str) -> BTreeSet<String> {
+        let mut imports = BTreeSet::new();
+        for uses in &mut self.uses {
+            uses.take_module_imports(own, &mut imports);
+        }
+        imports
+    }
+
     /// Number the symbols that own a slot of the program's code table, in the
     /// order of their text. A body names a slot by its symbol, and only the
     /// whole program gives it a number. `linked` owns slots in bodies that the
@@ -858,7 +871,7 @@ impl AddressedProgram {
     /// Check the full request before any body moves.
     pub fn take_compiler_fragment(
         &mut self,
-        requested: &std::collections::BTreeSet<FunctionDigest>,
+        requested: &BTreeSet<FunctionDigest>,
     ) -> Result<Self, String> {
         self.require_compiler_fragment()?;
         if let Some(digest) = requested.iter().find(|digest| !self.ships(digest)) {

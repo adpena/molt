@@ -502,6 +502,26 @@ fn a_body_that_fails_its_contract_never_becomes_wire_to_keep() {
 }
 
 #[test]
+fn a_module_bound_alone_imports_the_slots_of_other_modules() {
+    let slot = |module: &str, out: &str| OpIR {
+        s_value: Some(module.to_owned()),
+        out: Some(out.to_owned()),
+        ..op(crate::OpKind::ModuleSlot)
+    };
+    let ops = vec![
+        slot("own", "a"),
+        slot("typing", "b"),
+        op(crate::OpKind::RetVoid),
+    ];
+    let mut bodies = CompilerBodies::admit(vec![function("only", ops)]).unwrap();
+    let imports = bodies.take_module_imports("own");
+    assert_eq!(imports.into_iter().collect::<Vec<_>>(), ["typing"]);
+    // Its own slot stays a claim on the registry that binds it.
+    let error = bodies.bind(None, CodeSlotBindings::default()).unwrap_err();
+    assert!(error.contains("op#0"), "{error}");
+}
+
+#[test]
 fn a_body_fills_only_the_slot_its_own_bytes_name() {
     let source = three_functions();
     let mut forged = three_functions();
