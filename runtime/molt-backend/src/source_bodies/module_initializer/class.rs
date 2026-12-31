@@ -9,7 +9,7 @@ use crate::source_bodies::ClassNamespace;
 use molt_discovery::closed_world::program::{ClassStatementPlan, ProgramSource};
 use molt_discovery::closed_world::scope::{ScopeId, Storage};
 use molt_discovery::pinned_class::{MemberSource, PinnedClass};
-use molt_discovery::symtable::ImplicitClassName;
+use molt_discovery::symtable::ImplicitName;
 use molt_discovery::{Node, NodeId, Position};
 use molt_ir::compiled_declaration::{CodeExecutionKind, CompiledDeclaration};
 use molt_ir::runtime_fn_generated::RuntimeFn;
@@ -305,36 +305,16 @@ impl<'t> Emitter<'t> {
         // A refused suite must not leak its lexical owner to the next statement.
         let suite = (|| -> Lowered<()> {
             let module_name = self.load_module_name(id, module.clone(), Some(position))?;
-            self.store_implicit_name(
-                id,
-                ImplicitClassName::Module,
-                module_name.name,
-                Some(position),
-            )?;
+            self.store_implicit_name(id, ImplicitName::Module, module_name.name, Some(position))?;
             let qualified_name = self.string(&qualname);
-            self.store_implicit_name(
-                id,
-                ImplicitClassName::Qualname,
-                qualified_name,
-                Some(position),
-            )?;
+            self.store_implicit_name(id, ImplicitName::Qualname, qualified_name, Some(position))?;
             let source_keys = source.target().minor() >= 13;
             if source_keys {
                 let first_line = self.int(i64::from(first_line));
-                self.store_implicit_name(
-                    id,
-                    ImplicitClassName::FirstLine,
-                    first_line,
-                    Some(position),
-                )?;
+                self.store_implicit_name(id, ImplicitName::FirstLine, first_line, Some(position))?;
             }
             if let Some((_, tuple, _)) = generic {
-                self.store_implicit_name(
-                    id,
-                    ImplicitClassName::TypeParameters,
-                    tuple,
-                    Some(position),
-                )?;
+                self.store_implicit_name(id, ImplicitName::TypeParameters, tuple, Some(position))?;
             }
             if layout.setup_annotations {
                 self.setup_annotation_mapping(namespace.clone(), Some(position));
@@ -352,7 +332,7 @@ impl<'t> Emitter<'t> {
             {
                 let doc_position = self.statement_line(first)?;
                 let doc = self.literal(doc, Some(doc_position));
-                self.store_implicit_name(id, ImplicitClassName::Doc, doc.name, Some(doc_position))?;
+                self.store_implicit_name(id, ImplicitName::Doc, doc.name, Some(doc_position))?;
                 statements = rest;
             }
             for &statement in statements {
@@ -361,12 +341,7 @@ impl<'t> Emitter<'t> {
             if !layout.deferred_annotations.is_empty() {
                 let evaluator =
                     self.namespace_annotation_function(owner, Some(&qualname), &layout)?;
-                self.store_implicit_name(
-                    id,
-                    ImplicitClassName::Annotate,
-                    evaluator,
-                    Some(position),
-                )?;
+                self.store_implicit_name(id, ImplicitName::Annotate, evaluator, Some(position))?;
             }
             if source_keys {
                 let names: Vec<_> = static_attributes
@@ -376,23 +351,18 @@ impl<'t> Emitter<'t> {
                 let static_attributes = self.emit_value(OpKind::TupleNew, names, Some(position));
                 self.store_implicit_name(
                     id,
-                    ImplicitClassName::StaticAttributes,
+                    ImplicitName::StaticAttributes,
                     static_attributes,
                     Some(position),
                 )?;
             }
             if let Some(cell) = namespace_cell {
-                self.store_implicit_name(
-                    id,
-                    ImplicitClassName::ClassDictCell,
-                    cell,
-                    Some(position),
-                )?;
+                self.store_implicit_name(id, ImplicitName::ClassDictCell, cell, Some(position))?;
             }
             if let Some(cell) = class_cell.as_ref() {
                 self.store_implicit_name(
                     id,
-                    ImplicitClassName::ClassCell,
+                    ImplicitName::ClassCell,
                     cell.clone(),
                     Some(position),
                 )?;
@@ -551,7 +521,7 @@ impl<'t> Emitter<'t> {
         pos: Option<Position>,
     ) -> Lowered<Operand> {
         use crate::source_bodies::NameOperation;
-        let name = ImplicitClassName::Name;
+        let name = ImplicitName::Name;
         let namespace = self
             .class_namespace
             .as_ref()
@@ -585,7 +555,7 @@ impl<'t> Emitter<'t> {
     fn store_implicit_name(
         &mut self,
         class: NodeId,
-        name: ImplicitClassName,
+        name: ImplicitName,
         value: String,
         pos: Option<Position>,
     ) -> Lowered<()> {

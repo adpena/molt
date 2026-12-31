@@ -205,7 +205,7 @@ impl<'t> Emitter<'t> {
             };
             *slot = Some(self.load_method(
                 OpKind::LoadSpecialMethod,
-                manager.name.clone(),
+                vec![manager.name.clone()],
                 special.name(),
                 pos,
             ));

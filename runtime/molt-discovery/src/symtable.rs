@@ -316,10 +316,10 @@ pub const CLASS_ANNOTATE: &str = "__annotate_func__";
 pub const CONDITIONAL_ANNOTATIONS: &str = "__conditional_annotations__";
 pub const CLASS_MAPPING_CELL: &str = "__classdict__";
 
-/// A name that the compiler itself loads or stores in a class body. The body
-/// can declare it `global` or `nonlocal`, as it can any name.
+/// A name that the compiler itself loads or stores. Its scope can declare it
+/// `global` or `nonlocal`, as it can any name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ImplicitClassName {
+pub enum ImplicitName {
     /// The only load: the value of `__module__`.
     Name,
     Module,
@@ -331,10 +331,15 @@ pub enum ImplicitClassName {
     StaticAttributes,
     ClassDictCell,
     ClassCell,
+    /// `__class__`, which a zero-argument `super()` reads in its function.
+    Class,
+    /// `super`: a module that names it can replace it.
+    Super,
 }
 
-impl ImplicitClassName {
-    pub const STORES: [Self; 9] = [
+impl ImplicitName {
+    /// The stores of a class body.
+    pub const CLASS_STORES: [Self; 9] = [
         Self::Module,
         Self::Qualname,
         Self::FirstLine,
@@ -359,6 +364,8 @@ impl ImplicitClassName {
             Self::StaticAttributes => NameId::DunderStaticAttributes.as_str(),
             Self::ClassDictCell => NameId::DunderClassdictcell.as_str(),
             Self::ClassCell => NameId::DunderClasscell.as_str(),
+            Self::Class => NameId::DunderClass.as_str(),
+            Self::Super => "super",
         }
     }
 }
@@ -763,15 +770,15 @@ impl SymbolTable {
         Some(BindingId(self.entry(block).access(symbol)?.owner?, symbol))
     }
 
-    /// Where an implicit name of this class body lives, and its binding if a
-    /// scope owns it. None if the body never names it: the class namespace
+    /// Where an implicit name of this scope lives, and its binding if a scope
+    /// owns it. None if the scope never names it. The namespace of a class
     /// then holds it.
     pub fn implicit(
         &self,
-        class: NodeId,
-        name: ImplicitClassName,
+        scope: NodeId,
+        name: ImplicitName,
     ) -> Option<(NameAccess, Option<BindingId>)> {
-        let block = self.block_for(class, false)?;
+        let block = self.block_for(scope, false)?;
         let symbol = self.writes.names.find(name.text())?;
         let access = self.entry(block).access(symbol)?;
         Some((access, access.owner.map(|owner| BindingId(owner, symbol))))

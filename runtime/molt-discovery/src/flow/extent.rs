@@ -15,7 +15,7 @@ use crate::closed_world::program::ProgramSource;
 use crate::closed_world::scan::CompilerImport;
 use crate::closed_world::scope::{ScopeId, ScopeTree, Storage};
 use crate::lexical;
-use crate::symtable::{BindingId, ImplicitClassName, Lookup, NameAccess};
+use crate::symtable::{BindingId, ImplicitName, Lookup, NameAccess};
 use crate::tree::{Node, NodeId, Tree};
 use crate::value::{PyInt, Scalar};
 
@@ -1054,7 +1054,7 @@ impl<'a> Builder<'a> {
     }
 
     /// The place of a name that the class body `node` itself uses.
-    fn implicit(&mut self, node: NodeId, name: ImplicitClassName) -> Place {
+    fn implicit(&mut self, node: NodeId, name: ImplicitName) -> Place {
         let id = self.names.id(name.text());
         match self.scopes.symbols().implicit(node, name) {
             // The class namespace holds a global that the body only reads.
@@ -1071,7 +1071,7 @@ impl<'a> Builder<'a> {
     /// The implicit stores of a class body that leave its namespace. Without
     /// them a later read of the global or the cell would find it unbound.
     fn implicit_stores(&mut self, node: NodeId, body: &[NodeId]) {
-        for name in ImplicitClassName::STORES {
+        for name in ImplicitName::CLASS_STORES {
             let place = self.implicit(node, name);
             if matches!(place, Place::Class(..)) {
                 continue;
@@ -1081,20 +1081,20 @@ impl<'a> Builder<'a> {
             };
             let source_keys = self.source.target().minor() >= 13;
             let src = match name {
-                ImplicitClassName::Name => unreachable!("a load"),
-                ImplicitClassName::Module => {
-                    let place = self.implicit(node, ImplicitClassName::Name);
+                ImplicitName::Name | ImplicitName::Class | ImplicitName::Super => {
+                    unreachable!("a load")
+                }
+                ImplicitName::Module => {
+                    let place = self.implicit(node, ImplicitName::Name);
                     let captured = matches!(place, Place::Local(_));
-                    let id = self.names.id(ImplicitClassName::Name.text());
+                    let id = self.names.id(ImplicitName::Name.text());
                     self.load(place, captured, id)
                 }
-                ImplicitClassName::Qualname => {
-                    self.constant(Scalar::Str(plan.qualname.as_ref().into()))
-                }
-                ImplicitClassName::FirstLine if source_keys => {
+                ImplicitName::Qualname => self.constant(Scalar::Str(plan.qualname.as_ref().into())),
+                ImplicitName::FirstLine if source_keys => {
                     self.constant(Scalar::Int(PyInt::Small(plan.first_line.into())))
                 }
-                ImplicitClassName::Doc => {
+                ImplicitName::Doc => {
                     let Some(doc) = body
                         .first()
                         .and_then(|&first| self.tree.statement_docstring(first))
@@ -1103,7 +1103,7 @@ impl<'a> Builder<'a> {
                     };
                     self.literal(doc.scalar())
                 }
-                ImplicitClassName::StaticAttributes if source_keys => {
+                ImplicitName::StaticAttributes if source_keys => {
                     let names: Vec<u32> = plan
                         .static_attributes
                         .iter()
@@ -1113,12 +1113,10 @@ impl<'a> Builder<'a> {
                 }
                 // The solver has no value for a type parameter tuple of a
                 // class, an annotate function or a cell.
-                ImplicitClassName::TypeParameters if !plan.parameters.is_empty() => self.open(),
-                ImplicitClassName::Annotate if !plan.code.deferred_annotations.is_empty() => {
-                    self.open()
-                }
-                ImplicitClassName::ClassDictCell if plan.code.class_cells.namespace => self.open(),
-                ImplicitClassName::ClassCell if plan.code.class_cells.class => self.open(),
+                ImplicitName::TypeParameters if !plan.parameters.is_empty() => self.open(),
+                ImplicitName::Annotate if !plan.code.deferred_annotations.is_empty() => self.open(),
+                ImplicitName::ClassDictCell if plan.code.class_cells.namespace => self.open(),
+                ImplicitName::ClassCell if plan.code.class_cells.class => self.open(),
                 _ => continue,
             };
             self.store(place, src);

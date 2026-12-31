@@ -3161,7 +3161,19 @@ impl<'t> Emitter<'t> {
                     pos,
                 )))
             }
-            Node::Attribute { ctx: Ctx::Load, .. } | Node::Subscript { ctx: Ctx::Load, .. } => {
+            Node::Attribute {
+                value,
+                attr,
+                ctx: Ctx::Load,
+            } => {
+                let place = Place::Attribute {
+                    object: self.attribute_object(*value, attr)?,
+                    attr,
+                    receiver: self.field_receiver(*value),
+                };
+                self.read_place(id, &place)
+            }
+            Node::Subscript { ctx: Ctx::Load, .. } => {
                 let place = self.place(id)?;
                 self.read_place(id, &place)
             }
@@ -3669,8 +3681,7 @@ impl<'t> Emitter<'t> {
         if !simpleir_runtime_attribute_requirements(attr).is_empty() {
             return self.dynamic_source_call(None, func, args, keywords, pos);
         }
-        let receiver = self.captured_expression(*value)?;
-        let pair = self.load_method(OpKind::LoadMethod, receiver.name, attr, tree.position(func));
+        let pair = self.method_pair(*value, attr, tree.position(func))?;
         if self.stateful.is_some() && self.source.method_arguments_suspend(func) {
             let prepared = self.prepare_method(pair, pos);
             return self.builder_call(BuilderTarget::Method(prepared), args, keywords, pos);
@@ -3686,12 +3697,12 @@ impl<'t> Emitter<'t> {
     fn load_method(
         &mut self,
         kind: OpKind,
-        receiver: String,
+        operands: Vec<String>,
         attr: &str,
         pos: Option<Position>,
     ) -> [String; 2] {
         let mut load = OpIR::new(kind);
-        load.args = Some(vec![receiver]);
+        load.args = Some(operands);
         load.s_value = Some(attr.to_owned());
         let pair = [self.temp(), self.temp()];
         load.var = Some(pair[0].clone());
