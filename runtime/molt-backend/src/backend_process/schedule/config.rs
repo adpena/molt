@@ -62,6 +62,23 @@ enum Key {
     StdlibProfile,
 }
 
+/// The tables of Molt's config. Each one is of a command, and this build reads
+/// only its own.
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum CommandTable {
+    Build,
+    Run,
+    Compare,
+    Test,
+    Diff,
+    Deploy,
+    Extension,
+    Publish,
+    Deps,
+    Dx,
+}
+
 /// What the project's build table says.
 #[derive(Default)]
 struct Build {
@@ -126,10 +143,12 @@ impl<'a> Settings<'a> {
                     .and_then(|project| project.get("requires-python"))
                 {
                     // The first that the project admits.
-                    let admitted = requires.as_str().and_then(|text| {
-                        let answers = pythons.iter().map(|python| python.is_admitted(text));
-                        answers.collect::<Option<Vec<_>>>()
-                    });
+                    let admitted = (requires.as_str())
+                        .filter(|text| !text.trim().is_empty())
+                        .and_then(|text| {
+                            let answers = pythons.iter().map(|python| python.is_admitted(text));
+                            answers.collect::<Option<Vec<_>>>()
+                        });
                     let first = |admitted: &Vec<bool>| admitted.iter().position(|admits| *admits);
                     settings.python = admitted.as_ref().and_then(first).map(|at| &pythons[at]);
                     if admitted.is_none() {
@@ -224,7 +243,7 @@ impl Reader<'_> {
         section
     }
 
-    /// Molt's own table. Each table in it is of one command.
+    /// Molt's own table.
     fn build(&mut self, project: &Path, molt: &Table) -> Build {
         let mut build = Build::default();
         for (name, value) in self.section(molt, "build").into_iter().flatten() {
@@ -248,14 +267,16 @@ impl Reader<'_> {
         };
         let tables = [nested(&["build"]), nested(&["tool", "molt", "build"])];
         let keys = tables.into_iter().flatten().flat_map(Table::keys);
-        for name in keys.chain(unassigned(&root)) {
+        let molt = nested(&["tool", "molt"]).into_iter().flat_map(unassigned);
+        let root = unassigned(&root).filter(|name| *name != "tool");
+        for name in keys.chain(molt).chain(root) {
             self.refuse(name, ConfigCause::Moved(HOME));
         }
     }
 
     fn setting(&mut self, build: &mut Build, project: &Path, name: &str, value: &Value) {
         let spelling = name.replace('_', "-");
-        let Ok(key) = Key::deserialize(StrDeserializer::<NameError>::new(&spelling)) else {
+        let Some(key) = spelled(&spelling) else {
             return self.refuse(name, ConfigCause::Unread);
         };
         // A path is from the project that names it.
@@ -280,11 +301,15 @@ impl Reader<'_> {
     }
 }
 
-/// The keys of Molt's table that are in no table of a command.
+/// The keys of Molt's table that are no table of a command.
 fn unassigned(molt: &Table) -> impl Iterator<Item = &String> {
     molt.iter()
-        .filter(|(name, value)| !value.is_table() || *name == "capabilities")
+        .filter(|(name, value)| !value.is_table() || spelled::<CommandTable>(name).is_none())
         .map(|(name, _)| name)
+}
+
+fn spelled<'de, T: Deserialize<'de>>(name: &'de str) -> Option<T> {
+    T::deserialize(StrDeserializer::<NameError>::new(name)).ok()
 }
 
 fn parse<'de, T: Deserialize<'de>>(value: &Value) -> Option<T> {
@@ -310,71 +335,159 @@ impl TargetPython {
         name == format!("3.{}", self.minor) || name == self.version()
     }
 
-    /// If each clause of a version specifier (PEP 440) admits this Python. None
-    /// is a clause that this does not read, such as one with an epoch.
+    /// If a version specifier (PEP 440) admits this Python. None: it is no
+    /// specifier. The `packaging` library drops an empty clause, and so does
+    /// this. This Python is a final release.
     fn is_admitted(&self, specifier: &str) -> Option<bool> {
-        let release = [3, u64::from(self.minor), u64::from(self.micro)];
-        let part = |index: usize| release.get(index).copied().unwrap_or(0);
         let mut admitted = true;
         for clause in specifier.split(',').map(str::trim) {
-            let operators = ["===", "~=", "==", "!=", "<=", ">=", "<", ">"];
-            let (operator, version) = operators
-                .iter()
-                .find_map(|name| Some((*name, clause.strip_prefix(name)?.trim())))?;
-            if operator == "===" {
-                admitted &= version == self.version();
-                continue;
+            if !clause.is_empty() {
+                admitted &= self.is_in(clause)?;
             }
-            let family = version.strip_suffix(".*");
-            let version = family.unwrap_or(version);
-            let end = version
-                .find(|c: char| !c.is_ascii_digit() && c != '.')
-                .unwrap_or(version.len());
-            let (numbers, suffix) = version.split_at(end);
-            let parts = numbers
-                .strip_suffix('.')
-                .filter(|_| !suffix.is_empty())
-                .unwrap_or(numbers)
-                .split('.')
-                .map(|part| part.parse().ok())
-                .collect::<Option<Vec<u64>>>()?;
-            // This Python is a final release. No version with a suffix equals
-            // it: a pre-release is before its release, a post-release after.
-            let suffix = suffix.trim_start_matches(['-', '_']);
-            let starts = |names: &[&str]| names.iter().any(|name| suffix.starts_with(name));
-            let nearest = if suffix.is_empty() {
-                Ordering::Equal
-            } else if suffix.contains(['+', '!']) {
-                return None;
-            } else if starts(&["a", "b", "c", "rc", "pre", "dev"]) {
-                Ordering::Greater
-            } else if starts(&["post", "rev", "r"]) {
-                Ordering::Less
-            } else {
-                return None;
-            };
-            let within = |parts: &[u64]| (0..parts.len()).all(|index| part(index) == parts[index]);
-            let order = (0..parts.len().max(release.len()))
-                .map(|index| part(index).cmp(&parts.get(index).copied().unwrap_or(0)))
-                .find(|order| order.is_ne())
-                .unwrap_or(nearest);
-            admitted &= match (operator, family) {
-                ("==", Some(_)) if suffix.is_empty() => within(&parts),
-                ("!=", Some(_)) if suffix.is_empty() => !within(&parts),
-                (_, Some(_)) => return None,
-                ("==", None) => order.is_eq(),
-                ("!=", None) => order.is_ne(),
-                ("<=", None) => order.is_le(),
-                (">=", None) => order.is_ge(),
-                ("<", None) => order.is_lt(),
-                (">", None) => order.is_gt(),
-                // `~= 3.12` is `>= 3.12, == 3.*`.
-                (_, None) => {
-                    let (_, family) = parts.split_last().filter(|(_, rest)| !rest.is_empty())?;
-                    order.is_ge() && within(family)
-                }
-            };
         }
         Some(admitted)
     }
+
+    fn is_in(&self, clause: &str) -> Option<bool> {
+        let operators = ["===", "~=", "==", "!=", "<=", ">=", "<", ">"];
+        let (operator, version) = operators
+            .iter()
+            .find_map(|name| Some((*name, clause.strip_prefix(name)?.trim())))?;
+        if operator == "===" {
+            // The text itself, and no space can be in it.
+            let is_text = !version.contains(char::is_whitespace);
+            return is_text.then(|| version == self.version());
+        }
+        let equality = matches!(operator, "==" | "!=");
+        let Clause {
+            epoch,
+            release: parts,
+            family,
+            nearest,
+            local,
+        } = Clause::read(version)?;
+        if local && !equality || family && !equality {
+            return None;
+        }
+        let release = [3, u64::from(self.minor), u64::from(self.micro)];
+        let part = |parts: &[u64], index: usize| parts.get(index).copied().unwrap_or(0);
+        let within = |parts: &[u64]| {
+            epoch == 0 && (0..parts.len()).all(|index| part(&release, index) == parts[index])
+        };
+        // This Python has the epoch 0. No version with a suffix equals it.
+        let order = 0.cmp(&epoch).then_with(|| {
+            (0..parts.len().max(release.len()))
+                .map(|index| part(&release, index).cmp(&part(&parts, index)))
+                .find(|order| order.is_ne())
+                .unwrap_or(nearest)
+        });
+        let equal = if family {
+            within(&parts)
+        } else {
+            order.is_eq() && !local
+        };
+        Some(match operator {
+            "==" => equal,
+            "!=" => !equal,
+            "<=" => order.is_le(),
+            ">=" => order.is_ge(),
+            "<" => order.is_lt(),
+            ">" => order.is_gt(),
+            // `~= 3.12` is `>= 3.12, == 3.*`.
+            _ => {
+                let (_, family) = parts.split_last().filter(|(_, rest)| !rest.is_empty())?;
+                order.is_ge() && within(family)
+            }
+        })
+    }
+}
+
+/// The version of one clause.
+struct Clause {
+    epoch: u64,
+    release: Vec<u64>,
+    /// The version ends with `.*`.
+    family: bool,
+    /// The place of the final release beside this version, which has the same
+    /// numbers: a pre-release is before it, and a post-release after it.
+    nearest: Ordering,
+    local: bool,
+}
+
+impl Clause {
+    fn read(version: &str) -> Option<Self> {
+        let version = version.to_ascii_lowercase();
+        let version = version.strip_prefix('v').unwrap_or(&version);
+        let (epoch, version) = version.split_once('!').unwrap_or(("0", version));
+        let (version, local) = match version.split_once('+') {
+            Some((version, local)) => (version, Some(local)),
+            None => (version, None),
+        };
+        let named = |local: &str| {
+            let mut parts = local.split(['-', '_', '.']);
+            parts.all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric()))
+        };
+        if local.is_some_and(|local| !named(local)) {
+            return None;
+        }
+        let mut release = Vec::new();
+        let mut rest = version;
+        loop {
+            let (part, after) = digits(rest);
+            release.push(part.parse().ok()?);
+            rest = after;
+            match rest.strip_prefix('.') {
+                Some(next) if next.starts_with(|c: char| c.is_ascii_digit()) => rest = next,
+                _ => break,
+            }
+        }
+        let family = rest == ".*" && local.is_none();
+        let mut nearest = Ordering::Equal;
+        if !family {
+            let before = &["alpha", "a", "beta", "b", "preview", "pre", "c", "rc"];
+            let suffixes: [(&[&str], _); 3] = [
+                (before, Ordering::Greater),
+                (&["post", "rev", "r"], Ordering::Less),
+                (&["dev"], Ordering::Greater),
+            ];
+            for (names, place) in suffixes {
+                let found = names.iter().find_map(|name| {
+                    let named = unseparated(rest).strip_prefix(name)?;
+                    Some(digits(unseparated(named)).1)
+                });
+                // `3.12-1` is a post-release without its name.
+                let bare = || {
+                    let number = rest.strip_prefix('-').filter(|_| place.is_lt())?;
+                    let (number, after) = digits(number);
+                    (!number.is_empty()).then_some(after)
+                };
+                if let Some(after) = found.or_else(bare) {
+                    rest = after;
+                    nearest = nearest.then(place);
+                }
+            }
+            if !rest.is_empty() {
+                return None;
+            }
+        }
+        Some(Self {
+            epoch: epoch.parse().ok()?,
+            release,
+            family,
+            nearest,
+            local: local.is_some(),
+        })
+    }
+}
+
+/// The digits at the start of a text, and the rest of it.
+fn digits(text: &str) -> (&str, &str) {
+    text.split_at(
+        text.find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(text.len()),
+    )
+}
+
+fn unseparated(text: &str) -> &str {
+    text.strip_prefix(['-', '_', '.']).unwrap_or(text)
 }
