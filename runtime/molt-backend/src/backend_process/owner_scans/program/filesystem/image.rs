@@ -195,9 +195,15 @@ where
             SourceAdmission::Leaf(_, ProgramLeafKind::RefusedSource) => {
                 let refused = stage.refused.get(name)?;
                 let path = refused.capture.path();
+                let logical = refused.view.logical_filename.as_deref();
                 ImageProvider::Invalid {
                     source: super::refused_row(name, &refused.capture, &refused.diagnostic)
-                        .map(Box::new)
+                        .map(|mut row| {
+                            if let Some(logical) = logical.and_then(Path::to_str) {
+                                row.path = logical.to_owned();
+                            }
+                            Box::new(row)
+                        })
                         .map_err(|_| path),
                     stdlib: is_stdlib(path),
                 }

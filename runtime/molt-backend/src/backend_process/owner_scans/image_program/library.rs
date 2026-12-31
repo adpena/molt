@@ -52,6 +52,7 @@ const DRIVER_STACK_BYTES: usize = molt_backend::tir::pipeline_cache::COMPILE_THR
 struct Module {
     name: String,
     sha256: [u8; 32],
+    /// What its code reports. It is the same on each host, so no match needs it.
     filename: String,
     is_package: bool,
     builtin: bool,
@@ -162,7 +163,6 @@ impl Library {
         (unit.start.is_none()
             && unit.stdlib
             && module.sha256 == *unit.sha256
-            && module.filename == unit.filename
             && module.is_package == unit.is_package
             && module.builtin == unit.builtin)
             .then(|| module.body.as_ref())
@@ -173,7 +173,8 @@ impl Library {
 /// receipt fields that a build uses.
 pub(in crate::backend_process) struct LibraryRequest<'a> {
     pub(in crate::backend_process) revision: wire::ProgramRevisionRequest,
-    /// Every input of the request, by content.
+    /// Every input of the request but the SDK, by content. No path of this
+    /// host is one, so each checkout of the same compiler has one library.
     pub(in crate::backend_process) inputs: &'a [u8],
     /// The digest of this binary.
     pub(in crate::backend_process) compiler: &'a str,

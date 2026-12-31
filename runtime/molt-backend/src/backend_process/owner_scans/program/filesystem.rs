@@ -850,6 +850,41 @@ pub(super) enum SourceAssessment {
     Decoded(String),
 }
 
+/// Where the files of the toolchain are on this host.
+#[derive(Clone, Copy)]
+struct ToolchainPaths<'a> {
+    stdlib: Option<&'a Path>,
+    upstream: Option<&'a Path>,
+    /// The name of the package that has the SDK.
+    package: Option<&'a str>,
+}
+
+impl ToolchainPaths<'_> {
+    /// The path that the code of a toolchain module reports, on each host:
+    /// `docs/spec/areas/core/0025_REPRODUCIBLE_AND_DETERMINISTIC_MODE.md`, 2.3.
+    /// A module of the program has none and reports the file that it is from.
+    fn logical(&self, path: &Path) -> Option<PathBuf> {
+        let below = |root: Option<&Path>| path.strip_prefix(root?).ok();
+        let (place, relative) =
+            if let Some(relative) = below(self.upstream).or_else(|| below(self.stdlib)) {
+                ("/__molt__/stdlib", relative)
+            } else {
+                let package = self.stdlib?.parent()?;
+                if package.file_name()?.to_str() != self.package {
+                    return None;
+                }
+                ("/__molt__", path.strip_prefix(package).ok()?)
+            };
+        // The path has one spelling, whatever the separator of the host is.
+        let mut logical = place.to_owned();
+        for part in relative {
+            logical.push('/');
+            logical.push_str(part.to_str()?);
+        }
+        Some(logical.into())
+    }
+}
+
 /// Policy for a selected file. The resolver owns its identity, package
 /// status, physical path and resolver generation.
 pub(super) struct SourceBinding {

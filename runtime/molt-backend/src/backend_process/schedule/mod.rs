@@ -706,6 +706,18 @@ pub(crate) fn run_library(mut resources: BackendResources) -> io::Result<()> {
         store,
     } = serde_json::from_slice(&raw)?;
     let generator = identity.selected_profiles.backend.setting();
+    // The compiler has the digest of each pinned source, and `write_library`
+    // takes the content of the SDK.
+    let inputs = json!({
+        "backend": identity.selected_profiles.backend,
+        "target": identity.selected_profiles.target,
+        "release": [python.minor, python.micro, python.serial],
+        "level": python.release,
+        "sys_platform": python.sys_platform,
+        "search": python.search,
+        "alias": sdk.alias,
+    });
+    let inputs = serde_json::to_vec(&inputs)?;
     resources.environment = Arc::new(resources.environment.with([generator]));
     let filesystem = sources::Roots::library(&sdk).filesystem(&python, &sdk)?;
     let request = LibraryRequest {
@@ -720,7 +732,7 @@ pub(crate) fn run_library(mut resources: BackendResources) -> io::Result<()> {
             application_entries: None,
             filesystem: Some(filesystem),
         },
-        inputs: &raw,
+        inputs: &inputs,
         compiler: &identity.compiler.identity.sha256,
         sdk: Path::new(&sdk.stdlib),
         store: &store,

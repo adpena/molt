@@ -187,6 +187,37 @@ fn image_admits_sources_without_graph_revisions() {
     assert!(session.revisions.slots.is_empty());
 }
 
+/// A host path in a library module gives each checkout its own library.
+#[test]
+fn a_toolchain_module_reports_one_path_in_each_checkout() {
+    for checkout in ["/work/a", "/work/b"] {
+        let package = Path::new(checkout).join("src/molt");
+        let (stdlib, lib) = (package.join("stdlib"), Path::new(checkout).join("Lib"));
+        let paths = |package| ToolchainPaths {
+            stdlib: Some(&stdlib),
+            upstream: Some(&lib),
+            package: Some(package),
+        };
+        let logical = |path: PathBuf| paths("molt").logical(&path);
+        let reported = |path: &str| Some(PathBuf::from(path));
+        assert_eq!(
+            logical(lib.join("json/__init__.py")),
+            reported("/__molt__/stdlib/json/__init__.py")
+        );
+        assert_eq!(
+            logical(stdlib.join("_intrinsics.py")),
+            reported("/__molt__/stdlib/_intrinsics.py")
+        );
+        assert_eq!(
+            logical(package.join("gpu/__init__.py")),
+            reported("/__molt__/gpu/__init__.py")
+        );
+        assert_eq!(logical(Path::new(checkout).join("app.py")), None);
+        // The directory above the SDK is the toolchain only by its name.
+        assert_eq!(paths("other").logical(&package.join("app.py")), None);
+    }
+}
+
 /// What an image read, with the record of its toolchain step, is what its own
 /// record holds. Each input that changes the program must then be a miss.
 #[cfg(unix)]
