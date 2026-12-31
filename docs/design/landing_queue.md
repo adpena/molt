@@ -357,6 +357,12 @@ its declared floor, which the demand carries (`Demand.declared_floor_bytes`):
 | Pytest | one worker at its declared size (at least 1 GiB), 8 GiB if it builds, or the grant of an exact replay |
 | Any other | 1 GiB |
 
+Owner, 2026-12-30: "Yes" to "May a gate whose measured floor is above its class
+start with the whole class instead?" The bound of that question: never below its
+declared floor (14 GiB differential, 8 GiB Cargo). The memory caps, the guard
+values, the 8 GiB reserve and the 25 % margin do not change. The answer covers
+that rule only.
+
 The placement and the worker's entry check use the same two sizes. A demand that
 names no declared floor starts with nothing less than it asks for.
 
