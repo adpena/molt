@@ -175,53 +175,42 @@ fn script_imports_identify_the_running_module_before_lowering() {
 }
 
 #[test]
-fn computed_import_requires_a_source_located_target() {
+fn computed_import_is_listed_and_refuses_nothing() {
     let root = tempfile::tempdir().unwrap();
     let cwd = root.path().canonicalize().unwrap();
-    // A required target in one source must not hide an independent
-    // module-scope yield. Both errors belong to this single invocation.
+    // The run time resolves the computed name. Only the module-scope yield
+    // stops this build.
     fs::write(cwd.join("helper.py"), "x = 1\nyield x\n").unwrap();
     let mut input = with_lib(request(&cwd, "__import__(__file__)\nimport helper\n"));
     let summary = report(&input);
-    assert!(summary.get("unlistable").is_none());
     input["trace_imports"] = json!(true);
     input["output"] = json!({"rows": cwd.join("refused.rows")});
     let reply = report(&input);
     assert_eq!(summary["refusals"], reply["refusals"]);
     let refusals = reply["refusals"].as_array().unwrap();
-    assert_eq!(refusals.len(), 2, "{refusals:?}");
-    assert_eq!(refusals[1]["kind"], "lowering");
-    assert_eq!(refusals[1]["detail"]["module"], "helper");
-    assert_eq!(refusals[1]["detail"]["sites"][0]["site"]["line"], 2);
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    assert_eq!(refusals[0]["kind"], "lowering");
+    assert_eq!(refusals[0]["detail"]["module"], "helper");
+    assert_eq!(refusals[0]["detail"]["sites"][0]["site"]["line"], 2);
     assert_eq!(reply["source_attempts"], 5);
     assert_eq!(reply["registry_rows"], 0);
+    let mut rows = reply["unlistable"].as_array().unwrap().clone();
     for (cause, key) in [
         ("native", "native_import_sites"),
         ("open", "open_import_sites"),
     ] {
-        let count = reply["unlistable"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|row| row["cause"] == cause)
-            .count();
+        let count = rows.iter().filter(|row| row["cause"] == cause).count();
         assert_eq!(summary[key], count);
     }
+    rows.retain(|row| row["cause"] != "native" && row["cause"] != "open");
+    assert_eq!(summary["unlistable"], json!(rows));
     assert!(
-        reply["refusals"].as_array().unwrap().iter().any(|row| {
-            row["kind"] == "unlistable_import"
-                && row["detail"]["cause"] == "target"
-                && row["detail"]["site"]["module"] == "__main__"
-                && row["detail"]["site"]["source"]["line"] == 1
+        rows.iter().any(|row| {
+            row["cause"] == "target"
+                && row["site"]["module"] == "__main__"
+                && row["site"]["source"]["line"] == 1
         }),
-        "refusals {} app sites {:?}",
-        reply["refusals"],
-        reply["unlistable"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|row| row["site"]["module"] == "__main__")
-            .collect::<Vec<_>>()
+        "{rows:?}"
     );
 }
 
@@ -466,11 +455,11 @@ fn check_image_session(
     );
     assert!(!object.exists());
     fs::write(symbols, manifest).unwrap();
-    fs::write(cwd.join("helper.py"), "__import__(__file__)\n").unwrap();
+    fs::write(cwd.join("helper.py"), "import app\n").unwrap();
     let blocked = send(request);
     assert_eq!(blocked["status"], "failed");
     let report = &blocked["report"];
-    assert_eq!(report["refusals"][0]["kind"], "unlistable_import");
+    assert_eq!(report["refusals"][0]["kind"], "entry_imported");
     assert_eq!(report["source_attempts"], 5);
     for field in [
         "entries_us",

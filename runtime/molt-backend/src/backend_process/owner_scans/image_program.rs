@@ -198,8 +198,6 @@ enum Refusal {
     Provider(String),
     /// The module is a compiled extension that no manifest qualifies.
     CompiledExtension(String),
-    /// An import needs a concrete target, anchor or export the solve cannot name.
-    UnlistableImport(Unlistable),
     /// The entry is no module of the image, or it has no body.
     Entry(String),
     /// `-m` names a module that no source of this search starts.
@@ -333,7 +331,6 @@ impl Refusal {
             | Self::Changed(_)
             | Self::Provider(_)
             | Self::CompiledExtension(_)
-            | Self::UnlistableImport(_)
             | Self::Entry(_)
             | Self::EntryModule(_)
             | Self::EntrySource(_)
@@ -987,8 +984,8 @@ pub(in crate::backend_process) struct Request {
     pub(in crate::backend_process) store: String,
     pub(in crate::backend_process) filesystem: wire::ProgramFilesystemInputs,
     pub(in crate::backend_process) output: ImageDestination,
-    /// Expand potential native and open dispatches to source locations.
-    /// Required import failures are always located.
+    /// Also list each potential native and open dispatch. The report always
+    /// lists the imports whose target, anchor or export has no known name.
     #[serde(default)]
     pub(in crate::backend_process) trace_imports: bool,
 }
@@ -1056,9 +1053,9 @@ pub(in crate::backend_process) struct Report {
     memory: Vec<Memory>,
     open_import_sites: usize,
     native_import_sites: usize,
-    /// Omit the trace entirely when the caller only requested counts.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    unlistable: Option<Vec<Unlistable>>,
+    /// The imports whose names the build cannot list. They refuse nothing:
+    /// the run time resolves them among the modules of the image.
+    unlistable: Vec<Unlistable>,
     /// The calls of `eval` and `exec` that refuse when they run. A restored
     /// object names none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1067,13 +1064,13 @@ pub(in crate::backend_process) struct Report {
 }
 
 /// Keep each cause, including embedding roots which have no source operation.
-#[derive(Clone, Serialize)]
+#[derive(Serialize)]
 struct Unlistable {
     cause: &'static str,
     site: Option<ImportSite>,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Serialize)]
 struct ImportSite {
     module: String,
     operation: u32,
@@ -1095,14 +1092,14 @@ impl Report {
             }),
         )
     }
-    fn record_imports(&mut self, image: &Image<ProvidersOnly>) -> Vec<Refusal> {
-        let mut refusals = Vec::new();
+
+    fn record_imports(&mut self, image: &Image<ProvidersOnly>) {
         self.open_import_sites = image.import_count(ImportCause::Open);
         self.native_import_sites = image.import_count(ImportCause::Native);
-        let mut trace = (image.import_sites() == ImportSites::All)
-            .then(|| Vec::with_capacity(image.unlistable().len()));
-        for row in image.unlistable() {
-            let observation = Unlistable {
+        self.unlistable = image
+            .unlistable()
+            .iter()
+            .map(|row| Unlistable {
                 cause: match row.cause {
                     ImportCause::Open => "open",
                     ImportCause::Native => "native",
@@ -1121,19 +1118,8 @@ impl Report {
                             .source_key(image.site_node(site)),
                     ),
                 }),
-            };
-            if let Some(rows) = &mut trace {
-                if row.cause.requires_name() {
-                    refusals.push(Refusal::UnlistableImport(observation.clone()));
-                }
-                rows.push(observation);
-            } else {
-                debug_assert!(row.cause.requires_name());
-                refusals.push(Refusal::UnlistableImport(observation));
-            }
-        }
-        self.unlistable = trace;
-        refusals
+            })
+            .collect();
     }
 }
 
@@ -1527,7 +1513,8 @@ pub(in crate::backend_process) fn compile_request(
             report.excluded = image.excluded().len();
             report.invalid = image.invalid().len();
             report.open_natives = image.open_natives().to_vec();
-            let mut refusals = report.record_imports(&image);
+            report.record_imports(&image);
+            let mut refusals = Vec::new();
             // A namespace suffices as a package prefix, but cannot
             // initialize a mandatory runtime provider.
             for name in startup.providers.iter().chain(&roots) {

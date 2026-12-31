@@ -1491,10 +1491,18 @@ answers and indexes writers and bodies. The dynamic namespace consumer
 cannot call those APIs. A future specializer must request those facts.
 
 The internal `--image` request reports `open_import_sites` and
-`native_import_sites` by default. Set `trace_imports` to `true` for
-the full `unlistable` array, including root and site provenance. A site
-can have multiple causes. Missing targets, anchors and exports always
-produce detailed refusals. Neither mode makes an open call pure.
+`native_import_sites` by default. Its `unlistable` array always holds
+each import whose target, anchor or export has no known name, with root
+and site provenance. Set `trace_imports` to `true` to add the open and
+native sites. A site can have multiple causes. Neither mode makes an
+open call pure.
+
+A listed import refuses nothing (owner, 2026-12-18). Section 3.3 of the
+[import contract](../spec/areas/compat/contracts/import_system_contract.md)
+gives the rule: the unknown part adds no module, and the run time
+resolves the name among the modules of the image. A miss raises
+`ModuleNotFoundError`. The measurements below that count these imports
+as refusals predate this rule in the image.
 
 On 2026-12-27, randomized paired local runs on Apple Silicon compared
 `011f7552b7` and this change in `dev-fast` with the pinned 3.15.2 library.
