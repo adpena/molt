@@ -160,12 +160,23 @@ primitive's scope. Whole-compiler verification remains open.
 
 Give the Unix [boxed interpreter](../../../../runtime/molt-runtime/src/tir_reference.rs)
 the exact file from the producer. The first field of a replay request is
-`{"rows": path}` for the complete addressed image from `--image`, or
-`{"document": path}` for diagnostic JSON from `--emit-ir`. The differential
-adapter still requests the latter. The producer chooses the format. Never
-translate a program through JSON to judge it. A missing body, trailing bytes
-or a format mismatch refuses that observation. The next request in the
-stream must still run.
+`{"rows": path}`, the complete addressed image. Never translate a program
+through JSON to judge it. A missing body, trailing bytes or a format mismatch
+refuses that observation. The next request in the stream must still run.
+
+`tests/molt_diff.py --tir-reference` builds each program with
+`molt-backend --build`. It calls the command twice with one request. The first
+call writes the rows that the judge reads. The second links the guest that
+runs. Both reports must have the same shape. No Python stage lowers a program,
+and no other compiler builds the guest. This mode is native only.
+
+Each program has one typed `image` row in `item_results`. `reached` names the
+last stage that it entered: `none`, `admit`, `image_bind`, `seal`, `published`,
+`judged` or `equal`. The two compiler replies stay in the row unchanged, with
+every refusal. The summary counts programs and modules for each stage in
+`tir.stages`. A refused program is uncalibrated, and the run is red. It is never
+an expected failure. A guest that ran and gave another output than CPython
+fails, even if the judge refused.
 
 Replay inputs carry the program name in `argv0` and optional trailing
 arguments in `args`, an ordered array of strings. Supply the same operands
@@ -174,8 +185,7 @@ argument vector, including empty arguments. Omitting `args` resets it to
 the program name alone. Final replay owns one set of local bodies. Only
 pass-by-pass inspection needs a separate view of the other functions.
 
-For a three-way comparison, feed the same rows to the native backend with
-`--ir-file`, link the object, and supply both the pinned CPython observation
+For a three-way comparison, supply both the pinned CPython observation
 and the guest's exit code and raw streams to final replay. Require a positive
 observation count, the expected output fingerprint, no difference, refusal
 or limit, and a matching compiled result. Change each expected stream

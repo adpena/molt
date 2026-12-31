@@ -1698,7 +1698,9 @@ declared read-only with zero counters must reestablish them if it changed
 the body. The observer still sees every pass boundary, including unchanged
 ones. The final pipeline checks remain independent.
 
-Use the same differential entry for three questions on a file list.
+Use the same differential entry for three questions on a file list. It judges
+the image that `molt-backend --build` makes, on native only. Summaries from
+before 2026-12-31 judged the Python front end's document. Do not compare them.
 
 * Route with `--tir-reference --tir-scope final --json-output before.json`.
   Execute the accepted module at FinalizeDrops. Compare stdout, stderr

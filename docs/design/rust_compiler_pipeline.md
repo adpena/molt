@@ -1672,7 +1672,7 @@ states a different order, this section decides.
 **Contract.** In: a Python 3.15.2 program in the verified subset, the pinned
 stdlib sources and a target. Out: judged TIR for every unit, or the complete
 list of typed refusals. A panic is caught per unit and counted as
-`InternalFault`. That count must be zero. `InternalFault` is not built yet.
+`InternalFault`. That count must be zero.
 
 **One path.** Rust owns source to sealed, judged TIR. A refusal is one closed
 Rust type. It travels as a poison value, so later stages still run and report

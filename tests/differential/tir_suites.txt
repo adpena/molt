@@ -7,3 +7,4 @@ tests/differential/moltlib
 tests/differential/overflow_scalar
 tests/differential/pyperformance
 tests/differential/stdlib
+tests/harness/corpus/basic/hello.py
