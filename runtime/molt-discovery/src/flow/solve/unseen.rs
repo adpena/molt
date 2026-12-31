@@ -528,6 +528,14 @@ impl Solver<'_> {
             return true;
         }
         let rows = &self.arguments[arguments.range()];
+        if rows.is_empty()
+            && let Some(property) = intrinsic_target_property(identity)
+            && let Some(text) = self.target_text(property)
+        {
+            self.add(dst, text);
+            return true;
+        }
+        let rows = &self.arguments[arguments.range()];
         match identity {
             PythonIdentity::BUILTIN_GETATTR
             | PythonIdentity::BUILTIN_HASATTR

@@ -40,9 +40,9 @@ use super::sets::{self, Chunk, Sets};
 use super::{ANY, IntMap, IntSet, Literal, NONE, Names, STAR};
 use crate::catalog_generated::{
     CANONICAL_IMPORT_MODULES, DictLookup, FRAME_LOCALS, INTRINSIC_ACQUISITION_IDENTITIES,
-    ImportArgumentRole, ImportBehavior, OPTIONAL_INTRINSIC_ACQUISITION_IDENTITIES,
+    ImportArgumentRole, ImportBehavior, OPTIONAL_INTRINSIC_ACQUISITION_IDENTITIES, TargetProperty,
     canonical_import_identity, canonical_member_identities, import_callable,
-    intrinsic_callable_identity, sym,
+    intrinsic_callable_identity, intrinsic_target_property, sym,
 };
 use crate::closed_world::incidences::{Incidences, OriginId};
 use crate::closed_world::program::ProgramSource;
@@ -1213,6 +1213,8 @@ pub struct Solver<'a> {
     local_targets: IntMap<u32, Vec<u32>>,
     /// The module cells of each name, by their modules.
     globals_named: cells::GlobalCells,
+    /// `sys.platform` of the target, from the build's request.
+    platform: Option<Box<str>>,
     completion: Completion,
     local_writes: IntMap<u32, u32>,
     globals_shown: bool,
@@ -1505,6 +1507,7 @@ impl<'a> Solver<'a> {
             every_locals: NONE,
             local_targets: IntMap::default(),
             globals_named: cells::GlobalCells::default(),
+            platform: None,
             completion: Completion::Fresh,
             local_writes: IntMap::default(),
             globals_shown: false,
@@ -1663,6 +1666,13 @@ impl<'a> Solver<'a> {
         for name in names {
             let name = self.names.id(name);
             self.support.push(name);
+        }
+    }
+
+    /// The program runs on the target that `sys.platform` names so.
+    pub fn target_platform(&mut self, platform: &str) {
+        if self.fresh() {
+            self.platform = Some(platform.into());
         }
     }
 

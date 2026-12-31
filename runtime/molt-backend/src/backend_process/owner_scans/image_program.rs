@@ -1959,6 +1959,9 @@ pub(in crate::backend_process) fn compile_request(
                 let mut solver =
                     Solver::new(&mut sources, &startup.members, SolveOptions::default());
                 solver.memory_budget(memory);
+                if let Some(platform) = target.sys_platform {
+                    solver.target_platform(platform);
+                }
                 solver.support(&startup.providers);
                 solver.import_system(ImportEntries {
                     search: RuntimeCallable::molt_importlib_import_transaction,

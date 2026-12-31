@@ -312,8 +312,20 @@ impl Solver<'_> {
                 let space = self.unique(Kind::Space, registry, NONE);
                 self.add(cell, space);
             }
+            // The runtime stores it before any code runs. Later stores join.
+            Some(Publisher::System) if text == molt_codegen_abi::NameId::Platform.as_str() => {
+                if let Some(platform) = self.target_text(TargetProperty::SysPlatform) {
+                    self.add(cell, platform);
+                }
+            }
             _ => {}
         }
+    }
+
+    /// The constant of a target fact, if the request names the target.
+    pub(super) fn target_text(&mut self, property: TargetProperty) -> Option<u32> {
+        let text = property.text(self.platform.as_deref()?)?.into();
+        Some(self.scalar(Scalar::Str(text)))
     }
 
     /// One cell of a star import or of the globals of any frame.

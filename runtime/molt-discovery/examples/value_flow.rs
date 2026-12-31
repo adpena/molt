@@ -250,6 +250,10 @@ fn bind(
     if oracle.is_some() {
         solver.observe_natives();
     }
+    // The build names its target here. Without one each platform test stays open.
+    if let Ok(platform) = std::env::var("VALUE_FLOW_PLATFORM") {
+        solver.target_platform(&platform);
+    }
     let mut starts = vec![root.to_owned()];
     starts.extend(extra);
     solver.solve(&starts);
