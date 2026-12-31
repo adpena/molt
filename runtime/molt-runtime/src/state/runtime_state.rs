@@ -1920,11 +1920,10 @@ fn initialize_runtime_state(
     #[cfg(test)]
     let startup = match &fixture {
         Some(InitFixture::Program(inputs)) => {
-            state
-                .argv
-                .lock()
-                .unwrap()
-                .push(inputs.argv0.as_bytes().to_vec());
+            *state.argv.lock().unwrap() = std::iter::once(&inputs.argv0)
+                .chain(&inputs.args)
+                .map(|arg| arg.as_bytes().to_vec())
+                .collect();
             Some((inputs.module_roots.as_str(), inputs.executable.as_str()))
         }
         _ => None,

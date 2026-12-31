@@ -347,12 +347,17 @@ def test_executor_count_reaches_actual_pytest_despite_operator_override(tmp_path
 
 
 def _select(
-    tmp_path: Path, name: str, *options: str, extra_source: str = ""
+    tmp_path: Path,
+    name: str,
+    *options: str,
+    extra_source: str = "",
+    second_source: str | None = None,
 ) -> tuple[int, dict[str, object] | None, str]:
     """Run a small cohort with the plugin; return (exit code, outcomes by node).
 
     ``test_a`` and ``test_ab`` share a prefix: pytest's own --deselect drops
-    both for ``test_a``, so only equality can exclude exactly one.
+    both for ``test_a``, so only equality can exclude exactly one. With
+    ``second_source`` the cohort has a second file, ``test_second.py``.
     """
     from molt.pytest_junit import junit_outcomes
 
@@ -369,6 +374,10 @@ def _select(
         "def test_param(value):\n    pass\n" + extra_source,
         encoding="utf-8",
     )
+    files = [project / "test_sel.py"]
+    if second_source is not None:
+        files.append(project / "test_second.py")
+        files[1].write_text(second_source, encoding="utf-8")
     environment = dict(os.environ)
     environment["PYTHONPATH"] = os.pathsep.join([str(ROOT / "src"), str(ROOT)])
     for key in (
@@ -393,13 +402,15 @@ def _select(
             "junit_family=xunit1",
             f"--junitxml={report}",
             *options,
-            str(project / "test_sel.py"),
+            *map(str, files),
         ],
         cwd=project,
         env=environment,
         timeout=180.0,
     )
-    outcomes = junit_outcomes(report) if report.is_file() else None
+    outcomes = (
+        junit_outcomes(report) if report.is_file() and second_source is None else None
+    )
     return result.returncode, outcomes, result.stdout + result.stderr
 
 
@@ -445,6 +456,72 @@ def test_junit_names_each_test_by_its_collected_node_id(
     results = junit_results(report, require_complete=True, allow_setup_errors=True)
     uncalled = results["test_sel.py::test_uncalled"]
     assert uncalled.outcome is PytestOutcome.FAILED and uncalled.failure is None
+
+
+@pytest.mark.parametrize("workers", [("-n", "0"), ("-n", "2")])
+@pytest.mark.parametrize(
+    "source", ["import a_module_that_does_not_exist\n", "an_undefined_name\n"]
+)
+def test_a_file_that_does_not_collect_is_a_failure_both_arms_can_state(
+    tmp_path: Path, source: str, workers: tuple[str, ...]
+) -> None:
+    """Landing 215 was undecided: its gate and the base's gate each met a file
+    that does not collect, and neither arm recorded anything."""
+    import shutil
+    from typing import cast
+
+    from tools import landing_verdicts as verdicts
+    from tools.molt_dev import Git
+    from tools.molt_dev_gates import junit_path
+    from tools.molt_dev_policy import LandingMode, SelectedGate
+
+    broken = "test_second.py"
+    gate = SelectedGate(("pytest", "test_sel.py", broken), ("python",), pytest=True)
+
+    def arm(name: str, second_source: str) -> tuple[verdicts.Unit, ...]:
+        code, _, output = _select(
+            tmp_path,
+            name,
+            *workers,
+            "--continue-on-collection-errors",
+            second_source=second_source,
+        )
+        directory = tmp_path / f"{name}.gates"
+        directory.mkdir()
+        shutil.copyfile(tmp_path / f"{name}.junit.xml", junit_path(directory, 1))
+        unobserved = verdicts.record_unit(
+            gate,
+            1,
+            directory,
+            repo=tmp_path,
+            output=directory,
+            commit=name,
+            passed=code == 0,
+            returncode=code,
+            pytest=True,
+            mode=LandingMode.PRESUBMIT,
+        )
+        assert unobserved is None, output
+        return tuple(verdicts.recorded_units(directory, name))
+
+    def judge(
+        before: tuple[verdicts.Unit, ...], after: tuple[verdicts.Unit, ...]
+    ) -> verdicts.Outcome:
+        tree = SimpleNamespace(stdout=f"{broken}\0", returncode=0)
+        git = cast(Git, SimpleNamespace(_run=lambda *_args, **_kwargs: tree))
+        failed = [unit.gate for unit in after if unit.failures]
+        return verdicts._compare_observations(
+            git, "base", "head", {gate: gate}, before, after, failed
+        ).outcome
+
+    red = arm("red", source)
+    green = arm("green", "def test_x():\n    pass\n")
+    # The other file of the gate still has all its results.
+    assert [set(unit.passed_tests) for unit in red] == [ALL_NODES]
+    assert [f.subject for unit in red for f in unit.failures] == [broken]
+    assert judge(red, red) is verdicts.Outcome.LANDED
+    assert judge(red, green) is verdicts.Outcome.LANDED
+    assert judge(green, red) is verdicts.Outcome.REFUSED
 
 
 @pytest.mark.parametrize("workers", [(), ("-n", "2")])

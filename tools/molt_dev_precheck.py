@@ -381,8 +381,8 @@ def keep_going_report(result: PrecheckResult) -> tuple[str, bool]:
                 node: test.failure
                 for directory in directories
                 if (report := directory / f"gate-{ordinal:03d}.junit.xml").is_file()
-                for node, test in junit_results(report).items()
-                if test.outcome is PytestOutcome.FAILED
+                for node, test in junit_results(report, allow_uncollected=True).items()
+                if test.outcome in (PytestOutcome.FAILED, PytestOutcome.UNCOLLECTED)
             }
             for node, failure in sorted(nodes.items()):
                 first = (failure.message if failure else "").strip().splitlines()

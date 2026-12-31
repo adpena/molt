@@ -652,6 +652,8 @@ class GateRuntime:
     observation_commit: str | None = None
     base_controller: str | None = None
     inventories: dict[tuple[str, ...], str] = field(default_factory=dict)
+    # What the tests of a collection command could not collect, by command.
+    uncollected: dict[tuple[str, ...], frozenset[str]] = field(default_factory=dict)
     # What each base collection left to observe, by (collection command,
     # settled nodes, reported nodes). A replay with no entry runs whole.
     open_nodes: dict[
@@ -925,6 +927,42 @@ def gate_runs_pytest(gate: SelectedGate, *, repo: Path) -> bool:
     return gate.pytest or pytest_arguments(argv, root=repo) is not None
 
 
+def _compares(runtime: GateRuntime) -> bool:
+    """Whether this run is an arm of a comparison: a red main's landing trial or
+    the replay of its base. Each states every failure and runs all it can."""
+    return (
+        runtime.observation_commit is not None and runtime.mode is LandingMode.PRESUBMIT
+    )
+
+
+# pytest then runs every file that collects, and exits 1 for the others.
+_PAST_COLLECTION_ERRORS = "--continue-on-collection-errors"
+
+
+def _whole_collectors(
+    argv: tuple[str, ...], uncollected: Collection[str]
+) -> tuple[str, ...]:
+    """``argv`` with each uncollected file named whole.
+
+    pytest stops, and runs nothing, when a command names a test inside a file
+    that does not collect. It goes past a file named whole."""
+    kept: list[str] = []
+    for word in argv:
+        owner = next(
+            (
+                name
+                for name in uncollected
+                if word == name or word.startswith(f"{name}::")
+            ),
+            None,
+        )
+        if owner is None:
+            kept.append(word)
+        elif owner not in kept:
+            kept.append(owner)
+    return tuple(kept)
+
+
 def _pytest_report_command(
     command: str | tuple[str, ...],
     gate: SelectedGate,
@@ -948,6 +986,12 @@ def _pytest_report_command(
     import shlex
 
     argv = tuple(shlex.split(command)) if isinstance(command, str) else command
+    if _compares(runtime):
+        extra += (_PAST_COLLECTION_ERRORS,)
+        if gate.collection_command is not None:
+            argv = _whole_collectors(
+                argv, runtime.uncollected.get(gate.collection_command, ())
+            )
     if (selection := _open_nodes(gate, runtime)) is not None:
         # The stride is already taken. pytest reads the last value of an
         # option, and the digest names exactly the nodes that run.
@@ -2133,18 +2177,20 @@ def _observe_attempt(
         return
     verdict = GateVerdict.decide(classified)
     guard = outcome.guard_result
-    if (
-        verdict not in (GateVerdict.PASSED, GateVerdict.FAILED)
-        or (runtime.mode is LandingMode.POSTSUBMIT and verdict is GateVerdict.PASSED)
-        or not guard.descendants_closed
-        or any(guard.dropped_output_bytes or ())
+    if verdict not in (GateVerdict.PASSED, GateVerdict.FAILED) or (
+        runtime.mode is LandingMode.POSTSUBMIT and verdict is GateVerdict.PASSED
     ):
         return
-    from tools.landing_verdicts import record_unit
+    from tools.landing_verdicts import Unobserved, record_unit, record_unobserved
     from tools.molt_dev_policy import PytestGrant
 
+    if not guard.descendants_closed or any(guard.dropped_output_bytes or ()):
+        record_unobserved(
+            gate, ordinal, directory, runtime.observation_commit, Unobserved.OPEN
+        )
+        return
     selection = _open_nodes(gate, runtime)
-    record_unit(
+    unobserved = record_unit(
         gate,
         ordinal,
         directory,
@@ -2161,6 +2207,11 @@ def _observe_attempt(
         pytest=gate_runs_pytest(gate, repo=runtime.repo),
         settled=() if selection is None else selection.settled,
     )
+    if unobserved is not None:
+        record_unobserved(
+            gate, ordinal, directory, runtime.observation_commit, unobserved
+        )
+        return
     if slot := _base_observation(gate, ordinal, runtime):
         path = directory / f"gate-{ordinal:03d}.failure-units.json"
         if path.is_file():
@@ -2305,6 +2356,73 @@ def _write_gate_prerequisites(
         raise DriverError(f"cannot retain prerequisite evidence: {exc}") from exc
 
 
+def _collect_tests(
+    ordinal: int,
+    gate: SelectedGate,
+    runtime: GateRuntime,
+    gate_seconds: list[tuple[float, str]],
+    options: tuple[str, ...] = (),
+) -> None:
+    """Collect ``gate`` before it runs. Raise when the gate cannot run.
+
+    An arm of a comparison goes past a file that does not collect. The gate
+    then runs its other files, and its own report states that file as a
+    failure. ``runtime.uncollected`` tells the run which files those are.
+    """
+    command = gate.collection_command
+    assert command is not None
+    if not _compares(runtime):
+        _run_serial_gate(ordinal, gate, runtime, gate_seconds, collection="collection")
+        return
+    from molt.pytest_junit import PytestOutcome, junit_results
+
+    known: frozenset[str] = frozenset()
+    for directory in ("collection", "collection-whole-files"):
+        report = junit_path(runtime.output_dir / directory, ordinal)
+        collect = with_pytest_options(
+            _whole_collectors(command, known),
+            *options,
+            _PAST_COLLECTION_ERRORS,
+            "-o",
+            "junit_family=xunit1",
+            f"--junitxml={report}",
+            repo=runtime.repo,
+        )
+        try:
+            _run_serial_gate(
+                ordinal,
+                replace(gate, collection_command=collect),
+                runtime,
+                gate_seconds,
+                collection=directory,
+            )
+            return
+        except GateFailure as failure:
+            try:
+                results = junit_results(report, allow_uncollected=True)
+            except ValueError:
+                results = {}
+            found = known | {
+                name
+                for name, result in results.items()
+                if result.outcome is PytestOutcome.UNCOLLECTED
+            }
+            if not found or not failure.clean_closure:
+                raise
+            # 1: every other file collected. 4: the command names a test
+            # inside such a file, so it must name the file whole.
+            if failure.returncode == 1:
+                runtime.uncollected[command] = found
+                runtime.say(
+                    "    did not collect, so its other files run: "
+                    + ", ".join(sorted(found))
+                )
+                return
+            if failure.returncode != 4 or known:
+                raise
+            known = found
+
+
 def _run_selected_phases(
     gates: Sequence[SelectedGate],
     runtime: GateRuntime,
@@ -2337,26 +2455,19 @@ def _run_selected_phases(
         if command in runtime.inventories:
             continue
         inventory = runtime.output_dir / f"gate-{ordinal:03d}.inventory"
-        options = [f"--molt-replay-inventory={inventory}"]
+        options: tuple[str, ...] = (f"--molt-replay-inventory={inventory}",)
         still_open = runtime.output_dir / f"gate-{ordinal:03d}.open.json"
         if gate.settled:
             from molt.file_publication import atomic_write_bytes
 
             settled = runtime.output_dir / f"gate-{ordinal:03d}.settled.json"
             atomic_write_bytes(settled, json.dumps(gate.settled).encode())
-            options += [
+            options += (
                 f"--molt-settled-nodes={settled}",
                 f"--molt-replay-open={still_open}",
-            ]
-        collect = with_pytest_options(command, *options, repo=runtime.repo)
-        _run_serial_gate(
-            ordinal,
-            replace(gate, collection_command=collect),
-            runtime,
-            gate_seconds,
-            collection=True,
-        )
-        digest = inventory.read_text(encoding="ascii")
+            )
+        _collect_tests(ordinal, gate, runtime, gate_seconds, options)
+        digest = inventory.read_text(encoding="ascii") if inventory.is_file() else ""
         if not re.fullmatch("[0-9a-f]{64}", digest):
             raise DriverError("incomplete base collection")
         runtime.inventories[command] = digest
@@ -2365,20 +2476,15 @@ def _run_selected_phases(
                 gate, json.loads(still_open.read_text(encoding="utf-8"))
             )
         ):
-            runtime.open_nodes[command, gate.settled, gate.known] = selection
+            runtime.open_nodes[command, gate.settled, gate.known] = replace(
+                selection, uncollected=command in runtime.uncollected
+            )
     if collections:
         _check_cancellation(runtime)
         workers = min(len(collections), host_limit())
         with ThreadPoolExecutor(max_workers=workers) as executor:
             pending = [
-                executor.submit(
-                    _run_serial_gate,
-                    ordinal,
-                    gate,
-                    runtime,
-                    gate_seconds,
-                    collection=True,
-                )
+                executor.submit(_collect_tests, ordinal, gate, runtime, gate_seconds)
                 for ordinal, gate in collections
             ]
             for selection, result in zip(collections, pending, strict=True):
@@ -2392,6 +2498,17 @@ def _run_selected_phases(
                     # A gate whose tests do not collect cannot run them.
                     failures.append(failure)
                     ordered.remove(selection)
+                    if runtime.observation_commit is not None:
+                        from tools.landing_verdicts import Unobserved, record_unobserved
+
+                        ordinal, gate = selection
+                        record_unobserved(
+                            gate,
+                            ordinal,
+                            runtime.output_dir,
+                            runtime.observation_commit,
+                            Unobserved.COLLECTION,
+                        )
     # A standalone farm exec has no parent integration grant. Even a
     # static command must take its CPU and RAM share when it can run
     # alongside all numbered targets. Preserve the plan's static ordering
@@ -3387,8 +3504,9 @@ def _run_serial_gate(
     runtime: GateRuntime,
     gate_seconds: list[tuple[float, str]],
     *,
-    collection: bool = False,
+    collection: str | None = None,
 ) -> None:
+    """Run one gate, or its collection with its evidence in ``collection``."""
     if not collection and _settled_base(
         ordinal, gate, runtime, gate_seconds, runtime.output_dir
     ):
@@ -3426,13 +3544,13 @@ def _run_serial_gate(
         details["backend_cargo_profile"] = profile.value
     if collection:
         details["command"] = {"kind": "argv", "argv": list(cmd)}
-    details.update(attempt=1, directory="collection" if collection else ".")
+    details.update(attempt=1, directory=collection or ".")
     runtime.progress.emit(f"{phase}_started", **details)
     rc = None
     outcome: GateOutcome | None = None
     classified: dict[str, Any] = {}
     streams, stream_error = prepare_gate_streams(
-        runtime.output_dir / "collection" if collection else runtime.output_dir,
+        runtime.output_dir / collection if collection else runtime.output_dir,
         ordinal,
     )
     record = stream_record(streams, stream_error)
@@ -3741,6 +3859,8 @@ class OpenNodes:
     # Every other collected node, sorted: the candidate passed it, or a mark
     # stops it here. No partial replay runs one.
     settled: tuple[str, ...]
+    # The base has files that do not collect. Only a run states them.
+    uncollected: bool = False
 
     @classmethod
     def read(
@@ -3804,7 +3924,12 @@ def _settled_base(
     run to reuse.
     """
     selection = _open_nodes(gate, runtime)
-    if selection is None or selection.nodes or runtime.observation_commit is None:
+    if (
+        selection is None
+        or selection.nodes
+        or selection.uncollected
+        or runtime.observation_commit is None
+    ):
         return False
     from tools.landing_verdicts import record_settled
 

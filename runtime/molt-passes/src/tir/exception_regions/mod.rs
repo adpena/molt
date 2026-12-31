@@ -16,12 +16,13 @@ use super::analysis::{Analysis, AnalysisId};
 use super::blocks::BlockId;
 use super::dominators;
 use super::function::TirFunction;
+use super::passes::check_exception_elim::classify::RaiseFacts;
 use super::values::ValueId;
 
 use self::path_state::{
     AnonymousHandlerDestinations, ExceptionPathInputs, StateResumeStacks,
-    compute_state_resume_stacks, is_match_ref_source, iter_ops, lexical_handlers_before,
-    match_ref_release_owner, original_kind, path_states_before, reachable_region_pops,
+    compute_state_resume_stacks, is_match_ref_source, iter_ops, match_ref_release_owner,
+    original_kind, path_states_before, reachable_region_pops,
 };
 
 mod path_state;
@@ -221,7 +222,7 @@ fn exception_region_path_authority(
 ) -> Result<
     (
         StateResumeStacks,
-        BTreeMap<ExceptionOpPosition, BTreeSet<Option<ExceptionRegionToken>>>,
+        path_state::Boundaries,
         AnonymousHandlerDestinations,
     ),
     Vec<ExceptionRegionDiagnostic>,
@@ -229,9 +230,9 @@ fn exception_region_path_authority(
     let mut anonymous_destinations = AnonymousHandlerDestinations::new();
     loop {
         let state_resume_stacks = compute_state_resume_stacks(inputs, &anonymous_destinations)?;
-        let handlers =
-            lexical_handlers_before(inputs, &state_resume_stacks, &anonymous_destinations);
-        let observed = observe_anonymous_handler_destinations(inputs.func, &handlers);
+        let boundaries =
+            path_state::boundaries(inputs, &state_resume_stacks, &anonymous_destinations);
+        let observed = observe_anonymous_handler_destinations(inputs.func, &boundaries.handlers);
         let mut changed = false;
         for (owner, labels) in observed {
             let destinations = anonymous_destinations.entry(owner).or_default();
@@ -240,7 +241,7 @@ fn exception_region_path_authority(
             }
         }
         if !changed {
-            return Ok((state_resume_stacks, handlers, anonymous_destinations));
+            return Ok((state_resume_stacks, boundaries, anonymous_destinations));
         }
     }
 }
@@ -265,9 +266,48 @@ impl Analysis for ExceptionRegions {
 }
 
 pub fn compute_exception_region_facts(func: &TirFunction) -> ExceptionRegionFacts {
-    let inputs = ExceptionPathInputs::new(func);
-    let (state_resume_stacks, lexical_handlers_before, anonymous_handler_destinations) =
-        match exception_region_path_authority(&inputs) {
+    analyze(&ExceptionPathInputs::new(func))
+}
+
+/// One immutable body per verification boundary. Never trust the pass's
+/// analysis cache here: a pass may have misreported its mutation class.
+pub(crate) struct ExceptionChecks<'a> {
+    func: &'a TirFunction,
+    facts: std::cell::OnceCell<(ExceptionRegionFacts, RaiseFacts)>,
+}
+
+impl<'a> ExceptionChecks<'a> {
+    pub(crate) fn new(func: &'a TirFunction) -> Self {
+        Self {
+            func,
+            facts: std::cell::OnceCell::new(),
+        }
+    }
+
+    pub(crate) fn body(&self) -> &'a TirFunction {
+        self.func
+    }
+
+    fn facts(&self) -> &(ExceptionRegionFacts, RaiseFacts) {
+        self.facts.get_or_init(|| {
+            let inputs = ExceptionPathInputs::new(self.func);
+            (analyze(&inputs), inputs.raise)
+        })
+    }
+
+    pub(crate) fn regions(&self) -> &ExceptionRegionFacts {
+        &self.facts().0
+    }
+
+    pub(crate) fn raise(&self) -> &RaiseFacts {
+        &self.facts().1
+    }
+}
+
+fn analyze(inputs: &ExceptionPathInputs<'_>) -> ExceptionRegionFacts {
+    let func = inputs.func;
+    let (state_resume_stacks, boundaries, anonymous_handler_destinations) =
+        match exception_region_path_authority(inputs) {
             Ok(authority) => authority,
             Err(diagnostics) => {
                 return ExceptionRegionFacts {
@@ -278,15 +318,10 @@ pub fn compute_exception_region_facts(func: &TirFunction) -> ExceptionRegionFact
         };
     let mut facts = ExceptionRegionFacts {
         anonymous_handler_destinations: anonymous_handler_destinations.clone(),
-        lexical_handlers_before,
+        lexical_handlers_before: boundaries.handlers,
         ..ExceptionRegionFacts::default()
     };
-    let event_sources = path_state::event_sources_before(
-        &inputs,
-        &state_resume_stacks,
-        &anonymous_handler_destinations,
-    );
-    for (position, sources) in event_sources {
+    for (position, sources) in boundaries.events {
         let Some(op) = func
             .get_block(position.block)
             .and_then(|b| b.ops.get(position.op_index))
@@ -320,7 +355,7 @@ pub fn compute_exception_region_facts(func: &TirFunction) -> ExceptionRegionFact
             continue;
         };
         let producer_states: Vec<_> = path_states_before(
-            &inputs,
+            inputs,
             &state_resume_stacks,
             &anonymous_handler_destinations,
             producer,
@@ -426,7 +461,7 @@ pub fn compute_exception_region_facts(func: &TirFunction) -> ExceptionRegionFact
         let diagnostics_before = facts.diagnostics.len();
         for (owner, owner_states) in producer_states_by_owner {
             let release_candidates = reachable_region_pops(
-                &inputs,
+                inputs,
                 &state_resume_stacks,
                 &anonymous_handler_destinations,
                 producer,

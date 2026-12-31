@@ -437,6 +437,21 @@ references at the destination. `TirNameId` already indexes the module's
 spelling table with a four-byte `NonZeroU32`. Names cross the artifact
 boundary by content.
 
+An ordered spelling table defines the meaning of every index. Its lookup
+index is derived. `TirNameInterner` therefore implements `Eq`, letting
+`Arc` compare shared tables by identity. A hit retains the shared table.
+Inlining and generator fusion can keep the longer of two prefix-compatible
+tables without rewriting any ID. Reordered names require relocation, even
+when the two tables contain exactly the same set.
+
+On the 20,182-body SQLGlot image, the median of three comparisons of all
+body table handles with the shared module handle fell from 6.17 s to
+13.2 µs (arm64, Rust 1.100, dev-fast libraries). Comparing every lowered
+function against its clone once took 6.57 s before and 111 ms after,
+excluding cloning. All 20,182 compared equal. These are isolated equality
+costs. The probes read the same addressed image, ran native preparation
+and lowering, and merged the module names before timing.
+
 The v50 writer still records the function's own block and value ids. Its
 canonical ordering removes dependence on insertion order. Two otherwise
 equal bodies with different local numbering can still have different bytes.
