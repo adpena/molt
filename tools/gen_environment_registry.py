@@ -541,7 +541,19 @@ def render_doc(payload: dict[str, Any]) -> str:
     prefix_families = payload["prefix_families"]
     retired = payload["retired"]
     retired_suffixes = payload["retired_suffixes"]
-    counts = {a: sum(1 for v in variables if v["audience"] == a) for a in AUDIENCES}
+    # A family has one name with no scope, which its audience sets like any other.
+    named = sorted(
+        [
+            *variables,
+            *(
+                {**family, "name": family["root_fallback"]}
+                for family in families
+                if family["root_fallback"]
+            ),
+        ],
+        key=lambda row: row["name"],
+    )
+    by_audience = {a: [v for v in named if v["audience"] == a] for a in AUDIENCES}
     runtime_flags = registry_from_payload(payload).runtime_flag_names
 
     out: list[str] = [
@@ -582,7 +594,9 @@ def render_doc(payload: dict[str, Any]) -> str:
     ]
     for audience in AUDIENCES:
         anchor = _AUDIENCE_TITLES[audience].lower().replace(" ", "-")
-        out.append(f"- [{_AUDIENCE_TITLES[audience]}](#{anchor}) ({counts[audience]})")
+        out.append(
+            f"- [{_AUDIENCE_TITLES[audience]}](#{anchor}) ({len(by_audience[audience])})"
+        )
     out.append(
         f"- [Guard scopes and families](#guard-scopes-and-families) ({len(families)} families, {len(stems)} scopes)"
     )
@@ -593,7 +607,7 @@ def render_doc(payload: dict[str, Any]) -> str:
     out.append("")
 
     for audience in AUDIENCES:
-        rows = [v for v in variables if v["audience"] == audience]
+        rows = by_audience[audience]
         out.extend(
             [f"## {_AUDIENCE_TITLES[audience]}", "", _AUDIENCE_INTROS[audience], ""]
         )
