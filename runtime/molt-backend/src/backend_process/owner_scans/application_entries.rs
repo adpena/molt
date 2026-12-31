@@ -575,14 +575,7 @@ mod tests {
             ..Default::default()
         };
         let slots = |request: &wire::ProgramApplicationEntries, mode| {
-            build(
-                request,
-                minor,
-                vec![OpIR::new(OpKind::CodeSlotSet)],
-                mode,
-                None,
-            )
-            .map(|functions| {
+            build(request, minor, vec![set("text")], mode, None).map(|functions| {
                 functions
                     .into_iter()
                     .flat_map(|f| f.ops)
