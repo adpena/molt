@@ -47,9 +47,8 @@ pub(super) fn roots(
             place(&mut search, External, &directory, inputs);
         }
     }
-    let project = (request.project_root.as_ref())
-        .and_then(|project| inputs.existing(&request.cwd.join(project)));
-    if let Some(project) = &project {
+    let project = &settings.project;
+    if let Some(project) = project {
         for name in ["src", "vendor/packages", "vendor/local"] {
             let directory = inputs.look(&project.join(name));
             if let Some(directory) = directory.filter(|path| path.is_dir()) {
@@ -64,7 +63,7 @@ pub(super) fn roots(
     }
     let mut environment = Vec::new();
     for name in [".venv", ".molt-venv"] {
-        let Some(project) = &project else { break };
+        let Some(project) = project else { break };
         for directory in site_directories(&project.join(name), settings.python, inputs) {
             if let Some(directory) = inputs.text(&directory)
                 && !environment.contains(&directory)
@@ -74,7 +73,7 @@ pub(super) fn roots(
             }
         }
     }
-    let project = project.and_then(|project| inputs.text(&project));
+    let project = (project.as_ref()).and_then(|project| inputs.text(project));
     for (kind, path) in &mut search {
         if project.as_ref() == Some(path) {
             *kind = Program;

@@ -12,13 +12,15 @@ use serde::de::value::{Error as NameError, StrDeserializer};
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
-use super::{BuildRefusal, BuildRequest, Entry, Inputs, StdlibProfile, TargetPython};
+use super::{BuildRefusal, BuildRequest, Entry, Inputs, Project, StdlibProfile, TargetPython};
 
 /// The request and its project's config as one.
 pub(super) struct Settings<'a> {
     /// The Python of the program. None: a refusal says why.
     pub(super) python: Option<&'a TargetPython>,
     pub(super) entry: Option<Entry>,
+    /// The physical directory of the project.
+    pub(super) project: Option<PathBuf>,
     pub(super) lib_paths: Vec<PathBuf>,
     /// None leaves the choice to the toolchain receipt.
     pub(super) stdlib_profile: Option<StdlibProfile>,
@@ -88,14 +90,14 @@ impl<'a> Settings<'a> {
                 None => pythons.first(),
             },
             entry: request.entry.clone(),
+            project: project(request, inputs),
             lib_paths: request.lib_paths.clone(),
             stdlib_profile: request.stdlib_profile,
         };
         if let (Some(name), None) = (&request.python_version, settings.python) {
             inputs.refusals.push(BuildRefusal::Python(name.clone()));
         }
-        if let Some(project) = &request.project_root {
-            let project = request.cwd.join(project);
+        if let Some(project) = settings.project.clone() {
             Reader {
                 file: project.join("molt.toml"),
                 inputs: &mut *inputs,
@@ -153,6 +155,34 @@ impl<'a> Settings<'a> {
         }
         settings
     }
+}
+
+/// The first directory from the entry's up that has a mark of a project, or
+/// else from the working directory. A program with no mark is its own project.
+/// The build record has each look, so a new mark is a miss.
+fn project(request: &BuildRequest, inputs: &mut Inputs) -> Option<PathBuf> {
+    match &request.project_root {
+        Project::None => return None,
+        Project::At(root) => return inputs.existing(&request.cwd.join(root)),
+        Project::OfEntry => {}
+    }
+    let cwd = inputs.look(&request.cwd);
+    let own = match &request.entry {
+        Some(Entry::Script(script)) => inputs
+            .look(&request.cwd.join(script))
+            .and_then(|script| Some(script.parent()?.to_owned())),
+        Some(Entry::Module(_)) | None => None,
+    };
+    let starts: Vec<_> = own.into_iter().chain(cwd).collect();
+    let marked = starts.iter().find_map(|start| {
+        start.ancestors().find(|directory| {
+            let mut marks = ["pyproject.toml", ".git"].into_iter();
+            marks.any(|mark| inputs.look(&directory.join(mark)).is_some())
+        })
+    });
+    marked
+        .map(Path::to_owned)
+        .or_else(|| starts.into_iter().next())
 }
 
 impl Reader<'_> {

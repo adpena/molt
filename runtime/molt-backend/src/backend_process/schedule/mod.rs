@@ -40,9 +40,8 @@ struct BuildRequest {
     cwd: PathBuf,
     /// Without one, the project's config names it.
     entry: Option<Entry>,
-    /// Without a project, the program's directory and the SDK are the search,
-    /// as in CPython.
-    project_root: Option<PathBuf>,
+    #[serde(default)]
+    project_root: Project,
     #[serde(default)]
     module_roots: Vec<PathBuf>,
     #[serde(default)]
@@ -63,6 +62,24 @@ struct BuildRequest {
     /// record have the same text.
     #[serde(default)]
     report: bool,
+}
+
+/// The project that has the config, the `src` directory and the environment.
+#[derive(Default)]
+enum Project {
+    /// The caller did not choose, so the entry's place does.
+    #[default]
+    OfEntry,
+    /// `null`: the program's directory and the SDK are the search, as in CPython.
+    None,
+    At(PathBuf),
+}
+
+impl<'de> Deserialize<'de> for Project {
+    fn deserialize<D: Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        let root = Option::<PathBuf>::deserialize(decoder)?;
+        Ok(root.map_or(Self::None, Self::At))
+    }
 }
 
 #[derive(Clone, Deserialize)]
