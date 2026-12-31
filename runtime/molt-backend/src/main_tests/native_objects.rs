@@ -362,6 +362,7 @@ fn native_artifact_test_options(
         module_registry: None,
         module_context: None,
         source_facts: None,
+        final_program: None,
     }
 }
 

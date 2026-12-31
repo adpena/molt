@@ -508,46 +508,25 @@ impl NativeFinalFunctions {
         Ok(())
     }
 
-    /// SHA-256 over every row's canonical terminal TIR in row order: a body's
-    /// HF-1069 wire (a cached body's wire digest is the same SHA-256), an
-    /// extern's name and signature, each compiled entry role, and `context`,
-    /// the program facts outside the bodies. Equal digests mean equal late TIR
-    /// (design 25, "Program digest and early cutoff").
-    pub(super) fn late_tir_digest(
+    /// The digest of the program, and its file if a reader of this build
+    /// wants one (`molt_ir::tir::final_program`).
+    pub(super) fn write_final_program(
         &self,
-        mut context: molt_ir::content_digest::CompilationCacheKey,
-    ) -> [u8; 32] {
-        let table = molt_ir::FunctionTable::of(&self.ir.functions);
-        for (source, row) in self.ir.functions.iter().zip(&self.rows) {
-            if let Some(entry) = row.compiled_entry {
-                context.field(b"compiled-entry", entry.logical_symbol().as_bytes());
-            }
-            match &row.body {
-                Some(NativeFinalBody::Materialized(body)) => context
-                    .digest_field(b"body", |out| {
-                        molt_ir::tir::serialize::write_tir_function(&body.tir, &table, out)
-                            .map_err(|error| error.to_string())
-                    })
-                    .unwrap_or_else(|error| {
-                        panic!("terminal TIR digest failed for '{}': {error}", source.name)
-                    }),
+        facts: molt_ir::tir::final_program::ProgramFacts<'_>,
+        sink: Option<&mut dyn std::io::Write>,
+    ) -> Result<[u8; 32], String> {
+        use molt_ir::tir::final_program::{FinalBody, FinalRow};
+        let rows = self.rows.iter().map(|row| FinalRow {
+            entry: row.compiled_entry,
+            body: match &row.body {
+                Some(NativeFinalBody::Materialized(body)) => FinalBody::Tir(&body.tir),
                 Some(NativeFinalBody::CachedBody(body)) => {
-                    context.precomputed_digest_field(b"body", &body.wire_digest());
+                    FinalBody::Wire(body.wire(), body.wire_digest())
                 }
-                None => {
-                    context.field(b"extern", source.name.as_bytes());
-                    let signature = source
-                        .function_signature()
-                        .expect("admitted extern signature");
-                    context
-                        .digest_field(b"extern-signature", |out| {
-                            serde_json::to_writer(out, &signature).map_err(|e| e.to_string())
-                        })
-                        .expect("serializable extern signature");
-                }
-            }
-        }
-        context.finish_bytes()
+                None => FinalBody::Extern,
+            },
+        });
+        molt_ir::tir::final_program::write_final_program(facts, &self.ir.functions, rows, sink)
     }
 
     pub(super) fn bodies(&self) -> impl Iterator<Item = &crate::tir::TirFunction> {

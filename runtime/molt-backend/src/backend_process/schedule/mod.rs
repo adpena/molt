@@ -31,7 +31,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::json;
 
 use super::owner_scans::{
-    ChosenRuntime, ImageDestination, ImageReport, ImageRequest, ImageRuntime, StageEnd,
+    ChosenRuntime, ImageDestination, ImageReport, ImageRequest, ImageRuntime, Rows, StageEnd,
     compile_request, ended, panic_message,
 };
 use super::protocol::schema_generated as wire;
@@ -86,6 +86,7 @@ struct BuildRequest {
 impl BuildRequest {
     fn path_refusals(&self) -> Vec<BuildRefusal> {
         let Output { executable, rows } = &self.output;
+        let place = rows.as_ref().map(Rows::path);
         let (executable, directory, bin) = match executable {
             Some(Executable::At(path)) => (Some(path), None, None),
             Some(Executable::Unnamed { directory, bin }) => (None, directory.as_ref(), Some(bin)),
@@ -105,16 +106,14 @@ impl BuildRequest {
             .chain(&self.module_roots)
             .chain(&self.lib_paths)
             .chain([script, project, record].into_iter().flatten())
-            .chain(
-                [executable, directory, bin, rows.as_ref()]
-                    .into_iter()
-                    .flatten(),
-            )
+            .chain([executable, directory, bin, place].into_iter().flatten())
             .filter(|path| !path.is_absolute())
             .map(|path| BuildRefusal::RelativePath(path.clone()))
             .collect();
-        if self.output.executable.is_none() && rows.is_none() {
-            refusals.push(BuildRefusal::NoOutput);
+        match (&self.output.executable, rows) {
+            (None, None) => refusals.push(BuildRefusal::NoOutput),
+            (None, Some(Rows::Final(_))) => refusals.push(BuildRefusal::FinalRowsAlone),
+            _ => {}
         }
         refusals
     }
@@ -179,8 +178,7 @@ impl Entry {
 #[serde(deny_unknown_fields)]
 struct Output {
     executable: Option<Executable>,
-    /// The complete addressed rows, for the reference judge.
-    rows: Option<PathBuf>,
+    rows: Option<Rows>,
 }
 
 /// Where the program goes.
@@ -523,6 +521,8 @@ enum BuildRefusal {
     },
     /// The request names no file to make.
     NoOutput,
+    /// The final rows are the TIR of a program, and the request names no program.
+    FinalRowsAlone,
     /// The program and the rows would have one place.
     SameOutput(PathBuf),
     /// The receipt has the runtime of one profile, and the build asks for
@@ -729,7 +729,8 @@ fn build(
     ended(&mut progress, StageEnd::Toolchain, None);
     let output = ImageDestination {
         object: program.as_ref().map(Staged::object),
-        rows: rows.as_ref().map(|rows| rows.file.clone()),
+        rows: (request.output.rows.as_ref().zip(rows.as_ref()))
+            .map(|(form, staged)| form.at(staged.file.clone())),
     };
     let image = image_request(request, &roots, python, &toolchain.sdk, output)
         .map_err(|error| BuildReply::failed(Stage::Sources, error))?;
@@ -1033,7 +1034,10 @@ fn outputs(
     settings: &config::Settings<'_>,
     inputs: &mut Inputs,
 ) -> Result<(Option<Staged>, Option<Staged>), BuildReply> {
-    let rows = Staged::admit(request.output.rows.clone(), inputs)?;
+    let rows = Staged::admit(
+        request.output.rows.as_ref().map(|rows| rows.path().clone()),
+        inputs,
+    )?;
     let program = Staged::admit(program_place(request, settings, inputs), inputs)?;
     if let (Some(rows), Some(program)) = (&rows, &program)
         && place(&rows.output).is_some_and(|rows| Some(rows) == place(&program.output))

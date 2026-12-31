@@ -299,7 +299,7 @@ fn a_build_names_each_cause_at_once() {
     }
     // No entry hides nothing, and a file that is no text is the user's.
     fs::write(&settings, [0xff]).unwrap();
-    let same = json!({"project_root": root, "output": {"executable": root.join("one"), "rows": root.join("one")}});
+    let same = json!({"project_root": root, "output": {"executable": root.join("one"), "rows": {"source": root.join("one")}}});
     let (_, _, refusals) = answer(&root, same);
     assert_eq!(
         rows(&refusals),

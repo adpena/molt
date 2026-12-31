@@ -130,6 +130,9 @@ pub struct SimpleBackend {
     /// Final dense slot bindings, defined only by the application metadata object.
     /// Other objects import stable slot symbols without carrying program IDs.
     pub code_slots: Option<molt_ir::code_slots::CodeSlotBindings>,
+    /// Takes the final TIR of the whole program (`molt_ir::tir::final_program`)
+    /// for a reader outside this process.
+    pub final_program: Option<std::fs::File>,
     module_context: Option<NativeBackendModuleContext>,
     /// Track which functions have been given a body (defined), so we can fail
     /// closed if any exported declaration is left without codegen.

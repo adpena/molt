@@ -209,6 +209,7 @@ fn compile_ir_document(
         document,
         output_path: request.output_path,
         target: request.target,
+        final_program: None,
     };
     let emitted = emit_backend_target(emission, &resources)?;
     if let Some((path, input)) = capture {

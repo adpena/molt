@@ -180,7 +180,7 @@ impl SimpleBackend {
         owns_cell_layout: bool,
         timing: bool,
         compile_start: &std::time::Instant,
-    ) -> Result<NativeCodegenProgram, molt_ir::function_table::FunctionReferenceError> {
+    ) -> Result<NativeCodegenProgram, crate::NativeApplicationError> {
         let use_llvm = backend.uses_llvm();
         assert!(
             source_facts.is_none()
@@ -383,8 +383,19 @@ impl SimpleBackend {
             );
         }
         mark("manifest and partition", 0);
+        let mut sink = self.final_program.take();
+        let digest = final_functions
+            .write_final_program(
+                molt_ir::tir::final_program::ProgramFacts {
+                    target_plan: &target_contract,
+                    module_registry: self.module_registry.as_ref(),
+                    code_slots: self.code_slots.as_ref(),
+                },
+                sink.as_mut().map(|file| file as &mut dyn std::io::Write),
+            )
+            .map_err(crate::NativeApplicationError::FinalProgram)?;
         let late_tir = Some(crate::tir::pipeline_cache::LateTirFacts {
-            digest: final_functions.late_tir_digest(self.late_tir_context(&target_contract)),
+            digest,
             passes_fired,
         });
         mark("late TIR digest", final_functions.ir().functions.len());
@@ -399,33 +410,6 @@ impl SimpleBackend {
             final_functions,
             late_tir,
         })
-    }
-
-    /// The program facts the late-TIR digest binds outside the bodies: the
-    /// target plan, the module registry (initialization order and slot
-    /// tables) and the program-slot bindings. Runtime-function identity is in
-    /// the bodies as typed ids; the runtime ABI revision is a link input.
-    fn late_tir_context(
-        &self,
-        target_contract: &str,
-    ) -> molt_ir::content_digest::CompilationCacheKey {
-        let mut context = molt_ir::content_digest::CompilationCacheKey::new(b"molt-late-tir-v1");
-        context.field(b"target-plan", target_contract.as_bytes());
-        for (label, facts) in [
-            (
-                &b"module-registry"[..],
-                self.module_registry.as_ref().map(serde_json::to_vec),
-            ),
-            (
-                &b"code-slots"[..],
-                self.code_slots.as_ref().map(serde_json::to_vec),
-            ),
-        ] {
-            if let Some(facts) = facts {
-                context.field(label, &facts.expect("serializable program facts"));
-            }
-        }
-        context
     }
 }
 

@@ -18,6 +18,8 @@ pub enum NativeApplicationError {
     FunctionReferences(FunctionReferenceError),
     /// An operation or program slot fails admission.
     Admission(FunctionOpShapeDiagnostic),
+    /// The file of the final program could not be made.
+    FinalProgram(String),
 }
 
 impl std::fmt::Display for NativeApplicationError {
@@ -27,6 +29,7 @@ impl std::fmt::Display for NativeApplicationError {
                 write!(f, "native application decode failed: {error}")
             }
             Self::Admission(diagnostic) => write!(f, "{diagnostic}"),
+            Self::FinalProgram(error) => write!(f, "final program: {error}"),
         }
     }
 }

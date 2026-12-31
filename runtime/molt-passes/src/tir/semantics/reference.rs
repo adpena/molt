@@ -27,6 +27,7 @@ use molt_codegen_abi::exception_layout::BuiltinExc;
 use molt_ir::FunctionId;
 use molt_ir::deterministic_hash::HashMap;
 use molt_ir::runtime_fn_generated::{RuntimeFn, numeric_runtime_fn};
+use molt_ir::tir::final_program::FinalBodies;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::tir) enum NumericFault {
@@ -376,9 +377,16 @@ pub struct Program<'a> {
 // A function constructor reads the signature without entering the body.
 // The read set must include it, even if a worker is the only reader.
 struct ProgramRow<'a> {
-    body: &'a TirFunction,
+    body: RowBody<'a>,
     read: std::sync::atomic::AtomicBool,
     verified: std::sync::OnceLock<Result<(), String>>,
+}
+
+#[derive(Clone, Copy)]
+enum RowBody<'a> {
+    Held(&'a TirFunction),
+    /// Decoded when the program first asks for it.
+    Encoded(&'a FinalBodies<'a>),
 }
 
 impl<'a> Program<'a> {
@@ -394,7 +402,15 @@ impl<'a> Program<'a> {
     }
 
     pub fn new(view: ProgramView<'a>) -> Result<Self, String> {
-        let rows = view.rows;
+        let rows = match view.rows {
+            ViewRows::Module(rows) => rows,
+            ViewRows::Final(bodies) => {
+                let rows = bodies
+                    .rows()
+                    .map(|local| local.then_some(RowBody::Encoded(bodies)));
+                return Ok(Self::of_rows(view.entry, rows));
+            }
+        };
         if rows.ids.len()
             != rows.before.len() + usize::from(rows.active.is_some()) + rows.after.len()
         {
@@ -421,11 +437,15 @@ impl<'a> Program<'a> {
                 return Err(format!("invalid observed row {id:?}"));
             }
         }
-        Ok(Self {
-            entry: view.entry,
+        let bodies = bodies.into_iter().map(|body| body.map(RowBody::Held));
+        Ok(Self::of_rows(view.entry, bodies))
+    }
+
+    fn of_rows(entry: FunctionId, rows: impl Iterator<Item = Option<RowBody<'a>>>) -> Self {
+        Self {
+            entry,
             verifying: Default::default(),
-            bodies: bodies
-                .into_iter()
+            bodies: rows
                 .map(|body| {
                     body.map(|body| ProgramRow {
                         body,
@@ -434,7 +454,7 @@ impl<'a> Program<'a> {
                     })
                 })
                 .collect(),
-        })
+        }
     }
 
     fn row(&self, id: FunctionId) -> Result<&ProgramRow<'a>, String> {
@@ -448,23 +468,29 @@ impl<'a> Program<'a> {
     }
 
     pub fn body(&self, id: FunctionId) -> Result<&'a TirFunction, String> {
-        Ok(self.row(id)?.body)
+        match self.row(id)?.body {
+            RowBody::Held(body) => Ok(body),
+            RowBody::Encoded(bodies) => bodies.body(id),
+        }
     }
 
     fn enter(&self, id: FunctionId) -> Result<&'a TirFunction, String> {
-        let row = self.row(id)?;
-        row.verified
+        self.row(id)?
+            .verified
             .get_or_init(|| {
                 let started = std::time::Instant::now();
-                let verdict = verify(row.body).map_err(|e| format!("function {id:?}: {e}"));
-                let spent = started.elapsed().as_nanos() as u64;
-                self.verifying
-                    .fetch_add(spent, std::sync::atomic::Ordering::Relaxed);
-                verdict
+                let outcome = self
+                    .body(id)
+                    .and_then(|body| verify(body).map_err(|e| format!("function {id:?}: {e}")));
+                self.verifying.fetch_add(
+                    started.elapsed().as_nanos() as u64,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                outcome
             })
             .as_ref()
             .map_err(Clone::clone)?;
-        Ok(row.body)
+        self.body(id)
     }
 
     pub fn entry(&self) -> FunctionId {
@@ -963,6 +989,8 @@ impl Verified<'_, Value> {
 #[cfg(feature = "reference")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgramStage {
+    /// The TIR that the compiler made its object from.
+    Final,
     Frontend,
     RefineInput(FunctionId),
     Optimize(FunctionId, crate::tir::pass_manager::PassBoundary),
@@ -981,9 +1009,29 @@ pub enum ProgramStage {
 /// caller graph, including recursive calls, without copying a module per pass.
 #[derive(Clone, Copy)]
 pub struct ProgramView<'a> {
-    rows: ModuleRows<'a>,
+    rows: ViewRows<'a>,
     entry: FunctionId,
     current: Option<(FunctionId, &'a TirFunction)>,
+}
+
+#[derive(Clone, Copy)]
+enum ViewRows<'a> {
+    Module(ModuleRows<'a>),
+    Final(&'a FinalBodies<'a>),
+}
+
+impl<'a> ProgramView<'a> {
+    /// The program of a build, which starts at the entry of its document.
+    pub fn of_final(bodies: &'a FinalBodies<'a>) -> Result<Self, String> {
+        let entry = bodies
+            .id(molt_ir::PROGRAM_ENTRY_SYMBOL)
+            .ok_or("missing local program entry")?;
+        Ok(Self {
+            rows: ViewRows::Final(bodies),
+            entry,
+            current: None,
+        })
+    }
 }
 
 impl ProgramView<'_> {
@@ -1010,13 +1058,21 @@ impl ProgramView<'_> {
     }
 }
 
-/// The image route supplies one complete program.
+/// The image route supplies one complete program. Its form selects the
+/// evidence: a final observation can route a backend discrepancy but cannot
+/// attribute a change to an intermediate pass.
 #[cfg(feature = "reference")]
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReplaySubject {
-    /// A complete lease: addressed bodies in order.
-    Rows(std::path::PathBuf),
+    /// A complete lease of bodies before TIR. The program runs after each pass.
+    Source(std::path::PathBuf),
+    /// The TIR that the compiler made its object from, with the digest that
+    /// the build reply gives. The program runs once and no pass runs.
+    Final {
+        path: std::path::PathBuf,
+        digest: String,
+    },
 }
 
 /// Immutable process inputs for one program in a shared replay stream.
@@ -1034,22 +1090,12 @@ pub struct ReplayInputs {
     pub args: Vec<String>,
 }
 
-/// Select the evidence needed. A final observation can route a backend
-/// discrepancy but cannot attribute a change to an intermediate pass.
-#[cfg(feature = "reference")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReplayScope {
-    Final,
-    Passes,
-}
-
 /// What a replay spends its time on.
 #[cfg(feature = "reference")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReplayPhase {
-    /// Read the rows and prepare each body for the lift.
+    /// Read the rows. Source rows are also prepared for the lift.
     Read,
     /// Lift each function and run its own passes.
     Optimize,
@@ -1057,18 +1103,17 @@ pub enum ReplayPhase {
     Module,
     /// Run the program and compare what it did. It contains no [`Self::Verify`].
     Execute,
-    /// Verify each body when the program first enters it.
+    /// Decode and verify each body when the program first enters it.
     Verify,
 }
 
-/// Observe the entry of a complete backend input. The caller supplies the
+/// Run the compiler's passes and observe the program after each one. The caller supplies the
 /// independent oracle and creates a fresh host per observation. Stop at
 /// the first difference or refusal, never attribute through a missing step.
 #[cfg(feature = "reference")]
 pub fn replay_document(
     document: molt_ir::BackendIrDocument,
     target: &TargetInfo,
-    scope: ReplayScope,
     enter: impl Fn(ReplayPhase),
     mut compare: impl FnMut(
         ProgramStage,
@@ -1120,11 +1165,6 @@ pub fn replay_document(
     // and a module boundary may change other rows or the cell layout.
     let mut previous: Option<(FunctionId, TirFunction)> = None;
     let mut check = |stage: ProgramStage, view: ProgramView<'_>| {
-        if scope == ReplayScope::Final
-            && !matches!(stage, ProgramStage::Module(ModuleBoundary::FinalizeDrops))
-        {
-            return Ok(());
-        }
         let local = match stage {
             ProgramStage::RefineInput(_)
             | ProgramStage::Optimize(..)
@@ -1144,78 +1184,56 @@ pub fn replay_document(
         previous = local.map(|(id, body)| (id, body.clone()));
         Ok(())
     };
-    // Only intermediate observations need a coherent view of the other
-    // functions. Final replay optimizes the owned rows in place.
-    let mut optimize = |rows: &mut [(bool, TirFunction)],
-                        mut mirror: Option<&mut TirModule>|
-     -> Result<(), String> {
-        if let Some(module) = mirror.as_deref() {
-            check(
-                ProgramStage::Frontend,
-                ProgramView {
-                    rows: ModuleRows::from(module),
-                    entry,
-                    current: None,
-                },
-            )?;
-        }
-        let pipeline = crate::tir::pass_manager::build_default_pipeline(target.clone());
-        for (pos, (index, (_, body))) in rows
-            .iter_mut()
+    // Each observation needs a coherent view of the other functions.
+    let mut mirror = TirModule::from_document(
+        molt_ir::PROGRAM_ENTRY_SYMBOL,
+        table,
+        rows.iter()
             .enumerate()
             .filter(|(_, (external, _))| !*external)
-            .enumerate()
-        {
-            let id = FunctionId::from_index(index);
-            let mut inspect = |stage, body: &TirFunction| {
-                let Some(module) = mirror.as_deref() else {
-                    return Ok(());
-                };
-                check(
-                    stage,
-                    ProgramView {
-                        rows: ModuleRows::from(module),
-                        entry,
-                        current: Some((id, body)),
-                    },
-                )
-            };
-            refine_types(body);
-            inspect(ProgramStage::RefineInput(id), body)?;
-            let mut result = Ok(());
-            pipeline.run_inner_with_options(&environment, body, false, false, |pass, current| {
-                if result.is_ok() {
-                    result = inspect(ProgramStage::Optimize(id, pass), current);
-                }
-            });
-            result?;
-            refine_types(body);
-            inspect(ProgramStage::RefineOutput(id), body)?;
-            if let Some(module) = mirror.as_deref_mut() {
-                module.functions[pos] = body.clone();
+            .map(|(i, (_, body))| (FunctionId::from_index(i), body.clone()))
+            .collect(),
+    );
+    check(
+        ProgramStage::Frontend,
+        ProgramView {
+            rows: ViewRows::Module(ModuleRows::from(&mirror)),
+            entry,
+            current: None,
+        },
+    )?;
+    let pipeline = crate::tir::pass_manager::build_default_pipeline(target.clone());
+    for (pos, (index, (_, body))) in rows
+        .iter_mut()
+        .enumerate()
+        .filter(|(_, (external, _))| !*external)
+        .enumerate()
+    {
+        let id = FunctionId::from_index(index);
+        let mut inspect = |stage, body: &TirFunction| {
+            check(
+                stage,
+                ProgramView {
+                    rows: ViewRows::Module(ModuleRows::from(&mirror)),
+                    entry,
+                    current: Some((id, body)),
+                },
+            )
+        };
+        refine_types(body);
+        inspect(ProgramStage::RefineInput(id), body)?;
+        let mut result = Ok(());
+        pipeline.run_inner_with_options(&environment, body, false, false, |pass, current| {
+            if result.is_ok() {
+                result = inspect(ProgramStage::Optimize(id, pass), current);
             }
-        }
-        Ok(())
-    };
-    let table = match scope {
-        ReplayScope::Final => {
-            optimize(&mut rows, None)?;
-            table
-        }
-        ReplayScope::Passes => {
-            let mut module = TirModule::from_document(
-                molt_ir::PROGRAM_ENTRY_SYMBOL,
-                table,
-                rows.iter()
-                    .enumerate()
-                    .filter(|(_, (external, _))| !*external)
-                    .map(|(i, (_, body))| (FunctionId::from_index(i), body.clone()))
-                    .collect(),
-            );
-            optimize(&mut rows, Some(&mut module))?;
-            module.table
-        }
-    };
+        });
+        result?;
+        refine_types(body);
+        inspect(ProgramStage::RefineOutput(id), body)?;
+        mirror.functions[pos] = body.clone();
+    }
+    let table = mirror.table;
     enter(ReplayPhase::Module);
     bind_captured_calls(&environment, &mut rows);
     let mut module = TirModule::from_document(
@@ -1247,18 +1265,6 @@ pub fn replay_document(
             if result.is_err() {
                 return;
             }
-            // The module owner publishes all accepted bodies after drops.
-            // A final-only reader never needs the speculative splice or
-            // the mutable terminal phase's mirror.
-            if scope == ReplayScope::Final
-                && !matches!(
-                    &step,
-                    ModuleStep::CellLayout(_)
-                        | ModuleStep::Module(ModuleBoundary::FinalizeDrops, _)
-                )
-            {
-                return;
-            }
             if let ModuleStep::Candidate(decision) = step {
                 match decision {
                     Candidate::Begin => candidate = Some(Ok(())),
@@ -1287,7 +1293,7 @@ pub fn replay_document(
                     *outcome = check(
                         ProgramStage::Reentry(parent, id, point),
                         ProgramView {
-                            rows,
+                            rows: ViewRows::Module(rows),
                             entry,
                             current,
                         },
@@ -1301,7 +1307,7 @@ pub fn replay_document(
                     *outcome = check(
                         stage,
                         ProgramView {
-                            rows: ModuleRows::from(current),
+                            rows: ViewRows::Module(ModuleRows::from(current)),
                             entry,
                             current: None,
                         },
@@ -1315,7 +1321,7 @@ pub fn replay_document(
                     *outcome = check(
                         ProgramStage::Terminal(id, phase),
                         ProgramView {
-                            rows: ModuleRows::from(&*module),
+                            rows: ViewRows::Module(ModuleRows::from(&*module)),
                             entry,
                             current: Some((id, body)),
                         },
@@ -1343,7 +1349,7 @@ pub fn execute_with<H: ExecutionHost>(
     observe: impl FnMut(OpCode),
 ) -> Result<Completion<H::Word, H::Exception>, String> {
     ProgramView {
-        rows: ModuleRows::from(module),
+        rows: ViewRows::Module(ModuleRows::from(module)),
         entry,
         current: None,
     }

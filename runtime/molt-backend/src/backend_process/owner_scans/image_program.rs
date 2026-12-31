@@ -1065,13 +1065,39 @@ pub(in crate::backend_process) struct Request {
     pub(in crate::backend_process) progress: bool,
 }
 
-/// The files that one image gives, and at least one of them. The rows are the
-/// document that code generation reads, so both describe one program.
+/// The files that one image gives, and at least one of them.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::backend_process) struct ImageDestination {
     pub(in crate::backend_process) object: Option<PathBuf>,
-    pub(in crate::backend_process) rows: Option<PathBuf>,
+    pub(in crate::backend_process) rows: Option<Rows>,
+}
+
+/// The file of the program for the reference judge, in one of two forms.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::backend_process) enum Rows {
+    /// The document that code generation reads: a complete lease of bodies
+    /// before TIR. Its reader can run the program after each pass.
+    Source(PathBuf),
+    /// The TIR that the object is made from (`molt_ir::tir::final_program`).
+    /// Only a request with an object has it, and `late_tir.digest` is its digest.
+    Final(PathBuf),
+}
+
+impl Rows {
+    pub(in crate::backend_process) fn path(&self) -> &PathBuf {
+        let (Self::Source(path) | Self::Final(path)) = self;
+        path
+    }
+
+    /// The same form in another place.
+    pub(in crate::backend_process) fn at(&self, path: PathBuf) -> Self {
+        match self {
+            Self::Source(_) => Self::Source(path),
+            Self::Final(_) => Self::Final(path),
+        }
+    }
 }
 
 /// The last stage that one image entered, in route order.
@@ -1474,13 +1500,22 @@ fn publish(
     reads: Option<&mut Reads>,
 ) -> io::Result<()> {
     let mut staged = Vec::with_capacity(2);
-    if let Some(path) = &output.rows {
-        let started = Instant::now();
-        let mut file = stage(path)?;
-        write_complete_lease(&document, &mut file)?;
-        staged.push((file.into_temp_path(), path));
-        report.write_us = micros(started.elapsed());
-        report.ended(Stage::Write, None);
+    let mut final_program = None;
+    match &output.rows {
+        Some(Rows::Source(path)) => {
+            let started = Instant::now();
+            let mut file = stage(path)?;
+            write_complete_lease(&document, &mut file)?;
+            staged.push((file.into_temp_path(), path));
+            report.write_us = micros(started.elapsed());
+            report.ended(Stage::Write, None);
+        }
+        Some(Rows::Final(path)) => {
+            let (file, place) = stage(path)?.into_parts();
+            staged.push((place, path));
+            final_program = Some(file);
+        }
+        None => {}
     }
     let started = Instant::now();
     if let Some(path) = &output.object {
@@ -1496,6 +1531,7 @@ fn publish(
                     target_triple: None,
                     output_kind: crate::backend_process::NativeArtifactKind::Object,
                 }),
+                final_program,
             },
             resources,
         )?;
@@ -1547,6 +1583,9 @@ pub(in crate::backend_process) fn compile_request(
     };
     if request.output.object.is_none() && request.output.rows.is_none() {
         return Err(invalid("an image request names no output"));
+    }
+    if request.output.object.is_none() && matches!(request.output.rows, Some(Rows::Final(_))) {
+        return Err(invalid("the final rows of an image need its object"));
     }
     if !Path::new(&request.store).is_absolute() {
         return Err(invalid("an image store is an absolute directory"));

@@ -45,6 +45,12 @@ pub(crate) fn compile_native_application_artifact_to_path(
         );
     }
 
+    if options.final_program.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "an archive has no file of its final program",
+        ));
+    }
     let batch_size = resolved_batch_size_limit(options.environment, DEFAULT_BACKEND_BATCH_SIZE);
     let batch_ops_budget =
         resolved_batch_op_budget_limit(options.environment, DEFAULT_BACKEND_BATCH_OP_BUDGET);

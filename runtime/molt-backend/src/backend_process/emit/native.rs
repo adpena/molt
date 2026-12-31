@@ -15,6 +15,7 @@ pub(super) fn emit_native_target(
     output_file: &str,
     target_triple: Option<&str>,
     native_output_kind: super::super::NativeArtifactKind,
+    final_program: Option<std::fs::File>,
     resources: &super::super::BackendResources,
 ) -> io::Result<crate::backend_process::origin::EmittedArtifact> {
     let environment = &resources.environment;
@@ -28,7 +29,7 @@ pub(super) fn emit_native_target(
         .unwrap_or_else(|_| "__main__".to_string());
     let explicit_stdlib_modules = molt_backend::stdlib_modules_from_env(environment)
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
-    let compile_options = prepare_native_application_artifact(
+    let mut compile_options = prepare_native_application_artifact(
         &mut ir,
         NativeStdlibCachePrepare {
             environment,
@@ -46,6 +47,7 @@ pub(super) fn emit_native_target(
             code_slots,
         },
     )?;
+    compile_options.final_program = final_program;
 
     compile_native_application_artifact_to_path(ir, Path::new(output_file), compile_options)
 }

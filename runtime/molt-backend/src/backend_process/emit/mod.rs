@@ -16,6 +16,8 @@ pub(crate) struct BackendTargetEmitRequest<'a> {
     pub(crate) document: BackendIrDocument,
     pub(crate) output_path: Option<&'a str>,
     pub(crate) target: BackendTarget,
+    /// Takes the final TIR that the artifact is made from.
+    pub(crate) final_program: Option<std::fs::File>,
 }
 
 pub(crate) fn emit_backend_target(
@@ -26,6 +28,7 @@ pub(crate) fn emit_backend_target(
         document,
         output_path,
         target,
+        final_program,
     } = request;
     let output_file = output_path.unwrap_or(target.default_output_path());
     ensure_output_parent_dir(output_file).map_err(|err| {
@@ -44,6 +47,7 @@ pub(crate) fn emit_backend_target(
             output_file,
             options.target_triple.as_deref(),
             options.output_kind,
+            final_program,
             resources,
         ),
     }

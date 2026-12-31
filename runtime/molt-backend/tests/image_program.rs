@@ -100,7 +100,7 @@ fn startup_needs_pinned_lib_and_runtime_admission() {
     let mut ready = with_lib(req);
     for output in [
         json!({"object":cwd.join("hello.o")}),
-        json!({"rows":cwd.join("hello.rows")}),
+        json!({"rows": {"source": cwd.join("hello.rows")}}),
     ] {
         ready["output"] = output;
         let reply = report(&ready);
@@ -131,7 +131,7 @@ fn each_build_fault_has_a_reply_and_its_own_status() {
     let root = tempfile::tempdir().unwrap();
     let cwd = root.path();
     let request = |toolchain: &Path| {
-        json!({"toolchain": toolchain, "cwd": cwd, "store": cwd, "output": {"rows": cwd.join("rows")}})
+        json!({"toolchain": toolchain, "cwd": cwd, "store": cwd, "output": {"rows": {"source": cwd.join("rows")}}})
             .to_string()
     };
     for (arguments, request, stage) in [
@@ -178,7 +178,7 @@ fn a_source_that_gives_no_code_is_named_with_its_place() {
     fs::write(cwd.join("app.py"), "def f(:\n").unwrap();
     assert_eq!(report(&req)["refusals"][0]["kind"], "undiagnosed");
     fs::write(cwd.join("app.py"), "import colorsys\n").unwrap();
-    req["output"] = json!({"rows": cwd.join("hello.rows")});
+    req["output"] = json!({"rows": {"source": cwd.join("hello.rows")}});
     let lost = refuse(&req);
     let message = String::from_utf8_lossy(&lost.stderr);
     assert!(message.contains("has no source of colorsys"), "{message}");
@@ -205,7 +205,7 @@ fn image_admits_only_dormant_native_support() {
     // runtime-entry gate without providing the native artifact.
     for output in [
         json!({"object":cwd.join("hello.o")}),
-        json!({"rows":cwd.join("hello.rows")}),
+        json!({"rows": {"source": cwd.join("hello.rows")}}),
     ] {
         req["output"] = output;
         assert_eq!(report(&req)["refusals"][0]["kind"], "runtime_entries");
@@ -265,7 +265,7 @@ fn computed_import_is_listed_and_refuses_nothing() {
     }
     let summary = report(&input);
     input["trace_imports"] = json!(true);
-    input["output"] = json!({"rows": cwd.join("refused.rows")});
+    input["output"] = json!({"rows": {"source": cwd.join("refused.rows")}});
     let reply = report(&input);
     assert_eq!(summary["refusals"], reply["refusals"]);
     let refusals = reply["refusals"].as_array().unwrap();

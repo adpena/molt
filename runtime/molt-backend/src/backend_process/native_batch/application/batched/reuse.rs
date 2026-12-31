@@ -68,6 +68,8 @@ impl ApplicationPlanRecord {
             module_registry,
             module_context,
             source_facts,
+            // The route of the archive refuses it.
+            final_program: _,
         } = options;
         let table = molt_ir::FunctionTable::of(&ir.functions);
         let source_rows = ir

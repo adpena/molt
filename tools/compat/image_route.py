@@ -247,7 +247,8 @@ def _build(
         reply = msgspec.json.decode(done.stdout or "", type=BuildReply)
         if done.returncode != _EXIT[type(reply)]:
             raise ValueError(f"exit status {done.returncode} contradicts the reply")
-        for path in request["output"].values():
+        output = request["output"]
+        for path in (output["executable"], *output["rows"].values()):
             if isinstance(reply, Built) != os.path.isfile(path):
                 raise ValueError("the output contradicts the reply")
         return reply
@@ -306,9 +307,11 @@ def run(
     *,
     context: backends.BackendExecutionContext,
     toolchains: Mapping[ToolchainKey, Toolchain],
-    replay: Callable[[Path, backends.BackendResult, str], backends.TirObservation],
+    replay: Callable[
+        [Mapping[str, Any], backends.BackendResult, str], backends.TirObservation
+    ],
 ) -> backends.BackendResult:
-    """Build one program, run it, and judge the rows of the same image."""
+    """Build one program, run it, and judge the TIR of the same image."""
     return backends._with_adapter_scratch(
         "image",
         file_path,
@@ -321,7 +324,9 @@ def _run_owned(
     file_path: str,
     context: backends.BackendExecutionContext,
     toolchains: Mapping[ToolchainKey, Toolchain],
-    replay: Callable[[Path, backends.BackendResult, str], backends.TirObservation],
+    replay: Callable[
+        [Mapping[str, Any], backends.BackendResult, str], backends.TirObservation
+    ],
     out_dir: Path,
 ) -> backends.BackendResult:
     env = backends._cross_build_env(context)
@@ -357,7 +362,15 @@ def _run_owned(
     ]
     request = _request(file_path, context, toolchain)
     request["store"] = str(out_dir / "store")
-    request["output"] = {"rows": str(rows), "executable": str(executable)}
+    # The passes run again only for the scope that looks after each one. The
+    # gates judge the TIR that the executable is made from.
+    final = context.reference is None or (
+        context.reference[0].policy.scope == backends.ReplayScope.FINAL
+    )
+    request["output"] = {
+        "rows": {"final" if final else "source": str(rows)},
+        "executable": str(executable),
+    }
     reply = _build(request, toolchain, context, temporary)
     if isinstance(reply, backends.BackendResult):
         return stop(reply.detail, failed=reply)
@@ -382,7 +395,11 @@ def _run_owned(
         or result.resource_failure
         or result.guard_signal
     ):
-        tir = replay(rows, result, str(executable))
+        subject: Mapping[str, Any] = {"source": str(rows)}
+        if final:
+            digest = reply.image["late_tir"]["digest"]
+            subject = {"final": {"path": str(rows), "digest": digest}}
+        tir = replay(subject, result, str(executable))
         if tir.outcome in (
             backends.TirOutcome.AGREED,
             backends.TirOutcome.DIFFERENCE,

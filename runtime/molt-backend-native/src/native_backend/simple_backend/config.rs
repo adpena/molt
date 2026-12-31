@@ -305,6 +305,7 @@ impl SimpleBackend {
             module_registry: None,
             external_program_storage: false,
             code_slots: None,
+            final_program: None,
             module_context: None,
             defined_func_names: std::collections::BTreeSet::new(),
             deferred_defines: Vec::new(),

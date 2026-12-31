@@ -621,7 +621,7 @@ impl SimpleBackend {
         owns_cell_layout: bool,
         timing: bool,
         compile_start: &std::time::Instant,
-    ) -> Result<NativeCodegenProgram, molt_ir::function_table::FunctionReferenceError> {
+    ) -> Result<NativeCodegenProgram, crate::NativeApplicationError> {
         let prepared = self.prepare_program_for_codegen(
             ir,
             source_facts,

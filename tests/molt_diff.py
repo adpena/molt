@@ -3843,7 +3843,7 @@ def _judge_stream(products: TirProducts) -> Generator[_Exchange, None, None]:
 
 def _replay_tir(
     backend: str,
-    rows: Path,
+    subject: Mapping[str, Any],
     compiled: compat_backends.BackendResult,
     context: compat_backends.BackendExecutionContext,
     argv0: str,
@@ -3853,8 +3853,8 @@ def _replay_tir(
     if context.reference is None:
         return refuse("missing replay context")
     corpus, expected = context.reference
-    if not rows.is_file() or expected.stdout is None:
-        return refuse("missing image rows or CPython output")
+    if expected.stdout is None:
+        return refuse("missing CPython output")
     context.budget.check()
     # Keep raw CPython bytes. JSON strings cannot represent the surrogate
     # escapes used by the differential adapters for non-UTF-8 output.
@@ -3874,7 +3874,7 @@ def _replay_tir(
         guest_err = (compiled.child_stderr or "").encode("utf-8", "surrogateescape")
         guest = (compiled.returncode, len(guest_out), len(guest_err))
     header = (
-        {"rows": str(rows)},
+        subject,
         backend,
         {
             "environment": {
@@ -3887,7 +3887,7 @@ def _replay_tir(
             "args": list(context.args),
         },
         (expected.returncode, len(out), len(err)),
-        (corpus.policy.scope, corpus.policy.steps),
+        corpus.policy.steps,
         guest,
     )
     request = b"".join(
@@ -4002,8 +4002,8 @@ def _run_backend_for_diff(
                 file_path,
                 context=context,
                 toolchains=corpus.toolchains,
-                replay=lambda rows, guest, argv0: _replay_tir(
-                    backend, rows, guest, context, argv0
+                replay=lambda subject, guest, argv0: _replay_tir(
+                    backend, subject, guest, context, argv0
                 ),
             )
         elif context.args:
