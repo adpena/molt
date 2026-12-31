@@ -49,7 +49,7 @@ from molt.environment_registry import (
     check_process_environment,
 )
 
-from molt import custody_layout
+from molt import custody_layout, input_report
 from molt.path_custody import (
     host_path_is_within,
     resolved_host_path_key,
@@ -1279,6 +1279,13 @@ def repository_toolchain_root(
         root = custody_layout.repository_custody_root(repo_root)
     except ValueError as exc:
         raise DxConfigError(str(exc)) from exc
+    if input_report.active():
+        # A checkout above this one owns the custody. The layout module runs
+        # before this package can be imported, so its lookups are named here.
+        checkout = Path(repo_root).expanduser().resolve()
+        for directory in (checkout, *checkout.parents):
+            for marker in (".git", ".git/HEAD"):
+                input_report.report_probe(directory / marker)
     if require_exists and not root.is_dir():
         raise DxConfigError(f"repository Molt custody root does not exist: {root}")
     return root / DEFAULT_TARGET_ROOT_DIRNAME
