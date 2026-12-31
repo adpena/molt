@@ -344,7 +344,8 @@ impl ProgramSyntax {
                         unreachable!("match cases are match_case nodes")
                     };
                     // CPython compiles each pattern before its body.
-                    self.irrefutable_pattern(*pattern, guard.is_some() || index == last)
+                    let irrefutable = guard.is_some() || index == last;
+                    self.codegen_pattern(*pattern, irrefutable, &mut Vec::new())
                         .or_else(|| self.codegen_statement(case, scope))
                 })
             }
@@ -352,40 +353,111 @@ impl ProgramSyntax {
         }
     }
 
-    /// CPython's `allow_irrefutable` check (`codegen_pattern_as`,
-    /// `codegen_pattern_or`): a bare capture or wildcard where the pattern
-    /// may not be irrefutable. Sub-patterns of sequence, mapping and class
-    /// patterns allow it, so the walk stops there.
-    fn irrefutable_pattern(&self, pattern: NodeId, allow: bool) -> Option<CodegenRefusal> {
-        let message = match self.tree.node(pattern) {
+    /// The first error of CPython's `codegen_pattern` in its visit order.
+    /// `stores` holds the names that this alternative has bound so far. No
+    /// name is bound twice, and all alternatives of one `|` bind one set.
+    /// `allow` is `allow_irrefutable`: only then can the pattern be a bare
+    /// capture or wildcard. A subpattern always allows it.
+    fn codegen_pattern<'t>(
+        &'t self,
+        id: NodeId,
+        allow: bool,
+        stores: &mut Vec<&'t str>,
+    ) -> Option<CodegenRefusal> {
+        let refuse = |at, message: String| {
+            Some(CodegenRefusal::Syntax {
+                position: self.tree.position(at).expect("pattern position"),
+                message: message.into(),
+            })
+        };
+        let store = |stores: &mut Vec<&'t str>, name: &'t str| {
+            if stores.contains(&name) {
+                return refuse(
+                    id,
+                    format!("multiple assignments to name '{name}' in pattern"),
+                );
+            }
+            stores.push(name);
+            None
+        };
+        match self.tree.node(id) {
             Node::MatchAs {
-                pattern: Some(inner),
-                ..
-            } => return self.irrefutable_pattern(*inner, allow),
+                pattern: None,
+                name,
+            } if !allow => refuse(
+                id,
+                match name {
+                    Some(name) => {
+                        format!("name capture '{name}' makes remaining patterns unreachable")
+                    }
+                    None => "wildcard makes remaining patterns unreachable".to_owned(),
+                },
+            ),
+            Node::MatchAs { pattern, name } => pattern
+                .and_then(|inner| self.codegen_pattern(inner, allow, stores))
+                .or_else(|| name.as_deref().and_then(|name| store(stores, name))),
+            Node::MatchStar { name } => name.as_deref().and_then(|name| store(stores, name)),
             Node::MatchOr { patterns } => {
                 let last = patterns.len().saturating_sub(1);
-                return patterns
-                    .iter()
-                    .enumerate()
-                    .find_map(|(index, &alternative)| {
-                        self.irrefutable_pattern(alternative, allow && index == last)
-                    });
+                let mut control: Option<Vec<&str>> = None;
+                for (index, &alternative) in patterns.iter().enumerate() {
+                    let mut bound = Vec::new();
+                    let error =
+                        self.codegen_pattern(alternative, allow && index == last, &mut bound);
+                    if error.is_some() {
+                        return error;
+                    }
+                    let first = control.get_or_insert_with(|| bound.clone());
+                    // Neither list has a name twice, so this compares two sets.
+                    if first.len() != bound.len() || !first.iter().all(|name| bound.contains(name))
+                    {
+                        return refuse(id, "alternative patterns bind different names".to_owned());
+                    }
+                }
+                control
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find_map(|name| store(stores, name))
             }
-            Node::MatchAs { pattern: None, .. } if allow => return None,
-            Node::MatchAs {
-                pattern: None,
-                name: Some(name),
-            } => format!("name capture '{name}' makes remaining patterns unreachable"),
-            Node::MatchAs {
-                pattern: None,
-                name: None,
-            } => "wildcard makes remaining patterns unreachable".to_owned(),
-            _ => return None,
-        };
-        Some(CodegenRefusal::Syntax {
-            position: self.tree.position(pattern).expect("pattern position"),
-            message: message.into(),
-        })
+            Node::MatchSequence { patterns } => {
+                let starred =
+                    |&&child: &&NodeId| matches!(self.tree.node(child), Node::MatchStar { .. });
+                if patterns.iter().filter(starred).count() > 1 {
+                    return refuse(id, "multiple starred names in sequence pattern".to_owned());
+                }
+                patterns
+                    .iter()
+                    .find_map(|&child| self.codegen_pattern(child, true, stores))
+            }
+            Node::MatchMapping { patterns, rest, .. } => patterns
+                .iter()
+                .find_map(|&child| self.codegen_pattern(child, true, stores))
+                .or_else(|| rest.as_deref().and_then(|name| store(stores, name))),
+            Node::MatchClass {
+                patterns,
+                kwd_attrs,
+                kwd_patterns,
+                ..
+            } => {
+                for (index, name) in kwd_attrs.iter().enumerate() {
+                    let repeated = kwd_attrs
+                        .iter()
+                        .skip(index + 1)
+                        .position(|other| other == name);
+                    if let Some(offset) = repeated {
+                        return refuse(
+                            kwd_patterns[index + 1 + offset],
+                            format!("attribute name repeated in class pattern: {name}"),
+                        );
+                    }
+                }
+                patterns
+                    .iter()
+                    .chain(kwd_patterns)
+                    .find_map(|&child| self.codegen_pattern(child, true, stores))
+            }
+            _ => None,
+        }
     }
 
     pub fn declarations(&self) -> Result<crate::ModuleNames, &symtable::SymtableError> {
