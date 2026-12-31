@@ -705,4 +705,9 @@ pub(crate) const OUTPUT_NEUTRAL_NAMES: &[&str] = &[
 ];
 
 /// dx.TRUE_VALUES, compared trimmed and lowercased.
-pub(crate) const TRUE_VALUES: &[&str] = &["1", "on", "true", "yes"];
+pub(crate) const TRUE_VALUES: &[&str] = &[
+    "1",
+    "on",
+    "true",
+    "yes",
+];
