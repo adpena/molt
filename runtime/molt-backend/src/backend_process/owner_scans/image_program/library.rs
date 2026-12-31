@@ -7,12 +7,14 @@
 //! The program defines the symbol of each slot, so that name is an import. The facts
 //! file says what a program must know of a module that it does not lower. The
 //! file of final TIR has the bodies of the archive for the reference judge, so
-//! the program that it judges is the one that a user builds.
+//! the program that it judges is the one that a user builds. Only a build that
+//! gives a program to the judge asks for that file. The facts always have its
+//! digest, so each build of a program reports the same final TIR.
 //!
 //! The module phase compiles a body with the facts that its own module proves:
 //! any program can link it, so no fact rests on what a program does not do.
 //!
-//! The three files are in one directory of the compile cache, which has the name
+//! The files are in one directory of the compile cache, which has the name
 //! of its inputs: the digest of the compiler, then that of the request. The facts
 //! hold the same digest, so a reader never takes another library for the one that
 //! it asked for. A build that finds none makes it: the first build of a Python
@@ -35,9 +37,10 @@ use molt_ir::addressed_program::AppCallableRequirements;
 use molt_ir::content_digest::{CompilationCacheKey, bytes_to_lower_hex};
 use molt_ir::ir::FunctionIR;
 use molt_ir::ir::registry_catalog::RegistryCatalogPacker;
+use molt_ir::runtime_callable_abi_generated::CompiledExecutionEntry;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::tir::final_program::{
-    FinalBody, FinalLibrary, FinalOutput, FinalProgram, ProgramFacts, write_final_program,
+    FinalBody, FinalLibrary, FinalOutput, FinalProgram, FinalRow, ProgramFacts, write_final_program,
 };
 use molt_passes::memory_budget::backend_memory_headroom_bytes;
 use serde::{Deserialize, Serialize};
@@ -106,9 +109,11 @@ pub(in crate::backend_process) struct Library {
     pub(in crate::backend_process) content: ContentIdentity,
     /// The archive when its writer hashed it. A later one is hashed again.
     written: Option<StatToken>,
-    /// The file of the final TIR of each body of the archive, and its digest.
+    /// Where the file of the final TIR of each body of the archive is, if a
+    /// build asked for it.
     #[serde(skip)]
     final_path: String,
+    /// The digest of that file, which the maker knows without writing it.
     final_digest: [u8; 32],
     /// In the order of their names.
     modules: Vec<Module>,
@@ -150,10 +155,8 @@ impl Library {
         if let Some(cause) = cause {
             return Err(io::Error::other(format!("{} {cause}", facts.display())));
         }
-        // The size of this file is in its digest, which only a judge checks.
-        let final_tir = facts.with_file_name(FINAL_TIR);
-        final_tir.metadata()?;
-        library.final_path = final_tir
+        library.final_path = facts
+            .with_file_name(FINAL_TIR)
             .into_os_string()
             .into_string()
             .map_err(|_| io::Error::other("the library directory is not text"))?;
@@ -168,6 +171,11 @@ impl Library {
             path: self.final_path.clone(),
             digest: self.final_digest,
         }
+    }
+
+    /// The judge checks the content of the file, by its digest.
+    fn serves(&self, final_tir: bool) -> bool {
+        !final_tir || Path::new(&self.final_path).is_file()
     }
 
     fn has_its_archive(&self) -> io::Result<bool> {
@@ -223,6 +231,8 @@ pub(in crate::backend_process) struct LibraryRequest<'a> {
     pub(in crate::backend_process) version_micro: u8,
     pub(in crate::backend_process) version_release: &'a str,
     pub(in crate::backend_process) version_serial: u8,
+    /// The caller gives its program to the judge, which reads the final TIR.
+    pub(in crate::backend_process) final_tir: bool,
 }
 
 /// The modules of the SDK checkout or install, and the digest of their files.
@@ -276,7 +286,9 @@ pub(in crate::backend_process) fn write_library(
         .store
         .join(format!("{}-{}", request.compiler, bytes_to_lower_hex(&key)));
     let facts = entry.join(FACTS);
-    if let Ok(library) = Library::read(&facts, &key) {
+    if let Ok(library) = Library::read(&facts, &key)
+        && library.serves(request.final_tir)
+    {
         return Ok(library);
     }
 
@@ -284,7 +296,8 @@ pub(in crate::backend_process) fn write_library(
     let maker = File::create(request.store.join(MAKER))?;
     maker.lock()?;
     // Another process can have made it while this one waited.
-    if let Ok(library) = Library::read(&facts, &key) {
+    let mut made = Library::read(&facts, &key).ok();
+    if let Some(library) = made.take_if(|library| library.serves(request.final_tir)) {
         return Ok(library);
     }
     let staged = tempfile::Builder::new()
@@ -389,7 +402,7 @@ pub(in crate::backend_process) fn write_library(
                 _ => None,
             })
             .collect();
-        let members = members(&units, &target, work.path(), resources);
+        let members = members(&units, &target, work.path(), request.final_tir, resources);
         let members = members.map_err(|error| error.to_string())?;
         search.unchanged(None)?;
         Ok((members, unread))
@@ -409,10 +422,21 @@ pub(in crate::backend_process) fn write_library(
         }
     }
 
+    let final_tir = staged.path().join(FINAL_TIR);
+    let final_digest = join_final_tir(&finals, request.final_tir.then_some(&final_tir))?;
+    if let Some(library) = made {
+        // Another process can link that archive now, so only the file is new. It
+        // is of the same bodies, or the judge would read another library.
+        if library.final_digest != final_digest {
+            let error = format!("the final TIR of {} is not reproducible", entry.display());
+            return Err(io::Error::other(error));
+        }
+        std::fs::rename(&final_tir, &library.final_path)?;
+        return Ok(library);
+    }
     let archive = staged.path().join(ARCHIVE);
     let content = write_native_archive_objects(&archive, &objects)?;
     let written = generation(&archive);
-    let final_digest = join_final_tir(&finals, &staged.path().join(FINAL_TIR))?;
     drop((objects, finals));
     work.close()?;
     let library = Library {
@@ -436,29 +460,61 @@ pub(in crate::backend_process) fn write_library(
     Library::read(&facts, &key)
 }
 
-/// One file of the final TIR of every member. A body has the names of what it
-/// calls, so no body is decoded or encoded again. The system holds the bodies of
-/// a member as pages of its file, and this process holds none.
-fn join_final_tir(members: &[FinalProgram], output: &Path) -> io::Result<[u8; 32]> {
+/// The digest of the final TIR of every member, and with `output` one file of it.
+/// A body has the names of what it calls, so no body is decoded or encoded again.
+///
+/// Requires: with `output`, each member is a [`FinalMember::File`].
+fn join_final_tir(members: &[FinalMember], output: Option<&PathBuf>) -> io::Result<[u8; 32]> {
     let declarations: Vec<_> = members
         .iter()
-        .flat_map(|member| member.declarations.iter().cloned())
+        .flat_map(|member| match member {
+            FinalMember::File(program) => &program.declarations,
+            FinalMember::Digests { declarations, .. } => declarations,
+        })
+        .cloned()
         .collect();
     let facts = ProgramFacts {
-        target_plan: members.first().map_or("", |member| &member.target_plan),
+        target_plan: members.first().map_or("", |member| match member {
+            FinalMember::File(program) => &program.target_plan,
+            FinalMember::Digests { target_plan, .. } => target_plan,
+        }),
         module_registry: None,
         code_slots: None,
         library: None,
     };
-    let rows = members
-        .iter()
-        .flat_map(|member| member.rows().map(|(_, row)| row));
-    let mut file = std::fs::File::create(output)?;
-    write_final_program(facts, &declarations, rows, Some(&mut file)).map_err(io::Error::other)
+    let rows = members.iter().flat_map(|member| {
+        let (program, digests) = match member {
+            FinalMember::File(program) => (Some(program), &[][..]),
+            FinalMember::Digests { rows, .. } => (None, &rows[..]),
+        };
+        let program = program.into_iter().flat_map(FinalProgram::rows);
+        // The digest of a program has that of each body, and no byte of one.
+        let digests = digests.iter().map(|&(entry, sha256)| FinalRow {
+            entry,
+            body: FinalBody::Wire(&[], sha256),
+        });
+        program.map(|(_, row)| row).chain(digests)
+    });
+    let mut file = output.map(File::create).transpose()?;
+    let sink = file.as_mut().map(|file| file as &mut dyn std::io::Write);
+    write_final_program(facts, &declarations, rows, sink).map_err(io::Error::other)
+}
+
+/// The final TIR of a member.
+enum FinalMember {
+    /// The system holds the bodies as pages of this file, and this process holds
+    /// none.
+    File(FinalProgram),
+    /// No judge asked for the bodies, so the file of the member is gone.
+    Digests {
+        target_plan: String,
+        declarations: Vec<FunctionIR>,
+        rows: Vec<(Option<CompiledExecutionEntry>, [u8; 32])>,
+    },
 }
 
 /// A module, and its object and final TIR if it has a body.
-type Member = (Module, Option<(MappedObject, FinalProgram)>);
+type Member = (Module, Option<(MappedObject, FinalMember)>);
 
 /// The modules that compile together. The largest one starts first and alone, and
 /// the memory that it took is the measure of each later one. So the sum of those
@@ -522,6 +578,7 @@ fn members(
     units: &[Unit<'_>],
     target: &Target<'_>,
     directory: &Path,
+    keep_final_tir: bool,
     resources: &BackendResources,
 ) -> io::Result<Vec<Member>> {
     let threads =
@@ -547,6 +604,7 @@ fn members(
                 &units[index],
                 target,
                 &directory.join(format!("{index}.o")),
+                keep_final_tir,
                 resources,
             );
             drivers.end(current_process_peak_rss_bytes().unwrap_or(0));
@@ -574,6 +632,7 @@ fn member(
     unit: &Unit<'_>,
     target: &Target<'_>,
     object: &Path,
+    keep_final_tir: bool,
     resources: &BackendResources,
 ) -> io::Result<Member> {
     let path = object.with_extension("final");
@@ -584,14 +643,33 @@ fn member(
             let final_tir = FinalProgram::read(MappedObject::file(&path)?, &digest)
                 .map_err(io::Error::other)?;
             // Only the registry names the body of another module.
-            let foreign = final_tir
+            let rows: Result<Vec<_>, _> = final_tir
                 .rows()
-                .find(|(_, row)| matches!(row.body, FinalBody::Extern))
-                .map(|(declaration, _)| format!("a body names `{}`", declaration.name));
-            match foreign {
-                Some(cause) => (Err(BodyStep::Document.failed(unit.name, cause)), None),
-                None => {
+                .map(|(declaration, row)| match row.body {
+                    FinalBody::Wire(_, sha256) => Ok((row.entry, sha256)),
+                    _ => Err(format!("a body names `{}`", declaration.name)),
+                })
+                .collect();
+            match rows {
+                Err(cause) => (Err(BodyStep::Document.failed(unit.name, cause)), None),
+                Ok(rows) => {
                     std::fs::write(object, bytes)?;
+                    // A host can refuse to remove a mapped file, so the map ends first.
+                    let final_tir = if keep_final_tir {
+                        FinalMember::File(final_tir)
+                    } else {
+                        let FinalProgram {
+                            target_plan,
+                            declarations,
+                            ..
+                        } = { final_tir };
+                        std::fs::remove_file(&path)?;
+                        FinalMember::Digests {
+                            target_plan,
+                            declarations,
+                            rows,
+                        }
+                    };
                     (Ok(body), Some((MappedObject::file(object)?, final_tir)))
                 }
             }
@@ -688,7 +766,6 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let facts = directory.path().join(FACTS);
         let archive = directory.path().join(ARCHIVE);
-        std::fs::write(directory.path().join(FINAL_TIR), b"").unwrap();
         std::fs::write(&archive, b"members").unwrap();
         let library = Library {
             key: [1; 32],

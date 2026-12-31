@@ -805,7 +805,8 @@ pub(crate) fn run_library(mut resources: BackendResources) -> io::Result<()> {
     identity.admit(compiler_generation.as_ref())?;
     let generator = identity.selected_profiles.backend.setting();
     resources.environment = Arc::new(resources.environment.with([generator]));
-    make_library(&identity, &python, &sdk, &library_store, &mut resources).map(drop)
+    let store = &library_store;
+    make_library(&identity, &python, &sdk, store, false, &mut resources).map(drop)
 }
 
 /// The compiler and the target of a library. No path of this host is an input,
@@ -832,12 +833,13 @@ fn library_origin(
 }
 
 /// Make the library of `python`, unless `store` has it. The environment of
-/// `resources` has the settings of its code.
+/// `resources` has the settings of its code. Only the judge needs `final_tir`.
 fn make_library(
     identity: &CompilerIdentity,
     python: &TargetPython,
     sdk: &Sdk,
     store: &Path,
+    final_tir: bool,
     resources: &mut BackendResources,
 ) -> io::Result<Library> {
     let filesystem = sources::Roots::library(sdk).filesystem(python, sdk)?;
@@ -860,6 +862,7 @@ fn make_library(
         version_micro: python.micro,
         version_release: &python.release,
         version_serial: python.serial,
+        final_tir,
     };
     write_library(request, resources)
 }
@@ -869,6 +872,7 @@ impl Toolchain {
     fn library(
         &self,
         python: &TargetPython,
+        final_tir: bool,
         unbound: Arc<BackendEnvironment>,
         resources: &mut BackendResources,
     ) -> io::Result<Option<Library>> {
@@ -876,7 +880,8 @@ impl Toolchain {
             return Ok(None);
         };
         let bound = std::mem::replace(&mut resources.environment, unbound);
-        let made = make_library(&self.identity, python, &self.sdk, store, resources);
+        let Self { identity, sdk, .. } = self;
+        let made = make_library(identity, python, sdk, store, final_tir, resources);
         resources.environment = bound;
         made.map(Some)
     }
@@ -945,7 +950,8 @@ fn build(
     // those. The final form is of the program that a build without rows makes.
     let library = match request.output.rows {
         Some(Rows::Source(_)) => Ok(None),
-        _ => toolchain.library(python, unbound, resources),
+        Some(Rows::Final(_)) => toolchain.library(python, true, unbound, resources),
+        None => toolchain.library(python, false, unbound, resources),
     };
     let library = library.map_err(|error| BuildReply::failed(Stage::Toolchain, error))?;
     ended(&mut progress, StageEnd::Toolchain, None);
