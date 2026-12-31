@@ -7187,6 +7187,9 @@ def test_a_comparison_shares_its_batch_only_with_gates_that_fit_at_full_width(
         )
 
     monkeypatch.setattr(admitted_clock, "starvation_reported", lambda: True)
+    # The gate that runs this test exports its own part of the host.
+    monkeypatch.delenv(host_capacity.MEMORY_SLICE_ENV, raising=False)
+    monkeypatch.delenv(host_capacity.SHARED_JOBS_ENV, raising=False)
     monkeypatch.setattr(host_capacity, "cpu_count", lambda: 12)
     light, lighter = tests("test_light", "2.5"), tests("test_lighter", "0.5")
     long, silent = tests("test_long", "8"), tests("test_silent", None)
@@ -7428,6 +7431,9 @@ def test_a_shared_batch_never_waits_for_its_width(
         )
 
     monkeypatch.setattr(admitted_clock, "starvation_reported", lambda: True)
+    # The gate that runs this test exports its own part of the host.
+    monkeypatch.delenv(host_capacity.MEMORY_SLICE_ENV, raising=False)
+    monkeypatch.delenv(host_capacity.SHARED_JOBS_ENV, raising=False)
     monkeypatch.setattr(host_capacity, "cpu_count", lambda: 12)
     monkeypatch.setattr(host_capacity, "_probe_memory_bytes", lambda: (memory, memory))
     monkeypatch.setattr(host_capacity, "host_work_slot", slot)
