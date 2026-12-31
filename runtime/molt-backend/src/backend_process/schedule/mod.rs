@@ -49,7 +49,6 @@ struct BuildRequest {
 #[serde(rename_all = "snake_case")]
 enum Entry {
     Script(PathBuf),
-    #[expect(dead_code, reason = "a module entry is refused as unwired")]
     Module(String),
 }
 
@@ -165,7 +164,6 @@ enum BuildRefusal {
 #[serde(rename_all = "snake_case")]
 enum Source {
     AutoStdlibProfile,
-    ModuleEntry,
     ProjectConfig,
     ProjectEnvironment,
     VendorRoots,

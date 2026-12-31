@@ -49,7 +49,11 @@ use serde::{Deserialize, Serialize};
 
 use super::program::{ImageProvider, ImageSearch};
 use super::source_bodies::lowering_sites;
-use super::{OwnerSession, application_entries, wire};
+use super::{
+    OwnerSession,
+    application_entries::{self, EntryPackage},
+    wire,
+};
 use crate::backend_process::syntax_facts::source_key;
 use crate::backend_process::{
     BackendResources, BackendTarget, BackendTargetEmitRequest, NativeTargetOptions,
@@ -693,6 +697,21 @@ fn program(lowered: Lowered, target: &Target<'_>) -> Result<BackendIrDocument, R
     } = lowered;
     let entry_symbol = entry_symbol.expect("plan admitted the entry and every source lowered");
     let slots = code_slots(&bodies, &constants)?;
+    // `-m` names a module. A dotted name has a package, which starts first.
+    let package = rows
+        .iter()
+        .find(|row| row.name == MAIN)
+        .and_then(|main| main.runs.as_deref()?.rsplit_once('.'))
+        .map(|(package, _)| {
+            rows.iter()
+                .find(|row| row.name == package)
+                .map(|row| match row.kind {
+                    RegistryKind::NamespaceParent => EntryPackage::Namespace(package),
+                    _ => EntryPackage::Source(package),
+                })
+                .ok_or_else(|| Refusal::Entry(package.to_owned()))
+        })
+        .transpose()?;
     let mut registry_imports = vec![wire::ProgramApplicationImport {
         module: MAIN.to_owned(),
         symbol: entry_symbol.clone(),
@@ -721,6 +740,7 @@ fn program(lowered: Lowered, target: &Target<'_>) -> Result<BackendIrDocument, R
         target.minor,
         constants,
         application_entries::EntrySlots::Complete,
+        package,
     )
     .map_err(Refusal::Program)?;
     functions.append(&mut bodies);
@@ -1132,11 +1152,6 @@ pub(in crate::backend_process) fn compile_request(
             report.admit_us = micros(started.elapsed());
             report.memory.push(memory("admit"));
             let entry = entries.first().ok_or("the search admitted no entry")?;
-            if matches!(start, Start::Module) && entry.contains('.') {
-                return Err(format!(
-                    "cannot run -m {entry}: image entry does not initialize parent packages"
-                ));
-            }
             report.entry.clone_from(entry);
             let started = Instant::now();
             let startup = Startup::new(minor);
@@ -1151,7 +1166,14 @@ pub(in crate::backend_process) fn compile_request(
                 .map(String::as_str)
                 .collect();
             solver.support(&roots);
-            solver.solve(&[MAIN.to_owned()]);
+            let package = match start {
+                Start::Module => entry
+                    .rsplit_once('.')
+                    .map(|(package, _)| package.to_owned()),
+                Start::Script => None,
+            };
+            let starts: Vec<_> = package.into_iter().chain([MAIN.to_owned()]).collect();
+            solver.solve(&starts);
             report.bind_us = micros(started.elapsed());
             report.memory.push(memory("bind"));
             let started = Instant::now();
