@@ -44,16 +44,14 @@ use molt_discovery::flow::solve::{
 };
 use molt_discovery::pinned_class::PinnedClass;
 use molt_discovery::{NodeId, TargetMinor};
-use molt_ir::FunctionIR;
 use molt_ir::addressed_program::{
-    AppCallableRequirements, FunctionCallableFacts, resolve_compiler_document, write_complete_lease,
+    AppCallableRequirements, CompilerBodies, FunctionCallableFacts, write_complete_lease,
 };
-use molt_ir::code_slots::{CodeSlotBindings, ProgramSlotKind};
 use molt_ir::content_digest::CompilationCacheKey;
 use molt_ir::ir::registry_catalog::{
     ModuleRegistryCatalog, ModuleRegistryCatalogRow, RegistryCatalogPacker,
 };
-use molt_ir::ir::{BackendIrDocument, OpIR, SimpleIR};
+use molt_ir::ir::{BackendIrDocument, OpIR};
 use molt_ir::python_builtin_callables_generated::PYTHON_BUILTIN_CALLABLES;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use serde::{Deserialize, Serialize};
@@ -529,11 +527,12 @@ struct Unit<'a> {
 
 struct BoundModule {
     symbol: String,
-    functions: Vec<FunctionIR>,
+    bodies: CompilerBodies,
     globals: Vec<String>,
 }
 
 /// One spelling order binds the body, its nested code and its registry row.
+/// The worker admits the bodies while it holds them.
 fn lower(unit: &Unit<'_>, target: &Target<'_>) -> Result<BoundModule, Refusal> {
     let Unit {
         name,
@@ -597,38 +596,9 @@ fn lower(unit: &Unit<'_>, target: &Target<'_>) -> Result<BoundModule, Refusal> {
         })?;
     Ok(BoundModule {
         symbol,
-        functions: document.ir.functions,
+        bodies: CompilerBodies::admit(document.ir.functions).map_err(Refusal::Program)?,
         globals,
     })
-}
-
-/// The symbols that own a slot of the program's code table, in the order of
-/// their text. A body names a slot by its symbol and only the whole program
-/// gives it a number.
-fn code_slots(functions: &[FunctionIR], constants: &[OpIR]) -> Result<CodeSlotBindings, Refusal> {
-    let mut owners = BTreeMap::new();
-    let mut installs = constants
-        .iter()
-        .filter(|op| op.kind == molt_ir::OpKind::CodeSlotSet)
-        .count();
-    for op in functions.iter().flat_map(|function| &function.ops) {
-        installs += usize::from(op.kind == molt_ir::OpKind::CodeSlotSet);
-        if let Some(class) = &op.cold().class_definition {
-            owners.insert(class.clone(), 0);
-        }
-        if op.kind.program_slot_kind() == Some(ProgramSlotKind::Code)
-            && let Some(code) = &op.s_value
-        {
-            owners.insert(code.clone(), 0);
-        }
-    }
-    if installs > owners.len() {
-        return Err(Refusal::Program("duplicate code slot definitions".into()));
-    }
-    for (index, slot) in owners.values_mut().enumerate() {
-        *slot = index as u64;
-    }
-    CodeSlotBindings::try_from(owners).map_err(Refusal::Program)
 }
 
 /// Seal: the rows in the order of their names, as the registry image.
@@ -708,7 +678,7 @@ fn catalogue(mut rows: Vec<Row>) -> ModuleRegistryCatalog {
 struct Lowered {
     next_constant: usize,
     rows: Vec<Row>,
-    bodies: Vec<FunctionIR>,
+    bodies: CompilerBodies,
     constants: Vec<OpIR>,
     /// The initializer of the first module.
     entry: Option<String>,
@@ -886,7 +856,7 @@ fn lower_modules(
                     Some(output),
                     Some(BoundModule {
                         symbol,
-                        functions,
+                        bodies,
                         globals,
                     }),
                 ) = (output, answer?)
@@ -899,7 +869,7 @@ fn lower_modules(
                     &mut output.next_constant,
                     &mut output.constants,
                 );
-                output.bodies.extend(functions);
+                output.bodies.append(bodies);
                 if unit.name == MAIN {
                     output.entry = Some(symbol.clone());
                 } else if unit.name == RuntimeRoot::Sys.name() {
@@ -969,14 +939,14 @@ fn lower_modules(
 fn program(lowered: Lowered, target: &Target<'_>) -> Result<BackendIrDocument, Refusal> {
     let Lowered {
         rows,
-        mut bodies,
+        bodies,
         constants,
         entry: entry_symbol,
         system,
         ..
     } = lowered;
     let entry_symbol = entry_symbol.expect("plan admitted the entry and every source lowered");
-    let slots = code_slots(&bodies, &constants)?;
+    let slots = bodies.code_slots().map_err(Refusal::Program)?;
     // `-m` names a module. A dotted name has a package, which starts first.
     let package = rows
         .iter()
@@ -1015,7 +985,7 @@ fn program(lowered: Lowered, target: &Target<'_>) -> Result<BackendIrDocument, R
         registry_imports,
         source_imports: None,
     };
-    let mut functions = application_entries::build(
+    let entries = application_entries::build(
         &entries,
         target.minor,
         constants,
@@ -1023,17 +993,12 @@ fn program(lowered: Lowered, target: &Target<'_>) -> Result<BackendIrDocument, R
         package,
     )
     .map_err(Refusal::Program)?;
-    functions.append(&mut bodies);
+    let mut program = CompilerBodies::admit(entries).map_err(Refusal::Program)?;
+    program.append(bodies);
     let registry = ApplicationRegistryPacker::pack(catalogue(rows))?;
-    resolve_compiler_document(BackendIrDocument {
-        ir: SimpleIR {
-            functions,
-            profile: None,
-        },
-        module_registry: Some(registry),
-        code_slots: slots,
-    })
-    .map_err(Refusal::Program)
+    program
+        .bind(Some(registry), slots)
+        .map_err(Refusal::Program)
 }
 
 /// One program, as the build names it.
@@ -1918,8 +1883,9 @@ mod tests {
         let bodies = |app: &mut App| {
             lowered(app, Start::Script)
                 .bodies
-                .into_iter()
-                .map(|function| function.name)
+                .functions()
+                .iter()
+                .map(|function| function.name.clone())
                 .filter(|name| name.contains("native") || name.contains("pinned"))
                 .collect::<Vec<_>>()
         };
@@ -1963,6 +1929,7 @@ mod tests {
             );
             let reads: Vec<_> = program
                 .bodies
+                .functions()
                 .iter()
                 .flat_map(|body| &body.ops)
                 .filter(|op| op.kind == molt_ir::OpKind::ModuleGetGlobal)

@@ -657,30 +657,75 @@ fn admit_compiler_body(
         .map_err(|error| format!("invalid SimpleIR contract: {error}"))
 }
 
-/// Resolve an entire compiler-owned program in its original allocation.
-/// No consumer addresses individual bodies. Use the functions themselves as
-/// declarations, with the same admission, binding and stamping as a lease.
-/// The symbol table rejects duplicate owners, including repeated bodies.
-pub fn resolve_compiler_document(
-    mut document: BackendIrDocument,
-) -> Result<BackendIrDocument, String> {
-    let functions = &mut document.ir.functions;
-    let mut uses = Vec::with_capacity(functions.len());
-    for function in functions.iter() {
-        let execution = admit_compiler_body(function)?;
-        uses.push(facts::ProgramUses::of(function, execution.as_ref()));
+/// Bodies of the compiler, each admitted alone, with the facts that bind them
+/// to a program. Admission reads one body and no other, so the worker that
+/// lowers a module admits it. Binding then reads the facts and no operation.
+#[derive(Default)]
+pub struct CompilerBodies {
+    functions: Vec<FunctionIR>,
+    uses: Vec<facts::ProgramUses>,
+}
+
+impl CompilerBodies {
+    pub fn admit(functions: Vec<FunctionIR>) -> Result<Self, String> {
+        let uses = functions
+            .iter()
+            .map(|function| {
+                let execution = admit_compiler_body(function)?;
+                Ok(facts::ProgramUses::of(function, execution.as_ref()))
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(Self { functions, uses })
     }
-    let bindings = facts::resolve(
-        &uses.iter().collect::<Vec<_>>(),
-        functions,
-        document.module_registry.as_ref(),
-        &document.code_slots,
-    )
-    .map_err(|error| format!("invalid SimpleIR contract: {error}"))?;
-    for (function, binding) in functions.iter_mut().zip(bindings) {
-        binding.apply(function);
+
+    pub fn functions(&self) -> &[FunctionIR] {
+        &self.functions
     }
-    Ok(document)
+
+    pub fn append(&mut self, mut other: Self) {
+        self.functions.append(&mut other.functions);
+        self.uses.append(&mut other.uses);
+    }
+
+    /// Number the symbols that own a slot of the program's code table, in the
+    /// order of their text. A body names a slot by its symbol, and only the
+    /// whole program gives it a number.
+    pub fn code_slots(&self) -> Result<CodeSlotBindings, String> {
+        CodeSlotBindings::number(self.uses.iter().flat_map(facts::ProgramUses::code_slots))
+    }
+
+    /// Bind the complete program in its original allocation. No consumer
+    /// addresses individual bodies. Use the functions themselves as
+    /// declarations, with the same binding and stamping as a lease. The symbol
+    /// table rejects duplicate owners, including repeated bodies.
+    pub fn bind(
+        self,
+        module_registry: Option<ModuleRegistryIR>,
+        code_slots: CodeSlotBindings,
+    ) -> Result<BackendIrDocument, String> {
+        let Self {
+            mut functions,
+            uses,
+        } = self;
+        let bindings = facts::resolve(
+            &uses.iter().collect::<Vec<_>>(),
+            &functions,
+            module_registry.as_ref(),
+            &code_slots,
+        )
+        .map_err(|error| format!("invalid SimpleIR contract: {error}"))?;
+        for (function, binding) in functions.iter_mut().zip(bindings) {
+            binding.apply(function);
+        }
+        Ok(BackendIrDocument {
+            ir: SimpleIR {
+                functions,
+                profile: None,
+            },
+            module_registry,
+            code_slots,
+        })
+    }
 }
 
 impl AddressedProgram {

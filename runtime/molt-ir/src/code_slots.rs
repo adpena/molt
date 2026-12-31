@@ -88,6 +88,27 @@ impl<'de> Deserialize<'de> for CodeSlotBindings {
 }
 
 impl CodeSlotBindings {
+    /// Give each owner that `uses` names its dense index, by the order of text.
+    pub(crate) fn number<'a>(uses: impl Iterator<Item = &'a CodeSlotUse>) -> Result<Self, String> {
+        let mut owners = BTreeMap::new();
+        let mut installs = 0;
+        for site in uses {
+            installs += usize::from(site.kind == crate::OpKind::CodeSlotSet);
+            for owner in site.class.iter().chain(site.code.iter().flatten()) {
+                if !owners.contains_key(owner) {
+                    owners.insert(owner.clone(), 0);
+                }
+            }
+        }
+        if installs > owners.len() {
+            return Err("duplicate code slot definitions".into());
+        }
+        for (index, slot) in owners.values_mut().enumerate() {
+            *slot = index as u64;
+        }
+        Self::try_from(owners)
+    }
+
     pub fn resolve(&self, symbol: &str) -> Result<u64, String> {
         self.0
             .get(symbol)

@@ -88,9 +88,7 @@ fn only_own_module_function_loads_of_a_single_literal_are_candidates() {
 
 #[test]
 fn a_withdrawn_builtin_cannot_survive_as_an_input_stamp() {
-    use crate::addressed_program::{
-        AddressedProgram, encode_complete_lease, resolve_compiler_document,
-    };
+    use crate::addressed_program::{AddressedProgram, CompilerBodies, encode_complete_lease};
     use crate::ir::BackendIrDocument;
 
     let mut row = body();
@@ -106,7 +104,10 @@ fn a_withdrawn_builtin_cannot_survive_as_an_input_stamp() {
         module_registry: Some(admitted),
         code_slots: Default::default(),
     };
-    let mut stale = resolve_compiler_document(original).unwrap();
+    let mut stale = CompilerBodies::admit(original.ir.functions)
+        .unwrap()
+        .bind(original.module_registry, original.code_slots)
+        .unwrap();
     assert_eq!(
         stale.ir.functions[0].ops[1].cold().builtin_load,
         Some(PythonIdentity::BUILTIN_LEN)
@@ -119,8 +120,9 @@ fn a_withdrawn_builtin_cannot_survive_as_an_input_stamp() {
         .unwrap();
     assert_eq!(rebound.ir.functions[0].ops[1].cold().builtin_load, None);
     assert!(
-        resolve_compiler_document(stale.clone())
-            .unwrap_err()
+        CompilerBodies::admit(stale.ir.functions.clone())
+            .err()
+            .unwrap()
             .contains("builtin")
     );
     assert!(
