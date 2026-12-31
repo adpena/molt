@@ -5436,6 +5436,57 @@ first('dom')
         }
     }
 
+    fn providers_of(text: &str, order: crate::flow::solve::WorkOrder) -> Image<ProvidersOnly> {
+        let mut sources = Program(text);
+        let mut solver = Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+        solver.solve(&["__main__".into()]);
+        solver.seal_providers(ImportSites::All).unwrap()
+    }
+
+    #[test]
+    fn an_empty_last_part_asks_for_the_parent_first_at_each_site() {
+        use crate::flow::solve::WorkOrder;
+        let text = "import importlib\n__import__('gone.')\ndef again():\n    __import__('gone.')\nagain()\nimportlib.import_module('helper.')\n";
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let image = providers_of(text, order);
+            // No other statement names it: the request loads the parent.
+            assert!(
+                image.modules().any(|m| image.name(m) == "helper"),
+                "{order:?}"
+            );
+            let rows: Vec<_> = (image.absent().iter())
+                .filter(|row| row.name.starts_with("gone") || row.name.starts_with("helper"))
+                .map(|row| {
+                    let site = row.site.expect("a statement asks");
+                    let tree = image.source(site.module).unwrap().tree();
+                    (&*row.name, tree.source_key(image.site_node(site)).line)
+                })
+                .collect();
+            let expected = [("gone", 2), ("gone", 4), ("helper.", 6)];
+            assert_eq!(rows, expected, "{order:?}");
+        }
+    }
+
+    #[test]
+    fn the_work_order_does_not_choose_the_rows_of_two_sites_that_share_names() {
+        use crate::flow::solve::WorkOrder;
+        let text = "def one(name):\n    __import__(name)\ndef two(name):\n    __import__(name)\nfor name in ('gone.', 'lost..part', 'gone.part', 'helper.'):\n    one(name)\n    two(name)\n";
+        let [oldest, newest] =
+            [WorkOrder::Oldest, WorkOrder::Newest].map(|order| providers_of(text, order));
+        let names = |image: &Image<ProvidersOnly>| -> Vec<String> {
+            image.modules().map(|m| image.name(m).to_owned()).collect()
+        };
+        assert_eq!(names(&oldest), names(&newest));
+        assert_eq!(oldest.loaded(), newest.loaded());
+        assert_eq!(oldest.absent(), newest.absent());
+        assert_eq!(oldest.unlistable(), newest.unlistable());
+        // Each name has a row at each of the two sites.
+        for name in ["gone", "lost", "helper."] {
+            let rows = oldest.absent().iter().filter(|row| &*row.name == name);
+            assert_eq!(rows.count(), 2, "{name}");
+        }
+    }
+
     #[test]
     fn the_first_module_is_asked_for_only_when_something_imports_it() {
         let module = |image: &Image, name: &str| {

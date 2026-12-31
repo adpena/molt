@@ -144,9 +144,6 @@ impl Solver<'_> {
             return Known::Excluded;
         }
         let text = self.names.text(name).to_owned();
-        if text.split('.').any(str::is_empty) {
-            return Known::Absent;
-        }
         let above = if let Some((parent, leaf)) = text.rsplit_once('.') {
             let parent = self.names.id(parent);
             let known = self.import_for(parent, Some(usage));
@@ -157,6 +154,10 @@ impl Solver<'_> {
         } else {
             None
         };
+        // Python imports the parent before it finds that the last part is empty.
+        if text.is_empty() || text.ends_with('.') {
+            return Known::Absent;
+        }
         let start = Instant::now();
         let loaded = self.sources.load(&text, usage);
         if let Some(&Known::Module(id)) = self.by_name.get(&name) {
