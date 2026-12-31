@@ -163,6 +163,9 @@ the exact file from the producer. The first field of a replay request is
 `{"rows": path}`, the complete addressed image. Never translate a program
 through JSON to judge it. A missing body, trailing bytes or a format mismatch
 refuses that observation. The next request in the stream must still run.
+A program that uses all its time gets the outcome `limit`. The worker then
+starts a new judge for its next program. A judge that breaks the protocol
+stops the admission of programs.
 
 `tests/molt_diff.py --tir-reference` builds each program with
 one call of `molt-backend --build`. The call writes the rows that the judge

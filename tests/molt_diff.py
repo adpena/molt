@@ -3617,6 +3617,10 @@ class _InterruptedReplay(RuntimeError):
     """This stream is terminal. No later request may use it."""
 
 
+class _ReplayDeadline(_InterruptedReplay):
+    """One program used its time. The next one gets a new stream."""
+
+
 @contextlib.contextmanager
 def tir_products(
     programs: Iterable[str] | None = None,
@@ -3667,6 +3671,38 @@ def tir_corpus(
     *,
     stop_admission: Callable[[], None] | None = None,
 ) -> Generator[compat_backends.TirCorpus, None, None]:
+    """One judge for many programs, and a new one after a program that ran out
+    of time. A judge that breaks its protocol ends the run."""
+    stream = contextlib.ExitStack()
+    current: _Exchange | None = None
+
+    def exchange(request: bytes, timeout: float | None) -> dict[str, Any]:
+        nonlocal current
+        if current is None:
+            current = stream.enter_context(_judge_stream(products))
+        try:
+            return current(request, timeout)
+        except _ReplayDeadline:
+            stream.close()
+            current = None
+            raise
+        except _InterruptedReplay:
+            # Do not discard the running workers' observations. The parent
+            # closes admission and drains them as usual.
+            if stop_admission is not None:
+                stop_admission()
+            raise
+
+    with stream:
+        current = stream.enter_context(_judge_stream(products))
+        yield compat_backends.TirCorpus(exchange, products.toolchains, policy)
+
+
+_Exchange = Callable[[bytes, float | None], dict[str, Any]]
+
+
+@contextlib.contextmanager
+def _judge_stream(products: TirProducts) -> Generator[_Exchange, None, None]:
     """A guarded runtime owns one serial stream."""
     cancelled = threading.Event()
     # A farm slot's temporary directory alone can be longer than sun_path.
@@ -3724,8 +3760,10 @@ def tir_corpus(
                     nonlocal row
                     if cancelled.is_set():
                         raise _InterruptedReplay("TIR stream already closed")
-                    channel.settimeout(timeout)
                     try:
+                        if timeout is not None and timeout <= 0:
+                            raise TimeoutError("no time left")
+                        channel.settimeout(timeout)
                         channel.sendall(request)
                         reply = replies.readline()
                         if not reply:
@@ -3740,10 +3778,6 @@ def tir_corpus(
                         row += 1
                         return report
                     except (EOFError, OSError, ValueError) as exc:
-                        # Do not discard the running workers' observations. The
-                        # parent closes admission and drains them as usual.
-                        if stop_admission is not None:
-                            stop_admission()
                         if not isinstance(exc, EOFError):
                             cancelled.set()
                         try:
@@ -3757,15 +3791,17 @@ def tir_corpus(
                             raise RuntimeError(
                                 "TIR stream lost process custody"
                             ) from exc
+                        if isinstance(exc, TimeoutError):
+                            raise _ReplayDeadline(
+                                f"the TIR judge did not answer in {timeout:.0f} s"
+                            ) from exc
                         raise _InterruptedReplay(
                             f"TIR stream stopped at row {row} ({type(exc).__name__}, "
                             f"exit {closed.returncode})"
                         ) from exc
 
                 try:
-                    yield compat_backends.TirCorpus(
-                        exchange, products.toolchains, policy
-                    )
+                    yield exchange
                 finally:
                     if not cancelled.is_set():
                         channel.shutdown(socket.SHUT_WR)
@@ -3840,6 +3876,8 @@ def _replay_tir(
             request,
             context.budget.limit(context.budget.policy.phase(backend, "first_run")),
         )
+    except _ReplayDeadline as exc:
+        return compat_backends.TirObservation(0, (), None, str(exc), limited=True)
     except _InterruptedReplay as exc:
         return refuse(str(exc))
     try:
