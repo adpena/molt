@@ -265,9 +265,11 @@ pub(crate) fn bind_named<'guard, const N: usize>(
         label,
         values,
         keywords,
-        &parameters,
-        required,
-        N,
+        NativeParameters {
+            names: &parameters,
+            required: required,
+            max_positional: N,
+        },
         [None; N],
     )
 }
@@ -347,16 +349,28 @@ pub(crate) fn bind_keyword_only<'guard, const N: usize>(
     )
 }
 
+/// The parameters of a native callable, in declaration order.
+pub(crate) struct NativeParameters<'a> {
+    /// An empty name marks a positional-only parameter.
+    pub(crate) names: &'a [u64],
+    pub(crate) required: usize,
+    /// Keyword-only parameters follow these.
+    pub(crate) max_positional: usize,
+}
+
 pub(crate) fn bind_named_slots<'guard, T: AsRef<[Option<u64>]> + AsMut<[Option<u64>]>>(
     py: &'guard PyToken<'guard>,
     label: &str,
     values: &[u64],
     keywords: NativeKeywords<'_>,
-    names: &[u64],
-    required: usize,
-    max_positional: usize,
+    parameters: NativeParameters<'_>,
     slots: T,
 ) -> Option<NamedBinding<'guard, T>> {
+    let NativeParameters {
+        names,
+        required,
+        max_positional,
+    } = parameters;
     let count = names.len();
     if slots.as_ref().len() != count || required > count || max_positional > count {
         return raise_exception(

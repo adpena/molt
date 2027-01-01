@@ -8,7 +8,8 @@ use crate::builtins::functions::native_callable::{
     raise_native_argument_count, raise_native_keywords,
 };
 use crate::builtins::native_arguments::{
-    KeywordOnlyCall, NamedBinding, NativeKeywords, bind_keyword_only, bind_named, bind_named_slots,
+    KeywordOnlyCall, NamedBinding, NativeKeywords, NativeParameters, bind_keyword_only, bind_named,
+    bind_named_slots,
 };
 use crate::builtins::type_names::{class_type_name, object_type_name};
 use crate::call::type_policy::{ObjectConstructorCall, object_constructor_refusal};
@@ -905,9 +906,11 @@ unsafe fn bind_builtin_named<'guard>(
             &name,
             &args.pos[receiver..],
             NativeKeywords::vector(args.kw_names, args.kw_values),
-            &parameters,
-            required - receiver,
-            names.len() - receiver,
+            NativeParameters {
+                names: &parameters,
+                required: required - receiver,
+                max_positional: names.len() - receiver,
+            },
             slots,
         )?;
         out.extend_from_slice(&args.pos[..receiver]);

@@ -9,7 +9,6 @@ description = "Python codec facts and source decoding shared by the hosted compi
 
 [dependencies]
 memchr = "2.8"
-molt-text-storage = { path = "../molt-text-storage" }
 
 [lints]
 workspace = true

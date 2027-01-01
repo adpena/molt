@@ -166,11 +166,10 @@ fn site_directories(
     let system = settings
         .lines()
         .filter_map(|line| line.split_once('='))
-        .filter(|(key, _)| {
+        .rfind(|(key, _)| {
             key.trim()
                 .eq_ignore_ascii_case("include-system-site-packages")
-        })
-        .next_back();
+        });
     if system.is_none_or(|(_, value)| value.trim().eq_ignore_ascii_case("true")) {
         (inputs.refusals).push(BuildRefusal::Unwired(Source::SystemSitePackages));
     }
