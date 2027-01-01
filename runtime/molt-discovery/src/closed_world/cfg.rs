@@ -389,7 +389,8 @@ impl<'a> ModuleGraphs<'a> {
     /// Build the graph of one scope.
     ///
     /// Requires: `scope` is a scope of `scopes`, built from `tree`. Ensures:
-    /// every event of the scope's own code appears once, in evaluation order;
+    /// every event of the scope's own code appears once, in evaluation order,
+    /// but the delete of a handler's name appears on each path out of it;
     /// nested scopes contribute only their enclosing expressions and a
     /// [`Event::Define`]; list, set and dict comprehensions are built inline
     /// (PEP 709 semantics: targets isolated, walrus targets bound outside),
