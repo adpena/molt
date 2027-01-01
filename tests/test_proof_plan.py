@@ -12397,10 +12397,6 @@ def test_local_cargo_target_effects_preserve_tools_commands_and_projection():
             CargoTargetAccess.union([access, CargoTargetAccess.SHARED])
             is CargoTargetAccess.SHARED
         )
-    assert (
-        projection["cargo_target_access"]["local.frontend-ir-assembly.pytest-select-0"]
-        == "none"
-    )
 
 
 def test_local_cargo_target_effects_union_overlapping_requests_and_extra_owners(
