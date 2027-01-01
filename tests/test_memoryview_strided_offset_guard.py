@@ -156,7 +156,7 @@ def test_memoryview_contains_streams_shared_iterator_and_scalar_access() -> None
     assert "memoryview_strided_contains_" not in mask_rust_comments_and_strings(
         subscript_source
     )
-    assert "OwnedIterator::new(_py, container_bits)" in search_body
+    assert "OwnedIterator::for_search(" in search_body
     assert "match iter.next()" in search_body
     assert "compare_object_eq_bool(_py, obj_from_bits(value), item)" in search_body
     # The status ABI normalizes exhaustion; public next() without a default

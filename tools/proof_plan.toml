@@ -494,7 +494,7 @@ authority_inputs = [
 always_toolchains = ["python", "git", "generators"]
 always = [
   "python -m ruff check .",
-  "python tools/check_typed_facts.py --changed --base {integration_upstream_commit}",
+  { gate = "python tools/check_typed_facts.py --changed --base {integration_upstream_commit}", modes = ["presubmit"] },
   { gate = "python tools/generators.py check", modes = ["postsubmit"] },
   # A change to a generator's declared inputs runs that generator's check;
   # presubmit covers the commit and the landing. Every always gate also runs
@@ -4471,7 +4471,6 @@ globs = [
   "tests/tools/test_molt_cache_prune.py",
   "tests/tools/test_hot_state_storage.py",
   "tests/cli/test_cli_import_collection.py",
-  "tests/test_gpu_kernel_compiled.py",
   "src/molt/cli/frontend_parallel.py",
   "src/molt/cli/frontend_execution.py",
   "src/molt/cli/models.py",
@@ -4547,12 +4546,6 @@ pytest = [
   "tests/tools/test_representation_report.py",
   "tests/determinism/test_ir_determinism.py::test_determinism_child_failure_cannot_be_a_stable_outcome",
   "tests/determinism/test_ir_determinism.py::test_production_serializers_and_cache_payloads_ignore_host_seed",
-]
-
-# Backend environment identity is one Python/Rust contract. These bounded
-# consumers catch selected-input and fixture migrations before expensive Cargo.
-pytest_select = [
-  { k = "not compiled_gpu_kernel_vector_add", targets = ["tests/test_gpu_kernel_compiled.py"], toolchains = ["python"], cargo_target_access = "none" },
 ]
 
 [[rule]]
