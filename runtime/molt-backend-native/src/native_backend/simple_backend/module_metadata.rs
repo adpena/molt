@@ -696,12 +696,15 @@ impl NativeFinalFunctions {
     }
 
     /// Every entry that another object defines has the ABI of its provider:
-    /// each declaration, and each body that only the metadata names.
+    /// each declaration, and each body that only the metadata names. That ABI is
+    /// the one of the registry row when the runtime starts the body.
     pub(super) fn admit_providers<'a>(
         &'a self,
         context: Option<&NativeBackendModuleContext>,
         addressed: impl Iterator<Item = &'a str>,
+        registry: Option<&ModuleRegistryIR>,
     ) -> Result<(), molt_ir::function_table::FunctionReferenceError> {
+        use molt_ir::function_table::FunctionReferenceError;
         let provided = |name: &str| {
             context.is_some_and(|context| context.function_linkage_abi(name).is_some())
         };
@@ -713,10 +716,24 @@ impl NativeFinalFunctions {
             .map(|(function, _)| function.name.as_str());
         let addressed = addressed.filter(|name| !ids.contains_key(name) && !provided(name));
         let symbols: Vec<_> = declared.chain(addressed).map(str::to_owned).collect();
-        if symbols.is_empty() {
+        if !symbols.is_empty() {
+            return Err(FunctionReferenceError::UnprovidedEntries(symbols));
+        }
+        let drifted: Vec<_> = registry
+            .into_iter()
+            .flat_map(|registry| registry.relocs.iter().map(move |reloc| (registry, reloc)))
+            .filter(|(registry, (offset, symbol))| {
+                let row = crate::registry_initializer_at(registry, *offset, symbol);
+                context
+                    .and_then(|context| context.function_linkage_abi(symbol))
+                    .is_some_and(|abi| abi.carriers() != crate::initializer_carriers(row))
+            })
+            .map(|(_, (_, symbol))| symbol.clone())
+            .collect();
+        if drifted.is_empty() {
             return Ok(());
         }
-        Err(molt_ir::function_table::FunctionReferenceError::UnprovidedEntries(symbols))
+        Err(FunctionReferenceError::InitializerAbi(drifted))
     }
 
     /// Resolve a physical declaration in document order. An independently

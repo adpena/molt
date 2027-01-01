@@ -631,6 +631,7 @@ impl SimpleBackend {
         functions.admit_providers(
             self.module_context.as_ref(),
             addressed.into_iter().flatten().map(String::as_str),
+            self.module_registry.as_ref(),
         )?;
         let declarations = &functions.ir().functions;
         validate_extern_function_signatures(declarations);

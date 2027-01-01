@@ -142,10 +142,12 @@ fn a_declaration_without_carriers_has_the_abi_of_its_provider() {
         program.linkage(id, None),
         rows(initializer).linkage(id, None)
     );
-    program.admit_providers(None, std::iter::empty()).unwrap();
+    program
+        .admit_providers(None, std::iter::empty(), None)
+        .unwrap();
     // The provider chooses the carrier of a result, so no ABI is guessed.
     assert_eq!(
-        rows(returns_value).admit_providers(None, ["kernel"].into_iter()),
+        rows(returns_value).admit_providers(None, ["kernel"].into_iter(), None),
         Err(
             molt_ir::function_table::FunctionReferenceError::UnprovidedEntries(vec![
                 "pyinit.linked".into(),
@@ -153,6 +155,108 @@ fn a_declaration_without_carriers_has_the_abi_of_its_provider() {
             ])
         )
     );
+}
+
+/// The context of a body that another object defines with these carriers.
+fn provider_of(
+    name: &str,
+    params: Vec<crate::tir::types::TirType>,
+    result: Option<crate::tir::types::TirType>,
+) -> NativeBackendModuleContext {
+    let mut context = SimpleBackend::prepare_module_context(
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+        &mut vec![FunctionIR {
+            name: name.into(),
+            return_abi: molt_ir::FunctionReturnAbi::Void,
+            ops: vec![OpIR::new(OpKind::RetVoid)],
+            ..FunctionIR::default()
+        }],
+    );
+    let abi = context.function_linkage_abis.get_mut(name).unwrap();
+    abi.param_types = params;
+    abi.return_type = result;
+    context
+}
+
+/// Only the linker joins an initializer of another object to its row, and a
+/// native linker compares no type.
+#[test]
+fn an_initializer_of_another_object_must_have_the_abi_of_its_row() {
+    use crate::tir::types::TirType;
+    use molt_codegen_abi::module_registry::RegistryWireRow;
+    let registry = |extension| molt_ir::ModuleRegistryIR {
+        blob: vec![0; RegistryWireRow::init_ptr_relocation(1) as usize],
+        relocs: vec![(RegistryWireRow::init_ptr_relocation(0), "start".into())],
+        rows: vec![molt_ir::ModuleRegistryRowIR {
+            name: "start".into(),
+            extension,
+            init_symbol: Some("start".into()),
+            static_cells: None,
+            builtins: [0; 4],
+        }],
+        ..Default::default()
+    };
+    let program = NativeFinalFunctions::from_codegen_fixtures(SimpleIR {
+        functions: Vec::new(),
+        profile: None,
+    });
+    let boxed = || TirType::DynBox;
+    for (extension, params, result, admitted) in [
+        (false, vec![], None, true),
+        (false, vec![], Some(boxed()), false),
+        (false, vec![boxed()], None, false),
+        (true, vec![boxed(), boxed()], Some(boxed()), true),
+        (true, vec![boxed(), boxed()], None, false),
+        (true, vec![], None, false),
+    ] {
+        let context = provider_of("start", params, result);
+        let admission = program.admit_providers(
+            Some(&context),
+            std::iter::empty(),
+            Some(&registry(extension)),
+        );
+        let refusal =
+            molt_ir::function_table::FunctionReferenceError::InitializerAbi(vec!["start".into()]);
+        assert_eq!(admission, if admitted { Ok(()) } else { Err(refusal) });
+    }
+}
+
+/// A resolver row can name a body that no call in this object declares.
+#[test]
+fn the_resolver_declares_a_body_with_the_abi_of_its_provider() {
+    use crate::tir::types::TirType;
+    let mut backend = super::trace_probe_backend();
+    backend.module_context = Some(provider_of(
+        "kernel",
+        vec![TirType::F64, TirType::DynBox],
+        Some(TirType::F64),
+    ));
+    backend.emit_app_resolver_function(&crate::passes::AppCallableManifest {
+        runtime_callables: Default::default(),
+        compiled_bodies: ["kernel".to_string()].into(),
+    });
+    let Some(cranelift_module::FuncOrDataId::Func(id)) = backend
+        .module
+        .get_name(&compiled_execution_symbol("kernel"))
+    else {
+        panic!("the resolver declares the body");
+    };
+    let signature = &backend
+        .module
+        .declarations()
+        .get_function_decl(id)
+        .signature;
+    let machine = |rows: &[cranelift_codegen::ir::AbiParam]| {
+        rows.iter().map(|row| row.value_type).collect::<Vec<_>>()
+    };
+    // The attached execution context comes first.
+    assert_eq!(
+        machine(&signature.params),
+        [types::I64, types::F64, types::I64]
+    );
+    assert_eq!(machine(&signature.returns), [types::F64]);
 }
 
 #[test]

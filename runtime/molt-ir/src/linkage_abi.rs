@@ -40,7 +40,7 @@ pub struct NativeFunctionLinkageAbi {
 
 /// The machine carriers of a compiled entry. A declaration of it needs no more,
 /// so each back end makes its signature from these.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EntryCarriers<'a> {
     pub params: &'a [TirType],
     /// `None` is a true native-void ABI.
