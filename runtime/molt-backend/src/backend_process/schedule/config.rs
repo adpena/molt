@@ -70,6 +70,43 @@ enum ConfigCause {
 
 const HOME: &str = "tool.molt.build";
 
+impl std::fmt::Display for ConfigRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: ", self.file.display())?;
+        if let Some(key) = &self.key {
+            write!(f, "{key}: ")?;
+        }
+        self.cause.fmt(f)
+    }
+}
+
+impl std::fmt::Display for ConfigCause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Syntax(error) => f.write_str(error),
+            Self::Unread => f.write_str("no part of Molt reads this key"),
+            Self::Caller => f.write_str("only an option of the command can say this"),
+            Self::Toolchain => {
+                f.write_str("the step that writes the toolchain receipt decides this")
+            }
+            Self::Unwired => f.write_str("the compiler has no code for this value yet"),
+            Self::Value => f.write_str("the key cannot have this value"),
+            Self::Repeated => f.write_str("the table answers one question twice"),
+            Self::Python(have) => write!(
+                f,
+                "the project takes no Python of this toolchain, which has {}",
+                have.join(", ")
+            ),
+            Self::Moved(table) => {
+                write!(
+                    f,
+                    "this file is not read: put the key in [{table}] of pyproject.toml"
+                )
+            }
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum Key {

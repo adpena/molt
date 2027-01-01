@@ -9,6 +9,7 @@
 
 mod config;
 mod link;
+mod refusal_text;
 mod sources;
 #[cfg(test)]
 mod tests;
@@ -34,6 +35,7 @@ use molt_source_capture::SourceCapture;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::json;
 
+use super::cause_text::with_text;
 use super::input::ContentIdentity;
 use super::owner_scans::{
     ChosenRuntime, ImageDestination, ImageReport, ImageRequest, ImageRuntime, Library,
@@ -584,6 +586,7 @@ enum BuildReply {
         kept: RecordResult,
     },
     Refused {
+        #[serde(serialize_with = "with_text")]
         refusals: Vec<BuildRefusal>,
         image: Option<Box<ImageReport>>,
     },

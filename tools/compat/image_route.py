@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-from collections import Counter
 from collections.abc import Callable, Generator, Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -292,14 +291,10 @@ def _rejection(reply: Refused) -> str | None:
 def _explain(reply: Refused | Failed) -> str:
     if isinstance(reply, Failed):
         return f"image {reply.stage} failed: {reply.error}"
-    causes = [
-        f"{cause['kind']} {cause['detail']}"
-        for cause in reply.refusals
-        if cause["kind"] != "image"
-    ]
-    causes += [cause["kind"] for cause in (reply.image or {}).get("refusals", ())]
-    return "image refused: " + ", ".join(
-        f"{cause} x{count}" for cause, count in sorted(Counter(causes).items())
+    causes = [cause for cause in reply.refusals if cause["kind"] != "image"]
+    causes += (reply.image or {}).get("refusals", ())
+    return "\n  ".join(
+        ["image refused:", *(f"{cause['kind']}: {cause['text']}" for cause in causes)]
     )
 
 

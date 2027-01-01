@@ -145,7 +145,10 @@ fn each_build_fault_has_a_reply_and_its_own_status() {
     }
     let (status, reply) = build(&[], &request(Path::new("toolchain.json")));
     assert_eq!((status, &reply["status"]), (Some(1), &json!("refused")));
-    let relative = json!({"kind": "relative_path", "detail": "toolchain.json"});
+    let relative = json!({
+        "kind": "relative_path", "detail": "toolchain.json",
+        "text": "the build request has a relative path: toolchain.json",
+    });
     assert_eq!(reply["refusals"], json!([relative]));
 }
 
@@ -344,7 +347,8 @@ fn external_source_needs_an_import_of_the_entry_or_its_package() {
                 json!({"kind": "unadmitted_package", "detail": {
                     "importer": "local", "imported": "third_party",
                     "external_packages": "third_party",
-                }})
+                }, "text": "local imports third_party, third-party code that nothing admits: \
+                    name third_party in MOLT_EXTERNAL_STATIC_PACKAGES"})
             );
             req["filesystem"]["external_packages"] = json!(["third_party"]);
         }
