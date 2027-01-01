@@ -309,7 +309,7 @@ impl Capabilities {
 }
 
 /// In the order of the ladder: a larger profile has each entry of a smaller one.
-#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum StdlibProfile {
     Auto,
@@ -323,6 +323,13 @@ pub(super) enum StdlibProfile {
 /// Each entry that depends on the profile, with the smallest profile that has
 /// it. The manifest and the feature chain give it to the receipt.
 pub(super) type LeastProfiles = BTreeMap<RuntimeFn, StdlibProfile>;
+
+/// The smallest profile with every entry that some profile has. The image
+/// refuses an entry that no profile has, with the cause.
+pub(super) fn least_profile(rows: &LeastProfiles, reached: &BTreeSet<RuntimeFn>) -> StdlibProfile {
+    let least = reached.iter().filter_map(|entry| rows.get(entry));
+    least.copied().max().unwrap_or(StdlibProfile::Micro)
+}
 
 /// The compiler, SDK, runtime and linker of one target. Every fact here is
 /// independent of the program, so one receipt serves many builds.
@@ -1045,7 +1052,7 @@ fn build(
     let mut chosen = None;
     let mut refused = None;
     let mut choose = |reached: &BTreeSet<RuntimeFn>| {
-        let profile = toolchain.least_profile(reached);
+        let profile = least_profile(&toolchain.least_profiles, reached);
         let RuntimeStep::Provide(step) = &toolchain.runtime else {
             return Err(io::Error::other("the toolchain receipt has one runtime"));
         };
@@ -1340,15 +1347,6 @@ impl Toolchain {
         toolchain.receipt = receipt;
         toolchain.capture = Some(capture);
         Ok(toolchain)
-    }
-
-    /// The smallest profile with every entry that some profile has. The image
-    /// refuses an entry that no profile has, with the cause.
-    fn least_profile(&self, reached: &BTreeSet<RuntimeFn>) -> StdlibProfile {
-        let least = reached
-            .iter()
-            .filter_map(|entry| self.least_profiles.get(entry));
-        least.copied().max().unwrap_or(StdlibProfile::Micro)
     }
 
     /// The runtime of `profile`, with `capabilities` or else those of this

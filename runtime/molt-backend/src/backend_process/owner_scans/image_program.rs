@@ -65,6 +65,7 @@ use molt_ir::ir::registry_catalog::{
     ModuleRegistryCatalog, ModuleRegistryCatalogRow, RegistryCatalogPacker,
 };
 use molt_ir::python_builtin_callables_generated::PYTHON_BUILTIN_CALLABLES;
+use molt_ir::runtime_callable_symbols::RuntimeFnSet;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::tir::lowering_model::refusals::RefusalKind;
 use serde::{Deserialize, Serialize};
@@ -338,7 +339,7 @@ struct Unadmitted {
     external_packages: String,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, PartialEq, Serialize)]
 struct MissingEntry {
     entry: RuntimeFn,
     /// The smallest profile that has the entry. No profile of this target
@@ -1760,21 +1761,28 @@ fn prepare(
     let entries = entries.map_err(|error| report.reject(vec![Refusal::RuntimeEntries(error)]))?;
     let admitted = entries.runtime_fn_set();
     report.runtime_entries = admitted.len();
-    // An object that names an absent entry does not link, and a name that
-    // the program resolves later fails in the guest. Neither is a program.
-    let missing: Vec<_> = reached
-        .into_iter()
-        .filter(|&entry| !admitted.contains(entry))
-        .map(|entry| MissingEntry {
-            entry,
-            least_profile: runtime.least_profiles.get(&entry).copied(),
-        })
-        .collect();
+    let missing = missing_entries(&reached, &admitted, runtime.least_profiles);
     if !missing.is_empty() {
         return Err(report.reject(vec![Refusal::RuntimeMissing(missing)]));
     }
     let callables = admit_app_callable_requirements(requirements, &resources.environment);
     Ok((document, callables))
+}
+
+/// An object that names an absent entry does not link, and a name that the
+/// program resolves later fails in the guest. Neither is a program.
+fn missing_entries(
+    reached: &BTreeSet<RuntimeFn>,
+    admitted: &RuntimeFnSet,
+    least_profiles: &LeastProfiles,
+) -> Vec<MissingEntry> {
+    let absent = reached.iter().filter(|&&entry| !admitted.contains(entry));
+    absent
+        .map(|&entry| MissingEntry {
+            entry,
+            least_profile: least_profiles.get(&entry).copied(),
+        })
+        .collect()
 }
 
 fn runtime_entries(
@@ -2287,9 +2295,11 @@ fn source_fault_discards_assembly_and_keeps_later_diagnostics() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend_process::schedule::least_profile;
     use molt_discovery::flow::solve::Loaded;
     use molt_discovery::pinned_class::MemberSource;
     use molt_discovery::{Node, Tree};
+    use molt_ir::{FunctionIR, OpIR, OpKind, SimpleIR};
     use std::sync::Arc;
 
     /// A search with one file, `app`.
@@ -2450,6 +2460,118 @@ mod tests {
                 .map(ToString::to_string)
                 .collect();
             assert_eq!(printed, expected);
+        }
+    }
+
+    /// The entries with this least profile, and the next profile. A profile
+    /// without a row here does not compile.
+    fn profile_row(profile: StdlibProfile) -> (&'static [RuntimeFn], Option<StdlibProfile>) {
+        use RuntimeFn::*;
+        match profile {
+            StdlibProfile::Auto => (&[], Some(StdlibProfile::Micro)),
+            StdlibProfile::Micro => (&[AsyncioEventNew], Some(StdlibProfile::Edge)),
+            StdlibProfile::Edge => (&[ReCompile, ReEscape], Some(StdlibProfile::Standard)),
+            StdlibProfile::Standard => (&[UnicodedataCategory], Some(StdlibProfile::Server)),
+            StdlibProfile::Server => (
+                &[HashNew, Socketpair, ZlibCompress],
+                Some(StdlibProfile::Full),
+            ),
+            StdlibProfile::Full => (&[Sqlite3Connect, UnicodedataLookup, UnicodedataName], None),
+        }
+    }
+
+    /// The entries that a program asks of its runtime. Its first body calls
+    /// one that names `entries`, half as functions and half as text for the
+    /// resolver. No body calls the last one, which names `unreached`.
+    fn asked(entries: &[RuntimeFn], unreached: &[RuntimeFn]) -> BTreeSet<RuntimeFn> {
+        let names = |entries: &[RuntimeFn]| -> Vec<OpIR> {
+            let row = |(index, entry): (usize, &RuntimeFn)| {
+                let kinds = [OpKind::BuiltinFunc, OpKind::ConstStr];
+                let mut op = OpIR::new(kinds[index % 2]);
+                op.s_value = Some(entry.symbol().to_owned());
+                op.out = Some(format!("v{index}"));
+                op
+            };
+            entries.iter().enumerate().map(row).collect()
+        };
+        let mut call = OpIR::new(OpKind::Call);
+        call.s_value = Some("called".to_owned());
+        call.out = Some("v".to_owned());
+        let bodies = [
+            ("molt_main", vec![call]),
+            ("called", names(entries)),
+            ("unreached", names(unreached)),
+        ];
+        let functions = bodies.map(|(name, ops)| FunctionIR {
+            name: name.to_owned(),
+            ops,
+            ..Default::default()
+        });
+        let mut ir = SimpleIR {
+            functions: functions.into(),
+            profile: None,
+        };
+        ir.resolve_function_references().unwrap();
+        let facts: Vec<_> = ir.functions.iter().map(FunctionCallableFacts::of).collect();
+        let document = BackendIrDocument {
+            ir,
+            module_registry: None,
+            code_slots: Default::default(),
+        };
+        let (_, requirements) = live_requirements(&document, &facts, &Default::default());
+        &requirements.intrinsic_entries | &requirements.builtin_trampolines
+    }
+
+    /// `auto` takes the smallest profile that has each entry of the program. A
+    /// smaller one refuses it, and names each entry that it lacks with the
+    /// profile that has it. No profile helps with an entry of another system.
+    #[test]
+    fn a_profile_refuses_each_entry_of_a_larger_one_by_name() {
+        let core = RuntimeFn::CapabilitiesHas;
+        let foreign = RuntimeFn::LocaleGetdefaultlocale;
+        let mut ladder = Vec::new();
+        let mut next = Some(StdlibProfile::Auto);
+        while let Some(profile) = next {
+            let (entries, larger) = profile_row(profile);
+            ladder.push((profile, entries));
+            next = larger;
+        }
+        let ladder = &ladder[1..];
+        let rows: LeastProfiles = (ladder.iter())
+            .flat_map(|(profile, entries)| entries.iter().map(|&entry| (entry, *profile)))
+            .collect();
+        let every: Vec<_> = rows.keys().copied().collect();
+        assert_eq!(
+            least_profile(&rows, &asked(&[core, foreign], &every)),
+            StdlibProfile::Micro
+        );
+        for (needed, entries) in ladder {
+            let reached = asked(&[&[core], *entries].concat(), &every);
+            assert_eq!(reached.len(), entries.len() + 1);
+            assert_eq!(least_profile(&rows, &reached), *needed);
+            for (selected, _) in ladder {
+                let runtime: RuntimeFnSet = (rows.iter())
+                    .filter(|(_, least)| *least <= selected)
+                    .map(|(&entry, _)| entry)
+                    .chain([core])
+                    .collect();
+                let lacks = |entry, least_profile| MissingEntry {
+                    entry,
+                    least_profile,
+                };
+                let missing = missing_entries(&reached, &runtime, &rows);
+                let expected: BTreeSet<_> = (entries.iter().copied())
+                    .filter(|_| selected < needed)
+                    .collect();
+                let expected: Vec<_> = (expected.into_iter())
+                    .map(|entry| lacks(entry, Some(*needed)))
+                    .collect();
+                assert_eq!(missing, expected);
+                assert_eq!(
+                    missing_entries(&asked(&[foreign, core], &every), &runtime, &rows),
+                    [lacks(foreign, None)]
+                );
+            }
         }
     }
 
