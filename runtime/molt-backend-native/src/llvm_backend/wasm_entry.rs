@@ -36,12 +36,17 @@ impl<'ctx> LlvmBackend<'ctx> {
         let mut cases = Vec::new();
         for (id, symbol) in registry.init_rows() {
             // Extension entry points carry their own typed registry relocation.
-            if registry.row(id).extension {
+            let row = registry.row(id);
+            if row.extension {
                 continue;
             }
             // A batch or the shared stdlib archive may define it; wasm-ld
             // resolves the declaration, as for the registry blob's column.
-            let init = crate::llvm_backend::lowering::linked_compiled_function(self, symbol);
+            let init = crate::llvm_backend::lowering::linked_compiled_function(
+                self,
+                symbol,
+                molt_ir::linkage_abi::EntryCarriers::of_initializer(row),
+            );
             let block = ctx.append_basic_block(dispatcher, "init");
             builder.position_at_end(block);
             builder.build_execution_call(init, &[], "").unwrap();

@@ -41,7 +41,8 @@ impl SimpleBackend {
                 let name = table.symbol(id);
                 let abi = functions.linkage(id, self.module_context.as_ref());
                 rows.insert(name.to_owned(), abi.clone());
-                let signature = super::super::codegen_builder::linkage_signature(&self.module, abi);
+                let signature =
+                    super::super::codegen_builder::linkage_signature(&self.module, abi.carriers());
                 let linkage = if abi.certified_program_entry() {
                     if definition {
                         Linkage::Hidden
@@ -632,6 +633,12 @@ impl SimpleBackend {
             "program-slot definitions require the application metadata owner"
         );
         let functions = &prepared.final_functions;
+        let bodies = &prepared.app_callable_manifest.compiled_bodies;
+        let addressed = emit_resolver_here.then_some(bodies);
+        functions.admit_providers(
+            self.module_context.as_ref(),
+            addressed.into_iter().flatten().map(String::as_str),
+        )?;
         let declarations = &functions.ir().functions;
         validate_extern_function_signatures(declarations);
         functions

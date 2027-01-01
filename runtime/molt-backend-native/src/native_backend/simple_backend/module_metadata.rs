@@ -695,6 +695,30 @@ impl NativeFinalFunctions {
         Ok(Self::from_final_tir(ir, bodies))
     }
 
+    /// Every entry that another object defines has the ABI of its provider:
+    /// each declaration, and each body that only the metadata names.
+    pub(super) fn admit_providers<'a>(
+        &'a self,
+        context: Option<&NativeBackendModuleContext>,
+        addressed: impl Iterator<Item = &'a str>,
+    ) -> Result<(), molt_ir::function_table::FunctionReferenceError> {
+        let provided = |name: &str| {
+            context.is_some_and(|context| context.function_linkage_abi(name).is_some())
+        };
+        let ids = molt_ir::function_table::function_ids_by_symbol(&self.ir.functions);
+        let declared = self.ir.functions.iter().zip(&self.rows);
+        let declared = declared
+            .filter(|(function, _)| function.is_extern && !provided(&function.name))
+            .filter(|(function, row)| row.local_linkage(function).is_none())
+            .map(|(function, _)| function.name.as_str());
+        let addressed = addressed.filter(|name| !ids.contains_key(name) && !provided(name));
+        let symbols: Vec<_> = declared.chain(addressed).map(str::to_owned).collect();
+        if symbols.is_empty() {
+            return Ok(());
+        }
+        Err(molt_ir::function_table::FunctionReferenceError::UnprovidedEntries(symbols))
+    }
+
     /// Resolve a physical declaration in document order. An independently
     /// compiled provider's frozen signature takes precedence over local facts.
     pub(super) fn linkage<'a>(

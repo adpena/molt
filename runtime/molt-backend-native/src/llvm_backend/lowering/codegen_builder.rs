@@ -596,7 +596,11 @@ impl<'ctx> CodegenBuilder for LlvmCodegen<'_, 'ctx> {
             Some(abi),
             "`{symbol}` is declared by its program row"
         );
-        crate::llvm_backend::lowering::linked_compiled_function(self.backend, symbol)
+        crate::llvm_backend::lowering::linked_compiled_function(
+            self.backend,
+            symbol,
+            abi.carriers(),
+        )
     }
 
     /// The extension symbol, declared once per module with the ABI's exact

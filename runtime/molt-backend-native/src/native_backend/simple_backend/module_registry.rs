@@ -42,12 +42,6 @@ impl SimpleBackend {
         );
         desc.define(registry.blob.clone().into_boxed_slice());
 
-        // Address-only declarations must still use the correct linked ABI.
-        let mut canonical_sig = self.module.make_signature();
-        canonical_sig.returns.push(AbiParam::new(types::I64));
-        let mut extension_sig = canonical_sig.clone();
-        extension_sig.params.push(AbiParam::new(types::I64));
-        extension_sig.params.push(AbiParam::new(types::I64));
         for (offset, symbol) in &registry.relocs {
             let row = crate::registry_initializer_at(registry, *offset, symbol);
             let physical_symbol = compiled_execution_symbol(symbol);
@@ -56,15 +50,15 @@ impl SimpleBackend {
             {
                 id
             } else {
+                // An address-only declaration still has the linked ABI.
+                let entry = molt_ir::linkage_abi::EntryCarriers::of_initializer(row);
+                let signature =
+                    super::super::codegen_builder::linkage_signature(&self.module, entry);
                 declare_compiled_execution_function(
                     &mut self.module,
                     symbol,
                     Linkage::Import,
-                    if row.extension {
-                        &extension_sig
-                    } else {
-                        &canonical_sig
-                    },
+                    &signature,
                 )
                 .unwrap_or_else(|e| {
                     panic!("module registry: failed to declare init symbol '{symbol}': {e:?}")

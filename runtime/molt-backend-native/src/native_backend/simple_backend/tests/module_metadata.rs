@@ -142,9 +142,17 @@ fn a_declaration_without_carriers_has_the_abi_of_its_provider() {
         program.linkage(id, None),
         rows(initializer).linkage(id, None)
     );
+    program.admit_providers(None, std::iter::empty()).unwrap();
     // The provider chooses the carrier of a result, so no ABI is guessed.
-    use molt_ir::linkage_abi::NativeFunctionLinkageAbi;
-    assert!(NativeFunctionLinkageAbi::of_declaration(&returns_value).is_none());
+    assert_eq!(
+        rows(returns_value).admit_providers(None, ["kernel"].into_iter()),
+        Err(
+            molt_ir::function_table::FunctionReferenceError::UnprovidedEntries(vec![
+                "pyinit.linked".into(),
+                "kernel".into(),
+            ])
+        )
+    );
 }
 
 #[test]

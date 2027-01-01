@@ -461,27 +461,24 @@ fn declare_tir_function_with_abi<'ctx>(
     llvm_fn
 }
 
-/// Find or declare a compiled function by its exact linkage ABI row. Program
+/// Find or declare a compiled function by its exact carriers. Program
 /// metadata (the module registry's initializer column, the app callable
 /// resolver, the wasm32 isolate-import switch) takes the address of bodies that
 /// another object may define. A wasm32 link checks every function signature,
-/// so no placeholder type may stand in for the row.
+/// so no placeholder type may stand in for them.
 #[cfg(feature = "llvm")]
 pub(crate) fn linked_compiled_function<'ctx>(
     backend: &LlvmBackend<'ctx>,
     name: &str,
+    entry: molt_ir::linkage_abi::EntryCarriers<'_>,
 ) -> FunctionValue<'ctx> {
-    let linkage_abi = backend
-        .function_linkage_abis
-        .get(name)
-        .unwrap_or_else(|| panic!("LLVM compiled function `{name}` has no exact linkage ABI"));
-    let params: Vec<inkwell::types::BasicMetadataTypeEnum<'ctx>> = linkage_abi
-        .param_types
+    let params: Vec<inkwell::types::BasicMetadataTypeEnum<'ctx>> = entry
+        .params
         .iter()
         .map(|ty| lower_type(backend.context, ty).into())
         .collect();
-    let logical_fn_ty = match linkage_abi.return_type.as_ref() {
-        Some(return_type) => lower_type(backend.context, return_type).fn_type(&params, false),
+    let logical_fn_ty = match entry.result {
+        Some(result) => lower_type(backend.context, result).fn_type(&params, false),
         None => backend.context.void_type().fn_type(&params, false),
     };
     if let Some(existing) = backend.module.get_compiled_function(name) {
@@ -513,7 +510,7 @@ pub(crate) fn declare_extern_function<'ctx>(
         abi.param_types.len(),
         "LLVM extern `{name}` parameter count disagrees with its exact linkage ABI"
     );
-    let llvm_fn = linked_compiled_function(backend, name);
+    let llvm_fn = linked_compiled_function(backend, name, abi.carriers());
     assert_eq!(
         llvm_fn.count_basic_blocks(),
         0,

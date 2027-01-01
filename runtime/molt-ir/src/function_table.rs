@@ -45,6 +45,8 @@ pub enum FunctionReferenceError {
         kind: crate::OpKind,
         violation: CalleeViolation,
     },
+    /// Another object defines these entries, and no provider gave their ABI.
+    UnprovidedEntries(Vec<String>),
     /// Two distinct class statements share one id.
     ClassIdCollision(ClassIdCollision),
 }
@@ -80,6 +82,11 @@ impl std::fmt::Display for FunctionReferenceError {
             } => {
                 write!(f, "{function} op#{op_index}: `{kind}` {violation}")
             }
+            Self::UnprovidedEntries(symbols) => write!(
+                f,
+                "no provider gives the linkage ABI of these compiled entries: {}",
+                symbols.join(", ")
+            ),
             Self::ClassIdCollision(collision) => write!(f, "{collision}"),
         }
     }

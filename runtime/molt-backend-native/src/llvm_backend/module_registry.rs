@@ -10,7 +10,9 @@
 //! pointer exactly at its blob offset.
 
 #[cfg(feature = "llvm")]
-use super::{LlvmBackend, program_slots::module_ready_word_type};
+use super::{
+    LlvmBackend, execution_abi::ExecutionModuleExt, program_slots::module_ready_word_type,
+};
 #[cfg(feature = "llvm")]
 use inkwell::{AddressSpace, module::Linkage, types::BasicTypeEnum, values::BasicValueEnum};
 #[cfg(feature = "llvm")]
@@ -70,12 +72,15 @@ impl<'ctx> LlvmBackend<'ctx> {
             field_values.push(ctx.const_string(bytes, false).into());
         };
         for (offset, symbol) in &relocs {
-            crate::registry_initializer_at(registry, *offset, symbol);
+            let row = crate::registry_initializer_at(registry, *offset, symbol);
             let offset = *offset as usize;
             push_bytes(&blob[cursor..offset], &mut field_types, &mut field_values);
             // The body may live in a sibling batch object or the shared stdlib
-            // archive; its declaration carries the exact linkage row.
-            let init_fn = crate::llvm_backend::lowering::linked_compiled_function(self, symbol);
+            // archive; the kind of its row is then its exact ABI.
+            let init_fn = module.get_compiled_function(symbol).unwrap_or_else(|| {
+                let entry = molt_ir::linkage_abi::EntryCarriers::of_initializer(row);
+                crate::llvm_backend::lowering::linked_compiled_function(self, symbol, entry)
+            });
             field_types.push(ptr_ty.into());
             field_values.push(init_fn.as_global_value().as_pointer_value().into());
             // Each slot is a little-endian u64 (the runtime reads a word). A

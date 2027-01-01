@@ -5,6 +5,8 @@
 //! late lowering stage of TIR reads it to admit a guarded direct call
 //! (HF-821 D4).
 
+use crate::tir::types::TirType;
+
 /// Whether a machine return value can be consumed before checking pending
 /// exception state. A success-only slot carries an inert value on unwind.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -29,14 +31,51 @@ pub struct NativeFunctionLinkageAbi {
     pub parameter_custody: Vec<crate::ir::ParameterCustody>,
     /// Exact machine-carrier types frozen before the function set is split
     /// into independently compiled objects.
-    pub param_types: Vec<crate::tir::types::TirType>,
+    pub param_types: Vec<TirType>,
     /// `None` is a true native-void ABI. `Some` is the exact return carrier.
-    pub return_type: Option<crate::tir::types::TirType>,
+    pub return_type: Option<TirType>,
     #[serde(default)]
     pub return_availability: ReturnAvailability,
 }
 
+/// The machine carriers of a compiled entry. A declaration of it needs no more,
+/// so each back end makes its signature from these.
+#[derive(Clone, Copy, Debug)]
+pub struct EntryCarriers<'a> {
+    pub params: &'a [TirType],
+    /// `None` is a true native-void ABI.
+    pub result: Option<&'a TirType>,
+}
+
+impl EntryCarriers<'static> {
+    /// The entry that `row` relocates. The registry calls it through this
+    /// contract, so an object that holds no body of it still declares it
+    /// exactly: a module body has no operand and no result, and an extension
+    /// takes its spec and its module and gives a module, all boxed.
+    pub fn of_initializer(row: &crate::ir::ModuleRegistryRowIR) -> Self {
+        static EXTENSION: [TirType; 2] = [TirType::DynBox, TirType::DynBox];
+        if row.extension {
+            Self {
+                params: &EXTENSION,
+                result: Some(&EXTENSION[0]),
+            }
+        } else {
+            Self {
+                params: &[],
+                result: None,
+            }
+        }
+    }
+}
+
 impl NativeFunctionLinkageAbi {
+    pub fn carriers(&self) -> EntryCarriers<'_> {
+        EntryCarriers {
+            params: &self.param_types,
+            result: self.return_type.as_ref(),
+        }
+    }
+
     /// The ABI that a declaration alone proves. A carrier is the choice of the
     /// body that provides a parameter or a result. A function with neither, as
     /// a module initializer, leaves its provider no choice. The declaration of
@@ -60,7 +99,7 @@ impl NativeFunctionLinkageAbi {
         self.return_availability == ReturnAvailability::CertifiedProgramEntry
     }
 
-    pub fn set_checked_raw_return(&mut self, carrier: crate::tir::types::TirType) {
+    pub fn set_checked_raw_return(&mut self, carrier: TirType) {
         assert!(self.source_signature.returns_value && carrier.is_numeric());
         self.return_type = Some(carrier);
         self.return_availability = ReturnAvailability::SuccessOnly;

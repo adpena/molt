@@ -347,5 +347,6 @@ fn llvm_symbol_signature_mismatch_rejects_function_symbol_reuse() {
         "gen_fn".to_string(),
         test_native_linkage_abi(vec![], Some(TirType::DynBox)),
     );
-    let _ = crate::llvm_backend::lowering::linked_compiled_function(&backend, "gen_fn");
+    let entry = backend.function_linkage_abis["gen_fn"].carriers();
+    let _ = crate::llvm_backend::lowering::linked_compiled_function(&backend, "gen_fn", entry);
 }
