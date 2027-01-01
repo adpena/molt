@@ -885,9 +885,11 @@ fn bytes_hex_separator(py: &PyToken<'_>, bits: u64) -> Result<u8, u64> {
         .map_err(|(kind, message)| raise_exception::<u64>(py, kind, message))
 }
 
-pub(crate) fn bytes_hex_from_bits(
+/// The text of `hex`. `bytes` runs after the group size is converted, because
+/// that runs `__index__`, which can change or release the object.
+pub(crate) fn bytes_hex_from_bits<B: AsRef<[u8]>>(
     _py: &PyToken<'_>,
-    bytes: &[u8],
+    bytes: impl FnOnce() -> Result<B, u64>,
     sep_bits: u64,
     bytes_per_sep_bits: u64,
 ) -> u64 {
@@ -908,6 +910,11 @@ pub(crate) fn bytes_hex_from_bits(
     if exception_pending(_py) {
         return MoltObject::none().bits();
     }
+    let bytes = match bytes() {
+        Ok(bytes) => bytes,
+        Err(error) => return error,
+    };
+    let bytes = bytes.as_ref();
     let text = if sep_bits == missing_bits(_py) {
         molt_runtime_core::hex::encode(bytes)
     } else {
@@ -1266,8 +1273,8 @@ pub(crate) fn molt_bytes_hex_attached_body(
             if object_type_id(hay_ptr) != TYPE_ID_BYTES {
                 return MoltObject::none().bits();
             }
-            let hay_bytes = bytes_like_slice(hay_ptr).unwrap_or(&[]);
-            bytes_hex_from_bits(_py, hay_bytes, sep_bits, bytes_per_sep_bits)
+            let bytes = || Ok(bytes_like_slice(hay_ptr).unwrap_or(&[]));
+            bytes_hex_from_bits(_py, bytes, sep_bits, bytes_per_sep_bits)
         }
     })
 }
@@ -1287,8 +1294,8 @@ pub(crate) fn molt_bytearray_hex_attached_body(
             if object_type_id(hay_ptr) != TYPE_ID_BYTEARRAY {
                 return MoltObject::none().bits();
             }
-            let hay_bytes = bytes_like_slice(hay_ptr).unwrap_or(&[]);
-            bytes_hex_from_bits(_py, hay_bytes, sep_bits, bytes_per_sep_bits)
+            let bytes = || Ok(bytes_like_slice(hay_ptr).unwrap_or(&[]));
+            bytes_hex_from_bits(_py, bytes, sep_bits, bytes_per_sep_bits)
         }
     })
 }
