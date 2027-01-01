@@ -10,10 +10,11 @@ pub enum FloatNarrowError {
 ///
 /// `powi` is a floating-point intrinsic whose result is not required to be
 /// exact (Miri models that latitude deliberately); a determinism authority
-/// may not depend on it. Every power of two this module needs is a normal
-/// f64, so the encoding is a plain exponent field.
+/// may not depend on it. The one owner for every crate that scales by a power
+/// of two; each power needed is a normal f64, so the encoding is a plain
+/// exponent field.
 #[inline]
-fn pow2(exp: i32) -> f64 {
+pub fn pow2(exp: i32) -> f64 {
     debug_assert!(
         (-1022..=1023).contains(&exp),
         "pow2 exponent out of normal range"

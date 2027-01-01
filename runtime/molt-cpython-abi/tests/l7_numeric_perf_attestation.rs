@@ -25,7 +25,7 @@ use molt_cpython_abi::l7_attestation::{
     CALIBRATION_TARGET_NS, MINIMUM_SAMPLE_NS, SAMPLE_COUNT, calibrate_timed_iterations,
     enforce_current_thread_affinity, normalized_affinity_mask, summarize_samples,
 };
-use molt_lang_obj_model::MoltObject;
+use molt_lang_obj_model::{MoltObject, float_bits::pow2};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::ffi::{CString, c_char};
 use std::hint::black_box;
@@ -897,12 +897,12 @@ fn l7_numeric_performance_attestation() {
     cases.extend(bridge_cases());
     for (format, class, value, error) in [
         ("f16", "normal", 1.5, false),
-        ("f16", "subnormal", 2f64.powi(-24), false),
-        ("f16", "tie", 1.0 + 2f64.powi(-11), false),
+        ("f16", "subnormal", pow2(-24), false),
+        ("f16", "tie", 1.0 + pow2(-11), false),
         ("f16", "error", 65_520.0, true),
         ("f32", "normal", 1.5, false),
-        ("f32", "subnormal", 2f64.powi(-149), false),
-        ("f32", "tie", 1.0 + 2f64.powi(-24), false),
+        ("f32", "subnormal", pow2(-149), false),
+        ("f32", "tie", 1.0 + pow2(-24), false),
         ("f32", "error", f64::MAX, true),
     ] {
         cases.push(float_case(format, class, value, error));

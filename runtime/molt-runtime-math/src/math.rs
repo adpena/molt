@@ -2963,7 +2963,10 @@ mod statistics_reduction_tests {
         let (n, d) = statistics_sqrt_ratio(BigInt::one(), BigInt::one() << 2148usize);
         assert_eq!(ratio_to_f64(&n, &d).unwrap().to_bits(), 1);
         let (n, d) = statistics_sqrt_ratio(BigInt::one() << 2044usize, BigInt::one());
-        assert_eq!(ratio_to_f64(&n, &d), Ok(2.0_f64.powi(1022)));
+        assert_eq!(
+            ratio_to_f64(&n, &d),
+            Ok(molt_obj_model::float_bits::pow2(1022))
+        );
 
         // Comparable primitive-only work; deliberately no timing threshold.
         // Excludes Python iteration, snapshot allocation, boxing and callbacks.

@@ -123,7 +123,7 @@ mod tests {
 
     #[test]
     fn binary_powers_and_neighbors_match_cpython() {
-        let reported = 2.0f64.powi(-24).to_bits();
+        let reported = crate::float_bits::pow2(-24).to_bits();
         assert_eq!(
             repr_float(f64::from_bits(reported)),
             "5.960464477539063e-08"
