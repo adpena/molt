@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Literal, TypedDict
+from typing import Any, TypedDict
 
 import msgspec
 
@@ -52,7 +52,7 @@ class Refused(msgspec.Struct, tag="refused", tag_field="status", frozen=True):
 
 
 class Failed(msgspec.Struct, tag="failed", tag_field="status", frozen=True):
-    stage: Literal["toolchain", "sources", "image", "link"]
+    stage: str  # The compiler owns the list. Here it is only text.
     error: str
     image: Report | None
 
@@ -289,13 +289,16 @@ def _rejection(reply: Refused) -> str | None:
 
 
 def _explain(reply: Refused | Failed) -> str:
-    if isinstance(reply, Failed):
+    """Every cause of the reply. The error of a failure is its first fault only."""
+    causes = (reply.image or {}).get("refusals", [])
+    if isinstance(reply, Refused):
+        head = "image refused:"
+        causes = [row for row in reply.refusals if row["kind"] != "image"] + causes
+    elif causes:
+        head = f"image {reply.stage} failed:"
+    else:
         return f"image {reply.stage} failed: {reply.error}"
-    causes = [cause for cause in reply.refusals if cause["kind"] != "image"]
-    causes += (reply.image or {}).get("refusals", ())
-    return "\n  ".join(
-        ["image refused:", *(f"{cause['kind']}: {cause['text']}" for cause in causes)]
-    )
+    return "\n  ".join([head, *(f"{row['kind']}: {row['text']}" for row in causes)])
 
 
 def run(

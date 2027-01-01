@@ -197,9 +197,9 @@ enum Refusal {
     /// A source or a provider changed after its capture, so the image is not
     /// of the files that are there now.
     Changed(String),
-    /// The search has no answer for a module of the image, or its answer is
-    /// for another source.
-    Provider(String),
+    /// The search and the solve, two stages of the compiler, do not have one
+    /// source of this module.
+    Disagreement(String),
     /// The runtime starts with this module, and the SDK has no source of it.
     Startup(String),
     /// The module is a compiled extension that no manifest qualifies.
@@ -411,12 +411,12 @@ impl Refusal {
             | Self::Codegen(_)
             | Self::RuntimeEntries(_)
             | Self::Startup(_)
+            | Self::Disagreement(_)
             | Self::Unsealed(Unsealed::Fault(_) | Unsealed::MissingStartup(_)) => true,
             Self::Unsealed(
                 Unsealed::MissingRoot { .. } | Unsealed::NoResult { .. } | Unsealed::Memory(_),
             )
             | Self::Changed(_)
-            | Self::Provider(_)
             | Self::CompiledExtension(_)
             | Self::UnadmittedPackage(_)
             | Self::Entry(_)
@@ -865,6 +865,19 @@ struct Plan<'a> {
     refusals: Vec<Refusal>,
 }
 
+/// Why the compiler does not read the file that the search found for `name`.
+fn unread(search: &dyn ImageSearch, name: &str) -> Refusal {
+    match search.provider(name) {
+        Some(ImageProvider::Extension) => Refusal::CompiledExtension(name.to_owned()),
+        Some(ImageProvider::Invalid { source, stdlib }) => match source {
+            Ok(source) if stdlib => Uncompiled::PinnedSource(source).into(),
+            Ok(source) => Refusal::Source(source),
+            Err(path) => Refusal::Path(path.display().to_string()),
+        },
+        _ => Refusal::Disagreement(name.to_owned()),
+    }
+}
+
 fn plan<'a>(
     image: &'a Image<ProvidersOnly>,
     search: &'a dyn ImageSearch,
@@ -875,18 +888,7 @@ fn plan<'a>(
     text_callers: &[TextCaller],
 ) -> Plan<'a> {
     // The registry has no row that can replay a syntax diagnostic.
-    refusals.extend(image.invalid().iter().map(|name| {
-        let name = name.to_string();
-        match search.provider(&name) {
-            Some(ImageProvider::Extension) => Refusal::CompiledExtension(name),
-            Some(ImageProvider::Invalid { source, stdlib }) => match source {
-                Ok(source) if stdlib => Uncompiled::PinnedSource(source).into(),
-                Ok(source) => Refusal::Source(source),
-                Err(path) => Refusal::Path(path.display().to_string()),
-            },
-            _ => Refusal::Provider(name),
-        }
-    }));
+    refusals.extend(image.invalid().iter().map(|name| unread(search, name)));
     let mut sources = Vec::with_capacity(image.modules().count());
     let mut namespaces = Vec::new();
     let mut saw_entry = false;
@@ -942,7 +944,7 @@ fn plan<'a>(
                     Err(refusal) => refusals.push(refusal),
                 }
             }
-            _ => refusals.push(Refusal::Provider(found.to_owned())),
+            _ => refusals.push(Refusal::Disagreement(found.to_owned())),
         }
     }
     if !saw_entry {
@@ -2060,9 +2062,15 @@ pub(in crate::backend_process) fn compile_request(
                 };
                 report.ended(Stage::Bind, Some(Detail::Solved(solved)));
                 let started = Instant::now();
-                let image = solver.seal_providers(sites).map_err(|refusal| {
-                    Refusal::Unsealed(Unsealed::new(refusal, &mut sources, &starts))
-                });
+                let image = solver
+                    .seal_providers(sites)
+                    .map_err(|refusal| match refusal {
+                        // The origin of the file says if the program is at fault.
+                        ImageRefusal::MissingRoot(name, RootRefusal::Invalid) => {
+                            unread(&*sources.search, &name)
+                        }
+                        refusal => Refusal::Unsealed(Unsealed::new(refusal, &mut sources, &starts)),
+                    });
                 report.seal_us += micros(started.elapsed());
                 let sealed = image.as_ref().ok().map(|image| {
                     let walk = image.absence_walk();
@@ -2302,7 +2310,8 @@ mod tests {
     use molt_ir::{FunctionIR, OpIR, OpKind, SimpleIR};
     use std::sync::Arc;
 
-    /// A search with one file, `app`.
+    /// A search with one file, `app`, and the two files that no parser reads:
+    /// one of the program and one of the library.
     struct App {
         source: Arc<ProgramSource>,
         pinned_classes: Vec<(NodeId, PinnedClass)>,
@@ -2332,6 +2341,20 @@ mod tests {
         }
 
         fn provider(&self, name: &str) -> Option<ImageProvider<'_>> {
+            let stdlib = name == "pinned";
+            if stdlib || name == "own" {
+                let source = wire::ProgramRefusedSource {
+                    module: name.to_owned(),
+                    path: format!("{name}.py"),
+                    raw_digest: String::new(),
+                    diagnostic: None,
+                    codegen_refusal: None,
+                };
+                return Some(ImageProvider::Invalid {
+                    source: Ok(Box::new(source)),
+                    stdlib,
+                });
+            }
             (name == "app").then_some(ImageProvider::Source {
                 id: SourceId(0),
                 name: "app",
@@ -2385,6 +2408,13 @@ mod tests {
             source: Arc::new(ProgramSource::parse(text, TargetMinor::Py315).unwrap()),
             pinned_classes: Vec::new(),
         }
+    }
+
+    /// A startup module can come from either one.
+    #[test]
+    fn only_an_unread_file_of_the_library_is_a_fault() {
+        let fault = |name| unread(&app(""), name).is_fault();
+        assert_eq!([fault("own"), fault("pinned")], [false, true]);
     }
 
     /// The run time resolves a computed name, so the image exists and its report

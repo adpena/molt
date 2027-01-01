@@ -32,7 +32,10 @@ impl Display for Refusal {
         match self {
             Self::Unsealed(cause) => cause.fmt(f),
             Self::Changed(cause) => write!(f, "a source changed during the build: {cause}"),
-            Self::Provider(module) => write!(f, "the search has no source of {module}"),
+            Self::Disagreement(module) => write!(
+                f,
+                "the compiler's search and its solve have no common source of {module}"
+            ),
             Self::Startup(module) => write!(f, "the SDK has no source of {module}"),
             Self::CompiledExtension(module) => {
                 write!(f, "{module} is a compiled extension without a manifest")
