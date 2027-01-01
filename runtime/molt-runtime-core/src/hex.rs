@@ -172,3 +172,19 @@ impl Separator<'_> {
             .ok_or((BuiltinExc::ValueError, "sep must be ASCII."))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// Each processor has its own vector code, and only its own host runs it.
+    #[test]
+    fn vector_hex_encoding_gives_the_scalar_result() {
+        let values: Vec<u8> = (0..=255).cycle().take(512).collect();
+        for start in 0..256 {
+            for length in 0..=66 {
+                let bytes = &values[start..start + length];
+                let scalar: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+                assert_eq!(super::encode(bytes), scalar.as_bytes());
+            }
+        }
+    }
+}
