@@ -4337,7 +4337,8 @@ unsafe fn managed_type_name(bits: u64, field: crate::hooks::TypeMetadataField) -
 /// `tp_name`; a C heap type shows `__module__.ht_qualname`, without the module
 /// when it is `builtins`, `__main__` or not a str.
 /// The lookup of `__module__` can run the `__eq__` of a key, which can free the
-/// type and its dictionary, so this holds both.
+/// type and its dictionary, and another thread can replace the value, so this holds
+/// all three.
 pub unsafe fn type_fully_qualified_name(tp: *mut PyTypeObject) -> String {
     use crate::api::refcount::OwnedPyObject;
     if tp.is_null() {
@@ -4382,11 +4383,18 @@ pub unsafe fn type_fully_qualified_name(tp: *mut PyTypeObject) -> String {
     let module = if dict.as_ptr().is_null() {
         None
     } else {
-        text(unsafe {
-            crate::api::mapping::PyDict_GetItemString(
-                dict.as_ptr(),
-                NameId::DunderModule.as_c_str().as_ptr(),
-            )
+        // A failed lookup is no name, and no error of the caller changes.
+        crate::api::errors::with_preserved_error(|| {
+            let mut value = ptr::null_mut();
+            unsafe {
+                crate::api::mapping::PyDict_GetItemStringRef(
+                    dict.as_ptr(),
+                    NameId::DunderModule.as_c_str().as_ptr(),
+                    &mut value,
+                )
+            };
+            let value = unsafe { OwnedPyObject::from_owned(value) };
+            text(value.as_ptr())
         })
     };
     match module {
