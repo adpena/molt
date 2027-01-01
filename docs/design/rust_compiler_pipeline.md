@@ -6522,8 +6522,8 @@ patched stdlib, not exceptions.
   storage, each scope's control-flow graph (effect points, exceptional edges preserving effects
   that may occur before a raise, `finally` bodies built once, inline PEP 709 comprehensions) and its SSA form (Braun et al.,
   with memory variables clobbered at effect points). Crate-only; no product consumer. Every SSA form
-  agrees with an independent iterative reaching-definitions analysis over all of Molt's stdlib
-  sources. Cost on SQLGlot's 184 files (84,549 lines), release, one thread: 66 ms to parse, lower and
+  agrees with an independent iterative reaching-definitions analysis over the basic differential
+  programs. Cost on SQLGlot's 184 files (84,549 lines), release, one thread: 66 ms to parse, lower and
   canonicalize; 110 ms for tables (1.30 us per line).
 - C2, the unit transfer for module and class bodies (HF-938 core, 2026-11-30):
   `src/closed_world/transfer/` evaluates a unit's SSA values and expressions to identities and

@@ -390,6 +390,12 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::methods::sequence::str_richcompare_le;
     pub(crate) use crate::builtins::methods::sequence::str_richcompare_lt;
     pub(crate) use crate::builtins::methods::sequence::str_richcompare_ne;
+    pub(crate) use crate::builtins::methods::specialized::builtin_function_richcompare_eq;
+    pub(crate) use crate::builtins::methods::specialized::builtin_function_richcompare_ge;
+    pub(crate) use crate::builtins::methods::specialized::builtin_function_richcompare_gt;
+    pub(crate) use crate::builtins::methods::specialized::builtin_function_richcompare_le;
+    pub(crate) use crate::builtins::methods::specialized::builtin_function_richcompare_lt;
+    pub(crate) use crate::builtins::methods::specialized::builtin_function_richcompare_ne;
     pub(crate) use crate::builtins::methods::specialized::dict_items_contains;
     pub(crate) use crate::builtins::methods::specialized::dict_items_length;
     pub(crate) use crate::builtins::methods::specialized::dict_items_richcompare_eq;
@@ -413,6 +419,12 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::methods::specialized::generic_alias_richcompare_le;
     pub(crate) use crate::builtins::methods::specialized::generic_alias_richcompare_lt;
     pub(crate) use crate::builtins::methods::specialized::generic_alias_richcompare_ne;
+    pub(crate) use crate::builtins::methods::specialized::method_wrapper_richcompare_eq;
+    pub(crate) use crate::builtins::methods::specialized::method_wrapper_richcompare_ge;
+    pub(crate) use crate::builtins::methods::specialized::method_wrapper_richcompare_gt;
+    pub(crate) use crate::builtins::methods::specialized::method_wrapper_richcompare_le;
+    pub(crate) use crate::builtins::methods::specialized::method_wrapper_richcompare_lt;
+    pub(crate) use crate::builtins::methods::specialized::method_wrapper_richcompare_ne;
     pub(crate) use crate::builtins::methods::specialized::union_richcompare_eq;
     pub(crate) use crate::builtins::methods::specialized::union_richcompare_ge;
     pub(crate) use crate::builtins::methods::specialized::union_richcompare_gt;
@@ -1241,6 +1253,7 @@ pub(crate) mod targets {
     pub(crate) use crate::object::ops_hash::molt_int_hash_method;
     pub(crate) use crate::object::ops_hash::molt_method_hash;
     pub(crate) use crate::object::ops_hash::molt_str_hash_method;
+    pub(crate) use crate::object::ops_hash::native_callable_hash;
     pub(crate) use crate::object::ops_iter::builtin_iter_slot;
     pub(crate) use crate::object::ops_iter::builtin_next_slot;
     pub(crate) use crate::object::ops_iter::builtin_reversed_slot;

@@ -468,6 +468,28 @@ crate::builtins::methods::native_method_table!(
     }
 );
 
+crate::builtins::methods::native_method_table!(
+    builtin_function_method_bits, publish_builtin_function_methods, py, name, [],
+    comparison: crate::object::ops_compare::builtin_families::BuiltinComparison::BuiltinFunction => [builtin_function_richcompare_eq, builtin_function_richcompare_ne, builtin_function_richcompare_lt, builtin_function_richcompare_le, builtin_function_richcompare_gt, builtin_function_richcompare_ge],
+    {}, {
+        crate::NameId::DunderHash => Some(builtin_func_bits(py,
+            NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(py).builtin_function_or_method, crate::NameId::DunderHash)
+                .with_text_signature("($self, /)"),
+            fn_ref!(native_callable_hash), 1)),
+    }
+);
+
+crate::builtins::methods::native_method_table!(
+    method_wrapper_method_bits, publish_method_wrapper_methods, py, name, [],
+    comparison: crate::object::ops_compare::builtin_families::BuiltinComparison::MethodWrapper => [method_wrapper_richcompare_eq, method_wrapper_richcompare_ne, method_wrapper_richcompare_lt, method_wrapper_richcompare_le, method_wrapper_richcompare_gt, method_wrapper_richcompare_ge],
+    {}, {
+        crate::NameId::DunderHash => Some(builtin_func_bits(py,
+            NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(py).method_wrapper, crate::NameId::DunderHash)
+                .with_text_signature("($self, /)"),
+            fn_ref!(native_callable_hash), 1)),
+    }
+);
+
 // Each public iterator class publishes its actual descriptor owner through the
 // existing declaration macro. The method body shares the iterator state owner.
 crate::builtins::methods::native_method_table!(dict_keyiterator_method_bits, publish_dict_keyiterator_methods, py, name, [], {
