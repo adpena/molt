@@ -3,13 +3,19 @@ from __future__ import annotations
 from tests.artifact_targets import artifact_target as _target
 
 import inspect
+from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
 import molt.cli as cli
 from molt.cli import build_pipeline
 from molt.cli.backend_ir import _PreparedBackendIR
-from molt.cli.models import _EMPTY_EXTERNAL_PACKAGE_NATIVE_ARTIFACT_PLAN
+from molt.cli.models import (
+    _EMPTY_EXTERNAL_PACKAGE_NATIVE_ARTIFACT_PLAN,
+    PinnedCPlan,
+    _ExternalPackageNativeArtifactPlan,
+)
 from molt.cli.module_registry import build_module_registry
 from molt.target_python import _SUPPORTED_TARGET_PYTHON_BY_SHORT
 
@@ -34,6 +40,8 @@ def _capture_pipeline(
     layout_changes=None,
     backend="cranelift",
     factgraph=None,
+    plan: _ExternalPackageNativeArtifactPlan = _EMPTY_EXTERNAL_PACKAGE_NATIVE_ARTIFACT_PLAN,
+    held_choices: list[bool] | None = None,
 ):
     from dataclasses import replace
     from types import SimpleNamespace
@@ -67,9 +75,12 @@ def _capture_pipeline(
 
     def materialize(
         _frontend: object, **kwargs: object
-    ) -> tuple[_PreparedBackendIR, None]:
+    ) -> tuple[_PreparedBackendIR | None, int | None]:
         calls.append("frontend")
         assert kwargs["entry_module"] == "app"
+        if held_choices is not None:
+            held_choices.append(kwargs["defer_link_policy"])
+            return None, 2
         return prepared, None
 
     monkeypatch.setattr(
@@ -100,8 +111,13 @@ def _capture_pipeline(
         prepared_frontend_pipeline_bundle=SimpleNamespace(
             output_layout=layout,
             prepared_frontend_run_ticket=None,
-            native_artifact_plan=_EMPTY_EXTERNAL_PACKAGE_NATIVE_ARTIFACT_PLAN,
-            syntax_facts=None,
+            native_artifact_plan=plan,
+            module_source_catalog=SimpleNamespace(body_sources={}),
+            syntax_facts=(
+                None
+                if held_choices is None
+                else SimpleNamespace(uses_resident_daemon=lambda: True)
+            ),
             build_diagnostics_payload=None,
         ),
         profile="dev",
@@ -118,6 +134,32 @@ def _capture_pipeline(
         fact_graph_request=factgraph,
     )
     return result, calls
+
+
+@pytest.mark.parametrize(
+    "plan,held",
+    [
+        (
+            _ExternalPackageNativeArtifactPlan(
+                pinned_c=PinnedCPlan("3.12.16", "0" * 64, ("_sre",))
+            ),
+            True,
+        ),
+        (_ExternalPackageNativeArtifactPlan(artifacts=(cast(Any, object()),)), False),
+    ],
+    ids=["pinned-c", "external-artifact"],
+)
+def test_only_an_external_artifact_leaves_the_held_compile(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    plan: _ExternalPackageNativeArtifactPlan,
+    held: bool,
+) -> None:
+    choices: list[bool] = []
+    result, calls = _capture_pipeline(
+        monkeypatch, tmp_path, capture=False, plan=plan, held_choices=choices
+    )
+    assert (result, calls, choices) == (2, ["frontend"], [held])
 
 
 @pytest.mark.parametrize("capture", [False, True])

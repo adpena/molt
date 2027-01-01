@@ -10565,7 +10565,6 @@ boundary_entries = [
   "__molt_path_bytes_like_slice",
   "__molt_path_object_type_id",
   "__molt_path_string_obj_to_owned",
-  "__molt_path_to_f64",
   "__molt_path_to_i64",
   "__molt_regex_bytes_view",
   "__molt_regex_object_type_id",

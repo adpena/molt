@@ -1,24 +1,28 @@
-use molt_backend::SimpleIR;
+use molt_backend::BackendIrDocument;
 use molt_ir::backend_environment::BackendEnv;
 use std::io;
 use std::path::Path;
 
+use super::super::cli_args::NativeTargetOptions;
 use super::super::native_batch::compile_native_application_artifact_to_path;
 use super::super::shared_stdlib_cache::{
     NativeStdlibCachePrepare, prepare_native_application_artifact,
 };
 
 pub(super) fn emit_native_target(
-    mut ir: SimpleIR,
+    document: BackendIrDocument,
     callables: Option<molt_backend::passes::AppCallableManifest>,
-    module_registry: Option<molt_backend::ModuleRegistryIR>,
-    code_slots: molt_ir::code_slots::CodeSlotBindings,
     output_file: &str,
-    target_triple: Option<&str>,
-    native_output_kind: super::super::NativeArtifactKind,
+    target: NativeTargetOptions,
     final_program: molt_ir::tir::final_program::FinalOutput,
     resources: &super::super::BackendResources,
 ) -> io::Result<crate::backend_process::origin::EmittedArtifact> {
+    let BackendIrDocument {
+        mut ir,
+        module_registry,
+        code_slots,
+        ..
+    } = document;
     let environment = &resources.environment;
     let stdlib_archive_path = super::super::shared_stdlib_archive_path_from_env(environment)?;
     let expected_stdlib_cache_key = environment.var(BackendEnv::MOLT_STDLIB_CACHE_KEY).ok();
@@ -35,8 +39,8 @@ pub(super) fn emit_native_target(
         NativeStdlibCachePrepare {
             environment,
             resources,
-            native_output_kind,
-            target_triple,
+            native_output_kind: target.output_kind,
+            target_triple: target.target_triple.as_deref(),
             stdlib_archive_path: stdlib_archive_path.as_deref(),
             expected_cache_key: expected_stdlib_cache_key.as_deref(),
             expected_cache_manifest: expected_stdlib_cache_manifest.as_deref(),

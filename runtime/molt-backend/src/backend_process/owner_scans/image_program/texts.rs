@@ -3,7 +3,8 @@
 //!
 //! A text with no row is a refusal when the call runs, never a wrong result.
 //! The report names the cause at build time.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
+use std::collections::btree_map::{BTreeMap, Entry};
 
 use molt_backend::source_bodies::{
     TextBody, TextInput, TextRow, emit_text_table, lower_text, reserve_code_symbols,
@@ -38,7 +39,7 @@ pub(super) enum Cause {
     /// The text holds a surrogate, so it has no UTF-8 form.
     Encoding,
     /// CPython's compiler refuses the text too.
-    Source(wire::SyntaxRefusal),
+    Source(Box<wire::SyntaxRefusal>),
     /// The text imports a name that this image may not answer as the file
     /// system does. The solve does not read texts.
     Import(String),
@@ -178,7 +179,7 @@ pub(super) fn install(
             .collect();
         for text in &site.texts {
             let key = (site.mode, text);
-            if !compiled.contains_key(&key) {
+            if let Entry::Vacant(entry) = compiled.entry(key) {
                 let body = isolated(unit.name, || {
                     Ok::<_, Refusal>(lower(site.mode, text, target, &lowered.rows))
                 })?;
@@ -187,7 +188,7 @@ pub(super) fn install(
                     bodies.push(body);
                     bodies.len() - 1
                 });
-                compiled.insert(key, body);
+                entry.insert(body);
             }
             match &compiled[&key] {
                 Ok(body) => rows.push(TextRow {
@@ -232,7 +233,8 @@ fn lower(
     let source = ProgramSyntax::admit_text(text, mode, target)
         .and_then(|syntax| bind_image_source(syntax, &[]))
         .map_err(|refusal| {
-            Cause::Source(syntax_refusal(&refusal).expect("a text names no support root"))
+            let refusal = syntax_refusal(&refusal).expect("a text names no support root");
+            Cause::Source(Box::new(refusal))
         })?;
     if let Some(name) = unanswered_import(&source, rows) {
         return Err(Cause::Import(name));

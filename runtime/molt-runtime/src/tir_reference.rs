@@ -3540,7 +3540,7 @@ fn guest_output_survives_optimization() -> Result<(), String> {
     use std::os::unix::fs::{FileExt, MetadataExt};
 
     enum Judged<'a> {
-        Source(molt_ir::BackendIrDocument),
+        Source(Box<molt_ir::BackendIrDocument>),
         Final(FinalBodies<'a>),
     }
 
@@ -3738,7 +3738,7 @@ fn guest_output_survives_optimization() -> Result<(), String> {
                         );
                         *function = input.into_owned();
                     }
-                    Judged::Source(document)
+                    Judged::Source(Box::new(document))
                 }
                 ReplaySubject::Final { path, digest } => {
                     opened = open_final(&path, &sha256(&digest)?)?;
@@ -3924,7 +3924,7 @@ fn guest_output_survives_optimization() -> Result<(), String> {
                 outcome
             };
             match program {
-                Judged::Source(document) => replay_document(document, &target, begin, compare),
+                Judged::Source(document) => replay_document(*document, &target, begin, compare),
                 Judged::Final(bodies) => {
                     let program = bodies.program();
                     let layout: Vec<_> = (program.module_registry.iter())

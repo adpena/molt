@@ -90,14 +90,13 @@ fn filters_mutated(py: &PyToken<'_>) {
 
 fn acquire_state_lock(py: &PyToken<'_>) {
     let lock = &warnings_state(py).lock;
-    if lock.try_acquire() {
-        return;
-    }
-    // One thread runs on wasm, so there the first attempt always succeeds.
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _release = GilReleaseGuard::suspend();
-        lock.acquire(None);
+    if !lock.try_acquire() {
+        // One thread runs on wasm, so there the first attempt always succeeds.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _release = GilReleaseGuard::suspend();
+            lock.acquire(None);
+        }
     }
 }
 

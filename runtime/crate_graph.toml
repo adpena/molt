@@ -223,7 +223,7 @@ role = "object-model vocabulary (deps molt-codegen-abi); root of the runtime sta
 name = "molt-text-storage"
 runtime_layer = "outside"
 layer = 0
-role = "dependency-free operations on canonical text storage consumed by the object model and codecs"
+role = "dependency-free operations on canonical text storage consumed by the object model"
 
 [[crate]]
 name = "molt-python-codec"
