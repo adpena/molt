@@ -1,0 +1,236 @@
+"""Every form of an exit that a `finally` suite can hold.
+
+CPython 3.14 and later warn about an exit that leaves the suite, and only
+about that one. The file beside this one is what CPython 3.15.2 prints:
+
+    python3.15 -I -S -c "n = 'finally_exits.source'; compile(open(n).read(), n, 'exec')"
+
+3.14.10 prints the same, and 3.12.16 and 3.13.18 print nothing.
+"""
+
+
+def leaves(items):
+    try:
+        pass
+    finally:
+        return 1
+
+
+while False:
+    try:
+        pass
+    finally:
+        break
+
+for item in ():
+    try:
+        pass
+    finally:
+        continue
+
+for item in ():
+    try:
+        pass
+    finally:
+        if item:
+            break
+        elif not item:
+            continue
+        else:
+            pass
+
+
+def in_a_statement_of_the_suite(item, manager):
+    while item:
+        try:
+            pass
+        finally:
+            with manager:
+                break
+            match item:
+                case 1:
+                    continue
+                case _:
+                    return
+
+
+# A loop in the suite takes its own `break` and `continue`, and hides a
+# `return` of its body too.
+try:
+    pass
+finally:
+    for item in ():
+        break
+    while False:
+        continue
+
+
+def in_a_loop_of_the_suite(items):
+    try:
+        pass
+    finally:
+        for item in items:
+            return 1
+        while items:
+            if items:
+                return 2
+
+
+# The `else` of that loop is not in the loop.
+def in_the_else_of_a_loop(items):
+    for outer in items:
+        try:
+            pass
+        finally:
+            for item in items:
+                break
+            else:
+                break
+            while items:
+                continue
+            else:
+                continue
+            for item in items:
+                pass
+            else:
+                return 1
+
+
+# A new function starts outside of the suite.
+try:
+    pass
+finally:
+
+    def nested():
+        return 1
+
+    async def nested_task():
+        return 1
+
+    class Nested:
+        def method(self):
+            return 2
+
+        for item in ():
+            break
+
+    nested_value = lambda: 3
+
+
+# A new function has its own suites.
+try:
+    pass
+finally:
+
+    def with_a_suite():
+        try:
+            pass
+        finally:
+            return 1
+
+
+def two_on_one_line():
+    try:
+        pass
+    finally:
+        return 1; return 2
+
+
+def after_an_exception_group():
+    try:
+        pass
+    except* ValueError:
+        pass
+    finally:
+        return 1
+
+
+def in_dead_code():
+    if False:
+        try:
+            pass
+        finally:
+            return 1
+
+
+def in_the_other_suites(items):
+    for item in items:
+        try:
+            break
+        except ValueError:
+            continue
+        else:
+            return 1
+        finally:
+            pass
+
+
+def nested_suites(items):
+    for item in items:
+        try:
+            pass
+        finally:
+            try:
+                return 1
+            except ValueError:
+                continue
+            else:
+                break
+            finally:
+                return 2
+
+
+async def in_a_task(items, manager):
+    try:
+        pass
+    finally:
+        return 1
+    async for item in items:
+        try:
+            pass
+        finally:
+            break
+    async for item in items:
+        try:
+            pass
+        finally:
+            async with manager:
+                continue
+    try:
+        pass
+    finally:
+        async for item in items:
+            break
+        else:
+            return 2
+
+
+async def in_an_async_generator(items):
+    async for item in items:
+        try:
+            yield item
+        finally:
+            return
+
+
+def in_a_generator(items):
+    for item in items:
+        try:
+            yield item
+        finally:
+            return item
+
+
+def in_a_type_scope[T](item: T) -> T:
+    try:
+        pass
+    finally:
+        return item
+
+
+class Owner:
+    for item in ():
+        try:
+            pass
+        finally:
+            break
