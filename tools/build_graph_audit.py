@@ -38,7 +38,8 @@ Modes (mirrors tools/structural_audit.py / tools/gen_op_kinds.py CI convention):
   build_graph_audit.py                  human-readable board (stdout)
   build_graph_audit.py --json           machine-readable graph + metrics (stdout)
   build_graph_audit.py --write-board    regenerate docs/design/foundation/BUILD_GRAPH_BOARD.md
-  build_graph_audit.py --check          exit 1 if a back-edge appears or any blast radius widened
+  build_graph_audit.py --check          exit 1 if a back-edge appears, any blast radius widened
+                                        or the board is stale
   build_graph_audit.py --update-baseline  re-pin tools/build_graph_baseline.json
 
 Runs as an `always` landing gate and the `repository.build-graph` proof-plan
@@ -748,6 +749,12 @@ def main(argv: list[str] | None = None) -> int:
                 "add an allowed_same_layer_edge) and re-pin with --update-baseline.",
                 file=sys.stderr,
             )
+            return 1
+        board = root / BOARD_PATH_REL
+        if not board.is_file() or board.read_text(encoding="utf-8") != (
+            format_board(report) + "\n"
+        ):
+            print(f"{BOARD_PATH_REL} is stale; run --write-board", file=sys.stderr)
             return 1
         print(
             f"build-graph ratchet OK ({len(report.measured.crates)} crates; "

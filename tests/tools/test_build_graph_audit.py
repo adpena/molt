@@ -458,7 +458,8 @@ def test_incomplete_or_unknown_resolve_graph_fails_closed(mutation):
 
 
 @pytest.mark.parametrize(
-    "case, expected_rc", [("clean", 0), ("recoupled", 1), ("missing-baseline", 2)]
+    "case, expected_rc",
+    [("clean", 0), ("recoupled", 1), ("missing-baseline", 2), ("stale-board", 1)],
 )
 def test_json_presentation_preserves_check_verdict(
     tmp_path, monkeypatch, capsys, case, expected_rc
@@ -492,6 +493,9 @@ def test_json_presentation_preserves_check_verdict(
             ),
             encoding="utf-8",
         )
+    if case == "clean":
+        assert bga.main(["--root", str(tmp_path), "--write-board"]) == 0
+        capsys.readouterr()
     assert bga.main(["--root", str(tmp_path), "--check", "--json"]) == expected_rc
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
@@ -508,6 +512,8 @@ def test_json_presentation_preserves_check_verdict(
         assert "ir (L0) -> backend (L4)" in captured.err
     elif case == "missing-baseline":
         assert "no baseline" in captured.err
+    elif case == "stale-board":
+        assert "BUILD_GRAPH_BOARD.md is stale" in captured.err
     else:
         assert payload["back_edges"] == []
         assert "build-graph ratchet OK" in captured.err
