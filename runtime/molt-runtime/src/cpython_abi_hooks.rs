@@ -4884,6 +4884,28 @@ pub(crate) unsafe fn is_cext_callable(function: *mut u8) -> bool {
         .is(fn_key!(molt_cpython_abi_cext_call_trampoline_admitted))
 }
 
+/// `m_self` and `ml_meth` of a published C function, and `None` for every other
+/// function object.
+pub(crate) unsafe fn cext_identity(
+    function: *mut u8,
+) -> Option<crate::builtins::functions::native_callable::NativeCallableIdentity> {
+    unsafe {
+        if !is_cext_callable(function) {
+            return None;
+        }
+        let context =
+            CExtCallableContext::from_bits(crate::function_execution_closure_bits(function))?;
+        let id = usize::try_from(MoltObject::from_bits(context.registry_id).as_int()?).ok()?;
+        let entry = with_cext_callable_registry(|records| records.get(id).copied())?;
+        Some(
+            crate::builtins::functions::native_callable::NativeCallableIdentity {
+                receiver: (!entry.self_is_null).then_some(context.receiver),
+                function: entry.meth_target as u64,
+            },
+        )
+    }
+}
+
 /// The caller chooses its real carrier. The owner variant can retain dictionary
 /// identity until the resolved C convention decides whether it needs a vector.
 pub(crate) enum CExtCallArguments<'a, 'b, 'py> {

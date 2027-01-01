@@ -966,6 +966,26 @@ pub(crate) fn identity_hash(bits: u64) -> i64 {
     hash_pointer(obj_from_bits(bits).as_ptr().map_or(bits, |ptr| ptr as u64))
 }
 
+/// CPython's `meth_hash` and `wrapper_hash`. An unhashable receiver is fine: it
+/// hashes by identity.
+pub(crate) fn hash_native_callable(py: &PyToken<'_>, bits: u64) -> Option<i64> {
+    use crate::builtins::functions::native_callable::NativeCallableIdentity;
+    let (_, identity) = NativeCallableIdentity::of(py, bits)?;
+    Some(fix_hash(
+        identity.receiver.map_or(0, identity_hash) ^ hash_pointer(identity.function),
+    ))
+}
+
+pub(crate) extern "C" fn native_callable_hash(context: u64, bits: u64) -> u64 {
+    let py = unsafe { PyToken::from_attached_context(context) };
+    crate::with_attached_entry_nopanic!(py, py, {
+        hash_native_callable(py, bits).map_or_else(
+            || MoltObject::none().bits(),
+            |hash| int_bits_from_i64(py, hash),
+        )
+    })
+}
+
 pub(crate) fn molt_method_hash_attached_body(_py: &crate::PyToken<'_>, bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
         let Some(ptr) = crate::builtins::types::method_ptr_from_bits(py, bits) else {
@@ -1047,6 +1067,9 @@ pub(crate) fn hash_bits_signed(_py: &PyToken<'_>, bits: u64) -> i64 {
                 return hash_pointer(ptr as u64);
             }
             if let Some(hash) = hash_type_expression(_py, ptr) {
+                return hash;
+            }
+            if let Some(hash) = hash_native_callable(_py, bits) {
                 return hash;
             }
             if type_id == TYPE_ID_SLICE {

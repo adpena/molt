@@ -6,6 +6,7 @@
 use super::*;
 use crate::BuiltinExc;
 use crate::TypeNameForm;
+use crate::builtins::functions::native_callable::{NativeCallableIdentity, NativeCallableKind};
 use crate::builtins::numbers::{compare_bigint_float, int_subclass_value_bits_raw};
 use crate::builtins::type_names::{class_type_name, object_type_name};
 use crate::object::ops::as_float_extended;
@@ -50,6 +51,8 @@ comparison_families! {
     Union => union_type;
     DictKeys => dict_keys;
     DictItems => dict_items;
+    BuiltinFunction => builtin_function_or_method;
+    MethodWrapper => method_wrapper;
 }
 
 fn physical_type(value: MoltObject) -> Option<u32> {
@@ -80,7 +83,7 @@ fn float_value(value: MoltObject) -> Option<f64> {
 }
 
 impl BuiltinComparison {
-    fn accepts(self, value: MoltObject) -> bool {
+    fn accepts(self, py: &PyToken<'_>, value: MoltObject) -> bool {
         match self {
             Self::Int => integer_payload(value).is_some(),
             Self::Float => float_value(value).is_some(),
@@ -99,6 +102,9 @@ impl BuiltinComparison {
             Self::Union => physical_type(value) == Some(TYPE_ID_UNION),
             Self::DictKeys => physical_type(value) == Some(TYPE_ID_DICT_KEYS_VIEW),
             Self::DictItems => physical_type(value) == Some(TYPE_ID_DICT_ITEMS_VIEW),
+            Self::BuiltinFunction | Self::MethodWrapper => {
+                native_callable(py, value).is_some_and(|(family, _)| family == self)
+            }
         }
     }
 
@@ -118,7 +124,7 @@ impl BuiltinComparison {
         op: RichCompareOp,
     ) -> CompareValueOutcome {
         let left = obj_from_bits(left);
-        if !self.accepts(left) {
+        if !self.accepts(py, left) {
             raise_exception::<()>(
                 py,
                 BuiltinExc::TypeError,
@@ -135,7 +141,9 @@ impl BuiltinComparison {
     }
 
     pub(crate) fn invoke_contains(self, py: &PyToken<'_>, view: u64, item: u64) -> u64 {
-        if !matches!(self, Self::DictKeys | Self::DictItems) || !self.accepts(obj_from_bits(view)) {
+        if !matches!(self, Self::DictKeys | Self::DictItems)
+            || !self.accepts(py, obj_from_bits(view))
+        {
             return raise_exception(
                 py,
                 BuiltinExc::TypeError,
@@ -160,7 +168,7 @@ impl BuiltinComparison {
         right: MoltObject,
         op: RichCompareOp,
     ) -> CompareValueOutcome {
-        if !self.accepts(left) {
+        if !self.accepts(py, left) {
             return CompareValueOutcome::NotComparable;
         }
         let _left = Pin::borrow(py, left.bits());
@@ -176,6 +184,14 @@ impl BuiltinComparison {
             Self::GenericAlias => immutable::generic_alias(py, left, right, op),
             Self::Union => crate::builtins::types::union_type::compare(py, left, right, op),
             Self::MemoryView => memoryview::compare(py, left, right, op),
+            Self::BuiltinFunction | Self::MethodWrapper => {
+                let (left, right) = (native_callable(py, left), native_callable(py, right));
+                let same_family = left.map(|(family, _)| family) == right.map(|(family, _)| family);
+                if !op.is_equality() || !same_family {
+                    return CompareValueOutcome::NotComparable;
+                }
+                equality(Ok(left == right), op)
+            }
         }
     }
 }
@@ -184,7 +200,7 @@ pub(crate) fn family_for_owner(py: &PyToken<'_>, owner: u64) -> Option<BuiltinCo
     BuiltinComparison::from_owner(py, owner)
 }
 
-pub(crate) fn family_for_value(_py: &PyToken<'_>, value: MoltObject) -> Option<BuiltinComparison> {
+pub(crate) fn family_for_value(py: &PyToken<'_>, value: MoltObject) -> Option<BuiltinComparison> {
     use BuiltinComparison::*;
     if integer_payload(value).is_some() {
         return Some(Int);
@@ -196,7 +212,7 @@ pub(crate) fn family_for_value(_py: &PyToken<'_>, value: MoltObject) -> Option<B
         TYPE_ID_COMPLEX => Some(Complex),
         TYPE_ID_DICT => Some(Dict),
         TYPE_ID_FROZENDICT => Some(Frozendict),
-        TYPE_ID_OBJECT if Dict.accepts(value) => Some(Dict),
+        TYPE_ID_OBJECT if Dict.accepts(py, value) => Some(Dict),
         TYPE_ID_SET => Some(Set),
         TYPE_ID_FROZENSET => Some(Frozenset),
         TYPE_ID_RANGE => Some(Range),
@@ -206,8 +222,25 @@ pub(crate) fn family_for_value(_py: &PyToken<'_>, value: MoltObject) -> Option<B
         TYPE_ID_UNION => Some(Union),
         TYPE_ID_DICT_KEYS_VIEW => Some(DictKeys),
         TYPE_ID_DICT_ITEMS_VIEW => Some(DictItems),
+        TYPE_ID_FUNCTION | TYPE_ID_BOUND_METHOD => {
+            native_callable(py, value).map(|(family, _)| family)
+        }
         _ => None,
     }
+}
+
+/// `builtin_method` inherits both slots of `builtin_function_or_method`.
+fn native_callable(
+    py: &PyToken<'_>,
+    value: MoltObject,
+) -> Option<(BuiltinComparison, NativeCallableIdentity)> {
+    let (kind, identity) = NativeCallableIdentity::of(py, value.bits())?;
+    let family = if kind == NativeCallableKind::MethodWrapper {
+        BuiltinComparison::MethodWrapper
+    } else {
+        BuiltinComparison::BuiltinFunction
+    };
+    Some((family, identity))
 }
 
 fn boolean(value: bool) -> CompareValueOutcome {
