@@ -127,8 +127,10 @@ PROOF_PLAN = Path("tools/proof_plan.toml")
 PYTHON_VERSION_FILE = ".python-version"
 # The farm hosts, each with the Cargo tools that the owner approved for it.
 FARM_INVENTORY = "tools/cross_hosts.toml"
-# Every single file that `collect_pins` reads, so a tree that holds these has
-# all of its inputs. Actions and npm projects are found by their own search.
+# The single files that `collect_pins` reads. It also searches .github for
+# Actions, and the verified-subset policy must find each differential suite
+# directory that it names. Nothing here stops a read of another file: a tree
+# with only these inputs, as the update tests build, fails at such a read.
 PIN_AUTHORITIES = (
     "config/tool_releases.toml",
     "config/llvm_toolchain_releases.toml",
