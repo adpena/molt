@@ -493,9 +493,15 @@ def test_json_presentation_preserves_check_verdict(
             ),
             encoding="utf-8",
         )
-    if case == "clean":
+    if case in ("clean", "stale-board"):
         assert bga.main(["--root", str(tmp_path), "--write-board"]) == 0
         capsys.readouterr()
+    if case == "stale-board":
+        # The ratchet passes here, so only the comparison of the text can refuse.
+        board = tmp_path / bga.BOARD_PATH_REL
+        report.blast_radius["ir"] += 1
+        board.write_text(bga.format_board(report) + "\n", encoding="utf-8")
+        report.blast_radius["ir"] -= 1
     assert bga.main(["--root", str(tmp_path), "--check", "--json"]) == expected_rc
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
