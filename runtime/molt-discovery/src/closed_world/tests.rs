@@ -576,7 +576,46 @@ fn ssa_atoms(ssa: &Ssa, value: ValueId, out: &mut BTreeSet<Atom>, seen: &mut BTr
 
 type State = HashMap<Var, BTreeSet<Atom>>;
 
-/// Reaching definitions by iterative dataflow: the independent oracle.
+/// Carry `state` through the events of `block` and record what each read sees.
+/// Did an effect run, which can raise after it changed a variable?
+fn run_block(
+    cfg: &Cfg,
+    block: BlockId,
+    state: &mut State,
+    reads: &mut HashMap<EventRef, BTreeSet<Atom>>,
+) -> bool {
+    let mut raising_effect = false;
+    for (index, event) in cfg.blocks[block.index()].events.iter().enumerate() {
+        let at = EventRef {
+            block,
+            index: index as u32,
+        };
+        match event {
+            Event::Read { var, .. } => {
+                reads.insert(at, state[var].clone());
+            }
+            Event::Write { var, .. } => {
+                state.insert(*var, BTreeSet::from([Atom::Write(at)]));
+            }
+            Event::Delete { var, .. } => {
+                state.insert(*var, BTreeSet::from([Atom::Delete(at)]));
+            }
+            Event::Effect { .. } => {
+                raising_effect = true;
+                for (var, atoms) in state.iter_mut() {
+                    if var.is_memory() {
+                        atoms.insert(Atom::Clobbered);
+                    }
+                }
+            }
+            Event::Define { .. } => {}
+        }
+    }
+    raising_effect
+}
+
+/// Reaching definitions by iterative dataflow: the independent oracle. A block
+/// that no path enters starts with no definition and gives none to another.
 fn reaching(cfg: &Cfg) -> HashMap<EventRef, BTreeSet<Atom>> {
     let mut vars: std::collections::HashSet<Var> = std::collections::HashSet::new();
     for block in &cfg.blocks {
@@ -601,33 +640,7 @@ fn reaching(cfg: &Cfg) -> HashMap<EventRef, BTreeSet<Atom>> {
             continue;
         };
         let mut state = start.clone();
-        let mut raising_effect = false;
-        for (index, event) in cfg.blocks[block.index()].events.iter().enumerate() {
-            let at = EventRef {
-                block,
-                index: index as u32,
-            };
-            match event {
-                Event::Read { var, .. } => {
-                    reads.insert(at, state[var].clone());
-                }
-                Event::Write { var, .. } => {
-                    state.insert(*var, BTreeSet::from([Atom::Write(at)]));
-                }
-                Event::Delete { var, .. } => {
-                    state.insert(*var, BTreeSet::from([Atom::Delete(at)]));
-                }
-                Event::Effect { .. } => {
-                    raising_effect = true;
-                    for (var, atoms) in state.iter_mut() {
-                        if var.is_memory() {
-                            atoms.insert(Atom::Clobbered);
-                        }
-                    }
-                }
-                Event::Define { .. } => {}
-            }
-        }
+        let raising_effect = run_block(cfg, block, &mut state, &mut reads);
         let mut flow = |target: BlockId, incoming: &State, work: &mut Vec<BlockId>| {
             let slot = &mut entry_states[target.index()];
             let changed = match slot {
@@ -659,6 +672,12 @@ fn reaching(cfg: &Cfg) -> HashMap<EventRef, BTreeSet<Atom>> {
                 if raising_effect { &state } else { &start },
                 &mut work,
             );
+        }
+    }
+    for (index, start) in entry_states.iter().enumerate() {
+        if start.is_none() {
+            let mut state = vars.iter().map(|var| (*var, BTreeSet::new())).collect();
+            run_block(cfg, BlockId(index as u32), &mut state, &mut reads);
         }
     }
     reads
@@ -739,10 +758,9 @@ fn assert_ssa_matches_dataflow(source: &str, minor: u8, label: &str) -> usize {
         for (at, value) in &form.reads {
             let mut atoms = BTreeSet::new();
             ssa_atoms(&form, *value, &mut atoms, &mut BTreeSet::new());
-            let expected = oracle.get(at).cloned().unwrap_or_default();
             assert_eq!(
                 atoms,
-                expected,
+                oracle[at],
                 "{label}: scope {index}, read {at:?} ({:?})",
                 graph.blocks[at.block.index()].events[at.index as usize]
             );
@@ -1183,26 +1201,39 @@ fn ssa_agrees_with_reaching_definitions_on_the_python_tree() {
     }
     let check = |paths: &[PathBuf]| {
         let target = TargetMinor::from_minor(12).expect("3.12");
-        let (mut files, mut reads) = (0, 0);
+        let (mut files, mut reads, mut failed) = (0, 0, Vec::new());
         for path in paths {
             let source = std::fs::read_to_string(path).expect("a source");
             // Some programs need the syntax of a later version.
-            if parse_module(&source, target).is_ok() {
-                reads += assert_ssa_matches_dataflow(&source, 12, &path.display().to_string());
-                files += 1;
+            if parse_module(&source, target).is_err() {
+                continue;
+            }
+            files += 1;
+            let label = path.display().to_string();
+            // One run names each file that fails.
+            let run = || assert_ssa_matches_dataflow(&source, 12, &label);
+            match std::panic::catch_unwind(run) {
+                Ok(checked) => reads += checked,
+                Err(_) => failed.push(label),
             }
         }
-        (files, reads)
+        (files, reads, failed)
     };
     let workers = std::thread::available_parallelism().map_or(1, usize::from);
-    let (files, reads) = std::thread::scope(|scope| {
+    let (files, reads, failed) = std::thread::scope(|scope| {
         let parts = paths.chunks(paths.len().div_ceil(workers).max(1));
         let runs: Vec<_> = parts.map(|part| scope.spawn(|| check(part))).collect();
-        runs.into_iter().fold((0, 0), |sum, run| {
-            let part = run.join().expect("each read agrees");
-            (sum.0 + part.0, sum.1 + part.1)
+        runs.into_iter().fold((0, 0, Vec::new()), |mut sum, run| {
+            let part = run.join().expect("the sources open");
+            sum.2.extend(part.2);
+            (sum.0 + part.0, sum.1 + part.1, sum.2)
         })
     });
+    assert!(
+        failed.is_empty(),
+        "{} files fail: {failed:#?}",
+        failed.len()
+    );
     assert!(files > 1_000, "the corpus holds the programs ({files})");
     assert!(reads > 100_000, "the corpus exercises many reads ({reads})");
 }
