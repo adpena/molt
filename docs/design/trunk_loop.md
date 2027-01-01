@@ -123,8 +123,11 @@ The owner approved Miri on 2027-01-01 for molt-linux alone. The host's
 `config/rust_nightly_toolchain.txt` holds the one nightly. Run
 `molt setup --install-miri molt-linux` while the guest is idle. Setup holds the
 worker locks, has rustup install that nightly with `miri` and `rust-src`, and
-runs `cargo miri setup` in the checkout. Use `molt doctor --miri molt-linux` to
-verify both components without installing anything.
+runs `cargo miri setup` in the checkout. rustup does not update itself
+(`--no-self-update`), and setup refuses a changed rustup version or default.
+When the pin moves, setup first removes each other dated nightly, so the host
+holds one. Use `molt doctor --miri molt-linux` to verify the components, the
+rustup version and the default without installing anything.
 
 On POSIX hosts, a prerequisite that is still missing is named with its own fix,
 and provision exits 2. It never prints a blanket list that asks for an install
