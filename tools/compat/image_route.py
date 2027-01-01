@@ -78,6 +78,31 @@ class ImageEnd(StrEnum):
     SKIPPED = "skipped"
     NOT_RUN = "not_run"
 
+    @property
+    def status(self) -> str:
+        """The status of the program. Nothing else decides it on this route."""
+        match self:
+            case ImageEnd.EQUAL | ImageEnd.SOURCE_REJECTED | ImageEnd.EXPECTED_FAILURE:
+                return "pass"
+            case (
+                ImageEnd.UNEXPECTED_PASS
+                | ImageEnd.DIFFERENT
+                | ImageEnd.GUEST_CRASH
+                | ImageEnd.GUEST_TIMEOUT
+                | ImageEnd.BUILD_TIMEOUT
+                | ImageEnd.ITEM_TIMEOUT
+            ):
+                return "fail"
+            case ImageEnd.MEMORY:
+                return "oom"
+            case ImageEnd.SKIPPED:
+                return "skip"
+            case ImageEnd.NOT_RUN:
+                return "not_run"
+            case _:
+                # No verdict on the program, so the run is red.
+                return "uncalibrated"
+
 
 class Built(msgspec.Struct, tag="built", tag_field="status", frozen=True):
     image: Report
@@ -144,9 +169,17 @@ class ImageObservation:
     def compared(
         self, *, equal: bool, source_rejected: bool, crashed: bool
     ) -> ImageObservation:
-        """The observation after the comparison with CPython."""
+        """The observation after the comparison with CPython, which rejected the
+        source (``source_rejected``) or ran it."""
         if equal:
             end = ImageEnd.SOURCE_REJECTED if source_rejected else ImageEnd.EQUAL
+        elif (
+            source_rejected
+            and isinstance(self.build, Refused)
+            and _rejection(self.build) is not None
+        ):
+            # Both reject the source, and the errors differ.
+            end = ImageEnd.DIFFERENT
         elif self.end is ImageEnd.NOT_COMPARED:
             end = ImageEnd.GUEST_CRASH if crashed else ImageEnd.DIFFERENT
         else:

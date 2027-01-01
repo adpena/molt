@@ -196,10 +196,11 @@ arguments. The sample always keeps a program that the list names on its own.
 
 Each selected program has one typed `image` row in `item_results`. Its `end` is
 one member of `ImageEnd` (`tools/compat/image_route.py`): for example `equal`,
-`different`, `refused`, `build_timeout` or `not_run`. `image.ends` of the summary
+`different`, `refused`, `build_timeout` or `not_run`. The end alone decides the
+status of the program (`ImageEnd.status`). `image.ends` of the summary
 counts them, and the counts add up to the selected programs. A source that
-CPython and Molt reject alike ends as `source_rejected` and counts as no
-refusal. `image.refusals` has, for each refusal kind, the `refused` programs that
+CPython and Molt reject alike ends as `source_rejected`. With two different
+errors it ends as `different`. Neither counts as a refusal. `image.refusals` has, for each refusal kind, the `refused` programs that
 it stops (`programs`) and those that nothing else stops (`only`).
 `image.failures` has the `failed` programs for each stage that the compiler
 names. `reached` of the row names the last stage that the program entered:

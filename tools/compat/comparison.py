@@ -48,6 +48,7 @@ __all__ = [
     "Verdict",
     "canonicalize_stdout",
     "normalize_relaxed",
+    "error_line",
     "extract_exception_signature",
     "stderr_matches",
     "stdout_matches",
@@ -178,6 +179,30 @@ def extract_exception_signature(stderr: str) -> tuple[str, str] | None:
         message = match.group("message") or ""
         return etype, message
     return None
+
+
+_TRACEBACK_HEADERS = (
+    "Traceback (most recent call last):",
+    "  + Exception Group Traceback (most recent call last):",
+)
+
+
+def error_line(stderr: str, *, root: str) -> str | None:
+    """The line that names why a program failed, or None for an empty stderr.
+
+    It is the exception line (type and message) of the last traceback. A program
+    that printed no traceback gives its last line. A path under ``root`` loses
+    that prefix, because two checkouts must give one text."""
+    lines = [line.rstrip() for line in stderr.splitlines()]
+    starts = [at for at, line in enumerate(lines) if line in _TRACEBACK_HEADERS]
+    found = None
+    if starts:
+        # The frames are indented, in a group below its margin too.
+        frames = (line.removeprefix("  | ") for line in lines[starts[-1] + 1 :])
+        found = next((line for line in frames if line and line[0] != " "), None)
+    if found is None:
+        found = next((line for line in reversed(lines) if line.strip()), None)
+    return None if found is None else found.replace(root.rstrip("/") + "/", "")
 
 
 def stderr_matches(cpython_stderr: str, molt_stderr: str, mode: str) -> bool:

@@ -4173,6 +4173,12 @@ def _exit_signal(result: compat_backends.BackendResult) -> dict[str, object] | N
     return memory_guard.exit_signal_payload(returncode)
 
 
+def _error_line(outcome: compat_backends.BackendResult) -> str | None:
+    return compat_comparison.error_line(
+        outcome.child_stderr or "", root=str(_repo_root())
+    )
+
+
 def _record_backend_result(
     record: dict[str, object],
     file_path: str,
@@ -4208,6 +4214,7 @@ def _record_backend_result(
             **dict(outcome.build_identity or ()),
         }
         stdout, stderr = outcome.stdout or "", outcome.child_stderr or ""
+        facts["error_line"] = _error_line(outcome)
     else:
         facts = {
             "returncode": None,
@@ -4220,6 +4227,7 @@ def _record_backend_result(
             "rss_limit_exceeded": False,
             "guard_signal": None,
             "detail": outcome.reason,
+            "error_line": None,
         }
         stdout, stderr = "", outcome.reason
     row: dict[str, object] = {
@@ -4673,13 +4681,13 @@ def diff_test(
             image = record.get("image")
             judge = None if outcome.tir is None else outcome.tir.outcome
             # A guest whose judge gave no answer stays ``not_compared``.
+            unjudged = judged and judge in (
+                None,
+                compat_backends.TirOutcome.REFUSED,
+                compat_backends.TirOutcome.LIMIT,
+            )
             if isinstance(image, image_route.ImageObservation) and not (
-                ok
-                and judge
-                in (
-                    compat_backends.TirOutcome.REFUSED,
-                    compat_backends.TirOutcome.LIMIT,
-                )
+                ok and unjudged
             ):
                 record["image"] = image.compared(
                     equal=ok and judge is not compat_backends.TirOutcome.DIFFERENCE,
@@ -4774,7 +4782,12 @@ def diff_test(
             record["raw_status"] = record["resolved_status"] = "fail"
             record["reason_tag"] = "cross_backend_divergence"
             return
-        pin_failure = _expected_failure_pin_failure(meta, per_backend)
+        # A marked program that agrees with CPython is an unexpected pass.
+        pin_failure = (
+            _expected_failure_pin_failure(meta, per_backend)
+            if differing_backends
+            else None
+        )
         if pin_failure is not None:
             tag, detail = pin_failure
             print(f"[FAIL] {file_path} {tag.upper().replace('_', ' ')}")
@@ -4807,6 +4820,9 @@ def diff_test(
                 record["image"] = image_route.ImageObservation(
                     unbuilt, error=f"{unbuilt.value} before the image build"
                 )
+            if isinstance(image := record.get("image"), image_route.ImageObservation):
+                # One program has one end, and the end is its verdict.
+                record["resolved_status"] = image.end.status
             # Only executed comparisons can supply a keyed differential witness.
             if not build_only:
                 rows = record.get("backend_rows")

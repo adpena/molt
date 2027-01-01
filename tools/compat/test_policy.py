@@ -502,12 +502,12 @@ def parse_metadata_bytes(path: Path, source_bytes: bytes) -> TestMetadata:
 def resolve_expected_failure_status(
     *, expect_molt_fail: bool, raw_status: str, cpython_returncode: int
 ) -> tuple[str, str | None]:
-    if not expect_molt_fail or cpython_returncode != 0:
-        return raw_status, None
-    if raw_status == "fail":
-        return "pass", "xfail"
-    if raw_status == "pass":
+    """A mark covers a failure only where CPython exits 0. A marked program that
+    agrees with CPython has a stale mark, whatever the exit status is."""
+    if expect_molt_fail and raw_status == "pass":
         return "fail", "xpass"
+    if expect_molt_fail and raw_status == "fail" and cpython_returncode == 0:
+        return "pass", "xfail"
     return raw_status, None
 
 
