@@ -5,7 +5,7 @@ import json
 import pickle
 import sys
 
-import attribute_mutation_probe as probe
+import attribute_mutation_probe._native as probe
 
 
 def rejected(action, kind, message):

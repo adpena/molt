@@ -13,6 +13,7 @@ from molt.cli.link_input_observation import (
 )
 from molt.toolchain_identity import stable_regular_file_content_identity
 from molt.cli.native_link_plan import NativeLinkerKind, image_generation_witness
+from molt.cli.native_symbol_inspection import generated_object_abi_mismatch
 from molt.native_target import NativeObjectFormat
 
 import contextlib
@@ -165,6 +166,7 @@ def _prepare_native_link(
     *,
     output_artifact: Path,
     resolved_capability_policy: ResolvedRuntimePolicy,
+    source_digests: bytes,
     artifacts_root: Path,
     json_output: bool,
     output_binary: Path | None,
@@ -184,7 +186,6 @@ def _prepare_native_link(
     native_artifact_plan: _ExternalPackageNativeArtifactPlan = (
         _EMPTY_EXTERNAL_PACKAGE_NATIVE_ARTIFACT_PLAN
     ),
-    compiled_source_paths: tuple[str, ...] = (),
     bolt_requested: bool = False,
     capture_link_inputs: bool = False,
     emission_origin: BackendEmissionOrigin | None = None,
@@ -222,6 +223,7 @@ def _prepare_native_link(
                 program_artifact=output_obj,
                 program_kind=NativeArtifactKind.ARCHIVE,
                 runtime_image=runtime_image,
+                runtime_lib=runtime_codegen_binding.runtime_lib,
                 target=target,
                 sysroot_path=sysroot_path,
                 profile=profile,
@@ -252,7 +254,7 @@ def _prepare_native_link(
     )
     main_c_content = _render_native_main_stub(
         resolved_capability_policy=resolved_capability_policy,
-        compiled_source_paths=compiled_source_paths,
+        source_digests=source_digests,
         image_generation_witnesses=tuple(map(image_generation_witness, shared_images)),
         runtime_module_roots=tuple(
             dict.fromkeys(
@@ -287,6 +289,11 @@ def _prepare_native_link(
                 _external_native_link_requirements(
                     staged_external_native_artifacts,
                     target_triple=target.triple,
+                ),
+                *(
+                    ()
+                    if native_artifact_plan.pinned_c_archive is None
+                    else (native_artifact_plan.pinned_c_archive.requirements,)
                 ),
             ),
             bolt_requested=bolt_requested,
@@ -678,6 +685,16 @@ def _prepare_native_link(
         finally:
             archive_use.close()
         if link_process.returncode != 0:
+            try:
+                mismatch = generated_object_abi_mismatch(
+                    f"{link_process.stdout or ''}\n{link_process.stderr or ''}",
+                    resolved_runtime_lib,
+                    target_triple=target.triple,
+                )
+            except OSError as exc:
+                mismatch = f"Cannot read the runtime's symbols: {exc}"
+            if mismatch is not None:
+                link_process.stderr = f"{link_process.stderr or ''}\n{mismatch}\n"
             with contextlib.suppress(OSError):
                 link_output.unlink()
             if link_selection_candidate is not None:

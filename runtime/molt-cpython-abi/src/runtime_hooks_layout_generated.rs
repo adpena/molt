@@ -96,6 +96,13 @@ pub enum TypeMetadataField {
     /// CPython's `%T`: `module.qualname` for a heap type (no module for
     /// `builtins` or `__main__`), the type's own name otherwise. A new str.
     FullyQualifiedName = 11,
+    /// True when the runtime constructor of the class is a Python `__new__`, which
+    /// CPython calls `slot_tp_new`. Missing for a native constructor.
+    PythonConstructor = 12,
+    /// For a class whose instances are C objects: a tuple of the declared slot
+    /// names in storage order, whether the instances have a dictionary and
+    /// whether they have weak references. Missing when they are Molt objects.
+    NativeSubtype = 13,
 }
 
 /// Python-visible type attributes, including callback-capable annotations.
@@ -1163,7 +1170,8 @@ pub struct RuntimeHooks {
         name_bits: u64,
         search_mro: u8,
     ) -> BorrowedHandleResult,
-    /// Invalidate runtime observations of a managed type and its descendants.
+    /// Invalidate runtime observations of a type and its descendants. A C
+    /// type passes its wrapper; only runtime classes below it are invalidated.
     /// Callback-free and infallible; runs before native type watcher callbacks,
     /// even when the C view has no valid native version tag.
     pub type_modified: unsafe extern "C" fn(type_bits: u64),
@@ -1685,11 +1693,11 @@ pub struct RuntimeHooks {
 }
 
 pub const RUNTIME_HOOKS_ABI_MAGIC: u64 = 0x4d4f4c54484f4f4b;
-pub const RUNTIME_HOOKS_ABI_VERSION: u32 = 98;
+pub const RUNTIME_HOOKS_ABI_VERSION: u32 = 100;
 
 impl RuntimeHookTableIdentity {
     pub const CURRENT: Self = Self(molt_codegen_abi::fingerprint_words([
-        0x808b0acb8f08c232,
+        0x8454e0cf0ec11564,
         molt_codegen_abi::NameId::ABI_FINGERPRINT,
         molt_codegen_abi::GENERATED_OBJECT_ABI_FACTS.fingerprint(),
         molt_codegen_abi::MOLT_REFCOUNT_ATOMIC as u64,

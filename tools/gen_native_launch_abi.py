@@ -52,7 +52,6 @@ _TYPES: dict[str, tuple[str, str]] = {
     "u64": ("unsigned long long", "u64"),
     "i32": ("int", "i32"),
     "argv": ("const char**", "*const *const std::ffi::c_char"),
-    "c_string_array": ("const char* const*", "*const *const std::ffi::c_char"),
     "bytes": ("const unsigned char*", "*const u8"),
     "words": ("unsigned long long*", "*mut u64"),
 }

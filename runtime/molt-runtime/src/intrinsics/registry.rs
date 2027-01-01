@@ -1,5 +1,7 @@
 use crate::BuiltinExc;
+use crate::TypeNameForm;
 use crate::builtins::functions::RuntimeCallableRef;
+use crate::builtins::type_names::object_type_name;
 use crate::intrinsics::generated::{INTRINSICS, IntrinsicDefaultValue, IntrinsicSpec};
 use crate::intrinsics::public_objects_generated::{PublicObjectId, PublicObjectKind};
 use crate::object::ops::{DICT_STRING_BINDING_LIMIT, dict_bind_string_entries};
@@ -346,6 +348,8 @@ pub(crate) fn publish_python_native_namespace(
             ("True", MoltObject::from_bool(true).bits()),
             ("Ellipsis", crate::ellipsis_bits(py)),
             ("NotImplemented", crate::not_implemented_bits(py)),
+            // A compiled program keeps its assert statements.
+            ("__debug__", MoltObject::from_bool(true).bits()),
         ] {
             if !checked_dict_insert(py, staged, name.as_bytes(), bits) {
                 return false;
@@ -619,7 +623,9 @@ fn alloc_intrinsic_func(
         if bits == 0 {
             return None;
         }
-        if !super::public_objects::configure_keyword_only(_py, bits, signature) {
+        if !super::public_objects::configure_keyword_only(_py, bits, signature)
+            || !super::public_objects::configure_call_convention(_py, bits, public)
+        {
             dec_ref_bits(_py, bits);
             return None;
         }
@@ -690,7 +696,16 @@ fn is_runtime_materialization(
                         crate::call::function::function_has_default_only_binding_metadata(py, ptr)
                             && function_defaults_are(py, ptr, defaults)
                     },
-                    |signature| super::public_objects::signature_matches(py, ptr, signature),
+                    |signature| {
+                        super::public_objects::signature_matches(
+                            py,
+                            ptr,
+                            signature,
+                            public.and_then(|public| {
+                                super::public_objects::convention_bind_kind(py, public)
+                            }),
+                        )
+                    },
                 )
             && public.is_none_or(|public| {
                 use crate::object::function_metadata::FunctionMetadataField as Field;
@@ -751,17 +766,14 @@ pub(crate) fn is_named_python_builtin_materialization(
         return false;
     };
     // Only default-free positional dependencies are needed by the admitted
-    // bodies. All other shapes retain their ordinary Python call path. A
-    // positional-range policy binds the exact declared arity without a custom
-    // binder; the raw-call check below proves that for this object.
+    // bodies. All other shapes retain their ordinary Python call path. The
+    // raw-call check below proves that the exact declared arity needs no
+    // binder.
     if !spec.defaults.is_empty()
         || !spec.kw_defaults.is_empty()
         || !spec.kwonly_params.is_empty()
         || spec.vararg.is_some()
         || spec.varkw.is_some()
-        || spec
-            .bind_kind
-            .is_some_and(|policy| policy.requires_custom_binding())
     {
         return false;
     }
@@ -1017,7 +1029,7 @@ pub(crate) fn molt_require_intrinsic_runtime_attached_body(
                 return if trace {
                     eprintln!(
                         "molt require_intrinsic: arg type={} bits=0x{name_bits:x}",
-                        crate::type_name(_py, name_obj),
+                        object_type_name(_py, TypeNameForm::TpName, name_obj.bits()),
                     );
                     raise_exception::<u64>(_py, BuiltinExc::TypeError, "intrinsic name must be str")
                 } else {

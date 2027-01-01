@@ -4,13 +4,15 @@ A file of the compiler's own ``molt`` package reports its place in that package
 below ``/__molt__``; a program module reports the absolute file it was compiled
 from, as CPython does (``molt.logical_source_paths``). Each test checks one
 projection of that one fact: the module graph's logical paths, the lowered IR,
-the module registry origins and the traceback source registry. The native
+the module registry origins and the source digests. The native
 object proof is tests/cli/test_checkout_independent_objects.py.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
+import struct
 from pathlib import Path
 
 import pytest
@@ -18,6 +20,7 @@ import pytest
 from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
 from molt.compiler_analysis.python_import_redirects import NO_IMPORT_REDIRECTS
 from molt.cli import backend_ir, module_graph
+from molt.cli.module_registry import ModuleRegistry
 from molt.cli.module_source import _ModuleSourceCatalog, _ModuleSourceLease
 from molt.frontend import SimpleTIRGenerator
 from molt.logical_source_paths import TOOLCHAIN_ROOT
@@ -163,10 +166,9 @@ def test_program_ir_reports_its_compiled_file(
     assert TOOLCHAIN_ROOT not in ir_text
 
 
-def test_module_registry_origins_are_the_reported_paths(
-    monkeypatch: pytest.MonkeyPatch, checkouts: tuple[Path, Path, Path]
-) -> None:
-    first, _second, program = checkouts
+def _registry(
+    monkeypatch: pytest.MonkeyPatch, first: Path, program: Path
+) -> tuple[dict[str, Path], list[str], ModuleRegistry]:
     graph = _graph(first, program)
     logical = _logical_paths(monkeypatch, first, program)
     order = ["app", "json", "os"]
@@ -194,6 +196,14 @@ def test_module_registry_origins_are_the_reported_paths(
         module_namespace_facts={},
         import_redirects=NO_IMPORT_REDIRECTS,
     )
+    return graph, order, registry
+
+
+def test_module_registry_origins_are_the_reported_paths(
+    monkeypatch: pytest.MonkeyPatch, checkouts: tuple[Path, Path, Path]
+) -> None:
+    first, _second, program = checkouts
+    _graph_of, _order, registry = _registry(monkeypatch, first, program)
     origins = {row.name: row.origin for row in registry.rows}
     assert origins == {
         "__main__": str(program),
@@ -208,16 +218,16 @@ def test_traceback_source_registry_lists_only_reported_files(
     monkeypatch: pytest.MonkeyPatch, checkouts: tuple[Path, Path, Path]
 ) -> None:
     first, _second, program = checkouts
-    graph = _graph(first, program)
-    logical = _logical_paths(monkeypatch, first, program)
+    graph, order, registry = _registry(monkeypatch, first, program)
+    # A stdlib frame never names its checkout file, so only the program's file
+    # has a digest: one row for each module that reports it.
     catalog = _ModuleSourceCatalog(
-        {
-            name: _ModuleSourceLease.path_backed(graph[name])
-            for name in ("app", "json", "os", "prog")
-        }
+        {name: _ModuleSourceLease.path_backed(graph[name]) for name in order}
     )
-    # A frame names its module's logical path; a stdlib frame never names its
-    # checkout file, so registering that file would only embed the checkout.
-    assert catalog.source_paths(logical.values()) == tuple(
-        sorted((str(program), str(first / "tests" / "prog.py")))
+    digests = registry.source_digests(catalog.program_file_digests())
+    digest = hashlib.sha256(program.read_bytes()).digest()
+    assert digests[16:] == struct.pack("<I", 2) + b"".join(
+        struct.pack("<I", row.id) + digest + b"\x01"
+        for row in registry.rows
+        if row.origin == str(program)
     )

@@ -1,5 +1,7 @@
 use super::*;
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::runtime_flags::{self, RuntimeFlag};
 
 pub(crate) fn molt_bytes_join_attached_body(
@@ -111,7 +113,7 @@ fn bytes_join(py: &PyToken<'_>, sep_bits: u64, items_bits: u64, mutable: bool) -
                                 BuiltinExc::TypeError,
                                 &format!(
                                     "sequence item {idx}: expected a bytes-like object, {} found",
-                                    type_name(py, obj_from_bits(bits)),
+                                    object_type_name(py, TypeNameForm::TpName80, bits),
                                 ),
                             );
                         }
@@ -419,7 +421,7 @@ fn byte_search(
         let error = || {
             format!(
                 "a bytes-like object is required, not '{}'",
-                type_name(py, obj_from_bits(source))
+                object_type_name(py, TypeNameForm::TpName100, source)
             )
         };
         let numeric;
@@ -439,7 +441,7 @@ fn byte_search(
                 source,
                 &format!(
                     "argument should be integer or bytes-like object, not '{}'",
-                    type_name(py, obj_from_bits(source))
+                    object_type_name(py, TypeNameForm::TpName200, source)
                 ),
             ) else {
                 return Err(MoltObject::none().bits());
@@ -541,7 +543,7 @@ fn byte_search(
                             BuiltinExc::TypeError,
                             &format!(
                                 "{method} first arg must be bytes or a tuple of bytes, not {}",
-                                type_name(py, obj_from_bits(needle_bits))
+                                object_type_name(py, TypeNameForm::TpName, needle_bits)
                             ),
                         );
                     }
@@ -1108,7 +1110,7 @@ fn bytes_partition_protocol(py: &PyToken<'_>, hay_bits: u64, sep_bits: u64, righ
     let invalid = || {
         format!(
             "a bytes-like object is required, not '{}'",
-            type_name(py, sep)
+            object_type_name(py, TypeNameForm::TpName100, sep.bits())
         )
     };
     let Some(sep_ptr) = sep.as_ptr() else {
@@ -1235,7 +1237,7 @@ fn bytes_split_impl(
         };
         let msg = format!(
             "descriptor '{method}' for '{receiver_type}' objects doesn't apply to a '{}' object",
-            type_name(_py, hay)
+            object_type_name(_py, TypeNameForm::TpName100, hay.bits())
         );
         return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
     };
@@ -1265,14 +1267,14 @@ fn bytes_split_impl(
             let Some(needle_ptr) = needle.as_ptr() else {
                 let msg = format!(
                     "a bytes-like object is required, not '{}'",
-                    type_name(_py, needle)
+                    object_type_name(_py, TypeNameForm::TpName100, needle.bits())
                 );
                 return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
             };
             let needle_bytes_guard = match bytes_like_arg_or_type_error(_py, needle_ptr, || {
                 format!(
                     "a bytes-like object is required, not '{}'",
-                    type_name(_py, needle)
+                    object_type_name(_py, TypeNameForm::TpName100, needle.bits())
                 )
             }) {
                 Ok(slice) => slice,
@@ -1380,14 +1382,14 @@ where
             let Some(chars_ptr) = chars.as_ptr() else {
                 let msg = format!(
                     "a bytes-like object is required, not '{}'",
-                    type_name(_py, chars)
+                    object_type_name(_py, TypeNameForm::TpName100, chars.bits())
                 );
                 return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
             };
             match bytes_like_arg_or_type_error(_py, chars_ptr, || {
                 format!(
                     "a bytes-like object is required, not '{}'",
-                    type_name(_py, chars)
+                    object_type_name(_py, TypeNameForm::TpName100, chars.bits())
                 )
             }) {
                 Ok(buffer) => Some(buffer),

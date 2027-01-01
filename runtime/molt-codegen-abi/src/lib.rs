@@ -349,12 +349,13 @@ pub struct GeneratedObjectAbiFacts {
     pub frame_bindings_layout_abi: u64,
     pub cell_payload_abi: u64,
     pub builtin_type_tags_abi: u64,
+    pub type_parameter_kinds_abi: u64,
     pub class_shaped_storage_abi: u64,
     pub header_layout_fingerprint: u64,
 }
 
 impl GeneratedObjectAbiFacts {
-    pub const fn words(self) -> [u64; 110] {
+    pub const fn words(self) -> [u64; 111] {
         [
             self.header_size as i64 as u64,
             self.header_align as u64,
@@ -464,6 +465,7 @@ impl GeneratedObjectAbiFacts {
             self.frame_bindings_layout_abi,
             self.cell_payload_abi,
             self.builtin_type_tags_abi,
+            self.type_parameter_kinds_abi,
             self.class_shaped_storage_abi,
             self.header_layout_fingerprint,
         ]
@@ -598,6 +600,7 @@ pub const GENERATED_OBJECT_ABI_FACTS: GeneratedObjectAbiFacts = GeneratedObjectA
     frame_bindings_layout_abi: FRAME_BINDINGS_LAYOUT_ABI,
     cell_payload_abi: CELL_PAYLOAD_ABI,
     builtin_type_tags_abi: BUILTIN_TYPE_TAGS_ABI,
+    type_parameter_kinds_abi: TYPE_PARAMETER_KINDS_ABI,
     class_shaped_storage_abi: CLASS_SHAPED_STORAGE_ABI,
     header_layout_fingerprint: HEADER_LAYOUT_FINGERPRINT,
 };
@@ -609,15 +612,44 @@ pub const GENERATED_OBJECT_ABI_FACTS: GeneratedObjectAbiFacts = GeneratedObjectA
 /// changes the generated-object fingerprint.
 pub const RUNTIME_CALLABLE_KEY_SCHEME: u64 = runtime_callable_key("molt_func_new_builtin");
 
-// The manifest projects the computed fingerprint into literal link symbols.
-// A change to any ABI word must reach both sides of the link before they build.
-const _: () = assert!(
-    GENERATED_OBJECT_ABI_FACTS.fingerprint() == GENERATED_OBJECT_ABI_FINGERPRINT,
-    "native generated-object ABI changed: update generated_object_identity",
-);
-pub const GENERATED_OBJECT_ABI_GIL_SYMBOL: &str = generated_object_abi_link_symbol!("gil");
+/// `GENERATED_OBJECT_ABI_SYMBOL_PREFIX`, the fingerprint in 16 hexadecimal
+/// digits, `_` and the execution mode. Only this function owns that shape: the
+/// driver finds a witness by the prefix alone.
+const fn generated_object_abi_symbol_bytes<const LEN: usize>(mode: &str) -> [u8; LEN] {
+    let prefix = GENERATED_OBJECT_ABI_SYMBOL_PREFIX.as_bytes();
+    let mode = mode.as_bytes();
+    let fingerprint = GENERATED_OBJECT_ABI_FACTS.fingerprint();
+    let digits_end = prefix.len() + 16;
+    assert!(LEN == digits_end + 1 + mode.len());
+    let mut symbol = [b'_'; LEN];
+    let mut index = 0;
+    while index < LEN {
+        if index < prefix.len() {
+            symbol[index] = prefix[index];
+        } else if index < digits_end {
+            let digit = (fingerprint >> (4 * (digits_end - 1 - index))) & 0xf;
+            symbol[index] = b"0123456789abcdef"[digit as usize];
+        } else if index > digits_end {
+            symbol[index] = mode[index - digits_end - 1];
+        }
+        index += 1;
+    }
+    symbol
+}
+
+macro_rules! generated_object_abi_symbol {
+    ($mode:literal) => {{
+        const LEN: usize = GENERATED_OBJECT_ABI_SYMBOL_PREFIX.len() + 17 + $mode.len();
+        const SYMBOL: &[u8] = &generated_object_abi_symbol_bytes::<LEN>($mode);
+        match core::str::from_utf8(SYMBOL) {
+            Ok(symbol) => symbol,
+            Err(_) => panic!("a generated-object ABI symbol is ASCII"),
+        }
+    }};
+}
+pub const GENERATED_OBJECT_ABI_GIL_SYMBOL: &str = generated_object_abi_symbol!("gil");
 pub const GENERATED_OBJECT_ABI_FREE_THREADED_SYMBOL: &str =
-    generated_object_abi_link_symbol!("free_threaded");
+    generated_object_abi_symbol!("free_threaded");
 /// Compile-time authority consumed by runtime storage and generated native
 /// access. Cargo feature unification may enable this through any dependency;
 /// consumers must branch on this value rather than a crate-local feature.
@@ -1595,16 +1627,13 @@ mod tests {
     #[test]
     fn every_generated_object_fact_is_fingerprint_significant() {
         let canonical = GENERATED_OBJECT_ABI_FACTS.words();
-        assert_eq!(
-            fingerprint_words(canonical),
-            GENERATED_OBJECT_ABI_FINGERPRINT
-        );
+        let fingerprint = GENERATED_OBJECT_ABI_FACTS.fingerprint();
         for index in 0..canonical.len() {
             let mut changed = canonical;
             changed[index] ^= 1;
             assert_ne!(
                 fingerprint_words(changed),
-                GENERATED_OBJECT_ABI_FINGERPRINT,
+                fingerprint,
                 "generated-object ABI word {index} is not fingerprinted"
             );
         }

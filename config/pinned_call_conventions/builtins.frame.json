@@ -1,0 +1,22 @@
+{
+ "schema": "molt.pinned-call-conventions.v1",
+ "module": "builtins.frame",
+ "releases": {
+  "3.12": {
+   "revision": "2c2462afc5d978d31f3d073001fc202d269917ff",
+   "blobs": {"Objects/frameobject.c": "44f2726f2ccaf167a9ed1e2851185905d1d62177"},
+   "functions": {
+    "__sizeof__": [{"convention": "no_arguments"}],
+    "clear": [{"convention": "no_arguments"}]
+   }
+  },
+  "3.15": {
+   "revision": "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
+   "blobs": {"Objects/clinic/frameobject.c.h": "7b8dab1e015a6b0e1b372c6749ac331f9b8306ca", "Objects/frameobject.c": "4b808b9626492a02de65ea38b9b65cce2980e7fa"},
+   "functions": {
+    "__sizeof__": [{"convention": "no_arguments"}],
+    "clear": [{"convention": "no_arguments"}]
+   }
+  }
+ }
+}

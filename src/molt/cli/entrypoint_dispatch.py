@@ -130,6 +130,7 @@ def _dispatch_entrypoint_command(
                 else [args.capability_input]
             ),
             main_stub=args.main_stub if args.capability_input is None else None,
+            hides_source_lines=args.hides_source_lines,
             recording=vars(args).get("recording"),
         )
 

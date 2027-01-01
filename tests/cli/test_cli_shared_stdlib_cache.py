@@ -677,7 +677,10 @@ def test_backend_code_reuse_keeps_final_runtime_policies_distinct(
     # native link consumes the freshly rendered entrypoint, with current policy.
     assert _render_native_main_stub(
         resolved_capability_policy=base_policy,
-    ) != _render_native_main_stub(resolved_capability_policy=changed_policy)
+        source_digests=bytes(20),
+    ) != _render_native_main_stub(
+        resolved_capability_policy=changed_policy, source_digests=bytes(20)
+    )
 
 
 def test_prepare_backend_cache_setup_reuses_cache_fingerprints_for_backend_keys(

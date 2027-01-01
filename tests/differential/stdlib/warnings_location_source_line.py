@@ -1,6 +1,6 @@
 # MOLT_META: backends=native
-# Source lines come from the compiled-source registry, which only native entry
-# stubs fill; the WASI runner preopens only the guest's output directory.
+# The runtime reads a source line from the program file; the WASI runner
+# preopens only the guest's output directory.
 """Purpose: a formatted warning shows the source line at its location."""
 
 import io

@@ -1,7 +1,7 @@
 //! One format grammar and physical-object ingress for every PyArg parser.
 //! The C translation unit only collects the output addresses from va_list.
 
-use super::keywords::{CallKeywords, CalledFunction, argument_type_name};
+use super::keywords::{CallKeywords, CalledFunction};
 use super::*;
 use crate::api::refcount::OwnedPyObject;
 use crate::bridge::RuntimeValue;
@@ -1172,7 +1172,8 @@ unsafe fn set_parse_converter_type_error(
         return;
     }
     let expected = crate::api::typeobj::native_name_bytes_with_precision(expected, 50);
-    let actual = unsafe { argument_type_name(argument) };
+    let actual =
+        unsafe { crate::api::typeobj::object_type_name(argument, TypeNameForm::BadArgument) };
     let message = format!("argument must be {expected}, not {actual}");
     unsafe { location.type_error(suffix, &message) };
 }

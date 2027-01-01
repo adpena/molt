@@ -7,6 +7,8 @@
 
 use crate::BuiltinExc;
 use crate::PyToken;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::socket_constants::{AF_INET, AF_INET6};
 use crate::*;
 use num_bigint::BigInt;
@@ -59,7 +61,7 @@ pub(crate) fn host_from_bits(
             }
         }
     }
-    let obj_type = class_name_for_error(type_of_bits(_py, bits));
+    let obj_type = object_type_name(_py, TypeNameForm::TpName, bits);
     Err(HostAddressError::InvalidType(obj_type))
 }
 
@@ -190,12 +192,11 @@ pub(crate) fn molt_socket_inet_ntop_attached_body(
 }
 
 fn socket_u16_from_index(_py: &PyToken<'_>, value_bits: u64, func: &str) -> Option<u16> {
-    let obj = obj_from_bits(value_bits);
-    let err = format!(
-        "'{}' object cannot be interpreted as an integer",
-        crate::type_name(_py, obj)
-    );
-    let value = index_bigint_from_obj(_py, value_bits, &err)?;
+    let value = index_bigint_from_obj(
+        _py,
+        value_bits,
+        crate::builtins::numbers::not_an_integer(_py, value_bits),
+    )?;
     if value.is_negative() {
         let msg = format!("{func}: can't convert negative Python int to C 16-bit unsigned integer");
         raise_exception::<Option<u16>>(_py, BuiltinExc::OverflowError, &msg);
@@ -217,8 +218,13 @@ fn socket_u16_from_index(_py: &PyToken<'_>, value_bits: u64, func: &str) -> Opti
 fn socket_u32_from_int_only(_py: &PyToken<'_>, value_bits: u64) -> Option<u32> {
     let obj = obj_from_bits(value_bits);
     let Some(value) = to_bigint(obj) else {
-        let type_name = class_name_for_error(type_of_bits(_py, value_bits));
-        let msg = format!("expected int, {type_name} found");
+        let msg = if crate::object::ops_sys::runtime_target_at_least(_py, 3, 14) {
+            let class = object_type_name(_py, TypeNameForm::TpName200, value_bits);
+            format!("'{class}' object cannot be interpreted as an integer")
+        } else {
+            let class = object_type_name(_py, TypeNameForm::TpName, value_bits);
+            format!("expected int, {class} found")
+        };
         raise_exception::<Option<u32>>(_py, BuiltinExc::TypeError, &msg);
         return None;
     };

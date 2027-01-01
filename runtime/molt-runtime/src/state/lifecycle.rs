@@ -8,7 +8,6 @@ use crate::PyToken;
 use crate::async_rt::sockets::socket_runtime_state_clear;
 use crate::builtins::attr::clear_attr_tls_caches;
 use crate::builtins::attributes::attributes_clear_runtime_state;
-use crate::builtins::codecs_ext::codecs_clear_error_handlers;
 use crate::builtins::concurrent::concurrent_clear_runtime_state;
 use crate::builtins::contextvars::clear_thread_context;
 use crate::builtins::exceptions::{
@@ -529,6 +528,9 @@ fn clear_teardown_owners<'py>(
     let mut changed = retirement.include(py, runtime_class_roots(py, state));
     changed |= clear_runtime_callback_roots(py, state, modules);
     if let Some(origin) = class_origin {
+        // Every module has ended, so no warning of the program is left. The
+        // filters can own its classes, which end next.
+        changed |= state.warnings.clear(py);
         changed |= retirement.clear_contents(py, origin);
     }
     changed |= clear_thread_local_state(py);
@@ -616,7 +618,7 @@ fn clear_runtime_callback_roots(
     changed |= crate::object::gc::gc_clear_api_roots(py);
     changed |= platform_clear_runtime_state(py, state);
     changed |= io_clear_runtime_state(py, state);
-    changed |= codecs_clear_error_handlers(py, state);
+    changed |= state.codecs.clear(py);
     changed |= crate::builtins::exceptions::memory_error::clear_shutdown_fields(py);
     changed |= exceptions_clear_runtime_state(py, state);
     changed |= drain_dynamic_exception_type_cache(py, state);

@@ -1115,7 +1115,7 @@ obj = Subject()
     assert premise is not None
     compiler = SimpleTIRGenerator(
         module_name="mod",
-        namespace_premise=_namespace_premise(premise, 0),
+        namespace_premise=_namespace_premise(premise),
         namespace_own_writes=rust_own_namespace_writes(source),
     )
     compiler.visit(compiler.prepare_source(source))

@@ -6,15 +6,14 @@
 
 use crate::BuiltinExc;
 use crate::audit::AuditArgs;
-use crate::builtins::classes::class_name_for_error as _class_name_for_error;
 use crate::builtins::containers::list_len as _list_len;
 use crate::builtins::numbers::{
     bigint_from_f64_trunc as _bigint_from_f64_trunc,
-    index_bigint_from_obj as _index_bigint_from_obj, index_i64_from_obj as _index_i64_from_obj,
-    to_bigint as _to_bigint, to_f64 as _to_f64,
+    index_bigint_from_obj as _index_bigint_from_obj, to_bigint as _to_bigint, to_f64 as _to_f64,
 };
+use crate::builtins::type_names::object_type_name;
 use crate::builtins::type_ops::type_of_bits as _type_of_bits;
-use crate::object::ops::{string_obj_to_owned as _string_obj_to_owned, type_name as _type_name};
+use crate::object::ops::string_obj_to_owned as _string_obj_to_owned;
 use crate::object::ops_format::{
     format_obj_output as _format_obj, format_obj_str_output as _format_obj_str,
 };
@@ -144,15 +143,16 @@ pub extern "C" fn __molt_math_string_obj_to_owned(
 #[unsafe(export_name = molt_codegen_abi::attached_symbol!("__molt_math_type_name"))]
 pub extern "C" fn __molt_math_type_name(
     __molt_context: u64,
+    form: u32,
     bits: u64,
     out_ptr: *mut *const u8,
     out_len: *mut usize,
 ) -> i32 {
     {
         let _py = unsafe { crate::PyToken::from_attached_context(__molt_context) };
-        let obj = obj_from_bits(bits);
-        let name = _type_name(_py, obj);
-        let bytes = name.into_owned().into_bytes().into_boxed_slice();
+        let form = TypeNameForm::from_code(form).expect("a code that a runtime crate sent");
+        let name = object_type_name(_py, form, bits);
+        let bytes = name.into_bytes().into_boxed_slice();
         unsafe { crate::resource::bridge_buffer::export_u8_box(bytes, out_ptr, out_len) }
     }
 }
@@ -559,36 +559,21 @@ pub extern "C" fn __molt_math_bigint_from_f64_trunc(
     1
 }
 
-#[unsafe(export_name = molt_codegen_abi::attached_symbol!("__molt_math_index_i64_from_obj"))]
-pub extern "C" fn __molt_math_index_i64_from_obj(
-    __molt_context: u64,
-    obj_bits: u64,
-    err_ptr: *const u8,
-    err_len: usize,
-) -> i64 {
-    {
-        let _py = unsafe { crate::PyToken::from_attached_context(__molt_context) };
-        let err =
-            unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(err_ptr, err_len)) };
-        _index_i64_from_obj(_py, obj_bits, err)
-    }
-}
-
 #[unsafe(export_name = molt_codegen_abi::attached_symbol!("__molt_math_index_bigint_from_obj"))]
 pub extern "C" fn __molt_math_index_bigint_from_obj(
     __molt_context: u64,
     obj_bits: u64,
-    err_ptr: *const u8,
-    err_len: usize,
     out_sign: *mut i32,
     out_ptr: *mut *const u8,
     out_len: *mut usize,
 ) -> i32 {
     {
         let _py = unsafe { crate::PyToken::from_attached_context(__molt_context) };
-        let err =
-            unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(err_ptr, err_len)) };
-        match _index_bigint_from_obj(_py, obj_bits, err) {
+        match _index_bigint_from_obj(
+            _py,
+            obj_bits,
+            crate::builtins::numbers::not_an_integer(_py, obj_bits),
+        ) {
             Some(value) => {
                 let (sign, bytes) = value.to_bytes_be();
                 let sign_i32 = match sign {
@@ -696,25 +681,6 @@ pub extern "C" fn __molt_math_intern_static_name(
             Ok(None) => unsupported_math_intern_name(_py, key),
             Err(()) => MoltObject::none().bits(),
         }
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn __molt_math_class_name_for_error(
-    type_bits: u64,
-    out_ptr: *mut *const u8,
-    out_len: *mut usize,
-) -> i32 {
-    let name = _class_name_for_error(type_bits);
-    let bytes = name.into_bytes().into_boxed_slice();
-    unsafe { crate::resource::bridge_buffer::export_u8_box(bytes, out_ptr, out_len) }
-}
-
-#[unsafe(export_name = molt_codegen_abi::attached_symbol!("__molt_math_type_of_bits"))]
-pub extern "C" fn __molt_math_type_of_bits(__molt_context: u64, val_bits: u64) -> u64 {
-    {
-        let _py = unsafe { crate::PyToken::from_attached_context(__molt_context) };
-        _type_of_bits(_py, val_bits)
     }
 }
 

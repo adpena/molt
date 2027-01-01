@@ -15,6 +15,7 @@ unsafe fn require_body(
         CallableMetadata::Code
             | CallableMetadata::Globals
             | CallableMetadata::Builtins
+            | CallableMetadata::Closure
             | CallableMetadata::Stored(Field::Defaults | Field::KeywordDefaults)
     );
     if body && unsafe { object_type_id(function) } == TYPE_ID_FUNCTION {
@@ -56,11 +57,18 @@ pub(crate) unsafe fn read(
                     Ok(Some(value))
                 };
             }
-            CallableMetadata::Builtins => {
+            CallableMetadata::Builtins | CallableMetadata::Closure => {
                 if kind.is_some() || object_type_id(public) != TYPE_ID_FUNCTION {
                     return Ok(None);
                 }
-                let value = crate::object::layout::function_builtins_bits(public);
+                let value = if declared == CallableMetadata::Builtins {
+                    crate::object::layout::function_builtins_bits(public)
+                } else if function_call_abi(public) == FunctionCallAbi::OpaqueContextFirst {
+                    // The context of a runtime entry is not a tuple of cells.
+                    0
+                } else {
+                    function_closure_bits(public)
+                };
                 let value = if value == 0 {
                     MoltObject::none().bits()
                 } else {
@@ -231,6 +239,8 @@ unsafe fn publish_fields(py: &PyToken<'_>, owner: u64, fields: &[CallableMetadat
         let class = obj_from_bits(owner).as_ptr().unwrap();
         let dictionary = obj_from_bits(class_dict_bits(class)).as_ptr().unwrap();
         let kind = NativeCallableKind::from_class(py, owner);
+        // funcobject.c moved these two from its member table to its getsets.
+        let documented = !crate::object::ops_sys::runtime_target_at_least(py, 3, 14);
         for field in fields {
             let Some(name) = field.name_id().owned_bits(py) else {
                 return false;
@@ -238,7 +248,12 @@ unsafe fn publish_fields(py: &PyToken<'_>, owner: u64, fields: &[CallableMetadat
             // CPython's methodobject/descrobject/funcobject declaration kind
             // is independent of this runtime's shared typed metadata storage.
             let member = match (field, kind) {
-                (CallableMetadata::Builtins | CallableMetadata::Globals, _) => true,
+                (
+                    CallableMetadata::Builtins
+                    | CallableMetadata::Globals
+                    | CallableMetadata::Closure,
+                    _,
+                ) => true,
                 (CallableMetadata::Code, _) => false,
                 (CallableMetadata::Stored(field), kind) => match kind {
                     Some(
@@ -252,7 +267,7 @@ unsafe fn publish_fields(py: &PyToken<'_>, owner: u64, fields: &[CallableMetadat
                         | NativeCallableKind::ClassMethodDescriptor,
                     ) => matches!(field, Field::Name | Field::Owner),
                     Some(NativeCallableKind::MethodWrapper) => *field == Field::SelfValue,
-                    None => matches!(field, Field::Doc | Field::Module),
+                    None => documented && matches!(field, Field::Doc | Field::Module),
                 },
             };
             let descriptor = crate::builtins::types::alloc_native_descriptor(

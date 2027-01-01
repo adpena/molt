@@ -21,9 +21,9 @@ use super::{
 };
 use crate::obj_from_bits;
 use molt_codegen_abi::{
-    PLAN_FIELD_WORDS_SHIFT, PLAN_FINALIZER, PLAN_IDENTITY_FACTS, PLAN_INLINE_ALLOC, PLAN_PLAIN,
-    PLAN_POLL_ADAPTER, PLAN_PRESENT, PLAN_SIZE_CLASS_SHIFT, PLAN_UNTRACKED, PLAN_VALUE_MASK,
-    SEQUENCE_STORAGE_WORD_BYTES,
+    PLAN_FIELD_WORDS_SHIFT, PLAN_FINALIZER, PLAN_IDENTITY_FACTS, PLAN_INLINE_ALLOC,
+    PLAN_NATIVE_NEW, PLAN_PLAIN, PLAN_POLL_ADAPTER, PLAN_PRESENT, PLAN_SIZE_CLASS_SHIFT,
+    PLAN_UNTRACKED, PLAN_VALUE_MASK, SEQUENCE_STORAGE_WORD_BYTES,
 };
 use std::sync::atomic::Ordering;
 
@@ -66,10 +66,17 @@ impl ClassLifecyclePlan {
         self.0 & PLAN_UNTRACKED != 0
     }
 
-    /// `object.__new__` allocates from the plan alone.
+    /// The native allocator needs the plan alone.
     #[inline(always)]
     pub(crate) fn allocates_inline(self) -> bool {
         self.0 & PLAN_INLINE_ALLOC != 0
+    }
+
+    /// `object.__new__` admits the class and allocates from the plan alone: no
+    /// base has its own native `__new__`.
+    #[inline(always)]
+    pub(crate) fn admits_object_new(self) -> bool {
+        self.0 & (PLAN_INLINE_ALLOC | PLAN_NATIVE_NEW) == PLAN_INLINE_ALLOC
     }
 
     /// The field word count of a plain class.
@@ -211,6 +218,9 @@ pub(crate) unsafe fn compute(class: *mut u8) -> ClassLifecyclePlan {
                         class_storage::ClassDeclaration::DisallowInstantiation,
                     ),
             );
+            if class_storage::native_constructor_class(class).is_some() {
+                word |= PLAN_NATIVE_NEW;
+            }
         }
         ClassLifecyclePlan(word)
     }

@@ -1,0 +1,22 @@
+{
+ "schema": "molt.pinned-call-conventions.v1",
+ "module": "builtins.dict_keyiterator",
+ "releases": {
+  "3.12": {
+   "revision": "2c2462afc5d978d31f3d073001fc202d269917ff",
+   "blobs": {"Objects/clinic/dictobject.c.h": "bc2452330e4e2f4a2516185e8b1aac728f9d88ca", "Objects/dictobject.c": "7337e290e89c1027d286d493500c8016c726037b"},
+   "functions": {
+    "__length_hint__": [{"convention": "no_arguments"}],
+    "__reduce__": [{"convention": "no_arguments"}]
+   }
+  },
+  "3.15": {
+   "revision": "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
+   "blobs": {"Objects/clinic/dictobject.c.h": "15b8705d9c78e3c14629837a05ff7e8b961ce118", "Objects/dictobject.c": "5caf02f9e0c69fe12e6e25bcbf2e94b8e81e948b"},
+   "functions": {
+    "__length_hint__": [{"convention": "no_arguments"}],
+    "__reduce__": [{"convention": "no_arguments"}]
+   }
+  }
+ }
+}

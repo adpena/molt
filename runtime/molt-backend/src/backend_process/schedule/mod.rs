@@ -466,6 +466,9 @@ struct Link {
     /// of the stub, the sidecars and the runtime in the place of their paths,
     /// and the content of each tool.
     sha256: String,
+    /// The capabilities of the stub deny the read of files, so a traceback
+    /// shows no line of the program's source.
+    hides_source_lines: bool,
 }
 
 /// What the receipt step observed of a file, by the names that the readers of
@@ -1072,6 +1075,7 @@ fn build(
     let provided = provided.or(chosen).expect("an image has its runtime");
     let product = provided.product();
     let link = &product.link;
+    let source_digests = image.source_digests.image(link.hides_source_lines);
     let output = Products {
         executable: program.as_ref().map(|program| program.output.clone()),
         rows: rows.as_ref().map(|rows| rows.output.clone()),
@@ -1080,7 +1084,7 @@ fn build(
     let published = program
         .as_ref()
         .map_or(Ok(()), |program| {
-            link.run(program, library.as_ref(), &mut reads)
+            link.run(program, &source_digests, library.as_ref(), &mut reads)
         })
         .and_then(|()| Staged::publish(rows, program));
     ended(&mut image.progress, StageEnd::Link, None);
@@ -1109,10 +1113,9 @@ fn build(
             }
             let mut reply = BuildReply::Built {
                 output,
-                link_fingerprint_sha256: image
-                    .object
-                    .as_ref()
-                    .map(|object| link.fingerprint(&object.sha256, library.as_ref())),
+                link_fingerprint_sha256: image.object.as_ref().map(|object| {
+                    link.fingerprint(&object.sha256, &source_digests, library.as_ref())
+                }),
                 image,
                 toolchain: toolchain_identity,
                 report: Some(report),

@@ -1,0 +1,32 @@
+{
+ "schema": "molt.pinned-call-conventions.v1",
+ "module": "builtins.type",
+ "releases": {
+  "3.12": {
+   "revision": "2c2462afc5d978d31f3d073001fc202d269917ff",
+   "blobs": {"Objects/clinic/typeobject.c.h": "dc9746abfbe9ec23af21978989e073540828e455", "Objects/typeobject.c": "b0c79d34e6525bff2babe2de3d4cbf8cfeb08905"},
+   "functions": {
+    "__dir__": [{"convention": "no_arguments"}],
+    "__instancecheck__": [{"convention": "one_object"}],
+    "__prepare__": [{"convention": "own_text"}],
+    "__sizeof__": [{"convention": "no_arguments"}],
+    "__subclasscheck__": [{"convention": "one_object"}],
+    "__subclasses__": [{"convention": "no_arguments"}],
+    "mro": [{"convention": "no_arguments"}]
+   }
+  },
+  "3.15": {
+   "revision": "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
+   "blobs": {"Objects/clinic/typeobject.c.h": "24a25f27ea3cc3a37442707454276fecf29e2770", "Objects/typeobject.c": "ba8ca46d2d0368d03b347c5b9b8a9465e25dfd76"},
+   "functions": {
+    "__dir__": [{"convention": "no_arguments"}],
+    "__instancecheck__": [{"convention": "one_object"}],
+    "__prepare__": [{"convention": "own_text"}],
+    "__sizeof__": [{"convention": "no_arguments"}],
+    "__subclasscheck__": [{"convention": "one_object"}],
+    "__subclasses__": [{"convention": "no_arguments"}],
+    "mro": [{"convention": "no_arguments"}]
+   }
+  }
+ }
+}

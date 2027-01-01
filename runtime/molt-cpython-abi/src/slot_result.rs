@@ -7,10 +7,12 @@
 //! per-method texts below, with C's `%.Ns` widths. Molt objects
 //! (molt-runtime) and native objects (this crate) raise the same errors, so
 //! both format them here; each caller names the types the way the target
-//! version does ([`SlotTypeNames`]). Names are bytes, so a class name with a
-//! lone surrogate reaches the message as CPython's `%U` keeps it.
+//! version does ([`SlotTypeNames`]). Names are bytes, so a
+//! `__qualname__` with a lone surrogate reaches the 3.15 message as `%T` keeps
+//! it. The earlier texts decode the C string `tp_name`.
 
 use molt_codegen_abi::NameId;
+use molt_lang_obj_model::TypeNameForm;
 
 /// A special method whose result type CPython checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,11 +60,7 @@ pub(crate) unsafe fn native_type_name(
     tp: *mut crate::abi_types::PyTypeObject,
     modern: bool,
 ) -> String {
-    if modern {
-        unsafe { crate::api::typeobj::type_fully_qualified_name(tp) }
-    } else {
-        unsafe { crate::api::typeobj::type_name_with_precision(tp, usize::MAX) }
-    }
+    unsafe { crate::api::typeobj::type_name(tp, TypeNameForm::TpName.or_full_name(modern)) }
 }
 
 /// The `ValueError` text for a negative `__length_hint__()` result. 3.15
@@ -188,14 +186,13 @@ impl SlotResult {
         }
     }
 
-    /// CPython's `%.Ns` width for this text's type names before 3.15
-    /// (`usize::MAX` for `%s`). `%T` has no width.
-    const fn legacy_precision(self) -> usize {
+    /// The form of this text's type names before 3.15.
+    const fn legacy_form(self) -> TypeNameForm {
         match self {
-            Self::Float => 50,
-            Self::Iter | Self::Await | Self::LengthHint => 100,
-            Self::Bool | Self::Annotate | Self::Buffer => usize::MAX,
-            _ => 200,
+            Self::Float => TypeNameForm::TpName50,
+            Self::Iter | Self::Await | Self::LengthHint => TypeNameForm::TpName100,
+            Self::Bool | Self::Annotate | Self::Buffer => TypeNameForm::TpName,
+            _ => TypeNameForm::TpName200,
         }
     }
 
@@ -222,12 +219,7 @@ impl SlotResult {
             return text;
         }
         let width = |name: &[u8]| -> Vec<u8> {
-            let precision = self.legacy_precision();
-            if name.len() <= precision {
-                name.to_vec()
-            } else {
-                crate::api::typeobj::native_name_bytes_with_precision(name, precision).into_bytes()
-            }
+            crate::api::typeobj::c_type_name(name, self.legacy_form()).into_bytes()
         };
         let (owner, actual) = (width(names.owner), width(names.actual));
         let parts: Vec<&[u8]> = match self {
@@ -409,19 +401,26 @@ mod tests {
         );
     }
 
-    /// A name with a lone surrogate (UTF-8-encoded as CPython stores it)
-    /// reaches the text unchanged; only a name over the legacy width is cut.
+    /// Before 3.15 the name is the C string `tp_name`. `%s` decodes it, and
+    /// each byte that is no UTF-8 becomes U+FFFD. Only a static C type can hold
+    /// such a name: CPython 3.12 to 3.15 refuse it in `type()`, in a write of
+    /// `__name__` and in `PyType_FromSpec`. From 3.15 `%T` takes str objects, so
+    /// a lone surrogate of `__qualname__` stays.
     #[test]
     fn names_keep_their_bytes() {
+        let names_of = |actual| SlotTypeNames {
+            owner: b"O",
+            actual,
+        };
         let surrogate = b"B\xed\xb0\x80";
-        let message = SlotResult::Str.type_error(
-            false,
-            SlotTypeNames {
-                owner: b"O",
-                actual: surrogate,
-            },
+        assert_eq!(
+            text(SlotResult::Str.type_error(false, names_of(surrogate))),
+            "__str__ returned non-string (type B\u{fffd}\u{fffd}\u{fffd})"
         );
-        assert_eq!(message, b"__str__ returned non-string (type B\xed\xb0\x80)");
+        assert_eq!(
+            SlotResult::Str.type_error(true, names_of(surrogate)),
+            b"O.__str__() must return a str, not B\xed\xb0\x80"
+        );
         let long = "x".repeat(60);
         let message = SlotResult::Float.type_error(false, names(&long, "int"));
         assert!(text(message).starts_with(&format!("{}.__float__", "x".repeat(50))));

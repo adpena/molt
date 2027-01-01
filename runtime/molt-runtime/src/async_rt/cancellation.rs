@@ -1,6 +1,8 @@
 use crate::BuiltinExc;
 use crate::PyToken;
+use crate::TypeNameForm;
 use crate::builtins::exceptions::record_exception_owned;
+use crate::builtins::type_names::object_type_name;
 use crate::runtime_flags::{self, RuntimeFlag};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -12,7 +14,7 @@ use crate::{
     ExceptionSentinel, HEADER_FLAG_BLOCK_ON, HEADER_FLAG_CANCEL_PENDING, HEADER_FLAG_SPAWN_RETAIN,
     MoltObject, PtrSlot, TYPE_ID_TUPLE, alloc_exception_from_class_bits, alloc_tuple, dec_ref_bits,
     exception_class_bits, header_from_obj_ptr, obj_from_bits, raise_exception, runtime_state,
-    string_obj_to_owned, task_last_exception_drop, type_name,
+    string_obj_to_owned, task_last_exception_drop,
 };
 
 use super::scheduler::{await_waiter_clear, wake_task_ptr};
@@ -173,8 +175,8 @@ pub(crate) fn task_cancel_message_set(_py: &PyToken<'_>, task_ptr: *mut u8, msg_
     }
     let msg_obj = obj_from_bits(msg_bits);
     if trace_cancel_msg() {
-        let msg_desc =
-            string_obj_to_owned(msg_obj).unwrap_or_else(|| type_name(_py, msg_obj).to_string());
+        let msg_desc = string_obj_to_owned(msg_obj)
+            .unwrap_or_else(|| object_type_name(_py, TypeNameForm::TpName, msg_obj.bits()));
         eprintln!(
             "molt cancel msg set task=0x{:x} msg={}",
             task_ptr as usize, msg_desc
@@ -468,7 +470,8 @@ pub(crate) fn raise_cancelled_with_message<T: ExceptionSentinel>(
                 .and_then(|ptr| unsafe { crate::object::seq_access::item(ptr, 0) })
                 .map(obj_from_bits)
                 .map(|obj| {
-                    string_obj_to_owned(obj).unwrap_or_else(|| type_name(_py, obj).to_string())
+                    string_obj_to_owned(obj)
+                        .unwrap_or_else(|| object_type_name(_py, TypeNameForm::TpName, obj.bits()))
                 })
                 .unwrap_or_else(|| "<none>".to_string());
             eprintln!(

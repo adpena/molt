@@ -1,0 +1,22 @@
+{
+ "schema": "molt.pinned-call-conventions.v1",
+ "module": "builtins.set_iterator",
+ "releases": {
+  "3.12": {
+   "revision": "2c2462afc5d978d31f3d073001fc202d269917ff",
+   "blobs": {"Objects/setobject.c": "763f9a3d204f533c28104280462b7f6d50beed45"},
+   "functions": {
+    "__length_hint__": [{"convention": "no_arguments"}],
+    "__reduce__": [{"convention": "no_arguments"}]
+   }
+  },
+  "3.15": {
+   "revision": "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
+   "blobs": {"Objects/clinic/setobject.c.h": "098c4bcb53d3fb1508995a97879568c70107ae8f", "Objects/setobject.c": "bb407ceabadf1c8ffe2234a6e9eb016d6ce28bf6"},
+   "functions": {
+    "__length_hint__": [{"convention": "no_arguments"}],
+    "__reduce__": [{"convention": "no_arguments"}]
+   }
+  }
+ }
+}

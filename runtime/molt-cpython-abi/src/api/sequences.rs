@@ -1852,6 +1852,31 @@ pub unsafe extern "C" fn PyList_Clear(list: *mut PyObject) -> c_int {
     unsafe { PyList_SetSlice(list, 0, Py_ssize_t::MAX, ptr::null_mut()) }
 }
 
+/// Exchange two live native slots without converting their Python identities.
+/// # Safety
+/// The caller holds the list alive and serializes mutation for this operation.
+pub unsafe fn native_list_swap(op: *mut PyObject, left: usize, right: usize) -> c_int {
+    let Some(read) = (unsafe { ListRead::acquire(op) }) else {
+        return -1;
+    };
+    let Some(native) = read.native_pointer() else {
+        unsafe { crate::api::errors::PyErr_BadInternalCall() };
+        return -1;
+    };
+    let len = unsafe { read.len() };
+    if left >= len || right >= len {
+        unsafe {
+            crate::api::errors::PyErr_SetString(
+                (&raw mut crate::abi_types::PyExc_IndexError).cast(),
+                c"index out of range".as_ptr(),
+            );
+        }
+        return -1;
+    }
+    unsafe { native_list::swap(native, left, right) };
+    0
+}
+
 /// Rust descriptor ingress into the same physical list owner. The runtime
 /// admits the receiver and converts its index before entering this function.
 pub unsafe fn native_list_pop(op: *mut PyObject, index: Py_ssize_t) -> *mut PyObject {

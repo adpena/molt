@@ -101,7 +101,7 @@
       "evidence": "no source object in AOT binary; src/molt/stdlib/inspect.py is signature/Parameter-only (LANE A.4: getsource not viable in AOT)",
       "excluded_feature": "source/frame reflection (unrestricted reflection)",
       "notes": "Used by IPython, some test libs. Doc 24: 'incompatible-by-design (unrestricted reflection)'.",
-      "tracking": "doc 24 verified-subset policy boundary (LANE A.5) — permanent exclusion, no conversion arc; AOT binary has no source object. Tracked as a documented design exclusion, not a gap."
+      "tracking": "`inspect.getsource` reads the file of the module, as in CPython, and raises `OSError` when the file is absent or when the program may not read it. HF-383 tracks the gap. The other source and frame reflection stays excluded."
     },
     "D14": {
       "name": "Controlled string-exec codegen (dataclasses/namedtuple/attrs-__init__)",

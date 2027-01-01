@@ -8,7 +8,7 @@
 
 use crate::abi_types::{Py_ssize_t, PyObject};
 use crate::hooks::hooks_or_stubs;
-use molt_lang_obj_model::MoltObject;
+use molt_lang_obj_model::{MoltObject, TypeNameForm};
 use std::os::raw::{c_char, c_int};
 use std::ptr;
 
@@ -144,7 +144,7 @@ pub unsafe extern "C" fn PyMapping_Size(o: *mut PyObject) -> Py_ssize_t {
             unsafe {
                 set_type_error(format!(
                     "{} is not a mapping",
-                    crate::api::object::type_name_lossy(o)
+                    crate::api::typeobj::object_type_name(o, TypeNameForm::TpName200)
                 ));
             }
             return -1;
@@ -153,7 +153,7 @@ pub unsafe extern "C" fn PyMapping_Size(o: *mut PyObject) -> Py_ssize_t {
     unsafe {
         set_type_error(format!(
             "object of type '{}' has no len()",
-            crate::api::object::type_name_lossy(o)
+            crate::api::typeobj::object_type_name(o, TypeNameForm::TpName200)
         ));
     }
     -1

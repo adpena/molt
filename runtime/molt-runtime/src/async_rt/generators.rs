@@ -1,5 +1,7 @@
 use crate::BuiltinExc;
 use crate::PyToken;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::runtime_flags::{self, RuntimeFlag};
 #[cfg(test)]
 use crate::{missing_bits, to_i64};
@@ -29,7 +31,7 @@ use crate::{
     molt_exception_last_pending_attached_body, molt_exception_set_last_attached_body,
     molt_raise_attached_body, obj_from_bits, object_mark_has_ptrs, object_type_id,
     pending_bits_i64, ptr_from_bits, raise_exception, register_task_execution, resolve_task_ptr,
-    runtime_state, set_generator_raise, token_id_from_bits, type_name,
+    runtime_state, set_generator_raise, token_id_from_bits,
 };
 
 pub(crate) fn promise_trace_enabled() -> bool {
@@ -688,7 +690,7 @@ unsafe fn generator_run_body(
                 "[molt generator resume] label_before={} label_after={} result_type={} result_bits=0x{:x}",
                 state_before,
                 state_after,
-                type_name(py, obj_from_bits(result)),
+                object_type_name(py, TypeNameForm::TpName, result),
                 result
             );
         }
@@ -1491,7 +1493,7 @@ fn validate_asyncgen_hook(py: &PyToken<'_>, slot: AsyncGenHook, bits: u64) -> Re
             return Err(MoltObject::none().bits());
         }
         if !callable {
-            let label = type_name(py, object);
+            let label = object_type_name(py, TypeNameForm::TpName50, object.bits());
             return Err(raise_exception::<u64>(
                 py,
                 BuiltinExc::TypeError,
@@ -1603,6 +1605,15 @@ pub(crate) fn molt_asyncgen_hooks_set_attached_body(
     })
 }
 
+/// The refusal of `inspect.getgeneratorlocals` and `getasyncgenlocals`.
+fn not_a_python(py: &PyToken<'_>, value: u64, kind: &str) -> u64 {
+    let Some(repr) = crate::object::ops_convert::repr_text(py, value) else {
+        return MoltObject::none().bits();
+    };
+    let message = format!("{repr} is not a Python {kind}");
+    raise_exception::<_>(py, BuiltinExc::TypeError, &message)
+}
+
 /// `inspect.getasyncgenlocals`: the async generator's activation is its inner
 /// generator task, projected through the shared layout authority.
 pub(crate) fn molt_asyncgen_locals_attached_body(
@@ -1611,17 +1622,11 @@ pub(crate) fn molt_asyncgen_locals_attached_body(
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         let Some(asyncgen_ptr) = maybe_ptr_from_bits(asyncgen_bits) else {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::TypeError,
-                "object is not a Python async generator",
-            );
+            return not_a_python(_py, asyncgen_bits, "async generator");
         };
         unsafe {
             if object_type_id(asyncgen_ptr) != TYPE_ID_ASYNC_GENERATOR {
-                let name = type_name(_py, obj_from_bits(asyncgen_bits));
-                let msg = format!("{name} is not a Python async generator");
-                return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
+                return not_a_python(_py, asyncgen_bits, "async generator");
             }
             let activation = maybe_ptr_from_bits(asyncgen_gen_bits(asyncgen_ptr))
                 .filter(|gen_ptr| object_type_id(*gen_ptr) == TYPE_ID_GENERATOR);
@@ -1638,17 +1643,11 @@ pub(crate) fn molt_asyncgen_locals_attached_body(
 pub(crate) fn molt_gen_locals_attached_body(_py: &crate::PyToken<'_>, gen_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         let Some(gen_ptr) = maybe_ptr_from_bits(gen_bits) else {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::TypeError,
-                "object is not a Python generator",
-            );
+            return not_a_python(_py, gen_bits, "generator");
         };
         unsafe {
             if object_type_id(gen_ptr) != TYPE_ID_GENERATOR {
-                let name = type_name(_py, obj_from_bits(gen_bits));
-                let msg = format!("{name} is not a Python generator");
-                return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
+                return not_a_python(_py, gen_bits, "generator");
             }
             crate::builtins::frames::activation_locals_bits(_py, gen_ptr)
                 .unwrap_or_else(|| MoltObject::none().bits())
@@ -1742,10 +1741,16 @@ pub(crate) fn molt_asyncgen_asend_attached_body(
 
 pub(crate) fn molt_asyncgen_athrow_attached_body(
     _py: &crate::PyToken<'_>,
-    asyncgen_bits: u64,
-    exc_bits: u64,
+    args: u64,
+    kwargs: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
+        let Some((asyncgen_bits, arguments)) =
+            super::throw_protocol::parse_athrow_call(_py, args, kwargs)
+        else {
+            return MoltObject::none().bits();
+        };
+        let _arguments = crate::PtrDropGuard::new(_py, ptr_from_bits(arguments));
         unsafe {
             let Some(ptr) = maybe_ptr_from_bits(asyncgen_bits) else {
                 return raise_exception::<_>(
@@ -1764,11 +1769,16 @@ pub(crate) fn molt_asyncgen_athrow_attached_body(
             if let Some(raised) = asyncgen_call_firstiter_if_needed(_py, asyncgen_bits, ptr) {
                 return raised;
             }
+            if crate::object::ops_sys::runtime_target_at_least(_py, 3, 15)
+                && !super::throw_protocol::athrow_count_accepted(_py, arguments)
+            {
+                return MoltObject::none().bits();
+            }
             asyncgen_future_new(
                 _py,
                 asyncgen_bits,
                 AsyncGeneratorOperation::Athrow,
-                exc_bits,
+                arguments,
             )
         }
     })
@@ -2002,7 +2012,11 @@ pub(crate) unsafe fn molt_asyncgen_poll_attached_body(
                             }
                             return MoltObject::none().bits() as i64;
                         }
-                        generator_throw_step(_py, gen_ptr, arg_bits)
+                        if super::throw_protocol::athrow_count_accepted(_py, arg_bits) {
+                            generator_throw_step(_py, gen_ptr, arg_bits)
+                        } else {
+                            Err(())
+                        }
                     }
                     AsyncGeneratorOperation::Aclose => {
                         if asyncgen_close_trace_enabled() {

@@ -13,7 +13,7 @@ use crate::abi_types::{
 };
 use crate::bridge::{GLOBAL_BRIDGE, ResolvedPyObject};
 use crate::hooks::hooks_or_stubs;
-use molt_lang_obj_model::MoltObject;
+use molt_lang_obj_model::{MoltObject, TypeNameForm};
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int};
 use std::ptr;
@@ -173,7 +173,7 @@ unsafe fn repeat_by_index(
             if !crate::api::errors::raised_error_pending() {
                 set_type_error(format!(
                     "can't multiply sequence by non-int of type '{}'",
-                    type_name(count)
+                    crate::api::typeobj::object_type_name(count, TypeNameForm::TpName200)
                 ));
             }
             return ptr::null_mut();
@@ -285,10 +285,6 @@ unsafe fn set_null_error() {
     unsafe { crate::api::object::null_argument_error() };
 }
 
-unsafe fn type_name(o: *mut PyObject) -> String {
-    unsafe { crate::api::object::type_name_lossy(o) }
-}
-
 /// Call the admitted semantic type's sq_length when present. In particular,
 /// absence is distinct from a failed managed observation or a failing slot.
 unsafe fn sequence_length(o: *mut PyObject, receiver: &SequenceReceiver) -> Option<Py_ssize_t> {
@@ -305,7 +301,7 @@ unsafe fn require_item_slot(o: *mut PyObject, receiver: &SequenceReceiver) -> Op
         {
             return Some(item);
         }
-        let name = type_name(o);
+        let name = crate::api::typeobj::object_type_name(o, TypeNameForm::TpName200);
         if receiver
             .mapping_methods()
             .is_some_and(|methods| (*methods).mp_subscript.is_some())
@@ -480,7 +476,12 @@ pub(crate) unsafe fn materialize_iterable_pointers(
                 set_sequence_fast_type_error(message);
             }
         } else if unsafe { crate::api::errors::PyErr_Occurred() }.is_null() {
-            unsafe { set_type_error(format!("'{}' object is not iterable", type_name(o))) };
+            unsafe {
+                set_type_error(format!(
+                    "'{}' object is not iterable",
+                    crate::api::typeobj::object_type_name(o, TypeNameForm::TpName200)
+                ))
+            };
         }
         return None;
     }
@@ -660,7 +661,12 @@ pub unsafe extern "C" fn PySequence_Size(o: *mut PyObject) -> Py_ssize_t {
         {
             // dict has mp_length but NO sq_length: CPython raises the
             // "is not a sequence" TypeError here, never returns the length.
-            unsafe { set_type_error(format!("{} is not a sequence", type_name(o))) };
+            unsafe {
+                set_type_error(format!(
+                    "{} is not a sequence",
+                    crate::api::typeobj::object_type_name(o, TypeNameForm::TpName200)
+                ))
+            };
             return -1;
         }
     }
@@ -673,9 +679,15 @@ pub unsafe extern "C" fn PySequence_Size(o: *mut PyObject) -> Py_ssize_t {
             .mapping_methods()
             .is_some_and(|methods| (*methods).mp_length.is_some())
         {
-            set_type_error(format!("{} is not a sequence", type_name(o)));
+            set_type_error(format!(
+                "{} is not a sequence",
+                crate::api::typeobj::object_type_name(o, TypeNameForm::TpName200)
+            ));
         } else {
-            set_type_error(format!("object of type '{}' has no len()", type_name(o)));
+            set_type_error(format!(
+                "object of type '{}' has no len()",
+                crate::api::typeobj::object_type_name(o, TypeNameForm::TpName200)
+            ));
         }
     }
     -1
@@ -854,7 +866,7 @@ pub unsafe extern "C" fn PySequence_SetItem(
             unsafe {
                 set_type_error(format!(
                     "'{}' object does not support item assignment",
-                    type_name(o)
+                    crate::api::typeobj::object_type_name(o, TypeNameForm::TpName200)
                 ));
             }
             return -1;
@@ -878,7 +890,7 @@ pub unsafe extern "C" fn PySequence_SetItem(
     unsafe {
         set_type_error(format!(
             "'{}' object does not support item assignment",
-            type_name(o)
+            crate::api::typeobj::object_type_name(o, TypeNameForm::TpName200)
         ));
     }
     -1
@@ -914,7 +926,7 @@ pub unsafe extern "C" fn PySequence_DelItem(o: *mut PyObject, i: Py_ssize_t) -> 
     unsafe {
         set_type_error(format!(
             "'{}' object doesn't support item deletion",
-            type_name(o)
+            crate::api::typeobj::object_type_name(o, TypeNameForm::TpName200)
         ));
     }
     -1
@@ -1119,7 +1131,7 @@ pub unsafe extern "C" fn PySequence_Concat(s1: *mut PyObject, s2: *mut PyObject)
             unsafe {
                 set_type_error(format!(
                     "can only concatenate str (not \"{}\") to str",
-                    type_name(s2)
+                    crate::api::typeobj::object_type_name(s2, TypeNameForm::TpName200)
                 ));
             }
             return ptr::null_mut();
@@ -1147,7 +1159,10 @@ pub unsafe extern "C" fn PySequence_Concat(s1: *mut PyObject, s2: *mut PyObject)
                 return ptr::null_mut();
             }
             unsafe {
-                set_type_error(format!("can't concat {} to bytes", type_name(s2)));
+                set_type_error(format!(
+                    "can't concat {} to bytes",
+                    crate::api::typeobj::object_type_name(s2, TypeNameForm::TpName100)
+                ));
             }
             return ptr::null_mut();
         }
@@ -1179,7 +1194,10 @@ pub unsafe extern "C" fn PySequence_Concat(s1: *mut PyObject, s2: *mut PyObject)
         return result;
     }
     unsafe {
-        set_type_error(format!("'{}' object can't be concatenated", type_name(s1)));
+        set_type_error(format!(
+            "'{}' object can't be concatenated",
+            crate::api::typeobj::object_type_name(s1, TypeNameForm::TpName200)
+        ));
     }
     ptr::null_mut()
 }
@@ -1247,7 +1265,12 @@ pub unsafe extern "C" fn PySequence_Repeat(o: *mut PyObject, count: Py_ssize_t) 
     {
         return result;
     }
-    unsafe { set_type_error(format!("'{}' object can't be repeated", type_name(o))) };
+    unsafe {
+        set_type_error(format!(
+            "'{}' object can't be repeated",
+            crate::api::typeobj::object_type_name(o, TypeNameForm::TpName200)
+        ))
+    };
     ptr::null_mut()
 }
 
@@ -1576,7 +1599,12 @@ pub unsafe extern "C" fn PySequence_InPlaceConcat(
     {
         return result;
     }
-    unsafe { set_type_error(format!("'{}' object can't be concatenated", type_name(o1))) };
+    unsafe {
+        set_type_error(format!(
+            "'{}' object can't be concatenated",
+            crate::api::typeobj::object_type_name(o1, TypeNameForm::TpName200)
+        ))
+    };
     ptr::null_mut()
 }
 
@@ -1608,7 +1636,12 @@ pub unsafe extern "C" fn PySequence_InPlaceRepeat(
     {
         return result;
     }
-    unsafe { set_type_error(format!("'{}' object can't be repeated", type_name(o))) };
+    unsafe {
+        set_type_error(format!(
+            "'{}' object can't be repeated",
+            crate::api::typeobj::object_type_name(o, TypeNameForm::TpName200)
+        ))
+    };
     ptr::null_mut()
 }
 

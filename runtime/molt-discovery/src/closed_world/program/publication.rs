@@ -9,7 +9,7 @@ use super::ProgramModule;
 use crate::catalog_generated::{ElementProtocol, UNBOUND_IDENTITY};
 use crate::closed_world::scan::{ImportedMember, UnitScan};
 use crate::closed_world::scope::{ScopeId, Storage};
-use crate::closed_world::transfer::ModuleEvaluation;
+use crate::closed_world::transfer::{ModuleEvaluation, RuntimeValue};
 use crate::tree::SourceKey;
 use molt_python_identity::PythonIdentity;
 
@@ -27,6 +27,8 @@ pub(super) enum InitializerPublication {
 pub(super) struct ExitBinding {
     pub(super) declarations: Vec<SourceKey>,
     pub(super) reexports: Vec<FromImport>,
+    /// The sites whose value is a runtime entry.
+    pub(super) entries: Vec<SourceKey>,
     pub(super) may_be_absent: bool,
     pub(super) only_functions: bool,
 }
@@ -65,6 +67,12 @@ pub(super) fn normal_exit(
             )
         })
         .map(|element| element.source)
+        .collect();
+    let entries: HashSet<SourceKey> = scan
+        .runtime_values
+        .iter()
+        .filter(|(_, value)| matches!(value, RuntimeValue::Entry(_)))
+        .map(|&(site, _)| site)
         .collect();
     let mut names = Vec::with_capacity(module.source.table().names.len());
     names.resize_with(module.source.table().names.len(), || None);
@@ -109,6 +117,12 @@ pub(super) fn normal_exit(
                 .origins
                 .iter()
                 .filter_map(|origin| aliases.get(origin).copied())
+                .collect(),
+            entries: value
+                .origins
+                .iter()
+                .copied()
+                .filter(|origin| entries.contains(origin))
                 .collect(),
             only_functions: value.identities == PythonIdentity::USER_FUNCTION.mask()
                 && !value.origins.is_empty()

@@ -150,6 +150,11 @@ def _member_tables(
         "    sha256: str",
         "    git_object: str",
         "",
+        "class CModule(NamedTuple):",
+        "    source: str",
+        "    includes: tuple[str, ...]",
+        "    runtime_imports: tuple[str, ...]",
+        "",
         "class StandaloneArchive(NamedTuple):",
         "    os: str",
         "    arch: str",
@@ -171,6 +176,7 @@ def _member_tables(
         "    revision: str",
         "    frozen: Mapping[str, str]",
         "    c_sources: Mapping[str, SourcePin] = MappingProxyType({})",
+        "    c_modules: Mapping[str, CModule] = MappingProxyType({})",
         "",
         "STDLIB_INDEX: Mapping[str, ReleaseIndex] = MappingProxyType({",
     ]
@@ -291,6 +297,30 @@ def _member_tables(
         python.extend(
             row.format(pin="SourcePin", use="") for row in reference[release][_BUILD]
         )
+        python.append("}), MappingProxyType({")
+        rows = pin.get("c_modules", {})
+        # One provider for each name. A module compiled from CPython's C has no
+        # Molt file, and the release does not ship it in Python.
+        if twice := sorted(set(rows) & (supplied | set(inventory.py_modules))):
+            raise ValueError(f"{release} C modules have a second provider: {twice}")
+        build = {
+            path
+            for path, row in pin.get("pinned_sources", {}).items()
+            if row["use"] == _BUILD
+        }
+        used = {path for path in build if path.startswith("Include/")}
+        for name, row in sorted(rows.items()):
+            source, includes = row["source"], tuple(row["includes"])
+            imports = tuple(row["runtime_imports"])
+            if name not in c_modules(snapshot) or not set(imports) <= admitted:
+                raise ValueError(f"invalid {release} C module {name}")
+            used.update((source, *includes))
+            python.append(f'"{name}": CModule("{source}", {includes!r}, {imports!r}),')
+        if used != build:
+            raise ValueError(
+                f"{release} C sources differ from the files of the C modules: "
+                f"{sorted(used ^ build)}"
+            )
         python.append("})),")
     if pins:
         raise ValueError(f"unrecognized CPython releases: {sorted(pins)}")

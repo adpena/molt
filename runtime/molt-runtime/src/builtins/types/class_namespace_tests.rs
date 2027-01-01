@@ -20,13 +20,12 @@ fn class_namespace_cell_rejection_releases_unpublished_class_payload() {
         assert!(!namespace.is_null());
         let namespace_bits = MoltObject::from_ptr(namespace).bits();
         let before = unsafe { (*crate::header_from_obj_ptr(payload)).ref_count_snapshot() };
-        let result = molt_type_new_attached_body(
+        let result = crate::test_support::new_class(
             _py,
             builtin_classes(_py).type_obj,
             name,
-            MoltObject::none().bits(),
+            &[],
             namespace_bits,
-            MoltObject::none().bits(),
         );
         assert!(obj_from_bits(result).is_none());
         assert!(exception_pending(_py));

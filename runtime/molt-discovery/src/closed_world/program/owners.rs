@@ -222,7 +222,6 @@ pub struct OwnerEvaluationCache {
     contextual: HashMap<Option<ModuleId>, ResidentEvaluation>,
     initializer_solves: u64,
     foreign_slots: Vec<Box<str>>,
-    normal_result_reads: molt_python_identity::IdentityMask,
 }
 
 impl OwnerEvaluationCache {
@@ -276,10 +275,6 @@ impl OwnerEvaluationCache {
         }
     }
 
-    pub fn normal_result_reads(&self) -> molt_python_identity::IdentityMask {
-        self.normal_result_reads
-    }
-
     pub fn foreign_slots(&self) -> &[Box<str>] {
         &self.foreign_slots
     }
@@ -329,10 +324,8 @@ impl ProgramModule<'_, '_> {
         let (result, reads) = self.scan_owners_observed(None, queries, cache)?;
         if queries.is_empty() {
             cache.foreign_slots.clear();
-            cache.normal_result_reads = Default::default();
             return Ok(result);
         }
-        cache.normal_result_reads = reads.normal_results();
         cache.foreign_slots = reads
             .named_slots()
             .map(|id| Box::from(self.source.table().names.get(id)))

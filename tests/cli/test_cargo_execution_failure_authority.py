@@ -370,6 +370,18 @@ def test_terminal_cargo_summary_preserves_signal_after_long_command() -> None:
     assert len(summary) <= 2_000
 
 
+def test_failed_build_script_summary_names_its_own_error() -> None:
+    cargo = "error: failed to run custom build command for `demo v0.1.0`\n\n"
+    for own, expected in (
+        ("  cargo:warning=/x/a.c:7:2: error: no signals\n", "/x/a.c:7:2: error: no"),
+        ("  thread 'main' panicked at build.rs:3:5:\n  no SDK\n", "no SDK"),
+    ):
+        summary = cargo_failure_summary(
+            cargo_stdout="", cargo_stderr=cargo + own, fallback="code 101"
+        )
+        assert expected in summary, summary
+
+
 # The shape of the 2026-11-30 failures (HF-1027): Cargo's progress lines
 # first, the error in the middle, a rustc command line of several thousand
 # characters last.

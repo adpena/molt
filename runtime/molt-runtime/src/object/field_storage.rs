@@ -5,6 +5,8 @@
 //! lives in function_metadata and never depends on dictionary contents.
 
 pub(crate) use super::class_layout::ClassField as InstanceField;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::*;
 use molt_codegen_abi::SEQUENCE_STORAGE_WORD_BYTES;
 
@@ -365,7 +367,7 @@ pub(crate) unsafe fn replace_dictionary(
         {
             let message = format!(
                 "__dict__ must be set to a dictionary, not a '{}'",
-                type_name(py, obj_from_bits(bits))
+                object_type_name(py, TypeNameForm::TpName200, bits)
             );
             raise_exception::<()>(py, BuiltinExc::TypeError, &message);
             return Err(());
@@ -674,14 +676,18 @@ pub(crate) unsafe fn slot_state_names<'a, 'py>(
         if super::object_shape_is_task(super::object_shape_id(object)) {
             return None;
         }
-        let class = obj_from_bits(object_class_bits(object)).as_ptr()?;
+        let class = crate::type_of_bits(py, MoltObject::from_ptr(object).bits());
+        let class = obj_from_bits(class).as_ptr()?;
         if object_type_id(class) != TYPE_ID_TYPE {
             return None;
         }
         let mro = class_mro_view(py, class);
         let visit_declarations = |visit: &mut dyn FnMut(u64)| {
             for &class in mro.iter() {
-                let Some(class) = obj_from_bits(class).as_ptr() else {
+                let Some(class) = obj_from_bits(class)
+                    .as_ptr()
+                    .filter(|&class| object_type_id(class) == TYPE_ID_TYPE)
+                else {
                     continue;
                 };
                 if let super::layout::ClassSlotDeclaration::Names(names) =

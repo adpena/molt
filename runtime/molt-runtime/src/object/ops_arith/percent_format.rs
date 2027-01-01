@@ -132,13 +132,6 @@ fn percent_native_integer<'guard>(
     })
 }
 
-fn percent_type_name(py: &PyToken<'_>, obj: MoltObject) -> String {
-    percent_native(obj.bits()).map_or_else(
-        || type_name(py, obj).into_owned(),
-        |native| unsafe { typeobj::object_type_name_with_precision(native, 200) },
-    )
-}
-
 /// CPython 3.15 rewrote the `%` diagnostics (`Objects/unicode_format.c`):
 /// conversion errors name their argument (`FORMAT_ERROR`), argument-count
 /// errors give the counts and parse errors give the field's position. The
@@ -524,7 +517,7 @@ fn percent_raise_real_type_error_decimal<T>(
     let conv_ch = conv as char;
     let msg = format!(
         "%{conv_ch} format: a real number is required, not {}",
-        percent_type_name(_py, obj)
+        object_type_name(_py, TypeNameForm::TpName200, obj.bits())
     );
     raise_exception(_py, BuiltinExc::TypeError, &msg)
 }
@@ -541,7 +534,7 @@ fn percent_raise_integer_type_error<T>(
     let conv_ch = conv as char;
     let msg = format!(
         "%{conv_ch} format: an integer is required, not {}",
-        percent_type_name(_py, obj)
+        object_type_name(_py, TypeNameForm::TpName200, obj.bits())
     );
     raise_exception(_py, BuiltinExc::TypeError, &msg)
 }

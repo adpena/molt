@@ -4,6 +4,8 @@
 
 use super::iterable::OwnedIterator;
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::{full_name_from, object_type_name};
 use crate::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -88,7 +90,7 @@ unsafe fn exact_str_proxy_backing(py: &PyToken<'_>, source: u64) -> Option<*mut 
 pub(crate) fn output_as_list(
     py: &PyToken<'_>,
     source: u64,
-    method: &[u8],
+    method: &str,
     output: u64,
 ) -> Option<u64> {
     use molt_cpython_abi::api::errors::with_preserved_error;
@@ -110,24 +112,15 @@ pub(crate) fn output_as_list(
             // Replace the pending TypeError, retaining only the independently
             // handled exception as implicit context, just like PyErr_Format.
             clear_exception(py);
-            let owner = type_name(py, obj_from_bits(source));
-            let result = type_name(py, obj_from_bits(output));
-            let owner = owner.as_bytes();
-            let result = result.as_bytes();
-            let message = [
-                &owner[..owner.len().min(200)],
-                b".",
-                method,
-                b"() returned a non-iterable (type ",
-                &result[..result.len().min(200)],
-                b")",
-            ]
-            .concat();
-            crate::builtins::exceptions::raise_exception_bytes::<()>(
-                py,
-                BuiltinExc::TypeError,
-                &message,
-            );
+            let form = full_name_from(py, 15, TypeNameForm::TpName200);
+            let owner = object_type_name(py, form, source);
+            let result = object_type_name(py, form, output);
+            let message = if form == TypeNameForm::FullName {
+                format!("{owner}.{method}() must return an iterable, not {result}")
+            } else {
+                format!("{owner}.{method}() returned a non-iterable (type {result})")
+            };
+            raise_exception::<()>(py, BuiltinExc::TypeError, &message);
         }
         with_preserved_error(|| dec_ref_bits(py, exception));
         dec_ref_bits(py, output);
@@ -285,7 +278,7 @@ pub(crate) unsafe fn apply(
         };
         let output = call_callable0(py, method);
         dec_ref_bits(py, method);
-        let Some(keys) = output_as_list(py, source, b"keys", output) else {
+        let Some(keys) = output_as_list(py, source, "keys", output) else {
             return MergeOutcome::Error;
         };
         let iter = OwnedIterator::new(py, keys);
@@ -329,7 +322,7 @@ pub(crate) unsafe fn unpack_dict(py: &PyToken<'_>, target: *mut u8, source: u64)
         // The strict boundary materializes missing-keys failure. General update
         // still takes its pairs fallback without allocating a synthetic error.
         if outcome == MergeOutcome::NotMapping && !exception_pending(py) {
-            let name = type_name(py, obj_from_bits(source));
+            let name = object_type_name(py, TypeNameForm::TpName100, source);
             raise_exception::<()>(
                 py,
                 BuiltinExc::AttributeError,

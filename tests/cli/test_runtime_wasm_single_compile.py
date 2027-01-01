@@ -1846,6 +1846,7 @@ def _run_app_ensure_routing(
         split_runtime=True,
         wasm_facts_scanner=tmp_path / "molt-wasm-facts",
         app_export_contract_path=empty_app_export_contract(tmp_path, "app_out"),
+        source_digests=bytes(20),
     )
     # Every configured scenario short-circuits before a successful build.
     assert err is not None
@@ -1939,6 +1940,7 @@ def test_unlinked_app_path_builds_atomic_runtime_pair_before_staging(
         runtime_cargo_profile="release",
         molt_root=tmp_path,
         wasm_facts_scanner=tmp_path / "molt-wasm-facts",
+        source_digests=bytes(20),
     )
 
     assert calls == [{"molt_PyA"}]
@@ -2152,6 +2154,7 @@ def _prepare_host_precompile_routing(
         require_linked=False,
         linked_output_path=linked_output if linked else None,
         output_artifact=output,
+        source_digests=bytes(20),
         json_output=True,
         runtime_state=state,
         ensure_runtime_wasm_both=ensure_pair,

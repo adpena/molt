@@ -678,14 +678,18 @@ pub(crate) fn publish_script_metadata(
     module: u64,
     file: &str,
 ) -> Result<(), u64> {
-    let loader = crate::builtins::types::compiled_loader_singleton(_py);
-    if exception_pending(_py) {
+    let path = crate::alloc_string(_py, file.as_bytes());
+    if path.is_null() {
         return Err(MoltObject::none().bits());
     }
+    let path =
+        crate::builtins::exceptions::ExceptionValue::adopt(_py, MoltObject::from_ptr(path).bits());
+    let loader =
+        crate::builtins::types::source_file_loader(_py, NameId::DunderMain.bits(_py), path.bits())?;
     unsafe {
         let dict_ptr = module_dict_ptr(_py, module)?;
-        set_module_dict_name(_py, dict_ptr, NameId::DunderLoader, loader)?;
-        set_module_dict_text(_py, dict_ptr, NameId::DunderFile, file)?;
+        set_module_dict_name(_py, dict_ptr, NameId::DunderLoader, loader.bits())?;
+        set_module_dict_name(_py, dict_ptr, NameId::DunderFile, path.bits())?;
         if !crate::object::ops_sys::runtime_target_at_least(_py, 3, 15) {
             set_module_dict_name(
                 _py,

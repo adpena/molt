@@ -154,13 +154,10 @@ class PinnedClass:
     ``native`` maps each member that the runtime supplies to the differential
     that compares it with CPython. The class statement stores every other
     member. The member receipt is captured from the source, never typed here.
-    ``issued_early`` is false when a program gets the class only from the body
-    that has its functions.
     """
 
     module: str
     native: dict[str, str]
-    issued_early: bool = True
 
 
 @dataclass(frozen=True)
@@ -202,6 +199,17 @@ def public_object_id(runtime: str) -> str:
     return "".join(word.title() for word in runtime.removeprefix("molt_").split("_"))
 
 
+def load_builtin_type_names(path: Path = DECLARATIONS) -> dict[str, str]:
+    """Runtime class field to the `tp_name` of its pinned C type."""
+    with path.open("rb") as source:
+        names = tomllib.load(source)["builtin_type"]
+    if len(set(names.values())) != len(names) or not all(
+        field.isidentifier() and isinstance(name, str) for field, name in names.items()
+    ):
+        raise ValueError("builtin_type maps each class field to one C type name")
+    return names
+
+
 DIFFERENTIALS = Path(__file__).resolve().parents[1] / "tests/differential"
 
 
@@ -209,10 +217,7 @@ def _pinned_class(runtime: str, row: dict[str, object]) -> PinnedClass | None:
     if "pinned_class" not in row:
         return None
     record = row["pinned_class"]
-    if not isinstance(record, dict) or set(record) - {"issued_early"} != {
-        "module",
-        "native",
-    }:
+    if not isinstance(record, dict) or set(record) != {"module", "native"}:
         raise ValueError(f"{runtime}: pinned class requires its module and members")
     module, native = record["module"], record["native"]
     if (
@@ -225,8 +230,8 @@ def _pinned_class(runtime: str, row: dict[str, object]) -> PinnedClass | None:
             f"{runtime}: a pinned class is one top-level native type bound by its "
             "own class statement"
         )
-    if not isinstance(native, dict) or not native:
-        raise ValueError(f"{runtime}: pinned class names no native member")
+    if not isinstance(native, dict):
+        raise ValueError(f"{runtime}: pinned class needs its table of native members")
     for member, evidence in native.items():
         path = DIFFERENTIALS / str(evidence)
         if not path.is_file() or member not in path.read_text(encoding="utf-8"):
@@ -234,14 +239,16 @@ def _pinned_class(runtime: str, row: dict[str, object]) -> PinnedClass | None:
                 f"{runtime}: native member {member!r} needs a differential that "
                 f"reads it, got {evidence!r}"
             )
-    return PinnedClass(module, native, record.get("issued_early", True))
+    return PinnedClass(module, native)
 
 
 def load_public_objects(path: Path = DECLARATIONS) -> dict[str, PublicObjectIdentity]:
     with path.open("rb") as source:
         document = tomllib.load(source)
-    if set(document) != {"object"}:
-        raise ValueError("public objects declaration requires one object table")
+    if set(document) != {"object", "builtin_type"}:
+        raise ValueError(
+            "public objects declaration requires the object and builtin_type tables"
+        )
     identities = {}
     bindings = set()
     for runtime, row in document["object"].items():

@@ -88,6 +88,9 @@ class CapabilityResolution:
     """Immutable effective grants and package attenuation."""
 
     capabilities: tuple[str, ...]
+    # The runtime receives grants only. The build applies what an explicit
+    # denial adds to an absent grant (docs/CAPABILITIES.md).
+    denied: tuple[str, ...]
     profiles: tuple[str, ...]
     effects: tuple[str, ...] | None
     packages: tuple[ResolvedPackagePolicy, ...]
@@ -101,6 +104,7 @@ class CapabilityResolution:
         return {
             "schema": "molt.resolved-capability-grants.v1",
             "capabilities": sorted(self.capabilities),
+            "denied": sorted(self.denied),
             "effects": None if self.effects is None else sorted(self.effects),
             "packages": {
                 package.name: {
@@ -513,6 +517,7 @@ def resolve_capability_policy(policy: CapabilityPolicy) -> CapabilityResolution:
 
     return CapabilityResolution(
         capabilities=tuple(resolved),
+        denied=tuple(deny_expanded),
         profiles=tuple(profiles),
         effects=effective_effects,
         packages=tuple(resolved_packages),

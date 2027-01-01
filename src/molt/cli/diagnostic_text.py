@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Sequence
 
 
 _ANSI_CSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -11,6 +12,20 @@ def strip_terminal_decoration(text: str) -> str:
     """Remove terminal presentation escapes from machine-consumed diagnostics."""
 
     return _ANSI_CSI_RE.sub("", text)
+
+
+_C_COMPILER_ERROR = re.compile(r"\S+:\d+(?::\d+)?: (?:fatal )?error: .*")
+
+
+def _build_script_error(lines: Sequence[str]) -> str:
+    """What the script itself reports: a C compiler's first error, or its panic."""
+    for line in lines:
+        if found := _C_COMPILER_ERROR.search(line):
+            return "\n" + found.group(0)
+    for index, line in enumerate(lines):
+        if " panicked at " in line:
+            return "\n" + "\n".join(part.strip() for part in lines[index : index + 2])
+    return ""
 
 
 def cargo_failure_summary(
@@ -24,7 +39,8 @@ def cargo_failure_summary(
 
     The first error Cargo reports (a JSON ``compiler-message`` when the run
     used ``--message-format=json``, else the first ``error:`` line of stderr),
-    then the termination of the process that failed (its exit status or
+    with the error of a build script
+    that failed, then the termination of the process that failed (its exit status or
     signal, never the rustc command line that precedes it), then ``fallback``.
     Every Cargo failure renderer uses this one extractor (HF-1027): the end of
     Cargo's output is a command line, and its start is progress lines.
@@ -60,6 +76,8 @@ def cargo_failure_summary(
             # line. Keep it with the error even if later notes fill the log.
             if index + 1 < len(lines) and lines[index + 1].lstrip().startswith("--> "):
                 error_line += "\n" + lines[index + 1]
+            if "failed to run custom build command" in line:
+                error_line += _build_script_error(lines)
             break
     terminal_line = next(
         (

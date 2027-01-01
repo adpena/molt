@@ -96,11 +96,11 @@ fn index_from_object(_py: &PyToken<'_>, bits: u64, len: u64) -> Option<usize> {
     if let Some(value) = crate::builtins::numbers::index_i64_integral_bits(bits) {
         return index_from_i64(_py, value, len);
     }
-    let error = format!(
-        "'{}' object cannot be interpreted as an integer",
-        crate::type_name(_py, obj_from_bits(bits))
-    );
-    let value = crate::builtins::numbers::index_bigint_from_obj(_py, bits, &error)?;
+    let value = crate::builtins::numbers::index_bigint_from_obj(
+        _py,
+        bits,
+        crate::builtins::numbers::not_an_integer(_py, bits),
+    )?;
     let len_big = BigInt::from(len);
     let normalized = if value.is_negative() {
         value + &len_big

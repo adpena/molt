@@ -285,25 +285,6 @@ impl<'a> Evaluator<'a> {
             // Only the acquisition's successful result identity is known.
             return CallSemantics::of(fact, UNKNOWN_PYTHON_EFFECTS);
         }
-        if exact
-            && self
-                .callback
-                .normal_none(callee.identities, self.policy.normal_none_intrinsics)
-        {
-            let result = results.scalar(crate::value::Scalar::None, true);
-            let mut semantics = CallSemantics::of(
-                Fact {
-                    effects: NO_EFFECTS,
-                    identities: results.get(result).identities,
-                    result,
-                },
-                UNKNOWN_PYTHON_EFFECTS,
-            );
-            // This describes only normal completion. Invocation and argument
-            // release may still raise, run Python, or mutate the namespace.
-            semantics.projected = true;
-            return semantics;
-        }
         if callee
             .identities
             .intersects(PythonIdentity::INSPECT_CURRENTFRAME.mask())
@@ -669,6 +650,38 @@ impl<'a> Evaluator<'a> {
         keywords: &[NodeId],
         arguments: &[Fact],
     ) -> IdentityMask {
+        match self.acquired_name(results, args, keywords, arguments) {
+            Ok(name) => {
+                intrinsic_callable_identity(name).map_or(OTHER_IDENTITY, |identity| identity.mask())
+            }
+            Err(possible) => possible,
+        }
+    }
+
+    /// The entry that an acquisition by a proven name gives, when a call of
+    /// that entry imports a module.
+    pub(super) fn acquired_entry(
+        &self,
+        results: &Results,
+        args: &[NodeId],
+        keywords: &[NodeId],
+        arguments: &[Fact],
+    ) -> Option<molt_codegen_abi::RuntimeCallable> {
+        let name = self
+            .acquired_name(results, args, keywords, arguments)
+            .ok()?;
+        molt_codegen_abi::RuntimeCallable::importing(name)
+    }
+
+    /// The name that `require_intrinsic(name[, namespace])` receives, or the
+    /// identities that its result can have without one.
+    fn acquired_name<'r>(
+        &self,
+        results: &'r Results,
+        args: &[NodeId],
+        keywords: &[NodeId],
+        arguments: &[Fact],
+    ) -> Result<&'r str, IdentityMask> {
         let unknown = ALL_INTRINSIC_CALLABLE_IDENTITIES | OTHER_IDENTITY;
         let starred = args
             .iter()
@@ -677,39 +690,29 @@ impl<'a> Evaluator<'a> {
             .iter()
             .any(|&keyword| matches!(self.tree.node(keyword), Node::Keyword { arg: None, .. }));
         if starred || mapping {
-            return unknown;
+            return Err(unknown);
         }
         if args.len() > 2 || arguments.len() != args.len() + keywords.len() {
-            return OTHER_IDENTITY;
+            return Err(OTHER_IDENTITY);
         }
         let mut name: Option<Fact> = args.first().map(|_| arguments[0]);
         let mut namespace_bound = args.len() == 2;
         for (index, &keyword) in keywords.iter().enumerate() {
             let Node::Keyword { arg: Some(arg), .. } = self.tree.node(keyword) else {
-                return OTHER_IDENTITY;
+                return Err(OTHER_IDENTITY);
             };
             let fact = arguments[args.len() + index];
             match &**arg {
                 "name" if name.is_none() => name = Some(fact),
                 "namespace" if !namespace_bound => namespace_bound = true,
-                _ => return OTHER_IDENTITY,
+                _ => return Err(OTHER_IDENTITY),
             }
         }
-        let Some(name) = name else {
-            return OTHER_IDENTITY;
-        };
-        let data = results.get(name.result);
-        let Some(value) = &data.value else {
-            return unknown;
-        };
+        let name = name.ok_or(OTHER_IDENTITY)?;
+        let value = results.get(name.result).value.as_ref().ok_or(unknown)?;
         match &value.0 {
-            crate::value::Scalar::Str(text) => {
-                match text.as_utf8().and_then(intrinsic_callable_identity) {
-                    Some(identity) => identity.mask(),
-                    None => OTHER_IDENTITY,
-                }
-            }
-            _ => OTHER_IDENTITY,
+            crate::value::Scalar::Str(text) => text.as_utf8().ok_or(OTHER_IDENTITY),
+            _ => Err(OTHER_IDENTITY),
         }
     }
 

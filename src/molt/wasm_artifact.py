@@ -636,6 +636,32 @@ def _build_wasm_sections(sections: Sequence[tuple[int, bytes]]) -> bytes:
     return bytes(out)
 
 
+def wasm_data_object(symbol: str, data: bytes) -> bytes:
+    """A relocatable wasm32 object that defines ``symbol`` as read-only ``data``.
+
+    The layout is the tool conventions' ``linking`` section, version 2: one
+    segment at alignment 1 and one external data symbol over all of it.
+    """
+    if not data:
+        raise ValueError(f"WASM data symbol {symbol!r} has no bytes")
+    length = _write_wasm_varuint(len(data))
+    memory_import = (
+        b"\x01"
+        + _write_wasm_string("env")
+        + _write_wasm_string("__linear_memory")
+        + b"\x02"
+        + write_wasm_limits(0, 1, None)
+    )
+    # One active segment of memory 0 at `i32.const 0`; the linker places it.
+    segment = b"\x01\x00\x41\x00\x0b" + length + data
+    segment_info = b"\x01" + _write_wasm_string(f".rodata.{symbol}") + b"\x00\x00"
+    symbol_table = b"\x01\x01\x00" + _write_wasm_string(symbol) + b"\x00\x00" + length
+    linking = _write_wasm_string("linking") + b"\x02"
+    for subsection, payload in ((5, segment_info), (8, symbol_table)):
+        linking += bytes((subsection,)) + _write_wasm_varuint(len(payload)) + payload
+    return _build_wasm_sections(((2, memory_import), (11, segment), (0, linking)))
+
+
 def read_wasm_limits(data: bytes, offset: int) -> tuple[int, int, int | None, int]:
     flags, offset = _read_wasm_varuint(data, offset)
     minimum, offset = _read_wasm_varuint(data, offset)

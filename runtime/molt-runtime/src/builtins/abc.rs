@@ -2,14 +2,15 @@ use crate::BuiltinExc;
 use crate::RuntimeName;
 #[cfg(test)]
 use crate::dynamic_attr_name_bits;
+use crate::object::native_base::is_class;
 use crate::object::ops_compare::{CompareBoolOutcome, compare_object_eq_bool};
 use crate::runtime_flags::{self, RuntimeFlag};
 use molt_obj_model::MoltObject;
 
 use super::methods::is_not_implemented_bits;
 use crate::{
-    TYPE_ID_DICT, TYPE_ID_TYPE, alloc_bytearray, alloc_bytes, alloc_dict_with_pairs, alloc_list,
-    alloc_string, alloc_tuple, builtin_classes, call_callable1, class_bases_bits, class_bases_vec,
+    TYPE_ID_DICT, alloc_bytearray, alloc_bytes, alloc_dict_with_pairs, alloc_list, alloc_string,
+    alloc_tuple, builtin_classes, call_callable1, class_bases_bits, class_bases_vec,
     class_dict_bits, class_mro_vec, dec_ref_bits, dict_get_in_place, exception_pending,
     inc_ref_bits, int_bits_from_i64, is_truthy, issubclass_bits, maybe_ptr_from_bits,
     obj_from_bits, object_type_id, raise_exception, runtime_state, type_of_bits,
@@ -102,7 +103,7 @@ fn iter_type(_py: &crate::PyToken<'_>, iterable_bits: u64) -> Result<u64, u64> {
     }
     let iter_type_bits = type_of_bits(_py, iter_bits);
     dec_ref_bits(_py, iter_bits);
-    if !is_type_object(iter_type_bits) {
+    if !is_class(iter_type_bits) {
         return Err(raise_exception::<_>(
             _py,
             BuiltinExc::RuntimeError,
@@ -146,11 +147,11 @@ fn truthy_owned(_py: &crate::PyToken<'_>, bits: u64) -> Result<bool, u64> {
     }
 }
 
-fn is_type_object(bits: u64) -> bool {
-    let Some(ptr) = maybe_ptr_from_bits(bits) else {
-        return false;
-    };
-    unsafe { object_type_id(ptr) == TYPE_ID_TYPE }
+/// A class with a runtime namespace and bases. A C type is never the subject of
+/// `ABCMeta.__new__`, so it declares no abstract method.
+fn is_managed_class(bits: u64) -> bool {
+    maybe_ptr_from_bits(bits)
+        .is_some_and(|ptr| unsafe { object_type_id(ptr) == crate::TYPE_ID_TYPE })
 }
 
 enum IterVisit {
@@ -285,7 +286,7 @@ fn abc_state_attr(
         return Ok(MoltObject::none().bits());
     };
     unsafe {
-        if object_type_id(cls_ptr) != TYPE_ID_TYPE {
+        if object_type_id(cls_ptr) != crate::TYPE_ID_TYPE {
             return Ok(MoltObject::none().bits());
         }
         let dict_bits = class_dict_bits(cls_ptr);
@@ -328,7 +329,7 @@ fn abc_register_direct_subclass_with_bases(
         return Ok(());
     };
     unsafe {
-        if object_type_id(cls_ptr) != TYPE_ID_TYPE {
+        if object_type_id(cls_ptr) != crate::TYPE_ID_TYPE {
             return Ok(());
         }
         let bases_bits = class_bases_bits(cls_ptr);
@@ -422,7 +423,7 @@ fn abc_add_abstract_names(
 }
 
 fn abc_init_impl(_py: &crate::PyToken<'_>, cls_bits: u64) -> Result<(), u64> {
-    if !is_type_object(cls_bits) {
+    if !is_managed_class(cls_bits) {
         return Err(raise_exception::<_>(
             _py,
             BuiltinExc::TypeError,
@@ -527,7 +528,7 @@ fn abc_init_impl(_py: &crate::PyToken<'_>, cls_bits: u64) -> Result<(), u64> {
 }
 
 fn abc_update_abstractmethods_impl(_py: &crate::PyToken<'_>, cls_bits: u64) -> Result<u64, u64> {
-    if !is_type_object(cls_bits) {
+    if !is_managed_class(cls_bits) {
         return Ok(owned_return(_py, cls_bits));
     }
     let current = get_attr_default(
@@ -594,7 +595,7 @@ fn abc_subclasscheck_impl_inner(
     subclass_bits: u64,
     depth: usize,
 ) -> Result<bool, u64> {
-    if !is_type_object(subclass_bits) {
+    if !is_class(subclass_bits) {
         return Err(raise_exception::<_>(
             _py,
             BuiltinExc::TypeError,
@@ -917,7 +918,7 @@ pub(crate) fn molt_collections_abc_runtime_types_attached_body(_py: &crate::PyTo
         let builtins = builtin_classes(_py);
         let mappingproxy = crate::builtins::types::mappingproxy_class_bits(_py);
         trace_stage("mappingproxy");
-        if obj_from_bits(mappingproxy).is_none() || !is_type_object(mappingproxy) {
+        if obj_from_bits(mappingproxy).is_none() || !is_class(mappingproxy) {
             return raise_exception::<_>(
                 _py,
                 BuiltinExc::RuntimeError,
@@ -955,7 +956,7 @@ pub(crate) fn molt_collections_abc_runtime_types_attached_body(_py: &crate::PyTo
             (b"coroutine", builtins.coroutine),
         ];
         for (name, bits) in entries {
-            if !is_type_object(bits) {
+            if !is_class(bits) {
                 return raise_exception::<_>(
                     _py,
                     BuiltinExc::RuntimeError,
@@ -967,7 +968,7 @@ pub(crate) fn molt_collections_abc_runtime_types_attached_body(_py: &crate::PyTo
             }
         }
         trace_stage("dict_populated");
-        if !is_type_object(builtins.async_generator) {
+        if !is_class(builtins.async_generator) {
             return raise_exception::<_>(
                 _py,
                 BuiltinExc::RuntimeError,
@@ -1006,7 +1007,7 @@ pub(crate) fn molt_abc_register_attached_body(
     subclass_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        if !is_type_object(subclass_bits) {
+        if !is_class(subclass_bits) {
             return raise_exception::<_>(_py, BuiltinExc::TypeError, "Can only register classes");
         }
         if let Err(bits) = abc_ensure_init(_py, cls_bits) {
@@ -1063,7 +1064,7 @@ pub(crate) fn molt_abc_instancecheck_attached_body(
         if exception_pending(_py) {
             return MoltObject::none().bits();
         }
-        if is_type_object(class_attr_bits) {
+        if is_class(class_attr_bits) {
             match abc_subclasscheck_impl(_py, cls_bits, class_attr_bits) {
                 Ok(true) => return MoltObject::from_bool(true).bits(),
                 Ok(false) => {}
@@ -1344,7 +1345,7 @@ fn protocol_collect_own_members(
         None => return Ok(()),
     };
     unsafe {
-        if object_type_id(cls_ptr) != TYPE_ID_TYPE {
+        if object_type_id(cls_ptr) != crate::TYPE_ID_TYPE {
             return Ok(());
         }
     }
@@ -1480,7 +1481,7 @@ fn protocol_check_impl(
     // Determine the class to check against the MRO.
     // For issubclass(cls, Proto) obj_bits is already a class;
     // for isinstance(inst, Proto) we need type(inst).
-    let obj_is_type = is_type_object(obj_bits);
+    let obj_is_type = is_class(obj_bits);
     let obj_type_bits = if obj_is_type {
         obj_bits
     } else {
@@ -1574,7 +1575,7 @@ pub(crate) fn molt_protocol_register_attached_body(
     subclass_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        if !is_type_object(subclass_bits) {
+        if !is_class(subclass_bits) {
             return raise_exception::<_>(_py, BuiltinExc::TypeError, "Can only register classes");
         }
         // Delegate to the ABC register machinery which already handles
@@ -1668,7 +1669,7 @@ mod tests {
         dec_ref_bits(_py, name_bits);
         dec_ref_bits(_py, bases_bits);
         dec_ref_bits(_py, ns_bits);
-        assert!(is_type_object(cls_bits), "type construction failed");
+        assert!(is_class(cls_bits), "type construction failed");
         assert!(
             !exception_pending(_py),
             "type construction left an exception pending"
@@ -1976,7 +1977,7 @@ mod tests {
                     dec_ref_bits(_py, child_name_bits);
                     dec_ref_bits(_py, child_bases_bits);
                     dec_ref_bits(_py, child_ns_bits);
-                    let set_base_ok = is_type_object(base_bits) && is_type_object(child_bits);
+                    let set_base_ok = is_class(base_bits) && is_class(child_bits);
                     let set_base_pending = exception_pending(_py);
 
                     let attr_name_bits = dynamic_attr_name_bits(_py, b"append")

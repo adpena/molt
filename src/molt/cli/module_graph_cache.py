@@ -23,7 +23,6 @@ from molt.compiler_analysis.python_source_keys import (
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from molt.compiler_analysis.python_identity_catalog_generated import (
     ALL_INVALID_MEMBERS,
-    INTRINSIC_NONE_WITHOUT_FEATURE,
 )
 from molt.target_python import (
     TargetPythonVersion,
@@ -83,7 +82,6 @@ def _namespace_premise_cache_identity(
         "frame_locals_writer": premise.frame_locals_writer,
         "cell_writer": premise.cell_writer,
         "foreign_writer": premise.foreign_writer,
-        "normal_none_intrinsics": premise.normal_none_intrinsics,
         "exact_receivers": [list(row) for row in premise.exact_receivers],
         "resolved_initializers": [
             [row.initializer, row.owner, list(row.sites)]
@@ -120,7 +118,6 @@ def _decode_namespace_premise_cache_identity(
             "frame_locals_writer",
             "cell_writer",
             "foreign_writer",
-            "normal_none_intrinsics",
             "exact_receivers",
             "resolved_initializers",
             "initializer_refusals",
@@ -138,13 +135,6 @@ def _decode_namespace_premise_cache_identity(
     )
     if universe is not None and (foreign is None or not universe.issuperset(foreign)):
         raise ValueError("invalid namespace premise name universe")
-    normal_none = item["normal_none_intrinsics"]
-    if (
-        type(normal_none) is not int
-        or normal_none < 0
-        or normal_none & ~sum(INTRINSIC_NONE_WITHOUT_FEATURE)
-    ):
-        raise ValueError("invalid runtime normal result identity mask")
     members, entry_members = item["member_writes"], item["entry_member_writes"]
     for mask in (members, entry_members):
         if type(mask) is not int or mask < 0 or mask & ~ALL_INVALID_MEMBERS:
@@ -246,7 +236,6 @@ def _decode_namespace_premise_cache_identity(
         exact_receivers,
         universe,
         cell_writer=cell_writer,
-        normal_none_intrinsics=normal_none,
         resolved_initializers=resolved_initializers,
         initializer_refusals=initializer_refusals,
         foreign_writer=foreign_writer,

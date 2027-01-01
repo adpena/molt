@@ -101,26 +101,6 @@ pub fn path_join_text(base: String, part: &str, sep: char) -> String {
     String::from_utf8(join.finish()).expect("ASCII path joining preserves UTF-8")
 }
 
-pub fn path_join_many_text(
-    base: String,
-    parts: impl IntoIterator<Item = impl AsRef<str>>,
-    sep: char,
-) -> String {
-    let drive = path_root_offsets(base.as_bytes(), sep as u8, PathCoordinate::PythonCodePoints).0;
-    let mut join = PathJoin::new(base.into_bytes(), sep as u8, true, drive);
-    for part in parts {
-        join.push(
-            part.as_ref().as_bytes(),
-            path_root_offsets(
-                part.as_ref().as_bytes(),
-                sep as u8,
-                PathCoordinate::PythonCodePoints,
-            ),
-        );
-    }
-    String::from_utf8(join.finish()).expect("ASCII path joining preserves UTF-8")
-}
-
 pub fn path_basename_text(path: &str, sep: char) -> String {
     if path.is_empty() {
         return String::new();
@@ -1094,10 +1074,6 @@ mod tests {
     #[test]
     fn joins_normalizes_and_splits_text_paths() {
         assert_eq!(path_join_text("a".to_string(), "b", '/'), "a/b");
-        assert_eq!(
-            path_join_many_text("a".to_string(), ["b", "c"], '/'),
-            "a/b/c"
-        );
         let mut bytes = PathJoin::new(b"a".to_vec(), b'/', false, 0);
         bytes.push(b"b", (0, 0));
         assert_eq!(bytes.finish(), b"a/b");

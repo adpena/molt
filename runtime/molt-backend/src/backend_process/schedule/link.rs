@@ -6,7 +6,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use molt_build_record::writer::{Found, Reads, Unrecorded, generation};
+use molt_codegen_abi::MODULE_SOURCE_DIGESTS_SYMBOL;
 use molt_ir::content_digest::{CompilationCacheKey, bytes_to_lower_hex};
+use object::write::{MachOBuildVersion, Object, StandardSection, Symbol, SymbolSection};
+use object::{BinaryFormat, Object as _, SectionKind, SymbolFlags, SymbolKind, SymbolScope};
 use serde::Deserialize;
 
 use super::{Library, Link, Staged, finished};
@@ -98,26 +101,39 @@ fn make_inputs(list: &[u8]) -> Vec<Vec<u8>> {
 
 impl Link {
     /// Every input of one link, by content.
-    pub(super) fn fingerprint(&self, object_sha256: &str, library: Option<&Library>) -> String {
+    pub(super) fn fingerprint(
+        &self,
+        object_sha256: &str,
+        source_digests: &[u8],
+        library: Option<&Library>,
+    ) -> String {
         let mut key = CompilationCacheKey::new(b"molt-program-link-v1");
         key.field(b"link", self.sha256.as_bytes());
         key.field(b"object", object_sha256.as_bytes());
+        key.field(b"source_digests", source_digests);
         if let Some(library) = library {
             key.field(b"library", library.content.sha256.as_bytes());
         }
         bytes_to_lower_hex(&key.finish_bytes())
     }
 
-    /// The library comes after the object, which asks for its members, and
-    /// before the runtime, which they ask for theirs. `reads` takes each file
-    /// that the linker read.
+    /// The source digests are an object of their own after the program's. The
+    /// library comes next, for the program asks for its members, and before the
+    /// runtime, which they ask for theirs. `reads` takes each file that the
+    /// linker read.
     pub(super) fn run(
         &self,
         program: &Staged,
+        source_digests: &[u8],
         library: Option<&Library>,
         reads: &mut Reads,
     ) -> io::Result<()> {
         let object = program.object();
+        let digests = program.directory.path().join("source_digests.o");
+        std::fs::write(
+            &digests,
+            source_digests_object(&std::fs::read(&object)?, source_digests)?,
+        )?;
         let list = program.directory.path().join("reads");
         let before: BTreeMap<_, _> = self
             .command
@@ -127,7 +143,8 @@ impl Link {
             .filter_map(|path| Some((path, generation(path)?)))
             .collect();
         let mut arguments = self.command.iter().flat_map(|argument| {
-            let (argument, library) = if *argument == self.object {
+            let is_object = *argument == self.object;
+            let (argument, library) = if is_object {
                 (object.as_os_str(), library)
             } else if *argument == self.executable {
                 (program.file.as_os_str(), None)
@@ -142,6 +159,7 @@ impl Link {
             };
             [argument]
                 .into_iter()
+                .chain(is_object.then_some(digests.as_os_str()))
                 .chain(library.map(|library| library.archive.as_os_str()))
         });
         let linker = arguments
@@ -160,6 +178,7 @@ impl Link {
         let rows = format.parse(&std::fs::read(&list)?)?;
         // The linker can spell a directory in another way than this build does.
         let made = object.canonicalize()?;
+        let digests = digests.canonicalize()?;
         let archive = library
             .map(|library| library.archive.canonicalize())
             .transpose()?;
@@ -173,9 +192,9 @@ impl Link {
             let physical = path.canonicalize()?;
             if physical == made {
                 has_object = true;
-            } else if Some(&physical) != archive.as_ref() {
-                // The object and the library are what this compiler makes from
-                // inputs that the record has.
+            } else if physical != digests && Some(&physical) != archive.as_ref() {
+                // The two objects and the library are what this compiler makes
+                // from inputs that the record has.
                 reads.tool_file(&path, before.get(path.as_path()));
             }
         }
@@ -186,6 +205,45 @@ impl Link {
         }
         Ok(())
     }
+}
+
+/// An object for the target of `program` that defines the source digests.
+fn source_digests_object(program: &[u8], digests: &[u8]) -> io::Result<Vec<u8>> {
+    let program = object::File::parse(program).map_err(io::Error::other)?;
+    let mut made = Object::new(
+        program.format(),
+        program.architecture(),
+        program.endianness(),
+    );
+    made.set_sub_architecture(program.sub_architecture());
+    if let object::File::MachO64(program) = &program
+        && let Some((built, _)) = program.build_version().map_err(io::Error::other)?
+    {
+        let endian = program.endian();
+        let mut version = MachOBuildVersion::default();
+        version.platform = built.platform.get(endian);
+        version.minos = built.minos.get(endian);
+        version.sdk = built.sdk.get(endian);
+        made.set_macho_build_version(version);
+    }
+    if program.format() == BinaryFormat::Elf {
+        // An object without this section asks for a stack that can execute.
+        let name = b".note.GNU-stack".to_vec();
+        made.add_section(Vec::new(), name, SectionKind::Other);
+    }
+    let section = made.section_id(StandardSection::ReadOnlyData);
+    let symbol = made.add_symbol(Symbol {
+        name: MODULE_SOURCE_DIGESTS_SYMBOL.as_bytes().to_vec(),
+        value: 0,
+        size: 0,
+        kind: SymbolKind::Data,
+        scope: SymbolScope::Linkage,
+        weak: false,
+        section: SymbolSection::Undefined,
+        flags: SymbolFlags::None,
+    });
+    made.add_symbol_data(symbol, section, digests, 1);
+    made.write().map_err(io::Error::other)
 }
 
 #[cfg(test)]

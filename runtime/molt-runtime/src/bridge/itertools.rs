@@ -1,10 +1,9 @@
 use molt_runtime_core::prelude::*;
 
-pub fn index_i64_from_obj(_py: &CoreGilToken, obj_bits: u64, err: &str) -> i64 {
-    {
-        let py = unsafe { crate::PyToken::from_attached_context(_py.attached_context()) };
-        crate::builtins::numbers::index_i64_from_obj(py, obj_bits, err)
-    }
+pub fn index_i64_from_obj(_py: &CoreGilToken, obj_bits: u64) -> i64 {
+    use crate::builtins::numbers::{index_i64_from_obj, not_an_integer};
+    let py = unsafe { crate::PyToken::from_attached_context(_py.attached_context()) };
+    index_i64_from_obj(py, obj_bits, not_an_integer(py, obj_bits))
 }
 
 pub fn bridge_molt_add(_py: &molt_runtime_core::PyToken, a: u64, b: u64) -> u64 {

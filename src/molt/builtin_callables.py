@@ -19,15 +19,40 @@ class BuiltinBindingPolicy(IntEnum):
     # constructor protocols (tags 2 through 6); identity is generated for Rust.
     CLINIC_NAMED = 1
     POSITIONAL_RANGE = 7
+    # Derived from the pinned C function (config/pinned_call_conventions).
+    PARSE_STACK = 8
+    VARIADIC = 9
+    UNPACK_TUPLE = 10
+    KEYWORD_PARSER = 11
 
     @property
     def requires_custom_binding(self) -> bool:
         match self:
             case BuiltinBindingPolicy.CLINIC_NAMED:
                 return True
-            case BuiltinBindingPolicy.POSITIONAL_RANGE:
+            case (
+                BuiltinBindingPolicy.POSITIONAL_RANGE
+                | BuiltinBindingPolicy.PARSE_STACK
+                | BuiltinBindingPolicy.VARIADIC
+                | BuiltinBindingPolicy.UNPACK_TUPLE
+                | BuiltinBindingPolicy.KEYWORD_PARSER
+            ):
                 return False
         raise AssertionError(f"unhandled builtin binding policy {self!r}")
+
+
+@dataclass(frozen=True)
+class AddedKeyword:
+    """A keyword-only parameter that CPython added after 3.12.
+
+    Every version calls the same runtime entry. Before ``since_minor`` the
+    parameter has no name, so a call cannot give it and it takes its default.
+    """
+
+    name: str
+    since_minor: int
+    # The text signature of the versions without the parameter.
+    text_signature_before: str
 
 
 @dataclass(frozen=True)
@@ -40,10 +65,15 @@ class BuiltinFuncSpec:
     pos_or_kw_params: tuple[str, ...] = ()
     kwonly_params: tuple[str, ...] = ()
     kw_defaults: tuple[ast.expr | None, ...] = ()
+    # The front end sends a call of a CLINIC_NAMED builtin to the binder. The
+    # runtime takes its parser from config/pinned_call_conventions.
     bind_kind: BuiltinBindingPolicy | None = None
     text_signature: str | None = None
     # Set when every positional parameter is positional-only before 3.13.
     text_signature_312: str | None = None
+    added_keyword: AddedKeyword | None = None
+    # The function that parses the keywords, if this one passes them on.
+    keyword_parser: str | None = None
 
     @property
     def module(self) -> str:
@@ -58,13 +88,11 @@ _BUILTIN_FUNC_SIGNATURES: tuple[BuiltinFuncSpec, ...] = (
         "molt_isinstance",
         ("obj", "classinfo"),
         text_signature="($module, obj, class_or_tuple, /)",
-        bind_kind=BuiltinBindingPolicy.POSITIONAL_RANGE,
     ),
     BuiltinFuncSpec(
         "molt_issubclass",
         ("sub", "classinfo"),
         text_signature="($module, cls, class_or_tuple, /)",
-        bind_kind=BuiltinBindingPolicy.POSITIONAL_RANGE,
     ),
     BuiltinFuncSpec("molt_len", ("obj",), text_signature="($module, obj, /)"),
     BuiltinFuncSpec("molt_hash_builtin", ("obj",), text_signature="($module, obj, /)"),
@@ -87,7 +115,6 @@ _BUILTIN_FUNC_SIGNATURES: tuple[BuiltinFuncSpec, ...] = (
         "molt_divmod_builtin",
         ("a", "b"),
         text_signature="($module, x, y, /)",
-        bind_kind=BuiltinBindingPolicy.POSITIONAL_RANGE,
     ),
     BuiltinFuncSpec("molt_repr_builtin", ("obj",), text_signature="($module, obj, /)"),
     BuiltinFuncSpec(
@@ -95,7 +122,6 @@ _BUILTIN_FUNC_SIGNATURES: tuple[BuiltinFuncSpec, ...] = (
         ("value", "format_spec"),
         (ast.Constant(""),),
         text_signature="($module, value, format_spec='', /)",
-        bind_kind=BuiltinBindingPolicy.POSITIONAL_RANGE,
     ),
     BuiltinFuncSpec(
         "molt_callable_builtin", ("obj",), text_signature="($module, obj, /)"
@@ -128,7 +154,6 @@ _BUILTIN_FUNC_SIGNATURES: tuple[BuiltinFuncSpec, ...] = (
         "molt_iter_builtin",
         ("obj", "sentinel"),
         (_MOLT_MISSING,),
-        bind_kind=BuiltinBindingPolicy.POSITIONAL_RANGE,
     ),
     BuiltinFuncSpec("molt_map_builtin", ("func",), vararg="iterables"),
     BuiltinFuncSpec("molt_filter_builtin", ("func", "iterable")),
@@ -173,6 +198,7 @@ _BUILTIN_FUNC_SIGNATURES: tuple[BuiltinFuncSpec, ...] = (
         kwonly_params=("key", "reverse"),
         kw_defaults=(ast.Constant(None), ast.Constant(False)),
         text_signature="($module, iterable, /, *, key=None, reverse=False)",
+        keyword_parser="sort",
     ),
     # CPython: dir([object]) uses the caller's locals() when called with no args.
     # Lower as a single-arg runtime call with an explicit MOLT_MISSING sentinel
@@ -181,7 +207,6 @@ _BUILTIN_FUNC_SIGNATURES: tuple[BuiltinFuncSpec, ...] = (
         "molt_dir_builtin",
         ("obj",),
         (_MOLT_MISSING,),
-        bind_kind=BuiltinBindingPolicy.POSITIONAL_RANGE,
     ),
     BuiltinFuncSpec(
         "molt_open_builtin",
@@ -212,7 +237,6 @@ _BUILTIN_FUNC_SIGNATURES: tuple[BuiltinFuncSpec, ...] = (
         "molt_next_builtin",
         ("iterator", "default"),
         (_MOLT_MISSING,),
-        bind_kind=BuiltinBindingPolicy.POSITIONAL_RANGE,
     ),
     BuiltinFuncSpec(
         "molt_aiter", ("obj",), text_signature="($module, async_iterable, /)"
@@ -222,31 +246,26 @@ _BUILTIN_FUNC_SIGNATURES: tuple[BuiltinFuncSpec, ...] = (
         ("aiter", "default"),
         (_MOLT_MISSING,),
         text_signature="($module, aiterator, default=<unrepresentable>, /)",
-        bind_kind=BuiltinBindingPolicy.POSITIONAL_RANGE,
     ),
     BuiltinFuncSpec(
         "molt_getattr_builtin",
         ("obj", "name", "default"),
         (_MOLT_MISSING,),
-        bind_kind=BuiltinBindingPolicy.POSITIONAL_RANGE,
     ),
     BuiltinFuncSpec(
         "molt_set_attr_name",
         ("obj", "name", "value"),
         text_signature="($module, obj, name, value, /)",
-        bind_kind=BuiltinBindingPolicy.POSITIONAL_RANGE,
     ),
     BuiltinFuncSpec(
         "molt_del_attr_name",
         ("obj", "name"),
         text_signature="($module, obj, name, /)",
-        bind_kind=BuiltinBindingPolicy.POSITIONAL_RANGE,
     ),
     BuiltinFuncSpec(
         "molt_has_attr_name",
         ("obj", "name"),
         text_signature="($module, obj, name, /)",
-        bind_kind=BuiltinBindingPolicy.POSITIONAL_RANGE,
     ),
     BuiltinFuncSpec(
         "molt_compile_builtin",
@@ -260,7 +279,14 @@ _BUILTIN_FUNC_SIGNATURES: tuple[BuiltinFuncSpec, ...] = (
             "dont_inherit",
             "optimize",
         ),
-        text_signature="($module, /, source, filename, mode, flags=0,\n        dont_inherit=False, optimize=-1, *, _feature_version=-1)",
+        kwonly_params=("module", "_feature_version"),
+        kw_defaults=(ast.Constant(None), ast.Constant(-1)),
+        text_signature="($module, /, source, filename, mode, flags=0,\n        dont_inherit=False, optimize=-1, *, module=None,\n        _feature_version=-1)",
+        added_keyword=AddedKeyword(
+            "module",
+            since_minor=15,
+            text_signature_before="($module, /, source, filename, mode, flags=0,\n        dont_inherit=False, optimize=-1, *, _feature_version=-1)",
+        ),
     ),
     BuiltinFuncSpec(
         "molt_eval_builtin",
@@ -300,7 +326,6 @@ _BUILTIN_FUNC_SIGNATURES: tuple[BuiltinFuncSpec, ...] = (
         "molt_vars_builtin",
         ("obj",),
         (_MOLT_MISSING,),
-        bind_kind=BuiltinBindingPolicy.POSITIONAL_RANGE,
     ),
     BuiltinFuncSpec("molt_globals_builtin", (), text_signature="($module, /)"),
     BuiltinFuncSpec("molt_locals_builtin", (), text_signature="($module, /)"),
@@ -447,6 +472,7 @@ def builtin_func_declared_arity(spec: BuiltinFuncSpec) -> int:
 
 
 __all__ = [
+    "AddedKeyword",
     "BUILTIN_CLASS_SIGNATURES",
     "BuiltinClassSignature",
     "ClassOverload",

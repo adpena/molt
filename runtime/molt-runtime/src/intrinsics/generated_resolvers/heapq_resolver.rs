@@ -4,13 +4,15 @@
 pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
     match symbol {
         "molt_heapq_heapify" => Some(crate::molt_heapq_heapify as *const ()),
+        "molt_heapq_heapify_max" => Some(crate::molt_heapq_heapify_max as *const ()),
         "molt_heapq_heappush" => Some(crate::molt_heapq_heappush as *const ()),
+        "molt_heapq_heappush_max" => Some(crate::molt_heapq_heappush_max as *const ()),
         "molt_heapq_heappop" => Some(crate::molt_heapq_heappop as *const ()),
+        "molt_heapq_heappop_max" => Some(crate::molt_heapq_heappop_max as *const ()),
         "molt_heapq_heapreplace" => Some(crate::molt_heapq_heapreplace as *const ()),
+        "molt_heapq_heapreplace_max" => Some(crate::molt_heapq_heapreplace_max as *const ()),
         "molt_heapq_heappushpop" => Some(crate::molt_heapq_heappushpop as *const ()),
-        "molt_heapq_nsmallest" => Some(crate::molt_heapq_nsmallest as *const ()),
-        "molt_heapq_nlargest" => Some(crate::molt_heapq_nlargest as *const ()),
-        "molt_heapq_merge" => Some(crate::molt_heapq_merge as *const ()),
+        "molt_heapq_heappushpop_max" => Some(crate::molt_heapq_heappushpop_max as *const ()),
         _ => None,
     }
 }

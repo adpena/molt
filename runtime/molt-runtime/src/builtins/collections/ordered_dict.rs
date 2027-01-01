@@ -16,7 +16,7 @@ use crate::builtins::methods::{missing_bits, not_implemented_bits};
 use crate::builtins::native_arguments::NativeArguments;
 use crate::builtins::types::{
     ClassSemanticPolicy, RuntimeClassLayout, configure_runtime_class_methods,
-    init_cached_runtime_class_configured, init_cached_runtime_class_with_base,
+    init_cached_runtime_class_configured, init_cached_runtime_class_with_bases,
 };
 use crate::dict_keys as storage_keys;
 use crate::object::ObjectShapeId;
@@ -393,18 +393,18 @@ pub(crate) fn class(py: &PyToken<'_>) -> u64 {
             ),
         ]
     };
-    init_cached_runtime_class_with_base(
+    init_cached_runtime_class_with_bases(
         py,
         &runtime_state(py).collections.ordered_dict,
         "OrderedDict",
-        builtin_classes(py).dict,
+        &[builtin_classes(py).dict],
         RuntimeClassLayout {
-            semantics: ClassSemanticPolicy::heap(true, true),
+            semantics: ClassSemanticPolicy::static_type(true),
             native_module: Some("collections"),
             layout_size: (std::mem::size_of::<OrderedDict>()
                 + std::mem::size_of::<molt_codegen_abi::DictSubclassTail>())
                 as i64,
-            instance_shape: Some(ObjectShapeId::CollectionsOrderedDict),
+            native_state: Some(ObjectShapeId::CollectionsOrderedDict),
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy {
                 allows_dict: true,
                 allows_weakref: true,
@@ -440,16 +440,16 @@ fn view_class(py: &PyToken<'_>, kind: DictionaryViewKind) -> u64 {
             ),
         ]
     };
-    init_cached_runtime_class_with_base(
+    init_cached_runtime_class_with_bases(
         py,
         slot,
         name,
-        base,
+        &[base],
         RuntimeClassLayout {
-            semantics: ClassSemanticPolicy::heap(true, false),
+            semantics: ClassSemanticPolicy::static_type(false),
             native_module: None,
             layout_size: std::mem::size_of::<DictionaryViewPayload>() as i64,
-            instance_shape: None,
+            native_state: None,
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy {
                 allows_dict: false,
                 allows_weakref: false,
@@ -485,6 +485,7 @@ fn iterator_class(py: &PyToken<'_>) -> u64 {
     };
     let mut layout =
         heap_layout::<OrderedDictIterator>(ObjectShapeId::CollectionsOrderedDictIterator, false);
+    layout.semantics = ClassSemanticPolicy::static_type(false);
     layout.native_module = None;
     init_cached_runtime_class_configured(
         py,

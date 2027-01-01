@@ -41,6 +41,15 @@ unsafe extern "C" {
         ctx_ptr: *const u8,
         ctx_len: usize,
     ) -> u64;
+
+    #[link_name = molt_runtime_core::attached_symbol!("__molt_path_raise_os_error_filename")]
+    fn __molt_path_raise_os_error_filename(
+        __molt_context: u64,
+        raw_error: i64,
+        err_msg_ptr: *const u8,
+        err_msg_len: usize,
+        filename_bits: u64,
+    ) -> u64;
 }
 
 pub fn raise_exception<T: ExceptionSentinel>(
@@ -88,6 +97,25 @@ pub fn raise_os_error_errno<T: ExceptionSentinel>(_py: &CoreGilToken, errno: i64
         __molt_path_raise_os_error_errno(_py.attached_context(), errno, ctx.as_ptr(), ctx.len())
     };
     T::from_bits(bits)
+}
+
+/// `PyErr_SetFromErrnoWithFilenameObject(OSError, filename)`. Borrows `filename_bits`.
+pub fn raise_os_error_with_filename(
+    _py: &CoreGilToken,
+    err: std::io::Error,
+    filename_bits: u64,
+) -> u64 {
+    let raw_error = err.raw_os_error().map(i64::from).unwrap_or(i64::MIN);
+    let msg = err.to_string();
+    unsafe {
+        __molt_path_raise_os_error_filename(
+            _py.attached_context(),
+            raw_error,
+            msg.as_ptr(),
+            msg.len(),
+            filename_bits,
+        )
+    }
 }
 
 /// Trait for exception return sentinels.
@@ -267,10 +295,37 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
+    #[link_name = molt_runtime_core::attached_symbol!("__molt_path_dir_fd")]
+    fn __molt_path_dir_fd(__molt_context: u64, bits: u64, out: *mut i32) -> i32;
+    #[link_name = molt_runtime_core::attached_symbol!("__molt_path_descriptor")]
+    fn __molt_path_descriptor(__molt_context: u64, bits: u64, out: *mut i32) -> i32;
     #[link_name = molt_runtime_core::attached_symbol!("__molt_path_index_c_int")]
     fn __molt_path_index_c_int(__molt_context: u64, bits: u64, out: *mut i32) -> i32;
     #[link_name = molt_runtime_core::attached_symbol!("__molt_path_index_i64")]
     fn __molt_path_index_i64(__molt_context: u64, bits: u64, out: *mut i64) -> i32;
+}
+
+/// A `dir_fd` argument: `Ok(None)` for `None`, else the descriptor.
+pub fn dir_fd_from_obj(py: &CoreGilToken, bits: u64) -> Result<Option<i32>, u64> {
+    if molt_runtime_core::obj_from_bits(bits).is_none() {
+        return Ok(None);
+    }
+    let mut value = 0;
+    if unsafe { __molt_path_dir_fd(py.attached_context(), bits, &mut value) } != 0 {
+        Ok(Some(value))
+    } else {
+        Err(MoltObject::none().bits())
+    }
+}
+
+/// CPython's `path_t` with `allow_fd`. `Ok(None)` says that `bits` is a path.
+pub fn descriptor_of_path_argument(py: &CoreGilToken, bits: u64) -> Result<Option<i32>, u64> {
+    let mut value = 0;
+    match unsafe { __molt_path_descriptor(py.attached_context(), bits, &mut value) } {
+        1 => Ok(Some(value)),
+        2 => Ok(None),
+        _ => Err(MoltObject::none().bits()),
+    }
 }
 
 pub fn index_c_int_from_obj(_py: &CoreGilToken, bits: u64) -> Option<i32> {
@@ -418,14 +473,6 @@ unsafe extern "C" {
     ) -> u64;
     #[link_name = molt_runtime_core::attached_symbol!("__molt_path_fspath_bits")]
     fn __molt_path_fspath_bits(__molt_context: u64, bits: u64) -> u64;
-
-    #[link_name = molt_runtime_core::attached_symbol!("__molt_path_type_name")]
-    fn __molt_path_type_name(
-        __molt_context: u64,
-        bits: u64,
-        out_ptr: *mut *const u8,
-        out_len: *mut usize,
-    ) -> i32;
 }
 
 pub fn path_from_bits(py: &CoreGilToken, bits: u64) -> Result<std::path::PathBuf, u64> {
@@ -465,25 +512,6 @@ pub fn path_result(_py: &CoreGilToken, value: &std::path::Path, bytes: bool) -> 
 
 pub fn fspath_bits(_py: &PyToken, bits: u64) -> u64 {
     unsafe { __molt_path_fspath_bits(_py.attached_context(), bits) }
-}
-
-pub fn type_name(_py: &CoreGilToken, obj: MoltObject) -> String {
-    let mut out_ptr: *const u8 = std::ptr::null();
-    let mut out_len: usize = 0;
-    let ok = unsafe {
-        __molt_path_type_name(
-            _py.attached_context(),
-            obj.bits(),
-            &mut out_ptr,
-            &mut out_len,
-        )
-    };
-    if ok != 0 && !out_ptr.is_null() && out_len > 0 {
-        let boxed = unsafe { bridge_owned_u8_buffer(out_ptr, out_len) };
-        String::from_utf8_lossy(&boxed).into_owned()
-    } else {
-        "<unknown>".to_string()
-    }
 }
 
 unsafe extern "C" {

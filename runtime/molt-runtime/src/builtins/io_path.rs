@@ -4,6 +4,8 @@
 //! `molt_glob*` and `molt_os_*` extern functions.
 
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use molt_codegen_abi::StatField;
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -41,21 +43,11 @@ enum MetadataInput {
 }
 
 fn metadata_input(py: &PyToken<'_>, bits: u64, allow_fd: bool) -> Result<MetadataInput, u64> {
-    let path_storage = obj_from_bits(bits).as_ptr().is_some_and(|pointer| unsafe {
-        matches!(object_type_id(pointer), TYPE_ID_STRING | TYPE_ID_BYTES)
-    });
-    if allow_fd && !path_storage {
-        if let Some(index) = crate::builtins::numbers::index_from_number_protocol(py, bits) {
-            let _owner = unsafe {
-                molt_runtime_core::OwnedRuntimeValue::from_owned_bits(py.core_token(), index)
-            };
-            let Some(value) = crate::builtins::numbers::index_c_int_from_obj(py, index) else {
-                return Err(MoltObject::none().bits());
-            };
-            return Ok(MetadataInput::Fd(value));
-        }
-        if exception_pending(py) {
-            return Err(MoltObject::none().bits());
+    if allow_fd {
+        match crate::builtins::numbers::descriptor_of_path_argument(py, bits) {
+            Ok(Some(fd)) => return Ok(MetadataInput::Fd(fd)),
+            Ok(None) => {}
+            Err(()) => return Err(MoltObject::none().bits()),
         }
     }
     let path = path_from_bits(py, bits)?;
@@ -1279,7 +1271,7 @@ pub(crate) fn molt_glob_translate_attached_body(
                     "cannot use a string pattern on a bytes-like object",
                 );
             }
-            let type_name = class_name_for_error(type_of_bits(_py, pathname_bits));
+            let type_name = object_type_name(_py, TypeNameForm::TpName200, pathname_bits);
             let msg = format!("expected string or bytes-like object, got '{type_name}'");
             return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
         };
@@ -1812,7 +1804,7 @@ pub(crate) fn at_resolve_dir_fd(_py: &PyToken<'_>, dir_fd_bits: u64) -> Result<l
     if obj.is_none() {
         return Ok(libc::AT_FDCWD);
     }
-    crate::builtins::numbers::index_c_int_from_obj(_py, dir_fd_bits)
+    crate::builtins::numbers::dir_fd_from_obj(_py, dir_fd_bits)
         .ok_or_else(|| MoltObject::none().bits())
 }
 
@@ -1862,7 +1854,7 @@ fn metadata_stat_at(
     let dir_fd = if obj_from_bits(dir_fd_bits).is_none() {
         None
     } else {
-        match crate::builtins::numbers::index_c_int_from_obj(py, dir_fd_bits) {
+        match crate::builtins::numbers::dir_fd_from_obj(py, dir_fd_bits) {
             Some(fd) => Some(fd),
             None => return MoltObject::none().bits(),
         }
@@ -2407,11 +2399,10 @@ pub(crate) fn molt_os_unlink_at_attached_body(
 
 pub(crate) fn molt_os_close_attached_body(_py: &crate::PyToken<'_>, fd_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(fd) = to_i64(obj_from_bits(fd_bits)) else {
-            let type_name = class_name_for_error(type_of_bits(_py, fd_bits));
-            let msg = format!("an integer is required (got {type_name})");
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
+        let Some(fd) = crate::builtins::numbers::index_c_int_from_obj(_py, fd_bits) else {
+            return MoltObject::none().bits();
         };
+        let fd = i64::from(fd);
         if fd < 0 {
             return raise_os_error_errno::<u64>(_py, libc::EBADF as i64, "close");
         }
@@ -2619,11 +2610,10 @@ pub(crate) fn molt_os_pipe_attached_body(_py: &crate::PyToken<'_>) -> u64 {
 
 pub(crate) fn molt_os_dup_attached_body(_py: &crate::PyToken<'_>, fd_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(fd) = to_i64(obj_from_bits(fd_bits)) else {
-            let type_name = class_name_for_error(type_of_bits(_py, fd_bits));
-            let msg = format!("an integer is required (got {type_name})");
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
+        let Some(fd) = crate::builtins::numbers::index_c_int_from_obj(_py, fd_bits) else {
+            return MoltObject::none().bits();
         };
+        let fd = i64::from(fd);
         if fd < 0 {
             return raise_os_error_errno::<u64>(_py, libc::EBADF as i64, "dup");
         }
@@ -2648,11 +2638,10 @@ pub(crate) fn molt_os_dup_attached_body(_py: &crate::PyToken<'_>, fd_bits: u64) 
 
 pub(crate) fn molt_os_get_inheritable_attached_body(_py: &crate::PyToken<'_>, fd_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(fd) = to_i64(obj_from_bits(fd_bits)) else {
-            let type_name = class_name_for_error(type_of_bits(_py, fd_bits));
-            let msg = format!("an integer is required (got {type_name})");
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
+        let Some(fd) = crate::builtins::numbers::index_c_int_from_obj(_py, fd_bits) else {
+            return MoltObject::none().bits();
         };
+        let fd = i64::from(fd);
         if fd < 0 {
             return raise_os_error_errno::<u64>(_py, libc::EBADF as i64, "get_inheritable");
         }
@@ -2711,11 +2700,10 @@ pub(crate) fn molt_os_set_inheritable_attached_body(
     inheritable_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(fd) = to_i64(obj_from_bits(fd_bits)) else {
-            let type_name = class_name_for_error(type_of_bits(_py, fd_bits));
-            let msg = format!("an integer is required (got {type_name})");
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
+        let Some(fd) = crate::builtins::numbers::index_c_int_from_obj(_py, fd_bits) else {
+            return MoltObject::none().bits();
         };
+        let fd = i64::from(fd);
         if fd < 0 {
             return raise_os_error_errno::<u64>(_py, libc::EBADF as i64, "set_inheritable");
         }

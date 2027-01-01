@@ -8,7 +8,6 @@
 use molt_runtime_core::ErrorIndicatorSet;
 use molt_runtime_core::prelude::*;
 pub use molt_runtime_core::prelude::{opaque_handle_bits, opaque_handle_ptr_from_bits};
-use std::borrow::Cow;
 
 // ---------------------------------------------------------------------------
 // Runtime-scoped extension state
@@ -161,6 +160,7 @@ unsafe extern "C" {
     #[link_name = molt_runtime_core::attached_symbol!("__molt_math_type_name")]
     fn __molt_math_type_name(
         __molt_context: u64,
+        form: u32,
         bits: u64,
         out_ptr: *mut *const u8,
         out_len: *mut usize,
@@ -197,22 +197,23 @@ pub fn string_obj_to_owned(obj: MoltObject) -> Option<String> {
     }
 }
 
-pub fn type_name(_py: &PyToken, obj: MoltObject) -> Cow<'static, str> {
+pub fn type_name(_py: &PyToken, form: TypeNameForm, bits: u64) -> String {
     let mut out_ptr: *const u8 = std::ptr::null();
     let mut out_len: usize = 0;
     let ok = unsafe {
         __molt_math_type_name(
             _py.attached_context(),
-            obj.bits(),
+            form.code(),
+            bits,
             &mut out_ptr,
             &mut out_len,
         )
     };
     if ok != 0 && !out_ptr.is_null() {
         let boxed = unsafe { bridge_owned_u8_buffer(out_ptr, out_len) };
-        Cow::Owned(String::from_utf8_lossy(&boxed).into_owned())
+        String::from_utf8_lossy(&boxed).into_owned()
     } else {
-        Cow::Borrowed("<unknown>")
+        "<unknown>".to_owned()
     }
 }
 
@@ -343,19 +344,10 @@ unsafe extern "C" {
         out_ptr: *mut *const u8,
         out_len: *mut usize,
     ) -> i32;
-    #[link_name = molt_runtime_core::attached_symbol!("__molt_math_index_i64_from_obj")]
-    fn __molt_math_index_i64_from_obj(
-        __molt_context: u64,
-        obj_bits: u64,
-        err_ptr: *const u8,
-        err_len: usize,
-    ) -> i64;
     #[link_name = molt_runtime_core::attached_symbol!("__molt_math_index_bigint_from_obj")]
     fn __molt_math_index_bigint_from_obj(
         __molt_context: u64,
         obj_bits: u64,
-        err_ptr: *const u8,
-        err_len: usize,
         out_sign: *mut i32,
         out_ptr: *mut *const u8,
         out_len: *mut usize,
@@ -588,17 +580,7 @@ pub fn bigint_from_f64_trunc(val: f64) -> num_bigint::BigInt {
     BigInt::from_bytes_be(sign, &bytes)
 }
 
-pub fn index_i64_from_obj(_py: &PyToken, obj_bits: u64, err: &str) -> i64 {
-    unsafe {
-        __molt_math_index_i64_from_obj(_py.attached_context(), obj_bits, err.as_ptr(), err.len())
-    }
-}
-
-pub fn index_bigint_from_obj(
-    _py: &PyToken,
-    obj_bits: u64,
-    err: &str,
-) -> Option<num_bigint::BigInt> {
+pub fn index_bigint_from_obj(_py: &PyToken, obj_bits: u64) -> Option<num_bigint::BigInt> {
     use num_bigint::{BigInt, Sign};
     let mut out_sign: i32 = 0;
     let mut out_ptr: *const u8 = std::ptr::null();
@@ -607,8 +589,6 @@ pub fn index_bigint_from_obj(
         __molt_math_index_bigint_from_obj(
             _py.attached_context(),
             obj_bits,
-            err.as_ptr(),
-            err.len(),
             &mut out_sign,
             &mut out_ptr,
             &mut out_len,
@@ -652,13 +632,6 @@ unsafe extern "C" {
         key_ptr: *const u8,
         key_len: usize,
     ) -> u64;
-    fn __molt_math_class_name_for_error(
-        type_bits: u64,
-        out_ptr: *mut *const u8,
-        out_len: *mut usize,
-    ) -> i32;
-    #[link_name = molt_runtime_core::attached_symbol!("__molt_math_type_of_bits")]
-    fn __molt_math_type_of_bits(__molt_context: u64, val_bits: u64) -> u64;
     fn __molt_math_maybe_ptr_from_bits(bits: u64) -> *mut u8;
     #[link_name = molt_runtime_core::attached_symbol!("__molt_math_molt_is_callable")]
     fn __molt_math_molt_is_callable(__molt_context: u64, bits: u64) -> i32;
@@ -709,22 +682,6 @@ pub unsafe fn lookup_special_method(
 
 pub fn intern_static_name(_py: &PyToken, key: &[u8]) -> u64 {
     unsafe { __molt_math_intern_static_name(_py.attached_context(), key.as_ptr(), key.len()) }
-}
-
-pub fn class_name_for_error(type_bits: u64) -> String {
-    let mut out_ptr: *const u8 = std::ptr::null();
-    let mut out_len: usize = 0;
-    let ok = unsafe { __molt_math_class_name_for_error(type_bits, &mut out_ptr, &mut out_len) };
-    if ok != 0 && !out_ptr.is_null() {
-        let boxed = unsafe { bridge_owned_u8_buffer(out_ptr, out_len) };
-        String::from_utf8_lossy(&boxed).into_owned()
-    } else {
-        "<unknown>".to_string()
-    }
-}
-
-pub fn type_of_bits(_py: &PyToken, val_bits: u64) -> u64 {
-    unsafe { __molt_math_type_of_bits(_py.attached_context(), val_bits) }
 }
 
 pub fn maybe_ptr_from_bits(bits: u64) -> Option<*mut u8> {

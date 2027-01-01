@@ -650,20 +650,12 @@ def _member_words(mask: int) -> tuple[int, ...]:
     return tuple((mask >> shift) & word for shift in (0, 64, 128))
 
 
-def identity_words(mask: int) -> tuple[int, ...]:
-    if mask < 0 or mask.bit_length() > 256:
-        raise ValueError("invalid canonical identity mask")
-    word = (1 << 64) - 1
-    return tuple((mask >> shift) & word for shift in (0, 64, 128, 192))
-
-
 def inventory_premise(premise: PythonNamespacePremise) -> ImportInventoryPremise:
     return ImportInventoryPremise(
         foreign_writes=premise.foreign_writes,
         foreign_universe=None
         if premise.foreign_universe is None
         else tuple(sorted(premise.foreign_universe)),
-        normal_none_intrinsics=identity_words(premise.normal_none_intrinsics),
         member_writes=_member_words(premise.member_writes),
         entry_member_writes=_member_words(premise.entry_member_writes),
         noncanonical_imports=premise.noncanonical_imports,

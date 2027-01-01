@@ -108,7 +108,6 @@ pub(crate) enum DetachedResource {
     Foreign(usize),
     NativeBuffer(crate::object::foreign::RuntimeBufferLease),
     FileHandle {
-        identity: usize,
         handle: *mut super::MoltFileHandle,
     },
     Functools(crate::builtins::functools::DetachedFunctoolsResource),
@@ -349,10 +348,9 @@ impl DetachedEdgeSink {
                 }
                 DetachedResource::Foreign(pointer) => super::foreign::foreign_release(pointer),
                 DetachedResource::NativeBuffer(lease) => drop(lease),
-                DetachedResource::FileHandle { identity, handle } => unsafe {
+                DetachedResource::FileHandle { handle } => unsafe {
                     if !handle.is_null() {
-                        super::flush_file_handle_on_drop(py, &mut *handle);
-                        crate::builtins::io::file_handle_close_detached(handle, identity);
+                        crate::builtins::io::retire(py, &mut *handle);
                         drop(Box::from_raw(handle));
                     }
                 },
@@ -929,7 +927,10 @@ pub(crate) unsafe fn visit_payload_owned_values<V: FnMut(u64) + ?Sized>(
             | HeapLifecycleHandler::Float
             | HeapLifecycleHandler::ListBool
             | HeapLifecycleHandler::GlobIter => {}
-            HeapLifecycleHandler::NativeHandle | HeapLifecycleHandler::Foreign => {}
+            HeapLifecycleHandler::NativeHandle => {}
+            HeapLifecycleHandler::Foreign => {
+                visit_bits(*super::foreign::foreign_class_slot(ptr), visit);
+            }
             HeapLifecycleHandler::ListBuilder => {
                 let values = *(ptr as *mut *mut crate::object::molt_vec::MoltVec<u64>);
                 if !values.is_null() {
@@ -1904,6 +1905,7 @@ pub(crate) unsafe fn clear_cycle_edges_with_sink(
             HeapLifecycleHandler::FileHandle => {
                 let handle = super::file_handle_ptr(ptr);
                 if !handle.is_null() {
+                    crate::builtins::io::prepare_retirement(ptr);
                     // Native subtype fields clear the external dictionary
                     // first. Exact roots retire it here; no tail dictionary is owned.
                     let detached = [
@@ -1915,10 +1917,7 @@ pub(crate) unsafe fn clear_cycle_edges_with_sink(
                     detach(sink, detached);
                 }
                 let handle = (ptr as *mut *mut super::MoltFileHandle).replace(std::ptr::null_mut());
-                sink.detach_resource(DetachedResource::FileHandle {
-                    identity: ptr as usize,
-                    handle,
-                });
+                sink.detach_resource(DetachedResource::FileHandle { handle });
             }
             HeapLifecycleHandler::Tuple => {
                 // Immutable items remain; shared native fields were cleared above.
@@ -2248,8 +2247,10 @@ pub(crate) unsafe fn detach_terminal_owned_edges(
             | HeapLifecycleHandler::Float
             | HeapLifecycleHandler::ListBool
             | HeapLifecycleHandler::NativeHandle
-            | HeapLifecycleHandler::GlobIter
-            | HeapLifecycleHandler::Foreign => {}
+            | HeapLifecycleHandler::GlobIter => {}
+            HeapLifecycleHandler::Foreign => {
+                sink.detach_if_heap(super::foreign::foreign_class_slot(ptr).replace(0));
+            }
         }
 
         sink.detach_if_heap(super::object_detach_class_edge(ptr));

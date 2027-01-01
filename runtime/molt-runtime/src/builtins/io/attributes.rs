@@ -2,7 +2,8 @@
 //! Ordinary Python attributes live in the handle's instance dictionary; native
 //! getsets remain data descriptors even when that dictionary contains their name.
 use super::*;
-use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::builtins::types::NativeDescriptorSelector;
 use crate::builtins::types::{
     NativeDescriptorFlavor, NativeDescriptorSpec, alloc_native_descriptor,
@@ -11,6 +12,7 @@ use crate::object::layout::{
     native_descriptor_getter_bits, native_descriptor_name_bits, native_descriptor_operation,
     native_descriptor_owner_bits,
 };
+use crate::object::{StreamBacking, StreamLifecycle};
 use molt_codegen_abi::IoOperation;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -18,13 +20,7 @@ enum IoClass {
     Base,
     TextBase,
     File,
-    FileIO,
-    BufferedReader,
-    BufferedWriter,
-    BufferedRandom,
-    TextWrapper,
-    BytesIO,
-    StringIO,
+    Stream(StreamClass),
 }
 
 impl IoClass {
@@ -34,13 +30,7 @@ impl IoClass {
             Self::Base => classes.io_base,
             Self::TextBase => classes.text_io_base,
             Self::File => classes.file,
-            Self::FileIO => classes.file_io,
-            Self::BufferedReader => classes.buffered_reader,
-            Self::BufferedWriter => classes.buffered_writer,
-            Self::BufferedRandom => classes.buffered_random,
-            Self::TextWrapper => classes.text_io_wrapper,
-            Self::BytesIO => classes.bytes_io,
-            Self::StringIO => classes.string_io,
+            Self::Stream(class) => class.bits(py),
         }
     }
 }
@@ -54,18 +44,6 @@ struct IoMember {
     dictionary: bool,
 }
 
-const IO_CLASSES: &[IoClass] = &[
-    IoClass::Base,
-    IoClass::TextBase,
-    IoClass::File,
-    IoClass::FileIO,
-    IoClass::BufferedReader,
-    IoClass::BufferedWriter,
-    IoClass::BufferedRandom,
-    IoClass::TextWrapper,
-    IoClass::BytesIO,
-    IoClass::StringIO,
-];
 const IO_MEMBERS: &[IoMember] = &[
     IoMember {
         name: crate::NameId::DunderDict,
@@ -78,13 +56,13 @@ const IO_MEMBERS: &[IoMember] = &[
         owners: &[
             IoClass::Base,
             IoClass::File,
-            IoClass::FileIO,
-            IoClass::BufferedReader,
-            IoClass::BufferedWriter,
-            IoClass::BufferedRandom,
-            IoClass::TextWrapper,
-            IoClass::BytesIO,
-            IoClass::StringIO,
+            IoClass::Stream(StreamClass::FileIO),
+            IoClass::Stream(StreamClass::BufferedReader),
+            IoClass::Stream(StreamClass::BufferedWriter),
+            IoClass::Stream(StreamClass::BufferedRandom),
+            IoClass::Stream(StreamClass::TextIOWrapper),
+            IoClass::Stream(StreamClass::BytesIO),
+            IoClass::Stream(StreamClass::StringIO),
         ],
         operation: IoOperation::Closed,
         dictionary: false,
@@ -93,17 +71,17 @@ const IO_MEMBERS: &[IoMember] = &[
         name: crate::NameId::Name,
         owners: &[
             IoClass::File,
-            IoClass::BufferedReader,
-            IoClass::BufferedWriter,
-            IoClass::BufferedRandom,
-            IoClass::TextWrapper,
+            IoClass::Stream(StreamClass::BufferedReader),
+            IoClass::Stream(StreamClass::BufferedWriter),
+            IoClass::Stream(StreamClass::BufferedRandom),
+            IoClass::Stream(StreamClass::TextIOWrapper),
         ],
         operation: IoOperation::Name,
         dictionary: false,
     },
     IoMember {
         name: crate::NameId::Name,
-        owners: &[IoClass::FileIO],
+        owners: &[IoClass::Stream(StreamClass::FileIO)],
         operation: IoOperation::Name,
         dictionary: true,
     },
@@ -111,29 +89,37 @@ const IO_MEMBERS: &[IoMember] = &[
         name: crate::NameId::Mode,
         owners: &[
             IoClass::File,
-            IoClass::FileIO,
-            IoClass::BufferedReader,
-            IoClass::BufferedWriter,
-            IoClass::BufferedRandom,
+            IoClass::Stream(StreamClass::FileIO),
+            IoClass::Stream(StreamClass::BufferedReader),
+            IoClass::Stream(StreamClass::BufferedWriter),
+            IoClass::Stream(StreamClass::BufferedRandom),
         ],
         operation: IoOperation::Mode,
         dictionary: false,
     },
     IoMember {
         name: crate::NameId::Mode,
-        owners: &[IoClass::TextWrapper],
+        owners: &[IoClass::Stream(StreamClass::TextIOWrapper)],
         operation: IoOperation::Mode,
         dictionary: true,
     },
     IoMember {
         name: crate::NameId::Encoding,
-        owners: &[IoClass::File, IoClass::TextBase, IoClass::TextWrapper],
+        owners: &[
+            IoClass::File,
+            IoClass::TextBase,
+            IoClass::Stream(StreamClass::TextIOWrapper),
+        ],
         operation: IoOperation::Encoding,
         dictionary: false,
     },
     IoMember {
         name: crate::NameId::Errors,
-        owners: &[IoClass::File, IoClass::TextBase, IoClass::TextWrapper],
+        owners: &[
+            IoClass::File,
+            IoClass::TextBase,
+            IoClass::Stream(StreamClass::TextIOWrapper),
+        ],
         operation: IoOperation::Errors,
         dictionary: false,
     },
@@ -142,47 +128,74 @@ const IO_MEMBERS: &[IoMember] = &[
         owners: &[
             IoClass::File,
             IoClass::TextBase,
-            IoClass::TextWrapper,
-            IoClass::StringIO,
+            IoClass::Stream(StreamClass::TextIOWrapper),
+            IoClass::Stream(StreamClass::StringIO),
         ],
         operation: IoOperation::Newlines,
         dictionary: false,
     },
     IoMember {
         name: crate::NameId::LineBuffering,
-        owners: &[IoClass::File, IoClass::TextWrapper, IoClass::StringIO],
+        owners: &[
+            IoClass::File,
+            IoClass::Stream(StreamClass::TextIOWrapper),
+            IoClass::Stream(StreamClass::StringIO),
+        ],
         operation: IoOperation::LineBuffering,
         dictionary: false,
     },
     IoMember {
         name: crate::NameId::WriteThrough,
-        owners: &[IoClass::File, IoClass::TextWrapper],
+        owners: &[IoClass::File, IoClass::Stream(StreamClass::TextIOWrapper)],
         operation: IoOperation::WriteThrough,
         dictionary: false,
     },
     IoMember {
         name: crate::NameId::LowerBuffer,
-        owners: &[IoClass::File, IoClass::TextWrapper],
+        owners: &[IoClass::File, IoClass::Stream(StreamClass::TextIOWrapper)],
         operation: IoOperation::Buffer,
         dictionary: false,
     },
     IoMember {
         name: crate::NameId::Raw,
         owners: &[
-            IoClass::BufferedReader,
-            IoClass::BufferedWriter,
-            IoClass::BufferedRandom,
+            IoClass::Stream(StreamClass::BufferedReader),
+            IoClass::Stream(StreamClass::BufferedWriter),
+            IoClass::Stream(StreamClass::BufferedRandom),
         ],
         operation: IoOperation::Raw,
         dictionary: false,
     },
     IoMember {
         name: crate::NameId::Closefd,
-        owners: &[IoClass::FileIO],
+        owners: &[IoClass::Stream(StreamClass::FileIO)],
         operation: IoOperation::Closefd,
         dictionary: false,
     },
+    IoMember {
+        name: crate::NameId::PrivateChunkSize,
+        owners: &[IoClass::Stream(StreamClass::TextIOWrapper)],
+        operation: IoOperation::ChunkSize,
+        dictionary: false,
+    },
+    IoMember {
+        name: crate::NameId::PrivateFinalizing,
+        owners: &[
+            IoClass::Stream(StreamClass::FileIO),
+            IoClass::Stream(StreamClass::BufferedReader),
+            IoClass::Stream(StreamClass::BufferedWriter),
+            IoClass::Stream(StreamClass::BufferedRandom),
+            IoClass::Stream(StreamClass::TextIOWrapper),
+        ],
+        operation: IoOperation::Finalizing,
+        dictionary: false,
+    },
 ];
+
+/// The members that a program can write.
+const fn is_writable(operation: IoOperation) -> bool {
+    matches!(operation, IoOperation::ChunkSize | IoOperation::Finalizing)
+}
 
 /// Called once by builtin-family publication, after every anchor is sealed.
 /// Stage all namespaces before publishing any descriptor into a live class.
@@ -194,9 +207,23 @@ pub(crate) fn io_publish_members(py: &PyToken<'_>) -> bool {
             return false;
         };
         let _getter = PtrDropGuard::new(py, getter_ptr);
+        let setter =
+            crate::builtins::methods::alloc_builtin_function(py, fn_ref!(io_member_set), 3);
+        let Some(setter_ptr) = obj_from_bits(setter).as_ptr() else {
+            return false;
+        };
+        let _setter = PtrDropGuard::new(py, setter_ptr);
+        let deleter =
+            crate::builtins::methods::alloc_builtin_function(py, fn_ref!(io_member_delete), 2);
+        let Some(deleter_ptr) = obj_from_bits(deleter).as_ptr() else {
+            return false;
+        };
+        let _deleter = PtrDropGuard::new(py, deleter_ptr);
         let mut owners = Vec::new();
         let mut publications = Vec::new();
-        for &kind in IO_CLASSES {
+        let bases = [IoClass::Base, IoClass::TextBase, IoClass::File];
+        let streams = StreamClass::ALL.map(IoClass::Stream);
+        for kind in bases.into_iter().chain(streams) {
             let owner = kind.bits(py);
             let class = obj_from_bits(owner).as_ptr().unwrap();
             let dictionary = class_dict_bits(class);
@@ -217,17 +244,25 @@ pub(crate) fn io_publish_members(py: &PyToken<'_>) -> bool {
                     return false;
                 };
                 let _name = PtrDropGuard::new(py, obj_from_bits(name).as_ptr().unwrap());
+                let (setter, deleter) = if is_writable(member.operation) {
+                    (setter, deleter)
+                } else {
+                    (MoltObject::none().bits(), MoltObject::none().bits())
+                };
                 let descriptor = alloc_native_descriptor(
                     py,
                     NativeDescriptorSpec {
-                        flavor: NativeDescriptorFlavor::GetSet,
+                        flavor: match member.operation {
+                            IoOperation::Finalizing => NativeDescriptorFlavor::Member,
+                            _ => NativeDescriptorFlavor::GetSet,
+                        },
                         operation: NativeDescriptorSelector::Io(member.operation),
                         owner,
                         name,
                         doc: MoltObject::none().bits(),
                         getter,
-                        setter: MoltObject::none().bits(),
-                        deleter: MoltObject::none().bits(),
+                        setter,
+                        deleter,
                     },
                 );
                 let Some(descriptor_ptr) = obj_from_bits(descriptor).as_ptr() else {
@@ -251,6 +286,57 @@ pub(crate) fn io_publish_members(py: &PyToken<'_>) -> bool {
             class_bump_layout_version(class);
         }
         true
+    }
+}
+
+/// Whether CPython's getter refuses this member in the state of the stream, and
+/// with what answer. `None` lets the getter read it. The buffered getters ask
+/// for an open stream. Those of `TextIOWrapper` differ from each other, and
+/// 3.14 changed `buffer`, `closed` and the delegated ones.
+fn refuse_member(
+    py: &PyToken<'_>,
+    class: Option<StreamClass>,
+    handle: &MoltFileHandle,
+    operation: IoOperation,
+) -> Option<Option<u64>> {
+    let state = handle.lifecycle;
+    if operation == IoOperation::Finalizing {
+        return None;
+    }
+    if !matches!(
+        state,
+        StreamLifecycle::Uninitialized | StreamLifecycle::Detached
+    ) {
+        return None;
+    }
+    let uninitialized = state == StreamLifecycle::Uninitialized;
+    let from_3_14 = || crate::object::ops_sys::runtime_target_at_least(py, 3, 14);
+    let held = handle.buffer_bits != 0 && !obj_from_bits(handle.buffer_bits).is_none();
+    let refused = || {
+        lifecycle::raise_not_open(py, handle);
+        Some(None)
+    };
+    if class != Some(StreamClass::TextIOWrapper) {
+        // `StringIO` inherits these two from `_TextIOBase`, which has no state.
+        let inherited = matches!(operation, IoOperation::Encoding | IoOperation::Errors);
+        return if class == Some(StreamClass::StringIO) && inherited {
+            None
+        } else {
+            refused()
+        };
+    }
+    match operation {
+        IoOperation::Encoding | IoOperation::LineBuffering | IoOperation::WriteThrough => None,
+        // `mode` is an ordinary attribute that `open` stores.
+        IoOperation::Mode => None,
+        IoOperation::Errors if !uninitialized => None,
+        IoOperation::Closed if uninitialized && from_3_14() => {
+            Some(Some(MoltObject::from_bool(true).bits()))
+        }
+        IoOperation::Name if uninitialized && held && from_3_14() => None,
+        IoOperation::Buffer if held => None,
+        IoOperation::Buffer if !from_3_14() => Some(Some(MoltObject::none().bits())),
+        _ => refused(),
     }
 }
 
@@ -288,12 +374,21 @@ pub(super) unsafe fn io_member_value(
         if operation == IoOperation::Raw {
             return file_handle_raw_bits(py, object);
         }
-        if (*handle_ptr).attachment == crate::object::FileAttachment::Uninitialized {
-            raise_exception::<u64>(
-                py,
-                BuiltinExc::ValueError,
-                "I/O operation on uninitialized object",
-            );
+        let class = StreamClass::of_stream(py, object);
+        if let Some(refused) = refuse_member(py, class, &*handle_ptr, operation) {
+            return refused;
+        }
+        // A closed `StringIO` answers for its codec, not for its newlines.
+        let decoder = match operation {
+            IoOperation::Newlines => Some(crate::NameId::Newlines),
+            IoOperation::LineBuffering => Some(crate::NameId::LineBuffering),
+            _ => None,
+        };
+        if let Some(name) = decoder
+            && file_handle_is_closed(&*handle_ptr)
+            && class == Some(StreamClass::StringIO)
+        {
+            closed::refuse(py, object, name);
             return None;
         }
         if matches!(
@@ -302,15 +397,8 @@ pub(super) unsafe fn io_member_value(
         ) {
             let underlying = {
                 let handle = &*handle_ptr;
-                if handle.attachment == crate::object::FileAttachment::Detached {
-                    return raise_exception::<_>(
-                        py,
-                        BuiltinExc::ValueError,
-                        file_handle_detached_message(handle),
-                    );
-                }
                 let value = handle.buffer_bits;
-                if !(operation == IoOperation::Mode && handle.text)
+                if !(operation == IoOperation::Mode && handle.layer.is_some())
                     && value != 0
                     && !obj_from_bits(value).is_none()
                 {
@@ -331,6 +419,8 @@ pub(super) unsafe fn io_member_value(
                     IoOperation::Closed => crate::NameId::Closed,
                     _ => unreachable!(),
                 };
+                // Two text streams can stand above each other.
+                let _depth = crate::state::recursion::RecursionGuard::enter(py)?;
                 let name = name.owned_bits(py)?;
                 let _name =
                     molt_runtime_core::OwnedRuntimeValue::from_owned_bits(py.core_token(), name);
@@ -344,23 +434,9 @@ pub(super) unsafe fn io_member_value(
         match operation {
             IoOperation::Dictionary | IoOperation::Raw => unreachable!(),
             IoOperation::Closed => {
-                if handle.attachment == crate::object::FileAttachment::Detached {
-                    return raise_exception::<_>(
-                        py,
-                        BuiltinExc::ValueError,
-                        file_handle_detached_message(handle),
-                    );
-                }
                 Some(MoltObject::from_bool(file_handle_is_closed(handle)).bits())
             }
             IoOperation::Name => {
-                if handle.attachment == crate::object::FileAttachment::Detached {
-                    return raise_exception::<_>(
-                        py,
-                        BuiltinExc::ValueError,
-                        file_handle_detached_message(handle),
-                    );
-                }
                 if handle.name_bits == 0 {
                     return None;
                 }
@@ -368,25 +444,18 @@ pub(super) unsafe fn io_member_value(
                 Some(handle.name_bits)
             }
             IoOperation::Mode => {
-                if (handle.attachment == crate::object::FileAttachment::Detached) && !handle.text {
-                    return raise_exception::<_>(
-                        py,
-                        BuiltinExc::ValueError,
-                        file_handle_detached_message(handle),
-                    );
-                }
-                let value = alloc_string(py, file_handle_mode(handle).as_bytes());
+                let value = alloc_string(py, file_handle_mode(py, handle).as_bytes());
                 (!value.is_null()).then(|| MoltObject::from_ptr(value).bits())
             }
             IoOperation::Encoding | IoOperation::Errors => {
-                if !handle.text {
-                    return None;
-                }
-                let value = if operation == IoOperation::Encoding {
-                    &handle.encoding_original
-                } else {
-                    &handle.errors
-                };
+                // `StringIO` inherits both from `_TextIOBase`, which has none.
+                let value = handle.layer.as_ref().and_then(|layer| {
+                    if operation == IoOperation::Encoding {
+                        layer.encoding()
+                    } else {
+                        layer.errors()
+                    }
+                });
                 let Some(value) = value else {
                     return Some(MoltObject::none().bits());
                 };
@@ -394,48 +463,44 @@ pub(super) unsafe fn io_member_value(
                 (!value.is_null()).then(|| MoltObject::from_ptr(value).bits())
             }
             IoOperation::Newlines => {
-                if !handle.text {
-                    return None;
-                }
-                newlines_value(py, handle.newlines)
-            }
-            IoOperation::LineBuffering => Some(MoltObject::from_bool(handle.line_buffering).bits()),
-            IoOperation::WriteThrough => handle
-                .text
-                .then(|| MoltObject::from_bool(handle.write_through).bits()),
-            IoOperation::Buffer => {
-                if !handle.text {
-                    return None;
-                }
-                let value = handle.buffer_bits;
-                if handle.attachment == crate::object::FileAttachment::Detached {
-                    // From 3.14 TextIOWrapper.buffer checks attachment like
-                    // every other operation; through 3.13 it reads None.
-                    if crate::object::ops_sys::runtime_target_at_least(py, 3, 14) {
-                        return raise_exception::<_>(
-                            py,
-                            BuiltinExc::ValueError,
-                            file_handle_detached_message(handle),
-                        );
+                let seen = match (&handle.layer, &handle.backing) {
+                    (Some(layer), _) => layer.newlines(),
+                    (None, StreamBacking::Owned(state)) => {
+                        match state.backend.lock().unwrap().as_ref()? {
+                            MoltFileBackend::Text(text) => text.newlines,
+                            MoltFileBackend::File(_) | MoltFileBackend::Memory(_) => return None,
+                        }
                     }
-                    return Some(MoltObject::none().bits());
-                }
+                    _ => return None,
+                };
+                newlines_value(py, seen)
+            }
+            IoOperation::LineBuffering => {
+                let answer = handle
+                    .layer
+                    .as_ref()
+                    .is_some_and(|layer| layer.line_buffering());
+                Some(MoltObject::from_bool(answer).bits())
+            }
+            IoOperation::WriteThrough => handle
+                .layer
+                .as_ref()
+                .map(|layer| MoltObject::from_bool(layer.write_through()).bits()),
+            IoOperation::Buffer => {
+                handle.layer.as_ref()?;
+                let value = handle.buffer_bits;
                 if value == 0 {
                     return Some(MoltObject::none().bits());
                 }
                 inc_ref_bits(py, value);
                 Some(value)
             }
-            IoOperation::Closefd => {
-                if handle.attachment == crate::object::FileAttachment::Detached {
-                    return raise_exception::<_>(
-                        py,
-                        BuiltinExc::ValueError,
-                        file_handle_detached_message(handle),
-                    );
-                }
-                Some(MoltObject::from_bool(handle.closefd).bits())
-            }
+            IoOperation::Closefd => Some(MoltObject::from_bool(handle.closefd).bits()),
+            IoOperation::ChunkSize => handle
+                .layer
+                .as_ref()
+                .map(|layer| int_bits_from_i64(py, layer.chunk_size() as i64)),
+            IoOperation::Finalizing => Some(MoltObject::from_bool(handle.finalizing).bits()),
         }
     }
 }
@@ -546,11 +611,100 @@ pub(crate) fn molt_io_member_get_attached_body(
                 .unwrap_or_default();
             crate::builtins::attr::attr_error_with_obj(
                 py,
-                type_name(py, obj_from_bits(instance)),
+                object_type_name(py, TypeNameForm::TpName100, instance),
                 &name,
                 instance,
             )
         }
+    })
+}
+
+/// Write or, without a `value`, delete the member of a stream.
+fn mutate_member(py: &PyToken<'_>, descriptor: u64, stream: u64, value: Option<u64>) -> u64 {
+    let refuse = |kind, message: &str| raise_exception::<u64>(py, kind, message);
+    let operation = obj_from_bits(descriptor)
+        .as_ptr()
+        .filter(|&ptr| unsafe { object_type_id(ptr) } == crate::TYPE_ID_NATIVE_DESCRIPTOR)
+        .and_then(|ptr| {
+            let owner = unsafe { native_descriptor_owner_bits(ptr) };
+            let actual = type_of_bits(py, stream);
+            unsafe { crate::object::class_layout::is_real_subtype(py, actual, owner) }
+                .then(|| unsafe { native_descriptor_operation(ptr) })
+                .flatten()
+        });
+    let Some(NativeDescriptorSelector::Io(operation)) = operation else {
+        return refuse(BuiltinExc::TypeError, "invalid IO member descriptor");
+    };
+    let Some(pointer) = obj_from_bits(stream)
+        .as_ptr()
+        .filter(|&ptr| unsafe { object_type_id(ptr) } == TYPE_ID_FILE_HANDLE)
+    else {
+        return refuse(BuiltinExc::TypeError, "invalid IO member receiver");
+    };
+    let handle = || unsafe { &mut *file_handle_ptr(pointer) };
+    match (operation, value) {
+        (IoOperation::Finalizing, None) => {
+            return refuse(BuiltinExc::TypeError, "can't delete numeric/char attribute");
+        }
+        (IoOperation::Finalizing, Some(value)) => match obj_from_bits(value).as_bool() {
+            Some(value) => handle().finalizing = value,
+            None => {
+                return refuse(BuiltinExc::TypeError, "attribute value type must be bool");
+            }
+        },
+        // From 3.13 a deletion does not look at the state of the stream.
+        (IoOperation::ChunkSize, None)
+            if crate::object::ops_sys::runtime_target_at_least(py, 3, 13) =>
+        {
+            let class = object_type_name(py, TypeNameForm::TpName, stream);
+            return refuse(
+                BuiltinExc::AttributeError,
+                &format!("attribute '_CHUNK_SIZE' of '{class}' objects cannot be deleted"),
+            );
+        }
+        (IoOperation::ChunkSize, value) => {
+            let class = Some(StreamClass::TextIOWrapper);
+            if refuse_member(py, class, handle(), operation).is_some() {
+                return MoltObject::none().bits();
+            }
+            let Some(value) = value else {
+                return refuse(BuiltinExc::AttributeError, "cannot delete attribute");
+            };
+            // The conversion can run Python, so the stream is read after it.
+            let Some(size) = raw_base::count(py, value) else {
+                return MoltObject::none().bits();
+            };
+            if size <= 0 {
+                return refuse(
+                    BuiltinExc::ValueError,
+                    "a strictly positive integer is required",
+                );
+            }
+            if let Some(layer) = &mut handle().layer {
+                layer.set_chunk_size(size as usize);
+            }
+        }
+        _ => return refuse(BuiltinExc::AttributeError, "readonly attribute"),
+    }
+    MoltObject::none().bits()
+}
+
+pub(crate) extern "C" fn io_member_set(
+    context: u64,
+    descriptor: u64,
+    stream: u64,
+    value: u64,
+) -> u64 {
+    let attached = unsafe { crate::PyToken::from_attached_context(context) };
+    crate::with_attached_entry_nopanic!(attached, py, {
+        mutate_member(py, descriptor, stream, Some(value))
+    })
+}
+
+pub(crate) extern "C" fn io_member_delete(context: u64, descriptor: u64, stream: u64) -> u64 {
+    let attached = unsafe { crate::PyToken::from_attached_context(context) };
+    crate::with_attached_entry_nopanic!(attached, py, {
+        mutate_member(py, descriptor, stream, None)
     })
 }
 

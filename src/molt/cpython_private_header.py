@@ -10,10 +10,12 @@ A private name has one shape per minor version: `_PyArg_UnpackKeywords` has nine
 arguments in 3.12 and ten in 3.15. The bridge exports one shape of each, so the
 projection refuses the headers of any other minor version.
 
-A definition that reaches `_PyRuntime` reads interpreter state that Molt does
-not have. An inline function there becomes a prototype for the bridge. The
-macros that name a global object become calls that name it to the bridge. A use
-of any other macro that reads that state stays undeclared and stops the compile.
+Two facts of CPython are not facts of Molt: the state behind `_PyRuntime`, and
+the layout of an object that the SDK does not declare. An inline function that
+reaches one of them becomes a prototype for the bridge. The macros that name a
+global object become calls that name it to the bridge. Any other macro that
+reaches one stays undeclared, and the object type stays opaque, so a use of
+either stops the compile.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ _IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 _INCLUDE = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]', re.M)
 _EXPORT_WRAPPER = re.compile(r"\bPy(?:API_FUNC|API_DATA|MODINIT_FUNC)\s*\(([^()]*)\)")
 _INTERPRETER_STATE = "_PyRuntime"
+_OBJECT_HEAD = re.compile(r"\{\s*(?:PyObject_(?:VAR_)?HEAD\b|(\w+)\s+\w+\s*;)")
 _PATCHLEVEL = re.compile(
     r"^\s*#\s*define\s+PY_(MAJOR_VERSION|MINOR_VERSION|RELEASE_LEVEL)\s+(\w+)", re.M
 )
@@ -298,10 +301,27 @@ class _Projection:
     # The chosen text of each definition; a bridge function keeps its signature.
     chosen: dict[_Definition, _Definition] = field(default_factory=dict)
     state_bound: dict[str, bool] = field(default_factory=dict)
+    object_layouts: dict[str, bool] = field(default_factory=dict)
+
+    def is_object_layout(self, name: str) -> bool:
+        """Is `name` a struct that starts with an object header?"""
+        if name in ("PyObject", "PyVarObject"):
+            return True
+        if name not in self.object_layouts:
+            self.object_layouts[name] = False
+            self.object_layouts[name] = any(
+                head[1] is None or self.is_object_layout(head[1])
+                for definition in self.pinned.get(name, ())
+                if definition.kind is _Kind.TYPE
+                if (head := _OBJECT_HEAD.search(definition.text))
+            )
+        return self.object_layouts[name]
 
     def reaches_state(self, name: str) -> bool:
-        """Does an inline body or a macro behind `name` read `_PyRuntime`?"""
+        """Does `name` reach `_PyRuntime` or an object layout of CPython's own?"""
         if name == _INTERPRETER_STATE:
+            return True
+        if name not in self.sdk and self.is_object_layout(name):
             return True
         if name not in self.state_bound:
             self.state_bound[name] = False
@@ -326,6 +346,8 @@ class _Projection:
             emitted = definition
             if bound and definition.kind is _Kind.INLINE:
                 emitted = _bridge_prototype(definition)
+            elif bound and definition.kind is _Kind.TYPE:
+                emitted = _opaque_type(definition)
             self.chosen[definition] = emitted
             for reference in emitted.references():
                 self.add(reference)
@@ -341,6 +363,21 @@ def _bridge_prototype(definition: _Definition) -> _Definition:
         definition.names,
         _Kind.PROTOTYPE,
         f"extern {' '.join(signature.split())};",
+        definition.conditions,
+        definition.source,
+    )
+
+
+def _opaque_type(definition: _Definition) -> _Definition:
+    """The type by name only: a pointer to it works, and a field of it does not."""
+    text = definition.text
+    tag = re.search(r"\bstruct\s+(\w+)\s*\{", text)
+    alias = re.search(r"\}\s*(\w+)\s*;$", text)
+    struct = f"struct {tag[1] if tag else f'_molt_opaque_{definition.names[0]}'}"
+    return _Definition(
+        definition.names,
+        _Kind.TYPE,
+        f"typedef {struct} {alias[1]};" if alias else f"{struct};",
         definition.conditions,
         definition.source,
     )

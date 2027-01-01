@@ -54,8 +54,10 @@ from tools.wasm_abi_gen.object_layout import (  # noqa: E402
     render_rust_buffer2d_layout,
     render_python_builtin_type_tags,
     render_python_generator_control,
+    render_python_object_identity,
     render_python_registry_policy,
     render_rust_builtin_type_tags,
+    render_rust_type_parameter_kinds,
     render_rust_cell_storage,
     render_rust_dictionary_storage,
     render_rust_class_storage,
@@ -1395,8 +1397,8 @@ def render_class_signatures_runtime(signatures: list) -> str:
         "}\n\n"
     )
     lines.append(
-        "/// CPython's arity error for a cataloged class: `<name> expected at\n"
-        "/// least <min> argument[s], got <n>` or `at most <max> ...`.\n"
+        "/// CPython's arity error for a cataloged class: `range` and\n"
+        "/// `slice` count with `PyArg_UnpackTuple`.\n"
         "fn class_signature_error(py: &PyToken<'_>, signature: ClassSignatureId, count: usize) -> u64 {\n"
         "    let (name, min, max) = match signature {\n"
     )
@@ -1406,9 +1408,8 @@ def render_class_signatures_runtime(signatures: list) -> str:
         )
     lines.append(
         "    };\n"
-        '    let (bound, limit) = if count < min { ("least", min) } else { ("most", max) };\n'
-        '    let plural = if limit == 1 { "" } else { "s" };\n'
-        '    let message = format!("{name} expected at {bound} {limit} argument{plural}, got {count}");\n'
+        "    let message = molt_obj_model::argument_diagnostics::ArgumentDiagnostics::named(name)\n"
+        "        .positional_range(min, max, count);\n"
         "    raise_exception::<_>(py, BuiltinExc::TypeError, &message)\n"
         "}\n"
     )
@@ -1435,17 +1436,6 @@ def _python_builtin_global_callables(data: dict) -> list[dict]:
             spec.bind_kind, BuiltinBindingPolicy
         ):
             raise ValueError(f"builtin {python_name!r} has unknown binding policy")
-        if spec.bind_kind == BuiltinBindingPolicy.POSITIONAL_RANGE and (
-            spec.pos_or_kw_params
-            or spec.vararg
-            or spec.varkw
-            or spec.kwonly_params
-            or spec.kw_defaults
-            or len(spec.defaults) > len(spec.params)
-        ):
-            raise ValueError(
-                f"builtin {python_name!r} has invalid fixed positional metadata"
-            )
         if spec.bind_kind == BuiltinBindingPolicy.CLINIC_NAMED and (
             spec.vararg
             or spec.varkw
@@ -1463,6 +1453,17 @@ def _python_builtin_global_callables(data: dict) -> list[dict]:
             raise ValueError(
                 f"private runtime spelling {python_name!r} is not a Python builtin; "
                 "bind intrinsics through the runtime resolver"
+            )
+        if spec.added_keyword is not None and (
+            spec.text_signature_312 is not None
+            or dict(zip(spec.kwonly_params, spec.kw_defaults)).get(
+                spec.added_keyword.name
+            )
+            is None
+        ):
+            raise ValueError(
+                f"builtin {python_name!r}: an added keyword needs a default and "
+                "one signature text before its version"
             )
         arity = builtin_func_declared_arity(spec)
         import_entry = callable_imports.get(spec.runtime)
@@ -1493,6 +1494,8 @@ def _python_builtin_global_callables(data: dict) -> list[dict]:
                 "python_module": spec.module,
                 "text_signature": spec.text_signature,
                 "text_signature_312": spec.text_signature_312,
+                "added_keyword": spec.added_keyword,
+                "keyword_parser": spec.keyword_parser,
                 "runtime_name": spec.runtime,
                 "arity": arity,
                 "posonly_params": list(spec.params),
@@ -1507,7 +1510,6 @@ def _python_builtin_global_callables(data: dict) -> list[dict]:
                     for name, expr in zip(spec.kwonly_params, spec.kw_defaults)
                     if expr is not None
                 ],
-                "bind_kind": spec.bind_kind,
                 "runtime_cfg": import_entry.get("runtime_cfg"),
             }
         )
@@ -1520,6 +1522,17 @@ def _rust_str_lit(value: str) -> str:
 
 def _rust_bool_lit(value: bool) -> str:
     return "true" if value else "false"
+
+
+def _rust_added_keyword(entry: dict) -> str:
+    added = entry["added_keyword"]
+    if added is None:
+        return "None"
+    return (
+        f"Some(AddedKeyword {{ index: {entry['kwonly_params'].index(added.name)}, "
+        f"since_minor: {added.since_minor}, "
+        f"text_signature_before: {_rust_str_lit(added.text_signature_before)} }})"
+    )
 
 
 def _rust_optional_str(value: str | None) -> str:
@@ -1742,6 +1755,14 @@ def render_runtime_callables_rs(data: dict) -> str:
             "    }\n",
             "}\n\n",
             *_builtin_default_enum("pub(crate)"),
+            "/// A keyword-only parameter that CPython added after 3.12.\n",
+            "#[derive(Clone, Copy)]\n",
+            "pub(crate) struct AddedKeyword {\n",
+            "    /// Its place in `kwonly_params`.\n",
+            "    pub(crate) index: usize,\n",
+            "    pub(crate) since_minor: i64,\n",
+            "    pub(crate) text_signature_before: &'static str,\n",
+            "}\n\n",
             "#[derive(Clone, Copy)]\n",
             "pub(crate) struct PythonBuiltinFunctionInfo {\n",
             "    pub(crate) public: crate::intrinsics::public_objects_generated::PublicObjectId,\n",
@@ -1749,6 +1770,9 @@ def render_runtime_callables_rs(data: dict) -> str:
             "    pub(crate) text_signature: Option<&'static str>,\n",
             "    /// Set when every positional parameter is positional-only before 3.13.\n",
             "    pub(crate) text_signature_312: Option<&'static str>,\n",
+            "    pub(crate) added_keyword: Option<AddedKeyword>,\n",
+            "    /// The function that parses the keywords, if this one passes them on.\n",
+            "    pub(crate) keyword_parser: Option<&'static str>,\n",
             "    pub(crate) runtime_name: &'static str,\n",
             "    pub(crate) arity: u64,\n",
             "    pub(crate) since_minor: i64,\n",
@@ -1759,7 +1783,6 @@ def render_runtime_callables_rs(data: dict) -> str:
             "    pub(crate) varkw: Option<&'static str>,\n",
             "    pub(crate) defaults: &'static [GeneratedBuiltinDefaultValue],\n",
             "    pub(crate) kw_defaults: &'static [(&'static str, GeneratedBuiltinDefaultValue)],\n",
-            "    pub(crate) bind_kind: Option<BuiltinBindingPolicy>,\n",
             "}\n\n",
             "#[rustfmt::skip]\n",
             "pub(crate) const PYTHON_BUILTIN_FUNCTIONS: &[PythonBuiltinFunctionInfo] = &[\n",
@@ -1779,6 +1802,8 @@ def render_runtime_callables_rs(data: dict) -> str:
                 f"            callable: RuntimeCallable::{variants[entry['runtime_name']]},\n",
                 f"            text_signature: {_rust_optional_str(entry['text_signature'])},\n",
                 f"            text_signature_312: {_rust_optional_str(entry['text_signature_312'])},\n",
+                f"            added_keyword: {_rust_added_keyword(entry)},\n",
+                f"            keyword_parser: {_rust_optional_str(entry['keyword_parser'])},\n",
                 f'            runtime_name: "{entry["runtime_name"]}",\n',
                 f"            arity: {entry['arity']},\n",
                 f"            since_minor: {entry['since_minor']},\n",
@@ -1789,15 +1814,6 @@ def render_runtime_callables_rs(data: dict) -> str:
                 f"            varkw: {_rust_optional_str(entry['varkw'])},\n",
                 f"            defaults: {_rust_builtin_default_slice(entry['defaults'])},\n",
                 f"            kw_defaults: {_rust_builtin_kw_default_slice(entry['kw_defaults'])},\n",
-                "            bind_kind: "
-                + (
-                    "None"
-                    if entry["bind_kind"] is None
-                    else "Some(BuiltinBindingPolicy::"
-                    + entry["bind_kind"].name.title().replace("_", "")
-                    + ")"
-                )
-                + ",\n",
                 "        },\n",
             ]
         )
@@ -2452,6 +2468,8 @@ def render_outputs(data: dict) -> dict[Path, str]:
         + "\n"
         + render_rust_builtin_type_tags(data)
         + "\n"
+        + render_rust_type_parameter_kinds(data)
+        + "\n"
         + render_rust_method_site_storage(data)
         + "\n"
         + render_rust_allocation_layout(data)
@@ -2531,6 +2549,7 @@ def render_outputs(data: dict) -> dict[Path, str]:
         + render_python_builtin_type_tags(data)
         + render_python_generator_control(data)
         + render_python_registry_policy(data)
+        + render_python_object_identity(data)
     )
     outputs[OUT_JS_ABI] = render_js_abi(data)
     outputs[OUT_JS_EXECUTION_ABI] = render_js_execution_abi(data, boxing)

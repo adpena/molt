@@ -366,6 +366,8 @@ pub(super) fn source_text(source: &SyntaxFactsSource) -> Option<Cow<'_, str>> {
 pub(super) struct CapturedSource {
     pub(super) syntax_key: String,
     pub(super) text: String,
+    /// The declared encoding reads the bytes of the file as themselves in UTF-8.
+    pub(super) text_is_bytes: bool,
 }
 
 impl CapturedSource {
@@ -397,7 +399,11 @@ impl CapturedSource {
         } else {
             bytes_to_lower_hex(file_digest)
         };
-        Self { syntax_key, text }
+        Self {
+            syntax_key,
+            text,
+            text_is_bytes: same_file_bytes,
+        }
     }
 }
 

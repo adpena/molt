@@ -500,7 +500,7 @@ pub(crate) struct RuntimeState {
     /// Owned exception classes indexed by `ExcKind` code (slot 0 is invalid).
     pub(crate) exception_kind_slots: [AtomicU64; molt_obj_model::ExcKind::SLOTS],
     pub(crate) exceptions: ExceptionsRuntimeState,
-    pub(crate) codec_error_handlers: Mutex<HashMap<String, u64>>,
+    pub(crate) codecs: crate::builtins::codec_registry::CodecRegistry,
     pub(crate) argv: Mutex<Vec<Vec<u8>>>,
     pub(crate) sys_version_info: TargetVersion,
     // An immortal key caches its hash in the object. All isolates that can
@@ -564,6 +564,8 @@ pub(crate) struct RuntimeState {
     pub(crate) start_time: OnceLock<Instant>,
     /// Routing is frozen at startup; bundle payload loading remains lazy.
     pub(crate) vfs_state: OnceLock<Option<Arc<crate::vfs::VfsState>>>,
+    /// The filters of the warnings engine. They end after the modules.
+    pub(crate) warnings: crate::builtins::warnings_ext::WarningsState,
     /// Typed state owned by extracted runtime crates and scoped to this runtime.
     pub(crate) extension_states: Mutex<HashMap<Vec<u8>, RuntimeExtensionStateSlot>>,
 }
@@ -662,22 +664,7 @@ impl RuntimeState {
             intrinsic_functions: crate::intrinsics::registry::IntrinsicFunctions::new(),
             exception_kind_slots: [const { AtomicU64::new(0) }; molt_obj_model::ExcKind::SLOTS],
             exceptions: ExceptionsRuntimeState::new(),
-            codec_error_handlers: Mutex::new({
-                let mut handlers = HashMap::new();
-                for name in [
-                    "strict",
-                    "ignore",
-                    "replace",
-                    "xmlcharrefreplace",
-                    "backslashreplace",
-                    "namereplace",
-                    "surrogateescape",
-                    "surrogatepass",
-                ] {
-                    handlers.insert(name.to_owned(), MoltObject::from_bool(true).bits());
-                }
-                handlers
-            }),
+            codecs: crate::builtins::codec_registry::CodecRegistry::default(),
             argv: Mutex::new(Vec::new()),
             sys_version_info: TargetVersion::default(),
             hash_secret,
@@ -740,6 +727,7 @@ impl RuntimeState {
             code_slots: OnceLock::new(),
             start_time: OnceLock::new(),
             vfs_state: OnceLock::new(),
+            warnings: crate::builtins::warnings_ext::WarningsState::new(),
             extension_states: Mutex::new(HashMap::new()),
         }
     }

@@ -7,7 +7,7 @@ use crate::{
     call_callable0, call_callable1, call_callable2, call_callable3, dec_ref_bits,
     dict_get_in_place, exception_pending, format_obj, inc_ref_bits, is_truthy,
     molt_is_callable_attached_body, molt_iter_attached_body, obj_from_bits, object_class_bits,
-    object_type_id, raise_exception, string_obj_to_owned, to_i64, type_name, type_of_bits,
+    object_type_id, raise_exception, string_obj_to_owned, to_i64, type_of_bits,
 };
 
 fn alloc_string_bits(_py: &crate::PyToken<'_>, value: &str) -> Option<u64> {
@@ -372,9 +372,11 @@ fn pickle_reduced_global_module(
     }
     if !matches {
         dec_ref_bits(_py, module_bits);
-        let obj_type = type_name(_py, obj_from_bits(obj_bits));
+        let Some(repr) = crate::object::ops_convert::repr_text(_py, obj_bits) else {
+            return Err(MoltObject::none().bits());
+        };
         let msg = format!(
-            "Can't pickle {obj_type}: it's not the same object as {}.{}",
+            "Can't pickle {repr}: it's not the same object as {}.{}",
             module_name, global_name
         );
         return Err(PickleError::Pickling.raise(_py, &msg));

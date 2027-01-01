@@ -6,8 +6,7 @@
 # for Python (run_tier.py, jit_image.py) and Rust (runtime/molt-jit).
 #
 # Types: u64 (unsigned long long), i32 (int), argv (const char**),
-# c_string_array (const char* const*), bytes (const unsigned char*),
-# words (unsigned long long*).
+# bytes (const unsigned char*), words (unsigned long long*).
 schema = 1
 
 # The JIT runner's command line and its image format:
@@ -45,20 +44,16 @@ macho_main_bytes = 536870912
 # Called in this order, after the launch environment is installed and before
 # the program's entry (`molt_main`).
 [[start]]
-name = "molt_register_compiled_sources"
-returns = "void"
-params = ["c_string_array", "u64"]
-
-[[start]]
 name = "molt_set_app_callable_resolver"
 returns = "u64"
 params = ["u64"]
 
-# The registry blob and its writable ready block (`molt_module_ready`).
+# The registry blob, its writable ready block (`molt_module_ready`), and the
+# digests of the program's source files (`molt_module_source_digests`).
 [[start]]
 name = "molt_module_registry_install"
 returns = "u64"
-params = ["bytes", "words"]
+params = ["bytes", "words", "bytes"]
 
 [[start]]
 name = "molt_runtime_init"

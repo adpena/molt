@@ -49,7 +49,7 @@ descriptor_methods = [
     "molt_classmethod_get", "molt_property_type_new",
     "molt_property_init", "molt_property_get", "molt_property_set",
     "molt_property_delete", "molt_property_set_name",
-    "molt_native_descriptor_new", "molt_native_descriptor_get",
+    "molt_native_descriptor_get",
     "molt_native_descriptor_set", "molt_native_descriptor_delete",
     "molt_native_descriptor_repr",
     "molt_native_descriptor_reduce",

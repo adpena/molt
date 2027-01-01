@@ -3,7 +3,6 @@
 #[cold]
 pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
     match symbol {
-        "molt_typing_type_param" => Some(crate::molt_typing_type_param as *const ()),
         "molt_typing_types" => Some(crate::molt_typing_types as *const ()),
         "molt_typing_idfunc" => Some(crate::molt_typing_idfunc as *const ()),
         "molt_typing_cast" => Some(crate::molt_typing_cast as *const ()),

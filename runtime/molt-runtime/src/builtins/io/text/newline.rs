@@ -1,186 +1,144 @@
 use super::*;
-use molt_stdlib_text::codec_registry::{EncodingKind, normalize_encoding};
-use num_bigint::{BigInt, Sign};
-use num_traits::ToPrimitive;
 
-pub(in crate::builtins::io) const TEXT_COOKIE_VERSION: u8 = 3;
-pub(in crate::builtins::io) const TEXT_COOKIE_MAX_PENDING: usize = 4;
-pub(in crate::builtins::io) const TEXT_COOKIE_FIXED_LEN: usize = 17;
-
-pub(in crate::builtins::io) struct TextCookie {
-    pub(in crate::builtins::io) pos: u64,
-    pub(in crate::builtins::io) pending_byte: Option<u8>,
-    pub(in crate::builtins::io) pending_bytes: Vec<u8>,
-    pub(in crate::builtins::io) pending_text: Vec<u8>,
-    pub(in crate::builtins::io) decoder: Option<EncodingKind>,
-    // A plain byte offset resets the decoder; a stateful cookie restores it.
-    pub(in crate::builtins::io) bom_seen: Option<bool>,
+/// The `newline` argument of a text stream.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::builtins::io) enum Newline {
+    /// `None`: every line end reads as `\n`, and `\n` writes as the line end of
+    /// the platform.
+    Universal,
+    /// `''`: every line end ends a line, and none is translated.
+    Kept,
+    Lf,
+    Cr,
+    CrLf,
 }
 
-pub(in crate::builtins::io) fn text_cookie_decoder(
-    handle: &MoltFileHandle,
-) -> Option<EncodingKind> {
-    let original = normalize_encoding(handle.encoding_original.as_deref()?)?;
-    if !handle.text_bom_seen {
-        return None;
-    }
-    let active = normalize_encoding(handle.encoding.as_deref()?)?;
-    match (original, active) {
-        (EncodingKind::Utf16, EncodingKind::Utf16LE | EncodingKind::Utf16BE)
-        | (EncodingKind::Utf32, EncodingKind::Utf32LE | EncodingKind::Utf32BE) => Some(active),
-        _ => None,
-    }
-}
-
-pub(in crate::builtins::io) fn text_cookie_restore_decoder(
-    handle: &mut MoltFileHandle,
-    cookie: &TextCookie,
-) {
-    let Some(original) = handle
-        .encoding_original
-        .as_deref()
-        .and_then(normalize_encoding)
-    else {
-        return;
-    };
-    let at_start = cookie.pos == 0
-        && cookie.pending_byte.is_none()
-        && cookie.pending_bytes.is_empty()
-        && cookie.pending_text.is_empty();
-    handle.text_bom_written = !at_start;
-    handle.text_bom_seen = cookie
-        .bom_seen
-        .unwrap_or(original == EncodingKind::Utf8Sig && !at_start);
-    let active = match original {
-        EncodingKind::Utf16 => match cookie.decoder {
-            Some(kind @ (EncodingKind::Utf16LE | EncodingKind::Utf16BE)) => kind,
-            _ if at_start || cookie.bom_seen == Some(false) => original,
-            _ if cfg!(target_endian = "little") => EncodingKind::Utf16LE,
-            _ => EncodingKind::Utf16BE,
-        },
-        EncodingKind::Utf32 => match cookie.decoder {
-            Some(kind @ (EncodingKind::Utf32LE | EncodingKind::Utf32BE)) => kind,
-            _ if at_start || cookie.bom_seen == Some(false) => original,
-            _ if cfg!(target_endian = "little") => EncodingKind::Utf32LE,
-            _ => EncodingKind::Utf32BE,
-        },
-        EncodingKind::Utf8Sig => {
-            handle.text_bom_seen = cookie.bom_seen.unwrap_or(!at_start);
-            original
+impl Newline {
+    /// `validate_newline` admitted the argument.
+    pub(in crate::builtins::io) fn admitted(newline: Option<&str>) -> Self {
+        match newline {
+            None => Self::Universal,
+            Some("") => Self::Kept,
+            Some("\r") => Self::Cr,
+            Some("\r\n") => Self::CrLf,
+            Some(_) => Self::Lf,
         }
-        _ => return,
-    };
-    handle.encoding = Some(active.name().to_owned());
+    }
+
+    /// Whether the decoder translates; `None` without a newline decoder.
+    pub(in crate::builtins::io) fn decoder(self) -> Option<bool> {
+        match self {
+            Self::Universal => Some(true),
+            Self::Kept => Some(false),
+            Self::Lf | Self::Cr | Self::CrLf => None,
+        }
+    }
+
+    /// What a write puts in the place of `\n`.
+    pub(in crate::builtins::io) fn written(self) -> Option<&'static [u8]> {
+        match self {
+            Self::Universal if cfg!(windows) => Some(b"\r\n"),
+            Self::Cr => Some(b"\r"),
+            Self::CrLf => Some(b"\r\n"),
+            Self::Universal | Self::Kept | Self::Lf => None,
+        }
+    }
+
+    /// `_PyIO_find_line_ending`: the end of the first line of `text`, or how
+    /// much of `text` can not be part of a line end.
+    pub(in crate::builtins::io) fn line_end(self, text: &[u8]) -> Result<usize, usize> {
+        let one = |byte| {
+            memchr::memchr(byte, text)
+                .map(|at| at + 1)
+                .ok_or(text.len())
+        };
+        match self {
+            Self::Universal | Self::Lf => one(b'\n'),
+            Self::Cr => one(b'\r'),
+            Self::Kept => match memchr::memchr2(b'\r', b'\n', text) {
+                Some(at) if text[at..].starts_with(b"\r\n") => Ok(at + 2),
+                Some(at) => Ok(at + 1),
+                None => Err(text.len()),
+            },
+            Self::CrLf => {
+                let mut from = 0;
+                while let Some(found) = memchr::memchr(b'\r', &text[from..]) {
+                    let at = from + found;
+                    match text.get(at + 1) {
+                        Some(b'\n') => return Ok(at + 2),
+                        Some(_) => from = at + 1,
+                        None => return Err(at),
+                    }
+                }
+                Err(text.len())
+            }
+        }
+    }
 }
 
-pub(in crate::builtins::io) fn text_cookie_encode_bits(
-    py: &PyToken<'_>,
-    pos: u64,
-    pending_byte: Option<u8>,
-    pending_bytes: &[u8],
-    pending_text: &[u8],
-    decoder: Option<EncodingKind>,
-    bom_seen: bool,
-) -> Result<u64, String> {
-    // A decoder-free position is the actual byte offset, including nonzero
-    // offsets. Logging and other public consumers legitimately compare it.
-    if pending_byte.is_none()
-        && pending_bytes.is_empty()
-        && pending_text.is_empty()
-        && decoder.is_none()
-    {
-        return Ok(int_bits_from_i128(py, i128::from(pos)));
-    }
-    if pending_bytes.len() > TEXT_COOKIE_MAX_PENDING {
-        return Err("tell overflow".to_string());
-    }
-    let pending_text_len: u32 = pending_text
-        .len()
-        .try_into()
-        .map_err(|_| "tell overflow".to_string())?;
-    let decoder = match decoder {
-        None => 0,
-        Some(EncodingKind::Utf16LE) => 1,
-        Some(EncodingKind::Utf16BE) => 2,
-        Some(EncodingKind::Utf32LE) => 3,
-        Some(EncodingKind::Utf32BE) => 4,
-        _ => return Err("invalid decoder state".to_string()),
-    };
-    let capacity = TEXT_COOKIE_FIXED_LEN
-        .checked_add(pending_bytes.len())
-        .and_then(|length| length.checked_add(pending_text.len()))
-        .ok_or_else(|| "tell overflow".to_owned())?;
-    let mut bytes = Vec::with_capacity(capacity);
-    bytes.extend_from_slice(&pos.to_le_bytes());
-    bytes.push(u8::from(pending_byte.is_some()) | (u8::from(bom_seen) << 1));
-    bytes.push(pending_byte.unwrap_or(0));
-    bytes.push(pending_bytes.len() as u8);
-    bytes.push(decoder);
-    bytes.extend_from_slice(&pending_text_len.to_le_bytes());
-    bytes.extend_from_slice(pending_bytes);
-    bytes.extend_from_slice(pending_text);
-    // A nonzero high byte makes every stateful cookie disjoint from all u64
-    // byte offsets, even when its saved position and payload bytes are zero.
-    bytes.push(TEXT_COOKIE_VERSION);
-    Ok(int_bits_from_bigint(
-        py,
-        BigInt::from_bytes_le(Sign::Plus, &bytes),
-    ))
+/// `_io.IncrementalNewlineDecoder` without the decoder inside it.
+#[derive(Clone, Copy)]
+pub(in crate::builtins::io) struct NewlineState {
+    pub(in crate::builtins::io) translate: bool,
+    /// A final `\r` waits for the next chunk, which can start with `\n`.
+    pub(in crate::builtins::io) pending_cr: bool,
+    /// The `NEWLINE_KIND_*` bits so far.
+    pub(in crate::builtins::io) seen: u8,
 }
 
-pub(in crate::builtins::io) fn text_cookie_decode_value(
-    value: &BigInt,
-) -> Result<TextCookie, String> {
-    if value.sign() == Sign::Minus {
-        return Err("negative seek position".to_string());
+impl NewlineState {
+    pub(in crate::builtins::io) const fn new(translate: bool) -> Self {
+        Self {
+            translate,
+            pending_cr: false,
+            seen: 0,
+        }
     }
-    if let Some(pos) = value.to_u64() {
-        return Ok(TextCookie {
-            pos,
-            pending_byte: None,
-            pending_bytes: Vec::new(),
-            pending_text: Vec::new(),
-            decoder: None,
-            bom_seen: None,
-        });
+
+    /// Take one decoded chunk. The answer is whether `text` changed.
+    pub(in crate::builtins::io) fn decode(&mut self, text: &mut Vec<u8>, last: bool) -> bool {
+        let mut changed = false;
+        if self.pending_cr && (last || !text.is_empty()) {
+            text.insert(0, b'\r');
+            self.pending_cr = false;
+            changed = true;
+        }
+        // Hold back a final \r even without translation: a \r\n pair then
+        // always leaves in one piece.
+        if !last && text.last() == Some(&b'\r') {
+            text.pop();
+            self.pending_cr = true;
+            changed = true;
+        }
+        if memchr::memchr(b'\r', text).is_none() {
+            if self.seen & NEWLINE_KIND_LF == 0 && memchr::memchr(b'\n', text).is_some() {
+                self.seen |= NEWLINE_KIND_LF;
+            }
+            return changed;
+        }
+        self.seen |= newline_kinds(text);
+        if self.translate {
+            *text = translate_universal_newlines(text);
+            changed = true;
+        }
+        changed
     }
-    let (_, bytes) = value.to_bytes_le();
-    if bytes.len() < TEXT_COOKIE_FIXED_LEN
-        || bytes.last() != Some(&TEXT_COOKIE_VERSION)
-        || bytes[8] & !3 != 0
-        || (bytes[8] & 1 == 0 && bytes[9] != 0)
-    {
-        return Err("invalid seek position".to_string());
-    }
-    let pending_len = usize::from(bytes[10]);
-    let text_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
-    let expected_len = TEXT_COOKIE_FIXED_LEN
-        .checked_add(pending_len)
-        .and_then(|n| n.checked_add(text_len));
-    // Validate against supplied bytes before slicing or allocating. A forged
-    // length must never trigger padding/allocation proportional to that length.
-    if pending_len > TEXT_COOKIE_MAX_PENDING || expected_len != Some(bytes.len()) {
-        return Err("invalid seek position".to_string());
-    }
-    let decoder = match bytes[11] {
-        0 => None,
-        1 => Some(EncodingKind::Utf16LE),
-        2 => Some(EncodingKind::Utf16BE),
-        3 => Some(EncodingKind::Utf32LE),
-        4 => Some(EncodingKind::Utf32BE),
-        _ => return Err("invalid seek position".to_string()),
-    };
-    Ok(TextCookie {
-        pos: u64::from_le_bytes(bytes[..8].try_into().unwrap()),
-        pending_byte: (bytes[8] & 1 != 0).then_some(bytes[9]),
-        pending_bytes: bytes[16..16 + pending_len].to_vec(),
-        pending_text: bytes[16 + pending_len..bytes.len() - 1].to_vec(),
-        decoder,
-        bom_seen: Some(bytes[8] & 2 != 0),
-    })
 }
 
-pub(in crate::builtins::io) fn translate_universal_newlines(bytes: &[u8]) -> Vec<u8> {
+/// `text` with `end` in the place of every `\n`.
+pub(in crate::builtins::io) fn translate_line_feeds(text: &[u8], end: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len() + 16);
+    let mut rest = text;
+    while let Some(at) = memchr::memchr(b'\n', rest) {
+        out.extend_from_slice(&rest[..at]);
+        out.extend_from_slice(end);
+        rest = &rest[at + 1..];
+    }
+    out.extend_from_slice(rest);
+    out
+}
+
+fn translate_universal_newlines(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut idx = 0usize;
     while idx < bytes.len() {
@@ -200,10 +158,6 @@ pub(in crate::builtins::io) fn translate_universal_newlines(bytes: &[u8]) -> Vec
         }
     }
     out
-}
-
-pub(in crate::builtins::io) fn should_track_newlines(handle: &MoltFileHandle) -> bool {
-    handle.text && matches!(handle.newline.as_deref(), None | Some(""))
 }
 
 /// The `NEWLINE_KIND_*` bits that occur in `text`, as UTF-8 bytes or chars.
@@ -257,43 +211,4 @@ pub(in crate::builtins::io) fn newlines_value(py: &PyToken<'_>, kinds: u8) -> Op
             (!result.is_null()).then(|| MoltObject::from_ptr(result).bits())
         }
     }
-}
-
-pub(in crate::builtins::io) fn update_newlines<T: Copy + PartialEq + From<u8>>(
-    handle: &mut MoltFileHandle,
-    text: &[T],
-) {
-    if should_track_newlines(handle) {
-        handle.newlines |= newline_kinds(text);
-    }
-}
-
-pub(in crate::builtins::io) fn translate_write_newlines_bytes(
-    bytes: &[u8],
-    newline: Option<&str>,
-) -> Vec<u8> {
-    let target = match newline {
-        None => {
-            if cfg!(windows) {
-                "\r\n"
-            } else {
-                "\n"
-            }
-        }
-        Some("") | Some("\n") => "\n",
-        Some(value) => value,
-    };
-    if target == "\n" {
-        return bytes.to_vec();
-    }
-    let target_bytes = target.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    for &byte in bytes {
-        if byte == b'\n' {
-            out.extend_from_slice(target_bytes);
-        } else {
-            out.push(byte);
-        }
-    }
-    out
 }

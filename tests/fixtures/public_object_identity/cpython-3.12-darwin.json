@@ -11712,6 +11712,15 @@
     },
     "_warnings": {
       "objects": {
+        "_acquire_lock": {
+          "error": "AttributeError: module '_warnings' has no attribute '_acquire_lock'"
+        },
+        "_filters_mutated_lock_held": {
+          "error": "AttributeError: module '_warnings' has no attribute '_filters_mutated_lock_held'"
+        },
+        "_release_lock": {
+          "error": "AttributeError: module '_warnings' has no attribute '_release_lock'"
+        },
         "filters": {
           "__module__": null,
           "__name__": null,

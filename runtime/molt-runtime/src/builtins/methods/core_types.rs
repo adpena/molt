@@ -8,10 +8,24 @@ use crate::*;
 crate::builtins::methods::native_method_table!(type_method_bits, publish_type_methods, _py, name, [], {
 
 }, {
+        crate::NameId::DunderOr => Some(builtin_func_bits(
+            _py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).type_obj, crate::NameId::DunderOr).with_text_signature("($self, value, /)"),
+            fn_ref!(union_or), 2,
+        )),
+        crate::NameId::DunderRor => Some(builtin_func_bits(
+            _py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).type_obj, crate::NameId::DunderRor).with_text_signature("($self, value, /)"),
+            fn_ref!(union_ror), 2,
+        )),
         crate::NameId::DunderDir => Some(builtin_func_bits(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).type_obj, crate::NameId::DunderDir).with_text_signature("($self, /)"),
             fn_ref!(molt_type_dir_method),
+            1,
+        )),
+        crate::NameId::DunderRepr => Some(builtin_func_bits(
+            _py,
+            NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).type_obj, crate::NameId::DunderRepr).with_text_signature("($self, /)"),
+            fn_ref!(type_repr_slot),
             1,
         )),
         crate::NameId::DunderSetattr => Some(builtin_func_bits(
@@ -38,13 +52,7 @@ crate::builtins::methods::native_method_table!(type_method_bits, publish_type_me
             fn_ref!(molt_type_call),
             1,
         )),
-        crate::NameId::DunderNew => Some(builtin_func_bits_with_bind_kind(
-            _py,
-            NativeCallableSpec::constructor(builtin_classes(_py).type_obj).with_text_signature("($type, *args, **kwargs)"),
-            fn_ref!(molt_type_new),
-            5,
-            BIND_KIND_TYPE_NEW_INIT,
-        )),
+        crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(_py, builtin_classes(_py).type_obj),
         crate::NameId::DunderInit => Some(builtin_func_bits_with_bind_kind(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).type_obj, crate::NameId::DunderInit).with_text_signature("($self, /, *args, **kwargs)"),
@@ -147,12 +155,7 @@ crate::builtins::methods::native_method_table!(object_method_bits, publish_objec
             fn_ref!(molt_object_getattribute),
             2,
         )),
-        crate::NameId::DunderNew => Some(builtin_func_bits(
-            _py,
-            NativeCallableSpec::constructor(builtin_classes(_py).object).with_text_signature("($type, *args, **kwargs)"),
-            fn_ref!(molt_object_new_bound),
-            1,
-        )),
+        crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(_py, builtin_classes(_py).object),
         crate::NameId::DunderInit => Some(builtin_func_bits(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).object, crate::NameId::DunderInit).with_text_signature("($self, /, *args, **kwargs)"),
@@ -166,15 +169,19 @@ crate::builtins::methods::native_method_table!(object_method_bits, publish_objec
             fn_ref!(molt_object_init_subclass),
             1,
         )),
-        // CPython accepts any arguments (METH_VARARGS); a missing subclass is
-        // the case real code reaches.
-        crate::NameId::DunderSubclasshook => Some(builtin_func_bits_with_defaults_tuple(
-            _py,
-            NativeCallableSpec::declared(NativeCallableKind::ClassMethodDescriptor, builtin_classes(_py).object, crate::NameId::DunderSubclasshook),
-            fn_ref!(molt_object_subclasshook),
-            2,
-            &[missing_bits(_py)],
-        )),
+        // CPython 3.12 accepts any arguments (METH_VARARGS); a missing subclass
+        // is the case real code reaches. From 3.13 on it is METH_O.
+        crate::NameId::DunderSubclasshook => Some({
+            let absent = [missing_bits(_py)];
+            let one_object = crate::object::ops_sys::runtime_target_at_least(_py, 3, 13);
+            builtin_func_bits_with_defaults_tuple(
+                _py,
+                NativeCallableSpec::declared(NativeCallableKind::ClassMethodDescriptor, builtin_classes(_py).object, crate::NameId::DunderSubclasshook),
+                fn_ref!(molt_object_subclasshook),
+                2,
+                if one_object { &[] } else { &absent },
+            )
+        }),
         crate::NameId::DunderSetattr => Some(builtin_func_bits(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).object, crate::NameId::DunderSetattr).with_text_signature("($self, name, value, /)"),
@@ -215,12 +222,7 @@ crate::builtins::methods::native_method_table!(object_method_bits, publish_objec
 
 crate::builtins::methods::native_method_table!(memoryview_method_bits, publish_memoryview_methods, _py, name, [],
     comparison: crate::object::ops_compare::builtin_families::BuiltinComparison::MemoryView => [memoryview_richcompare_eq, memoryview_richcompare_ne, memoryview_richcompare_lt, memoryview_richcompare_le, memoryview_richcompare_gt, memoryview_richcompare_ge], {}, {
-        crate::NameId::DunderNew => Some(crate::builtins::methods::builtin_variadic_func_bits(
-            _py,
-            NativeCallableSpec::constructor(builtin_classes(_py).memoryview)
-                .with_text_signature("($type, *args, **kwargs)"),
-            fn_ref!(memoryview_new),
-        )),
+        crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(_py, builtin_classes(_py).memoryview),
         crate::NameId::DunderIter => Some(builtin_func_bits(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).memoryview, crate::NameId::DunderIter)
@@ -235,12 +237,9 @@ crate::builtins::methods::native_method_table!(memoryview_method_bits, publish_m
         )),
         crate::NameId::PrivateFromFlags => Some(builtin_func_bits(
             _py,
-            NativeCallableSpec {
-                self_bits: Some(builtin_classes(_py).memoryview),
-                ..NativeCallableSpec::declared(NativeCallableKind::Function, builtin_classes(_py).memoryview, crate::NameId::PrivateFromFlags)
-            }.with_text_signature("($type, /, object, flags)"),
+            NativeCallableSpec::declared(NativeCallableKind::ClassMethodDescriptor, builtin_classes(_py).memoryview, crate::NameId::PrivateFromFlags).with_text_signature("($type, /, object, flags)"),
             fn_ref!(molt_memoryview_from_flags),
-            2,
+            3,
         )),
         crate::NameId::Count [if runtime_python_at_least(_py, 3, 14)  ] => Some(builtin_func_bits(
             _py,
@@ -248,11 +247,12 @@ crate::builtins::methods::native_method_table!(memoryview_method_bits, publish_m
             fn_ref!(molt_memoryview_count),
             2,
         )),
-        crate::NameId::Index [if runtime_python_at_least(_py, 3, 14)  ] => Some(builtin_func_bits(
+        crate::NameId::Index [if runtime_python_at_least(_py, 3, 14)  ] => Some(builtin_func_bits_with_defaults_tuple(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).memoryview, crate::NameId::Index),
             fn_ref!(molt_memoryview_index),
-            2,
+            4,
+            &[missing_bits(_py), missing_bits(_py)],
         )),
         crate::NameId::Hex => Some(builtin_func_bits(
             _py,

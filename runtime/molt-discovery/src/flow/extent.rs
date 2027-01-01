@@ -10,7 +10,6 @@ use crate::PythonString;
 use ruff_python_ast::{CmpOp, ConversionFlag, UnaryOp};
 
 use super::{Literal, NONE, Names};
-use crate::catalog_generated::SyntaxMember;
 use crate::closed_world::program::ProgramSource;
 use crate::closed_world::scan::CompilerImport;
 use crate::closed_world::scope::{ScopeId, ScopeTree, Storage};
@@ -60,6 +59,31 @@ pub enum CompareOrder {
     LessEqual,
     Greater,
     GreaterEqual,
+}
+
+/// The runtime entries that the compiler calls for syntax. The names are
+/// checked against the runtime's own table of entries when this compiles.
+macro_rules! syntax_entries {
+    ($($entry:ident = $symbol:tt,)+) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(crate) enum SyntaxEntry { $($entry,)+ }
+
+        impl SyntaxEntry {
+            pub(crate) const fn symbol(self) -> &'static str {
+                match self { $(Self::$entry => $symbol,)+ }
+            }
+        }
+
+        $(const _: &str = molt_codegen_abi::attached_symbol!($symbol);)+
+    };
+}
+
+syntax_entries! {
+    TypeParameter = "molt_type_parameter",
+    TypeAlias = "molt_type_alias",
+    GenericBase = "molt_generic_base",
+    Interpolation = "molt_interpolation",
+    Template = "molt_template",
 }
 
 /// The code whose names an operation sees.
@@ -289,6 +313,12 @@ pub enum Op {
         object: u32,
         key: u32,
     },
+    /// A call that the compiler makes to a runtime entry, by its name.
+    Runtime {
+        entry: u32,
+        arguments: Run,
+        dst: u32,
+    },
     /// An operation that this extent does not break down.
     Unmodelled {
         arguments: Run,
@@ -459,6 +489,7 @@ pub enum ResultKind {
     ImportFrom,
     Binary,
     Await,
+    Runtime,
     Unmodelled,
     Caught,
 }
@@ -508,6 +539,7 @@ impl Op {
                 left, right, dst, ..
             } => (K::Binary, dst, Inputs::Pair(left, right)),
             Op::Await { src, dst } => (K::Await, dst, Inputs::One(src)),
+            Op::Runtime { arguments, dst, .. } => (K::Runtime, dst, Inputs::Arguments(arguments)),
             Op::Unmodelled { arguments, dst } => (K::Unmodelled, dst, Inputs::Arguments(arguments)),
             Op::SetGlobal { .. }
             | Op::SetClassName { .. }
@@ -1235,31 +1267,22 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Source lowering ensures the provider and reads its attribute.
-    /// There is no local binding and no from-list submodule search.
-    fn syntax_member(&mut self, role: SyntaxMember) -> u32 {
-        let (module, member) = role.binding();
-        let object = self.value();
-        let name = self.names.id(module);
-        self.emit(Op::Import {
-            name,
-            level: 0,
-            leaf: true,
-            dst: object,
-        });
-        let name = self.names.id(member);
-        let dst = self.value();
-        self.emit(Op::Attribute { object, name, dst });
-        dst
-    }
-
-    fn construct(&mut self, role: SyntaxMember, operands: &[u32]) -> u32 {
-        let callee = self.syntax_member(role);
-        let args: Vec<_> = operands
+    /// Source lowering calls the entry itself, so no name of the program is
+    /// read. The entry loads the modules that its own declaration names.
+    fn construct(&mut self, entry: SyntaxEntry, operands: &[u32]) -> u32 {
+        let rows: Vec<Argument> = operands
             .iter()
             .map(|&value| (Pass::Positional, value))
             .collect();
-        self.call(callee, &args)
+        let arguments = self.arguments(&rows);
+        let entry = self.names.id(entry.symbol());
+        let dst = self.value();
+        self.emit(Op::Runtime {
+            entry,
+            arguments,
+            dst,
+        });
+        dst
     }
 
     fn item(&mut self, object: u32, key: u32) -> u32 {
@@ -1268,8 +1291,9 @@ impl<'a> Builder<'a> {
         dst
     }
 
-    /// Parameter cells precede their delayed evaluators. Keep every
-    /// captured operand until the solver has a precise evaluator object.
+    /// A bound or a default can read any parameter of its statement, itself
+    /// included. Keep every captured operand until the solver has a precise
+    /// evaluator object.
     fn parameters(&mut self, parameters: &[NodeId]) -> Vec<u32> {
         let tree = self.tree;
         let mut values = Vec::with_capacity(parameters.len());
@@ -1281,21 +1305,15 @@ impl<'a> Builder<'a> {
                 | Node::ParamSpec { name, .. } => name,
                 _ => unreachable!("type parameter"),
             };
-            let spelling = self.constant(Scalar::Str(name.as_ref().into()));
-            let kind = self.constant(Scalar::Str(node.kind().as_str().into()));
-            let value = self.construct(SyntaxMember::Parameter, &[spelling, kind]);
+            let spelling = tree.definition_name(parameter).unwrap_or(name);
+            let mut operands = vec![self.constant(Scalar::Str(spelling.into()))];
+            let parts = self.children(node);
+            if !parts.is_empty() {
+                operands.push(self.unmodelled(&parts));
+            }
+            let value = self.construct(SyntaxEntry::TypeParameter, &operands);
             self.write(parameter, name, value);
             values.push(value);
-        }
-        for (&parameter, &value) in parameters.iter().zip(&values) {
-            let parts = self.children(tree.node(parameter));
-            if !parts.is_empty() {
-                let evaluator = self.unmodelled(&parts);
-                self.construct(
-                    SyntaxMember::Evaluators,
-                    &[value, evaluator, evaluator, evaluator],
-                );
-            }
         }
         values
     }
@@ -1457,20 +1475,11 @@ impl<'a> Builder<'a> {
             } => {
                 let decorators: Vec<u32> =
                     decorator_list.iter().map(|&d| self.expression(d)).collect();
-                let mut params = self.parameters(type_params);
-                let generic = if params.is_empty() {
-                    None
-                } else {
-                    let generic = self.syntax_member(SyntaxMember::Generic);
-                    for (&param, value) in type_params.iter().zip(&mut params) {
-                        if matches!(tree.node(param), Node::TypeVarTuple { .. }) {
-                            let unpack = self.syntax_member(SyntaxMember::Unpack);
-                            *value = self.item(unpack, *value);
-                        }
-                    }
-                    let arguments = self.container("tuple", &params);
-                    Some(self.item(generic, arguments))
-                };
+                let params = self.parameters(type_params);
+                let generic = (!params.is_empty()).then(|| {
+                    let tuple = self.container("tuple", &params);
+                    self.construct(SyntaxEntry::GenericBase, &[tuple])
+                });
                 let mut value = self.class_statement(node, name, bases, keywords, body, generic);
                 for &decorator in decorators.iter().rev() {
                     value = self.call(decorator, &[(Pass::Positional, value)]);
@@ -1507,16 +1516,11 @@ impl<'a> Builder<'a> {
                 let tuple = self.container("tuple", &params);
                 let value = self.expression(*value);
                 let evaluator = self.unmodelled(&[value]);
-                let simple = match tree.node(*name) {
-                    Node::Name { id, .. } => self.constant(Scalar::Str(id.as_ref().into())),
-                    _ => self.open(),
+                let simple = match tree.definition_name(node) {
+                    Some(name) => self.constant(Scalar::Str(name.into())),
+                    None => self.open(),
                 };
-                let module = self.open();
-                let qualname = self.open();
-                let alias = self.construct(
-                    SyntaxMember::Alias,
-                    &[simple, evaluator, tuple, module, qualname],
-                );
+                let alias = self.construct(SyntaxEntry::TypeAlias, &[simple, tuple, evaluator]);
                 self.assign(*name, alias);
             }
             Node::AugAssign { target, value, .. } => {
@@ -2655,13 +2659,13 @@ impl<'a> Builder<'a> {
                     None => self.any(),
                 };
                 self.construct(
-                    SyntaxMember::Interpolation,
+                    SyntaxEntry::Interpolation,
                     &[captured, expression, conversion, spec],
                 )
             }
             Node::TemplateStr { values } => {
                 let parts = self.expressions(values.iter().copied());
-                self.construct(SyntaxMember::Template, &parts)
+                self.construct(SyntaxEntry::Template, &parts)
             }
             Node::Attribute { value, attr, .. } => {
                 let object = self.expression(*value);

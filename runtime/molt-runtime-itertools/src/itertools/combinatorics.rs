@@ -188,7 +188,7 @@ pub fn molt_itertools_product_new_attached_body(
         if !bridge::validate_constructor_class(_py, class_bits, product_class(_py)) {
             return MoltObject::none().bits();
         }
-        let repeat = index_i64_from_obj(_py, repeat_bits, "repeat argument must be an integer");
+        let repeat = index_i64_from_obj(_py, repeat_bits);
         if exception_pending(_py) {
             return MoltObject::none().bits();
         }
@@ -338,7 +338,7 @@ pub fn molt_itertools_permutations_new_attached_body(
         let r = if obj_from_bits(r_bits).is_none() {
             n as i64
         } else {
-            let val = index_i64_from_obj(_py, r_bits, "r must be an integer");
+            let val = index_i64_from_obj(_py, r_bits);
             if exception_pending(_py) {
                 dec_ref_bits(_py, pool_bits);
                 return MoltObject::none().bits();
@@ -468,7 +468,7 @@ pub fn molt_itertools_combinations_new_attached_body(
         };
         let pool_ptr = obj_from_bits(pool_bits).as_ptr().unwrap();
         let n = unsafe { seq_read_len(pool_ptr) };
-        let r = index_i64_from_obj(_py, r_bits, "r must be an integer");
+        let r = index_i64_from_obj(_py, r_bits);
         if exception_pending(_py) {
             dec_ref_bits(_py, pool_bits);
             return MoltObject::none().bits();
@@ -536,7 +536,7 @@ pub fn molt_itertools_combinations_with_replacement_new_attached_body(
         };
         let pool_ptr = obj_from_bits(pool_bits).as_ptr().unwrap();
         let n = unsafe { seq_read_len(pool_ptr) };
-        let r = index_i64_from_obj(_py, r_bits, "r must be an integer");
+        let r = index_i64_from_obj(_py, r_bits);
         if exception_pending(_py) {
             dec_ref_bits(_py, pool_bits);
             return MoltObject::none().bits();

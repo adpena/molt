@@ -124,7 +124,7 @@ use molt_codegen_abi::exception_layout::BuiltinExc;
 use molt_discovery::Operator;
 use molt_discovery::TargetPythonFeature;
 use molt_discovery::call_arguments::STACK_USE_GUIDELINE;
-use molt_discovery::catalog_generated::{ContainerMethod, DictLookup, SyntaxMember};
+use molt_discovery::catalog_generated::{ContainerMethod, DictLookup};
 use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::closed_world::scope::{ScopeId, ScopeTree, Storage};
 use molt_discovery::facts::result::Kind as ResultKind;
@@ -168,7 +168,6 @@ macro_rules! refusal_kinds {
             CellLayout,
             ClassPlan,
             CodeEncoding,
-            DuplicateDeclaration,
             EvaluatorPlan,
             GlobalLayout,
             IndexOverflow,
@@ -218,7 +217,6 @@ macro_rules! refusal_kinds {
                     Self::CellLayout |
                     Self::ClassPlan |
                     Self::CodeEncoding |
-                    Self::DuplicateDeclaration |
                     Self::EvaluatorPlan |
                     Self::GlobalLayout |
                     Self::IndexOverflow |
@@ -513,10 +511,8 @@ struct ClassNamespace {
     // An enclosing cell may be relayed to a method even if the class
     // itself stores an attribute of the same name in its mapping.
     inherited: Vec<(BindingId, String)>,
-    /// The ordinals of the annotations that the body can skip, and the cell
-    /// of the set that records the executed ones.
-    conditional_annotations: HashMap<NodeId, u32>,
-    executed_annotations: Option<String>,
+    /// The cell of the annotations that ran.
+    conditional_annotations: Option<BindingId>,
 }
 
 /// Storage operation selected for a source occurrence. Namespace probes
@@ -829,7 +825,8 @@ struct Emitter<'t> {
     module: Option<String>,
     namespace: Option<module_initializer::NamespaceEmission<'t>>,
     initializer_branches: BTreeMap<NodeId, bool>,
-    module_code: Option<&'t molt_discovery::closed_world::scope::CodeNameLayout<'t>>,
+    /// The annotations of the module or class whose suite this is.
+    annotations: Option<module_initializer::AnnotationSuite<'t>>,
     class_namespace: Option<ClassNamespace>,
     // In code-object order, before the inherited closure cells. The
     // frame owns each handle. A rebound free cell has its own address.
@@ -837,6 +834,8 @@ struct Emitter<'t> {
     rebound_cells: Vec<(BindingId, DeclaredCell, ReboundCell)>,
     evaluating_type: bool,
     type_names: Vec<module_initializer::TypeBinding>,
+    /// The frame of the type parameter scope that is being emitted.
+    type_slots: Option<module_initializer::TypeSlots>,
     stateful: Option<module_initializer::StatefulFrame>,
     callable_scope: Option<(&'t ScopeTree, ScopeId)>,
     reserved_code_symbols: Option<&'t BTreeSet<&'t str>>,
@@ -912,12 +911,13 @@ impl<'t> Emitter<'t> {
             module: None,
             namespace: None,
             initializer_branches: BTreeMap::new(),
-            module_code: None,
+            annotations: None,
             class_namespace: None,
             cells: Vec::new(),
             rebound_cells: Vec::new(),
             evaluating_type: false,
             type_names: Vec::new(),
+            type_slots: None,
             stateful: None,
             callable_scope: None,
             reserved_code_symbols: None,
@@ -1335,7 +1335,7 @@ impl<'t> Emitter<'t> {
         } else {
             operand
         };
-        if !self.leave_regions(Exit::Return, Some(&value.name), pos)? {
+        if !self.leave_regions(Exit::Return, None, Some(&value.name), pos)? {
             return Ok(());
         }
         self.restore_exception_stack(false);
@@ -1500,7 +1500,7 @@ impl<'t> Emitter<'t> {
                 } else {
                     Exit::Continue
                 };
-                self.leave_regions(exit, None, Some(pos))?;
+                self.leave_regions(exit, Some(id), None, Some(pos))?;
                 Ok(StatementExit::Return)
             }
             Node::With {
@@ -1515,7 +1515,7 @@ impl<'t> Emitter<'t> {
                 orelse,
                 finalbody,
             } if framed => self.scoped(|emitter| {
-                emitter.try_statement(body, handlers, orelse, finalbody, *is_star, pos)
+                emitter.try_statement(id, body, handlers, orelse, finalbody, *is_star, pos)
             }),
             Node::Return { value } => {
                 if self.module.is_some() {
@@ -2049,7 +2049,10 @@ impl<'t> Emitter<'t> {
         cell: String,
         pos: Option<Position>,
     ) -> Operand {
-        if self.callable_scope.is_some_and(|(_, scope)| scope == owner) {
+        // A type parameter scope runs here inline, but it has its own frame. A
+        // cell of the function around it is a free variable there.
+        let own_frame = self.type_slots.is_none();
+        if own_frame && self.callable_scope.is_some_and(|(_, scope)| scope == owner) {
             let value = Operand::owned(self.runtime_call(RuntimeFn::CellGet, [cell], pos));
             self.check_local(&value, name, pos);
             value
@@ -2947,8 +2950,11 @@ impl<'t> Emitter<'t> {
             return Err(BodyRefusal::BindingStorage);
         };
         let name = name.as_ref();
-        let key = self.binding(id)?;
         let pos = self.tree.position(id);
+        if molt_discovery::lexical::is_debug_constant(name) {
+            return Ok(self.literal(&Constant::True, pos));
+        }
+        let key = self.binding(id)?;
         let scopes = self.source.lexical_scopes();
         let storage = scopes.resolve(id);
         let operation = NameOperation::lower(scopes.symbols().resolve(id), Ctx::Load);
@@ -2979,7 +2985,13 @@ impl<'t> Emitter<'t> {
             && storage == Storage::Fast
             && let Some(param) = self.type_names.iter().rev().find(|p| p.key == key)
         {
-            return Ok(Operand::owned(param.value.clone()));
+            // A callee can write the scope's locals through its frame.
+            let cell = param.cell.clone();
+            return Ok(Operand::owned(self.runtime_call(
+                RuntimeFn::CellGet,
+                [cell],
+                pos,
+            )));
         }
         let slot = match operation {
             NameOperation::FromDictOrGlobals | NameOperation::FromDictOrDeref => {
@@ -3189,12 +3201,29 @@ impl<'t> Emitter<'t> {
             }
             Node::JoinedStr { values } => self.joined_string(values, pos),
             Node::TemplateStr { values } => {
-                let mut operands = Vec::with_capacity(values.len() + 1);
-                operands.push(self.syntax_member(SyntaxMember::Template, pos));
+                // One string stands around each interpolation, empty where the
+                // literal has none. Discovery merged adjacent strings.
+                let mut strings = Vec::with_capacity(values.len() + 1);
+                let mut interpolations = Vec::with_capacity(values.len());
                 for &item in values {
-                    operands.push(self.expression(item)?.name);
+                    let part = self.expression(item)?.name;
+                    if matches!(self.tree.node(item), Node::Interpolation { .. }) {
+                        if strings.len() == interpolations.len() {
+                            strings.push(self.string(""));
+                        }
+                        interpolations.push(part);
+                    } else {
+                        strings.push(part);
+                    }
                 }
-                Ok(self.source_call(operands, None, pos))
+                if strings.len() == interpolations.len() {
+                    strings.push(self.string(""));
+                }
+                let strings = self.emit_value(OpKind::TupleNew, strings, pos);
+                let interpolations = self.emit_value(OpKind::TupleNew, interpolations, pos);
+                let template =
+                    self.runtime_call(RuntimeFn::Template, [strings, interpolations], pos);
+                Ok(Operand::owned(template))
             }
             Node::Interpolation {
                 value,
@@ -3211,12 +3240,12 @@ impl<'t> Emitter<'t> {
                     ConversionFlag::Ascii => self.string("a"),
                 };
                 let spec = self.format_spec(*format_spec, pos)?.name;
-                let constructor = self.syntax_member(SyntaxMember::Interpolation, pos);
-                Ok(self.source_call(
-                    vec![constructor, value, expression, convert, spec],
-                    None,
+                let interpolation = self.runtime_call(
+                    RuntimeFn::Interpolation,
+                    [value, expression, convert, spec],
                     pos,
-                ))
+                );
+                Ok(Operand::owned(interpolation))
             }
             Node::Tuple { ctx: Ctx::Load, .. }
                 if self.source.tuple_constants().at(id).is_some() =>
@@ -3287,6 +3316,8 @@ impl<'t> Emitter<'t> {
     // Build a flat prefix before the first expansion. A large display
     // starts empty so that user hashing and iteration run at the same point
     // as CPython's starunpack_helper_impl.
+    /// `trailing` is a cell whose value ends the sequence. It is read after
+    /// the last element.
     fn sequence_display(
         &mut self,
         kind: OpKind,
@@ -3306,7 +3337,9 @@ impl<'t> Emitter<'t> {
             operands.push(self.captured_expression(elt)?.name);
         }
         if prefix == elts.len() {
-            operands.extend(trailing);
+            if let Some(cell) = trailing {
+                operands.push(self.runtime_call(RuntimeFn::CellGet, [cell], pos));
+            }
             return Ok(self.collection(kind, operands, pos));
         }
         let (collection, add, extend) = if kind == OpKind::SetNew {
@@ -3331,7 +3364,8 @@ impl<'t> Emitter<'t> {
             let item = self.captured_expression(value)?;
             self.emit_effect(kind, [collection.name.clone(), item.name], pos);
         }
-        if let Some(item) = trailing {
+        if let Some(cell) = trailing {
+            let item = self.runtime_call(RuntimeFn::CellGet, [cell], pos);
             self.emit_effect(add, [collection.name.clone(), item], pos);
         }
         if kind == OpKind::TupleNew {
@@ -3432,14 +3466,6 @@ impl<'t> Emitter<'t> {
                 | auxiliary!() => Err(BodyRefusal::syntax(self.tree, spec)),
             },
         }
-    }
-
-    fn syntax_member(&mut self, role: SyntaxMember, pos: Option<Position>) -> String {
-        let (module, name) = role.binding();
-        let slot = self.boxed_module_slot(module);
-        let provider = self.runtime_call(RuntimeFn::ModuleEnsure, [slot], pos);
-        let member = self.string(name);
-        self.emit_value(OpKind::ModuleGetAttr, [provider, member], pos)
     }
 
     fn joined_string(&mut self, segments: &[NodeId], pos: Option<Position>) -> Lowered<Operand> {

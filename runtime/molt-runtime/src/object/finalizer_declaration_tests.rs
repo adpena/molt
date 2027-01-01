@@ -294,8 +294,16 @@ fn displaced_namespace_values_release_after_finalizer_metadata_commit() {
     });
 }
 
-fn dynamic_class(py: &PyToken<'_>, name: &[u8], metaclass: u64, namespace: u64, bases: u64) -> u64 {
+fn dynamic_class(
+    py: &PyToken<'_>,
+    name: &[u8],
+    metaclass: u64,
+    namespace: u64,
+    bases: &[u64],
+) -> u64 {
     let name_bits = crate::dynamic_attr_name_bits(py, name).unwrap();
+    // `type.__new__` takes a tuple of bases, and refuses None.
+    let bases = MoltObject::from_ptr(crate::alloc_tuple(py, bases)).bits();
     let result = crate::molt_type_new_attached_body(
         py,
         metaclass,
@@ -305,6 +313,7 @@ fn dynamic_class(py: &PyToken<'_>, name: &[u8], metaclass: u64, namespace: u64, 
         MoltObject::none().bits(),
     );
     dec_ref_bits(py, name_bits);
+    dec_ref_bits(py, bases);
     result
 }
 
@@ -320,13 +329,7 @@ fn metaclass_finalizers_follow_late_mro_mutation_for_type_payloads() {
         let del = crate::dynamic_attr_name_bits(py, b"__del__").unwrap();
         let base_del = finalizer(py, false);
         let own_del = finalizer(py, true);
-        let preexisting = dynamic_class(
-            py,
-            b"PreexistingType",
-            derived,
-            namespace,
-            MoltObject::none().bits(),
-        );
+        let preexisting = dynamic_class(py, b"PreexistingType", derived, namespace, &[]);
         assert!(!crate::exception_pending(py));
         assert_eq!(
             unsafe { object_type_id(obj_from_bits(preexisting).as_ptr().unwrap()) },
@@ -342,13 +345,7 @@ fn metaclass_finalizers_follow_late_mro_mutation_for_type_payloads() {
         crate::object::ops_sys::molt_gc_collect_attached_body(py, MoltObject::from_int(2).bits());
         assert_eq!(BASE_FINALIZERS.load(Ordering::SeqCst), 1);
 
-        let removed = dynamic_class(
-            py,
-            b"RemovedType",
-            derived,
-            namespace,
-            MoltObject::none().bits(),
-        );
+        let removed = dynamic_class(py, b"RemovedType", derived, namespace, &[]);
         crate::molt_del_attr_name_attached_body(py, meta, del);
         dec_ref_bits(py, removed);
         crate::object::ops_sys::molt_gc_collect_attached_body(py, MoltObject::from_int(2).bits());
@@ -356,13 +353,7 @@ fn metaclass_finalizers_follow_late_mro_mutation_for_type_payloads() {
 
         crate::molt_set_attr_name_attached_body(py, meta, del, base_del);
         crate::molt_set_attr_name_attached_body(py, derived, del, own_del);
-        let overridden = dynamic_class(
-            py,
-            b"OverriddenType",
-            derived,
-            namespace,
-            MoltObject::none().bits(),
-        );
+        let overridden = dynamic_class(py, b"OverriddenType", derived, namespace, &[]);
         dec_ref_bits(py, overridden);
         crate::object::ops_sys::molt_gc_collect_attached_body(py, MoltObject::from_int(2).bits());
         assert_eq!(OWN_FINALIZERS.load(Ordering::SeqCst), 1);
@@ -398,24 +389,13 @@ fn type_construction_finalizes_only_after_preallocation_admission() {
             b"DuplicateConstructionBase",
             crate::builtin_classes(py).object,
         );
-        let duplicate_bases = MoltObject::from_ptr(crate::alloc_tuple(py, &[base, base])).bits();
-        let nonbase =
-            MoltObject::from_ptr(crate::alloc_tuple(py, &[MoltObject::from_int(42).bits()])).bits();
+        let nonbase = MoltObject::from_int(42).bits();
+        let no_slots = MoltObject::from_ptr(crate::alloc_tuple(py, &[])).bits();
         for (key, value, bases, expected) in [
-            (slots, bad_slots, MoltObject::none().bits(), 0),
-            (
-                qualname,
-                MoltObject::from_int(42).bits(),
-                MoltObject::none().bits(),
-                1,
-            ),
-            (qualname, MoltObject::none().bits(), nonbase, 1),
-            (
-                slots,
-                MoltObject::from_ptr(crate::alloc_tuple(py, &[])).bits(),
-                duplicate_bases,
-                2,
-            ),
+            (slots, bad_slots, &[][..], 0),
+            (qualname, MoltObject::from_int(42).bits(), &[], 1),
+            (qualname, MoltObject::none().bits(), &[nonbase], 1),
+            (slots, no_slots, &[base, base], 2),
         ] {
             let namespace =
                 MoltObject::from_ptr(crate::alloc_dict_with_pairs(py, &[key, value])).bits();
@@ -429,21 +409,10 @@ fn type_construction_finalizes_only_after_preallocation_admission() {
             );
             assert_eq!(BASE_FINALIZERS.load(Ordering::SeqCst), expected);
             dec_ref_bits(py, namespace);
-            if bases == duplicate_bases {
-                dec_ref_bits(py, value);
-            }
         }
         crate::molt_del_attr_name_attached_body(py, meta, del);
         for bits in [
-            meta,
-            del,
-            callback,
-            slots,
-            qualname,
-            bad_slots,
-            base,
-            duplicate_bases,
-            nonbase,
+            meta, del, callback, slots, qualname, bad_slots, base, no_slots,
         ] {
             dec_ref_bits(py, bits);
         }
@@ -472,13 +441,7 @@ fn builtin_spelled_class_and_metaclass_names_do_not_suppress_finalizers() {
             BASE_FINALIZERS.store(0, Ordering::SeqCst);
             let meta = child_class(py, name, crate::builtin_classes(py).type_obj);
             crate::molt_set_attr_name_attached_body(py, meta, del, callback);
-            let class = dynamic_class(
-                py,
-                b"NamedMetaclassInstance",
-                meta,
-                namespace,
-                MoltObject::none().bits(),
-            );
+            let class = dynamic_class(py, b"NamedMetaclassInstance", meta, namespace, &[]);
             assert!(!crate::exception_pending(py));
             assert!(unsafe { object_has_finalizer(py, obj_from_bits(class).as_ptr().unwrap()) });
             dec_ref_bits(py, class);

@@ -1,7 +1,9 @@
 use crate::PyToken;
 use crate::RuntimeName;
+use crate::TypeNameForm;
 use crate::builtins::frames::{frame_stack_top_info, traceback_payload_is_lazy};
 use crate::builtins::functions::native_callable::{NativeCallableKind, NativeCallableSpec};
+use crate::builtins::type_names::{class_type_name, object_type_name};
 #[cfg(target_arch = "wasm32")]
 use crate::libc_compat as libc;
 use crate::object::aux_header::{replace_task_raised_exception, task_raised_exception};
@@ -16,15 +18,14 @@ use crate::{
     PtrSlot, RuntimeState, TYPE_ID_DICT, TYPE_ID_EXCEPTION, TYPE_ID_LIST, TYPE_ID_STRING,
     TYPE_ID_TUPLE, TYPE_ID_TYPE, alloc_bytes, alloc_class_obj, alloc_list, alloc_string,
     alloc_tuple, builtin_classes, builtin_func_bits, bytes_like_slice, call_callable1,
-    class_break_cycles, class_dict_bits, class_name_bits, class_name_for_error, code_filename_bits,
-    code_name_bits, current_task_key, current_task_ptr, current_token_id, dec_ref_bits,
-    dict_get_in_place, dict_set_in_place, dynamic_attr_name_bits, format_obj, header_from_obj_ptr,
-    inc_ref_bits, index_bigint_from_obj, init_atomic_bits, int_bits_from_i64, is_truthy,
-    isinstance_bits, issubclass_bits, lookup_attribute, maybe_ptr_from_bits,
-    molt_class_set_base_attached_body, molt_dec_ref_attached_body,
-    molt_repr_from_obj_attached_body, molt_str_from_obj_attached_body, obj_from_bits,
-    object_class_bits, object_type_id, runtime_state, string_obj_to_owned, to_i64,
-    token_is_cancelled, tuple_from_iter_bits, type_name, type_of_bits,
+    class_break_cycles, class_dict_bits, class_name_bits, code_filename_bits, code_name_bits,
+    current_task_key, current_task_ptr, current_token_id, dec_ref_bits, dict_get_in_place,
+    dict_set_in_place, dynamic_attr_name_bits, format_obj, header_from_obj_ptr, inc_ref_bits,
+    index_bigint_from_obj, init_atomic_bits, int_bits_from_i64, is_truthy, isinstance_bits,
+    issubclass_bits, lookup_attribute, maybe_ptr_from_bits, molt_class_set_base_attached_body,
+    molt_dec_ref_attached_body, molt_repr_from_obj_attached_body, molt_str_from_obj_attached_body,
+    obj_from_bits, object_class_bits, object_type_id, runtime_state, string_obj_to_owned, to_i64,
+    token_is_cancelled, tuple_from_iter_bits, type_of_bits,
 };
 use molt_obj_model::{
     BuiltinExceptionSpec, ExceptionBaseSpec, ExceptionFieldStorage, ExceptionLayoutKind,
@@ -85,16 +86,20 @@ mod exception_payload;
 pub(crate) mod memory_error;
 mod raised_state;
 mod unraisable;
-pub(crate) use exception_group::molt_exceptiongroup_init_attached_body;
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 pub(crate) use exception_payload::raise_errno_with_class;
 #[cfg(molt_net)]
 pub(crate) use exception_payload::raise_os_error_errno_with_class;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use exception_payload::strerror;
 pub(crate) use exception_payload::{
-    alloc_exception_from_class_bits, format_exception_message, format_exception_message_bytes,
-    format_exception_with_traceback, raise_os_error, raise_os_error_errno,
+    alloc_exception_by_new, alloc_exception_from_class_bits, format_exception_message,
+    format_exception_message_bytes, format_exception_with_traceback, raise_os_error,
+    raise_os_error_errno, raise_os_error_with_filename,
 };
-use exception_payload::{oserror_fields_from_args, unicode_error_fields_from_args};
+use exception_payload::{
+    oserror_fields_from_args, oserror_stored_args, unicode_error_fields_from_args,
+};
 pub(crate) use raised_state::{
     RaisedSnapshot, resolve_raised, take_raised, with_saved_raised_exception,
 };
@@ -205,12 +210,6 @@ crate::builtins::methods::native_method_table!(exception_method_bits, publish_ex
 
 }, {
         crate::NameId::DunderInit => exception_method_bits_for_owner(_py, builtin_classes(_py).base_exception, crate::NameId::DunderInit)?,
-        crate::NameId::DunderNew => Some(builtin_func_bits(
-            _py,
-            NativeCallableSpec::constructor(builtin_classes(_py).base_exception).with_text_signature("($type, *args, **kwargs)"),
-            fn_ref!(molt_exception_new_bound),
-            2,
-        )),
         crate::NameId::AddNote => Some(builtin_func_bits(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).base_exception, crate::NameId::AddNote),
@@ -323,12 +322,6 @@ crate::builtins::methods::native_method_table!(exception_group_method_bits, publ
 
 }, {
         crate::NameId::DunderInit => exception_method_bits_for_owner(_py, builtin_classes(_py).base_exception_group, crate::NameId::DunderInit)?,
-        crate::NameId::DunderNew => Some(builtin_func_bits(
-            _py,
-            NativeCallableSpec::constructor(builtin_classes(_py).base_exception_group).with_text_signature("($type, *args, **kwargs)"),
-            fn_ref!(molt_exception_new_bound),
-            2,
-        )),
         crate::NameId::Subgroup => Some(builtin_func_bits(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).base_exception_group, crate::NameId::Subgroup),
@@ -586,6 +579,98 @@ pub(crate) fn record_memory_error_without_allocation(py: &PyToken<'_>) {
     });
 }
 
+/// A new `UnicodeDecodeError` or `UnicodeEncodeError` that is not raised.
+/// None means that another exception is pending.
+fn unicode_error<'a, 'py>(
+    py: &'a PyToken<'py>,
+    class: BuiltinExc,
+    encoding: &str,
+    object: u64,
+    span: (usize, usize, &str),
+) -> Option<ExceptionValue<'a, 'py>> {
+    let text = |text: &str| {
+        let ptr = alloc_string(py, text.as_bytes());
+        (!ptr.is_null()).then(|| ExceptionValue::adopt(py, MoltObject::from_ptr(ptr).bits()))
+    };
+    let position = |value: usize| {
+        let value = ExceptionValue::adopt(py, int_bits_from_i64(py, value as i64));
+        (!obj_from_bits(value.bits()).is_none()).then_some(value)
+    };
+    let (start, end, reason) = span;
+    let encoding = text(encoding)?;
+    let reason = text(reason)?;
+    let (start, end) = (position(start)?, position(end)?);
+    let args_ptr = alloc_tuple(
+        py,
+        &[
+            encoding.bits(),
+            object,
+            start.bits(),
+            end.bits(),
+            reason.bits(),
+        ],
+    );
+    if args_ptr.is_null() {
+        return None;
+    }
+    let args = ExceptionValue::adopt(py, MoltObject::from_ptr(args_ptr).bits());
+    let ptr = alloc_exception_from_class_bits(py, exception_class_bits(py, class), args.bits());
+    (!ptr.is_null()).then(|| ExceptionValue::adopt(py, MoltObject::from_ptr(ptr).bits()))
+}
+
+/// Describe a later failure on the exception that a handler already received.
+/// CPython reuses that object: its args keep the first failure.
+pub(crate) fn update_unicode_error(
+    py: &PyToken<'_>,
+    exception: u64,
+    span: (usize, usize, &str),
+) -> bool {
+    let (start, end, reason) = span;
+    let reason_ptr = alloc_string(py, reason.as_bytes());
+    if reason_ptr.is_null() {
+        return false;
+    }
+    let reason = ExceptionValue::adopt(py, MoltObject::from_ptr(reason_ptr).bits());
+    let start = ExceptionValue::adopt(py, int_bits_from_i64(py, start as i64));
+    let end = ExceptionValue::adopt(py, int_bits_from_i64(py, end as i64));
+    if exception_pending(py) {
+        return false;
+    }
+    let changed = exception_typed_fields_replace_internal(
+        py,
+        exception,
+        &[
+            (ExceptionTypedField::UnicodeStart, start.bits()),
+            (ExceptionTypedField::UnicodeEnd, end.bits()),
+            (ExceptionTypedField::UnicodeReason, reason.bits()),
+        ],
+    );
+    if let Err(message) = changed
+        && !exception_pending(py)
+    {
+        raise_exception::<()>(py, BuiltinExc::SystemError, message);
+    }
+    changed.is_ok()
+}
+
+pub(crate) fn unicode_decode_error<'a, 'py>(
+    py: &'a PyToken<'py>,
+    encoding: &str,
+    object: u64,
+    span: (usize, usize, &str),
+) -> Option<ExceptionValue<'a, 'py>> {
+    unicode_error(py, BuiltinExc::UnicodeDecodeError, encoding, object, span)
+}
+
+pub(crate) fn unicode_encode_error<'a, 'py>(
+    py: &'a PyToken<'py>,
+    encoding: &str,
+    object: u64,
+    span: (usize, usize, &str),
+) -> Option<ExceptionValue<'a, 'py>> {
+    unicode_error(py, BuiltinExc::UnicodeEncodeError, encoding, object, span)
+}
+
 pub(crate) fn raise_unicode_decode_error<T: ExceptionSentinel>(
     _py: &PyToken<'_>,
     encoding: &str,
@@ -595,78 +680,14 @@ pub(crate) fn raise_unicode_decode_error<T: ExceptionSentinel>(
     reason: &str,
     initial_error: Option<(usize, usize, &str)>,
 ) -> T {
-    let (args_start, args_end, args_reason) = initial_error.unwrap_or((start, end, reason));
-    let encoding_ptr = alloc_string(_py, encoding.as_bytes());
-    if encoding_ptr.is_null() {
-        return T::exception_sentinel();
+    let last = (start, end, reason);
+    let first = initial_error.unwrap_or(last);
+    // Publish only after every field is ready.
+    if let Some(exception) = unicode_decode_error(_py, encoding, object_bits, first)
+        && (initial_error.is_none() || update_unicode_error(_py, exception.bits(), last))
+    {
+        record_exception_owned(_py, crate::ptr_from_bits(exception.into_bits()));
     }
-    let encoding = ExceptionValue::adopt(_py, MoltObject::from_ptr(encoding_ptr).bits());
-    let reason_ptr = alloc_string(_py, args_reason.as_bytes());
-    if reason_ptr.is_null() {
-        return T::exception_sentinel();
-    }
-    let reason_arg = ExceptionValue::adopt(_py, MoltObject::from_ptr(reason_ptr).bits());
-    let start_arg = ExceptionValue::adopt(_py, int_bits_from_i64(_py, args_start as i64));
-    if obj_from_bits(start_arg.bits()).is_none() {
-        return T::exception_sentinel();
-    }
-    let end_arg = ExceptionValue::adopt(_py, int_bits_from_i64(_py, args_end as i64));
-    if obj_from_bits(end_arg.bits()).is_none() {
-        return T::exception_sentinel();
-    }
-    let args_ptr = alloc_tuple(
-        _py,
-        &[
-            encoding.bits(),
-            object_bits,
-            start_arg.bits(),
-            end_arg.bits(),
-            reason_arg.bits(),
-        ],
-    );
-    if args_ptr.is_null() {
-        return T::exception_sentinel();
-    }
-    let args = ExceptionValue::adopt(_py, MoltObject::from_ptr(args_ptr).bits());
-    let class_bits = exception_class_bits(_py, BuiltinExc::UnicodeDecodeError);
-    let ptr = alloc_exception_from_class_bits(_py, class_bits, args.bits());
-    if ptr.is_null() {
-        return T::exception_sentinel();
-    }
-    let exception = ExceptionValue::adopt(_py, MoltObject::from_ptr(ptr).bits());
-    if initial_error.is_some() {
-        // CPython reuses the handler's exception: args keep the first failure,
-        // while these typed attributes describe the latest one. Publish only
-        // after every field is ready, retaining the constructor's local owner.
-        let reason_ptr = alloc_string(_py, reason.as_bytes());
-        if reason_ptr.is_null() {
-            return T::exception_sentinel();
-        }
-        let reason = ExceptionValue::adopt(_py, MoltObject::from_ptr(reason_ptr).bits());
-        let start = ExceptionValue::adopt(_py, int_bits_from_i64(_py, start as i64));
-        if obj_from_bits(start.bits()).is_none() {
-            return T::exception_sentinel();
-        }
-        let end = ExceptionValue::adopt(_py, int_bits_from_i64(_py, end as i64));
-        if obj_from_bits(end.bits()).is_none() {
-            return T::exception_sentinel();
-        }
-        if let Err(message) = exception_typed_fields_replace_internal(
-            _py,
-            exception.bits(),
-            &[
-                (ExceptionTypedField::UnicodeStart, start.bits()),
-                (ExceptionTypedField::UnicodeEnd, end.bits()),
-                (ExceptionTypedField::UnicodeReason, reason.bits()),
-            ],
-        ) {
-            if !exception_pending(_py) {
-                return raise_exception(_py, BuiltinExc::SystemError, message);
-            }
-            return T::exception_sentinel();
-        }
-    }
-    record_exception_owned(_py, crate::ptr_from_bits(exception.into_bits()));
     T::exception_sentinel()
 }
 
@@ -674,48 +695,42 @@ pub(crate) fn raise_unicode_encode_error<T: ExceptionSentinel>(
     _py: &PyToken<'_>,
     encoding: &str,
     object_bits: u64,
-    start: usize,
-    end: usize,
-    reason: &str,
+    last: (usize, usize, &str),
+    initial_error: Option<(usize, usize, &str)>,
 ) -> T {
-    let encoding_ptr = alloc_string(_py, encoding.as_bytes());
-    if encoding_ptr.is_null() {
-        return T::exception_sentinel();
-    }
-    let encoding = ExceptionValue::adopt(_py, MoltObject::from_ptr(encoding_ptr).bits());
-    let reason_ptr = alloc_string(_py, reason.as_bytes());
-    if reason_ptr.is_null() {
-        return T::exception_sentinel();
-    }
-    let reason = ExceptionValue::adopt(_py, MoltObject::from_ptr(reason_ptr).bits());
-    let start = ExceptionValue::adopt(_py, int_bits_from_i64(_py, start as i64));
-    if obj_from_bits(start.bits()).is_none() {
-        return T::exception_sentinel();
-    }
-    let end = ExceptionValue::adopt(_py, int_bits_from_i64(_py, end as i64));
-    if obj_from_bits(end.bits()).is_none() {
-        return T::exception_sentinel();
-    }
-    let args_ptr = alloc_tuple(
-        _py,
-        &[
-            encoding.bits(),
-            object_bits,
-            start.bits(),
-            end.bits(),
-            reason.bits(),
-        ],
-    );
-    if args_ptr.is_null() {
-        return T::exception_sentinel();
-    }
-    let args = ExceptionValue::adopt(_py, MoltObject::from_ptr(args_ptr).bits());
-    let class_bits = exception_class_bits(_py, BuiltinExc::UnicodeEncodeError);
-    let ptr = alloc_exception_from_class_bits(_py, class_bits, args.bits());
-    if !ptr.is_null() {
-        record_exception_owned(_py, ptr);
+    let first = initial_error.unwrap_or(last);
+    if let Some(exception) = unicode_encode_error(_py, encoding, object_bits, first)
+        && (initial_error.is_none() || update_unicode_error(_py, exception.bits(), last))
+    {
+        record_exception_owned(_py, crate::ptr_from_bits(exception.into_bits()));
     }
     T::exception_sentinel()
+}
+
+/// Why a consumer refuses a field of a UnicodeError.
+#[derive(Clone, Copy)]
+pub(crate) enum FieldFault {
+    Unset,
+    BytesRequired,
+    TextRequired,
+}
+
+/// `check_unicode_error_attribute` (Objects/exceptions.c), reworded in 3.14.
+pub(crate) fn refuse_unicode_field(py: &PyToken<'_>, name: &str, fault: FieldFault) -> u64 {
+    let modern = crate::object::ops_sys::runtime_target_at_least(py, 3, 14);
+    let message = match (modern, fault) {
+        (true, FieldFault::Unset) => format!("UnicodeError '{name}' attribute is not set"),
+        (true, FieldFault::BytesRequired) => {
+            format!("UnicodeError '{name}' attribute must be a bytes")
+        }
+        (true, FieldFault::TextRequired) => {
+            format!("UnicodeError '{name}' attribute must be a string")
+        }
+        (false, FieldFault::Unset) => format!("{name} attribute not set"),
+        (false, FieldFault::BytesRequired) => format!("{name} attribute must be bytes"),
+        (false, FieldFault::TextRequired) => format!("{name} attribute must be unicode"),
+    };
+    raise_exception(py, BuiltinExc::TypeError, &message)
 }
 
 /// Supply the missing-iteration diagnostic only when acquisition has not already
@@ -730,9 +745,7 @@ pub(crate) fn raise_not_iterable<T: ExceptionSentinel>(_py: &PyToken<'_>, bits: 
     } else {
         format!(
             "'{}' object is not iterable",
-            crate::builtins::classes::c_message_name(
-                type_name(_py, obj_from_bits(bits)).as_bytes()
-            )
+            object_type_name(_py, TypeNameForm::TpName200, bits)
         )
     };
     raise_exception::<T>(_py, BuiltinExc::TypeError, &msg)
@@ -1285,17 +1298,6 @@ fn typed_py_ssize_raw_from_bits(
     field: ExceptionTypedField,
     value_bits: u64,
 ) -> Result<u64, &'static str> {
-    let type_error = if matches!(
-        field,
-        ExceptionTypedField::UnicodeStart | ExceptionTypedField::UnicodeEnd
-    ) {
-        "an integer is required".to_string()
-    } else {
-        format!(
-            "'{}' object cannot be interpreted as an integer",
-            type_name(_py, obj_from_bits(value_bits))
-        )
-    };
     let value = if matches!(
         field,
         ExceptionTypedField::UnicodeStart | ExceptionTypedField::UnicodeEnd
@@ -1310,9 +1312,13 @@ fn typed_py_ssize_raw_from_bits(
         integer
             .then(|| crate::builtins::numbers::to_bigint(obj_from_bits(value_bits)))
             .flatten()
-            .or_else(|| raise_exception(_py, BuiltinExc::TypeError, &type_error))
+            .or_else(|| raise_exception(_py, BuiltinExc::TypeError, "an integer is required"))
     } else {
-        index_bigint_from_obj(_py, value_bits, &type_error)
+        index_bigint_from_obj(
+            _py,
+            value_bits,
+            crate::builtins::numbers::not_an_integer(_py, value_bits),
+        )
     };
     let Some(value) = value else {
         return Err("typed exception integer conversion failed");
@@ -1328,7 +1334,7 @@ fn typed_py_ssize_raw_from_bits(
                 "Python int too large to convert to C ssize_t",
             );
         } else {
-            let value_type = class_name_for_error(type_of_bits(_py, value_bits));
+            let value_type = object_type_name(_py, TypeNameForm::TpName200, value_bits);
             let _ = raise_exception::<u64>(
                 _py,
                 BuiltinExc::ValueError,
@@ -1654,6 +1660,36 @@ pub(crate) fn chain_exception_context(py: &PyToken<'_>, selected: u64, prior: u6
         }
     }
     success
+}
+
+/// Add a note to the raised exception, as `_PyErr_FormatNote` does. `text` runs
+/// with no exception raised. An exception from the text or from the note
+/// replaces the first one and has it as its context.
+pub(crate) fn note_raised_exception(py: &PyToken<'_>, text: impl FnOnce() -> Option<Vec<u8>>) {
+    let Some(raised) = exception_last_bits_noinc(py) else {
+        return;
+    };
+    let raised = ExceptionValue::pin(py, raised);
+    let add = || {
+        let note = alloc_string(py, &text()?);
+        if !note.is_null() {
+            let note = ExceptionValue::adopt(py, MoltObject::from_ptr(note).bits());
+            let result = molt_exception_add_note_attached_body(py, raised.bits(), note.bits());
+            dec_ref_bits(py, result);
+        }
+        Some(())
+    };
+    let added = with_saved_raised_exception(py, || {
+        let _ = add();
+        !exception_pending(py)
+    });
+    if !added
+        && let Some(failure) = exception_last_bits_noinc(py)
+        && let Err(message) =
+            exception_replace_field_bits(py, failure, ExceptionFieldSlot::Context, raised.bits())
+    {
+        raise_exception::<()>(py, BuiltinExc::RuntimeError, message);
+    }
 }
 
 /// The caller owns the cleanup boundary; all policies share raised ownership
@@ -2495,7 +2531,7 @@ pub(crate) fn exception_context_set(_py: &PyToken<'_>, bits: u64) {
         let kind = obj_from_bits(bits)
             .as_ptr()
             .map(exception_diagnostic_name)
-            .unwrap_or_else(|| type_name(_py, obj_from_bits(bits)).into_owned());
+            .unwrap_or_else(|| object_type_name(_py, TypeNameForm::TpName, bits));
         eprintln!("molt exc context_set kind={} bits=0x{:x}", kind, bits);
     }
     let mut old_bits = None;
@@ -2891,12 +2927,12 @@ pub(crate) fn molt_exception_frame_origin_attached_body(
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
         let owns_activation = expected_homes != 0
-            // Inline class regions have their own Python frames while
-            // borrowing the enclosing compiled activation's SSA homes. Only
+            // Inline regions have their own Python frames while borrowing
+            // the enclosing compiled activation's SSA homes. Only
             // that typed chain may connect a cold Origin to the top frame; an
             // intervening function/runtime frame still refuses it.
             && crate::builtins::frames::records::innermost_first()
-                .find(|record| record.base() as u64 == expected_homes || !record.is_class_body())
+                .find(|record| record.base() as u64 == expected_homes || !record.is_inline_region())
                 .is_some_and(|record| record.base() as u64 == expected_homes);
         if owns_activation && exception_pending(py) {
             let selected = ExceptionValue::adopt(py, exception_last_pending_bits(py));
@@ -3081,6 +3117,17 @@ pub(crate) fn record_exception_owned(_py: &PyToken<'_>, ptr: *mut u8) {
     let bits = MoltObject::from_ptr(ptr).bits();
     record_exception(_py, ptr);
     dec_ref_bits(_py, bits);
+}
+
+/// Clear a pending exception of `kind` (or a subclass); leave any other one.
+pub(crate) fn take_pending_kind(py: &PyToken<'_>, kind: BuiltinExc) -> bool {
+    let exception = molt_exception_last_pending_attached_body(py);
+    let matched = exception_matches_kind(py, exception, kind);
+    dec_ref_bits(py, exception);
+    if matched {
+        clear_exception(py);
+    }
+    matched
 }
 
 pub(crate) fn clear_exception(_py: &PyToken<'_>) {
@@ -3471,7 +3518,8 @@ fn publish_builtin_exception_class(py: &PyToken<'_>, kind: BuiltinExc, class_bit
         dec_ref_bits(py, module_name);
     }
     dec_ref_bits(py, module_bits);
-    if !stored || !unsafe { policy.apply(py, class_ptr) } {
+    let declares_new = spec.declared_new_slot().is_some();
+    if !stored || !unsafe { policy.apply_builtin(py, class_ptr, declares_new) } {
         return discard();
     }
     unsafe { class_declare_builtin_exception(class_ptr, kind) };
@@ -3792,7 +3840,7 @@ unsafe fn syntax_error_reinit(
     Ok(())
 }
 
-fn unicode_error_kind_for_class(class_bits: u64) -> Option<UnicodeErrorConstructor> {
+pub(crate) fn unicode_error_kind_for_class(class_bits: u64) -> Option<UnicodeErrorConstructor> {
     let class_ptr = obj_from_bits(class_bits).as_ptr()?;
     let root = unsafe { crate::object::class_exception_layout_root(class_ptr) };
     UnicodeErrorConstructor::for_root(root)
@@ -3827,6 +3875,50 @@ unsafe fn unicode_error_reinit(
     fields.write(_py, MoltObject::from_ptr(ptr).bits())
 }
 
+/// The fields that CPython's `OSError_init` writes. A file name and a
+/// character count that the call does not give stay.
+unsafe fn oserror_reinit(
+    py: &PyToken<'_>,
+    ptr: *mut u8,
+    args_bits: u64,
+) -> Result<(), &'static str> {
+    let failed = "OSError initializer failed";
+    let class_bits = unsafe { object_class_bits(ptr) };
+    let fields = unsafe { oserror_fields_from_args(py, class_bits, args_bits) };
+    let mut updates = [(ExceptionTypedField::OSErrorErrno, fields.errno_bits); 6];
+    updates[1] = (ExceptionTypedField::OSErrorStrError, fields.strerror_bits);
+    let mut count = 2;
+    #[cfg(windows)]
+    {
+        updates[count] = (ExceptionTypedField::OSErrorWinError, fields.winerror_bits);
+        count += 1;
+    }
+    let given = |bits: u64| (!exception_field_is_missing(bits)).then_some(bits);
+    for (field, value) in [
+        (
+            ExceptionTypedField::OSErrorFilename,
+            given(fields.filename_bits),
+        ),
+        (
+            ExceptionTypedField::OSErrorFilename2,
+            given(fields.filename2_bits),
+        ),
+        (
+            ExceptionTypedField::OSErrorCharactersWritten,
+            fields.characters_written_bits,
+        ),
+    ] {
+        if let Some(value) = value {
+            updates[count] = (field, value);
+            count += 1;
+        }
+    }
+    let stored = oserror_stored_args(py, fields, args_bits).ok_or(failed)?;
+    let result = unsafe { exception_reinit_default_message(py, ptr, stored, &updates[..count]) };
+    dec_ref_bits(py, stored);
+    result
+}
+
 unsafe fn exception_reinitialize_from_args(
     _py: &PyToken<'_>,
     ptr: *mut u8,
@@ -3838,7 +3930,7 @@ unsafe fn exception_reinitialize_from_args(
     };
     let none = MoltObject::none().bits();
     match layout {
-        ExceptionLayoutKind::OSError => Ok(()),
+        ExceptionLayoutKind::OSError => unsafe { oserror_reinit(_py, ptr, args_bits) },
         ExceptionLayoutKind::Syntax => unsafe { syntax_error_reinit(_py, ptr, args_bits) },
         ExceptionLayoutKind::Unicode => unsafe { unicode_error_reinit(_py, ptr, args_bits) },
         ExceptionLayoutKind::Import => {
@@ -4548,18 +4640,42 @@ pub(crate) fn molt_exception_new_from_class_attached_body(
     })
 }
 
-pub(crate) fn molt_exception_new_bound_attached_body(
-    _py: &crate::PyToken<'_>,
-    class_bits: u64,
-    args_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let out = molt_exception_new_from_class_attached_body(_py, class_bits, args_bits);
-        if !obj_from_bits(args_bits).is_none() {
-            dec_ref_bits(_py, args_bits);
-        }
-        out
-    })
+/// Whether `class` finds the `__init__` that its layout root declares. The
+/// `__init__` of another root is a foreign one: it fills no typed member.
+pub(crate) fn keeps_layout_init(py: &PyToken<'_>, class: *mut u8) -> Result<bool, ()> {
+    use crate::builtins::functions::CallableIdentity;
+    unsafe {
+        let init = crate::class_attr_lookup_raw_mro(py, class, crate::NameId::DunderInit.bits(py))?;
+        let Some(init) = init
+            .and_then(|init| obj_from_bits(init).as_ptr())
+            .filter(|&init| object_type_id(init) == crate::TYPE_ID_FUNCTION)
+        else {
+            return Ok(false);
+        };
+        let root = crate::object::class_exception_layout_root(class);
+        Ok(
+            CallableIdentity::of_function(init).is(fn_key!(molt_exception_init_owned))
+                && obj_from_bits(crate::function_execution_closure_bits(init)).as_int()
+                    == Some(i64::from(root as u8)),
+        )
+    }
+}
+
+/// Whether `__init__`, not `__new__`, reads the call of the exception `class`.
+/// Only for `OSError` can `__new__` read it. That is not so when `class` keeps
+/// `OSError.__new__` and has an `__init__` of its own (`oserror_use_init`).
+pub(crate) fn init_reads_call(py: &PyToken<'_>, class: u64) -> Result<bool, ()> {
+    let pointer = obj_from_bits(class).as_ptr().expect("admitted class");
+    if unsafe { crate::object::class_exception_layout_root(pointer) }
+        != ExceptionLayoutRoot::OSError
+    {
+        return Ok(true);
+    }
+    use crate::object::class_storage::ClassConstructor;
+    if unsafe { ClassConstructor::sealed(py, pointer) }? == ClassConstructor::Python {
+        return Ok(false);
+    }
+    Ok(!keeps_layout_init(py, pointer)?)
 }
 
 pub(crate) fn molt_exception_init_attached_body(
@@ -4591,7 +4707,14 @@ pub(crate) fn molt_exception_init_attached_body(
         if obj_from_bits(norm.bits()).is_none() {
             return MoltObject::none().bits();
         }
-        let _ = storage.initialize(py, storage.layout_root(py), norm.bits(), &[], &[]);
+        let _ = storage.initialize(
+            py,
+            self_bits,
+            storage.layout_root(py),
+            norm.bits(),
+            &[],
+            &[],
+        );
         MoltObject::none().bits()
     })
 }
@@ -4648,8 +4771,8 @@ pub(crate) fn molt_exception_init_owned_attached_body(
             {
                 return MoltObject::none().bits();
             }
-            let owner_name = class_name_for_error(owner_bits);
-            let received = class_name_for_error(type_of_bits(py, self_bits));
+            let owner_name = class_type_name(py, TypeNameForm::TpName100, owner_bits);
+            let received = object_type_name(py, TypeNameForm::TpName100, self_bits);
             let message = format!(
                 "descriptor '__init__' requires a '{owner_name}' object but received a '{received}'"
             );
@@ -4686,21 +4809,7 @@ pub(crate) fn molt_exception_init_owned_attached_body(
                 "malformed exception keywords",
             );
         }
-        let keyword_capable = matches!(
-            owner_root,
-            ExceptionLayoutRoot::AttributeError
-                | ExceptionLayoutRoot::NameError
-                | ExceptionLayoutRoot::ImportError
-        );
-        if !names.is_empty() && !keyword_capable {
-            let receiver_name = class_name_for_error(type_of_bits(py, self_bits));
-            return raise_exception::<u64>(
-                py,
-                BuiltinExc::TypeError,
-                &format!("{receiver_name}() takes no keyword arguments"),
-            );
-        }
-        let _ = storage.initialize(py, owner_root, args_bits, &names, &values);
+        let _ = storage.initialize(py, self_bits, owner_root, args_bits, &names, &values);
         MoltObject::none().bits()
     })
 }
@@ -4817,15 +4926,11 @@ pub(crate) fn molt_exception_add_note_attached_body(
             }
         });
         if !is_string {
-            let note_type = type_name(_py, note_obj);
             let msg = if crate::object::ops_sys::runtime_target_at_least(_py, 3, 14) {
-                // Argument Clinic's _PyArg_BadArgument names None by value.
-                if note_obj.is_none() {
-                    "add_note() argument must be str, not None".to_string()
-                } else {
-                    format!("add_note() argument must be str, not {note_type}")
-                }
+                let given = object_type_name(_py, TypeNameForm::BadArgument, note_bits);
+                format!("add_note() argument must be str, not {given}")
             } else {
+                let note_type = object_type_name(_py, TypeNameForm::TpName, note_obj.bits());
                 format!("note must be a str, not '{note_type}'")
             };
             return raise_exception::<u64>(_py, BuiltinExc::TypeError, &msg);
@@ -6481,9 +6586,8 @@ mod tests {
                             _py,
                             "us-ascii",
                             input.bits(),
-                            limit,
-                            limit,
-                            "ownership probe",
+                            (limit, limit, "ownership probe"),
+                            None,
                         );
                     }
                     let error = super::ExceptionValue::adopt(_py, exception_last_pending_bits(_py));

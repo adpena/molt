@@ -14,8 +14,6 @@ from molt.opcode_literal_payloads import integer_literal_bytes
 import ast
 from collections.abc import Iterator
 from molt.compiler_analysis.python_identity_catalog_generated import (
-    TEMPLATE_MODULE,
-    TEMPLATE_TYPE,
     BUILTIN_IDENTITIES,
     BUILTIN_SHAPE_NAMES,
     UNBOUND_IDENTITY,
@@ -497,57 +495,6 @@ class ExpressionVisitorMixin(GeneratorMixinBase):
                 Diagnostic.SYNTAX_FORM, "Unsupported f-string segment"
             )
         return self._emit_string_join(parts)
-
-    def visit_TemplateStr(self, node: Any) -> Any:
-        """Lower a PEP 750 ``t"..."`` literal to a ``Template`` object.
-
-        The AST shape (CPython 3.14) is::
-
-            TemplateStr(values=[Constant | Interpolation, ...])
-
-        We construct a flat positional argument list of ``str`` literals and
-        ``Interpolation`` objects in source order, then call
-        ``string.templatelib.Template(*args)``. The Template constructor
-        normalizes the sequence so that ``len(strings) == len(interpolations) + 1``.
-        """
-        ast_interpolation_cls = getattr(ast, "Interpolation", None)
-        ast_constant_cls = ast.Constant
-        positional_vals: list[MoltValue] = []
-        for item in node.values:
-            if isinstance(item, ast_constant_cls) and isinstance(item.value, str):
-                lit = MoltValue(self.next_var(), type_hint="str")
-                self.emit(MoltOp(kind="CONST_STR", args=[item.value], result=lit))
-                positional_vals.append(lit)
-                continue
-            if ast_interpolation_cls is not None and isinstance(
-                item, ast_interpolation_cls
-            ):
-                positional_vals.append(self._emit_template_interpolation(item))
-                continue
-            raise FrontendRejection(
-                Diagnostic.SYNTAX_FORM, "Unsupported t-string segment"
-            )
-        template_class = self._emit_module_attr_get_on(TEMPLATE_MODULE, TEMPLATE_TYPE)
-        callargs = MoltValue(self.next_var(), type_hint="callargs")
-        self.emit(MoltOp(kind="CALLARGS_NEW", args=[], result=callargs))
-        for val in positional_vals:
-            push_res = MoltValue(self.next_var(), type_hint="None")
-            self.emit(
-                MoltOp(
-                    kind="CALLARGS_PUSH_POS",
-                    args=[callargs, val],
-                    result=push_res,
-                )
-            )
-        result = MoltValue(self.next_var(), type_hint="Any")
-        self.emit(
-            MoltOp(
-                kind="CALL_BIND",
-                args=[template_class, callargs],
-                result=result,
-            )
-        )
-        return result
 
     def visit_List(self, node: ast.List) -> Any:
         if any(isinstance(elt, ast.Starred) for elt in node.elts):

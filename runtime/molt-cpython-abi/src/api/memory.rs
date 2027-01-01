@@ -79,9 +79,13 @@ pub unsafe extern "C" fn PyObject_GC_Del(ptr: *mut c_void) {
                 Py_FatalError(c"PyObject_GC_Del cannot free a managed runtime view".as_ptr())
             };
         }
-        unsafe { native_gc_node_deallocate(ptr.addr()) };
+        unsafe {
+            native_gc_node_deallocate(ptr.addr());
+            // The type outlives this call: its instance owner releases it later.
+            let size = crate::api::typeobj::preheader_size((*ptr.cast::<PyObject>()).ob_type);
+            PyMem_Free(ptr.byte_sub(size));
+        }
     }
-    unsafe { PyMem_Free(ptr) };
 }
 
 /// CPython `PyObject_Free` — release an object's memory. In CPython this is the
@@ -196,16 +200,22 @@ pub(crate) unsafe fn molt_object_alloc_with_tail(
         unsafe { crate::api::errors::PyErr_BadInternalCall() };
         return std::ptr::null_mut();
     }
-    let raw = unsafe { PyMem_Calloc(1, size) }.cast::<PyObject>();
-    if raw.is_null() {
+    let preheader = unsafe { crate::api::typeobj::preheader_size(typeobj) };
+    let storage = size
+        .checked_add(preheader)
+        .map_or(std::ptr::null_mut(), |size| unsafe {
+            PyMem_Calloc(1, size)
+        });
+    if storage.is_null() {
         // OOM: `if (op == NULL) return PyErr_NoMemory();` (Objects/object.c) —
         // a NULL from _PyObject_New/_PyObject_NewVar/_PyObject_GC_New always
         // carries an active MemoryError.
         unsafe { crate::api::errors::PyErr_NoMemory() };
         return std::ptr::null_mut();
     }
+    let raw = unsafe { storage.byte_add(preheader) }.cast::<PyObject>();
     if type_storage && !crate::api::typeobj::record_native_heap_type_allocation(raw.addr(), size) {
-        unsafe { PyMem_Free(raw.cast()) };
+        unsafe { PyMem_Free(storage) };
         return unsafe { crate::api::errors::PyErr_NoMemory() };
     }
     let initialized = if nitems > 0 || itemsize > 0 {
@@ -222,7 +232,7 @@ pub(crate) unsafe fn molt_object_alloc_with_tail(
             if (*typeobj).tp_flags & crate::abi_types::Py_TPFLAGS_HEAPTYPE != 0 {
                 crate::api::refcount::Py_DECREF(typeobj.cast::<PyObject>());
             }
-            PyMem_Free(initialized.cast::<c_void>());
+            PyMem_Free(storage);
         }
         return std::ptr::null_mut();
     }

@@ -5,6 +5,7 @@ use crate::abi_types::*;
 pub(super) use crate::api::errors::raised_error_pending as pending;
 use crate::api::{errors, memory, object, refcount, strings};
 use molt_codegen_abi::NameId;
+use molt_lang_obj_model::TypeNameForm;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 
@@ -125,13 +126,8 @@ pub(super) unsafe fn receiver(
     let name = unsafe { strings::unicode_bytes((*header).d_name) }
         .map(String::from_utf8_lossy)
         .unwrap_or_else(|| "?".into());
-    let expected = unsafe { (*owner).tp_name };
-    let expected = if expected.is_null() {
-        "?".into()
-    } else {
-        unsafe { CStr::from_ptr(expected) }.to_string_lossy()
-    };
-    let actual = unsafe { super::object_type_name(object) };
+    let expected = unsafe { super::type_name(owner, TypeNameForm::TpName100) };
+    let actual = unsafe { super::object_type_name(object, TypeNameForm::TpName100) };
     unsafe {
         let message = if context == ReceiverContext::Call
             && (*descr).ob_type == &raw mut PyWrapperDescr_Type

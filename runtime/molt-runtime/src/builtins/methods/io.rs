@@ -9,15 +9,14 @@ crate::builtins::methods::native_method_table!(file_method_bits, publish_file_me
     if let Some(method) = crate::builtins::io::base_default(_py, owner, name) {
         return Ok(Some(method));
     }
-    let owners = [classes.file, classes.file_io, classes.buffered_reader,
-        classes.buffered_writer, classes.buffered_random, classes.text_io_wrapper,
-        classes.bytes_io, classes.string_io];
+    let has_table = |class: u64| class == classes.file
+        || crate::builtins::io::StreamClass::exact(_py, class).is_some();
     let base_only = matches!(name, crate::NameId::DunderEnter | crate::NameId::DunderExit | crate::NameId::DunderDel | crate::NameId::PrivateCheckClosed);
     if base_only && owner != classes.io_base {
         return Ok(None);
     }
     let raw_default = owner == classes.raw_io_base && matches!(name, crate::NameId::Read | crate::NameId::Readall | crate::NameId::Readinto | crate::NameId::Write);
-    let owner = if raw_default || owners.contains(&owner)
+    let owner = if raw_default || has_table(owner)
         || (owner == classes.io_base && (base_only || matches!(name, crate::NameId::Close | crate::NameId::Flush)))
         || (name == crate::NameId::Detach && [classes.buffered_io_base, classes.text_io_base].contains(&owner))
     { owner } else {
@@ -25,13 +24,15 @@ crate::builtins::methods::native_method_table!(file_method_bits, publish_file_me
             return Ok(None);
         };
         let Some(owner) = (unsafe {
-            class_mro_view(_py, pointer).iter().copied().find(|candidate| owners.contains(candidate))
+            class_mro_view(_py, pointer).iter().copied().find(|&candidate| has_table(candidate))
         }) else {
             return Ok(None);
         };
         owner
     };
-
+    if !crate::builtins::io::declares(_py, owner, name) {
+        return Ok(None);
+    }
 }, {
         crate::NameId::Read => {
             let neg_one = MoltObject::from_int(-1).bits();
@@ -117,7 +118,7 @@ crate::builtins::methods::native_method_table!(file_method_bits, publish_file_me
             fn_ref!(molt_file_writelines),
             2,
         )),
-        crate::NameId::Flush [if ![builtin_classes(_py).file_io, builtin_classes(_py).string_io].contains(&owner) ] => Some(builtin_func_bits(
+        crate::NameId::Flush => Some(builtin_func_bits(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, owner, crate::NameId::Flush),
             if owner == builtin_classes(_py).io_base { fn_ref!(io_base_flush) } else { fn_ref!(molt_file_flush) },
@@ -129,11 +130,17 @@ crate::builtins::methods::native_method_table!(file_method_bits, publish_file_me
             if owner == builtin_classes(_py).io_base { fn_ref!(io_base_close) } else { fn_ref!(molt_file_close) },
             1,
         )),
-        crate::NameId::Detach [if owner != builtin_classes(_py).file && owner != builtin_classes(_py).file_io ] => Some(builtin_func_bits(
+        crate::NameId::Detach [if owner != builtin_classes(_py).file ] => Some(builtin_func_bits(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, owner, crate::NameId::Detach),
             fn_ref!(molt_file_detach),
             1,
+        )),
+        crate::NameId::PrivateDeallocWarn [if owner != builtin_classes(_py).file ] => Some(builtin_func_bits(
+            _py,
+            NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, owner, crate::NameId::PrivateDeallocWarn),
+            fn_ref!(io_dealloc_warn),
+            2,
         )),
         crate::NameId::Reconfigure [if owner == builtin_classes(_py).text_io_wrapper ] => Some(builtin_func_bits(
             _py,
@@ -252,6 +259,12 @@ crate::builtins::methods::native_method_table!(file_method_bits, publish_file_me
             _py,
             NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, owner, crate::NameId::Getbuffer),
             fn_ref!(molt_file_getbuffer),
+            1,
+        )),
+        crate::NameId::DunderRepr => Some(builtin_func_bits(
+            _py,
+            NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, owner, crate::NameId::DunderRepr).with_text_signature("($self, /)"),
+            fn_ref!(io_stream_repr),
             1,
         )),
         // `_IOBase` alone declares these; `base_default` answers for it.

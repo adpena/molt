@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::RuntimeName;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 
 #[derive(Clone, Debug)]
 pub(crate) enum PickleVmItem {
@@ -131,7 +133,7 @@ pub(crate) fn pickle_vm_append_items(
         return Ok(());
     }
     let Some(append_bits) = pickle_attr_optional(_py, target_bits, crate::NameId::Append)? else {
-        let type_name = type_name(_py, obj_from_bits(target_bits));
+        let type_name = object_type_name(_py, TypeNameForm::TpName100, target_bits);
         let message = format!("'{type_name}' object has no attribute 'append'");
         return Err(raise_exception(
             _py,

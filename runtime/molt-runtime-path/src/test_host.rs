@@ -85,37 +85,6 @@ fn immediate_truthy(bits: u64) -> Option<bool> {
     None
 }
 
-fn immediate_type_name(bits: u64) -> Option<&'static str> {
-    let obj = MoltObject::from_bits(bits);
-    if obj.is_none() {
-        return Some("NoneType");
-    }
-    if obj.is_bool() {
-        return Some("bool");
-    }
-    if obj.is_int() {
-        return Some("int");
-    }
-    if obj.is_float() {
-        return Some("float");
-    }
-    None
-}
-
-fn export_bytes(bytes: &[u8], out_ptr: *mut *const u8, out_len: *mut usize) -> i32 {
-    if out_ptr.is_null() || out_len.is_null() {
-        return 0;
-    }
-    let boxed: Box<[u8]> = bytes.to_vec().into_boxed_slice();
-    let len = boxed.len();
-    let ptr = Box::into_raw(boxed) as *const u8;
-    unsafe {
-        *out_ptr = ptr;
-        *out_len = len;
-    }
-    1
-}
-
 fn unexpected(name: &'static str) -> ! {
     eprintln!("molt-runtime-path unit test crossed into full runtime ABI symbol `{name}`");
     std::process::abort();
@@ -282,6 +251,19 @@ pub extern "C" fn __molt_path_raise_os_error_errno(
     unexpected("__molt_path_raise_os_error_errno")
 }
 
+#[unsafe(export_name = molt_runtime_core::attached_symbol!("__molt_path_raise_os_error_filename"))]
+pub extern "C" fn __molt_path_raise_os_error_filename(
+    context: u64,
+    raw_error: i64,
+    err_msg_ptr: *const u8,
+    err_msg_len: usize,
+    filename_bits: u64,
+) -> u64 {
+    assert_fixture_context(context);
+    let _ = (raw_error, err_msg_ptr, err_msg_len, filename_bits);
+    unexpected("__molt_path_raise_os_error_filename")
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn __molt_path_object_type_id(ptr: *mut u8) -> u32 {
     let _ = ptr;
@@ -327,6 +309,20 @@ pub extern "C" fn __molt_path_dec_ref_bits(context: u64, bits: u64) {
 pub extern "C" fn __molt_path_inc_ref_bits(context: u64, bits: u64) {
     assert_fixture_context(context);
     let _ = bits;
+}
+
+#[unsafe(export_name = molt_runtime_core::attached_symbol!("__molt_path_dir_fd"))]
+pub extern "C" fn __molt_path_dir_fd(context: u64, bits: u64, out: *mut i32) -> i32 {
+    assert_fixture_context(context);
+    let _ = (bits, out);
+    unexpected("__molt_path_dir_fd")
+}
+
+#[unsafe(export_name = molt_runtime_core::attached_symbol!("__molt_path_descriptor"))]
+pub extern "C" fn __molt_path_descriptor(context: u64, bits: u64, out: *mut i32) -> i32 {
+    assert_fixture_context(context);
+    let _ = (bits, out);
+    unexpected("__molt_path_descriptor")
 }
 
 // Checked C-int coercion can invoke __index__ and publish Python exceptions.
@@ -434,20 +430,6 @@ pub extern "C" fn __molt_path_path_from_bits(
     assert_fixture_context(context);
     let _ = (bits, out_ptr, out_len, out_bytes);
     unexpected("__molt_path_path_from_bits")
-}
-
-#[unsafe(export_name = molt_runtime_core::attached_symbol!("__molt_path_type_name"))]
-pub extern "C" fn __molt_path_type_name(
-    context: u64,
-    bits: u64,
-    out_ptr: *mut *const u8,
-    out_len: *mut usize,
-) -> i32 {
-    assert_fixture_context(context);
-    match immediate_type_name(bits) {
-        Some(name) => export_bytes(name.as_bytes(), out_ptr, out_len),
-        None => unexpected("__molt_path_type_name"),
-    }
 }
 
 unexpected_u64!(

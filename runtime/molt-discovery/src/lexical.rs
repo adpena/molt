@@ -11,9 +11,15 @@ use std::collections::BTreeSet;
 use crate::TargetMinor;
 use crate::tree::{Ctx, Node, NodeId, Tree};
 
+/// CPython compiles a load of this name to the constant True, in every scope.
+/// The value of the `builtins` attribute does not matter.
+pub fn is_debug_constant(name: &str) -> bool {
+    name == "__debug__"
+}
+
 /// The compiler refuses writes to the canonical debug constant for every target.
 pub fn reserved_name_write(name: &str, context: Ctx) -> Option<&'static str> {
-    if name != "__debug__" {
+    if !is_debug_constant(name) {
         return None;
     }
     match context {
@@ -126,6 +132,16 @@ pub fn function_annotations(tree: &Tree, function: NodeId) -> Vec<NodeId> {
     let Node::FunctionDef { args, returns, .. } = tree.node(function) else {
         return Vec::new();
     };
+    let mut out: Vec<NodeId> = parameter_annotations(tree, *args)
+        .into_iter()
+        .map(|(_, annotation)| annotation)
+        .collect();
+    out.extend(*returns);
+    out
+}
+
+/// Each annotated parameter with its annotation, in evaluation order.
+pub fn parameter_annotations(tree: &Tree, arguments: NodeId) -> Vec<(&str, NodeId)> {
     let Node::Arguments {
         posonlyargs,
         args,
@@ -133,26 +149,30 @@ pub fn function_annotations(tree: &Tree, function: NodeId) -> Vec<NodeId> {
         kwonlyargs,
         kwarg,
         ..
-    } = tree.node(*args)
+    } = tree.node(arguments)
     else {
         return Vec::new();
     };
-    let mut out: Vec<NodeId> = posonlyargs
-        .iter()
-        .chain(args)
+    // CPython 3.15 is the first to evaluate the positional-only ones first.
+    let positional = if tree.target.minor() >= 15 {
+        [posonlyargs, args]
+    } else {
+        [args, posonlyargs]
+    };
+    positional
+        .into_iter()
+        .flatten()
         .chain(vararg.iter())
         .chain(kwonlyargs)
         .chain(kwarg.iter())
         .filter_map(|&arg| match tree.node(arg) {
             Node::Arg {
+                arg,
                 annotation: Some(annotation),
-                ..
-            } => Some(*annotation),
+            } => Some((arg.as_ref(), *annotation)),
             _ => None,
         })
-        .collect();
-    out.extend(*returns);
-    out
+        .collect()
 }
 
 /// `type_parameter_expressions`: each parameter's bound, then its default.

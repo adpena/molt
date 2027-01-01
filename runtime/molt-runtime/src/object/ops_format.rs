@@ -2,10 +2,12 @@
 #![allow(clippy::items_after_test_module)]
 
 use crate::BuiltinExc;
+use crate::TypeNameForm;
 use crate::builtins::attr::{
     DescriptorCallPolicy, SlotMethod, lookup_slot_method, lookup_special_method,
 };
 use crate::builtins::numbers::{index_bigint_integral_bits, index_integral_payload_bits};
+use crate::builtins::type_names::object_type_name;
 use crate::object::ops::as_float_extended;
 use crate::*;
 use molt_obj_model::MoltObject;
@@ -561,6 +563,9 @@ fn format_generic_alias(_py: &PyToken<'_>, ptr: *mut u8) -> FormatOutput {
         let none_type_as_none = super::ops_sys::runtime_target_at_least(_py, 3, 14);
         let render_arg = |arg_bits: u64| format_typing_argument(_py, arg_bits, none_type_as_none);
         let mut out = FormatBuffer::new();
+        if super::layout::generic_alias_is_unpacked(ptr) {
+            out.push('*');
+        }
         out.push_output(_py, render_arg(origin_bits));
         if exception_pending(_py) {
             return out.into();
@@ -618,6 +623,38 @@ fn format_union_type(_py: &PyToken<'_>, ptr: *mut u8) -> FormatOutput {
     }
 }
 
+/// The storage of a `str`, or None for any other object.
+///
+/// # Safety
+/// The caller holds a reference to the object as long as it reads the storage.
+pub(crate) unsafe fn string_storage<'a>(bits: u64) -> Option<&'a [u8]> {
+    let ptr = obj_from_bits(bits).as_ptr()?;
+    unsafe {
+        (object_type_id(ptr) == TYPE_ID_STRING)
+            .then(|| std::slice::from_raw_parts(string_bytes(ptr), string_len(ptr)))
+    }
+}
+
+/// The native text of a class, a generic alias or a union. It never asks a
+/// subclass, so the `__repr__` slots of these classes use it too.
+pub(crate) fn format_type_expression(py: &PyToken<'_>, ptr: *mut u8) -> Option<FormatOutput> {
+    let type_id = unsafe { object_type_id(ptr) };
+    if type_id == TYPE_ID_TYPE {
+        return Some(type_repr_contents(py, ptr));
+    }
+    if !matches!(type_id, TYPE_ID_GENERIC_ALIAS | TYPE_ID_UNION) {
+        return None;
+    }
+    let guard = ReprGuard::new(py, ptr);
+    Some(if !guard.active() {
+        "...".into()
+    } else if type_id == TYPE_ID_UNION {
+        format_union_type(py, ptr)
+    } else {
+        format_generic_alias(py, ptr)
+    })
+}
+
 /// Read Python string storage without allocating or imposing Rust's Unicode
 /// scalar restriction. The borrowed bytes cannot escape the reader.
 ///
@@ -628,15 +665,7 @@ pub(crate) unsafe fn with_string_bytes<R>(
     obj: MoltObject,
     read: impl for<'bytes> FnOnce(&'bytes [u8]) -> R,
 ) -> Option<R> {
-    let ptr = obj.as_ptr()?;
-    unsafe {
-        if object_type_id(ptr) != TYPE_ID_STRING {
-            return None;
-        }
-        let len = string_len(ptr);
-        let bytes = std::slice::from_raw_parts(string_bytes(ptr), len);
-        Some(read(bytes))
-    }
+    unsafe { string_storage(obj.bits()) }.map(read)
 }
 
 /// Whether `obj` is a string whose storage is exactly `expected`. Compares in
@@ -677,7 +706,7 @@ pub(crate) fn format_class_name_bytes(class_bits: u64) -> Vec<u8> {
         .as_ptr()
         .filter(|ptr| unsafe { object_type_id(*ptr) } == TYPE_ID_TYPE)
         .and_then(|ptr| string_obj_bytes(obj_from_bits(unsafe { class_name_bits(ptr) })))
-        .unwrap_or_else(|| class_name_for_error(class_bits).into_bytes())
+        .unwrap_or_else(|| b"<class>".to_vec())
 }
 
 /// Keep decoded elements alive across callbacks using their storage's existing
@@ -785,6 +814,20 @@ fn repr_depth_exit() {
 }
 
 fn format_default_object_repr(py: &PyToken<'_>, ptr: *mut u8) -> FormatOutput {
+    use molt_cpython_abi::{api::typeobj, bridge, hooks::DecodedHandleResult};
+    // The C layer names a C object, by the type and the address of the object.
+    if let Some(object) = unsafe { crate::object::native_base::object(ptr) } {
+        let text = unsafe { bridge::owned_native_result_to_runtime(typeobj::object_repr(object)) };
+        let DecodedHandleResult::Ok(text) = text.decode() else {
+            crate::cpython_abi_hooks::propagate_native_failure(py, "object repr");
+            return "".into();
+        };
+        let bytes = string_obj_bytes(obj_from_bits(text)).unwrap_or_default();
+        dec_ref_bits(py, text);
+        let mut out = FormatBuffer::from("");
+        out.push_bytes(&bytes);
+        return out.into();
+    }
     let class_bits = unsafe {
         if object_type_id(ptr) == TYPE_ID_OBJECT {
             object_class_bits(ptr)
@@ -796,7 +839,7 @@ fn format_default_object_repr(py: &PyToken<'_>, ptr: *mut u8) -> FormatOutput {
         .as_ptr()
         .filter(|class| unsafe { object_type_id(*class) } == TYPE_ID_TYPE)
         .and_then(|class| format_qualified_type_name(py, class))
-        .unwrap_or_else(|| class_name_for_error(class_bits).into_bytes());
+        .unwrap_or_else(|| b"<class>".to_vec());
     let mut out = FormatBuffer::from("<");
     out.push_bytes(&name);
     out.push_str(&format!(" object at 0x{:x}>", ptr as usize));
@@ -813,7 +856,7 @@ pub(crate) extern "C" fn object_repr_slot(__context: u64, bits: u64) -> u64 {
             Some(ptr) => format_default_object_repr(py, ptr),
             None => format!(
                 "<{} object at 0x{bits:x}>",
-                class_name_for_error(type_of_bits(py, bits))
+                object_type_name(py, TypeNameForm::TpName, bits)
             )
             .into(),
         };
@@ -855,6 +898,7 @@ fn native_format_base(py: &PyToken<'_>, obj: MoltObject) -> Option<u64> {
         TYPE_ID_FROZENSET => classes.frozenset,
         TYPE_ID_MODULE => classes.module,
         TYPE_ID_TYPE => classes.type_obj,
+        TYPE_ID_GENERIC_ALIAS => classes.generic_alias,
         _ => return None,
     })
 }
@@ -1113,8 +1157,14 @@ unsafe fn dict_repr_contents(
     unsafe {
         let frozen = object_type_id(storage) == TYPE_ID_FROZENDICT;
         let mut out = if frozen {
-            let mut out =
-                FormatBuffer::from(type_name(py, MoltObject::from_ptr(receiver)).as_ref());
+            let mut out = FormatBuffer::from(
+                object_type_name(
+                    py,
+                    TypeNameForm::TpName,
+                    MoltObject::from_ptr(receiver).bits(),
+                )
+                .as_ref(),
+            );
             out.push('(');
             if dict_len(storage) == 0 {
                 out.push(')');
@@ -1169,6 +1219,55 @@ unsafe fn dict_repr_contents(
         }
         out.into()
     }
+}
+
+fn type_repr_contents(py: &PyToken<'_>, ptr: *mut u8) -> FormatOutput {
+    let Some(name) = format_qualified_type_name(py, ptr) else {
+        return "<type>".into();
+    };
+    let mut out = FormatBuffer::from("<class '");
+    out.push_bytes(&name);
+    out.push_str("'>");
+    out.into()
+}
+
+/// The slot that `type` declares. A metaclass reaches it through `super()`,
+/// and a C type through the special lookup of its metatype.
+pub(crate) extern "C" fn type_repr_slot(__context: u64, bits: u64) -> u64 {
+    use molt_cpython_abi::{api::typeobj, bridge, hooks::DecodedHandleResult};
+    let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
+
+    crate::with_attached_entry_nopanic!(__attached_py, py, {
+        if let Some(ptr) = obj_from_bits(bits).as_ptr() {
+            let kind = unsafe { object_type_id(ptr) };
+            if kind == TYPE_ID_TYPE {
+                return type_repr_contents(py, ptr).into_bits(py);
+            }
+            if kind == TYPE_ID_FOREIGN {
+                let native = std::ptr::with_exposed_provenance_mut(unsafe {
+                    crate::object::foreign::foreign_ptr_from_obj(ptr)
+                });
+                if unsafe { typeobj::PyType_Check(native) } != 0 {
+                    let text = unsafe {
+                        bridge::owned_native_result_to_runtime(typeobj::type_repr(native))
+                    };
+                    let DecodedHandleResult::Ok(text) = text.decode() else {
+                        crate::cpython_abi_hooks::propagate_native_failure(py, "type repr");
+                        return MoltObject::none().bits();
+                    };
+                    return text;
+                }
+            }
+        }
+        raise_exception::<u64>(
+            py,
+            BuiltinExc::TypeError,
+            &format!(
+                "descriptor '__repr__' requires a 'type' object but received a '{}'",
+                object_type_name(py, TypeNameForm::TpName100, bits),
+            ),
+        )
+    })
 }
 
 pub(crate) extern "C" fn dict_repr_slot(__context: u64, bits: u64) -> u64 {
@@ -1461,7 +1560,8 @@ pub(crate) fn format_obj_output(_py: &PyToken<'_>, obj: MoltObject) -> FormatOut
             if type_id == TYPE_ID_BYTEARRAY {
                 let len = bytes_len(ptr);
                 let bytes = std::slice::from_raw_parts(bytes_data(ptr), len);
-                return format!("bytearray({})", repr_bytes(bytes)).into();
+                let name = object_type_name(_py, TypeNameForm::TpName, obj.bits());
+                return format!("{name}({})", repr_bytes(bytes)).into();
             }
             if type_id == TYPE_ID_RANGE {
                 if let Some((start, stop, step)) = range_components_bigint(ptr) {
@@ -1485,19 +1585,8 @@ pub(crate) fn format_obj_output(_py: &PyToken<'_>, obj: MoltObject) -> FormatOut
                 )
                 .into();
             }
-            if type_id == TYPE_ID_GENERIC_ALIAS {
-                let guard = ReprGuard::new(_py, ptr);
-                if !guard.active() {
-                    return "...".into();
-                }
-                return format_generic_alias(_py, ptr);
-            }
-            if type_id == TYPE_ID_UNION {
-                let guard = ReprGuard::new(_py, ptr);
-                if !guard.active() {
-                    return "...".into();
-                }
-                return format_union_type(_py, ptr);
+            if let Some(text) = format_type_expression(_py, ptr) {
+                return text;
             }
             if type_id == TYPE_ID_NOT_IMPLEMENTED {
                 return "NotImplemented".into();
@@ -1505,12 +1594,9 @@ pub(crate) fn format_obj_output(_py: &PyToken<'_>, obj: MoltObject) -> FormatOut
             if type_id == TYPE_ID_ELLIPSIS {
                 return "Ellipsis".into();
             }
-            if type_id == TYPE_ID_EXCEPTION {
+            if type_id == TYPE_ID_EXCEPTION || type_id == TYPE_ID_FILE_HANDLE {
                 return try_format_special_method(_py, ptr, crate::NameId::DunderRepr)
                     .unwrap_or_else(|| format_default_object_repr(_py, ptr));
-            }
-            if type_id == TYPE_ID_FILE_HANDLE {
-                return "<file_handle>".into();
             }
             if type_id == TYPE_ID_FUNCTION {
                 if let Some(text) =
@@ -1550,7 +1636,9 @@ pub(crate) fn format_obj_output(_py: &PyToken<'_>, obj: MoltObject) -> FormatOut
                 {
                     return text.into();
                 }
-                return "<bound_method>".into();
+                return FormatOutput::from(
+                    crate::builtins::types::bound_method_repr(_py, ptr).unwrap_or_default(),
+                );
             }
             if type_id == TYPE_ID_GENERATOR {
                 return "<generator>".into();
@@ -1560,15 +1648,6 @@ pub(crate) fn format_obj_output(_py: &PyToken<'_>, obj: MoltObject) -> FormatOut
             }
             if type_id == TYPE_ID_MODULE {
                 return format_module_default(_py, ptr);
-            }
-            if type_id == TYPE_ID_TYPE {
-                let Some(name) = format_qualified_type_name(_py, ptr) else {
-                    return "<type>".into();
-                };
-                let mut out = FormatBuffer::from("<class '");
-                out.push_bytes(&name);
-                out.push_str("'>");
-                return out.into();
             }
             if type_id == crate::TYPE_ID_NATIVE_DESCRIPTOR {
                 let result = crate::builtins::types::native_descriptor_repr(
@@ -1587,7 +1666,11 @@ pub(crate) fn format_obj_output(_py: &PyToken<'_>, obj: MoltObject) -> FormatOut
                 return "<property>".into();
             }
             if type_id == TYPE_ID_SUPER {
-                let owner = format_class_name_bytes(super_type_bits(ptr));
+                let owner = match super_type_bits(ptr) {
+                    // `super.__new__` makes an object that names no class yet.
+                    class if obj_from_bits(class).is_none() => b"NULL".to_vec(),
+                    class => format_class_name_bytes(class),
+                };
                 let receiver_class = super::layout::super_receiver_class_bits(ptr);
                 let mut out = FormatBuffer::from("<super: <class '");
                 out.push_bytes(&owner);
@@ -1761,7 +1844,7 @@ pub(crate) fn format_obj_output(_py: &PyToken<'_>, obj: MoltObject) -> FormatOut
                     return Vec::new().into();
                 };
                 let mut out = FormatBuffer::from("");
-                out.push_str(&class_name_for_error(type_of_bits(_py, obj.bits())));
+                out.push_str(&object_type_name(_py, TypeNameForm::TpName, obj.bits()));
                 out.push('(');
                 out.push_output(_py, format_obj_output(_py, obj_from_bits(list)));
                 out.push(')');
@@ -2344,13 +2427,12 @@ mod tests {
                     MoltObject::from_ptr(qual_ptr).bits(),
                 ));
             }
-            let class_bits = crate::builtins::types::molt_type_new_attached_body(
+            let class_bits = crate::test_support::new_class(
                 _py,
                 crate::builtin_classes(_py).type_obj,
                 name_bits,
-                MoltObject::none().bits(),
+                &[],
                 dict_bits,
-                MoltObject::none().bits(),
             );
             let class_ptr = obj_from_bits(class_bits).as_ptr().expect("class");
             assert!(!crate::exception_pending(_py));
@@ -2629,7 +2711,7 @@ fn unknown_format_code_error(
         crate::BuiltinExc::ValueError,
         Cow::Owned(format!(
             "Unknown format code '{display}' for object of type '{}'",
-            type_name(_py, obj)
+            object_type_name(_py, TypeNameForm::TpName200, obj.bits())
         )),
     )
 }
@@ -2647,7 +2729,7 @@ fn unsupported_format_string_error(_py: &PyToken<'_>, obj: MoltObject) -> Format
         crate::BuiltinExc::TypeError,
         Cow::Owned(format!(
             "unsupported format string passed to {}.__format__",
-            type_name(_py, obj)
+            object_type_name(_py, TypeNameForm::TpName200, obj.bits())
         )),
     )
 }
@@ -2671,7 +2753,11 @@ impl FormatParseError {
                 let mut message = b"Invalid format specifier '".to_vec();
                 message.extend_from_slice(spec);
                 message.extend_from_slice(
-                    format!("' for object of type '{}'", type_name(py, obj)).as_bytes(),
+                    format!(
+                        "' for object of type '{}'",
+                        object_type_name(py, TypeNameForm::TpName200, obj.bits())
+                    )
+                    .as_bytes(),
                 );
                 FormatError::Bytes(crate::BuiltinExc::ValueError, message).raise(py)
             }

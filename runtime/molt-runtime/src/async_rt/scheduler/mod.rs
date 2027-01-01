@@ -1,5 +1,7 @@
 use crate::BuiltinExc;
 use crate::PyToken;
+use crate::TypeNameForm;
+use crate::builtins::type_names::class_type_name;
 use crate::runtime_flags::{self, RuntimeFlag};
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
@@ -16,9 +18,9 @@ use crate::{
     GilGuard, GilReleaseGuard, HEADER_FLAG_BLOCK_ON, HEADER_FLAG_SPAWN_RETAIN,
     HEADER_FLAG_TASK_DONE, HEADER_FLAG_TASK_QUEUED, HEADER_FLAG_TASK_RUNNING,
     HEADER_FLAG_TASK_WAKE_PENDING, MoltObject, PtrSlot, anext_default_poll_fn_addr,
-    async_sleep_poll_fn_addr, asyncgen_poll_fn_addr, class_name_for_error, code_filename_bits,
-    code_name_bits, dec_ref_bits, exception_handler_active, exception_pending,
-    generator_raise_active, header_from_obj_ptr, inc_ref_bits, maybe_ptr_from_bits,
+    async_sleep_poll_fn_addr, asyncgen_poll_fn_addr, code_filename_bits, code_name_bits,
+    dec_ref_bits, exception_handler_active, exception_pending, generator_raise_active,
+    header_from_obj_ptr, inc_ref_bits, maybe_ptr_from_bits,
     molt_exception_last_pending_attached_body, obj_from_bits, object_class_bits, object_type_id,
     pending_bits_i64, process_poll_fn_addr, promise_poll_fn_addr, ptr_from_bits, raise_exception,
     record_exception, resolve_task_ptr, runtime_state, set_task_raise_active,
@@ -1136,7 +1138,8 @@ pub(crate) unsafe fn molt_block_on_attached_body(_py: &crate::PyToken<'_>, task_
                             let mut detail = String::new();
                             if kind == "other" {
                                 let class_bits = object_class_bits(ptr);
-                                let class_name = class_name_for_error(class_bits);
+                                let class_name =
+                                    class_type_name(_py, TypeNameForm::TpName, class_bits);
                                 let type_id = object_type_id(ptr);
                                 detail = format!(" type_id={} class={}", type_id, class_name);
                                 let code_bits =

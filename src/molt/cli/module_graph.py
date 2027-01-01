@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from molt import input_report
 from molt._python_release_generated import CPYTHON_C_MODULES, CPYTHON_RELEASES
+from molt._stdlib_members_generated import ReleaseIndex
 from molt.backend_protocol_generated import (
     ProgramEntrySelector,
     ProgramFilesystemInputs,
@@ -58,6 +59,8 @@ from molt.cli.external_native import (
     _external_native_artifact_error_summary,
     _NativeArtifactCatalog,
 )
+from molt.cli.stdlib_c_archive import pinned_c_plan
+from molt.stdlib_sources import pinned_c_digest
 from molt.cli.models import (
     ModuleExecutionKind,
     ModuleReason,
@@ -70,7 +73,7 @@ from molt.cli.models import (
     _ModuleGraphMetadata,
     _ResolvedBuildEntry,
 )
-from molt.cli.syntax_facts import identity_words, source_key
+from molt.cli.syntax_facts import source_key
 from molt.python_module_names import module_prefixes
 from molt.compilation_target import Target, is_wasm_target
 from molt.compiler_analysis.python_binding_facts import ResolvedInitializer
@@ -279,7 +282,7 @@ def _filesystem_inputs(
     stdlib_allowlist: Collection[str],
     include_modules: Sequence[str],
     runtime_import_machinery: RuntimeImportMachinery,
-    normal_none_intrinsics: int,
+    pinned_c: ReleaseIndex | None,
 ) -> ProgramFilesystemInputs:
     """Supply admitted inputs. Rust orders roots and resolves providers."""
     stdlib_root = stdlib_root.resolve()
@@ -323,6 +326,18 @@ def _filesystem_inputs(
             for refusal in native_artifact_catalog.refusals
         )
     )
+    if pinned_c is not None:
+        c_digest = tuple(bytes.fromhex(pinned_c_digest(pinned_c)))
+        providers += tuple(
+            ProgramFixedProvider(
+                name=name,
+                kind="pinned_c",
+                sha256=c_digest,
+                python_exports=(),
+                runtime_imports=row.runtime_imports,
+            )
+            for name, row in pinned_c.c_modules.items()
+        )
     support_sources = _ExternalPackageNativeArtifactPlan(
         artifacts=native_artifact_catalog.providers
     ).support_sources()
@@ -435,7 +450,6 @@ def _filesystem_inputs(
             sorted(import_admission_policy.native_artifact_source_packages)
         ),
         native_support=native_support,
-        normal_none_intrinsics=identity_words(normal_none_intrinsics),
         canonical_imports=True,
         diagnostic_authority=_diagnostic_authority(target_python),
         assessments=(),
@@ -626,7 +640,6 @@ def discover_filesystem(
             )
             for name in sorted(RUNTIME_BUILTIN_MODULES)
         ),
-        normal_none_intrinsics=identity_words(0),
         canonical_imports=True,
         diagnostic_authority=_diagnostic_authority(target),
         machinery_roots=(),
@@ -678,9 +691,7 @@ def _assess_source(
     )
 
 
-def _namespace_premise(
-    row: ProgramNamespacePremise, normal_none_intrinsics: int
-) -> PythonNamespacePremise:
+def _namespace_premise(row: ProgramNamespacePremise) -> PythonNamespacePremise:
     return PythonNamespacePremise(
         foreign_writes=None
         if row.foreign_writes is None
@@ -717,7 +728,6 @@ def _namespace_premise(
         instance_class_writer=row.instance_class_writer,
         frame_locals_writer=row.frame_locals_writer,
         cell_writer=row.cell_writer,
-        normal_none_intrinsics=normal_none_intrinsics,
     )
 
 
@@ -781,7 +791,7 @@ def _prepare_import_plan(
     target_sys_platform: str | None,
     include_modules: Sequence[str],
     runtime_import_machinery: RuntimeImportMachinery,
-    normal_none_intrinsics: int,
+    pinned_c: ReleaseIndex | None,
     syntax_facts: SyntaxFactsTable,
     module_reasons: dict[str, set[ModuleReason]] | None,
 ) -> _ImportPlan:
@@ -801,7 +811,7 @@ def _prepare_import_plan(
         stdlib_allowlist=stdlib_allowlist,
         include_modules=include_modules,
         runtime_import_machinery=runtime_import_machinery,
-        normal_none_intrinsics=normal_none_intrinsics,
+        pinned_c=pinned_c,
     )
     response = syntax_facts.discover_program(
         target_python,
@@ -884,9 +894,7 @@ def _prepare_import_plan(
                 raise ValueError(f"missing source premise for {module}")
             else:
                 source_packages[module] = selected.kind == "package"
-                premises[module] = _namespace_premise(
-                    selected.premise, normal_none_intrinsics
-                )
+                premises[module] = _namespace_premise(selected.premise)
     if runtime_import_machinery is RuntimeImportMachinery.REGISTRY_ONLY and (
         namespace_portions
     ):
@@ -912,6 +920,10 @@ def _prepare_import_plan(
         raise ValueError(
             "External static package native-artifact custody errors: "
             + _external_native_artifact_error_summary(native_errors)
+        )
+    if pinned_c is not None:
+        native_artifact_plan = replace(
+            native_artifact_plan, pinned_c=pinned_c_plan(pinned_c, native)
         )
     native_initializers = frozenset(
         spec.module for spec in native_artifact_plan.native_module_init_specs()

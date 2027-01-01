@@ -1,0 +1,18 @@
+{
+ "schema": "molt.pinned-call-conventions.v1",
+ "module": "builtins.typing.Union",
+ "releases": {
+  "3.12": {
+   "revision": "2c2462afc5d978d31f3d073001fc202d269917ff",
+   "absent": "definition"
+  },
+  "3.15": {
+   "revision": "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
+   "blobs": {"Objects/unionobject.c": "1dc2927b6e6ac70afd4f8f8469223ac58d45cc69"},
+   "functions": {
+    "__class_getitem__": [{"convention": "one_object"}],
+    "__mro_entries__": [{"convention": "one_object"}]
+   }
+  }
+ }
+}

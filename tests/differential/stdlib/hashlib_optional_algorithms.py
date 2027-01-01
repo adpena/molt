@@ -427,3 +427,114 @@ crypto_probe("private-blake-security-before-data", lambda: _hashlib.new(
     "blake2b", CryptoBuffer("data", b"abc"),
     usedforsecurity=CryptoTruth("security", False),
 ).hexdigest())
+
+# Every constructor takes the data as one parameter. 3.12 names it `string` (the
+# `_sha3` and `_blake2` types take it by position), 3.13 names it `data` and
+# keeps `string`, and 3.15 deprecates `string`. A type gives its own error text.
+import _blake2
+import _md5
+import _sha2
+import _sha3
+import warnings
+
+for label, constructor in (
+    ("openssl", _hashlib.openssl_sha256),
+    ("new", lambda *args, **kwargs: _hashlib.new("sha256", *args, **kwargs)),
+    ("public-new", lambda *args, **kwargs: hashlib.new("sha256", *args, **kwargs)),
+    ("md5", _md5.md5),
+    ("sha2", _sha2.sha512),
+    ("sha3", _sha3.sha3_256),
+    ("shake", _sha3.shake_128),
+    ("blake2b", _blake2.blake2b),
+):
+    for args, kwargs in (
+        ((), {"string": b"a"}),
+        ((), {"data": b"a"}),
+        ((), {"data": b"a", "string": b"a"}),
+        ((b"",), {"string": b"a"}),
+        ((None,), {}),
+        ((), {"bad": b"a"}),
+    ):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            try:
+                result = constructor(*args, **kwargs).name
+            except TypeError as error:
+                native = type(constructor) is type(len)
+                result = ("TypeError", str(error) if native and not args else "")
+        show(f"data:{label}:{args}:{sorted(kwargs)}", result)
+        for item in caught:
+            show("warning", (item.category.__name__, str(item.message)))
+# A builtin function has no frame of its own and a type has none in CPython, so
+# the warning names the line that calls the constructor. The constructor reads
+# `string` last, after the conversion of every other argument.
+if sys.version_info >= (3, 13):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        _hashlib.openssl_sha256(string=b"a")
+        _hashlib.new("sha256", string=b"a")
+        hashlib.new("sha256", string=b"a")
+        _md5.md5(string=b"a")
+        _sha3.sha3_256(string=b"a")
+        _blake2.blake2s(string=b"a")
+    for item in caught:
+        show("warning-place", (item.filename.rpartition("/")[2], item.lineno))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        crypto_probe(
+            "string-after-security",
+            lambda: _md5.md5(b"", string=b"", usedforsecurity=CryptoTruth("security", True)),
+        )
+        crypto_probe(
+            "string-after-type-security",
+            lambda: _sha3.sha3_256(string=b"", usedforsecurity=CryptoTruth("security", True)),
+        )
+        crypto_probe("string-after-name", lambda: _hashlib.new(1, string=b""))
+        crypto_probe(
+            "string-after-blake-options",
+            lambda: _blake2.blake2b(
+                b"", string=b"", fanout=CryptoIndex("fanout", 1), last_node=CryptoTruth("last", True)
+            ),
+        )
+        crypto_probe("string-before-blake-range", lambda: _blake2.blake2b(string=b"", inner_size=99))
+        crypto_probe("string-before-algorithm", lambda: _hashlib.new("nope", string=b""))
+    show("string-order-warnings", len(caught))
+for function in (_hashlib.new, _hashlib.openssl_sha1, _hashlib.openssl_sha3_256, _md5.md5):
+    show("signature:" + function.__name__, (function.__module__, function.__text_signature__))
+show("blake2-limits", (_blake2.blake2b.MAX_DIGEST_SIZE, _blake2.blake2s.SALT_SIZE))
+for state in (_hashlib.openssl_sha256(), _md5.md5(), _hashlib.hmac_new(b"k", b"", "md5")):
+    try:
+        type(state)()
+    except TypeError as error:
+        show("no-constructor", error)
+for function in (_hashlib.compare_digest, _hashlib.get_fips_mode):
+    try:
+        function(a=1)
+    except TypeError as error:
+        show("no-keywords", error)
+
+# 3.15 names the refused algorithm and rewords the range errors.
+for label, operation in (
+    ("new", lambda: _hashlib.new("nope")),
+    ("public-new", lambda: hashlib.new("nope")),
+    ("hmac", lambda: _hashlib.hmac_new(b"k", b"", "nope")),
+    ("pbkdf2", lambda: _hashlib.pbkdf2_hmac("nope", b"p", b"s", 1)),
+    ("scrypt-n", lambda: _hashlib.scrypt(b"p", salt=b"s", n=3, r=1, p=1)),
+    ("scrypt-maxmem", lambda: _hashlib.scrypt(b"p", salt=b"s", n=2, r=1, p=1, maxmem=-1)),
+    ("scrypt-dklen", lambda: _hashlib.scrypt(b"p", salt=b"s", n=2, r=1, p=1, dklen=0)),
+    ("blake2-size", lambda: _blake2.blake2b(digest_size=65)),
+    ("blake2-key", lambda: _blake2.blake2b(key=bytes(65))),
+    ("blake2-salt", lambda: _blake2.blake2s(salt=bytes(9))),
+    ("blake2-fanout", lambda: _blake2.blake2b(fanout=256)),
+    ("blake2-leaf", lambda: _blake2.blake2b(leaf_size=1 << 40)),
+    ("blake2-inner", lambda: _blake2.blake2b(inner_size=65)),
+):
+    try:
+        operation()
+    except (ValueError, OverflowError) as error:
+        show("text:" + label, (type(error).__name__, str(error)))
+if sys.version_info >= (3, 14):
+    try:
+        _builtin_hmac.new(b"k", digestmod="nope")
+    except ValueError as error:
+        show("text:builtin-hmac", (type(error).__name__, str(error)))

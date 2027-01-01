@@ -202,10 +202,13 @@ pub(super) struct CompiledTexts {
     pub report: Vec<String>,
 }
 
-fn code_slots(ops: &[OpIR]) -> usize {
-    ops.iter()
-        .filter(|op| op.kind == OpKind::CodeSlotSet)
-        .count()
+/// The slots that some operations fill. Copies of a `finally` suite fill the
+/// slot of one definition more than once.
+fn code_slots<'a>(ops: impl Iterator<Item = &'a OpIR>) -> usize {
+    ops.filter(|op| op.kind == OpKind::CodeSlotSet)
+        .filter_map(|op| op.s_value.as_deref())
+        .collect::<BTreeSet<_>>()
+        .len()
 }
 
 /// The image already numbered every definition. A wire request reports
@@ -304,14 +307,13 @@ pub(super) fn build(
     }
     let slots = match source_slots {
         EntrySlots::Complete => slots,
-        EntrySlots::AddText(bodies) => bodies
-            .iter()
-            .map(|body| body.ops.as_slice())
-            .chain([constants.as_slice()])
-            .try_fold(slots, |total, ops| {
-                total.checked_add(i64::try_from(code_slots(ops)).ok()?)
-            })
-            .ok_or("too many code slots")?,
+        EntrySlots::AddText(bodies) => {
+            let ops = bodies.iter().flat_map(|body| &body.ops).chain(&constants);
+            i64::try_from(code_slots(ops))
+                .ok()
+                .and_then(|texts| slots.checked_add(texts))
+                .ok_or("too many code slots")?
+        }
     };
     let bootstrap = prefix(input, minor, slots);
     // Materialize the image once per interpreter. Keep the large object
@@ -562,19 +564,18 @@ mod tests {
     fn text_slots_extend_partial_counts_once_and_refuse_overflow() {
         let mut request = baselines().remove("named_full_spawn").unwrap().request;
         let minor = TargetMinor::from_minor(14).unwrap();
+        let set = |symbol: &str| {
+            let mut op = OpIR::new(OpKind::CodeSlotSet);
+            op.s_value = Some(symbol.into());
+            op
+        };
+        // Two exits of one `finally` suite install the same code.
         let text = FunctionIR {
-            ops: vec![OpIR::new(OpKind::CodeSlotSet)],
+            ops: vec![set("inner"), set("inner")],
             ..Default::default()
         };
         let slots = |request: &wire::ProgramApplicationEntries, mode| {
-            build(
-                request,
-                minor,
-                vec![OpIR::new(OpKind::CodeSlotSet)],
-                mode,
-                None,
-            )
-            .map(|functions| {
+            build(request, minor, vec![set("text")], mode, None).map(|functions| {
                 functions
                     .into_iter()
                     .flat_map(|f| f.ops)
