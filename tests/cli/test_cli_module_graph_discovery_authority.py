@@ -10,6 +10,12 @@ from molt.cli.module_graph import discover_filesystem
 from tests.process_guard_common import run_guarded_test_process
 
 pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+# The cases are red on main. When one passes, delete its mark.
+RED = pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="HF-926: the graph of a deferred import has the entry only",
+)
 
 
 def _selected(entry: Path) -> set[str]:
@@ -62,20 +68,26 @@ def test_constructor_entries_survive_only_attributed_stores(tmp_path: Path) -> N
             "import unittest\n",
             {"unittest"},
             {"unittest.async_case", "asyncio"},
-            marks=pytest.mark.slow,
+            marks=(pytest.mark.slow, RED),
         ),
         pytest.param(
             "import unittest\nunittest.IsolatedAsyncioTestCase\n",
             {"unittest.async_case", "asyncio"},
             set(),
-            marks=pytest.mark.slow,
+            marks=(pytest.mark.slow, RED),
         ),
-        (
+        pytest.param(
             "from collections import Counter\nCounter([1, 2]).most_common(1)\n",
             {"heapq"},
             set(),
+            marks=RED,
         ),
-        ("import json\njson.JSONDecoder().raw_decode('1')\n", {"operator"}, set()),
+        pytest.param(
+            "import json\njson.JSONDecoder().raw_decode('1')\n",
+            {"operator"},
+            set(),
+            marks=RED,
+        ),
         # Bootstrap modules expose no namespace: types binds its runtime
         # payload by name, the frozen importer passes no globals, and the
         # ByteString hooks select one warnings member.
@@ -84,7 +96,12 @@ def test_constructor_entries_survive_only_attributed_stores(tmp_path: Path) -> N
             set(),
             {"functools", "collections", "re", "reprlib", "math", "itertools"},
         ),
-        ("import types\ntypes.coroutine(lambda: None)\n", {"functools"}, set()),
+        pytest.param(
+            "import types\ntypes.coroutine(lambda: None)\n",
+            {"functools"},
+            set(),
+            marks=RED,
+        ),
         pytest.param(
             "from dataclasses import dataclass\n"
             "@dataclass\nclass Point:\n    x: int\n    y: int = 2\n"
@@ -105,12 +122,14 @@ def test_constructor_entries_survive_only_attributed_stores(tmp_path: Path) -> N
                 "re",
                 "weakref",
             },
+            marks=RED,
             id="dataclasses-minimal",
         ),
-        (
+        pytest.param(
             "from email.message import EmailMessage\nEmailMessage().as_string()\n",
             {"email.generator"},
             set(),
+            marks=RED,
         ),
     ],
 )

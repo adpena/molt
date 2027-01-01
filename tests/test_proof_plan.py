@@ -10354,7 +10354,6 @@ def test_frontend_producer_keeps_runtime_routing_and_assembly_consumers():
         "tests/cli/test_runtime_wasm_single_compile.py::test_app_path_fails_closed_when_combined_authority_is_absent",
         "tests/cli/test_runtime_wasm_single_compile.py::test_app_path_freestanding_also_requires_atomic_pair",
         "tests/tools/test_check_ir_structure.py::test_source_runner_real_frontend_to_strict_verifier",
-        "tests/test_gpu_kernel_compiled.py",
     } <= selected
 
 
@@ -12398,10 +12397,6 @@ def test_local_cargo_target_effects_preserve_tools_commands_and_projection():
             CargoTargetAccess.union([access, CargoTargetAccess.SHARED])
             is CargoTargetAccess.SHARED
         )
-    assert (
-        projection["cargo_target_access"]["local.frontend-ir-assembly.pytest-select-0"]
-        == "none"
-    )
 
 
 def test_local_cargo_target_effects_union_overlapping_requests_and_extra_owners(

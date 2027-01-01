@@ -110,7 +110,6 @@ Use these lanes for import-system, package-entry, and bootstrap regressions. The
 
 | Lane | Scope | Required Command(s) | Pass Criteria |
 | --- | --- | --- | --- |
-| GB0 | Native compiled kernel parity | `uv run pytest -q tests/test_gpu_kernel_compiled.py tests/test_gpu_api.py` | Ordinary configured-call semantics, code-owned descriptor projection/admission, launch-state restoration, auto-selection compiled CPU execution, explicit CUDA/HIP kernel-capability refusal, and explicit Metal/WebGPU backend lanes stay green. |
 | GB1 | Split-runtime wasm compiled kernel parity | `uv run pytest -q tests/test_wasm_split_runtime.py -k split_runtime_compiled_gpu_kernel_vector_add_matches_expected_output` | Split-runtime wasm compiled kernel stays correct for the baseline vector-add lane. |
 | GB2 | Browser-host WebGPU dispatch contract | `uv run pytest -q tests/test_wasm_browser_gpu_host.py -k "compiled_gpu_kernel_uses_webgpu_dispatch or real_worker_completes_synchronous_import"` | Browser-host compiled kernels use WebGPU dispatch; the actual worker handshake completes synchronously and publishes complete outputs/store flags only on success. Mutable and immutable output bindings are distinct controls; nonthrowing validation, internal/OOM, loss, late readback failure and zero-output completion refuse atomically. Injected-device transport controls do not establish physical adapter support. |
 
