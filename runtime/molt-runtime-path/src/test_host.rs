@@ -251,6 +251,19 @@ pub extern "C" fn __molt_path_raise_os_error_errno(
     unexpected("__molt_path_raise_os_error_errno")
 }
 
+#[unsafe(export_name = molt_runtime_core::attached_symbol!("__molt_path_raise_os_error_filename"))]
+pub extern "C" fn __molt_path_raise_os_error_filename(
+    context: u64,
+    raw_error: i64,
+    err_msg_ptr: *const u8,
+    err_msg_len: usize,
+    filename_bits: u64,
+) -> u64 {
+    assert_fixture_context(context);
+    let _ = (raw_error, err_msg_ptr, err_msg_len, filename_bits);
+    unexpected("__molt_path_raise_os_error_filename")
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn __molt_path_object_type_id(ptr: *mut u8) -> u32 {
     let _ = ptr;

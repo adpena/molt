@@ -35,6 +35,21 @@ pub extern "C" fn __molt_path_exception_pending(__molt_context: u64) -> i32 {
     }
 }
 
+/// The error that the path crate sent: a system number, or the text of an error
+/// without one.
+///
+/// # Safety
+/// `text` must be valid for `len` bytes of UTF-8.
+unsafe fn native_error(raw_error: i64, text: *const u8, len: usize) -> std::io::Error {
+    match i32::try_from(raw_error) {
+        Ok(raw) => std::io::Error::from_raw_os_error(raw),
+        Err(_) => {
+            let text = unsafe { std::slice::from_raw_parts(text, len) };
+            std::io::Error::other(String::from_utf8_lossy(text).into_owned())
+        }
+    }
+}
+
 #[unsafe(export_name = molt_codegen_abi::attached_symbol!("__molt_path_raise_os_error"))]
 pub extern "C" fn __molt_path_raise_os_error(
     __molt_context: u64,
@@ -46,15 +61,9 @@ pub extern "C" fn __molt_path_raise_os_error(
 ) -> u64 {
     {
         let _py = unsafe { crate::PyToken::from_attached_context(__molt_context) };
-        let err_msg = unsafe {
-            std::str::from_utf8_unchecked(std::slice::from_raw_parts(err_msg_ptr, err_msg_len))
-        };
         let ctx =
             unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(ctx_ptr, ctx_len)) };
-        let err = match i32::try_from(raw_error) {
-            Ok(raw) => std::io::Error::from_raw_os_error(raw),
-            Err(_) => std::io::Error::other(err_msg.to_string()),
-        };
+        let err = unsafe { native_error(raw_error, err_msg_ptr, err_msg_len) };
         crate::builtins::io::PathIoError::from_native(err).raise(_py, ctx)
     }
 }
@@ -72,6 +81,19 @@ pub extern "C" fn __molt_path_raise_os_error_errno(
             unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(ctx_ptr, ctx_len)) };
         raise_os_error_errno::<u64>(_py, errno, ctx)
     }
+}
+
+#[unsafe(export_name = molt_codegen_abi::attached_symbol!("__molt_path_raise_os_error_filename"))]
+pub extern "C" fn __molt_path_raise_os_error_filename(
+    __molt_context: u64,
+    raw_error: i64,
+    err_msg_ptr: *const u8,
+    err_msg_len: usize,
+    filename_bits: u64,
+) -> u64 {
+    let _py = unsafe { crate::PyToken::from_attached_context(__molt_context) };
+    let err = unsafe { native_error(raw_error, err_msg_ptr, err_msg_len) };
+    crate::builtins::io::PathIoError::from_native(err).raise_errno(_py, Some(filename_bits))
 }
 
 // ---------------------------------------------------------------------------

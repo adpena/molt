@@ -31807,6 +31807,7 @@ RUNTIME_EXECUTION_ABIS: dict[str, RuntimeExecutionAbi] = {
     '__molt_path_raise_exception': RuntimeExecutionAbi('Attached', '__molt_path_raise_exception__molt_context_a320e36140524824'),
     '__molt_path_raise_os_error': RuntimeExecutionAbi('Attached', '__molt_path_raise_os_error__molt_context_a320e36140524824'),
     '__molt_path_raise_os_error_errno': RuntimeExecutionAbi('Attached', '__molt_path_raise_os_error_errno__molt_context_a320e36140524824'),
+    '__molt_path_raise_os_error_filename': RuntimeExecutionAbi('Attached', '__molt_path_raise_os_error_filename__molt_context_a320e36140524824'),
     '__molt_path_readlink': RuntimeExecutionAbi('Attached', '__molt_path_readlink__molt_context_a320e36140524824'),
     '__molt_path_require_operation': RuntimeExecutionAbi('Attached', '__molt_path_require_operation__molt_context_a320e36140524824'),
     '__molt_path_samefile': RuntimeExecutionAbi('Attached', '__molt_path_samefile__molt_context_a320e36140524824'),

@@ -36,6 +36,29 @@ fn os_err_bits(_py: &CoreGilToken, err: std::io::Error, ctx: &str) -> u64 {
     raise_os_error::<u64>(_py, err, ctx)
 }
 
+/// A path argument with its `str` or `bytes` flavor, for the `OSError` that names it.
+struct NamedPath {
+    path: PathBuf,
+    bytes: bool,
+}
+
+impl NamedPath {
+    fn from_bits(py: &CoreGilToken, bits: u64) -> Result<Self, u64> {
+        path_from_bits_with_flavor(py, bits).map(|(path, bytes)| Self { path, bytes })
+    }
+
+    /// CPython's `path_error`: the system's text and the path as the filename.
+    fn raise(&self, py: &CoreGilToken, error: std::io::Error) -> u64 {
+        let filename = path_result(py, &self.path, self.bytes);
+        if exception_pending(py) {
+            return MoltObject::none().bits();
+        }
+        let raised = raise_os_error_with_filename(py, error, filename);
+        dec_ref_bits(py, filename);
+        raised
+    }
+}
+
 /// Borrow a `str` from a runtime string object, raising TypeError on failure.
 #[inline]
 #[allow(dead_code)]
@@ -103,7 +126,7 @@ fn mkdir_with_mode(path: &Path, mode: i32) -> std::io::Result<()> {
 /// with `allow_fd`.
 #[cfg(unix)]
 enum PathTarget {
-    Path(std::ffi::CString),
+    Path(std::ffi::CString, NamedPath),
     Fd(libc::c_int),
 }
 
@@ -112,8 +135,22 @@ fn path_target(py: &CoreGilToken, bits: u64) -> Result<PathTarget, u64> {
     if let Some(fd) = descriptor_of_path_argument(py, bits)? {
         return Ok(PathTarget::Fd(fd));
     }
-    let path = require_path(py, bits, "path")?;
-    at_path_to_cstring(py, &path).map(PathTarget::Path)
+    let name = NamedPath::from_bits(py, bits)?;
+    let path = at_path_to_cstring(py, &name.path)?;
+    Ok(PathTarget::Path(path, name))
+}
+
+#[cfg(unix)]
+impl PathTarget {
+    /// CPython's `path_error`: the filename is the path or the descriptor.
+    fn raise(&self, py: &CoreGilToken, error: std::io::Error) -> u64 {
+        match self {
+            Self::Path(_, name) => name.raise(py, error),
+            Self::Fd(fd) => {
+                raise_os_error_with_filename(py, error, MoltObject::from_int(i64::from(*fd)).bits())
+            }
+        }
+    }
 }
 
 /// `None` for a zero syscall result, the recorded `OSError` otherwise.
@@ -136,20 +173,21 @@ pub fn molt_os_listdir_attached_body(_py: &molt_runtime_core::PyToken, path_bits
         if let Err(error) = require_operation(_py, "os.listdir", AuditArg::None) {
             return error;
         }
-        let (path, bytes_flavor) = match path_from_bits_with_flavor(_py, path_bits) {
-            Ok(p) => p,
+        let name = match NamedPath::from_bits(_py, path_bits) {
+            Ok(name) => name,
             Err(bits) => return bits,
         };
-        let rd = match std::fs::read_dir(&path) {
+        let bytes_flavor = name.bytes;
+        let rd = match std::fs::read_dir(&name.path) {
             Ok(rd) => rd,
-            Err(err) => return os_err_bits(_py, err, "listdir"),
+            Err(err) => return name.raise(_py, err),
         };
         let mut entries: Vec<u64> = Vec::new();
         for entry_result in rd {
             match entry_result {
                 Ok(entry) => {
-                    let name = entry.file_name();
-                    let bits = path_result(_py, Path::new(&name), bytes_flavor);
+                    let entry_name = entry.file_name();
+                    let bits = path_result(_py, Path::new(&entry_name), bytes_flavor);
                     if obj_from_bits(bits).is_none() {
                         for e in &entries {
                             dec_ref_bits(_py, *e);
@@ -162,7 +200,7 @@ pub fn molt_os_listdir_attached_body(_py: &molt_runtime_core::PyToken, path_bits
                     for e in &entries {
                         dec_ref_bits(_py, *e);
                     }
-                    return os_err_bits(_py, err, "listdir");
+                    return name.raise(_py, err);
                 }
             }
         }
@@ -184,13 +222,14 @@ pub fn molt_os_scandir_attached_body(_py: &molt_runtime_core::PyToken, path_bits
         if let Err(error) = require_operation(_py, "os.scandir", AuditArg::None) {
             return error;
         }
-        let (dir_path, bytes_flavor) = match path_from_bits_with_flavor(_py, path_bits) {
-            Ok(p) => p,
+        let directory = match NamedPath::from_bits(_py, path_bits) {
+            Ok(directory) => directory,
             Err(bits) => return bits,
         };
-        let rd = match std::fs::read_dir(&dir_path) {
+        let bytes_flavor = directory.bytes;
+        let rd = match std::fs::read_dir(&directory.path) {
             Ok(rd) => rd,
-            Err(err) => return os_err_bits(_py, err, "scandir"),
+            Err(err) => return directory.raise(_py, err),
         };
         let mut tuples: Vec<u64> = Vec::new();
         for entry_result in rd {
@@ -244,7 +283,7 @@ pub fn molt_os_scandir_attached_body(_py: &molt_runtime_core::PyToken, path_bits
                     for t in &tuples {
                         dec_ref_bits(_py, *t);
                     }
-                    return os_err_bits(_py, err, "scandir");
+                    return directory.raise(_py, err);
                 }
             }
         }
@@ -422,22 +461,28 @@ pub fn molt_os_chdir_attached_body(_py: &molt_runtime_core::PyToken, path_bits: 
         }
         #[cfg(unix)]
         {
-            let result = match path_target(_py, path_bits) {
-                Ok(PathTarget::Path(path)) => unsafe { libc::chdir(path.as_ptr()) },
-                Ok(PathTarget::Fd(fd)) => unsafe { libc::fchdir(fd) },
+            let target = match path_target(_py, path_bits) {
+                Ok(target) => target,
                 Err(error) => return error,
             };
-            syscall_none(_py, result, "chdir")
+            let result = match &target {
+                PathTarget::Path(path, _) => unsafe { libc::chdir(path.as_ptr()) },
+                PathTarget::Fd(fd) => unsafe { libc::fchdir(*fd) },
+            };
+            if result == 0 {
+                return MoltObject::none().bits();
+            }
+            target.raise(_py, std::io::Error::last_os_error())
         }
         #[cfg(not(unix))]
         {
-            let path = match require_path(_py, path_bits, "path") {
-                Ok(p) => p,
+            let name = match NamedPath::from_bits(_py, path_bits) {
+                Ok(name) => name,
                 Err(bits) => return bits,
             };
-            match std::env::set_current_dir(&path) {
+            match std::env::set_current_dir(&name.path) {
                 Ok(()) => MoltObject::none().bits(),
-                Err(err) => os_err_bits(_py, err, "chdir"),
+                Err(err) => name.raise(_py, err),
             }
         }
     })
@@ -457,8 +502,8 @@ pub fn molt_os_mkdir_attached_body(
         if let Err(error) = require_operation(_py, "os.mkdir", AuditArg::None) {
             return error;
         }
-        let path = match require_path(_py, path_bits, "path") {
-            Ok(p) => p,
+        let name = match NamedPath::from_bits(_py, path_bits) {
+            Ok(name) => name,
             Err(bits) => return bits,
         };
         let mode = match c_int_arg(_py, mode_bits) {
@@ -467,7 +512,7 @@ pub fn molt_os_mkdir_attached_body(
         };
         #[cfg(unix)]
         {
-            let path = match at_path_to_cstring(_py, &path) {
+            let path = match at_path_to_cstring(_py, &name.path) {
                 Ok(path) => path,
                 Err(error) => return error,
             };
@@ -476,16 +521,19 @@ pub fn molt_os_mkdir_attached_body(
                 Err(error) => return error,
             };
             let result = unsafe { libc::mkdirat(dir, path.as_ptr(), mode as libc::mode_t) };
-            syscall_none(_py, result, "mkdir")
+            if result == 0 {
+                return MoltObject::none().bits();
+            }
+            name.raise(_py, std::io::Error::last_os_error())
         }
         #[cfg(not(unix))]
         {
             if !obj_from_bits(dir_fd_bits).is_none() {
                 return argument_unavailable(_py, None, "dir_fd");
             }
-            match mkdir_with_mode(&path, mode) {
+            match mkdir_with_mode(&name.path, mode) {
                 Ok(()) => MoltObject::none().bits(),
-                Err(err) => os_err_bits(_py, err, "mkdir"),
+                Err(err) => name.raise(_py, err),
             }
         }
     })
@@ -497,13 +545,13 @@ pub fn molt_os_rmdir_attached_body(_py: &molt_runtime_core::PyToken, path_bits: 
         if let Err(error) = require_operation(_py, "os.rmdir", AuditArg::None) {
             return error;
         }
-        let path = match require_path(_py, path_bits, "path") {
-            Ok(p) => p,
+        let name = match NamedPath::from_bits(_py, path_bits) {
+            Ok(name) => name,
             Err(bits) => return bits,
         };
-        match std::fs::remove_dir(&path) {
+        match std::fs::remove_dir(&name.path) {
             Ok(()) => MoltObject::none().bits(),
-            Err(err) => os_err_bits(_py, err, "rmdir"),
+            Err(err) => name.raise(_py, err),
         }
     })
 }
@@ -648,7 +696,7 @@ pub fn molt_os_chmod_attached_body(
             }
             let result = match &target {
                 PathTarget::Fd(fd) => unsafe { libc::fchmod(*fd, mode) },
-                PathTarget::Path(path) => {
+                PathTarget::Path(path, _) => {
                     let flags = if follow { 0 } else { libc::AT_SYMLINK_NOFOLLOW };
                     unsafe { libc::fchmodat(dir, path.as_ptr(), mode, flags) }
                 }
@@ -662,7 +710,7 @@ pub fn molt_os_chmod_attached_body(
                 Some(code) if code == libc::ENOTSUP || code == libc::EOPNOTSUPP
             );
             if follow || !unsupported || matches!(target, PathTarget::Fd(_)) {
-                return os_err_bits(_py, error, "chmod");
+                return target.raise(_py, error);
             }
             if obj_from_bits(dir_fd_bits).is_none() {
                 argument_unavailable(_py, Some("chmod"), "follow_symlinks")
@@ -686,8 +734,8 @@ pub fn molt_os_chmod_attached_body(
             if !follow {
                 return argument_unavailable(_py, Some("chmod"), "follow_symlinks");
             }
-            let path = match require_path(_py, path_bits, "path") {
-                Ok(p) => p,
+            let name = match NamedPath::from_bits(_py, path_bits) {
+                Ok(name) => name,
                 Err(bits) => return bits,
             };
             let mode = match c_int_arg(_py, mode_bits) {
@@ -695,14 +743,14 @@ pub fn molt_os_chmod_attached_body(
                 Err(bits) => return bits,
             };
             // Windows has only the read-only attribute, as in CPython.
-            let changed = std::fs::metadata(&path).and_then(|metadata| {
+            let changed = std::fs::metadata(&name.path).and_then(|metadata| {
                 let mut permissions = metadata.permissions();
                 permissions.set_readonly(mode & 0o200 == 0);
-                std::fs::set_permissions(&path, permissions)
+                std::fs::set_permissions(&name.path, permissions)
             });
             match changed {
                 Ok(()) => MoltObject::none().bits(),
-                Err(err) => os_err_bits(_py, err, "chmod"),
+                Err(err) => name.raise(_py, err),
             }
         }
     })
@@ -826,16 +874,23 @@ pub fn molt_os_truncate_attached_body(
                 Ok(length) => length as libc::off_t,
                 Err(error) => return error,
             };
-            let result = match target {
-                PathTarget::Path(path) => unsafe { libc::truncate(path.as_ptr(), length) },
-                PathTarget::Fd(fd) => unsafe { libc::ftruncate(fd, length) },
-            };
-            syscall_none(_py, result, "truncate")
+            match target {
+                PathTarget::Path(path, name) => {
+                    if unsafe { libc::truncate(path.as_ptr(), length) } == 0 {
+                        return MoltObject::none().bits();
+                    }
+                    name.raise(_py, std::io::Error::last_os_error())
+                }
+                // CPython calls ftruncate(2) here, and its error has no filename.
+                PathTarget::Fd(fd) => {
+                    syscall_none(_py, unsafe { libc::ftruncate(fd, length) }, "truncate")
+                }
+            }
         }
         #[cfg(not(unix))]
         {
-            let path = match require_path(_py, path_bits, "path") {
-                Ok(p) => p,
+            let name = match NamedPath::from_bits(_py, path_bits) {
+                Ok(name) => name,
                 Err(bits) => return bits,
             };
             let length = match off_t_arg(_py, length_bits) {
@@ -846,12 +901,13 @@ pub fn molt_os_truncate_attached_body(
             let Ok(length) = u64::try_from(length) else {
                 return raise_os_error_errno::<u64>(_py, libc::EINVAL as i64, "truncate");
             };
-            match std::fs::OpenOptions::new().write(true).open(&path) {
-                Ok(f) => match f.set_len(length) {
-                    Ok(()) => MoltObject::none().bits(),
-                    Err(err) => os_err_bits(_py, err, "truncate"),
-                },
-                Err(err) => os_err_bits(_py, err, "truncate"),
+            let resized = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&name.path)
+                .and_then(|file| file.set_len(length));
+            match resized {
+                Ok(()) => MoltObject::none().bits(),
+                Err(err) => name.raise(_py, err),
             }
         }
     })
@@ -2757,7 +2813,7 @@ pub fn molt_os_utime_at_attached_body(
             };
             let flags = if follow { 0 } else { libc::AT_SYMLINK_NOFOLLOW };
             let result = match target {
-                PathTarget::Path(path) => unsafe {
+                PathTarget::Path(path, _) => unsafe {
                     libc::utimensat(dir_fd, path.as_ptr(), ts.as_ptr(), flags)
                 },
                 PathTarget::Fd(fd) => {

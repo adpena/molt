@@ -49,6 +49,17 @@ pub fn raise_os_error_errno<T: ExceptionSentinel>(_py: &CoreGilToken, errno: i64
     }
 }
 
+/// `PyErr_SetFromErrnoWithFilenameObject(OSError, filename)`. Borrows `filename_bits`.
+#[cfg(not(feature = "stdlib_path"))]
+pub fn raise_os_error_with_filename(
+    _py: &CoreGilToken,
+    err: std::io::Error,
+    filename_bits: u64,
+) -> u64 {
+    let py = unsafe { crate::PyToken::from_attached_context(_py.attached_context()) };
+    crate::builtins::io::PathIoError::from_native(err).raise_errno(py, Some(filename_bits))
+}
+
 pub trait ExceptionSentinel {
     fn from_bits(bits: u64) -> Self;
 }

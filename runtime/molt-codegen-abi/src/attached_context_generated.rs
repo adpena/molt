@@ -254,6 +254,7 @@ macro_rules! attached_symbol {
     ("__molt_path_raise_exception") => { "__molt_path_raise_exception__molt_context_a320e36140524824" };
     ("__molt_path_raise_os_error") => { "__molt_path_raise_os_error__molt_context_a320e36140524824" };
     ("__molt_path_raise_os_error_errno") => { "__molt_path_raise_os_error_errno__molt_context_a320e36140524824" };
+    ("__molt_path_raise_os_error_filename") => { "__molt_path_raise_os_error_filename__molt_context_a320e36140524824" };
     ("__molt_path_readlink") => { "__molt_path_readlink__molt_context_a320e36140524824" };
     ("__molt_path_require_operation") => { "__molt_path_require_operation__molt_context_a320e36140524824" };
     ("__molt_path_samefile") => { "__molt_path_samefile__molt_context_a320e36140524824" };

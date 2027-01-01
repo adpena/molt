@@ -41,6 +41,15 @@ unsafe extern "C" {
         ctx_ptr: *const u8,
         ctx_len: usize,
     ) -> u64;
+
+    #[link_name = molt_runtime_core::attached_symbol!("__molt_path_raise_os_error_filename")]
+    fn __molt_path_raise_os_error_filename(
+        __molt_context: u64,
+        raw_error: i64,
+        err_msg_ptr: *const u8,
+        err_msg_len: usize,
+        filename_bits: u64,
+    ) -> u64;
 }
 
 pub fn raise_exception<T: ExceptionSentinel>(
@@ -88,6 +97,25 @@ pub fn raise_os_error_errno<T: ExceptionSentinel>(_py: &CoreGilToken, errno: i64
         __molt_path_raise_os_error_errno(_py.attached_context(), errno, ctx.as_ptr(), ctx.len())
     };
     T::from_bits(bits)
+}
+
+/// `PyErr_SetFromErrnoWithFilenameObject(OSError, filename)`. Borrows `filename_bits`.
+pub fn raise_os_error_with_filename(
+    _py: &CoreGilToken,
+    err: std::io::Error,
+    filename_bits: u64,
+) -> u64 {
+    let raw_error = err.raw_os_error().map(i64::from).unwrap_or(i64::MIN);
+    let msg = err.to_string();
+    unsafe {
+        __molt_path_raise_os_error_filename(
+            _py.attached_context(),
+            raw_error,
+            msg.as_ptr(),
+            msg.len(),
+            filename_bits,
+        )
+    }
 }
 
 /// Trait for exception return sentinels.

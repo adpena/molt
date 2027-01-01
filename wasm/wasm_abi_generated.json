@@ -2824,6 +2824,10 @@
       "context": "Attached",
       "physical_symbol": "__molt_path_raise_os_error_errno__molt_context_a320e36140524824"
     },
+    "__molt_path_raise_os_error_filename": {
+      "context": "Attached",
+      "physical_symbol": "__molt_path_raise_os_error_filename__molt_context_a320e36140524824"
+    },
     "__molt_path_readlink": {
       "context": "Attached",
       "physical_symbol": "__molt_path_readlink__molt_context_a320e36140524824"
@@ -18359,6 +18363,7 @@
     "__molt_path_raise_exception__molt_context_a320e36140524824": "__molt_path_raise_exception__molt_context_a320e36140524824",
     "__molt_path_raise_os_error__molt_context_a320e36140524824": "__molt_path_raise_os_error__molt_context_a320e36140524824",
     "__molt_path_raise_os_error_errno__molt_context_a320e36140524824": "__molt_path_raise_os_error_errno__molt_context_a320e36140524824",
+    "__molt_path_raise_os_error_filename__molt_context_a320e36140524824": "__molt_path_raise_os_error_filename__molt_context_a320e36140524824",
     "__molt_path_readlink__molt_context_a320e36140524824": "__molt_path_readlink__molt_context_a320e36140524824",
     "__molt_path_require_operation__molt_context_a320e36140524824": "__molt_path_require_operation__molt_context_a320e36140524824",
     "__molt_path_samefile__molt_context_a320e36140524824": "__molt_path_samefile__molt_context_a320e36140524824",

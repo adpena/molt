@@ -12993,6 +12993,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "__molt_path_raise_os_error_errno__molt_context_a320e36140524824",
         },
+        "__molt_path_raise_os_error_filename" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "__molt_path_raise_os_error_filename__molt_context_a320e36140524824",
+        },
         "__molt_path_readlink" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "__molt_path_readlink__molt_context_a320e36140524824",
