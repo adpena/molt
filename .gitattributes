@@ -20,8 +20,6 @@ docs/agent/V1_HANDOFF_FINDINGS.md merge=molt-ledger
 # Eligible generated projections are regenerated after sources merge.
 "/.claude/settings.json" merge=binary
 "/.gitattributes" merge=binary
-"/.github/proof-plan.generated.json" merge=binary
-"/docs/agent/PROOF_PLAN.generated.md" merge=binary
 "/docs/environment-variables.generated.md" merge=binary
 "/docs/spec/STATUS.md" merge=binary
 "/docs/spec/areas/compat/surfaces/cpython_abi_coverage.generated.md" merge=binary
@@ -462,7 +460,6 @@ docs/agent/V1_HANDOFF_FINDINGS.md merge=molt-ledger
 "/tests/differential/basic/CORE_TESTS.txt" merge=binary
 "/tests/differential/pyperformance/TESTS.txt" merge=binary
 "/tests/differential/stdlib/TESTS.txt" merge=binary
-"/tests/findings/finding_ids.py" merge=binary
 "/tools/stdlib_module_union.json" merge=binary
 "/tools/wasm_allowed_imports.txt" merge=binary
 "/wasm/browser_asset_graph.generated.json" merge=binary

@@ -7,7 +7,7 @@ mark, MOLT_META, expectation manifest) and by the coverage projection.
 
 from __future__ import annotations
 
-import ast
+import os
 import sys
 from pathlib import Path
 
@@ -15,15 +15,17 @@ import pytest
 
 from tests import findings
 from tests.process_guard_common import run_guarded_test_process
-from tests.findings.finding_ids import FIXED_FINDING_IDS, OPEN_FINDING_IDS
-from tools import check_suite_honesty, ci_triage, finding_coverage, gen_finding_ids
+from tools import check_suite_honesty, ci_triage, finding_coverage
 from tools import cpython_regrtest
 from tools.compat import regrtest_expectations, test_policy
 from tools.compat.item_outcome import ItemOutcome
 
-OPEN_ID = sorted(OPEN_FINDING_IDS)[0]
-OTHER_OPEN_ID = sorted(OPEN_FINDING_IDS)[1]
-FIXED_ID = sorted(FIXED_FINDING_IDS)[0]
+OPEN_ID, OTHER_OPEN_ID = sorted(
+    key for key, state in findings.FINDING_STATES.items() if state == "open"
+)[:2]
+FIXED_ID = min(
+    key for key, state in findings.FINDING_STATES.items() if state == "fixed"
+)
 PIN = "expect_molt_returncode=1 expect_molt_stdout_sha256=" + "0" * 64
 
 LEDGER = """# Ledger
@@ -51,59 +53,22 @@ def _ledger_root(tmp_path: Path, text: str) -> Path:
     return tmp_path
 
 
-def _literal_members(source: str, name: str) -> list[str]:
-    for node in ast.parse(source).body:
-        if isinstance(node, ast.Assign) and node.targets[0].id == name:  # type: ignore[attr-defined]
-            value = node.value
-            if isinstance(value, ast.Name):
-                return []
-            elements = value.slice.elts  # type: ignore[attr-defined]
-            return [element.value for element in elements]
-    raise AssertionError(f"{name} is not generated")
+def test_finding_keys_and_states_come_from_the_ledger(tmp_path: Path) -> None:
+    # A qualified key keeps its note, quotes included.
+    assert findings.ledger_states(_ledger_root(tmp_path, LEDGER)) == {
+        "HF-7": "open",
+        "V1-3 (shared widths)": "open",
+        'HF-F2 (owner\'s "latest")': "fixed",
+        "HF-5": "fixed",
+    }
 
 
-def test_generated_finding_ids_are_in_sync() -> None:
-    for path, text in gen_finding_ids.generated_outputs().items():
-        assert path.read_text(encoding="utf-8") == text
-
-
-def test_generator_projects_open_and_fixed_rows_as_closed_types(
-    tmp_path: Path,
-) -> None:
-    source = gen_finding_ids.render(_ledger_root(tmp_path, LEDGER))
-
-    assert _literal_members(source, "OpenFindingId") == [
-        "HF-7",
-        "V1-3 (shared widths)",
-    ]
-    # A qualified key round-trips through its literal, quotes included.
-    assert _literal_members(source, "FixedFindingId") == [
-        "HF-5",
-        'HF-F2 (owner\'s "latest")',
-    ]
-    namespace: dict[str, object] = {}
-    exec(compile(source, "finding_ids.py", "exec"), namespace)
-    assert namespace["OPEN_FINDING_IDS"] == {"HF-7", "V1-3 (shared widths)"}
-
-
-def test_generator_renders_an_empty_open_set_as_never(tmp_path: Path) -> None:
-    fixed_only = LEDGER.replace("| HF-7 | open one | e |\n", "").replace(
-        "| V1-3 (shared widths) | open part | e |\n", ""
-    )
-    source = gen_finding_ids.render(_ledger_root(tmp_path, fixed_only))
-
-    assert "OpenFindingId = Never\n" in source
-    namespace: dict[str, object] = {}
-    exec(compile(source, "finding_ids.py", "exec"), namespace)
-    assert namespace["OPEN_FINDING_IDS"] == frozenset()
-
-
-def test_generator_refuses_a_ledger_with_structural_problems(tmp_path: Path) -> None:
+def test_a_ledger_with_structural_problems_names_no_finding(tmp_path: Path) -> None:
     duplicate = LEDGER.replace(
         "| HF-7 | open one | e |", "| HF-7 | a | e |\n| HF-7 | b | e |"
     )
     with pytest.raises(ValueError, match="names 2 rows"):
-        gen_finding_ids.render(_ledger_root(tmp_path, duplicate))
+        findings.ledger_states(_ledger_root(tmp_path, duplicate))
 
 
 def test_only_an_open_finding_can_own_an_expectation() -> None:
@@ -113,7 +78,7 @@ def test_only_an_open_finding_can_own_an_expectation() -> None:
 
 
 def _marks(*finding_ids: str) -> tuple[pytest.Mark, ...]:
-    return tuple(findings.finding(finding_id).mark for finding_id in finding_ids)  # type: ignore[arg-type]
+    return tuple(findings.finding(finding_id).mark for finding_id in finding_ids)
 
 
 def test_a_finding_test_names_one_open_finding_under_tests_findings() -> None:
@@ -600,8 +565,6 @@ def test_edges_table_refuses_every_drift(edges: str, extra: str, expected: str) 
 def test_flaky_collection_skips_presubmit_and_executes_postsubmit(
     tmp_path, run_flaky, expected_status
 ):
-    import os
-
     project = tmp_path / "flaky-project"
     project.mkdir()
     (project / "pytest.ini").write_text(
@@ -642,6 +605,43 @@ def test_flaky_collection_skips_presubmit_and_executes_postsubmit(
     assert result.returncode == expected_status, result.stdout + result.stderr
     assert executed.exists() is run_flaky
     assert ("1 failed" if run_flaky else "1 skipped") in result.stdout
+
+
+@pytest.mark.parametrize("finding_id", ["HF-999999", FIXED_ID])
+def test_collection_refuses_a_key_that_is_not_open(
+    tmp_path: Path, finding_id: str
+) -> None:
+    (tmp_path / "pytest.ini").write_text(
+        "[pytest]\naddopts =\nmarkers = finding(finding_id): open finding\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "conftest.py").write_text(
+        "from tests.conftest import pytest_addoption, pytest_collection_modifyitems\n",
+        encoding="utf-8",
+    )
+    test = tmp_path / "test_wrong_key.py"
+    test.write_text(
+        "from tests.findings import finding\n"
+        f"@finding({finding_id!r})\n"
+        "def test_defect():\n"
+        "    assert False\n",
+        encoding="utf-8",
+    )
+    root = finding_coverage.ROOT
+    result = run_guarded_test_process(
+        [sys.executable, "-m", "pytest", "-q", "-n", "0", str(test)],
+        cwd=tmp_path,
+        env=dict(
+            os.environ, PYTHONPATH=os.pathsep.join((str(root), str(root / "src")))
+        ),
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    report = result.stdout + result.stderr
+    assert result.returncode == pytest.ExitCode.USAGE_ERROR, report
+    assert "test_wrong_key.py::test_defect" in report
+    assert finding_id in report
 
 
 @pytest.mark.parametrize(
