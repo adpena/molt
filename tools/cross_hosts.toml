@@ -209,4 +209,7 @@ slot_image_bytes = 48_000_000_000
 # Owner, 2026-12-31: "Yes, install both". `molt setup --install-cargo-tools`
 # installs these releases: 2026-08-19 and 2026-10-18.
 cargo_tools = { cargo-llvm-lines = "0.4.48", cargo-modules = "0.28.0" }
+# Owner, 2027-01-01: "Yes, ARM host only". `molt setup --install-miri` installs
+# the nightly of config/rust_nightly_toolchain.txt with Miri and the std source.
+install_miri = true
 proof_build_gb = 20

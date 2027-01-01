@@ -891,6 +891,68 @@ def cargo_tools(name: str, *, install: bool) -> str:
     return f"{name}: {root}/bin\n{versions}"
 
 
+def miri(name: str, *, install: bool) -> str:
+    """Inspect or install Miri on a named farm host.
+
+    rustup installs the nightly of ``config/rust_nightly_toolchain.txt`` beside
+    the host's other toolchains. ``cargo miri setup`` then builds the standard
+    library that Miri interprets.
+    """
+    cross = authorities()
+    hosts = cross.parse_inventory(_REPO_ROOT / "tools/cross_hosts.toml")
+    host = next((item for item in hosts if item.name == name), None)
+    if host is None or not host.install_miri:
+        raise ValueError(f"{name}: expected a farm host approved for Miri")
+    pin = _REPO_ROOT / "config/rust_nightly_toolchain.txt"
+    nightly = pin.read_text(encoding="utf-8").strip()
+    if re.fullmatch(r"nightly-\d{4}-\d{2}-\d{2}", nightly) is None:
+        raise ValueError(f"{pin}: expected one dated nightly, found {nightly!r}")
+    transport = cross.SSHTransport(host)
+    components = ("miri", "rust-src")
+    listing = remote_argv(
+        host, ["rustup", "component", "list", "--toolchain", nightly, "--installed"]
+    )
+
+    def missing() -> list[str]:
+        # rustup exits 1 when the toolchain itself is absent.
+        installed = transport.shell_command(f"{listing} 2>/dev/null || test $? = 1")
+        names = installed.split()
+        return [
+            component
+            for component in components
+            if not any(
+                item == component or item.startswith(component + "-") for item in names
+            )
+        ]
+
+    needed = missing()
+    if install:
+        steps = [["cargo", f"+{nightly}", "miri", "setup"]]
+        if needed:
+            print(
+                f"{name}: installing {nightly} with {', '.join(needed)}",
+                file=sys.stderr,
+                flush=True,
+            )
+            fetch = ["rustup", "toolchain", "install", nightly, "--profile", "minimal"]
+            for component in components:
+                fetch += ["--component", component]
+            steps.insert(0, fetch)
+        for step in steps:
+            build = remote_argv(host, step, cwd=host.checkout)
+            transport.shell_command(
+                worker_slots_idle_script(host, command=("sh", "-c", build)),
+                timeout=3600,
+            )
+        needed = missing()
+    if needed:
+        raise ValueError(f"{name}: {nightly} lacks {', '.join(needed)}")
+    version = transport.shell_command(
+        remote_argv(host, ["cargo", f"+{nightly}", "miri", "--version"])
+    )
+    return f"{name}: {nightly}\n{version.strip()}"
+
+
 def wsl_packages_script() -> str:
     """Install only the missing declared guest packages; report what it installed."""
     packages = " ".join(shlex.quote(package) for package in WSL_GUEST_PACKAGES)
