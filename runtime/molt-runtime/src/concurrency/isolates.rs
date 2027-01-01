@@ -7,6 +7,7 @@ use super::current_thread_id;
 use std::collections::HashMap;
 #[cfg(test)]
 use std::sync::atomic::AtomicBool;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
@@ -312,8 +313,10 @@ struct SharedThreadCall {
     kwargs_bits: u64,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 static THREAD_STACK_SIZE_BYTES: AtomicUsize = AtomicUsize::new(0);
 
+#[cfg(not(target_arch = "wasm32"))]
 const THREAD_STACK_SIZE_MIN: usize = 32 * 1024;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -3035,11 +3038,9 @@ pub(crate) fn molt_thread_current_native_id_attached_body(_py: &crate::PyToken<'
     MoltObject::from_int(ident as i64).bits()
 }
 
-/// `_thread.stack_size(size)`. A WASM guest has one thread, so only the checks and
-/// the recorded size exist there.
-///
+#[cfg(not(target_arch = "wasm32"))]
 /// # Safety
-/// `size_bits` must be a live object.
+/// `size_bits` must be an integer object representing the requested stack size.
 pub(crate) unsafe fn molt_thread_stack_size_set_attached_body(
     _py: &crate::PyToken<'_>,
     size_bits: u64,
@@ -3172,6 +3173,14 @@ pub(crate) fn molt_thread_current_native_id_attached_body(_py: &crate::PyToken<'
     // WASM has no OS TID, but CPython's API contract is a stable non-zero int.
     // Use the same single-thread identity authority as get_ident().
     MoltObject::from_int(WASM_MAIN_THREAD_IDENT).bits()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn molt_thread_stack_size_set_attached_body(
+    _py: &crate::PyToken<'_>,
+    _size_bits: u64,
+) -> u64 {
+    MoltObject::from_int(0).bits()
 }
 
 include!("../attached_exports_generated/concurrency/isolates.rs");
