@@ -14,7 +14,9 @@ use super::{
 use crate::TypeNameForm;
 use crate::builtins::functions::RuntimeCallableRef;
 use crate::builtins::functions::native_callable::NativeCallableKind as Kind;
-use crate::builtins::native_arguments::{NamedBinding, NativeArguments, bind_named_slots};
+use crate::builtins::native_arguments::{
+    NamedBinding, NativeArguments, NativeParameters, bind_named_slots,
+};
 use crate::builtins::type_names::object_type_name;
 use crate::builtins::type_ops::type_of_bits;
 use crate::object::ops_sys::runtime_target_minor;
@@ -724,9 +726,11 @@ fn bind_constructor<'a>(
         label,
         values,
         call.keyword_view(),
-        &bits,
-        positional,
-        positional,
+        NativeParameters {
+            names: &bits,
+            required: positional,
+            max_positional: positional,
+        },
         slots,
     )?;
     Some(Bound { names, values })
@@ -927,9 +931,11 @@ fn construct(py: &PyToken<'_>, args: u64, kwargs: u64) -> Option<u64> {
                 &label,
                 call.values(),
                 call.keyword_view(),
-                &[NameId::Origin.bits(py)],
-                1,
-                1,
+                NativeParameters {
+                    names: &[NameId::Origin.bits(py)],
+                    required: 1,
+                    max_positional: 1,
+                },
                 [None],
             )?;
             Some(single(py, kind, fields[0]?))

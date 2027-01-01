@@ -1844,7 +1844,9 @@ pub(crate) fn molt_code_replace_attached_body(
     kwargs: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        use crate::builtins::native_arguments::{NativeArguments, bind_named_slots};
+        use crate::builtins::native_arguments::{
+            NativeArguments, NativeParameters, bind_named_slots,
+        };
         use crate::object::layout::{
             CODE_REPLACE_FIELDS, CodeReplaceEffect, CodeReplaceField, CodeReplaceValue,
             CodeReplacementMetadata,
@@ -1885,9 +1887,11 @@ pub(crate) fn molt_code_replace_attached_body(
             "replace",
             &[],
             call.vector_keyword_view(),
-            &names,
-            0,
-            0,
+            NativeParameters {
+                names: &names,
+                required: 0,
+                max_positional: 0,
+            },
             [None; 18],
         ) else {
             return MoltObject::none().bits();

@@ -46,13 +46,10 @@ pub(crate) fn emit_backend_target(
     match target {
         #[cfg(feature = "native-backend")]
         BackendTarget::Native(options) => emit_native_target(
-            document.ir,
+            document,
             callables,
-            document.module_registry,
-            document.code_slots,
             output_file,
-            options.target_triple.as_deref(),
-            options.output_kind,
+            options,
             final_program,
             resources,
         ),
