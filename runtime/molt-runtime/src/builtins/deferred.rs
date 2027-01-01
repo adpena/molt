@@ -165,6 +165,18 @@ enum Destination {
     Namespace { dictionary: u64, key: u64 },
 }
 
+/// What a read of a module does with a child that a lazy import registered and
+/// the module does not hold (CPython 3.15 `_Py_module_getattro_impl`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChildRead {
+    /// Import it through `builtins.__import__`. A failure is the answer, and it
+    /// names the lazy import as its cause.
+    Import,
+    /// Search for it once, without `builtins.__import__`. An absent child is a
+    /// miss, and any other failure is the answer.
+    Probe,
+}
+
 pub(super) fn read_binding(
     py: &PyToken<'_>,
     dictionary: u64,
@@ -820,6 +832,7 @@ impl ImportPolicy {
         py: &PyToken<'_>,
         dictionary: u64,
         key: u64,
+        read: ChildRead,
     ) -> Result<Option<u64>, ()> {
         if self.pending.lock().unwrap().is_none() {
             return Ok(None);
@@ -863,7 +876,7 @@ impl ImportPolicy {
                 (!obj_from_bits(row.value).is_none()).then(|| ExceptionValue::pin(py, row.value)),
             )
         };
-        let loaded = if let Some(root) = &source {
+        let loaded = if let (Some(root), ChildRead::Import) = (&source, read) {
             let fields = request(root.bits()).0;
             let result = super::platform::force_import(
                 py,

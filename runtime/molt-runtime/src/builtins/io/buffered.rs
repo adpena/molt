@@ -1,9 +1,49 @@
 //! Shared buffered-stream lifecycle and callback operation ownership.
 //! Exact native raw streams retain their direct backend path. Python values
 //! live only in the existing traced handle edges and scoped runtime owners.
+//!
+//! # The position of the raw stream
+//!
+//! `buffered_raw_position` is CPython's `abs_pos`: where the raw stream stood
+//! after the last raw call of the buffered stream itself. It is 0 in a new
+//! stream, and the initializer asks at once, so it always has a value. Another
+//! user of the raw stream or of the descriptor does not change it. Only
+//! `seek_in_buffer` reads it, and only while unread bytes exist.
+//!
+//! These raw calls of the three classes change it. `U` is the number of unread
+//! bytes. A failed call leaves it as it was.
+//!
+//! | Method | Raw calls | Position after |
+//! | --- | --- | --- |
+//! | `__init__`, `open` | `tell` | the answer; unchanged after an error |
+//! | `read(n)`, `read1`, `readinto`, `readline` from the buffer | none | same |
+//! | the same past the buffer, reader | `readinto` | + count of each |
+//! | the same past the buffer, random | write pending, `seek(0, 1)`, `readinto` | the answer, + count of each |
+//! | `read()` with `readall` | as above, then `readall` | not counted |
+//! | `read()` without `readall` | as above, then `read` until empty | + count of each |
+//! | `peek`, reader | `readinto` when `U` is 0 | + count |
+//! | `peek`, random | write pending, `seek(-U, 1)`, `readinto` | the answer, + count |
+//! | `write` that fits | none | same |
+//! | `write` that does not fit | `write` | + count of each |
+//! | `flush`, reader | `flush` | same |
+//! | `flush`, writer | `write` | + count of each |
+//! | `flush`, random | `write`, `seek(-U, 1)` | the answer |
+//! | `tell` | `tell` | the answer |
+//! | `seek` inside the buffer | none | same |
+//! | `seek` | `write`, `seek` | the answer |
+//! | `truncate` | as `flush`, `truncate`, `tell` | the answer |
+//! | `close`, `detach` | as the method `flush`, then `close` or none | as `flush` |
+//!
+//! Molt differs in three cells. A `BufferedRandom` has one buffer for each
+//! direction, so a `write` after a read makes `seek(-U, 1)` at once. Its reads
+//! and its full `write` use the storage below a raw stream object, not the
+//! methods of the object (HF-1549 has both). `truncate` without a raw stream
+//! object does not ask again, because no unread byte is left.
+use super::lifecycle::{begin_initialization, enter, open_source, replace_underlying};
 use super::*;
 use crate::BuiltinExc;
-use crate::object::BufferedOperation;
+use crate::builtins::type_names::object_type_name;
+use crate::object::{BufferedOperation, StreamBacking, StreamLifecycle};
 use molt_runtime_core::OwnedRuntimeValue;
 use num_traits::ToPrimitive;
 
@@ -12,35 +52,15 @@ pub(super) unsafe fn applies(pointer: *mut u8) -> bool {
     !handle.is_null() && unsafe { (*handle).buffered_operation.is_some() }
 }
 
-// The first concrete buffered base in the real MRO owns the mode, including
-// uninitialized and detached instances. An operation owner never implies mode.
-unsafe fn buffered_class(py: &PyToken<'_>, pointer: *mut u8) -> Option<u64> {
-    let classes = builtin_classes(py);
-    let class = unsafe { object_class_bits(pointer) };
-    let concrete = [
-        classes.buffered_reader,
-        classes.buffered_writer,
-        classes.buffered_random,
-    ];
-    if concrete.contains(&class) {
-        return Some(class);
-    }
-    let class = obj_from_bits(class).as_ptr()?;
-    unsafe { crate::class_mro_view(py, class) }
-        .iter()
-        .copied()
-        .find(|base| concrete.contains(base))
-}
-
 pub(super) unsafe fn is_reader(py: &PyToken<'_>, pointer: *mut u8) -> bool {
-    (unsafe { buffered_class(py, pointer) }) == Some(builtin_classes(py).buffered_reader)
+    (unsafe { StreamClass::of_stream(py, pointer) }) == Some(StreamClass::BufferedReader)
 }
 
 pub(super) unsafe fn is_writer(py: &PyToken<'_>, pointer: *mut u8) -> bool {
-    (unsafe { buffered_class(py, pointer) }) == Some(builtin_classes(py).buffered_writer)
+    (unsafe { StreamClass::of_stream(py, pointer) }) == Some(StreamClass::BufferedWriter)
 }
 
-fn overrides(py: &PyToken<'_>, pointer: *mut u8, names: &[crate::NameId]) -> bool {
+pub(super) fn overrides(py: &PyToken<'_>, pointer: *mut u8, names: &[crate::NameId]) -> bool {
     unsafe {
         let Some(dictionary) = obj_from_bits(instance_dict_bits(pointer)).as_ptr() else {
             return false;
@@ -99,7 +119,10 @@ pub(super) unsafe fn prepare(
         let classes = builtin_classes(py);
         if handle.buffered_operation.is_some()
             || ![classes.buffered_reader, classes.buffered_writer].contains(&class)
-            || handle.attachment != crate::object::FileAttachment::Attached
+            || matches!(
+                handle.lifecycle,
+                StreamLifecycle::Uninitialized | StreamLifecycle::Detached
+            )
         {
             return Ok(());
         }
@@ -117,19 +140,28 @@ pub(super) unsafe fn prepare(
                 return Err(MoltObject::none().bits());
             }
         }
-        (*file_handle_ptr(pointer)).buffered_operation = Some(Arc::new(BufferedOperation {
-            owner: Mutex::new(Default::default()),
-            ready: std::sync::Condvar::new(),
-        }));
+        guard(&mut *file_handle_ptr(pointer));
         Ok(())
     }
+}
+
+/// The one guard of a stream against calls that come back into it.
+pub(super) fn guard(handle: &mut MoltFileHandle) -> &Arc<BufferedOperation> {
+    handle.buffered_operation.get_or_insert_with(|| {
+        Arc::new(BufferedOperation {
+            owner: Mutex::new(Default::default()),
+            ready: std::sync::Condvar::new(),
+        })
+    })
 }
 
 /// Index conversion may replace raw methods. Promote before invoking it so the
 /// existing operation owner protects the post-conversion callback path.
 pub(super) unsafe fn prepare_conversion(py: &PyToken<'_>, pointer: *mut u8) -> Result<(), u64> {
     unsafe {
-        if (!is_reader(py, pointer) && !is_writer(py, pointer)) || applies(pointer) {
+        if applies(pointer)
+            || !StreamClass::of_stream(py, pointer).is_some_and(StreamClass::is_buffered)
+        {
             return Ok(());
         }
         file_handle_require_attached(py, &*file_handle_ptr(pointer))?;
@@ -141,10 +173,7 @@ pub(super) unsafe fn prepare_conversion(py: &PyToken<'_>, pointer: *mut u8) -> R
                 return Err(MoltObject::none().bits());
             }
         }
-        (*file_handle_ptr(pointer)).buffered_operation = Some(Arc::new(BufferedOperation {
-            owner: Mutex::new(Default::default()),
-            ready: std::sync::Condvar::new(),
-        }));
+        guard(&mut *file_handle_ptr(pointer));
         Ok(())
     }
 }
@@ -171,21 +200,107 @@ pub(super) fn call(py: &PyToken<'_>, raw: u64, name: crate::NameId, argument: Op
     }
 }
 
+/// Whether the raw stream is the file that `open` opened, which has no object
+/// of its own before a program asks for one.
+unsafe fn implicit_raw(pointer: *mut u8, raw: u64) -> bool {
+    raw == MoltObject::from_ptr(pointer).bits()
+        && unsafe { (*file_handle_ptr(pointer)).buffer_bits == 0 }
+}
+
+/// Run `step` on the storage of a raw stream whose method is CPython's own.
+unsafe fn native_raw(
+    py: &PyToken<'_>,
+    raw: u64,
+    operation: crate::NameId,
+    step: impl FnOnce(&mut MoltFileHandle, &mut MoltFileBackend) -> Result<u64, u64>,
+) -> Result<u64, u64> {
+    let raw = obj_from_bits(raw).as_ptr().expect("a native raw stream");
+    let handle = unsafe { &mut *file_handle_ptr(raw) };
+    file_handle_require_attached(py, handle)?;
+    let state = Arc::clone(file_handle_physical_state(py, handle)?);
+    let mut backend = state.backend.lock().unwrap();
+    match backend.as_mut() {
+        Some(backend) => step(handle, backend),
+        None => Err(unsafe { closed::refuse_raw(py, raw, operation) }),
+    }
+}
+
+/// The position that a raw stream answered. The buffered stream keeps it.
+unsafe fn admit_position(py: &PyToken<'_>, pointer: *mut u8, position: u64) -> Result<i64, u64> {
+    let position = off_t(py, position).ok_or_else(|| MoltObject::none().bits())?;
+    if position < 0 {
+        let message = format!("Raw stream returned invalid position {position}");
+        return Err(raise_exception(py, BuiltinExc::OSError, &message));
+    }
+    super::buffer::raw_stands_at(unsafe { &mut *file_handle_ptr(pointer) }, position);
+    Ok(position)
+}
+
+/// `_buffered_raw_tell`: the raw stream says where it is.
+pub(super) unsafe fn raw_tell(py: &PyToken<'_>, pointer: *mut u8, raw: u64) -> Result<i64, u64> {
+    let class = builtin_classes(py).buffered_reader;
+    let tell = crate::NameId::Tell;
+    let answer = if unsafe { implicit_raw(pointer, raw) } || !raw_callbacks(py, class, raw, &[tell])
+    {
+        let ask = |handle: &mut _, backend: &mut _| unsafe { backend_tell(py, handle, backend) };
+        let position = unsafe { native_raw(py, raw, tell, ask) }?;
+        int_bits_from_i128(py, i128::from(position))
+    } else {
+        call(py, raw, tell, None)
+    };
+    let answer = owned(py, answer);
+    if exception_pending(py) {
+        return Err(MoltObject::none().bits());
+    }
+    unsafe { admit_position(py, pointer, answer.bits()) }
+}
+
+/// `_buffered_init` asks for the position, and ignores a raw stream that has
+/// none. The position is then the one before, which is 0 in a new stream.
+unsafe fn first_raw_tell(py: &PyToken<'_>, pointer: *mut u8, raw: u64) {
+    if unsafe { raw_tell(py, pointer, raw) }.is_err() {
+        clear_exception(py);
+    }
+}
+
+/// `_buffered_raw_seek`: the raw stream moves, and says where it is.
+pub(super) unsafe fn raw_seek(
+    py: &PyToken<'_>,
+    pointer: *mut u8,
+    raw: u64,
+    offset: i64,
+    whence: libc::c_int,
+) -> Result<i64, u64> {
+    if unsafe { implicit_raw(pointer, raw) } {
+        let step = |handle: &mut _, backend: &mut _| unsafe {
+            backend_seek(py, handle, backend, offset, whence)
+        };
+        return unsafe { native_raw(py, raw, crate::NameId::Seek, step) }
+            .map(|position| position as i64);
+    }
+    let failed = || MoltObject::none().bits();
+    let offset = owned(py, int_bits_from_i64(py, offset));
+    let name = owned(py, crate::NameId::Seek.owned_bits(py).ok_or_else(failed)?);
+    let method = owned(
+        py,
+        molt_getattr_builtin_attached_body(py, raw, name.bits(), missing_bits(py)),
+    );
+    if exception_pending(py) {
+        return Err(failed());
+    }
+    let whence = MoltObject::from_int(i64::from(whence)).bits();
+    let position = owned(py, unsafe {
+        call_callable2(py, method.bits(), offset.bits(), whence)
+    });
+    if exception_pending(py) {
+        return Err(failed());
+    }
+    unsafe { admit_position(py, pointer, position.bits()) }
+}
+
 pub(super) fn closed(py: &PyToken<'_>, raw: u64) -> Result<bool, u64> {
-    if let Some(pointer) = obj_from_bits(raw).as_ptr() {
-        unsafe {
-            if object_type_id(pointer) == TYPE_ID_FILE_HANDLE {
-                let class = object_class_bits(pointer);
-                let classes = builtin_classes(py);
-                let handle = &*file_handle_ptr(pointer);
-                if handle.state.is_some()
-                    && [classes.file_io, classes.bytes_io].contains(&class)
-                    && crate::object::class_is_immutable(py, obj_from_bits(class).as_ptr().unwrap())
-                {
-                    return Ok(file_handle_is_closed(handle));
-                }
-            }
-        }
+    if let Some(answer) = closed::native(py, raw) {
+        return Ok(answer);
     }
     let Some(key) = crate::NameId::Closed.owned_bits(py) else {
         return Err(MoltObject::none().bits());
@@ -208,6 +323,20 @@ pub(super) fn closed(py: &PyToken<'_>, raw: u64) -> Result<bool, u64> {
 /// hold it while calling Python or reacquiring the GIL after a blocking wait.
 pub(super) struct Operation(Option<Arc<BufferedOperation>>);
 impl Operation {
+    /// Enter, unless `served` says that the read buffer answers by itself. A
+    /// stream that no Python code can come back into has no guard, and costs
+    /// one test here.
+    pub(super) unsafe fn enter_unless(
+        py: &PyToken<'_>,
+        pointer: *mut u8,
+        served: impl FnOnce(&MoltFileHandle) -> bool,
+    ) -> Result<Option<Self>, u64> {
+        if !unsafe { applies(pointer) } || served(unsafe { &*file_handle_ptr(pointer) }) {
+            return Ok(None);
+        }
+        unsafe { Self::enter(py, pointer, true) }.map(Some)
+    }
+
     pub(super) unsafe fn enter(
         py: &PyToken<'_>,
         pointer: *mut u8,
@@ -235,15 +364,14 @@ impl Operation {
             }
             if owner.thread == current {
                 drop(owner);
-                return Err(raise_exception(
-                    py,
-                    BuiltinExc::RuntimeError,
-                    if unsafe { is_reader(py, pointer) } {
-                        "reentrant call inside buffered reader"
-                    } else {
-                        "reentrant call inside buffered writer"
-                    },
-                ));
+                let stream = MoltObject::from_ptr(pointer);
+                let shown = crate::object::ops_format::format_obj_bytes(py, stream);
+                if exception_pending(py) {
+                    return Err(MoltObject::none().bits());
+                }
+                let shown = String::from_utf8_lossy(&shown);
+                let message = format!("reentrant call inside {shown}");
+                return Err(raise_exception(py, BuiltinExc::RuntimeError, &message));
             }
             let suspended = crate::concurrency::gil::GilReleaseGuard::suspend();
             owner = state
@@ -256,18 +384,56 @@ impl Operation {
     }
 }
 impl Operation {
+    /// An initializer waits for the operation of another thread. A stream that
+    /// this thread works on starts again only inside its own flush. No lock
+    /// stays, because the initializer runs Python.
+    unsafe fn admit_start(py: &PyToken<'_>, pointer: *mut u8) -> Result<(), u64> {
+        let Some(state) = (unsafe { (*file_handle_ptr(pointer)).buffered_operation.clone() })
+        else {
+            return Ok(());
+        };
+        // CPython 3.12 to 3.14 accept the start. 3.15 aborts the process there:
+        // it has no result to copy, and a clean error is the safe answer.
+        if !crate::object::ops_sys::runtime_target_at_least(py, 3, 15) {
+            let owner = state
+                .owner
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if owner.accepts_start && owner.thread == crate::concurrency::current_thread_id() {
+                return Ok(());
+            }
+        }
+        drop(unsafe { Self::enter(py, pointer, false) }?);
+        Ok(())
+    }
+
+    /// Say that this operation is a flush, so its stream may start again.
+    pub(super) fn accept_start(&self) {
+        if let Some(state) = &self.0 {
+            state
+                .owner
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .accepts_start = true;
+        }
+    }
+
+    /// Hold the guard that a new start gave the stream of this flush.
+    pub(super) unsafe fn follow_start(
+        &mut self,
+        py: &PyToken<'_>,
+        pointer: *mut u8,
+    ) -> Result<(), u64> {
+        *self = Self(None);
+        *self = unsafe { Self::enter(py, pointer, false) }?;
+        self.accept_start();
+        Ok(())
+    }
+
     pub(super) unsafe fn callback(py: &PyToken<'_>, pointer: *mut u8) -> Result<Self, u64> {
         unsafe {
             let handle = &mut *file_handle_ptr(pointer);
-            let state = handle
-                .buffered_operation
-                .get_or_insert_with(|| {
-                    Arc::new(BufferedOperation {
-                        owner: Mutex::new(Default::default()),
-                        ready: std::sync::Condvar::new(),
-                    })
-                })
-                .clone();
+            let state = Arc::clone(guard(handle));
             if state
                 .owner
                 .lock()
@@ -285,12 +451,12 @@ impl Operation {
 impl Drop for Operation {
     fn drop(&mut self) {
         if let Some(state) = &self.0 {
-            state
+            *state
                 .owner
                 .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .thread = 0;
-            state.ready.notify_one();
+                .unwrap_or_else(|error| error.into_inner()) = Default::default();
+            // After a new start no later owner of this guard wakes the others.
+            state.ready.notify_all();
         }
     }
 }
@@ -304,7 +470,7 @@ pub(super) unsafe fn raw_owner<'a>(
         file_handle_require_attached(py, handle)?;
         (
             handle.buffer_bits,
-            handle.state.is_some(),
+            matches!(handle.backing, StreamBacking::Owned(_)),
             handle.buffered_operation.is_some(),
         )
     };
@@ -323,19 +489,32 @@ pub(super) unsafe fn raw_owner<'a>(
     ))
 }
 
+/// The raw stream of now. An uninitialized stream keeps the one it had, and the
+/// file that `open` opened stands for itself.
+pub(super) unsafe fn current_raw<'a>(
+    py: &'a PyToken<'_>,
+    pointer: *mut u8,
+) -> OwnedRuntimeValue<'a> {
+    let raw = match unsafe { (*file_handle_ptr(pointer)).buffer_bits } {
+        0 => MoltObject::from_ptr(pointer).bits(),
+        raw => raw,
+    };
+    OwnedRuntimeValue::retain(py.core_token(), raw)
+}
+
 pub(super) unsafe fn checked_raw<'a>(
     py: &'a PyToken<'_>,
     pointer: *mut u8,
-    message: &str,
+    operation: crate::NameId,
 ) -> Result<OwnedRuntimeValue<'a>, u64> {
     let raw = unsafe { raw_owner(py, pointer) }?;
-    let is_closed = unsafe { (*file_handle_ptr(pointer)).closed } || closed(py, raw.bits())?;
+    let is_closed = unsafe { (*file_handle_ptr(pointer)).lifecycle } == StreamLifecycle::Closed
+        || closed(py, raw.bits())?;
     // CPython's buffered closed check permits consuming existing read-ahead
     // after the raw stream closes. Refilling still observes the raw failure.
-    let buffered_read =
-        unsafe { is_reader(py, pointer) && unread_bytes(&*file_handle_ptr(pointer)) != 0 };
+    let buffered_read = unsafe { unread_bytes(&*file_handle_ptr(pointer)) } != 0;
     if is_closed && !buffered_read {
-        return Err(raise_exception(py, BuiltinExc::ValueError, message));
+        return Err(unsafe { closed::refuse(py, pointer, operation) });
     }
     // A descriptor getter may detach the wrapper while observing raw.closed.
     unsafe { file_handle_require_attached(py, &*file_handle_ptr(pointer)) }?;
@@ -344,35 +523,6 @@ pub(super) unsafe fn checked_raw<'a>(
     let current = unsafe { raw_owner(py, pointer) }?;
     drop(raw);
     Ok(current)
-}
-
-pub(super) fn new(py: &PyToken<'_>, class: u64, readable: bool) -> u64 {
-    let pointer = alloc_file_handle_with_state(
-        py,
-        None,
-        readable,
-        !readable,
-        false,
-        false,
-        false,
-        false,
-        false,
-        0,
-        class,
-        MoltObject::none().bits(),
-        if readable { "rb" } else { "wb" }.into(),
-        None,
-        None,
-        None,
-        None,
-        0,
-        0,
-    );
-    if pointer.is_null() {
-        MoltObject::none().bits()
-    } else {
-        MoltObject::from_ptr(pointer).bits()
-    }
 }
 
 /// What a stream may answer for itself.
@@ -420,24 +570,17 @@ pub(super) unsafe fn initialize(
     size_bits: u64,
     readable: bool,
 ) -> u64 {
-    use crate::object::FileAttachment;
     let _owner = OwnedRuntimeValue::retain(py.core_token(), bits);
     let _raw = OwnedRuntimeValue::retain(py.core_token(), raw);
     let size = crate::builtins::numbers::index_ssize_from_obj(py, size_bits);
     if exception_pending(py) {
         return MoltObject::none().bits();
     }
-    if unsafe { applies(pointer) } {
-        // Constructor callbacks may safely reinitialize before a raw span is
-        // borrowed. Refuse an actually active operation, but do not hold
-        // its lock over capability lookup, old-owner retirement, or tell().
-        match unsafe { Operation::enter(py, pointer, false) } {
-            Ok(operation) => drop(operation),
-            Err(error) => return error,
-        }
+    if let Err(error) = unsafe { Operation::admit_start(py, pointer) } {
+        return error;
     }
-    unsafe {
-        (*file_handle_ptr(pointer)).attachment = FileAttachment::Uninitialized;
+    if let Err(error) = unsafe { begin_initialization(py, pointer) } {
+        return error;
     }
     let class = unsafe { object_class_bits(pointer) };
     let capability = if readable {
@@ -458,7 +601,7 @@ pub(super) unsafe fn initialize(
             return error;
         }
         if file_handle_is_closed(raw_handle) {
-            return raise_exception(py, BuiltinExc::ValueError, "I/O operation on closed file.");
+            return unsafe { closed::refuse_raw(py, raw_pointer, query) };
         }
         if !(if readable {
             raw_handle.readable
@@ -468,10 +611,8 @@ pub(super) unsafe fn initialize(
             return raise_exception(py, BuiltinExc::UnsupportedOperation, refusal);
         }
     }
-    inc_ref_bits(py, raw);
-    let old_raw = unsafe { std::mem::replace(&mut (*file_handle_ptr(pointer)).buffer_bits, raw) };
-    dec_ref_bits(py, old_raw);
     unsafe {
+        replace_underlying(py, pointer, raw);
         (*file_handle_ptr(pointer)).buffer_size = size;
     }
     if size <= 0 {
@@ -483,50 +624,30 @@ pub(super) unsafe fn initialize(
     }
     // One existing Vec owns buffered bytes in both raw dispatches. Callback
     // views borrow only while the local pending-buffer owner is alive.
-    unsafe {
-        (*file_handle_ptr(pointer)).write_buf = Vec::new();
-        (*file_handle_ptr(pointer)).write_start = 0;
-        (*file_handle_ptr(pointer)).read_buf = Vec::new();
-        (*file_handle_ptr(pointer)).read_pos = 0;
-    }
-    let mut buffer = Vec::new();
-    if (readable || callback) && buffer.try_reserve_exact(size as usize).is_err() {
-        return raise_exception(
-            py,
-            BuiltinExc::MemoryError,
-            if readable {
-                "cannot allocate buffered reader storage"
-            } else {
-                "cannot allocate buffered writer storage"
-            },
-        );
-    }
-    let operation = callback.then(|| {
-        Arc::new(BufferedOperation {
-            owner: Mutex::new(Default::default()),
-            ready: std::sync::Condvar::new(),
-        })
-    });
-    let (state, mem_bits, closefd, owns_fd) = if callback {
-        (None, 0, false, false)
+    let buffer = match new_buffer(py, size) {
+        Ok(buffer) => buffer,
+        Err(error) => return error,
+    };
+    let (closefd, owns_fd) = if callback {
+        (false, false)
     } else {
         let handle = unsafe { &*file_handle_ptr(obj_from_bits(raw).as_ptr().unwrap()) };
-        (
-            handle.state.clone(),
-            handle.mem_bits,
-            handle.closefd,
-            handle.owns_fd,
-        )
+        (handle.closefd, handle.owns_fd)
     };
-    inc_ref_bits(py, mem_bits);
-    let (old_mem, old_state) = unsafe {
+    unsafe {
         let handle = &mut *file_handle_ptr(pointer);
-        let old_mem = std::mem::replace(&mut handle.mem_bits, mem_bits);
-        let old_state = std::mem::replace(&mut handle.state, state);
-        handle.buffered_operation = operation;
+        handle.backing = if callback {
+            StreamBacking::None
+        } else {
+            StreamBacking::Child
+        };
+        handle.buffered_operation = None;
+        handle.buffered_starts += 1;
+        if callback {
+            guard(handle);
+        }
         handle.readable = readable;
         handle.writable = !readable;
-        handle.closed = false;
         handle.closefd = closefd;
         handle.owns_fd = owns_fd;
         handle.read_pos = 0;
@@ -536,76 +657,128 @@ pub(super) unsafe fn initialize(
             handle.write_buf = buffer;
         }
         handle.write_start = 0;
-        (old_mem, old_state)
-    };
-    dec_ref_bits(py, old_mem);
-    drop(old_state);
-    let initial_position = if callback {
-        // _buffered_init probes tell, including its integer conversion, and
-        // deliberately clears unsupported/invalid position errors.
-        let position = owned(py, call(py, raw, crate::NameId::Tell, None));
-        let position = (!exception_pending(py))
-            .then(|| off_t(py, position.bits()))
-            .flatten();
-        if exception_pending(py) {
-            clear_exception(py);
-        }
-        position.filter(|position| *position >= 0)
-    } else if readable {
-        // Exact native readers establish this fact once without Python lookup.
-        // A nonseekable raw stream has no position cache.
-        let state = unsafe {
-            (*file_handle_ptr(obj_from_bits(raw).as_ptr().unwrap()))
-                .state
-                .clone()
-        };
-        let position = state.and_then(|state| {
-            let mut backend = state.backend.lock().unwrap();
-            match backend.as_mut() {
-                Some(backend) => unsafe { backend_tell(py, &state, backend) }
-                    .ok()
-                    .and_then(|position| i64::try_from(position).ok()),
-                None => None,
-            }
-        });
-        if exception_pending(py) {
-            clear_exception(py);
-        }
-        position
-    } else {
-        None
-    };
+    }
     unsafe {
-        // A tell callback can reinitialize the wrapper with another raw owner.
-        if readable && (*file_handle_ptr(pointer)).buffer_bits == raw {
-            let handle = &mut *file_handle_ptr(pointer);
-            // The zero-initialized position survives a failed optional probe
-            // in CPython; reinitialization likewise preserves its prior cache.
-            handle.buffered_raw_position = initial_position
-                .or(handle.buffered_raw_position)
-                .or(Some(0));
+        first_raw_tell(py, pointer, raw);
+        // That can have left the stream open, closed or detached.
+        let handle = &mut *file_handle_ptr(pointer);
+        if handle.lifecycle == StreamLifecycle::Uninitialized {
+            enter(handle, StreamLifecycle::Open).release(py);
         }
-        (*file_handle_ptr(pointer)).attachment = FileAttachment::Attached;
     }
     MoltObject::none().bits()
 }
 
-pub(super) fn off_t(py: &PyToken<'_>, value: u64) -> Option<i64> {
-    if let Some(value) = crate::builtins::numbers::index_i64_integral_bits(value) {
+/// `_buffered_init`: the memory of a new buffer. A size that no process can
+/// have fails here, before the stream is usable.
+fn new_buffer(py: &PyToken<'_>, size: i64) -> Result<Vec<u8>, u64> {
+    let mut buffer = Vec::new();
+    match usize::try_from(size).map(|size| buffer.try_reserve_exact(size)) {
+        Ok(Ok(())) => Ok(buffer),
+        _ => Err(super::buffer::no_memory(py)),
+    }
+}
+
+/// `BufferedRandom.__init__`: one physical stream that reads, writes and seeks.
+pub(super) unsafe fn initialize_random(
+    py: &PyToken<'_>,
+    bits: u64,
+    pointer: *mut u8,
+    raw: u64,
+    size_bits: u64,
+) -> Result<(), u64> {
+    let _owner = OwnedRuntimeValue::retain(py.core_token(), bits);
+    let _raw = OwnedRuntimeValue::retain(py.core_token(), raw);
+    let size = crate::builtins::numbers::index_ssize_from_obj(py, size_bits);
+    if exception_pending(py) {
+        return Err(MoltObject::none().bits());
+    }
+    unsafe { Operation::admit_start(py, pointer) }?;
+    unsafe { begin_initialization(py, pointer) }?;
+    for capability in [
+        Capability::Seekable,
+        Capability::Readable,
+        Capability::Writable,
+    ] {
+        if !require(py, raw, capability) {
+            return Err(MoltObject::none().bits());
+        }
+    }
+    unsafe { replace_underlying(py, pointer, raw) };
+    if size <= 0 {
+        return Err(raise_exception(
+            py,
+            BuiltinExc::ValueError,
+            "buffer size must be strictly positive",
+        ));
+    }
+    let buffer = new_buffer(py, size)?;
+    unsafe {
+        let source = open_source(py, pointer, raw)?;
+        super::handle::bind_physical_stream(py, pointer, source, raw, size)?;
+        let handle = &mut *file_handle_ptr(pointer);
+        handle.read_buf = buffer;
+        handle.buffered_starts += 1;
+        guard(handle);
+        first_raw_tell(py, pointer, raw);
+    }
+    Ok(())
+}
+
+/// A seek that stays inside the read buffer. The raw stream does not move, and
+/// nothing asks it where it is.
+pub(super) fn seek_in_buffer(
+    handle: &mut MoltFileHandle,
+    offset: i64,
+    whence: libc::c_int,
+) -> Option<i64> {
+    let available = unread_bytes(handle) as i128;
+    let logical = i128::from(handle.buffered_raw_position) - available;
+    let delta = match whence {
+        0 => i128::from(offset) - logical,
+        1 => i128::from(offset),
+        _ => return None,
+    };
+    if available == 0 || delta < -(handle.read_pos as i128) || delta > available {
+        return None;
+    }
+    handle.read_pos = (handle.read_pos as i128 + delta) as usize;
+    Some((logical + delta).max(0) as i64)
+}
+
+/// `whence` as `_io._Buffered.seek` admits it, before it reads its stream.
+pub(super) fn require_whence(py: &PyToken<'_>, whence: i32) -> Result<(), u64> {
+    let supported = (0..=2).contains(&whence);
+    #[cfg(unix)]
+    let supported = supported || whence == libc::SEEK_HOLE || whence == libc::SEEK_DATA;
+    if supported {
+        return Ok(());
+    }
+    Err(raise_exception(
+        py,
+        BuiltinExc::ValueError,
+        &format!("whence value {whence} unsupported"),
+    ))
+}
+
+pub(super) fn off_t(py: &PyToken<'_>, bits: u64) -> Option<i64> {
+    use crate::builtins::numbers::{
+        index_bigint_from_obj, index_i64_integral_bits, not_an_integer,
+    };
+    if let Some(value) = index_i64_integral_bits(bits) {
         return Some(value);
     }
-    let message = format!(
-        "'{}' object cannot be interpreted as an integer",
-        crate::type_name(py, obj_from_bits(value))
-    );
-    let value = crate::builtins::numbers::index_bigint_from_obj(py, value, &message)?;
+    let value = index_bigint_from_obj(py, bits, not_an_integer(py, bits))?;
     match value.to_i64() {
         Some(value) => Some(value),
         None => {
             raise_exception::<u64>(
                 py,
                 BuiltinExc::ValueError,
-                "cannot fit 'int' into an offset-sized integer",
+                &format!(
+                    "cannot fit '{}' into an offset-sized integer",
+                    object_type_name(py, TypeNameForm::TpName200, bits)
+                ),
             );
             None
         }
@@ -662,6 +835,9 @@ pub(super) unsafe fn close(py: &PyToken<'_>, bits: u64, pointer: *mut u8) -> u64
             Err(error) => return error,
             Ok(false) => {}
         }
+        if unsafe { (*file_handle_ptr(pointer)).finalizing } {
+            unsafe { super::unclosed::warn(py, pointer, bits) };
+        }
     }
     let _scope = crate::builtins::exceptions::ExceptionStackScope::push(py);
     let result = io_call_noargs(py, bits, crate::NameId::Flush);
@@ -682,14 +858,10 @@ pub(super) unsafe fn close(py: &PyToken<'_>, bits: u64, pointer: *mut u8) -> u64
         }
     };
     let result = call(py, raw.bits(), crate::NameId::Close, None);
-    unsafe {
-        let handle = &mut *file_handle_ptr(pointer);
-        handle.read_buf = Vec::new();
-        handle.read_pos = 0;
-        handle.write_buf = Vec::new();
-        handle.write_start = 0;
-        handle.buffered_raw_position = None;
-        handle.closed = true;
+    // As in CPython, a raw `close` that detached this stream leaves it so.
+    let handle = unsafe { &mut *file_handle_ptr(pointer) };
+    if handle.lifecycle == StreamLifecycle::Open {
+        enter(handle, StreamLifecycle::Closed).release(py);
     }
     io_chain_close_error(py, flush_error);
     if exception_pending(py) {
@@ -727,9 +899,7 @@ pub(super) unsafe fn detach(py: &PyToken<'_>, bits: u64, pointer: *mut u8) -> u6
     if let Err(error) = file_handle_require_attached(py, handle) {
         return error;
     }
-    handle.attachment = crate::object::FileAttachment::Detached;
-    handle.buffered_raw_position = None;
-    std::mem::replace(&mut handle.buffer_bits, MoltObject::none().bits())
+    enter(handle, StreamLifecycle::Detached).into_stream(py)
 }
 
 pub(super) unsafe fn query(
@@ -744,7 +914,9 @@ pub(super) unsafe fn query(
         Err(error) => return error,
     };
     let implicit = raw.bits() == bits && unsafe { (*file_handle_ptr(pointer)).buffer_bits == 0 };
+    // A closed raw stream answers for itself.
     if [crate::NameId::Readable, crate::NameId::Writable].contains(&name)
+        && !unsafe { file_handle_is_closed(&*file_handle_ptr(pointer)) }
         && (implicit
             || !raw_callbacks(
                 py,
@@ -756,9 +928,6 @@ pub(super) unsafe fn query(
         let handle = unsafe { &*file_handle_ptr(obj_from_bits(raw.bits()).as_ptr().unwrap()) };
         if let Err(error) = file_handle_require_attached(py, handle) {
             return error;
-        }
-        if file_handle_is_closed(handle) {
-            return raise_exception(py, BuiltinExc::ValueError, "I/O operation on closed file");
         }
         return MoltObject::from_bool(if name == crate::NameId::Readable {
             handle.readable

@@ -4,6 +4,7 @@
 use super::*;
 use crate::api::refcount::OwnedPyObject;
 use crate::api::sequences::{PyTuple_Check, PyTuple_GetItem, PyTuple_Size};
+use molt_lang_obj_model::TypeNameForm;
 use molt_lang_obj_model::argument_diagnostics::{ArgumentDiagnostics, calculate_suggestion};
 
 fn name_text(name: &[u8]) -> String {
@@ -380,21 +381,6 @@ pub unsafe extern "C" fn _PyArg_UnpackKeywords(
     buf
 }
 
-/// The name of an argument's type as getargs.c prints it.
-pub(super) unsafe fn argument_type_name(argument: *mut PyObject) -> String {
-    let actual = if ptr::eq(argument, &raw mut crate::abi_types::Py_None) {
-        b"None".as_slice()
-    } else {
-        let actual = unsafe { crate::api::object::Py_TYPE(argument) };
-        if actual.is_null() || unsafe { (*actual).tp_name.is_null() } {
-            b"<unknown>".as_slice()
-        } else {
-            unsafe { CStr::from_ptr((*actual).tp_name) }.to_bytes()
-        }
-    };
-    crate::api::typeobj::native_name_bytes_with_precision(actual, 50)
-}
-
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _PyArg_BadArgument(
     fname: *const c_char,
@@ -413,7 +399,7 @@ pub unsafe extern "C" fn _PyArg_BadArgument(
         text(fname, 200),
         text(displayname, 200),
         text(expected, 50),
-        unsafe { argument_type_name(argument) },
+        unsafe { crate::api::typeobj::object_type_name(argument, TypeNameForm::BadArgument) },
     ));
 }
 
@@ -424,21 +410,17 @@ pub unsafe extern "C" fn _PyArg_CheckPositional(
     min: Py_ssize_t,
     max: Py_ssize_t,
 ) -> c_int {
-    let (bound, count) = if nargs < min {
-        ("at least ", min)
-    } else if nargs > max {
-        ("at most ", max)
-    } else {
+    if (min..=max).contains(&nargs) {
         return 1;
-    };
-    let bound = if min == max { "" } else { bound };
-    let plural = if count == 1 { "" } else { "s" };
-    type_error(&if name.is_null() {
-        format!("unpacked tuple should have {bound}{count} element{plural}, but has {nargs}")
-    } else {
-        let name = name_text(unsafe { CStr::from_ptr(name) }.to_bytes());
-        format!("{name} expected {bound}{count} argument{plural}, got {nargs}")
-    });
+    }
+    let name = (!name.is_null()).then(|| name_text(unsafe { CStr::from_ptr(name) }.to_bytes()));
+    let count = |value: Py_ssize_t| usize::try_from(value).unwrap_or(0);
+    type_error(
+        &ArgumentDiagnostics {
+            function: name.as_deref(),
+        }
+        .positional_range(count(min), count(max), count(nargs)),
+    );
     0
 }
 

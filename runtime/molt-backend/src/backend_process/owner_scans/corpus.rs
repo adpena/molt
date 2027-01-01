@@ -1107,8 +1107,7 @@ mod tests {
                 "providers": [], "machinery_roots": [], "machinery_implementation": [],
                 "native_source_packages": [], "native_support": [],
                 "assessments": assessments,
-                "canonical_imports": true, "diagnostic_authority": vec![0_u8; 32],
-                "normal_none_intrinsics": [0, 0, 0, 0]
+                "canonical_imports": true, "diagnostic_authority": vec![0_u8; 32]
             }
         }))
         .unwrap()

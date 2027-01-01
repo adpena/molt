@@ -13,8 +13,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 BASE_LAYOUT = (
     'schema_version = 1\n[payload]\nwords = ["msg", "layout_kind"]\n'
+    '[new_slot_stores]\nBase = "Args"\n'
     '[[layout]]\nkind = "Base"\nc_record = "PyBaseExceptionObject"\nroots = ["Base"]\nmembers = []\n'
-    '[[builtin]]\nname = "BaseException"\nbases = []\n'
+    '[[builtin]]\nname = "BaseException"\nbases = []\nnew_slot = "Base"\n'
 )
 
 
@@ -105,6 +106,7 @@ def test_schema_rejects_bad_rows(tmp_path: Path) -> None:
         "names base 'Missing' before its row": '[[builtin]]\nname = "X"\nbases = ["Missing"]\n',
         "duplicate variant 'BaseException'": '[[builtin]]\nname = "BaseException"\nvariant = "BaseException"\nbases = ["BaseException"]\n',
         "names unknown base 'Nope'": '[[module]]\nowner = "m"\nname = "E"\nvariant = "ME"\nbase = "Nope"\n',
+        "'E': a static type, and only one, states new_slot": '[[builtin]]\nname = "E"\nbases = ["BaseException"]\n',
         "binds in builtins but belongs to m": '[[builtin]]\nname = "E"\nbases = ["BaseException"]\nmodule = "m"\nbuiltin_binding = true\n',
     }
     path = tmp_path / "invalid.toml"

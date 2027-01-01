@@ -133,20 +133,21 @@ fn context() -> u64 {{ std::ptr::addr_of!(HEADER) as u64 }}
 fn assert_context(actual: u64) {{ assert_eq!(actual, context(), "wrong execution context"); }}
 
 #[unsafe(no_mangle)]
-pub extern "C" fn molt_register_compiled_sources(_paths: *const *const u8, count: u64) {{
-    let target = std::env::var("MOLT_EXECUTION_TARGET").unwrap_or_default();
-    log(&format!("molt_register_compiled_sources count={{count}} MOLT_EXECUTION_TARGET={{target}}"));
-}}
-#[unsafe(no_mangle)]
 pub extern "C" fn molt_set_app_callable_resolver(resolver: u64) -> u64 {{
-    log(&format!("molt_set_app_callable_resolver set={{}}", resolver != 0));
+    let target = std::env::var("MOLT_EXECUTION_TARGET").unwrap_or_default();
+    log(&format!(
+        "molt_set_app_callable_resolver set={{}} MOLT_EXECUTION_TARGET={{target}}",
+        resolver != 0
+    ));
     0
 }}
 #[unsafe(no_mangle)]
-pub extern "C" fn molt_module_registry_install(blob: *const u8, ready: *mut u64) -> u64 {{
+pub extern "C" fn molt_module_registry_install(blob: *const u8, ready: *mut u64, sources: *const u8) -> u64 {{
     log(&format!(
-        "molt_module_registry_install set={{}}",
-        !blob.is_null() && ready == &raw mut MODULE_READY
+        "molt_module_registry_install set={{}} sources={{:?}}",
+        !blob.is_null() && ready == &raw mut MODULE_READY,
+        // SAFETY: the image of this test names four bytes.
+        unsafe {{ std::slice::from_raw_parts(sources, 4) }}
     ));
     0
 }}
@@ -460,7 +461,7 @@ fn write_image(path: &Path, runtime_image: &Path, program: &[u8], diagnostics: D
         "launch": {
             "environment": {"MOLT_EXECUTION_TARGET": "native"},
             "runtime_module_roots": [],
-            "compiled_source_paths": ["/src/app.py"],
+            "source_digests": "00a1ff7e",
         },
     })
     .to_string();
@@ -619,16 +620,12 @@ fn the_runner_starts_a_program_in_the_aot_stub_order() {
     };
     // The launch environment is installed before the first runtime call.
     assert_eq!(
-        line("molt_register_compiled_sources"),
-        "molt_register_compiled_sources count=1 MOLT_EXECUTION_TARGET=native"
-    );
-    assert_eq!(
         line("molt_set_app_callable_resolver"),
-        "molt_set_app_callable_resolver set=true"
+        "molt_set_app_callable_resolver set=true MOLT_EXECUTION_TARGET=native"
     );
     assert_eq!(
         line("molt_module_registry_install"),
-        "molt_module_registry_install set=true"
+        "molt_module_registry_install set=true sources=[0, 161, 255, 126]"
     );
     // The receipt exists before the runtime starts, and the runtime reaches
     // the program's isolate initializer through the runner's export. The

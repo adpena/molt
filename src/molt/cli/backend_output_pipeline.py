@@ -54,7 +54,7 @@ def _emit_backend_pipeline_outputs(
     output_layout: _BuildOutputLayout,
     backend_output_destination: Path | None,
     validate_inputs: Callable[[], None],
-    compiled_source_paths: tuple[str, ...],
+    source_digests: bytes,
     prepared_backend_setup: _PreparedBackendSetup,
     prepared_backend_runtime_context: _PreparedBackendRuntimeContext,
     prepared_backend_compile: _PreparedBackendCompile,
@@ -254,6 +254,7 @@ def _emit_backend_pipeline_outputs(
                 split_runtime=output_layout.split_runtime,
                 native_artifact_plan=native_artifact_plan,
                 artifacts_root=artifacts_root,
+                source_digests=source_digests,
                 stage_timings_ms=pipeline_stage_ms,
                 phase_starts=prepared_build_preamble.phase_starts,
                 wasm_facts_scanner=wasm_facts_scanner,
@@ -499,7 +500,7 @@ def _emit_backend_pipeline_outputs(
     if not capture_link_inputs and _link_pipeline._links_shared_runtime_image(
         profile=profile,
         target=native_target,
-        external_native_artifacts=bool(native_artifact_plan.artifacts),
+        external_native_artifacts=native_artifact_plan.links_native_code,
         bolt_requested=bolt_requested,
     ):
         try:
@@ -537,7 +538,7 @@ def _emit_backend_pipeline_outputs(
             stdlib_object_manifest=prepared_backend_setup.cache_setup.stdlib_object_manifest,
             stdlib_modules=prepared_backend_setup.cache_setup.stdlib_modules,
             native_artifact_plan=native_artifact_plan,
-            compiled_source_paths=compiled_source_paths,
+            source_digests=source_digests,
             bolt_requested=bolt_requested,
             capture_link_inputs=capture_link_inputs,
             emission_origin=prepared_backend_compile.backend_emission_origin,

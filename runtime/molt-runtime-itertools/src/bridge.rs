@@ -164,12 +164,7 @@ unsafe extern "C" {
         out: *mut u64,
     ) -> i32;
     #[link_name = molt_runtime_core::attached_symbol!("molt_index_i64_from_obj") ]
-    fn molt_index_i64_from_obj(
-        __molt_context: u64,
-        obj_bits: u64,
-        err_ptr: *const u8,
-        err_len: usize,
-    ) -> i64;
+    fn molt_index_i64_from_obj(__molt_context: u64, obj_bits: u64) -> i64;
     #[link_name = molt_runtime_core::attached_symbol!("molt_intern_static_name") ]
     fn molt_intern_static_name(__molt_context: u64, key_ptr: *const u8, key_len: usize) -> u64;
     #[link_name = molt_runtime_core::attached_symbol!("molt_result_cache_initial") ]
@@ -345,8 +340,8 @@ pub fn raise_not_iterable<T: ExceptionSentinel>(_py: &PyToken, bits: u64) -> T {
 // Numeric helpers
 // ---------------------------------------------------------------------------
 
-pub fn index_i64_from_obj(_py: &PyToken, obj_bits: u64, err: &str) -> i64 {
-    unsafe { molt_index_i64_from_obj(_py.attached_context(), obj_bits, err.as_ptr(), err.len()) }
+pub fn index_i64_from_obj(_py: &PyToken, obj_bits: u64) -> i64 {
+    unsafe { molt_index_i64_from_obj(_py.attached_context(), obj_bits) }
 }
 
 // ---------------------------------------------------------------------------

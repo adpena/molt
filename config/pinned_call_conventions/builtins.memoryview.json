@@ -1,0 +1,39 @@
+{
+ "schema": "molt.pinned-call-conventions.v1",
+ "module": "builtins.memoryview",
+ "releases": {
+  "3.12": {
+   "revision": "2c2462afc5d978d31f3d073001fc202d269917ff",
+   "blobs": {"Objects/clinic/memoryobject.c.h": "25a22341185903a5a208ac4e2e2b2c97a5cfb5f3", "Objects/memoryobject.c": "9a5f9c665b2a9f54f8a2e34a0ca22e41bb4581fe"},
+   "functions": {
+    "__enter__": [{"convention": "no_arguments"}],
+    "__exit__": [{"convention": "own_text"}],
+    "_from_flags": [{"convention": "keywords", "minimum": 2, "maximum": 2, "keywords": ["object", "flags"]}],
+    "cast": [{"convention": "keywords", "minimum": 1, "maximum": 2, "keywords": ["format", "shape"]}],
+    "hex": [{"convention": "keywords", "minimum": 0, "maximum": 2, "keywords": ["sep", "bytes_per_sep"]}],
+    "release": [{"convention": "no_arguments"}],
+    "tobytes": [{"convention": "keywords", "minimum": 0, "maximum": 1, "keywords": ["order"]}],
+    "tolist": [{"convention": "no_arguments"}],
+    "toreadonly": [{"convention": "no_arguments"}]
+   }
+  },
+  "3.15": {
+   "revision": "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
+   "blobs": {"Objects/clinic/memoryobject.c.h": "a0cf3243edc08a0f3ea524b58a21dce57bb21b75", "Objects/memoryobject.c": "a05d3c3b7a7f4695417d071e25f62d3cb410cdea"},
+   "functions": {
+    "__class_getitem__": [{"convention": "one_object"}],
+    "__enter__": [{"convention": "no_arguments"}],
+    "__exit__": [{"convention": "own_text"}],
+    "_from_flags": [{"convention": "keywords", "minimum": 2, "maximum": 2, "keywords": ["object", "flags"]}],
+    "cast": [{"convention": "keywords", "minimum": 1, "maximum": 2, "keywords": ["format", "shape"]}],
+    "count": [{"convention": "one_object"}],
+    "hex": [{"convention": "keywords", "minimum": 0, "maximum": 2, "keywords": ["sep", "bytes_per_sep"]}],
+    "index": [{"convention": "positional", "minimum": 1, "maximum": 3}],
+    "release": [{"convention": "no_arguments"}],
+    "tobytes": [{"convention": "keywords", "minimum": 0, "maximum": 1, "keywords": ["order"]}],
+    "tolist": [{"convention": "no_arguments"}],
+    "toreadonly": [{"convention": "no_arguments"}]
+   }
+  }
+ }
+}

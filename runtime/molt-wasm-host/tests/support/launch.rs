@@ -11,7 +11,7 @@
 pub fn deny_launch_environment() -> serde_json::Value {
     serde_json::json!({
         "MOLT_CAPABILITIES": "",
-        "MOLT_CAPABILITY_POLICY_DIGEST": "sha256:5d7b4da4ee77e8ef8e0e375c392807e69a4ca4d8c3b5553e4cd46801fee0d9de",
+        "MOLT_CAPABILITY_POLICY_DIGEST": "sha256:07e732c787aa9902f585b382761152f96003491df88eeabd4717cca62e4cec29",
         "MOLT_CAPABILITY_TIER": "none",
     })
 }

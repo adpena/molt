@@ -7,7 +7,10 @@ ladder; those tests fabricate its output, without invoking a compiler or nm.
 
 from __future__ import annotations
 
-from molt._wasm_abi_generated import compiled_execution_symbol
+from molt._wasm_abi_generated import (
+    GENERATED_OBJECT_ABI_SYMBOL_PREFIX,
+    compiled_execution_symbol,
+)
 
 import hashlib
 import json
@@ -42,10 +45,35 @@ from tests.cli.native_link_test_support import (
 )
 from tests.llvm_sdk_test_support import verified_llvm_tools
 from tests.native_artifact_fixtures import native_relocatable_object
+from tests.wasm_object_fixtures import wasm_exporting_i64_unary_symbols
 from molt.native_symbol_table import NativeSymbolRow
 
 
 _COMMANDS = CommandExecutor.for_file(__file__, stem="MOLT_PYTEST")
+
+
+def test_generated_object_abi_mismatch_names_both_sides(tmp_path: Path) -> None:
+    prefix = GENERATED_OBJECT_ABI_SYMBOL_PREFIX
+    # Only the prefix is shared with molt-codegen-abi, not the rest of the name.
+    provided, needed = f"{prefix}1_gil", f"{prefix}Other"
+    runtime = tmp_path / "runtime.o"
+    runtime.write_bytes(
+        wasm_exporting_i64_unary_symbols(
+            ("runtime_entry",), defined_data_symbols=(provided,)
+        )
+    )
+
+    def mismatch(symbol: str) -> str | None:
+        return native_symbol_inspection.generated_object_abi_mismatch(
+            f"wasm-ld: error: app.o: undefined symbol: {symbol}",
+            runtime,
+            target_triple="wasm32-wasip1",
+        )
+
+    message = mismatch(needed)
+    assert message is not None and needed in message and provided in message
+    assert mismatch(provided) is None
+    assert mismatch("molt_missing") is None
 
 
 @pytest.mark.parametrize("violation", ["old_digest", "other_path", "closed"])

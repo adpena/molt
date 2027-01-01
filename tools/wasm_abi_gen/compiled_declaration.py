@@ -17,6 +17,9 @@ class Field:
     name: str
     kind: FieldKind
     bits: tuple[tuple[str, int], ...] = ()
+    # Flags of code that only the Rust front end compiles. The Python writer
+    # leaves them clear.
+    rust_front: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -58,7 +61,11 @@ def declaration_schema(data: dict) -> DeclarationSchema:
         if not isinstance(row, dict) or not isinstance(row.get("kind"), str):
             raise ValueError("invalid compiled declaration field")
         kind = row["kind"]
-        expected = {"name", "kind", "bits"} if kind == "flags" else {"name", "kind"}
+        expected = (
+            {"name", "kind", "bits", "rust_front"}
+            if kind == "flags"
+            else {"name", "kind"}
+        )
         if (
             row.keys() != expected
             or not isinstance(row["name"], str)
@@ -85,11 +92,20 @@ def declaration_schema(data: dict) -> DeclarationSchema:
             or len(set(flags.values())) != len(flags)
         ):
             raise ValueError("invalid compiled declaration flag bits")
+        rust_front = row.get("rust_front", [])
+        if (
+            not isinstance(rust_front, list)
+            or len(set(rust_front)) != len(rust_front)
+            or not flags.keys() >= set(rust_front)
+        ):
+            raise ValueError("invalid compiled declaration front end flags")
         new_names = {row["name"], *flags}
         if len(new_names) != len(flags) + 1 or names & new_names:
             raise ValueError("duplicate compiled declaration field")
         names.update(new_names)
-        fields.append(Field(row["name"], kind, tuple(flags.items())))
+        fields.append(
+            Field(row["name"], kind, tuple(flags.items()), frozenset(rust_front))
+        )
     execution = []
     for row in kinds:
         if (
@@ -127,10 +143,9 @@ def render_python(schema: DeclarationSchema) -> str:
     writes: list[str] = []
     for field in schema.fields:
         if field.kind == "flags":
-            parameters.extend(f"{name}: bool" for name, _ in field.bits)
-            words.append(
-                " | ".join(f"(int({name}) << {bit})" for name, bit in field.bits)
-            )
+            bits = [row for row in field.bits if row[0] not in field.rust_front]
+            parameters.extend(f"{name}: bool" for name, _ in bits)
+            words.append(" | ".join(f"(int({name}) << {bit})" for name, bit in bits))
             continue
         parameters.append(f"{field.name}: {_PY_TYPES[field.kind]}")
         match field.kind:
@@ -204,7 +219,11 @@ def render_rust(schema: DeclarationSchema) -> str:
         if field.kind == "flags":
             mask = sum(1 << bit for _, bit in field.bits)
             reads.append(f"        let {field.name} = reader.byte()?;\n")
-            reads.append(f"        if {field.name} & !{mask} != 0 {{ return None; }}\n")
+            # A full byte has no unknown flag to refuse.
+            if mask != 0xFF:
+                reads.append(
+                    f"        if {field.name} & !{mask} != 0 {{ return None; }}\n"
+                )
             for name, bit in field.bits:
                 fields.append((name, "bool"))
                 reads.append(f"        let {name} = {field.name} & {1 << bit} != 0;\n")

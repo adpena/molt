@@ -1,0 +1,46 @@
+{
+ "schema": "molt.pinned-call-conventions.v1",
+ "module": "builtins.int",
+ "releases": {
+  "3.12": {
+   "revision": "2c2462afc5d978d31f3d073001fc202d269917ff",
+   "blobs": {"Objects/clinic/longobject.c.h": "c26ceafbc2be0dfa3bbb8258305da948be824356", "Objects/longobject.c": "c366034fe4bf90d7f2680647f38b47703a2080f3"},
+   "functions": {
+    "__ceil__": [{"convention": "no_arguments"}],
+    "__floor__": [{"convention": "no_arguments"}],
+    "__format__": [{"convention": "one_object"}],
+    "__getnewargs__": [{"convention": "no_arguments"}],
+    "__round__": [{"convention": "positional", "minimum": 0, "maximum": 1}],
+    "__sizeof__": [{"convention": "no_arguments"}],
+    "__trunc__": [{"convention": "no_arguments"}],
+    "as_integer_ratio": [{"convention": "no_arguments"}],
+    "bit_count": [{"convention": "no_arguments"}],
+    "bit_length": [{"convention": "no_arguments"}],
+    "conjugate": [{"convention": "no_arguments"}],
+    "from_bytes": [{"convention": "keywords", "minimum": 1, "maximum": 2, "keywords": ["bytes", "byteorder", "signed"]}],
+    "is_integer": [{"convention": "no_arguments"}],
+    "to_bytes": [{"convention": "keywords", "minimum": 0, "maximum": 2, "keywords": ["length", "byteorder", "signed"]}]
+   }
+  },
+  "3.15": {
+   "revision": "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
+   "blobs": {"Objects/clinic/longobject.c.h": "52ecaffa1f4cf35e830479223013603793c1c01c", "Objects/longobject.c": "34e09e10884ab06970c77d831118093222c30678"},
+   "functions": {
+    "__ceil__": [{"convention": "no_arguments"}],
+    "__floor__": [{"convention": "no_arguments"}],
+    "__format__": [{"convention": "one_object"}],
+    "__getnewargs__": [{"convention": "no_arguments"}],
+    "__round__": [{"convention": "positional", "minimum": 0, "maximum": 1}],
+    "__sizeof__": [{"convention": "no_arguments"}],
+    "__trunc__": [{"convention": "no_arguments"}],
+    "as_integer_ratio": [{"convention": "no_arguments"}],
+    "bit_count": [{"convention": "no_arguments"}],
+    "bit_length": [{"convention": "no_arguments"}],
+    "conjugate": [{"convention": "no_arguments"}],
+    "from_bytes": [{"convention": "keywords", "minimum": 1, "maximum": 2, "keywords": ["bytes", "byteorder", "signed"]}],
+    "is_integer": [{"convention": "no_arguments"}],
+    "to_bytes": [{"convention": "keywords", "minimum": 0, "maximum": 2, "keywords": ["length", "byteorder", "signed"]}]
+   }
+  }
+ }
+}

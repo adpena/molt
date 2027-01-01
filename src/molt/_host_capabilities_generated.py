@@ -120,10 +120,6 @@ class OperationId(StrEnum):
     NET_WEBSOCKET_CONNECT = "net.websocket_connect"
     PROCESS_EXEC = "process.exec"
     PROCESS_ASYNCIO = "process.asyncio"
-    SHUTIL_MAKE_ARCHIVE = "shutil.make_archive"
-    SHUTIL_MAKE_ARCHIVE_EXTERNAL = "shutil.make_archive.external"
-    SHUTIL_UNPACK_ARCHIVE = "shutil.unpack_archive"
-    SHUTIL_UNPACK_ARCHIVE_EXTERNAL = "shutil.unpack_archive.external"
     FCNTL_FCNTL = "fcntl.fcntl"
     SIGNAL_SIGNAL = "signal.signal"
     SIGNAL_GETSIGNAL = "signal.getsignal"
@@ -200,54 +196,7 @@ class OperationId(StrEnum):
     IMPORTLIB_METADATA_PAYLOAD = "importlib.metadata.payload"
     IMPORTLIB_METADATA_RECORD_PAYLOAD = "importlib.metadata.record_payload"
     IMPORTLIB_READ_FILE = "importlib.read_file"
-    IMPORTLIB_RESOURCES_CONTENTS_FROM_PACKAGE = (
-        "importlib.resources.contents_from_package"
-    )
-    IMPORTLIB_RESOURCES_CONTENTS_FROM_PACKAGE_PARTS = (
-        "importlib.resources.contents_from_package_parts"
-    )
-    IMPORTLIB_RESOURCES_FILES_PAYLOAD = "importlib.resources.files_payload"
-    IMPORTLIB_RESOURCES_IS_RESOURCE_FROM_PACKAGE = (
-        "importlib.resources.is_resource_from_package"
-    )
-    IMPORTLIB_RESOURCES_IS_RESOURCE_FROM_PACKAGE_PARTS = (
-        "importlib.resources.is_resource_from_package_parts"
-    )
-    IMPORTLIB_RESOURCES_OPEN_RESOURCE_BYTES_FROM_PACKAGE = (
-        "importlib.resources.open_resource_bytes_from_package"
-    )
-    IMPORTLIB_RESOURCES_OPEN_RESOURCE_BYTES_FROM_PACKAGE_PARTS = (
-        "importlib.resources.open_resource_bytes_from_package_parts"
-    )
-    IMPORTLIB_RESOURCES_PACKAGE_INFO = "importlib.resources.package_info"
-    IMPORTLIB_RESOURCES_PATH_PAYLOAD = "importlib.resources.path_payload"
-    IMPORTLIB_RESOURCES_READ_TEXT_FROM_PACKAGE = (
-        "importlib.resources.read_text_from_package"
-    )
-    IMPORTLIB_RESOURCES_READ_TEXT_FROM_PACKAGE_PARTS = (
-        "importlib.resources.read_text_from_package_parts"
-    )
-    IMPORTLIB_RESOURCES_READER_CONTENTS_FROM_ROOTS = (
-        "importlib.resources.reader.contents_from_roots"
-    )
-    IMPORTLIB_RESOURCES_READER_IS_RESOURCE_FROM_ROOTS = (
-        "importlib.resources.reader.is_resource_from_roots"
-    )
-    IMPORTLIB_RESOURCES_READER_OPEN_RESOURCE_BYTES_FROM_ROOTS = (
-        "importlib.resources.reader.open_resource_bytes_from_roots"
-    )
-    IMPORTLIB_RESOURCES_READER_RESOURCE_PATH_FROM_ROOTS = (
-        "importlib.resources.reader.resource_path_from_roots"
-    )
-    IMPORTLIB_RESOURCES_RESOURCE_PATH_FROM_PACKAGE = (
-        "importlib.resources.resource_path_from_package"
-    )
-    IMPORTLIB_RESOURCES_RESOURCE_PATH_FROM_PACKAGE_PARTS = (
-        "importlib.resources.resource_path_from_package_parts"
-    )
     IMPORTLIB_SPEC_EXTENSION = "importlib.spec.extension"
-    IMPORTLIB_ZIP_ARCHIVE_PATH = "importlib.zip.archive_path"
-    IMPORTLIB_ZIP_READ_ENTRY = "importlib.zip.read_entry"
     IMPORTLIB_ZIP_SOURCE_EXEC_PAYLOAD = "importlib.zip.source_exec_payload"
     OS_LINK_AT = "os.link_at"
     OS_LSTAT_AT = "os.lstat_at"
@@ -370,24 +319,6 @@ OPERATION_CAPABILITIES: Final[Mapping[OperationId, tuple[CapabilityId, ...]]] = 
             OperationId.NET_WEBSOCKET_CONNECT: (CapabilityId.WEBSOCKET_CONNECT,),
             OperationId.PROCESS_EXEC: (CapabilityId.PROCESS_EXEC,),
             OperationId.PROCESS_ASYNCIO: (CapabilityId.PROCESS_ASYNCIO,),
-            OperationId.SHUTIL_MAKE_ARCHIVE: (
-                CapabilityId.FS_READ,
-                CapabilityId.FS_WRITE,
-            ),
-            OperationId.SHUTIL_MAKE_ARCHIVE_EXTERNAL: (
-                CapabilityId.FS_READ,
-                CapabilityId.FS_WRITE,
-                CapabilityId.PROCESS_EXEC,
-            ),
-            OperationId.SHUTIL_UNPACK_ARCHIVE: (
-                CapabilityId.FS_READ,
-                CapabilityId.FS_WRITE,
-            ),
-            OperationId.SHUTIL_UNPACK_ARCHIVE_EXTERNAL: (
-                CapabilityId.FS_READ,
-                CapabilityId.FS_WRITE,
-                CapabilityId.PROCESS_EXEC,
-            ),
             OperationId.FCNTL_FCNTL: (CapabilityId.FCNTL_FCNTL,),
             OperationId.SIGNAL_SIGNAL: (CapabilityId.SIGNAL_SIGNAL,),
             OperationId.SIGNAL_GETSIGNAL: (CapabilityId.SIGNAL_SIGNAL,),
@@ -481,54 +412,7 @@ OPERATION_CAPABILITIES: Final[Mapping[OperationId, tuple[CapabilityId, ...]]] = 
             OperationId.IMPORTLIB_METADATA_PAYLOAD: (CapabilityId.FS_READ,),
             OperationId.IMPORTLIB_METADATA_RECORD_PAYLOAD: (CapabilityId.FS_READ,),
             OperationId.IMPORTLIB_READ_FILE: (CapabilityId.FS_READ,),
-            OperationId.IMPORTLIB_RESOURCES_CONTENTS_FROM_PACKAGE: (
-                CapabilityId.FS_READ,
-            ),
-            OperationId.IMPORTLIB_RESOURCES_CONTENTS_FROM_PACKAGE_PARTS: (
-                CapabilityId.FS_READ,
-            ),
-            OperationId.IMPORTLIB_RESOURCES_FILES_PAYLOAD: (CapabilityId.FS_READ,),
-            OperationId.IMPORTLIB_RESOURCES_IS_RESOURCE_FROM_PACKAGE: (
-                CapabilityId.FS_READ,
-            ),
-            OperationId.IMPORTLIB_RESOURCES_IS_RESOURCE_FROM_PACKAGE_PARTS: (
-                CapabilityId.FS_READ,
-            ),
-            OperationId.IMPORTLIB_RESOURCES_OPEN_RESOURCE_BYTES_FROM_PACKAGE: (
-                CapabilityId.FS_READ,
-            ),
-            OperationId.IMPORTLIB_RESOURCES_OPEN_RESOURCE_BYTES_FROM_PACKAGE_PARTS: (
-                CapabilityId.FS_READ,
-            ),
-            OperationId.IMPORTLIB_RESOURCES_PACKAGE_INFO: (CapabilityId.FS_READ,),
-            OperationId.IMPORTLIB_RESOURCES_PATH_PAYLOAD: (CapabilityId.FS_READ,),
-            OperationId.IMPORTLIB_RESOURCES_READ_TEXT_FROM_PACKAGE: (
-                CapabilityId.FS_READ,
-            ),
-            OperationId.IMPORTLIB_RESOURCES_READ_TEXT_FROM_PACKAGE_PARTS: (
-                CapabilityId.FS_READ,
-            ),
-            OperationId.IMPORTLIB_RESOURCES_READER_CONTENTS_FROM_ROOTS: (
-                CapabilityId.FS_READ,
-            ),
-            OperationId.IMPORTLIB_RESOURCES_READER_IS_RESOURCE_FROM_ROOTS: (
-                CapabilityId.FS_READ,
-            ),
-            OperationId.IMPORTLIB_RESOURCES_READER_OPEN_RESOURCE_BYTES_FROM_ROOTS: (
-                CapabilityId.FS_READ,
-            ),
-            OperationId.IMPORTLIB_RESOURCES_READER_RESOURCE_PATH_FROM_ROOTS: (
-                CapabilityId.FS_READ,
-            ),
-            OperationId.IMPORTLIB_RESOURCES_RESOURCE_PATH_FROM_PACKAGE: (
-                CapabilityId.FS_READ,
-            ),
-            OperationId.IMPORTLIB_RESOURCES_RESOURCE_PATH_FROM_PACKAGE_PARTS: (
-                CapabilityId.FS_READ,
-            ),
             OperationId.IMPORTLIB_SPEC_EXTENSION: (CapabilityId.FS_READ,),
-            OperationId.IMPORTLIB_ZIP_ARCHIVE_PATH: (CapabilityId.FS_READ,),
-            OperationId.IMPORTLIB_ZIP_READ_ENTRY: (CapabilityId.FS_READ,),
             OperationId.IMPORTLIB_ZIP_SOURCE_EXEC_PAYLOAD: (CapabilityId.FS_READ,),
             OperationId.OS_LINK_AT: (CapabilityId.FS_WRITE,),
             OperationId.OS_LSTAT_AT: (CapabilityId.FS_READ,),

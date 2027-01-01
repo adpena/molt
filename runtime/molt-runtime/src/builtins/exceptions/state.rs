@@ -4,7 +4,7 @@ use crate::{PyToken, runtime_state};
 use std::cell::{BorrowMutError, Cell, Ref, RefCell, RefMut};
 use std::mem::ManuallyDrop;
 use std::ops::{Deref, DerefMut};
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub(super) fn debug_oom() -> bool {
     runtime_flags::enabled(RuntimeFlag::MOLT_DEBUG_OOM)
@@ -177,6 +177,8 @@ const EXCEPTIONS_OBJECT_SLOT_COUNT: usize = 1;
 pub(crate) struct ExceptionsRuntimeState {
     pub(super) memory_error: super::memory_error::MemoryErrorReserve,
     pub(super) unraisable_hook_args_class: AtomicU64,
+    /// This process has said that a program file is not the one of the build.
+    source_notice: AtomicBool,
 }
 
 impl ExceptionsRuntimeState {
@@ -184,7 +186,19 @@ impl ExceptionsRuntimeState {
         Self {
             memory_error: super::memory_error::MemoryErrorReserve::new(),
             unraisable_hook_args_class: AtomicU64::new(0),
+            source_notice: AtomicBool::new(false),
         }
+    }
+
+    /// Whether the caller is the one print of the process that gives the notice.
+    pub(crate) fn claim_source_notice(&self) -> bool {
+        !self.source_notice.swap(true, Ordering::AcqRel)
+    }
+
+    /// The stream refused the text of the caller that holds the claim: a later
+    /// print gives the notice.
+    pub(crate) fn release_source_notice(&self) {
+        self.source_notice.store(false, Ordering::Release);
     }
 
     pub(super) fn object_slots(&self) -> [&AtomicU64; EXCEPTIONS_OBJECT_SLOT_COUNT] {

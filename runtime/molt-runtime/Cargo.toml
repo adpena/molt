@@ -211,6 +211,10 @@ molt_gpu_cuda = ["molt-gpu-runtime?/cuda-backend"]
 molt_gpu_hip = ["molt-gpu-runtime?/hip-backend"]
 molt_gpu_primitives = ["dep:molt-gpu", "dep:molt-gpu-runtime"]
 
+[build-dependencies]
+# The build script names the link witness from the computed ABI fingerprint.
+molt-codegen-abi = { path = "../molt-codegen-abi" }
+
 [dependencies]
 molt-scalar = { path = "../molt-scalar" }
 molt-runtime-capi = { path = "../molt-runtime-capi" }

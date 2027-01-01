@@ -35,6 +35,7 @@ fn cache() -> NativeObjectCache {
     ));
     NativeObjectCache {
         object_root: cache_root.join("objects"),
+        refused_root: cache_root.clone(),
         product: None,
         ..admitted_cache(&cache_root.join("stdlib.a"))
     }
@@ -207,6 +208,7 @@ fn complete_job_key_tracks_every_context_family_and_compilation_input() {
         let other = NativeObjectCache {
             object_root: cache.object_root.clone(),
             cache_root: cache.cache_root.clone(),
+            refused_root: cache.refused_root.clone(),
             authority: ObjectAuthority::from_manifest(&changed_authority).unwrap(),
             executable: cache.executable.clone(),
             stamp: cache.stamp,
@@ -566,4 +568,32 @@ fn constituent_origin_substitution_and_unbounded_extent_are_refused() {
     std::fs::write(cache.path(&key), mutated).unwrap();
     assert!(cache.admit(&key).is_err());
     std::fs::remove_dir_all(cache.cache_root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_private_archive_root_keeps_neither_objects_nor_refused_emissions() {
+    let host = std::env::temp_dir().join(format!(
+        "molt-outliving-roots-{}-{}",
+        std::process::id(),
+        NONCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(host.join("run")).unwrap();
+    let host = std::fs::canonicalize(&host).unwrap();
+    std::os::unix::fs::symlink(host.join("run"), host.join("link")).unwrap();
+    let cache = Some(host.join("cache").into_os_string());
+    let private = host.join("run/projections/build");
+    for workspace in ["run", "link"] {
+        let workspace = Some(host.join(workspace).into_os_string());
+        assert_eq!(
+            outliving_roots(&private, workspace.clone(), cache.clone()).unwrap(),
+            (host.join("cache"), host.join("run"))
+        );
+        let shared = host.join("cache");
+        assert_eq!(
+            outliving_roots(&shared, workspace, cache.clone()).unwrap(),
+            (shared.clone(), shared)
+        );
+    }
+    std::fs::remove_dir_all(host).unwrap();
 }

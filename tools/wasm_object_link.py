@@ -16,7 +16,8 @@ from __future__ import annotations
 import subprocess
 import sys
 import time
-from collections.abc import Mapping, MutableMapping, Sequence
+from collections.abc import Callable, Mapping, MutableMapping, Sequence
+from functools import partial
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -27,6 +28,7 @@ from molt.cli.app_export_contract import (
     load_app_export_contract,
 )
 from molt._wasm_abi_generated import compiled_execution_symbol
+from molt.cli.native_symbol_inspection import generated_object_abi_mismatch
 from molt.cli.source_extension_link_requirements import (
     SourceExtensionLinkRequirements,
     render_source_extension_link_arguments,
@@ -162,7 +164,7 @@ def _publish_app_exports(
     app_export_contract: Path,
     *,
     strip_debug: bool = False,
-    side_module: bool = False,
+    validate_imports: Callable[[Sequence[WasmImport]], None] | None = None,
 ) -> bool:
     try:
         public_by_symbol = {
@@ -177,7 +179,7 @@ def _publish_app_exports(
             final_artifact=strip_debug,
             preserve_debug=not strip_debug,
             require_function_exports=True,
-            validate_imports=_validate_side_module_imports if side_module else None,
+            validate_imports=validate_imports,
             # The caller durably commits the complete deployment generation.
             durability=PublicationDurability.RECONSTRUCTIBLE,
         )
@@ -231,6 +233,7 @@ def standard_object_link_command(
     *,
     wasm_ld: str,
     app_object: Path,
+    source_digests: Path,
     stdlib_archive: Path | None,
     runtime: Path,
     allowlist: Path,
@@ -256,6 +259,7 @@ def standard_object_link_command(
         "-o",
         str(output),
         str(app_object),
+        str(source_digests),
         # Every stdlib member belongs to the program: the module registry
         # reaches each member's initializer.
         *(
@@ -272,6 +276,7 @@ def link_standard_object(
     *,
     wasm_ld: str,
     app_object: Path,
+    source_digests: Path,
     stdlib_archive: Path | None,
     runtime: Path,
     allowlist: Path,
@@ -295,6 +300,7 @@ def link_standard_object(
     command = standard_object_link_command(
         wasm_ld=wasm_ld,
         app_object=app_object,
+        source_digests=source_digests,
         stdlib_archive=stdlib_archive,
         runtime=runtime,
         allowlist=allowlist,
@@ -314,6 +320,11 @@ def link_standard_object(
     phase_timings_ms["wasm_link_wasm_ld"] = (time.perf_counter() - started) * 1000.0
     if result.returncode != 0:
         sys.stderr.write(result.stderr)
+        mismatch = generated_object_abi_mismatch(
+            result.stderr, runtime, target_triple=native_link_requirements.target_triple
+        )
+        if mismatch is not None:
+            print(mismatch, file=sys.stderr)
         print("wasm-ld failed to link the standard object", file=sys.stderr)
         staged.unlink(missing_ok=True)
         return 1
@@ -385,6 +396,7 @@ def side_module_link_command(
     *,
     wasm_ld: str,
     app_object: Path,
+    source_digests: Path,
     stdlib_archive: Path | None,
     sdk_archives: Sequence[Path],
     output: Path,
@@ -411,6 +423,7 @@ def side_module_link_command(
         "-o",
         str(output),
         str(app_object),
+        str(source_digests),
         *(
             ("--whole-archive", str(stdlib_archive), "--no-whole-archive")
             if stdlib_archive is not None
@@ -425,7 +438,9 @@ def side_module_link_command(
     )
 
 
-def _validate_side_module_imports(imports: Sequence[WasmImport]) -> None:
+def _validate_side_module_imports(
+    imports: Sequence[WasmImport], *, runtime: Path
+) -> None:
     unexpected = sorted(
         f"{entry.module}.{entry.name}"
         for entry in imports
@@ -438,13 +453,25 @@ def _validate_side_module_imports(imports: Sequence[WasmImport]) -> None:
         raise ValueError(
             "side module imports outside the runtime contract: " + ", ".join(unexpected)
         )
+    # The side link leaves an unknown data symbol to the host's load, which
+    # reads the runtime module's exports. Compare the ABI witness with them here.
+    mismatch = generated_object_abi_mismatch(
+        "\n".join(entry.name for entry in imports if entry.module == "GOT.mem"),
+        runtime,
+        target_triple=None,
+        provided=_collect_wasm_export_names(runtime),
+    )
+    if mismatch is not None:
+        raise ValueError(mismatch)
 
 
 def link_side_module(
     *,
     wasm_ld: str,
     app_object: Path,
+    source_digests: Path,
     stdlib_archive: Path | None,
+    runtime: Path,
     app: Path,
     app_export_contract: Path,
     native_link_requirements: SourceExtensionLinkRequirements,
@@ -464,6 +491,7 @@ def link_side_module(
     command = side_module_link_command(
         wasm_ld=wasm_ld,
         app_object=app_object,
+        source_digests=source_digests,
         stdlib_archive=stdlib_archive,
         sdk_archives=sdk_archives,
         output=staged,
@@ -486,7 +514,10 @@ def link_side_module(
         staged.unlink(missing_ok=True)
         return 1
     if not _publish_app_exports(
-        staged, app_export_contract, strip_debug=not preserve_debug, side_module=True
+        staged,
+        app_export_contract,
+        strip_debug=not preserve_debug,
+        validate_imports=partial(_validate_side_module_imports, runtime=runtime),
     ):
         return 1
     staged.replace(app)

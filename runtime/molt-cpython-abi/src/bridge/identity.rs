@@ -719,6 +719,15 @@ impl ObjectBridge {
         })
     }
 
+    /// Borrow the runtime wrapper of a C object without making one.
+    pub(crate) fn existing_foreign_wrapper(&self, ptr: *mut PyObject) -> Option<AbiHandle> {
+        self.address_shard(ptr.addr())
+            .lock()
+            .foreign
+            .get(&ptr.addr())
+            .copied()
+    }
+
     pub unsafe fn release_foreign(&self, c_ptr: usize) {
         let mut address = self.address_shard(c_ptr).lock();
         let Some(wrapper) = address.foreign.get(&c_ptr).copied() else {

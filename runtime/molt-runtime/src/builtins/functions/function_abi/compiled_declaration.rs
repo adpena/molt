@@ -8,7 +8,7 @@ use super::{
 };
 use crate::object::backing::{tracked_vec_box_from_raw, tracked_vec_box_with_capacity};
 use crate::object::layout::{
-    CO_FUTURE_ANNOTATIONS, CO_HAS_DOCSTRING, CO_METHOD, CodeScopeKind,
+    CO_FUTURE_ANNOTATIONS, CO_HAS_DOCSTRING, CO_METHOD, CO_NESTED, CodeScopeKind,
     code_declaration_is_published, code_doc_bits, code_name_bits, code_publish_policy,
     code_qualname_bits, function_code_bits, prepare_function_code_bits,
 };
@@ -101,6 +101,9 @@ impl Declaration<'_> {
         if self.has_docstring {
             flags |= CO_HAS_DOCSTRING;
         }
+        if self.nested {
+            flags |= CO_NESTED;
+        }
         flags
     }
 
@@ -113,10 +116,10 @@ impl Declaration<'_> {
         let name = own_ptr(py, alloc_string(py, self.name))?;
         let qualname = own_ptr(py, alloc_string(py, self.qualname))?;
         let varnames = self.varnames.allocate(py)?;
-        let scope = if self.module_scope {
-            CodeScopeKind::Module
-        } else {
-            CodeScopeKind::ClassBody
+        let scope = match (self.module_scope, self.type_parameters) {
+            (true, _) => CodeScopeKind::Module,
+            (false, true) => CodeScopeKind::TypeParameters,
+            (false, false) => CodeScopeKind::ClassBody,
         };
         let code = self.allocate_code(py, name.bits(), varnames.bits(), locations, scope)?;
         let ptr = obj_from_bits(code.bits()).as_ptr().expect("owned code");
@@ -345,9 +348,7 @@ pub(super) fn namespace_code(
         let ptr = obj_from_bits(published.bits())
             .as_ptr()
             .expect("published namespace code");
-        if unsafe { crate::object::layout::code_scope_kind(ptr) }
-            == crate::object::layout::CodeScopeKind::ClassBody
-        {
+        if unsafe { crate::object::layout::code_scope_kind(ptr) }.is_inline() {
             return published.into_bits();
         }
     }
@@ -463,8 +464,10 @@ mod tests {
         assert!(declaration.module_scope);
         assert!(declaration.method);
         assert!(declaration.has_docstring);
-        data[17] |= 0b1000_0000;
-        assert!(Declaration::read(&data).is_none());
+        assert!(!declaration.type_parameters && !declaration.nested);
+        data[17] |= 0b1100_0000;
+        let declaration = Declaration::read(&data).expect("every bit has a meaning");
+        assert!(declaration.type_parameters && declaration.nested);
     }
 
     #[test]
@@ -506,7 +509,6 @@ mod tests {
         let bytes = fixture();
         for (index, value) in [
             (16, 4),    // unknown execution kind
-            (17, 128),  // unknown flag
             (18, 255),  // invalid required string length
             (22, 255),  // invalid WTF-8
             (24, 255),  // invalid qualified name length

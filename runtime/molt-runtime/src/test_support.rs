@@ -51,14 +51,8 @@ pub(crate) fn declared_array_buffer_instance(py: &crate::PyToken<'_>, handle: u6
     assert!(!namespace.is_null());
     let namespace = MoltObject::from_ptr(namespace).bits();
     let builtins = crate::builtin_classes(py);
-    let class = crate::builtins::types::molt_type_new_attached_body(
-        py,
-        builtins.type_obj,
-        name,
-        builtins.object,
-        namespace,
-        MoltObject::none().bits(),
-    );
+    let class =
+        crate::test_support::new_class(py, builtins.type_obj, name, &[builtins.object], namespace);
     assert!(!exception_pending(py));
     assert!(!obj_from_bits(class).is_none());
     dec_ref_bits(py, namespace);
@@ -1623,4 +1617,24 @@ fn with_method(
         ),
         Err(()) => crate::MoltObject::none().bits(),
     }
+}
+
+/// `metaclass(name, bases, namespace)` through `type.__new__`. The caller keeps
+/// its references; the result is None with the error set, or an owned class.
+pub(crate) fn new_class(
+    py: &crate::PyToken<'_>,
+    metaclass: u64,
+    name: u64,
+    bases: &[u64],
+    namespace: u64,
+) -> u64 {
+    let bases = crate::alloc_tuple(py, bases);
+    assert!(!bases.is_null());
+    let bases = crate::MoltObject::from_ptr(bases).bits();
+    let none = crate::MoltObject::none().bits();
+    let class = crate::builtins::types::molt_type_new_attached_body(
+        py, metaclass, name, bases, namespace, none,
+    );
+    crate::dec_ref_bits(py, bases);
+    class
 }

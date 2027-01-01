@@ -20,6 +20,8 @@ pub struct CompiledDeclaration<'a> {
     pub module_scope: bool,
     pub method: bool,
     pub has_docstring: bool,
+    pub type_parameters: bool,
+    pub nested: bool,
     pub name: &'a str,
     pub qualname: &'a str,
     pub filename: &'a str,
@@ -44,7 +46,9 @@ impl CompiledDeclaration<'_> {
                 | (u8::from(self.future_annotations) << 2)
                 | (u8::from(self.module_scope) << 3)
                 | (u8::from(self.method) << 4)
-                | (u8::from(self.has_docstring) << 5),
+                | (u8::from(self.has_docstring) << 5)
+                | (u8::from(self.type_parameters) << 6)
+                | (u8::from(self.nested) << 7),
         );
         put_text(&mut output, Some(self.name.as_bytes()))?;
         put_text(&mut output, Some(self.qualname.as_bytes()))?;

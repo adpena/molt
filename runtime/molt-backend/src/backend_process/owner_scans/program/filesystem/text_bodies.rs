@@ -144,7 +144,6 @@ impl DiscoveryStage<'_> {
                     context: None,
                     canonical_imports: analysis.canonical_imports,
                     native_class_preparation: analysis.native_class_preparation,
-                    normal_none_intrinsics: analysis.normal_none_intrinsics,
                 },
             },
             target,

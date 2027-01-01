@@ -8,12 +8,65 @@ use crate::lexical::AnnotationExecution;
 use crate::symtable::ClassCells;
 use crate::{Node, NodeId, TargetMinor, Tree};
 
+/// One emitted copy of the statements of a namespace. CPython emits a
+/// `finally` suite again for each exit through it, so one statement can be
+/// in several copies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SuiteCopy(usize);
+
+impl SuiteCopy {
+    /// The statements that are outside every `finally` suite.
+    pub const BODY: Self = Self(0);
+}
+
+/// The exit that one copy of a `finally` suite serves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FinallyExit {
+    /// The `break`, `continue` or `return` that leaves the statement.
+    Transfer(NodeId),
+    Normal,
+    Exception,
+}
+
+/// One entry of a namespace's deferred `__annotate__` mapping.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DeferredAnnotation<'a> {
     pub name: &'a str,
-    /// The entry of the namespace's executed set that admits this annotation.
-    /// None: a class body that completes always reaches it.
-    pub ordinal: Option<u32>,
+    /// What the statement records when it runs. A module records every
+    /// annotation, a class only those inside a compound statement.
+    pub ordinal: Option<usize>,
+}
+
+/// The deferred annotations of one namespace. As in CPython's
+/// `_PyCompile_AddDeferredAnnotation`, each emitted copy of a statement has
+/// its own entry. The entries are in CPython's emission order, including the
+/// annotations of branches that never run.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct DeferredAnnotations<'a> {
+    entries: IndexMap<(SuiteCopy, NodeId), DeferredAnnotation<'a>>,
+    /// The copies that hold an annotation, by the copy and the `try`
+    /// statement that they come from.
+    copies: IndexMap<(SuiteCopy, NodeId, FinallyExit), SuiteCopy>,
+}
+
+impl<'a> DeferredAnnotations<'a> {
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (NodeId, DeferredAnnotation<'a>)> + '_ {
+        self.entries.iter().map(|(&(_, id), &entry)| (id, entry))
+    }
+
+    pub fn get(&self, copy: SuiteCopy, annotation: NodeId) -> Option<DeferredAnnotation<'a>> {
+        self.entries.get(&(copy, annotation)).copied()
+    }
+
+    /// The copy of the `finally` suite of `owner` that serves `exit`. None
+    /// means that no annotation is in it.
+    pub fn copy(&self, from: SuiteCopy, owner: NodeId, exit: FinallyExit) -> Option<SuiteCopy> {
+        self.copies.get(&(from, owner, exit)).copied()
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -27,8 +80,7 @@ pub struct CodeNameLayout<'a> {
     pub class_cells: ClassCells,
     pub setup_annotations: bool,
     pub shared_annotation_state: bool,
-    /// Expression identity keeps repeated bindings distinct.
-    pub deferred_annotations: IndexMap<NodeId, DeferredAnnotation<'a>>,
+    pub deferred_annotations: DeferredAnnotations<'a>,
 }
 
 impl ScopeTree {
@@ -67,8 +119,9 @@ impl ScopeTree {
             variables: parameters.iter().map(Box::as_ref).collect(),
             names: IndexSet::new(),
             namespace_annotations: false,
-            deferred_annotations: IndexMap::new(),
-            conditional_annotations: 0,
+            recorded_annotations: 0,
+            deferred_annotations: DeferredAnnotations::default(),
+            copy: SuiteCopy::BODY,
         };
         if scope.kind == ScopeKind::Comprehension {
             layout.variables.insert(crate::symtable::OUTER_ITERATOR);
@@ -122,19 +175,78 @@ impl ScopeTree {
                 layout.names.insert("__classcell__");
             }
         }
-        // CPython folds a fast local's cell into that local's slot and
-        // appends the remaining cells in name order.
         let mut cells: Vec<_> = cellvars.iter().map(Box::as_ref).collect();
         if shared_annotation_state && !cells.contains(&crate::symtable::CONDITIONAL_ANNOTATIONS) {
             cells.push(crate::symtable::CONDITIONAL_ANNOTATIONS);
         }
+        self.project_layout(
+            layout,
+            self.symbols.block_for(scope.node, false)?,
+            cells,
+            class_cells,
+            shared_annotation_state,
+        )
+    }
+
+    /// The code object of a definition's type parameters. It evaluates what
+    /// CPython compiles beside them: the bases and keywords of a class, and
+    /// the eager annotations of a function.
+    pub(in crate::closed_world) fn type_parameter_layout<'a>(
+        &'a self,
+        tree: &'a Tree,
+        owner: NodeId,
+        freevars: &'a [crate::symbol::LocalSymbol],
+        cellvars: &'a [Box<str>],
+    ) -> Option<CodeNameLayout<'a>> {
+        let block = self.symbols.type_parameter_block(owner)?;
+        let mut layout = Layout {
+            tree,
+            scopes: self,
+            unresolved: false,
+            regions: Vec::new(),
+            namespace: false,
+            freevars,
+            variables: self.symbols.type_parameter_locals(block).collect(),
+            names: IndexSet::new(),
+            namespace_annotations: false,
+            recorded_annotations: 0,
+            deferred_annotations: DeferredAnnotations::default(),
+            copy: SuiteCopy::BODY,
+        };
+        match tree.node(owner) {
+            Node::ClassDef {
+                bases, keywords, ..
+            } => {
+                layout.variables.insert(crate::symtable::GENERIC_BASE);
+                layout.visit_all(bases);
+                layout.visit_all(keywords);
+            }
+            Node::FunctionDef { .. } if self.annotation_execution.is_eager() => {
+                layout.visit_all(&crate::lexical::function_annotations(tree, owner));
+            }
+            _ => {}
+        }
+        let cells = cellvars.iter().map(Box::as_ref).collect();
+        self.project_layout(layout, block, cells, ClassCells::default(), false)
+    }
+
+    /// CPython folds a fast local's cell into that local's slot and appends
+    /// the remaining cells in name order.
+    fn project_layout<'a>(
+        &'a self,
+        layout: Layout<'a>,
+        block: usize,
+        mut cells: Vec<&'a str>,
+        class_cells: ClassCells,
+        shared_annotation_state: bool,
+    ) -> Option<CodeNameLayout<'a>> {
         cells.sort_by_key(|name| layout.variables.get_index_of(name).unwrap_or(usize::MAX));
         if layout.unresolved {
             return None;
         }
         Some(CodeNameLayout {
             frame: self.symbols.frame_bindings(
-                self.symbols.block_for(scope.node, false)?,
+                block,
                 layout.variables.iter().copied(),
                 cells.iter().copied(),
             )?,
@@ -143,11 +255,12 @@ impl ScopeTree {
             class_cells,
             captures: self
                 .symbols
-                .capture_layout(scope.node, freevars)?
+                .capture_ids(block, layout.freevars)?
                 .into_iter()
                 .map(|(key, storage)| (key, self.project(storage)))
                 .collect(),
-            freevars: freevars
+            freevars: layout
+                .freevars
                 .iter()
                 .map(|&id| self.symbols.writes.names.get(id))
                 .collect(),
@@ -162,7 +275,7 @@ impl ScopeTree {
 
 enum Region<'a> {
     Loop,
-    Finally(&'a [NodeId]),
+    Finally { owner: NodeId, body: &'a [NodeId] },
 }
 
 struct Layout<'a> {
@@ -175,8 +288,9 @@ struct Layout<'a> {
     variables: IndexSet<&'a str>,
     names: IndexSet<&'a str>,
     namespace_annotations: bool,
-    deferred_annotations: IndexMap<NodeId, DeferredAnnotation<'a>>,
-    conditional_annotations: u32,
+    recorded_annotations: usize,
+    deferred_annotations: DeferredAnnotations<'a>,
+    copy: SuiteCopy,
 }
 
 impl<'a> Layout<'a> {
@@ -187,6 +301,10 @@ impl<'a> Layout<'a> {
     fn record_binding(&mut self, name: &'a str, storage: Storage) {
         if storage == Storage::UnresolvedOwner {
             self.unresolved = true;
+            return;
+        }
+        // The load is a constant, so no namespace name reaches the code object.
+        if crate::lexical::is_debug_constant(name) {
             return;
         }
         // The class frame can pass an outer cell to a method while the
@@ -213,17 +331,6 @@ impl<'a> Layout<'a> {
         }
     }
 
-    fn defer_annotation(&mut self, annotation: NodeId, name: &'a str) {
-        let next = &mut self.conditional_annotations;
-        let ordinal = self
-            .scopes
-            .symbols()
-            .conditional_annotation(annotation)
-            .then(|| std::mem::replace(next, *next + 1));
-        self.deferred_annotations
-            .insert(annotation, DeferredAnnotation { name, ordinal });
-    }
-
     fn visit_all(&mut self, nodes: &[NodeId]) {
         for &node in nodes {
             self.visit(node);
@@ -233,21 +340,40 @@ impl<'a> Layout<'a> {
     // CPython codegen_unwind_fblock_stack emits cleanup on the first
     // transfer through a finally, which can allocate its slots before
     // later statements in the try. Only that first emission adds names.
-    fn unwind(&mut self, through_loops: bool) {
+    fn unwind(&mut self, site: NodeId, through_loops: bool) {
         for index in (0..self.regions.len()).rev() {
-            match &mut self.regions[index] {
+            match self.regions[index] {
                 Region::Loop if !through_loops => break,
-                Region::Loop => {}
-                Region::Finally(body) => {
-                    let body = std::mem::take(body);
-                    if !body.is_empty() {
-                        let pending = self.regions.split_off(index);
-                        self.visit_all(body);
-                        self.regions.extend(pending);
+                Region::Finally { owner, body } if !body.is_empty() => {
+                    let mut pending = self.regions.split_off(index);
+                    if !self.finally_copy(owner, FinallyExit::Transfer(site), body) {
+                        pending[0] = Region::Finally { owner, body: &[] };
                     }
+                    self.regions.extend(pending);
                 }
+                Region::Loop | Region::Finally { .. } => {}
             }
         }
+    }
+
+    /// Visit one emitted copy of a `finally` suite. The result tells whether
+    /// the copy holds an annotation. If it does not, no later copy adds
+    /// anything to the layout.
+    fn finally_copy(&mut self, owner: NodeId, exit: FinallyExit, body: &'a [NodeId]) -> bool {
+        let entries = self.deferred_annotations.entries.len();
+        let copies = self.deferred_annotations.copies.len();
+        let copy = SuiteCopy(copies + 1);
+        self.deferred_annotations
+            .copies
+            .insert((self.copy, owner, exit), copy);
+        let from = std::mem::replace(&mut self.copy, copy);
+        self.visit_all(body);
+        self.copy = from;
+        let annotated = self.deferred_annotations.entries.len() > entries;
+        if !annotated {
+            self.deferred_annotations.copies.truncate(copies);
+        }
+        annotated
     }
 
     fn visit_loop(&mut self, body: &[NodeId], orelse: &[NodeId]) {
@@ -306,7 +432,13 @@ impl<'a> Layout<'a> {
                     }
                     if *simple && let Node::Name { id: name, .. } = tree.node(*target) {
                         if scopes.annotation_execution == AnnotationExecution::Deferred {
-                            self.defer_annotation(*annotation, name);
+                            let recorded = scopes.symbols.writes.records_annotation(*annotation);
+                            let ordinal = recorded.then_some(self.recorded_annotations);
+                            self.recorded_annotations += usize::from(recorded);
+                            self.deferred_annotations.entries.insert(
+                                (self.copy, *annotation),
+                                DeferredAnnotation { name, ordinal },
+                            );
                         } else {
                             self.names.insert("__annotations__");
                         }
@@ -340,22 +472,35 @@ impl<'a> Layout<'a> {
                 if let Some(value) = value {
                     self.visit(*value);
                 }
-                self.unwind(true);
+                self.unwind(id, true);
             }
-            Node::Continue | Node::Break => self.unwind(false),
+            Node::Continue | Node::Break => self.unwind(id, false),
             Node::Try {
+                is_star,
                 body,
                 handlers,
                 orelse,
                 finalbody,
-                ..
             } => {
-                self.regions.push(Region::Finally(finalbody));
-                for statements in [body, orelse, handlers] {
+                self.regions.push(Region::Finally {
+                    owner: id,
+                    body: finalbody,
+                });
+                self.visit_all(body);
+                // codegen_try_except emits the `else` suite before the
+                // handlers, codegen_try_star_except after them.
+                let rest = if *is_star {
+                    [handlers, orelse]
+                } else {
+                    [orelse, handlers]
+                };
+                for statements in rest {
                     self.visit_all(statements);
                 }
-                if let Some(Region::Finally(cleanup)) = self.regions.pop() {
-                    self.visit_all(cleanup);
+                if let Some(Region::Finally { owner, body }) = self.regions.pop()
+                    && self.finally_copy(owner, FinallyExit::Normal, body)
+                {
+                    self.finally_copy(owner, FinallyExit::Exception, body);
                 }
             }
             Node::ExceptHandler { type_, name, body } => {

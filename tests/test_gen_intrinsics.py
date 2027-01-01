@@ -165,7 +165,8 @@ def test_public_signature_rejects_ambiguous_or_unrepresentable_binding(
 ) -> None:
     path = tmp_path / "public.toml"
     path.write_text(
-        """[object.molt_probe]
+        """[builtin_type]
+[object.molt_probe]
 kind = "builtin_function_or_method"
 name = "probe"
 qualname = "probe"
@@ -288,7 +289,7 @@ def test_public_intrinsic_name_facts_validate_type_and_grammar(
 
     declaration = tmp_path / "public.toml"
     declaration.write_text(
-        '[object.molt_test]\nkind = "builtin_function_or_method"\n'
+        '[builtin_type]\n[object.molt_test]\nkind = "builtin_function_or_method"\n'
         f"name = {json.dumps(name, ensure_ascii=False)}\n"
         'qualname = "test"\nmodule = "test"\nbindings = ["test.test"]\n',
         encoding="utf-8",
@@ -616,11 +617,11 @@ def test_gated_core_symbols_carry_compile_time_absence_probes() -> None:
     ("features", "definition", "diagnostic"),
     [
         ((), "declared", None),
-        (("stdlib_ast",), "declared", None),
+        (("stdlib_dbm",), "declared", None),
         (("stdlib_net",), "declared", None),
-        (("stdlib_ast", "stdlib_net"), "declared", None),
+        (("stdlib_dbm", "stdlib_net"), "declared", None),
         ((), "leaked", "ambiguous"),
-        (("stdlib_ast",), "missing", "cannot find value"),
+        (("stdlib_dbm",), "missing", "cannot find value"),
     ],
 )
 def test_absence_sentinels_have_exact_cfg_and_reject_surviving_definitions(
@@ -637,7 +638,7 @@ def test_absence_sentinels_have_exact_cfg_and_reject_surviving_definitions(
     rustc = shutil.which("rustc")
     assert rustc is not None, "owning intrinsic-registry proof requires rustc"
     entries = parse_intrinsic_manifest(
-        '# cfg: feature = "stdlib_ast"\n'
+        '# cfg: feature = "stdlib_dbm"\n'
         "def molt_probe_a() -> Any: ...\n"
         '# cfg: feature = "stdlib_net"\n'
         "def molt_probe_b() -> Any: ...\n"
@@ -665,7 +666,7 @@ def test_absence_sentinels_have_exact_cfg_and_reject_surviving_definitions(
     )
     if definition != "missing":
         if definition != "leaked":
-            source += '#[cfg(feature = "stdlib_ast")]\n'
+            source += '#[cfg(feature = "stdlib_dbm")]\n'
         source += "pub fn molt_probe_a() {}\n"
     unit = tmp_path / "probe.rs"
     unit.write_text(source, encoding="utf-8")
@@ -716,7 +717,7 @@ def test_intrinsic_symbol_table_is_generated_from_manifest() -> None:
     )
     assert symbols_module.INTRINSIC_SIGNATURES["molt_compile_builtin"] == (
         "molt_compile_builtin",
-        6,
+        8,
     )
     assert (
         symbols_module.intrinsic_runtime_symbol_name("molt_ssl_context_new")

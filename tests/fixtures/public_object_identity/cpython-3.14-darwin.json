@@ -2063,6 +2063,12 @@
     },
     "_codecs": {
       "objects": {
+        "_unregister_error": {
+          "__module__": "_codecs",
+          "__name__": "_unregister_error",
+          "__qualname__": "_unregister_error",
+          "kind": "builtin_function_or_method"
+        },
         "ascii_decode": {
           "__module__": "_codecs",
           "__name__": "ascii_decode",
@@ -16811,6 +16817,24 @@
     },
     "_warnings": {
       "objects": {
+        "_acquire_lock": {
+          "__module__": "_warnings",
+          "__name__": "_acquire_lock",
+          "__qualname__": "_acquire_lock",
+          "kind": "builtin_function_or_method"
+        },
+        "_filters_mutated_lock_held": {
+          "__module__": "_warnings",
+          "__name__": "_filters_mutated_lock_held",
+          "__qualname__": "_filters_mutated_lock_held",
+          "kind": "builtin_function_or_method"
+        },
+        "_release_lock": {
+          "__module__": "_warnings",
+          "__name__": "_release_lock",
+          "__qualname__": "_release_lock",
+          "kind": "builtin_function_or_method"
+        },
         "filters": {
           "__module__": null,
           "__name__": null,

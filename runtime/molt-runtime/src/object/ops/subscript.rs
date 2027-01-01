@@ -1,6 +1,8 @@
 use super::*;
 use crate::BuiltinExc;
+use crate::TypeNameForm;
 use crate::builtins::compatibility_error::CompatibilityError;
+use crate::builtins::type_names::{class_type_name, object_type_name};
 use crate::object::memoryview::{
     memoryview_adjust_format, memoryview_assign_slice, memoryview_is_index_key,
     memoryview_read_item_at, memoryview_slice, memoryview_write_item_at,
@@ -24,9 +26,7 @@ pub(crate) fn value_supports_mp_subscript(_py: &PyToken<'_>, obj_bits: u64) -> R
         };
         return Ok(status != 0);
     }
-    unsafe {
-        crate::builtins::attr::has_special_method(_py, obj_bits, crate::NameId::DunderGetitem)
-    }
+    crate::object::sequence_index::has_mapping_subscript(_py, obj_bits)
 }
 
 pub(crate) fn molt_index_attached_body(
@@ -274,9 +274,7 @@ pub(crate) fn index_impl(
                             BuiltinExc::TypeError,
                             &format!(
                                 "'{}' object is not subscriptable",
-                                crate::builtins::classes::c_message_name(
-                                    type_name(_py, obj_from_bits(obj_bits)).as_bytes()
-                                )
+                                object_type_name(_py, TypeNameForm::TpName200, obj_bits)
                             ),
                         );
                         return Err(());
@@ -678,7 +676,7 @@ pub(crate) fn index_impl(
                             crate::builtins::numbers::LazyMessage(|| {
                                 format!(
                                     "byte indices must be integers or slices, not {}",
-                                    type_name(_py, key)
+                                    object_type_name(_py, TypeNameForm::TpName200, key.bits())
                                 )
                             }),
                         ),
@@ -819,7 +817,7 @@ pub(crate) fn index_impl(
                             "molt_index list obj=0x{:x} idx={} val_type={} val_bits=0x{:x}",
                             obj_bits,
                             i,
-                            type_name(_py, val_obj),
+                            object_type_name(_py, TypeNameForm::TpName, val_obj.bits()),
                             val
                         );
                     }
@@ -1060,7 +1058,7 @@ pub(crate) fn index_impl(
                     || type_id == TYPE_ID_DICT_VALUES_VIEW
                     || type_id == TYPE_ID_DICT_ITEMS_VIEW
                 {
-                    let view_name = type_name(_py, obj);
+                    let view_name = object_type_name(_py, TypeNameForm::TpName200, obj.bits());
                     let msg = format!("'{}' object is not subscriptable", view_name);
                     raise_exception::<()>(_py, BuiltinExc::TypeError, &msg);
                     return Err(());
@@ -1153,10 +1151,10 @@ pub(crate) fn index_impl(
                 }
                 format!(
                     "type '{}' is not subscriptable",
-                    crate::builtins::classes::c_message_name(class_name)
+                    class_type_name(_py, TypeNameForm::TpName200, obj_bits)
                 )
             } else {
-                let tn = type_name(_py, obj);
+                let tn = object_type_name(_py, TypeNameForm::TpName, obj.bits());
                 let tid = unsafe { object_type_id(ptr) };
                 if debug_subscript_enabled() {
                     eprintln!(
@@ -1166,7 +1164,7 @@ pub(crate) fn index_impl(
                 }
                 format!(
                     "'{}' object is not subscriptable",
-                    crate::builtins::classes::c_message_name(tn.as_bytes())
+                    object_type_name(_py, TypeNameForm::TpName200, obj_bits)
                 )
             };
             raise_exception::<()>(_py, BuiltinExc::TypeError, &msg);
@@ -1176,7 +1174,7 @@ pub(crate) fn index_impl(
         if debug_subscript_enabled() {
             eprintln!(
                 "[MOLT-DEBUG] subscript fail (no-ptr path): type_name={}, obj_bits=0x{:016x}, key_bits=0x{:016x}, is_int={}, is_float={}, is_bool={}, is_none={}, is_pending={}",
-                type_name(_py, obj_dbg),
+                object_type_name(_py, TypeNameForm::TpName, obj_dbg.bits()),
                 obj_bits,
                 key_bits,
                 obj_dbg.is_int(),
@@ -1186,7 +1184,10 @@ pub(crate) fn index_impl(
                 obj_dbg.is_pending()
             );
         }
-        let msg = format!("'{}' object is not subscriptable", type_name(_py, obj));
+        let msg = format!(
+            "'{}' object is not subscriptable",
+            object_type_name(_py, TypeNameForm::TpName200, obj.bits())
+        );
         raise_exception::<()>(_py, BuiltinExc::TypeError, &msg);
         Err(())
     }
@@ -1347,7 +1348,11 @@ fn store_index_impl(obj_bits: u64, key_bits: u64, val_bits: u64, builtin_only: b
                             obj_bits
                         };
                     }
-                    return unsupported_item_mutation(_py, obj_bits, false);
+                    return unsupported_item_mutation(
+                        _py,
+                        obj_bits,
+                        "does not support item assignment",
+                    );
                 }
                 if object_type_id(ptr) == TYPE_ID_DICT {
                     if !dict_set_in_place(_py, ptr, key_bits, val_bits) {
@@ -1455,7 +1460,7 @@ fn store_index_impl(obj_bits: u64, key_bits: u64, val_bits: u64, builtin_only: b
                             "molt_store_index list obj=0x{:x} idx={} val_type={} val_bits=0x{:x}",
                             obj_bits,
                             idx,
-                            type_name(_py, val_obj),
+                            object_type_name(_py, TypeNameForm::TpName, val_obj.bits()),
                             val_bits
                         );
                     }
@@ -1898,7 +1903,7 @@ fn store_index_impl(obj_bits: u64, key_bits: u64, val_bits: u64, builtin_only: b
                 }
             }
         }
-        unsupported_item_mutation(_py, obj_bits, false)
+        unsupported_item_mutation(_py, obj_bits, "does not support item assignment")
     })
 }
 
@@ -1956,7 +1961,7 @@ fn del_index_impl(obj_bits: u64, key_bits: u64, builtin_only: bool) -> u64 {
                             obj_bits
                         };
                     }
-                    return unsupported_item_mutation(_py, obj_bits, true);
+                    return unsupported_item_deletion(_py, obj_bits, key_bits);
                 }
                 if object_type_id(ptr) == TYPE_ID_LIST_BOOL
                     || object_type_id(ptr) == TYPE_ID_LIST_INT
@@ -1964,34 +1969,6 @@ fn del_index_impl(obj_bits: u64, key_bits: u64, builtin_only: bool) -> u64 {
                     crate::object::ops_list::promote_specialized_list_to_list(_py, ptr);
                 }
                 let type_id = object_type_id(ptr);
-                // CPython: `del t[i]` / `del t[i:j]` raise TypeError for every
-                // immutable / non-subscript-deletable builtin. Previously these
-                // fell through to the silent `none` no-op below (no error) — the
-                // deletion twin of the #52 store-index silent-miscompile. Wording
-                // asymmetry CPython applies uniformly, version-stable on
-                // 3.12/3.13/3.14: index deletion (sq_ass_item slot) says
-                // "doesn't support item deletion"; slice deletion (the
-                // subscript-del path) says "does not support item deletion".
-                let immutable_del_type_name = match type_id {
-                    TYPE_ID_TUPLE => Some("tuple"),
-                    TYPE_ID_RANGE => Some("range"),
-                    TYPE_ID_STRING => Some("str"),
-                    TYPE_ID_BYTES => Some("bytes"),
-                    TYPE_ID_SET => Some("set"),
-                    TYPE_ID_FROZENSET => Some("frozenset"),
-                    _ => None,
-                };
-                if let Some(type_name) = immutable_del_type_name {
-                    let is_slice = key
-                        .as_ptr()
-                        .is_some_and(|p| object_type_id(p) == TYPE_ID_SLICE);
-                    let msg = if is_slice {
-                        format!("'{type_name}' object does not support item deletion")
-                    } else {
-                        format!("'{type_name}' object doesn't support item deletion")
-                    };
-                    return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-                }
                 if type_id == TYPE_ID_LIST {
                     if let Some(slice_ptr) = key.as_ptr()
                         && object_type_id(slice_ptr) == TYPE_ID_SLICE
@@ -2157,21 +2134,37 @@ fn del_index_impl(obj_bits: u64, key_bits: u64, builtin_only: bool) -> u64 {
                 }
             }
         }
-        unsupported_item_mutation(_py, obj_bits, true)
+        unsupported_item_deletion(_py, obj_bits, key_bits)
     })
 }
 
-fn unsupported_item_mutation(py: &PyToken<'_>, object: u64, delete: bool) -> u64 {
+/// `PyObject_DelItem` of an object whose class cannot delete. A class with a
+/// sequence table reads an index first, and `PySequence_DelItem` has its own
+/// text.
+fn unsupported_item_deletion(py: &PyToken<'_>, object: u64, key: u64) -> u64 {
+    let none = MoltObject::none().bits();
+    if exception_pending(py) || !crate::object::sequence_index::has_sequence_table(py, object) {
+        return unsupported_item_mutation(py, object, "does not support item deletion");
+    }
+    match unsafe { crate::builtins::attr::has_special_method(py, key, crate::NameId::DunderIndex) }
+    {
+        Err(()) => none,
+        Ok(false) => unsupported_item_mutation(py, object, "does not support item deletion"),
+        Ok(true) if sequence_index_i64(py, key, "").is_none() => none,
+        Ok(true) => unsupported_item_mutation(py, object, "doesn't support item deletion"),
+    }
+}
+
+fn unsupported_item_mutation(py: &PyToken<'_>, object: u64, refusal: &str) -> u64 {
     if exception_pending(py) {
         return MoltObject::none().bits();
     }
-    let operation = if delete { "deletion" } else { "assignment" };
     raise_exception::<_>(
         py,
         BuiltinExc::TypeError,
         &format!(
-            "'{}' object does not support item {operation}",
-            type_name(py, obj_from_bits(object))
+            "'{}' object {refusal}",
+            object_type_name(py, TypeNameForm::TpName200, object)
         ),
     )
 }
@@ -2355,7 +2348,7 @@ fn iterable_contains(_py: &PyToken<'_>, container_bits: u64, item_bits: u64) -> 
 fn call_contains(py: &PyToken<'_>, container: u64, method: u64, item: u64) -> u64 {
     if obj_from_bits(method).is_none() {
         let class = type_of_bits(py, container);
-        let name = crate::builtins::classes::class_c_message_name(py, class);
+        let name = class_type_name(py, TypeNameForm::TpName200, class);
         return raise_exception::<_>(
             py,
             BuiltinExc::TypeError,
@@ -2457,7 +2450,7 @@ fn contains_impl(container_bits: u64, item_bits: u64, builtin_only: bool) -> u64
                                 BuiltinExc::TypeError,
                                 &format!(
                                     "'in <string>' requires string as left operand, not {}",
-                                    type_name(_py, item)
+                                    object_type_name(_py, TypeNameForm::TpName100, item.bits())
                                 ),
                             );
                         };
@@ -2467,7 +2460,7 @@ fn contains_impl(container_bits: u64, item_bits: u64, builtin_only: bool) -> u64
                                 BuiltinExc::TypeError,
                                 &format!(
                                     "'in <string>' requires string as left operand, not {}",
-                                    type_name(_py, item)
+                                    object_type_name(_py, TypeNameForm::TpName100, item.bits())
                                 ),
                             );
                         }
@@ -2561,7 +2554,7 @@ pub(crate) fn molt_str_contains_attached_body(
                         BuiltinExc::TypeError,
                         &format!(
                             "'in <string>' requires string as left operand, not {}",
-                            type_name(_py, item)
+                            object_type_name(_py, TypeNameForm::TpName100, item.bits())
                         ),
                     );
                 };
@@ -2571,7 +2564,7 @@ pub(crate) fn molt_str_contains_attached_body(
                         BuiltinExc::TypeError,
                         &format!(
                             "'in <string>' requires string as left operand, not {}",
-                            type_name(_py, item)
+                            object_type_name(_py, TypeNameForm::TpName100, item.bits())
                         ),
                     );
                 }

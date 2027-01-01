@@ -126,7 +126,6 @@ install_registry({{
     "molt_thread_join": lambda handle, timeout: None,
     "molt_thread_shutdown": lambda: None,
     "molt_thread_main_ident": lambda: 1,
-    "molt_thread_stack_size_get": lambda: _State.stack_size,
     "molt_thread_stack_size_set": _thread_stack_size_set,
     "molt_signal_set_interrupt": lambda signum: None,
     "molt_local_new": lambda: {{}},
@@ -239,7 +238,6 @@ checks = {{
         and "_thread_current_ident" not in _private.__dict__
         and "_thread_current_native_id" not in _private.__dict__
         and "_thread_registry_active_count" not in _private.__dict__
-        and "_thread_stack_size_get" not in _private.__dict__
         and "_thread_stack_size_set" not in _private.__dict__
         and "_signal_set_interrupt" not in _private.__dict__
         and "_thread_excepthook" not in _private.__dict__

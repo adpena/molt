@@ -25,6 +25,9 @@ use std::sync::{Arc, Mutex};
 
 #[path = "io/buffered.rs"]
 mod buffered;
+#[path = "io/stream_class.rs"]
+mod stream_class;
+pub(crate) use stream_class::StreamClass;
 #[path = "io/buffered_reader.rs"]
 mod buffered_reader;
 #[path = "io/raw_base.rs"]
@@ -35,7 +38,7 @@ pub(crate) use raw_base::{
 #[path = "io/base_defaults.rs"]
 mod base_defaults;
 pub(crate) use base_defaults::{
-    base_default, buffered_base_readinto, buffered_base_readinto1, buffered_base_write,
+    base_default, buffered_base_readinto, buffered_base_readinto1, buffered_base_write, declares,
     io_base_check_readable, io_base_check_seekable, io_base_check_writable, io_base_fileno,
     io_base_isatty, io_base_iter, io_base_next, io_base_readline, io_base_readlines, io_base_seek,
     io_base_tell, io_base_truncate, io_base_unable, io_base_writelines, stream_base_read,
@@ -61,24 +64,29 @@ mod buffer;
 #[cfg(test)]
 use buffer::file_remaining_bytes_hint;
 use buffer::{
-    backend_flush, backend_read_bytes, backend_seek, backend_tell, backend_truncate,
-    backend_write_bytes, buffered_read_bytes, buffered_read_into, clear_read_buffer,
-    clear_write_buffer, file_read1_bytes, flush_write_buffer, handle_read_byte, host_file_seek,
-    memory_backend_bits, memory_backend_bytes, prepend_read_buffer, rewind_read_buffer,
-    unread_bytes,
+    backend_flush, backend_seek, backend_tell, backend_truncate, backend_write_bytes,
+    buffered_read_bytes, buffered_read_into, clear_read_buffer, clear_write_buffer,
+    file_read1_bytes, flush_write_buffer, host_file_seek, memory_backend_bits,
+    memory_backend_bytes, rewind_read_buffer, unread_bytes,
 };
 #[path = "io/handle.rs"]
 mod handle;
 use handle::{
-    VfsWritebackEntry, alloc_file_handle_with_state, file_handle_mode, file_handle_physical_state,
-    file_handle_raw_bits, resolve_file_handle_ptr, vfs_writeback_register, vfs_writeback_take,
+    VfsWritebackEntry, alloc_stream, file_handle_mode, file_handle_raw_bits,
+    vfs_writeback_register, vfs_writeback_take,
 };
-pub(crate) use handle::{
-    file_handle_close_detached, file_handle_close_ptr, file_handle_detached_message,
-    file_handle_is_closed, file_handle_require_attached,
+#[path = "io/closed.rs"]
+mod closed;
+#[path = "io/lifecycle.rs"]
+mod lifecycle;
+use lifecycle::physical_state as file_handle_physical_state;
+pub(crate) use lifecycle::{
+    file_handle_is_closed, file_handle_require_attached, prepare_retirement, retire,
 };
 #[path = "io/text.rs"]
 mod text;
+pub(crate) use text::layer::TextLayer;
+use text::layer::{self, BufferFacts, TextSettings};
 use text::*;
 #[path = "io/open.rs"]
 mod open;
@@ -87,11 +95,11 @@ pub(crate) use open::dup_fd;
 pub(crate) use open::set_close_on_exec;
 #[cfg(windows)]
 use open::windows_handle_isatty;
-use open::{open_arg_newline, reconfigure_arg_newline, reconfigure_arg_type};
+use open::{optional_text_argument, validate_newline};
 #[cfg(windows)]
 pub(crate) use open::{windows_crt_fd_from_handle, windows_path_from_handle};
 pub use {
-    open::molt_file_io_init, open::molt_file_io_new, open::molt_file_open, open::molt_file_open_ex,
+    open::molt_file_io_init, open::molt_file_open, open::molt_file_open_ex,
     open::molt_io_open_code, open::molt_open_builtin, open::molt_sys_stderr, open::molt_sys_stdin,
     open::molt_sys_stdout,
 };
@@ -101,20 +109,17 @@ pub(crate) use {
 };
 #[path = "io/construct.rs"]
 mod construct;
-pub(crate) use construct::{buffered_reader_new_method, buffered_writer_new_method};
 #[cfg(test)]
-pub(crate) use construct::{
-    molt_buffered_init_attached_body, molt_buffered_new_attached_body,
-    molt_bytesio_new_attached_body, molt_stringio_new_attached_body,
-};
+pub(crate) use construct::{call_stream_class, molt_buffered_init_attached_body};
+pub(crate) use construct::{io_stream_new, new_stream};
 pub use {
-    construct::molt_buffered_init, construct::molt_buffered_new, construct::molt_bytesio_init,
-    construct::molt_bytesio_new, construct::molt_io_class, construct::molt_io_default_buffer_size,
-    construct::molt_io_text_encoding, construct::molt_stringio_init, construct::molt_stringio_new,
-    construct::molt_text_io_wrapper_init, construct::molt_text_io_wrapper_new,
+    construct::molt_buffered_init, construct::molt_bytesio_init, construct::molt_io_class,
+    construct::molt_io_default_buffer_size, construct::molt_io_text_encoding,
+    construct::molt_stringio_init, construct::molt_text_io_wrapper_init,
 };
 #[path = "io/read.rs"]
 mod read;
+pub(crate) use read::molt_file_readline_attached_body;
 #[cfg(test)]
 pub(crate) use read::{
     molt_file_getbuffer_attached_body, molt_file_getvalue_attached_body,
@@ -125,7 +130,6 @@ pub use {
     read::molt_file_read, read::molt_file_read1, read::molt_file_readall, read::molt_file_readinto,
     read::molt_file_readinto1, read::molt_file_readline, read::molt_file_readlines,
 };
-pub(crate) use {read::molt_file_read_attached_body, read::molt_file_readline_attached_body};
 #[path = "io/write.rs"]
 mod write;
 #[cfg(test)]
@@ -151,10 +155,16 @@ pub use {
     control::molt_file_tell, control::molt_file_truncate, control::molt_file_writable,
 };
 
+#[path = "io/unclosed.rs"]
+mod unclosed;
+pub(crate) use unclosed::io_dealloc_warn;
+#[path = "io/repr.rs"]
+mod repr;
+pub(crate) use repr::io_stream_repr;
 #[path = "io/attributes.rs"]
 mod attributes;
-pub(crate) use attributes::io_publish_members;
 pub use attributes::molt_io_member_get;
+pub(crate) use attributes::{io_member_delete, io_member_set, io_publish_members};
 
 // IOBase's marker is an ordinary attribute: its presence, even with a false
 // value, closes the base protocol independently of a concrete stream's backend.
@@ -221,6 +231,32 @@ pub(crate) fn default_buffer_size(py: &PyToken<'_>) -> i64 {
         128 * 1024
     } else {
         8 * 1024
+    }
+}
+
+/// The buffer that `open` and the standard streams take without a size. It
+/// follows the block size of the file (`FileIO._blksize`).
+fn file_buffer_size(py: &PyToken<'_>, block: Option<i64>) -> i64 {
+    let default = default_buffer_size(py);
+    match block.filter(|&block| block > 1) {
+        None => default,
+        Some(block) if crate::object::ops_sys::runtime_target_at_least(py, 3, 14) => {
+            block.min(8 * 1024 * 1024).max(default)
+        }
+        Some(block) => block,
+    }
+}
+
+/// `st_blksize`, on the systems that have it.
+fn block_size(metadata: &std::fs::Metadata) -> Option<i64> {
+    #[cfg(unix)]
+    {
+        i64::try_from(std::os::unix::fs::MetadataExt::blksize(metadata)).ok()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        None
     }
 }
 
@@ -373,6 +409,29 @@ impl PathIoError {
         Self {
             errno,
             message: error.to_string(),
+        }
+    }
+    /// `PyErr_SetFromErrnoWithFilenameObject(OSError, filename)`, and without a
+    /// filename `PyErr_SetFromErrno(OSError)`.
+    pub(crate) fn raise_errno(&self, py: &PyToken<'_>, filename: Option<u64>) -> u64 {
+        crate::builtins::exceptions::raise_os_error_with_filename(
+            py,
+            i64::from(self.errno),
+            &self.strerror(),
+            filename,
+        )
+    }
+    /// The C library's text for the errno. A WASM guest has the text of the
+    /// error itself, without the number that Rust adds.
+    fn strerror(&self) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::builtins::exceptions::strerror(self.errno)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let text = self.message.split(" (os error ").next();
+            text.unwrap_or_default().to_owned()
         }
     }
     pub(crate) fn raise(&self, py: &PyToken<'_>, operation: &str) -> u64 {

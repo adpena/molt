@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any
 
 from molt.compiled_symbols import module_function_prefix
-from molt.frontend import SimpleTIRGenerator
 
 
 def _ops_fingerprint(ops_json: list[dict[str, Any]]) -> str:
@@ -80,7 +79,9 @@ def _compile_snapshot(
     source_path: Path | None,
 ) -> list[dict[str, Any]]:
     filename = str(source_path) if source_path is not None else "<stdin>"
-    generator = SimpleTIRGenerator(source_path=_reported_source_path(source_path))
+    from molt.cli.frontend_worker import ModuleGenerator
+
+    generator = ModuleGenerator(source_path=_reported_source_path(source_path))
     generator.visit(generator.prepare_source(source, filename=filename))
     return list(generator.to_json().get("functions", []))
 

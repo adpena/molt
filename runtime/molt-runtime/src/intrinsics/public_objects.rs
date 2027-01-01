@@ -1,5 +1,5 @@
 //! Publish constructors through the existing native callable and binder owners.
-use super::public_objects_generated::{PublicObjectId, PublicSignatureSpec};
+use super::public_objects_generated::{CallConvention, PublicObjectId, PublicSignatureSpec};
 use crate::builtins::functions::native_callable::NativeCallableSpec;
 use crate::*;
 
@@ -14,7 +14,7 @@ pub(crate) struct PinnedClassMembers {
     pub(crate) published: fn(&PyToken<'_>) -> u64,
     pub(crate) qualname: &'static str,
     pub(crate) statements: &'static [PinnedStatement],
-    pub(crate) constants: &'static [(u8, crate::NameId, &'static str)],
+    pub(crate) constants: &'static [(u8, crate::NameId, Option<&'static str>)],
     pub(crate) functions: &'static [PinnedFunction],
 }
 
@@ -32,6 +32,9 @@ pub(crate) struct PinnedFunction {
     pub(crate) name: crate::NameId,
     pub(crate) kind: PinnedFunctionKind,
     pub(crate) doc: Option<&'static str>,
+    /// The module function that `name = classmethod(function)` stores. The
+    /// member then has the names of that function.
+    pub(crate) shared: Option<crate::NameId>,
     pub(crate) native: bool,
 }
 
@@ -152,15 +155,57 @@ pub(crate) fn configure_keyword_only(
     configured && !exception_pending(py)
 }
 
+/// The binder tag whose error text the pinned C function produces. None keeps
+/// the Python function text: the release has no captured source, or the C
+/// function writes its own text (HF-1401).
+pub(crate) fn convention_bind_kind(py: &PyToken<'_>, public: PublicObjectId) -> Option<i64> {
+    use crate::builtins::functions::BuiltinBindingPolicy;
+    let convention = public.call_convention(crate::object::ops_sys::runtime_target_minor(py))?;
+    Some(match convention {
+        CallConvention::NoArguments => BIND_KIND_FIXED_NOARGS,
+        CallConvention::OneObject => BIND_KIND_FIXED_ONE_OBJECT,
+        CallConvention::Positional => BuiltinBindingPolicy::PositionalRange as i64,
+        CallConvention::UnpackTuple => BuiltinBindingPolicy::UnpackTuple as i64,
+        CallConvention::ParseStack => BuiltinBindingPolicy::ParseStack as i64,
+        CallConvention::Keywords => BuiltinBindingPolicy::KeywordParser as i64,
+        CallConvention::Variadic => BuiltinBindingPolicy::Variadic as i64,
+    })
+}
+
+pub(super) fn configure_call_convention(
+    py: &PyToken<'_>,
+    function: u64,
+    public: PublicObjectId,
+) -> bool {
+    let Some(kind) = convention_bind_kind(py, public) else {
+        return true;
+    };
+    let Some(pointer) = obj_from_bits(function).as_ptr() else {
+        return false;
+    };
+    unsafe {
+        crate::call::class_init::function_set_attr_name(
+            py,
+            pointer,
+            crate::NameId::DunderMoltBindKind,
+            MoltObject::from_int(kind).bits(),
+        )
+    }
+}
+
 /// Prove the exact generated binder facts without Python equality or callbacks.
 pub(super) unsafe fn signature_matches(
     py: &PyToken<'_>,
     function: *mut u8,
     spec: PublicSignatureSpec,
+    bind_kind: Option<i64>,
 ) -> bool {
     use crate::object::function_metadata::FunctionMetadataField as Field;
     unsafe {
-        if Field::BindKind.load(function).is_some()
+        if Field::BindKind
+            .load(function)
+            .and_then(|bits| obj_from_bits(bits).as_int())
+            != bind_kind
             || !super::registry::function_defaults_are(py, function, spec.defaults)
             || !tuple_names_are(Field::ArgumentNames.load(function), spec.positional, false)
             || !tuple_names_are(Field::KeywordOnlyNames.load(function), spec.kwonly, true)

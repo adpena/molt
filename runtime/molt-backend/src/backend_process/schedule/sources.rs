@@ -310,8 +310,6 @@ impl Roots {
             core_roots: Vec::new(),
             spawn_root: None,
             providers: Vec::new(),
-            // No claim: any intrinsic can be present.
-            normal_none_intrinsics: vec![0; 4],
             canonical_imports: true,
             // The compiler's parser is the authority. No one else diagnoses.
             diagnostic_authority: vec![0; 32],

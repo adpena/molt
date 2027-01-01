@@ -43,3 +43,10 @@ show("not-bytes-like-int", lambda: str(1, "utf-8"))
 released = memoryview(b"abc")
 released.release()
 show("released-view", lambda: str(released, "utf-8"))
+
+# No module here reaches the codec registry. The names are still looked up.
+for call in ("x".encode, b"x".decode, b"".decode):
+    try:
+        print(repr(call("bogus")))
+    except LookupError as error:
+        print(type(error).__name__, error)

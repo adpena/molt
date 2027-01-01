@@ -95,6 +95,15 @@ pub struct ClassStatementPlan<'a> {
     pub static_attributes: &'a [Box<str>],
 }
 
+/// The code object that evaluates a statement's type parameters (PEP 695).
+pub struct TypeParameterPlan<'a> {
+    /// The name of the statement as the source spells it. A private name in a
+    /// class keeps its spelling here.
+    pub name: &'a str,
+    pub first_line: u32,
+    pub code: CodeNameLayout<'a>,
+}
+
 /// One function definition's publication inputs. The executable body may
 /// come from a different lowering tier but must belong to this exact owner.
 pub struct CallableDefinitionPlan<'a> {
@@ -597,7 +606,6 @@ impl ProgramSource {
             noncanonical_imports: &[],
             callback_member_writes: Bits([u64::MAX; 3]),
             entry_invalid_members: Bits([u64::MAX; 3]),
-            normal_none_intrinsics: Default::default(),
             foreign_writes_builtins: true,
             target_minor: self.target().minor(),
             target_sys_platform: platform,
@@ -803,6 +811,40 @@ impl ProgramSource {
                 .static_attributes
                 .get(&owner)
                 .map_or(&[], Vec::as_slice),
+        })
+    }
+
+    /// The statements that have type parameters, in source order.
+    pub fn type_parameter_owners(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.code_metadata
+            .type_parameters
+            .iter()
+            .map(|scope| scope.owner)
+    }
+
+    /// The scope around a generic class, function or alias.
+    pub fn type_parameter_scope(&self, owner: NodeId) -> Option<TypeParameterPlan<'_>> {
+        let decorators = match self.tree.node(owner) {
+            Node::ClassDef { decorator_list, .. } | Node::FunctionDef { decorator_list, .. } => {
+                &decorator_list[..]
+            }
+            Node::TypeAlias { .. } => &[],
+            _ => return None,
+        };
+        let rows = &self.code_metadata.type_parameters;
+        let index = rows
+            .binary_search_by_key(&owner.index(), |scope| scope.owner.index())
+            .ok()?;
+        let scope = &rows[index];
+        Some(TypeParameterPlan {
+            name: self.tree.definition_name(owner)?,
+            first_line: self.definition_first_line(self.tree.position(owner)?.line, decorators),
+            code: self.scopes().type_parameter_layout(
+                &self.tree,
+                owner,
+                &scope.freevars,
+                &scope.cellvars,
+            )?,
         })
     }
 
@@ -1905,7 +1947,7 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
             return;
         };
         let exports = evaluate(provider).initializer;
-        if let SourceAllExports::Known(names) = &exports.all_exports {
+        if let Some(names) = &exports.initializer_exports {
             let unicode = provider.source.target().unicode();
             for member in names.iter().filter(|name| {
                 name.split('.')
@@ -2885,13 +2927,7 @@ for item in ():
         let inventory = source.lowering_import_inventory(&context, &policy, &log);
         assert_eq!(
             inventory.providers.into_iter().collect::<Vec<_>>(),
-            [
-                "deferred",
-                "eager",
-                "literal",
-                "string.templatelib",
-                "typing"
-            ],
+            ["deferred", "eager", "literal", "typing"],
         );
         assert!(
             inventory.obligations.is_empty(),
@@ -2927,10 +2963,7 @@ for item in ():
             None,
         )
         .unwrap();
-        assert_eq!(
-            activated.imports,
-            ["deferred", "literal", "typing", "string.templatelib"]
-        );
+        assert_eq!(activated.imports, ["deferred", "literal", "typing"]);
     }
 
     #[test]
@@ -3208,7 +3241,6 @@ for item in ():
             noncanonical_imports: &[],
             callback_member_writes: Default::default(),
             entry_invalid_members: Default::default(),
-            normal_none_intrinsics: Default::default(),
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,
@@ -3713,8 +3745,48 @@ f(getattr)()",
     /// The fixture name of a text, whose caller passes its globals.
     const TEXT: &str = "<string>";
 
+    /// A library module binds a public name to a runtime entry. The program
+    /// needs the modules of that entry when it can call it.
+    #[test]
+    fn a_called_library_entry_brings_the_modules_it_imports() {
+        use molt_codegen_abi::{RuntimeCallable, RuntimeRoot};
+        let provider = concat!(
+            "from _intrinsics import require_intrinsic as _require\n",
+            "lookup = _require('molt_codecs_lookup')\n",
+            "register = _require('molt_codecs_register')\n",
+        );
+        let client = concat!(
+            "from native import *\n",
+            "def getencoder(name): return lookup(name).encode\n",
+        );
+        let reaches = |text: &str| {
+            closed_demands(&[("app", text), ("native", provider), ("client", client)])
+                .runtime_calls
+                .contains(&RuntimeCallable::molt_codecs_lookup)
+        };
+        assert!(
+            RuntimeCallable::molt_codecs_lookup
+                .runtime_roots()
+                .contains(&RuntimeRoot::EncodingsUtf8)
+        );
+        for (text, expected) in [
+            ("import native\nnative.lookup('utf-8')", true),
+            ("import client\nclient.lookup('utf-8')", true),
+            ("from client import lookup as find\nfind('utf-8')", true),
+            ("import client\nclient.getencoder('utf-8')", true),
+            ("import client\nprint(*map(client.lookup, ['ascii']))", true),
+            ("import client\ngetattr(client, input())('ascii')", true),
+            ("import client", false),
+            ("import client\nclient.lookup", false),
+            ("import client\nclient.register(len)", false),
+        ] {
+            assert_eq!(reaches(text), expected, "{text}");
+        }
+    }
+
     /// A native import object runs a pinned module only in a program that such
     /// an object reaches.
+    /// The loader of a source module has members of `_bootstrap_external`.
     #[test]
     fn importer_dependencies_follow_the_native_import_objects() {
         use molt_codegen_abi::RuntimeRoot::{
@@ -3751,37 +3823,43 @@ f(getattr)()",
                 vec![],
             ),
             ("import sys\nsys.meta_path".to_owned(), vec![]),
-            (finders("get_source('m')"), vec![Core]),
+            (finders("get_source('m')"), vec![Core, External]),
             (finders("find_distributions()"), vec![External]),
             (finders("find_spec('m')"), vec![External]),
             (
                 "import sys\nsys.path_hooks[1]('.')".to_owned(),
                 vec![External, Zipimport],
             ),
-            ("__spec__.loader.get_source('m')".to_owned(), vec![Core]),
+            (
+                "__spec__.loader.get_source('m')".to_owned(),
+                vec![Core, External],
+            ),
             (
                 "globals()['__loader__'].get_source('m')".to_owned(),
-                vec![Core],
+                vec![Core, External],
             ),
-            ("globals()[input()].get_source('m')".to_owned(), vec![Core]),
+            (
+                "globals()[input()].get_source('m')".to_owned(),
+                vec![Core, External],
+            ),
             (
                 "for value in globals().values(): value.get_source('m')".to_owned(),
-                vec![Core],
+                vec![Core, External],
             ),
             (
                 "import other\nmatch other:\n  case object(__spec__=s): s.loader.get_source('m')"
                     .to_owned(),
-                vec![Core],
+                vec![Core, External],
             ),
             ("globals().get('x').get_source('m')".to_owned(), vec![]),
             (
                 "import other\ngetattr(other, input()).get_source('m')".to_owned(),
-                vec![Core],
+                vec![Core, External],
             ),
             (
                 "import other\nm = [other, 1][len(input())]\ngetattr(m, input()).get_source('m')"
                     .to_owned(),
-                vec![Core],
+                vec![Core, External],
             ),
         ] {
             assert_eq!(roots(&text, &[]), expected, "{text}");
@@ -3795,7 +3873,7 @@ f(getattr)()",
             "        print(value.is_package('sys'))\n",
         );
         let evaluated = [(TEXT, "x = 1")];
-        assert_eq!(roots(held, &evaluated), [Core]);
+        assert_eq!(roots(held, &evaluated), [Core, External]);
         assert_eq!(roots("d = {}\nexec('x = 1', d)", &evaluated), []);
     }
 
@@ -4238,6 +4316,31 @@ f(getattr)()",
                 );
             }
         }
+    }
+
+    /// A computed name that other code writes hides the proof of `__all__`. The
+    /// list that the package itself leaves still names files of the program.
+    #[test]
+    fn a_star_needs_the_children_that_the_package_lists_under_foreign_writes() {
+        let callback = CallbackWritable::from_premise(None, None, Some(&[]));
+        let policy = premise_policy(&callback);
+        let entry = "from pkg import *\n";
+        let sources = [entry, "__all__ = ['child']\n", ""]
+            .map(|text| Arc::new(ProgramSource::parse(text, TargetMinor::Py312).unwrap()));
+        let modules = [("entry", 0), ("pkg", 1), ("pkg.child", 2)].map(|(name, i)| ProgramModule {
+            identity: SourceIdentity::Module(name),
+            source: &sources[i],
+            context: ModuleContext {
+                module_name: Some(name),
+                is_package: i == 1,
+            },
+            policy: &policy,
+            opaque_activation_sources: None,
+        });
+        let answer = discover_program(&modules, &[ENTRY]).unwrap();
+        assert!(answer.contains_key(&ModuleId(2)));
+        let package = answer[&ModuleId(1)].initializer.scan();
+        assert!(matches!(package.all_exports, SourceAllExports::Unknown(_)));
     }
 
     #[test]
@@ -5000,73 +5103,6 @@ f(getattr)()",
     }
 
     #[test]
-    fn selected_intrinsic_normal_result_preserves_handler_and_requalifies_on_profile_change() {
-        use molt_python_identity::{IdentityMask, PythonIdentity};
-
-        let text = concat!(
-            "import neutral\n",
-            "from _intrinsics import require_intrinsic\n",
-            "probe = require_intrinsic('molt_importlib_zip_archive_path')\n",
-            "try:\n",
-            "    if probe('example.zip') is not None:\n",
-            "        import archive_provider\n",
-            "except Exception:\n",
-            "    import handled_provider\n",
-        );
-        let revision = Arc::new(ProgramSource::parse(text, TargetMinor::Py312).unwrap());
-        let neutral = Arc::new(ProgramSource::parse("value = 1\n", TargetMinor::Py312).unwrap());
-        let callback = closed_callback();
-        let mut cache = ProgramScanCache::default();
-        for (mask, archive, evaluations) in [
-            (IdentityMask::EMPTY, true, 2),
-            (
-                PythonIdentity::INTRINSIC_IMPORTLIB_ZIP_ARCHIVE_PATH.mask(),
-                false,
-                3,
-            ),
-            (IdentityMask::EMPTY, true, 3),
-        ] {
-            let mut policy = premise_policy(&callback);
-            policy.normal_none_intrinsics = mask;
-            let modules = [
-                ProgramModule {
-                    identity: SourceIdentity::Module("entry"),
-                    source: &revision,
-                    context: ModuleContext {
-                        module_name: Some("entry"),
-                        is_package: false,
-                    },
-                    policy: &policy,
-                    opaque_activation_sources: None,
-                },
-                ProgramModule {
-                    identity: SourceIdentity::Module("neutral"),
-                    source: &neutral,
-                    context: ModuleContext {
-                        module_name: Some("neutral"),
-                        is_package: false,
-                    },
-                    policy: &policy,
-                    opaque_activation_sources: None,
-                },
-            ];
-            let catalog = ProgramCatalog::new(&modules).unwrap();
-            let retained = cache.settle(&catalog, &[ENTRY]).unwrap();
-            let fresh = ProgramScanCache::default()
-                .settle(&catalog, &[ENTRY])
-                .unwrap();
-            assert_eq!(retained.demand(), fresh.demand());
-            assert_eq!(cache.evaluations, evaluations);
-            let imports = &retained.demand().modules[&ENTRY].initializer.scan.imports;
-            assert_eq!(
-                imports.iter().any(|name| name == "archive_provider"),
-                archive
-            );
-            assert!(imports.iter().any(|name| name == "handled_provider"));
-        }
-    }
-
-    #[test]
     fn cached_scans_reject_changed_consumed_callback_reads() {
         let revision = Arc::new(
             ProgramSource::parse(
@@ -5589,7 +5625,6 @@ f(getattr)()",
             noncanonical_imports: &[],
             callback_member_writes: Default::default(),
             entry_invalid_members: Default::default(),
-            normal_none_intrinsics: Default::default(),
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,

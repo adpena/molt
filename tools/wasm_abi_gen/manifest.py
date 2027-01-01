@@ -1785,6 +1785,7 @@ def _validate_runtime_callable_rows(data: dict) -> list[dict]:
             "crate",
             "runtime_roots",
             "object_member",
+            "reduction_of",
             "importer",
         }:
             raise WasmAbiManifestError(
@@ -2162,6 +2163,7 @@ MANIFEST_FIELDS = frozenset(
         "module_registry_policy",
         "class_storage",
         "builtin_type_tags",
+        "type_parameter_kinds",
         "method_site_storage",
         "allocator_layout",
         "class_lifecycle_plan",

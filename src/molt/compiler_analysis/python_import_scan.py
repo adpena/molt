@@ -76,7 +76,6 @@ from molt.compiler_analysis.python_namespace_writes import (
     python_package_name,
 )
 from molt.compiler_analysis.python_identity_catalog_generated import (
-    TEMPLATE_MODULE,
     IMPORT_CALLABLES,
     PythonImportBehavior,
     PythonImportCallable,
@@ -181,7 +180,6 @@ class ResidentPremiseRead:
     premise: PythonNamespacePremise
     foreign_slots: frozenset[str]
     read_opaque: bool
-    normal_result_reads: int
 
     def holds_under(self, premise: PythonNamespacePremise | None) -> bool:
         previous = self.premise
@@ -198,17 +196,12 @@ class ResidentPremiseRead:
             and previous.opaque_activation_sources != premise.opaque_activation_sources
         ):
             return False
-        if self.normal_result_reads & (
-            previous.normal_none_intrinsics ^ premise.normal_none_intrinsics
-        ):
-            return False
         # All other policy fields remain exact, including the source universe,
         # canonical imports, member masks and the rebinding/reflection policy.
         if previous != replace(
             premise,
             foreign_writes=previous.foreign_writes,
             opaque_activation_sources=previous.opaque_activation_sources,
-            normal_none_intrinsics=previous.normal_none_intrinsics,
         ):
             return False
         return self.foreign_slots.isdisjoint(
@@ -863,7 +856,6 @@ def _collect_imports(
     imports: list[str] = []
     needs_typing = False
     needs_string_templatelib = False
-    template_str_cls = getattr(ast, "TemplateStr", None)
     base_import_context = ModuleImportContext(
         module_name,
         is_package,
@@ -2627,8 +2619,6 @@ def _collect_imports(
                         python_node_source_key(node), "expose", None, None
                     )
                 )
-        elif template_str_cls is not None and isinstance(node, template_str_cls):
-            needs_string_templatelib = True
         elif isinstance(node, ast.Call):
             _collect_import_call(node)
 
@@ -2714,8 +2704,6 @@ def _collect_imports(
         _runtime_import_protocol.append(uses_runtime_import_protocol)
     if needs_typing:
         imports.append("typing")
-    if needs_string_templatelib:
-        imports.append(TEMPLATE_MODULE)
     return imports
 
 

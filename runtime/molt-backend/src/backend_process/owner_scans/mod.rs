@@ -39,18 +39,6 @@ use molt_python_identity::Bits;
 use super::protocol::schema_generated as wire;
 use super::syntax_facts::{bind_declared_source, is_sha256, source_text, text_key};
 
-fn normal_none_intrinsics(words: &[u64]) -> Result<Bits<4>, String> {
-    let mask = Bits(
-        words
-            .try_into()
-            .map_err(|_| "normal intrinsic results need four identity words")?,
-    );
-    if !molt_discovery::catalog_generated::FEATURE_DEPENDENT_NONE_INTRINSICS.contains(mask) {
-        return Err("invalid intrinsic in normal return premise".into());
-    }
-    Ok(mask)
-}
-
 struct OwnerNamespace {
     own_writes: Option<Vec<Box<str>>>,
     initializer_builtin_writes: InitializerBuiltinWrites,

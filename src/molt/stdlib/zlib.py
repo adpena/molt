@@ -102,9 +102,7 @@ def decompressobj(wbits: int = MAX_WBITS, zdict: bytes | None = None) -> "Decomp
     not forwarded to the Rust intrinsic (which silently ignores it).
     """
     if zdict is not None and not isinstance(zdict, (bytes, bytearray)):
-        raise TypeError(
-            f"a bytes-like object is required, not {type(zdict).__name__!r}"
-        )
+        raise TypeError("zdict argument must support the buffer protocol")
     return Decompress(wbits)
 
 

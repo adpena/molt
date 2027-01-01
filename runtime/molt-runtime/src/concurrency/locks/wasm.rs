@@ -300,6 +300,11 @@ pub(crate) struct MoltRLock {
     count: Cell<u64>,
 }
 
+// The runtime state holds such a lock and crosses `catch_unwind`. No method can
+// unwind between its writes, so a caught panic never leaves one half done.
+#[cfg(target_arch = "wasm32")]
+impl std::panic::RefUnwindSafe for MoltRLock {}
+
 #[cfg(target_arch = "wasm32")]
 struct MoltEvent {
     flag: Cell<bool>,

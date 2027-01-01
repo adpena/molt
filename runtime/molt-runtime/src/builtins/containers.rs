@@ -206,10 +206,7 @@ crate::builtins::methods::native_method_table!(dict_method_bits, publish_dict_me
 
 }, {
 
-        crate::NameId::DunderNew => Some(crate::builtins::methods::builtin_variadic_func_bits(
-            _py, NativeCallableSpec::constructor(builtin_classes(_py).dict).with_text_signature("($type, *args, **kwargs)"),
-            fn_ref!(dict_new),
-        )),
+        crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(_py, builtin_classes(_py).dict),
         crate::NameId::DunderInit => Some(crate::builtins::methods::builtin_variadic_func_bits(
             _py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).dict, crate::NameId::DunderInit).with_text_signature("($self, /, *args, **kwargs)"),
             fn_ref!(dict_init),
@@ -338,10 +335,7 @@ crate::builtins::methods::native_method_table!(dict_method_bits, publish_dict_me
 crate::builtins::methods::native_method_table!(frozendict_method_bits, publish_frozendict_methods, _py, name, [],
     comparison: crate::object::ops_compare::builtin_families::BuiltinComparison::Frozendict => [frozendict_richcompare_eq, frozendict_richcompare_ne, frozendict_richcompare_lt, frozendict_richcompare_le, frozendict_richcompare_gt, frozendict_richcompare_ge], {
 }, {
-        crate::NameId::DunderNew => Some(crate::builtins::methods::builtin_variadic_func_bits(
-            _py, NativeCallableSpec::constructor(builtin_classes(_py).frozendict).with_text_signature("($type, *args, **kwargs)"),
-            fn_ref!(frozendict_new),
-        )),
+        crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(_py, builtin_classes(_py).frozendict),
         crate::NameId::DunderRepr => dict_read_method!(_py, frozendict, DunderRepr),
         crate::NameId::Keys => dict_read_method!(_py, frozendict, Keys),
         crate::NameId::Values => dict_read_method!(_py, frozendict, Values),
@@ -444,10 +438,7 @@ crate::builtins::methods::native_method_table!(set_method_bits, publish_set_meth
             fn_ref!(set_ixor_slot), 2,
         )),
 
-        crate::NameId::DunderNew => Some(crate::builtins::methods::builtin_variadic_func_bits(
-            _py, NativeCallableSpec::constructor(builtin_classes(_py).set).with_text_signature("($type, *args, **kwargs)"),
-            fn_ref!(set_new),
-        )),
+        crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(_py, builtin_classes(_py).set),
         crate::NameId::DunderInit => Some(crate::builtins::methods::builtin_variadic_func_bits(
             _py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).set, crate::NameId::DunderInit).with_text_signature("($self, /, *args, **kwargs)"),
             fn_ref!(set_init),
@@ -623,10 +614,7 @@ crate::builtins::methods::native_method_table!(frozenset_method_bits, publish_fr
             fn_ref!(set_rxor_slot), 2,
         )),
 
-        crate::NameId::DunderNew => Some(crate::builtins::methods::builtin_variadic_func_bits(
-            _py, NativeCallableSpec::constructor(builtin_classes(_py).frozenset).with_text_signature("($type, *args, **kwargs)"),
-            fn_ref!(frozenset_new),
-        )),
+        crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(_py, builtin_classes(_py).frozenset),
         crate::NameId::LowerUnion => Some(builtin_func_bits_with_bind_kind(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).frozenset, crate::NameId::LowerUnion),
@@ -701,10 +689,7 @@ crate::builtins::methods::native_method_table!(frozenset_method_bits, publish_fr
 crate::builtins::methods::native_method_table!(list_method_bits, publish_list_methods, _py, name, [], comparison: crate::object::ops_compare::SequenceComparison::List => [list_richcompare_eq, list_richcompare_ne, list_richcompare_lt, list_richcompare_le, list_richcompare_gt, list_richcompare_ge], {
 
 }, {
-        crate::NameId::DunderNew => Some(crate::builtins::methods::builtin_variadic_func_bits(
-            _py, NativeCallableSpec::constructor(builtin_classes(_py).list).with_text_signature("($type, *args, **kwargs)"),
-            fn_ref!(list_new),
-        )),
+        crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(_py, builtin_classes(_py).list),
         crate::NameId::Append => Some(builtin_func_bits(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).list, crate::NameId::Append).with_text_signature("($self, object, /)"),
@@ -767,11 +752,12 @@ crate::builtins::methods::native_method_table!(list_method_bits, publish_list_me
             fn_ref!(molt_list_count),
             2,
         )),
-        crate::NameId::Index => Some(builtin_func_bits(
+        crate::NameId::Index => Some(builtin_func_bits_with_defaults_tuple(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).list, crate::NameId::Index).with_text_signature("($self, value, start=0, stop=sys.maxsize, /)"),
             fn_ref!(molt_list_index_range),
             4,
+            &[crate::builtins::methods::missing_bits(_py), crate::builtins::methods::missing_bits(_py)],
         )),
         crate::NameId::Sort => Some(builtin_func_bits(
             _py,
@@ -932,21 +918,19 @@ crate::builtins::methods::native_method_table!(tuple_method_bits, publish_tuple_
             _py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).tuple, crate::NameId::DunderAdd),
             fn_ref!(sequence_add_slot), 2,
         )),
-        crate::NameId::DunderNew => Some(crate::builtins::methods::builtin_variadic_func_bits(
-            _py, NativeCallableSpec::constructor(builtin_classes(_py).tuple).with_text_signature("($type, *args, **kwargs)"),
-            fn_ref!(tuple_new),
-        )),
+        crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(_py, builtin_classes(_py).tuple),
         crate::NameId::Count => Some(builtin_func_bits(
                 _py,
             NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).tuple, crate::NameId::Count).with_text_signature("($self, value, /)"),
                 fn_ref!(molt_tuple_count),
                 2,
             )),
-        crate::NameId::Index => Some(builtin_func_bits(
+        crate::NameId::Index => Some(builtin_func_bits_with_defaults_tuple(
                 _py,
             NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).tuple, crate::NameId::Index).with_text_signature("($self, value, start=0, stop=sys.maxsize, /)"),
                 fn_ref!(molt_tuple_index_range),
                 4,
+            &[crate::builtins::methods::missing_bits(_py), crate::builtins::methods::missing_bits(_py)],
             )),
             // Subclasses resolve these inherited slots through normal special
             // lookup. The builtin slot entries consume physical tuple storage;

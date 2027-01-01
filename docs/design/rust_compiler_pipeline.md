@@ -4530,7 +4530,7 @@ slice, so a new node kind, op meaning, region or exit fails to compile until it 
 | Family | Rows | Check |
 |---|---|---|
 | Node rules (`nodes::rules`) | 202 rules over 73 node kinds: 149 lowering, 53 refusal | exhaustive match; const assert that every kind has a rule |
-| Op meanings (`LoweringOp`) | 158; 150 map to an existing `OpCode` (with an `OpKind` origin where the carrier is `Copy`), 8 are `Emit::Missing` | const assert that every origin agrees with `kind_to_opcode_table` |
+| Op meanings (`LoweringOp`) | 158; each maps to an existing `OpCode` (with an `OpKind` origin where the carrier is `Copy`) or to a typed runtime entry (`Emit::Runtime`) | const assert that every origin agrees with `kind_to_opcode_table` |
 | Refusals (`RefusalKind`) | 64: 58 errors, 6 warnings, with CPython-exact text per minor | messages checked against 3.12.16, 3.13.18, 3.14.10 and 3.15.2 |
 | Regions (`region_exit`) | 13 regions x 7 exits = 91 cells over 29 actions | total tuple match |
 | Binding (`binding_route`) | 7 storage routes over the symbol table's scope, block, context and class view | total match |
@@ -4545,15 +4545,14 @@ Rows dropped as accidents of the Python frontend, with the reason:
 - Four parallel region stacks (loops, handlers, finally, with): one region stack and one table.
 - About 253 frontend op spellings fold to 158 meanings; one frontend spelling per alias is gone.
 
-The seven `Emit::Missing` meanings (`MatchSequenceTest`, `MatchMappingTest`, `MatchKeys`,
-`MatchClass`, `TemplateBuild`, `TypeAliasNew`, `TypeParamNew`) each become one late-TIR primitive
-in `op_kinds.toml` that every backend lowers, ordered by a census of CPython's pinned Lib and
-SQLGlot. 2026-12-07 census, sites/files, pinned 3.15.2 Lib (1,100 parsed files) then
-SQLGlot (184): `UnpackStar` 34/17, 17/10; `MatchClass` 74/5, 0; `TypeAliasNew` 23/6, 0;
-`MatchMappingTest` and `MatchKeys` 18/1, 0; `MatchSequenceTest` 7/1, 0; `TypeParamNew` 6/2, 0;
-`TemplateBuild` 3/3, 0. `UnpackStar` went first, the widest spread and the only SQLGlot use: it
-is now the `UnpackStar` primitive (CPython `UNPACK_EX`), whose `StarShape` payload holds the
-target count before the star; the results are the arity authority, as for `UnpackSequence`.
+Six meanings lower to a typed boxed call over the shared native and Wasm ABI (`Emit::Runtime`):
+`MatchSequenceTest`, `MatchMappingTest`, `MatchKeys`, `MatchClass`, `TypeAliasNew` (`RuntimeFn::TypeAlias`)
+and `TypeParamNew` (`RuntimeFn::TypeParameter`). Their work is an allocation or a protocol call, so a
+TIR primitive would give the backends nothing to select. A generic class also makes its implicit base
+in the type-parameter scope (`RuntimeFn::GenericBase`). It is a separate entry because it calls
+`typing._GenericAlias`, which a program can replace. `UnpackStar` is a TIR primitive (CPython
+`UNPACK_EX`), whose `StarShape` payload holds the target count before the star; the results are the
+arity authority, as for `UnpackSequence`. No meaning lacks an emission.
 
 ### Facts born in the front half
 
@@ -5303,9 +5302,12 @@ recogniser was a second full parser. This section replaces that design.
 | `ops_sys_traceback.rs:414` and `:2007`, caret anchors | Every uncaught exception | Slice 1 for code the build made; slice 3 for a table the program made |
 
 `vendor/rustpython-parser` (3.3 MB) has no build reader. Twelve crates reach
-the runtime only through the old parser. A second token authority also
-exists: `molt-stdlib-text/src/tokenize.rs` (`scan_tokens`, 236 lines, ASCII
-names only) serves the `tokenize` module. It leaves in slice 2.
+the runtime only through the old parser. `scan_tokens`, a second token
+authority of 236 lines with ASCII names only, had no caller. It is deleted:
+`Lexer` in `molt-stdlib-text/src/tokenize.rs` serves `_tokenize.TokenizerIter`,
+and slice 3 reads the same lexer. It is written and not yet run:
+`tests/differential/stdlib/_tokenize_random_sources.py` compares it with CPython
+on 120,000 cases.
 
 **What CPython does (read from 3.12.11 `Parser/`).** The design must copy
 this order, because the fields depend on it.
@@ -5681,7 +5683,7 @@ target minor. Red rows are counted per raise site, not per program.
 | --- | --- | --- |
 | 0 | The dead readers: `builtins/ast.rs`, seven intrinsics, `stdlib_ast`. Lane `lane/dead-ast-intrinsics`, 21aff651ce | `cargo check` per tier and generators pass (done); the landing gates run the gate tests |
 | 1 | Build-time caret anchors (below). Seven dead traceback intrinsics and their entry shapes leave. The two parse sites in `ops_sys_traceback.rs` stop parsing the line of a frame whose code the build made. No fetch, no new parser | Traceback differentials unchanged on 3.12 to 3.15, plus a position that spans lines; no frame of build-made code reaches a parser at traceback time (a counter proves it); hello bytes and startup instructions before and after (no shrink expected: `compile` holds the parser) |
-| 2 | Pin rows with a typed use for the parser C text and the five `Lib/test` files (owner's yes; lane `lane/pinned-parser-sources`). The tokenizer in the new crate. `tokenize` reads it; `scan_tokens` (236 lines) leaves | Token stream (type, start, end, line) equal to CPython on every pinned `Lib` source, per minor; pinned `test_tokenize`; tokenizer errors equal on the mutation set; time and peak memory against CPython's tokenizer |
+| 2 | Pin rows with a typed use for the parser C text and the five `Lib/test` files (owner's yes; lane `lane/pinned-parser-sources`). The tokenizer: written under HF-1336, not yet run, as `Lexer` in `molt-stdlib-text/src/tokenize.rs`; `tokenize` reads it and `scan_tokens` is gone. The pins stay open | Token stream (type, start, end, line) equal to CPython on every pinned `Lib` source, per minor; pinned `test_tokenize`; tokenizer errors equal on the mutation set; time and peak memory against CPython's tokenizer |
 | 3 | Generator, interpreter, `Tree` actions, helper records, typed refusal, limits, flags, warnings. `Tree`, symbol table and code-generation walk move in. `compile`, the HF-1408 miss path and the program-built traceback summaries call it. `rustpython-parser`, 12 crates and `vendor/rustpython-parser` leave | `Tree` equal to Ruff's lowered `Tree` on every pinned `Lib` source. Mutation differential: delete, insert and swap one token over pinned `Lib`, all fields. Pinned `test_syntax`, `test_exceptions`, `test_fstring`, `test_codeop`; Ruff's invalid corpus. Every raise site fires at least once; untyped sites counted. The bar: time and peak memory at or under CPython's. Size measured again. Hello bytes do not grow. One grammar symbol in a linked program |
 | 4 | The build takes refusal words from the generated parser; `SyntaxDisagreement`; three limits in `admission.rs` | The driver sends no `SyntaxDiagnostic` from host CPython. 201 parentheses, 101 indents and a 5,000-digit integer refuse at build as CPython refuses |
 | 5 | The `compile` row of the callable table only when the image reaches `compile` | With HF-1492: hello links no grammar table |
@@ -6022,13 +6024,30 @@ still holds its previous binding on normal and exceptional exit. For
 both co_names and co_varnames. The initializer must issue one module
 store of x, no module write by the loop and a live module read after it.
 
-Deferred namespace annotations use the code layout's ordered map from
-expression identity to target name. Two annotations of one name get
-separate ordinals. A module publishes its evaluator before the body and
-marks each executed statement after its assignment. The evaluator reads
-the live ordinal set for each expression, in order. Classes use the same
-declaration order and still refuse conditional class annotations pending
-support for the shared cell. Earlier targets use eager evaluation and
+Deferred namespace annotations use one plan from the code layout, for a
+module and a class alike. The plan has one entry for each emitted copy of
+an annotation: its expression, its name and its ordinal. Two annotations
+of one name get separate ordinals. A module records every annotation and
+publishes its evaluator before the body. A class records only those inside
+a compound statement and publishes its evaluator after the body. Its set of
+executed ordinals lives in a cell that the body creates and the evaluator
+captures. The body adds an ordinal after the assignment of the statement.
+The evaluator reads the live set before each expression, in entry order.
+An annotation that the plan does not hold is refused (`AnnotationSlot`).
+
+CPython emits a `finally` suite again for each exit through it. The order is
+the copy of each `break` or `continue` at that statement, then the normal
+copy, then the exception copy (Python/codegen.c lines 539–677 and 2364–2470).
+Each copy appends its own entry (Python/compile.c lines 1190–1234). In
+`except*` the `else` suite follows the handlers. No other statement copies a
+suite. The layout names a copy by the copy that holds the `try` statement,
+that statement, and the exit. Lowering finds its copy by the same key, so
+its own order (the exception copy first) and the dead code that it skips do
+not matter. A callable in such a suite has one lowered body. Each copy makes
+its own function object, defaults, closure and decorator calls. A class body
+is code of the enclosing frame, so each copy holds it.
+
+Earlier targets use eager evaluation and
 future annotations keep their string protocol. In both modes even a
 non-simple target requires an initial mapping. CPython 3.12.16 evaluates
 the non-simple annotation last for effects only (Python/compile.c lines

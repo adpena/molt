@@ -526,6 +526,13 @@ impl Solver<'_> {
                     let row = Constraint::DeleteItem { key: v + key, from };
                     self.watch(v + object, row);
                 }
+                Op::Runtime {
+                    entry,
+                    arguments,
+                    dst,
+                } => {
+                    self.native(entry, NONE, run(arguments), v + dst, from);
+                }
                 Op::Unmodelled { arguments, dst } => {
                     self.open_operation(OpenOperation::Unmodelled, NONE, run(arguments), v + dst);
                 }

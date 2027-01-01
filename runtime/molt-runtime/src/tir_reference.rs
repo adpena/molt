@@ -911,13 +911,13 @@ struct Invocation<'py, 'scope> {
 
 impl Drop for Invocation<'_, '_> {
     fn drop(&mut self) {
-        // A refusal bypasses the class statement's normal cleanup edge.
-        // Unwind only the class bodies opened by this activation. Its
-        // caller can itself be executing a class body.
+        // A refusal bypasses the cleanup edge of an inline region: a class body
+        // or a type parameter scope. Unwind only the regions that this
+        // activation opened. Its caller can itself be executing one.
         while let Some(frame) = self.frames.last() {
             while let Some(top) = crate::builtins::frames::records::top()
                 && Some(top) != frame.enclosing
-                && top.is_class_body()
+                && top.is_inline_region()
             {
                 crate::object::ops_builtins::molt_class_frame_exit_attached_body(
                     self.py,

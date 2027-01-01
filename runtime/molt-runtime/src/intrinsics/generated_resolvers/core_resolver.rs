@@ -169,7 +169,6 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_property_set" => Some(crate::molt_property_set as *const ()),
         "molt_property_delete" => Some(crate::molt_property_delete as *const ()),
         "molt_property_set_name" => Some(crate::molt_property_set_name as *const ()),
-        "molt_native_descriptor_new" => Some(crate::molt_native_descriptor_new as *const ()),
         "molt_native_descriptor_get" => Some(crate::molt_native_descriptor_get as *const ()),
         "molt_native_descriptor_set" => Some(crate::molt_native_descriptor_set as *const ()),
         "molt_native_descriptor_delete" => Some(crate::molt_native_descriptor_delete as *const ()),

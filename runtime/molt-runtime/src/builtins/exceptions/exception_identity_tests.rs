@@ -1227,6 +1227,7 @@ fn spoofed_native_identity_cannot_enter_exception_matching_or_descriptors() {
                     py,
                     obj_from_bits(method).as_ptr().unwrap(),
                     Some(bits),
+                    crate::call::bind::ReceiverOrigin::Explicit,
                 )
             );
             assert!(crate::exception_pending(py));

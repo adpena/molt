@@ -54,6 +54,7 @@ from molt.cli.build_output_layout import (
     _resolve_out_dir,
     _resolve_output_roots,
     artifacts_identity,
+    resolve_build_output_options,
 )
 from molt.cli.external_native import (
     _external_native_artifact_error_summary,
@@ -66,8 +67,8 @@ from molt.cli.module_graph import (
     EntryCodegenError,
     _prepare_import_plan,
 )
+from molt.cli.stdlib_c_archive import pinned_c_modules
 from molt.cli.python_import_topology import PythonImportTopology
-from molt.cli.runtime_features import runtime_normal_none_intrinsics
 from molt.cli.module_source import (
     PythonSourceChangedError,
     _ModuleSourceCatalog,
@@ -698,6 +699,15 @@ def _prepare_frontend_stage_state(
     if diagnostics_enabled:
         phase_starts["module_graph"] = time.perf_counter()
     discovery_started = time.perf_counter()
+    is_linked, emit_mode = resolve_build_output_options(
+        target=target,
+        trusted=trusted,
+        split_runtime=split_runtime,
+        require_linked=require_linked,
+        linked=linked,
+        linked_output=linked_output,
+        emit=emit,
+    )
     try:
         import_plan = _prepare_import_plan(
             resolved_build_entry=resolved_build_entry,
@@ -711,8 +721,12 @@ def _prepare_frontend_stage_state(
             runtime_import_machinery=RuntimeImportMachinery.for_build(
                 target, prepared_build_config.codegen.wasm_profile
             ),
-            normal_none_intrinsics=runtime_normal_none_intrinsics(
-                target, stdlib_profile
+            pinned_c=pinned_c_modules(
+                target,
+                prepared_build_config.target_python,
+                emit=emit_mode,
+                linked=is_linked and not split_runtime,
+                backend=prepared_build_config.codegen.backend,
             ),
             syntax_facts=syntax_facts,
             module_reasons=module_reasons if diagnostics_enabled else None,

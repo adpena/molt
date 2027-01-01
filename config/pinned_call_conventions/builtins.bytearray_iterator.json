@@ -1,0 +1,24 @@
+{
+ "schema": "molt.pinned-call-conventions.v1",
+ "module": "builtins.bytearray_iterator",
+ "releases": {
+  "3.12": {
+   "revision": "2c2462afc5d978d31f3d073001fc202d269917ff",
+   "blobs": {"Objects/bytearrayobject.c": "07c20ac63163cbb127ea9c42ff69a5df11fd3010", "Objects/clinic/bytearrayobject.c.h": "e7bf3183af85227b38b58f9bf886c086c9784eba"},
+   "functions": {
+    "__length_hint__": [{"convention": "no_arguments"}],
+    "__reduce__": [{"convention": "no_arguments"}],
+    "__setstate__": [{"convention": "one_object"}]
+   }
+  },
+  "3.15": {
+   "revision": "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
+   "blobs": {"Objects/bytearrayobject.c": "0fa1ca0334245f2264509ecf207e985e37253c11", "Objects/clinic/bytearrayobject.c.h": "41ce82c05c57d97bca992e438a4628074e3cd87d"},
+   "functions": {
+    "__length_hint__": [{"convention": "no_arguments"}],
+    "__reduce__": [{"convention": "no_arguments"}],
+    "__setstate__": [{"convention": "one_object"}]
+   }
+  }
+ }
+}

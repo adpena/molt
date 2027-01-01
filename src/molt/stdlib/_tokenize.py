@@ -1,38 +1,5 @@
-"""Low-level tokenizer helpers used by `tokenize`.
+from _intrinsics import require_intrinsic as _require_intrinsic
 
-CPython exposes this as a C extension module that the public `tokenize`
-Python module imports the token-type constants and TokenInfo from. Molt's
-`tokenize` module already implements a working tokenizer against runtime
-intrinsics, so `_tokenize` re-exports the same names so any third-party
-code that imports `_tokenize` directly gets the working implementation.
-"""
+TokenizerIter = _require_intrinsic("molt_tokenize_iter_type")()
 
-from __future__ import annotations
-
-
-from tokenize import (
-    COMMENT,
-    ENCODING,
-    ENDMARKER,
-    NAME,
-    NEWLINE,
-    NL,
-    NUMBER,
-    OP,
-    TokenInfo,
-    tokenize,
-)
-
-
-__all__ = [
-    "COMMENT",
-    "ENCODING",
-    "ENDMARKER",
-    "NAME",
-    "NEWLINE",
-    "NL",
-    "NUMBER",
-    "OP",
-    "TokenInfo",
-    "tokenize",
-]
+del _require_intrinsic

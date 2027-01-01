@@ -321,7 +321,7 @@ def _prepare_backend_setup(
     if artifact_contract.native_target is not None:
         target_triple = artifact_contract.native_target.cargo_target
     extra_runtime_features: tuple[str, ...] = ()
-    if native_artifact_plan.artifacts and not is_wasm:
+    if native_artifact_plan.links_native_code and not is_wasm:
         extra_runtime_features = SOURCE_EXTENSION_RUNTIME_FEATURES
     try:
         runtime_state = _initialize_runtime_artifact_state(

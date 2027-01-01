@@ -475,7 +475,6 @@ class _ModuleResolutionCache:
     )
 
     module_root_aliases: _ModuleRootAliases | None = None
-    normal_none_intrinsics: int = 0
 
     def __post_init__(self) -> None:
         if self.module_root_aliases is None:

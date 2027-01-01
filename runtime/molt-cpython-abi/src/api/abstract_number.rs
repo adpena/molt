@@ -16,7 +16,7 @@ use crate::bridge::{ResolvedPyObject, observe_pyobject};
 use crate::hooks::{NumberBinaryOp, NumberUnaryOp};
 use crate::slot_result::{SlotResult, SlotTypeNames};
 use molt_codegen_abi::NameId;
-use molt_lang_obj_model::MoltObject;
+use molt_lang_obj_model::{MoltObject, TypeNameForm};
 use std::os::raw::c_int;
 use std::ptr;
 
@@ -253,8 +253,8 @@ pub(crate) unsafe fn discard_not_implemented(result: *mut PyObject) {
 unsafe fn binop_type_error(o1: *mut PyObject, o2: *mut PyObject, op_name: &str) -> *mut PyObject {
     let message = format!(
         "unsupported operand type(s) for {op_name}: '{}' and '{}'",
-        unsafe { type_name_of(o1) },
-        unsafe { type_name_of(o2) }
+        unsafe { crate::api::typeobj::object_type_name(o1, TypeNameForm::TpName100) },
+        unsafe { crate::api::typeobj::object_type_name(o2, TypeNameForm::TpName100) }
     );
     let message = std::ffi::CString::new(message).expect("operator error contains no NUL");
     unsafe {
@@ -433,9 +433,9 @@ unsafe fn foreign_power(o1: *mut PyObject, o2: *mut PyObject, o3: *mut PyObject)
             }
             let message = std::ffi::CString::new(format!(
                 "unsupported operand type(s) for ** or pow(): '{}', '{}', '{}'",
-                type_name_of(o1),
-                type_name_of(o2),
-                type_name_of(o3),
+                crate::api::typeobj::object_type_name(o1, TypeNameForm::TpName100),
+                crate::api::typeobj::object_type_name(o2, TypeNameForm::TpName100),
+                crate::api::typeobj::object_type_name(o3, TypeNameForm::TpName100),
             ))
             .expect("operator error contains no NUL");
             crate::api::errors::PyErr_SetString(
@@ -664,7 +664,7 @@ unsafe fn unary_op(op: NumberUnaryOp, o: *mut PyObject) -> *mut PyObject {
         return unsafe { slot(o) };
     }
     let message = format!("bad operand type for {op_name}: '{}'", unsafe {
-        type_name_of(o)
+        crate::api::typeobj::object_type_name(o, TypeNameForm::TpName200)
     });
     let message = std::ffi::CString::new(message).expect("unary error contains no NUL");
     unsafe {
@@ -797,25 +797,6 @@ enum NumberSlot {
     Index,
 }
 
-/// Best-effort `tp_name` of `o`'s type, for CPython-shaped error messages and
-/// the silent-failure diagnostic trail.
-unsafe fn type_name_of(o: *mut PyObject) -> String {
-    if o.is_null() {
-        return "NULL".to_string();
-    }
-    let tp = unsafe { (*o).ob_type };
-    if tp.is_null() {
-        return "object".to_string();
-    }
-    let name = unsafe { (*tp).tp_name };
-    if name.is_null() {
-        return "object".to_string();
-    }
-    unsafe { std::ffi::CStr::from_ptr(name) }
-        .to_string_lossy()
-        .into_owned()
-}
-
 /// True when an exception is already pending in either the C-API thread-local
 /// store or the runtime's own exception slot.
 fn conversion_exception_pending() -> bool {
@@ -854,7 +835,10 @@ unsafe fn conversion_type_error(
     capi_name: &str,
     message: String,
 ) -> *mut PyObject {
-    crate::capi_trace::record_silent_failure(capi_name, Some(&unsafe { type_name_of(o) }));
+    crate::capi_trace::record_silent_failure(
+        capi_name,
+        Some(&unsafe { crate::api::typeobj::object_type_name(o, TypeNameForm::TpName) }),
+    );
     if !conversion_exception_pending()
         && let Ok(cmsg) = std::ffi::CString::new(message)
     {
@@ -916,12 +900,6 @@ pub(crate) unsafe fn numeric_result_class(
     } else {
         classify()
     }
-}
-
-/// Numeric conversion diagnostics use CPython's caller-selected byte precision. Reuse
-/// the already resolved class instead of repeating a fallible class lookup.
-pub(crate) unsafe fn numeric_class_name(class: *mut PyTypeObject, precision: usize) -> String {
-    unsafe { crate::api::typeobj::type_name_with_precision(class, precision) }
 }
 
 /// Validate a foreign integer slot, retaining its owned result through the
@@ -1114,7 +1092,7 @@ pub unsafe extern "C" fn PyNumber_Long(o: *mut PyObject) -> *mut PyObject {
                 }
                 if unsafe { PyIndex_Check(result) } == 0 {
                     let message = format!("__trunc__ returned non-Integral (type {})", unsafe {
-                        type_name_of(result)
+                        crate::api::typeobj::object_type_name(result, TypeNameForm::TpName200)
                     });
                     unsafe {
                         crate::api::errors::set_python_error_bytes(
@@ -1133,7 +1111,7 @@ pub unsafe extern "C" fn PyNumber_Long(o: *mut PyObject) -> *mut PyObject {
     }
     let message = format!(
         "int() argument must be a string, a bytes-like object or a real number, not '{}'",
-        unsafe { type_name_of(o) }
+        unsafe { crate::api::typeobj::object_type_name(o, TypeNameForm::TpName200) }
     );
     unsafe { conversion_type_error(o, "PyNumber_Long", message) }
 }
@@ -1301,7 +1279,7 @@ pub unsafe extern "C" fn PyNumber_Float(o: *mut PyObject) -> *mut PyObject {
     }
     let message = format!(
         "float() argument must be a string or a real number, not '{}'",
-        unsafe { type_name_of(o) }
+        unsafe { crate::api::typeobj::object_type_name(o, TypeNameForm::TpName200) }
     );
     unsafe { conversion_type_error(o, "PyNumber_Float", message) }
 }
@@ -1350,7 +1328,7 @@ pub unsafe fn number_index(o: *mut PyObject) -> *mut PyObject {
         };
     }
     let message = format!("'{}' object cannot be interpreted as an integer", unsafe {
-        type_name_of(o)
+        crate::api::typeobj::object_type_name(o, TypeNameForm::TpName200)
     });
     unsafe { conversion_type_error(o, "PyNumber_Index", message) }
 }
@@ -1437,7 +1415,7 @@ pub unsafe extern "C" fn PyNumber_AsSsize_t(o: *mut PyObject, exc: *mut PyObject
         let actual = unsafe { crate::bridge::semantic_type(o) };
         if !actual.is_null() && !conversion_exception_pending() {
             let message = format!("cannot fit '{}' into an index-sized integer", unsafe {
-                numeric_class_name(actual, 200)
+                crate::api::typeobj::type_name(actual, TypeNameForm::TpName200)
             });
             unsafe { crate::api::errors::set_python_error_bytes(exc, message.as_bytes()) };
         }

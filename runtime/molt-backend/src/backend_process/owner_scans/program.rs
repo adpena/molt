@@ -12,7 +12,6 @@ struct SourceAnalysis {
     context: Option<String>,
     canonical_imports: bool,
     native_class_preparation: bool,
-    normal_none_intrinsics: Bits<4>,
 }
 
 struct Input {
@@ -82,7 +81,6 @@ impl Input {
             noncanonical_imports: &self.premise.noncanonical_imports,
             callback_member_writes: self.premise.member_writes,
             entry_invalid_members: self.premise.entry_member_writes,
-            normal_none_intrinsics: self.analysis.normal_none_intrinsics,
             foreign_writes_builtins: self.premise.foreign_writes.names().is_some_and(|names| {
                 names
                     .iter()

@@ -141,7 +141,6 @@ class IntrinsicCallable:
     namespace_entry_read: tuple[int, int, int] | None = None
     class_value_read: str | None = None
     subclass_check: str | None = None
-    none_without_feature: str | None = None
     result_identity: str | None = None
     iterator_payload: IteratorPayload | None = None
 
@@ -154,22 +153,6 @@ class ImportCallable:
     argument_roles: tuple[str, ...]
     minimum_arguments: int
     target: str | None = None
-
-
-@dataclass(frozen=True)
-class TypingProvider:
-    module: str
-    parameter: str
-    evaluators: str
-    alias: str
-    unpack: str
-
-
-@dataclass(frozen=True)
-class TemplateProvider:
-    module: str
-    template: str
-    interpolation: str
 
 
 @dataclass(frozen=True)
@@ -190,8 +173,6 @@ class Schema:
     native_initializers: tuple[tuple[str, tuple[str, ...]], ...]
     iterator_members: tuple[tuple[str, str, str, IteratorPayload], ...]
     import_spec_attributes: tuple[str, ...]
-    typing_provider: TypingProvider
-    template_provider: TemplateProvider
     import_spec_initializing: str
     # (variant name, attribute): the attributes whose write changes an
     # instance's type or a closure cell's contents.
@@ -409,8 +390,6 @@ def load_schema(
         "import_callable",
         "native_initializer",
         "iterator_member",
-        "typing_provider",
-        "template_provider",
         "import_spec_attributes",
         "import_spec_initializing",
         "identity_write",
@@ -682,9 +661,6 @@ def load_schema(
     rows = data["intrinsic_callable"]
     if not isinstance(rows, list) or not rows:
         raise SchemaError("intrinsic_callable must be a nonempty array of tables")
-    runtime_features = tomllib.loads(
-        (ROOT / "runtime/molt-runtime/Cargo.toml").read_text(encoding="utf-8")
-    )["features"]
     public_objects = load_public_objects()
     iterator_classes: set[str] = set()
     for row in rows:
@@ -698,7 +674,6 @@ def load_schema(
             {"name", "identity", "namespace_entry_read"},
             {"name", "identity", "class_value_read"},
             {"name", "identity", "subclass_check"},
-            {"name", "identity", "none_without_feature"},
             {"name", "identity", "native_initializer"},
             {"name", "identity"},
         ):
@@ -770,14 +745,6 @@ def load_schema(
                 raise SchemaError("unknown iterator payload shape") from error
             iterator_payload = IteratorPayload(*slot, shape)
             iterator_classes.add(result_identity)
-        missing_feature = row.get("none_without_feature")
-        if "none_without_feature" in row and (
-            not isinstance(missing_feature, str)
-            or missing_feature not in runtime_features
-        ):
-            raise SchemaError(
-                "conditional normal result requires a runtime Cargo feature"
-            )
         attribute_read = row.get("attribute_read")
         if attribute_read is not None:
             if not isinstance(attribute_read, dict) or set(attribute_read) != {
@@ -898,7 +865,6 @@ def load_schema(
                 namespace_entry_read,
                 class_value_read,
                 subclass_check,
-                missing_feature,
                 result_identity,
                 iterator_payload,
             )
@@ -964,8 +930,6 @@ def load_schema(
         tuple(native_initializers),
         tuple(iterator_members),
         _import_spec_attributes(data["import_spec_attributes"]),
-        _typing_provider(data["typing_provider"]),
-        _template_provider(data["template_provider"]),
         _name(data["import_spec_initializing"], "import_spec_initializing"),
         _identity_writes(data["identity_write"]),
         _builtin_methods(data["builtin_method"]),
@@ -1081,34 +1045,6 @@ def _source_callables(
             )
         )
     return lists[0], lists[1], lists[2]
-
-
-def _typing_provider(raw: object) -> TypingProvider:
-    if not isinstance(raw, dict) or set(raw) != {
-        "module",
-        "parameter",
-        "evaluators",
-        "alias",
-        "unpack",
-    }:
-        raise SchemaError("invalid typing provider")
-    return TypingProvider(
-        _name(raw["module"], "typing module", dotted=True),
-        _name(raw["parameter"], "type parameter factory"),
-        _name(raw["evaluators"], "type evaluator binding"),
-        _name(raw["alias"], "type alias factory"),
-        _name(raw["unpack"], "variadic type subscript"),
-    )
-
-
-def _template_provider(raw: object) -> TemplateProvider:
-    if not isinstance(raw, dict) or set(raw) != {"module", "template", "interpolation"}:
-        raise SchemaError("invalid template provider")
-    return TemplateProvider(
-        _name(raw["module"], "template module", dotted=True),
-        _name(raw["template"], "template constructor"),
-        _name(raw["interpolation"], "interpolation constructor"),
-    )
 
 
 def _import_spec_attributes(raw: object) -> tuple[str, ...]:
@@ -1386,16 +1322,6 @@ def render_python(schema: Schema) -> str:
         ],
     )
     mapping(
-        "INTRINSIC_NONE_WITHOUT_FEATURE",
-        "IdentityMask",
-        "str",
-        [
-            (f"int(PythonIdentity.{row.identity})", repr(row.none_without_feature))
-            for row in schema.intrinsic_callables
-            if row.none_without_feature is not None
-        ],
-    )
-    mapping(
         "INTRINSIC_ATTRIBUTE_READS",
         "IdentityMask",
         "tuple[int, str]",
@@ -1605,13 +1531,6 @@ def render_python(schema: Schema) -> str:
     lines.append(f"ANY_CANONICAL_MODULE_IDENTITY: Final[IdentityMask] = {any_module}\n")
     lines.append(
         "# The module attributes the import protocol reads on a done module.\n"
-        f"TYPING_MODULE: Final[str] = {schema.typing_provider.module!r}\n"
-        f"TYPE_PARAMETER_FACTORY: Final[str] = {schema.typing_provider.parameter!r}\n"
-        f"TYPE_EVALUATORS: Final[str] = {schema.typing_provider.evaluators!r}\n"
-        f"TYPE_ALIAS_FACTORY: Final[str] = {schema.typing_provider.alias!r}\n"
-        f"TEMPLATE_MODULE: Final[str] = {schema.template_provider.module!r}\n"
-        f"TEMPLATE_TYPE: Final[str] = {schema.template_provider.template!r}\n"
-        f"INTERPOLATION_TYPE: Final[str] = {schema.template_provider.interpolation!r}\n"
         f"IMPORT_SPEC_ATTRIBUTES: Final[frozenset[str]] = frozenset({schema.import_spec_attributes!r})\n"
         f"IMPORT_SPEC_INITIALIZING: Final[str] = {schema.import_spec_initializing!r}\n"
         "\n\nclass IdentityWrite(StrEnum):\n"
@@ -1849,24 +1768,9 @@ def render_discovery_rust(schema: Schema) -> str:
             "pub const NO_INVALID_MEMBERS: MemberMask = MemberMask::EMPTY;\n",
         ]
     )
-    # The same role fixes both the module registry slot and its member.
-    typing = schema.typing_provider
-    template = schema.template_provider
     lines.append(
-        f'pub const TYPING_MODULE: &str = "{typing.module}";\n'
-        f'pub const TEMPLATE_MODULE: &str = "{template.module}";\n'
+        f'pub const TYPING_MODULE: &str = "{registry["Typing"]}";\n'
         f'pub const TYPE_PARAMETERS: &str = "{registry["DunderTypeParams"]}";\n'
-        "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n"
-        "pub enum SyntaxMember { Parameter, Evaluators, Alias, Generic, Unpack, Template, Interpolation }\n"
-        "impl SyntaxMember { pub const fn binding(self) -> (&'static str, &'static str) { match self {\n"
-        f'Self::Parameter => (TYPING_MODULE, "{typing.parameter}"),\n'
-        f'Self::Evaluators => (TYPING_MODULE, "{typing.evaluators}"),\n'
-        f'Self::Alias => (TYPING_MODULE, "{typing.alias}"),\n'
-        f'Self::Unpack => (TYPING_MODULE, "{typing.unpack}"),\n'
-        f'Self::Generic => (TYPING_MODULE, "{registry["Generic"]}"),\n'
-        f'Self::Template => (TEMPLATE_MODULE, "{template.template}"),\n'
-        f'Self::Interpolation => (TEMPLATE_MODULE, "{template.interpolation}"),\n'
-        "} } }\n"
     )
     spec = schema.import_spec_attributes
     lines.append(
@@ -2083,14 +1987,6 @@ def render_discovery_rust(schema: Schema) -> str:
     lines.append("        _ => return None,\n    })\n}\n")
     for name, rows in (
         ("ALL_INTRINSIC_CALLABLE_IDENTITIES", schema.intrinsic_callables),
-        (
-            "FEATURE_DEPENDENT_NONE_INTRINSICS",
-            tuple(
-                row
-                for row in schema.intrinsic_callables
-                if row.none_without_feature is not None
-            ),
-        ),
         (
             "INTRINSIC_ACQUISITION_IDENTITIES",
             tuple(row for row in schema.intrinsic_callables if row.acquisition),

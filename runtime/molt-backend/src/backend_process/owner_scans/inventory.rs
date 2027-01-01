@@ -274,7 +274,6 @@ impl OwnerSession {
                     noncanonical_imports: vec![],
                     member_writes: vec![0; 3],
                     entry_member_writes: vec![0; 3],
-                    normal_none_intrinsics: vec![0; 4],
                     code_rebinding: false,
                     opaque_activation_sources: None,
                 };
@@ -315,7 +314,6 @@ impl OwnerSession {
             noncanonical_imports: &premise.noncanonical_imports,
             callback_member_writes: members(&premise.member_writes)?,
             entry_invalid_members: members(&premise.entry_member_writes)?,
-            normal_none_intrinsics: normal_none_intrinsics(&premise.normal_none_intrinsics)?,
             foreign_writes_builtins: premise.foreign_writes.as_deref().is_some_and(|words| {
                 words
                     .iter()

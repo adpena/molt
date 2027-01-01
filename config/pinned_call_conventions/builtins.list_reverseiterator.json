@@ -1,0 +1,24 @@
+{
+ "schema": "molt.pinned-call-conventions.v1",
+ "module": "builtins.list_reverseiterator",
+ "releases": {
+  "3.12": {
+   "revision": "2c2462afc5d978d31f3d073001fc202d269917ff",
+   "blobs": {"Objects/clinic/listobject.c.h": "e3d6ffa9f76fdb5f84e9becfd73e0842ed82fdfa", "Objects/listobject.c": "d017f34b94f0dfd2c28c283db58f64d763170bf4"},
+   "functions": {
+    "__length_hint__": [{"convention": "no_arguments"}],
+    "__reduce__": [{"convention": "no_arguments"}],
+    "__setstate__": [{"convention": "one_object"}]
+   }
+  },
+  "3.15": {
+   "revision": "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
+   "blobs": {"Objects/clinic/listobject.c.h": "f3821ef5f70c21c314f813b5180f5038ded0ebfb", "Objects/listobject.c": "c09d4618551e12afa2216fe12ce5e0137afae7c2"},
+   "functions": {
+    "__length_hint__": [{"convention": "no_arguments"}],
+    "__reduce__": [{"convention": "no_arguments"}],
+    "__setstate__": [{"convention": "one_object"}]
+   }
+  }
+ }
+}

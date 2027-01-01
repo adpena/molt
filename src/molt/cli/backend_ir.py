@@ -113,13 +113,13 @@ class FrontendDeclarationTable:
 @dataclass
 class _PreparedBackendIR:
     ir: dict[str, Any]
+    # The import registry of this program. Every lane has one: a program whose
+    # registry construction fails has no backend IR.
+    module_registry: ModuleRegistry
     function_digest_seeds: tuple[FunctionDigestSeed, ...] = ()
     reference_index: FunctionReferenceIndex | None = None
     required_link_features: frozenset[str] = frozenset()
     link_policy_deferred: bool = False
-    # Import bedrock registry (molt.cli.module_registry.ModuleRegistry) on the
-    # native lane; None on lanes that keep the legacy isolate dispatch.
-    module_registry: Any | None = None
     # One line per qualifying module attribute call that keeps the generic
     # path, naming what blocked its closed-world binding.
     binding_diagnostics: tuple[str, ...] = ()
@@ -1809,7 +1809,7 @@ def _select_demanded_bodies(
     catalog = frontend.module_source_catalog
     metadata = context.module_graph_metadata
     scoped = context.scoped_lowering_inputs
-    if scoped is None or frontend.native_artifact_plan.artifacts:
+    if scoped is None or frontend.native_artifact_plan.links_native_code:
         return
 
     redirects = frontend.integration_state.import_redirects
@@ -2202,6 +2202,7 @@ def _prepare_backend_ir(
             json_output,
             command="build",
         )
+    assert module_registry is not None
     entry_symbol = compiled_symbols.module_init_symbol("__main__")
     sys_initializer = (
         compiled_symbols.module_init_symbol("sys")
@@ -2213,11 +2214,7 @@ def _prepare_backend_ir(
         if spawn_enabled
         else None
     )
-    rewrite_map = (
-        _registry_init_symbol_rewrite_map(module_registry)
-        if module_registry is not None
-        else {}
-    )
+    rewrite_map = _registry_init_symbol_rewrite_map(module_registry)
     plan = ProgramApplicationEntries(
         store="",
         hold_for_link=hold_application_entries,
@@ -2273,7 +2270,6 @@ def _prepare_backend_ir(
     # molt_isolate_import string_eq dispatch chain.  Cold dispatch is the
     # MODULE_INIT_TABLE relocation column of the registry blob; literal
     # import sites retain symbolic module_slot owners until final emission.
-    assert module_registry is not None
     # Compiled global slot sites (call_anatomy.md 4.5): the registry row
     # carries each module's layout, so only registered modules are stamped.
     # Cell-eligible modules keep their globals in static cells (4.5a).
@@ -2367,17 +2363,15 @@ def _prepare_backend_ir(
         runtime_feedback_summary=runtime_feedback_summary,
     )
     ir["code_slots"] = dict(global_code_ids)
-    if module_registry is not None:
-        # Size each eligible block once, including slots for deleted names.
-        function_counts = function_cells.counts()
-        cell_words = {
-            name: len(integration_state.global_layouts[name])
-            + function_counts.get(name, 0)
-            for name in static_cells.modules
-        }
-        ir["module_catalog"] = module_registry.backend_ir_payload(
-            cell_words, integration_state.module_builtins
-        )
+    # Size each eligible block once, including slots for deleted names.
+    function_counts = function_cells.counts()
+    cell_words = {
+        name: len(integration_state.global_layouts[name]) + function_counts.get(name, 0)
+        for name in static_cells.modules
+    }
+    ir["module_catalog"] = module_registry.backend_ir_payload(
+        cell_words, integration_state.module_builtins
+    )
     # Reachability-driven runtime-feature requirement / refusal (Option b,
     # docs/design/foundation/feature_reachability_tree_shaking.md). ``ir`` is the
     # finalized merged backend IR (exactly the function list the native/WASM
@@ -2397,12 +2391,9 @@ def _prepare_backend_ir(
         # runtime, then backend emission exposed the table-reachable imports and
         # forced a second Cargo compile with a larger feature plan.  The registry is the canonical relocation-root
         # authority; do not revive module-presence or source-text feature scans.
-        runtime_feature_roots = (
-            module_registry.init_symbols() if module_registry is not None else ()
-        )
         reference_index = FunctionReferenceIndex.from_ir(ir)
         reached_symbols = reference_index.closure(
-            extra_roots=runtime_feature_roots
+            extra_roots=module_registry.init_symbols()
         ).runtime_symbols
         feature_refusal = _reachability_feature_refusal(
             reached_symbols,

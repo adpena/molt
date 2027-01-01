@@ -359,13 +359,6 @@ impl Solver<'_> {
         });
     }
 
-    pub(super) fn loader(&mut self, native: u32) -> &mut Loader {
-        self.runtime_imports.entry(native).or_insert_with(|| {
-            RuntimeCallable::importing(self.names.text(native))
-                .map_or(Loader::Unrooted, Loader::Pending)
-        })
-    }
-
     fn observe_native(&mut self, native: u32) {
         if let Some(observed) = &mut self.observed {
             observed.insert(native);
@@ -397,20 +390,50 @@ impl Solver<'_> {
     /// The modules that the runtime loads for `native` are live.
     pub(super) fn reach(&mut self, native: u32) {
         self.observe_native(native);
-        let state = self.loader(native);
-        let Loader::Pending(callable) = *state else {
-            return;
+        let (roots, reduction) = match self.runtime_imports.get(&native) {
+            Some(Loader::Active | Loader::Unrooted) => return,
+            Some(&Loader::Pending(roots)) => (roots, None),
+            None => {
+                let symbol = self.names.text(native);
+                (
+                    RuntimeRoot::imported_by(symbol),
+                    RuntimeCallable::reduction_of(symbol),
+                )
+            }
         };
         // Mark active before resolving. A provider may request this entry.
-        *state = Loader::Active;
+        let state = if roots.is_empty() {
+            Loader::Unrooted
+        } else {
+            Loader::Active
+        };
+        self.runtime_imports.insert(native, state);
+        if let Some(row) = reduction {
+            let entry = self.names.id(row.symbol);
+            self.reductions.push(entry);
+        }
         let outer = std::mem::replace(&mut self.rooted, native);
-        for root in callable.runtime_roots() {
+        for root in roots {
             let name = self.names.id(root.name());
             if !self.require_root(name, Use::Native) {
                 break;
             }
         }
         self.rooted = outer;
+        self.reduce_made();
+    }
+
+    /// The reduction of an object calls the reduction of its own type. So a
+    /// program that reduces an object can call the reduction of each object
+    /// that it makes, and that one can import a module.
+    fn reduce_made(&mut self) {
+        let reduces = |method| matches!(self.runtime_imports.get(method), Some(Loader::Active));
+        if self.reductions.is_empty() || !self.rooted_methods.values().any(reduces) {
+            return;
+        }
+        for entry in std::mem::take(&mut self.reductions) {
+            self.reach(entry);
+        }
     }
 
     /// A native operation runs. Without a body it is open: unseen code gets

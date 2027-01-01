@@ -1109,6 +1109,20 @@ pub fn molt_itertools_chain_next_attached_body(
     })
 }
 
+/// One bound of `islice()`. CPython gives every conversion that fails, and
+/// every negative bound, this one ValueError.
+fn islice_bound(py: &PyToken, bits: u64, message: &str) -> Option<i64> {
+    let value = index_i64_from_obj(py, bits);
+    let failed = exception_pending(py);
+    if failed {
+        molt_runtime_core::rt_exception_clear(py);
+    }
+    if failed || value < 0 {
+        return raise_exception::<Option<i64>>(py, BuiltinExc::ValueError, message);
+    }
+    Some(value)
+}
+
 pub fn molt_itertools_islice_new_attached_body(
     _py: &molt_runtime_core::PyToken,
     class_bits: u64,
@@ -1133,14 +1147,13 @@ pub fn molt_itertools_islice_new_attached_body(
         let step = if step_bits == missing || step_obj.is_none() {
             1
         } else {
-            let val = index_i64_from_obj(
+            let Some(val) = islice_bound(
                 _py,
                 step_bits,
                 "Step for islice() must be a positive integer or None.",
-            );
-            if exception_pending(_py) {
+            ) else {
                 return MoltObject::none().bits();
-            }
+            };
             val
         };
         if step <= 0 {
@@ -1158,61 +1171,37 @@ pub fn molt_itertools_islice_new_attached_body(
             if start_obj.is_none() {
                 has_stop = false;
             } else {
-                let val = index_i64_from_obj(
+                let Some(val) = islice_bound(
                     _py,
                     start_bits,
                     "Stop argument for islice() must be None or an integer: 0 <= x <= sys.maxsize.",
-                );
-                if exception_pending(_py) {
+                ) else {
                     return MoltObject::none().bits();
-                }
-                if val < 0 {
-                    return raise_exception::<_>(
-                        _py,
-                        BuiltinExc::ValueError,
-                        "Stop argument for islice() must be None or an integer: 0 <= x <= sys.maxsize.",
-                    );
-                }
+                };
                 stop = val;
                 has_stop = true;
             }
         } else {
             if !start_obj.is_none() {
-                let val = index_i64_from_obj(
+                let Some(val) = islice_bound(
                     _py,
                     start_bits,
                     "Indices for islice() must be None or an integer: 0 <= x <= sys.maxsize.",
-                );
-                if exception_pending(_py) {
+                ) else {
                     return MoltObject::none().bits();
-                }
-                if val < 0 {
-                    return raise_exception::<_>(
-                        _py,
-                        BuiltinExc::ValueError,
-                        "Indices for islice() must be None or an integer: 0 <= x <= sys.maxsize.",
-                    );
-                }
+                };
                 start = val;
             }
             if stop_obj.is_none() {
                 has_stop = false;
             } else {
-                let val = index_i64_from_obj(
+                let Some(val) = islice_bound(
                     _py,
                     stop_bits,
                     "Indices for islice() must be None or an integer: 0 <= x <= sys.maxsize.",
-                );
-                if exception_pending(_py) {
+                ) else {
                     return MoltObject::none().bits();
-                }
-                if val < 0 {
-                    return raise_exception::<_>(
-                        _py,
-                        BuiltinExc::ValueError,
-                        "Indices for islice() must be None or an integer: 0 <= x <= sys.maxsize.",
-                    );
-                }
+                };
                 stop = val;
                 has_stop = true;
             }
@@ -1316,7 +1305,7 @@ fn itertools_repeat_impl(_py: &PyToken, class_bits: u64, obj_bits: u64, times_bi
         -1
     } else {
         // Explicit None and every supplied count pass through __index__ once.
-        let val = index_i64_from_obj(_py, times_bits, "repeat() arg 2 must be int");
+        let val = index_i64_from_obj(_py, times_bits);
         if exception_pending(_py) {
             return MoltObject::none().bits();
         }
@@ -1701,7 +1690,7 @@ pub fn molt_itertools_batched_new_attached_body(
         if !bridge::validate_constructor_class(_py, class_bits, batched_class(_py)) {
             return MoltObject::none().bits();
         }
-        let n = index_i64_from_obj(_py, n_bits, "n must be an integer");
+        let n = index_i64_from_obj(_py, n_bits);
         if exception_pending(_py) {
             return MoltObject::none().bits();
         }
@@ -2682,7 +2671,7 @@ pub fn molt_itertools_tee_attached_body(
     n_bits: u64,
 ) -> u64 {
     with_attached_entry!(_py, py, {
-        let n = index_i64_from_obj(py, n_bits, "n must be an integer");
+        let n = index_i64_from_obj(py, n_bits);
         if exception_pending(py) {
             return MoltObject::none().bits();
         }

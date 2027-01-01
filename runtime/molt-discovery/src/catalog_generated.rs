@@ -973,31 +973,7 @@ pub const UNKNOWN_IDENTITY: IdentityMask = OTHER_IDENTITY.union(UNBOUND_IDENTITY
 pub const SENTINEL_IDENTITIES: IdentityMask = UNKNOWN_IDENTITY;
 pub const NO_INVALID_MEMBERS: MemberMask = MemberMask::EMPTY;
 pub const TYPING_MODULE: &str = "typing";
-pub const TEMPLATE_MODULE: &str = "string.templatelib";
 pub const TYPE_PARAMETERS: &str = "__type_params__";
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SyntaxMember {
-    Parameter,
-    Evaluators,
-    Alias,
-    Generic,
-    Unpack,
-    Template,
-    Interpolation,
-}
-impl SyntaxMember {
-    pub const fn binding(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Parameter => (TYPING_MODULE, "_molt_type_param"),
-            Self::Evaluators => (TYPING_MODULE, "_molt_type_param_set_evaluators"),
-            Self::Alias => (TYPING_MODULE, "_molt_type_alias"),
-            Self::Unpack => (TYPING_MODULE, "Unpack"),
-            Self::Generic => (TYPING_MODULE, "Generic"),
-            Self::Template => (TEMPLATE_MODULE, "Template"),
-            Self::Interpolation => (TEMPLATE_MODULE, "Interpolation"),
-        }
-    }
-}
 
 /// The module attributes the import protocol reads on a done module.
 pub const IMPORT_SPEC_ATTRIBUTES: [&str; 3] = ["__spec__", "__class__", "__path__"];
@@ -2684,7 +2660,6 @@ pub fn intrinsic_callable_identity(name: &str) -> Option<PythonIdentity> {
     Some(match name {
         "molt_getframe" => PythonIdentity::INTRINSIC_GETFRAME,
         "molt_sys_platform" => PythonIdentity::INTRINSIC_SYS_PLATFORM,
-        "molt_importlib_zip_archive_path" => PythonIdentity::INTRINSIC_IMPORTLIB_ZIP_ARCHIVE_PATH,
         "molt_dataclasses_init_globals" => PythonIdentity::INTRINSIC_DATACLASSES_INIT_GLOBALS,
         "molt_namespace_entry_get" => PythonIdentity::INTRINSIC_NAMESPACE_ENTRY_GET,
         "molt_abc_init" => PythonIdentity::INTRINSIC_ABC_INIT,
@@ -2723,15 +2698,8 @@ pub fn intrinsic_callable_identity(name: &str) -> Option<PythonIdentity> {
 pub const ALL_INTRINSIC_CALLABLE_IDENTITIES: IdentityMask = Bits([
     0x1ffe000020000000,
     0x000000000000c000,
-    0xa000000000000000,
+    0x2000000000000000,
     0x0000000003914aab,
-]);
-
-pub const FEATURE_DEPENDENT_NONE_INTRINSICS: IdentityMask = Bits([
-    0x0000000000000000,
-    0x0000000000000000,
-    0x8000000000000000,
-    0x0000000000000000,
 ]);
 
 pub const INTRINSIC_ACQUISITION_IDENTITIES: IdentityMask = Bits([
@@ -2877,7 +2845,7 @@ pub const USER_CALLABLE_IDENTITIES: IdentityMask = Bits([
 pub const SOURCE_CALLABLE_IDENTITIES: IdentityMask = Bits([
     0x1ffe200022000042,
     0x00104130c000c000,
-    0xa000000000000000,
+    0x2000000000000000,
     0x0000000003b3ffff,
 ]);
 

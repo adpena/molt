@@ -283,6 +283,7 @@ def write_build_toolchain(
     stdlib_profile: StdlibProfile,
     capabilities: Sequence[CapabilityInput] | None,
     main_stub: Path | None,
+    hides_source_lines: bool,
     recording: CommandRecording | None = None,
 ) -> int:
     """Write one receipt for each capability set, at the output in its place.
@@ -312,14 +313,17 @@ def write_build_toolchain(
     if error is not None:
         return fail(error, False, command=_COMMAND)
     try:
-        stubs = [
-            main_stub.read_bytes()
-            if main_stub is not None
-            else _render_native_main_stub(
-                resolved_capability_policy=_capability_policy(entry)
-            ).encode()
-            for entry in capabilities or [None] * len(outputs)
-        ]
+        # Each C main, and whether its capabilities hide the program's source lines.
+        stubs: list[tuple[bytes, bool]] = []
+        for entry in capabilities or [None] * len(outputs):
+            if main_stub is not None:
+                stubs.append((main_stub.read_bytes(), hides_source_lines))
+                continue
+            policy = _capability_policy(entry)
+            stub = _render_native_main_stub(
+                resolved_capability_policy=policy, source_digests=None
+            )
+            stubs.append((stub.encode(), policy.denies_source_lines))
         spec = native_target_spec(target)
         input_report.report_probe(compiler_source_root() / "src/molt/stdlib")
         stdlib = _stdlib_root_path().resolve()
@@ -403,7 +407,7 @@ def write_build_toolchain(
         "identity": identity,
     }
     written = []
-    for output, stub in zip(outputs, stubs, strict=True):
+    for output, (stub, _hides) in zip(outputs, stubs, strict=True):
         output = output.resolve()
         output.parent.mkdir(parents=True, exist_ok=True)
         path = output.with_name(output.name + ".main.c")
@@ -442,7 +446,11 @@ def write_build_toolchain(
         return binding
 
     def product(
-        base: Path, stub_path: Path, stub: bytes, binding: NativeRuntimeCodegenBinding
+        base: Path,
+        stub_path: Path,
+        stub: bytes,
+        hides: bool,
+        binding: NativeRuntimeCodegenBinding,
     ) -> dict[str, object]:
         """The runtime and its link. The files of the link lie at ``base``."""
         program = base.with_name(base.name + ".program")
@@ -516,6 +524,7 @@ def write_build_toolchain(
                     for tool in tools
                     if tool["role"] in {"driver", "linker"} and tool["path"] is not None
                 ],
+                "hides_source_lines": hides,
                 "sha256": canonical_json_sha256(
                     [linked, [[tool["role"], tool["sha256"]] for tool in tools]]
                 ),
@@ -536,9 +545,9 @@ def write_build_toolchain(
             binding = runtime(stdlib_profile, build=True)
             if isinstance(binding, CliFailure):
                 return binding
-            for (output, stub_path), stub in zip(written, stubs, strict=True):
+            for (output, stub_path), (stub, hides) in zip(written, stubs, strict=True):
                 step: dict[str, object] = {
-                    "product": product(output, stub_path, stub, binding)
+                    "product": product(output, stub_path, stub, hides, binding)
                 }
                 _write_receipt(published, output, receipt, step)
             return _record(recording, written[0][0], published)
@@ -554,7 +563,7 @@ def write_build_toolchain(
             if isinstance(binding, CliFailure):
                 return binding
             ready[profile] = binding
-        for (output, stub_path), stub in zip(written, stubs, strict=True):
+        for (output, stub_path), (stub, hides) in zip(written, stubs, strict=True):
             # The compiler adds the profile that a program needs. The stub holds the
             # capabilities, whose text can name a file that no longer exists.
             command = [
@@ -564,12 +573,14 @@ def write_build_toolchain(
                 build_profile,
                 "--main-stub",
                 str(stub_path),
+                *(["--hides-source-lines"] if hides else []),
             ]
             products = {
                 profile: product(
                     output.with_name(f"{output.name}.{profile}"),
                     stub_path,
                     stub,
+                    hides,
                     binding,
                 )
                 for profile, binding in ready.items()

@@ -161,9 +161,14 @@ unsafe fn set_native_namespace_metadata(
 ) -> c_int {
     unsafe {
         if matches!(field, Field::Doc | Field::Module) && value.is_null() {
+            let text = if crate::hooks::target_python_version().at_least(3, 15) {
+                c"cannot delete '%s' attribute of type '%s'"
+            } else {
+                c"cannot delete '%s' attribute of immutable type '%s'"
+            };
             errors::PyErr_Format(
                 (&raw mut crate::abi_types::PyExc_TypeError).cast(),
-                c"cannot delete '%s' attribute of immutable type '%s'".as_ptr(),
+                text.as_ptr(),
                 field.name_id().as_c_str().as_ptr(),
                 (*tp).tp_name,
             );
@@ -324,7 +329,11 @@ pub unsafe fn native_type_attribute_set(
                 return reject_type_layout(c"can't delete __class__ attribute");
             }
             if PyType_Check(value) == 0 {
-                return reject_type_layout(c"__class__ must be set to a class");
+                let received = super::object_type_name(value, TypeNameForm::TpName);
+                descriptors::type_error(&format!(
+                    "__class__ must be set to a class, not '{received}' object"
+                ));
+                return -1;
             }
             return hierarchy::assign_class(object, value.cast());
         }
@@ -466,7 +475,7 @@ unsafe fn native_type_namespace_mutation(
             errors::PyErr_Clear();
             errors::PyErr_Format(
                 (&raw mut crate::abi_types::PyExc_AttributeError).cast(),
-                c"type object '%s' has no attribute %R".as_ptr(),
+                c"type object '%.50s' has no attribute '%U'".as_ptr(),
                 (*tp).tp_name,
                 name,
             );

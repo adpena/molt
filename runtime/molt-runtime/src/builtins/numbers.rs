@@ -1,5 +1,7 @@
 use crate::BuiltinExc;
 use crate::PyToken;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use std::cmp::Ordering;
 use std::mem;
 use std::sync::atomic::Ordering as AtomicOrdering;
@@ -14,9 +16,9 @@ use num_traits::ToPrimitive;
 use crate::object::class_layout::{ScalarValueKind, scalar_value_bits};
 use crate::object::ops::{as_float_extended, is_float_extended};
 use crate::{
-    MoltHeader, TYPE_ID_BIGINT, TYPE_ID_COMPLEX, alloc_object, call_callable0,
-    class_name_for_error, exception_pending, maybe_ptr_from_bits, obj_from_bits, object_type_id,
-    raise_exception, runtime_state_for_gil, type_of_bits,
+    MoltHeader, TYPE_ID_BIGINT, TYPE_ID_COMPLEX, alloc_object, call_callable0, exception_pending,
+    maybe_ptr_from_bits, obj_from_bits, object_type_id, raise_exception, runtime_state_for_gil,
+    type_of_bits,
 };
 
 fn builtin_int_bits_for_gil() -> Option<u64> {
@@ -817,6 +819,61 @@ pub(crate) fn index_c_int_from_obj(
     })
 }
 
+/// From 3.13 CPython warns before it reads a bool as a file descriptor. False
+/// says that the warning became an error.
+pub(crate) fn admit_descriptor_object(py: &PyToken<'_>, bits: u64) -> bool {
+    obj_from_bits(bits).as_bool().is_none()
+        || !crate::object::ops_sys::runtime_target_at_least(py, 3, 13)
+        || crate::builtins::warnings_ext::emit_runtime_warning(
+            py,
+            "bool is used as a file descriptor",
+            BuiltinExc::RuntimeWarning,
+        )
+}
+
+/// CPython's `_fd_converter` for a `dir_fd` that is not `None`.
+pub(crate) fn dir_fd_from_obj(py: &PyToken<'_>, bits: u64) -> Option<std::os::raw::c_int> {
+    if !admit_descriptor_object(py, bits) {
+        return None;
+    }
+    let refusal = LazyMessage(|| {
+        format!(
+            "argument should be integer or None, not {}",
+            object_type_name(py, TypeNameForm::ShortName200, bits)
+        )
+    });
+    let value = bounded_index_from_obj(py, bits, refusal)?;
+    let text = match value {
+        Ok(value) => match i32::try_from(value) {
+            Ok(fd) => return Some(fd),
+            Err(_) if value < 0 => "fd is less than minimum",
+            Err(_) => "fd is greater than maximum",
+        },
+        Err(Sign::Minus) => "fd is less than minimum",
+        Err(_) => "fd is greater than maximum",
+    };
+    raise_exception::<Option<i32>>(py, BuiltinExc::OverflowError, text)
+}
+
+/// CPython's `path_t` with `allow_fd`: a value with `__index__` that is neither
+/// `str` nor `bytes` is a file descriptor, and `_fd_converter` reads it.
+/// `Ok(None)` says that the value is a path.
+pub(crate) fn descriptor_of_path_argument(
+    py: &PyToken<'_>,
+    bits: u64,
+) -> Result<Option<std::os::raw::c_int>, ()> {
+    let text = obj_from_bits(bits).as_ptr().is_some_and(|pointer| unsafe {
+        matches!(
+            crate::object_type_id(pointer),
+            crate::TYPE_ID_STRING | crate::TYPE_ID_BYTES
+        )
+    });
+    if text || (index_integral_payload_bits(bits).is_none() && !has_index_protocol(py, bits)?) {
+        return Ok(None);
+    }
+    dir_fd_from_obj(py, bits).map(Some).ok_or(())
+}
+
 /// CPython's `Py_off_t` argument converter (Modules/posixmodule.c), after
 /// canonical __index__ dispatch: `PyLong_AsLong` where C long is 64 bits, and
 /// `PyLong_AsLongLong` (HAVE_LARGEFILE_SUPPORT) on Windows and 32-bit targets.
@@ -938,7 +995,7 @@ pub(crate) fn optional_index_ssize_from_obj(
     if obj_from_bits(bits).is_none() {
         return Some(default);
     }
-    let type_name = || class_name_for_error(type_of_bits(py, bits));
+    let type_name = || object_type_name(py, TypeNameForm::TpName200, bits);
     let error =
         LazyMessage(|| format!("argument should be integer or None, not '{}'", type_name()));
     let value = bounded_index_from_obj(py, bits, error)?
@@ -966,7 +1023,7 @@ pub(crate) fn index_i64_with_overflow(
         Some(msg) => msg.to_string(),
         None => format!(
             "cannot fit '{}' into an index-sized integer",
-            class_name_for_error(type_of_bits(_py, obj_bits))
+            object_type_name(_py, TypeNameForm::TpName200, obj_bits)
         ),
     };
     raise_exception::<Option<i64>>(_py, BuiltinExc::IndexError, &msg)
@@ -976,7 +1033,7 @@ fn sequence_index_type_error(_py: &PyToken<'_>, key_bits: u64, container_tp: &st
     format!(
         "{} indices must be integers or slices, not {}",
         container_tp,
-        crate::type_name(_py, obj_from_bits(key_bits)),
+        object_type_name(_py, TypeNameForm::TpName200, key_bits),
     )
 }
 
@@ -995,7 +1052,7 @@ pub(crate) fn string_index_i64(py: &PyToken<'_>, index_bits: u64) -> Option<i64>
         LazyMessage(|| {
             format!(
                 "string indices must be integers, not '{}'",
-                crate::type_name(py, obj_from_bits(index_bits))
+                object_type_name(py, TypeNameForm::TpName200, index_bits)
             )
         }),
     )
@@ -1350,14 +1407,8 @@ pub(crate) fn index_from_object(py: &PyToken<'_>, bits: u64) -> u64 {
         return result;
     }
     if !exception_pending(py) {
-        raise_exception::<()>(
-            py,
-            BuiltinExc::TypeError,
-            &format!(
-                "'{}' object cannot be interpreted as an integer",
-                crate::type_name(py, obj_from_bits(bits))
-            ),
-        );
+        not_an_integer(py, bits)
+            .with_text(|text| raise_exception::<()>(py, BuiltinExc::TypeError, text));
     }
     MoltObject::none().bits()
 }
@@ -1408,6 +1459,35 @@ impl<F: FnOnce() -> String> ErrorText for LazyMessage<F> {
     }
 }
 
+/// `PyNumber_Check`: the class has `__index__`, `__int__` or `__float__`, or
+/// the object is a complex number. `None`: an exception is pending.
+pub(crate) fn is_number(py: &PyToken<'_>, bits: u64) -> Option<bool> {
+    use crate::NameId::{DunderFloat, DunderIndex, DunderInt};
+    use crate::RuntimeName;
+    let object = obj_from_bits(bits);
+    let Some(ptr) = object.as_ptr() else {
+        return Some(!object.is_none());
+    };
+    if unsafe { object_type_id(ptr) } == crate::TYPE_ID_COMPLEX {
+        return Some(true);
+    }
+    let class = crate::builtins::type_ops::type_of_bits(py, bits);
+    let classes = crate::builtins::classes::builtin_classes(py);
+    if class == classes.str || class == classes.bytes {
+        return Some(false);
+    }
+    let Some(class) = obj_from_bits(class).as_ptr() else {
+        return Some(false);
+    };
+    for name in [DunderIndex, DunderInt, DunderFloat] {
+        let found = unsafe { crate::class_attr_lookup_raw_mro(py, class, name.bits(py)) };
+        if found.ok()?.is_some() {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
 /// CPython's `__index__` TypeError for `bits`, built only on failure.
 pub(crate) fn not_an_integer<'a>(
     py: &'a PyToken<'_>,
@@ -1416,7 +1496,7 @@ pub(crate) fn not_an_integer<'a>(
     LazyMessage(move || {
         format!(
             "'{}' object cannot be interpreted as an integer",
-            class_name_for_error(type_of_bits(py, bits))
+            object_type_name(py, TypeNameForm::TpName200, bits)
         )
     })
 }
@@ -1550,7 +1630,7 @@ pub(crate) fn int_from_number_protocol(py: &PyToken<'_>, bits: u64) -> Option<u6
             BuiltinExc::TypeError,
             &format!(
                 "__trunc__ returned non-Integral (type {})",
-                class_name_for_error(type_of_bits(py, result))
+                object_type_name(py, TypeNameForm::TpName200, result)
             ),
         );
     }
@@ -1815,7 +1895,7 @@ pub(crate) fn float_as_double(py: &PyToken<'_>, bits: u64) -> Option<f64> {
             BuiltinExc::TypeError,
             &format!(
                 "must be real number, not {}",
-                class_name_for_error(type_of_bits(py, bits))
+                object_type_name(py, TypeNameForm::TpName50, bits)
             ),
         );
     }
@@ -3010,25 +3090,45 @@ mod float_conversion_tests {
             let unrelated = conversion_class(py, builtin_classes(py).object, true, false);
             let value = plain_instance(py, unrelated);
             reset_callbacks(MoltObject::from_float(1.25).bits(), false);
-            for descriptor in [
-                crate::molt_float_float,
-                crate::molt_float_conjugate,
-                crate::molt_float_is_integer,
-                crate::molt_float_as_integer_ratio,
-                crate::molt_float_hex,
+            // The call of the descriptor refuses the receiver. The body behind it
+            // asks no more, so the test calls what Python calls. The texts are
+            // those of CPython 3.12 to 3.15.
+            for (method, message) in [
+                (
+                    "__float__",
+                    "descriptor '__float__' requires a 'float' object but received a \
+                     'FloatConversionContract'",
+                ),
+                (
+                    "conjugate",
+                    "descriptor 'conjugate' for 'float' objects doesn't apply to a \
+                     'FloatConversionContract' object",
+                ),
+                (
+                    "is_integer",
+                    "descriptor 'is_integer' for 'float' objects doesn't apply to a \
+                     'FloatConversionContract' object",
+                ),
+                (
+                    "as_integer_ratio",
+                    "descriptor 'as_integer_ratio' for 'float' objects doesn't apply to a \
+                     'FloatConversionContract' object",
+                ),
+                (
+                    "hex",
+                    "descriptor 'hex' for 'float' objects doesn't apply to a \
+                     'FloatConversionContract' object",
+                ),
             ] {
-                let result = unsafe { descriptor(py.attached_context(), value) };
-                assert!(exception_pending(py));
-                let error =
-                    crate::builtins::exceptions::molt_exception_last_pending_attached_body(py);
-                assert!(crate::builtins::exceptions::exception_matches_kind(
-                    py,
-                    error,
-                    crate::BuiltinExc::TypeError
-                ));
-                clear_exception(py);
-                dec_ref_bits(py, error);
-                dec_ref_bits(py, result);
+                let name = dynamic_attr_name_bits(py, method.as_bytes()).unwrap();
+                let descriptor =
+                    crate::molt_get_attr_name_attached_body(py, builtin_classes(py).float, name);
+                assert!(!exception_pending(py));
+                let result = unsafe { crate::call_callable1(py, descriptor, value) };
+                assert_error(py, crate::BuiltinExc::TypeError, message);
+                for bits in [name, descriptor, result] {
+                    dec_ref_bits(py, bits);
+                }
             }
             assert_eq!(FLOAT_CALLS.load(Ordering::SeqCst), 0);
             reset_callbacks(0, false);

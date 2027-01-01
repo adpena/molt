@@ -3,6 +3,7 @@
 use crate::abi_types::{CUnicodeKind, Py_ssize_t, PyByteArrayObject, PyObject};
 use crate::bridge::GLOBAL_BRIDGE;
 use crate::hooks::hooks_or_stubs;
+use molt_lang_obj_model::TypeNameForm;
 use std::cmp::Ordering;
 use std::ffi::{CStr, c_void};
 use std::os::raw::{c_char, c_int};
@@ -210,25 +211,6 @@ pub(crate) fn ascii_escape(text: PythonStringBytes<'_>) -> Vec<u8> {
         }
     }
     out
-}
-
-/// Best-effort `Py_TYPE(op)->tp_name` for diagnostics (mirrors CPython's
-/// `%.NNNs` type-name interpolations), defaulting to "object".
-unsafe fn pyobj_type_name(op: *mut PyObject) -> String {
-    if op.is_null() {
-        return "object".to_string();
-    }
-    let tp = unsafe { crate::bridge::native_type(op) };
-    if tp.is_null() {
-        return "object".to_string();
-    }
-    let name = unsafe { (*tp).tp_name };
-    if name.is_null() {
-        return "object".to_string();
-    }
-    unsafe { CStr::from_ptr(name) }
-        .to_string_lossy()
-        .into_owned()
 }
 
 fn unicode_range(len: usize, start: Py_ssize_t, end: Py_ssize_t) -> (usize, usize) {
@@ -1263,9 +1245,9 @@ pub unsafe extern "C" fn PyUnicode_Compare(left: *mut PyObject, right: *mut PyOb
         unicode_bytes(right)
     }) else {
         let msg = format!(
-            "Can't compare {:.100} and {:.100}",
-            unsafe { pyobj_type_name(left) },
-            unsafe { pyobj_type_name(right) }
+            "Can't compare {} and {}",
+            unsafe { crate::api::typeobj::object_type_name(left, TypeNameForm::TpName100) },
+            unsafe { crate::api::typeobj::object_type_name(right, TypeNameForm::TpName100) }
         );
         unsafe {
             set_exc(
@@ -1513,8 +1495,8 @@ pub(crate) unsafe fn declaring_bytes_layout(op: *mut PyObject) -> Option<(*mut u
 }
 
 unsafe fn expected_bytes_error(op: *mut PyObject) {
-    let msg = format!("expected bytes, {:.200} found", unsafe {
-        pyobj_type_name(op)
+    let msg = format!("expected bytes, {} found", unsafe {
+        crate::api::typeobj::object_type_name(op, TypeNameForm::TpName200)
     });
     unsafe {
         set_exc(
@@ -1685,8 +1667,8 @@ unsafe fn join_text(
         match unsafe { unicode_bytes(separator) } {
             Some(bytes) => bytes,
             None => {
-                let message = format!("separator: expected str instance, {:.80} found", unsafe {
-                    pyobj_type_name(separator)
+                let message = format!("separator: expected str instance, {} found", unsafe {
+                    crate::api::typeobj::object_type_name(separator, TypeNameForm::TpName80)
                 });
                 unsafe {
                     set_exc(
@@ -1711,8 +1693,8 @@ unsafe fn join_text(
         let bytes = unsafe { unicode_bytes(item) };
         let Some(bytes) = bytes else {
             let msg = format!(
-                "sequence item {i}: expected str instance, {:.80} found",
-                unsafe { pyobj_type_name(item) }
+                "sequence item {i}: expected str instance, {} found",
+                unsafe { crate::api::typeobj::object_type_name(item, TypeNameForm::TpName80) }
             );
             unsafe { crate::api::refcount::Py_DECREF(item) };
             unsafe {
@@ -1742,8 +1724,8 @@ pub unsafe extern "C" fn PyUnicode_Contains(
     // string as left operand, not %.100s"; the -1 sentinel always carries it.
     let Some(e_bytes) = (unsafe { unicode_bytes(element) }) else {
         let msg = format!(
-            "'in <string>' requires string as left operand, not {:.100}",
-            unsafe { pyobj_type_name(element) }
+            "'in <string>' requires string as left operand, not {}",
+            unsafe { crate::api::typeobj::object_type_name(element, TypeNameForm::TpName100) }
         );
         unsafe {
             set_exc(
@@ -1898,8 +1880,8 @@ pub unsafe extern "C" fn PyUnicode_FromEncodedObject(
         return unsafe { PyUnicode_Decode(data.cast_const(), len, encoding, errors) };
     }
     let msg = format!(
-        "decoding to str: need a bytes-like object, {:.80} found",
-        unsafe { pyobj_type_name(obj) }
+        "decoding to str: need a bytes-like object, {} found",
+        unsafe { crate::api::typeobj::object_type_name(obj, TypeNameForm::TpName80) }
     );
     unsafe {
         set_exc(
@@ -2179,9 +2161,9 @@ unsafe fn concat_physical_bytes(old: *mut PyObject, newpart: *mut PyObject) -> *
     } != 0
     {
         let msg = format!(
-            "can't concat {:.100} to {:.100}",
-            unsafe { pyobj_type_name(newpart) },
-            unsafe { pyobj_type_name(old) },
+            "can't concat {} to {}",
+            unsafe { crate::api::typeobj::object_type_name(newpart, TypeNameForm::TpName100) },
+            unsafe { crate::api::typeobj::object_type_name(old, TypeNameForm::TpName100) },
         );
         unsafe { set_exc((&raw mut crate::abi_types::PyExc_TypeError).cast(), &msg) };
         return ptr::null_mut();

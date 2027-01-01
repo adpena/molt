@@ -4,6 +4,8 @@
 //! whether called from within Molt's execution frame or from a bare C extension.
 
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 mod contextvars;
 mod extension_init;
 #[cfg(test)]
@@ -1242,9 +1244,7 @@ unsafe extern "C" fn hook_structseq_type_new(
 
 unsafe extern "C" fn hook_mappingproxy_new(mapping: u64) -> OwnedHandleResult {
     with_gil(|py| {
-        owned_result_from_pending(crate::builtins::types::mappingproxy_from_mapping(
-            py, mapping,
-        ))
+        owned_result_from_pending(crate::builtins::types::mappingproxy_of_checked(py, mapping))
     })
 }
 
@@ -1715,7 +1715,7 @@ unsafe extern "C" fn hook_object_get_attr(
                     .unwrap_or_else(|| "<attr>".to_owned());
                 crate::builtins::attr::attr_error_with_obj(
                     py,
-                    crate::type_name(py, MoltObject::from_bits(obj_bits)),
+                    object_type_name(py, TypeNameForm::TpName100, obj_bits),
                     &name,
                     obj_bits,
                 );
@@ -2677,7 +2677,13 @@ unsafe extern "C" fn hook_alloc_module(name_data: *const u8, name_len: usize) ->
 
 unsafe extern "C" fn hook_warning_emit(message: u64, category: u64, stacklevel: i64) -> c_int {
     with_gil(|py| {
-        if crate::builtins::warnings_ext::emit_warning_object(py, message, category, stacklevel) {
+        if crate::builtins::warnings_ext::emit_warning_object(
+            py,
+            message,
+            category,
+            stacklevel,
+            MoltObject::none().bits(),
+        ) {
             0
         } else {
             -1
@@ -3858,9 +3864,7 @@ unsafe extern "C" fn hook_type_metadata(
                 let mut flags = crate::object::class_storage::ClassSemanticPolicy::of(py, class)
                     .cpython_flags()
                     | crate::object::class_storage::class_pattern_flags(class);
-                if crate::object::class_instance_shape_id(class)
-                    == crate::object::ObjectShapeId::TypesSentinel
-                {
+                if crate::object::class_storage::class_instances_are_tracked(class) {
                     flags |= molt_cpython_abi::abi_types::Py_TPFLAGS_HAVE_GC;
                 }
                 let bits = crate::MoltObject::from_ptr(class).bits();
@@ -3886,6 +3890,40 @@ unsafe extern "C" fn hook_type_metadata(
                     return OwnedHandleResult::missing();
                 }
                 doc
+            }
+            TypeMetadataField::NativeSubtype => {
+                if !crate::object::native_base::makes_c_objects(class) {
+                    return OwnedHandleResult::missing();
+                }
+                let policy = crate::object::layout::class_slot_policy(class)
+                    .expect("a class over a C type captured its slots");
+                let names = crate::object::class_layout::storage_slot_names(class);
+                let names = crate::alloc_tuple(py, &names);
+                if names.is_null() {
+                    return OwnedHandleResult::error();
+                }
+                let names = crate::MoltObject::from_ptr(names).bits();
+                let record = crate::alloc_tuple(
+                    py,
+                    &[
+                        names,
+                        crate::MoltObject::from_bool(policy.allows_dict).bits(),
+                        crate::MoltObject::from_bool(policy.allows_weakref).bits(),
+                    ],
+                );
+                crate::dec_ref_bits(py, names);
+                return if record.is_null() {
+                    OwnedHandleResult::error()
+                } else {
+                    OwnedHandleResult::ok(crate::MoltObject::from_ptr(record).bits())
+                };
+            }
+            TypeMetadataField::PythonConstructor => {
+                use crate::object::class_storage::ClassConstructor;
+                if ClassConstructor::of(class) != ClassConstructor::Python {
+                    return OwnedHandleResult::missing();
+                }
+                crate::MoltObject::from_bool(true).bits()
             }
             TypeMetadataField::SolidOwner => {
                 match crate::object::class_layout::class_solid_owner(py, type_bits) {
@@ -3938,8 +3976,11 @@ unsafe extern "C" fn hook_type_modified(type_bits: u64) {
     with_gil(|_py| unsafe {
         let class = crate::obj_from_bits(type_bits)
             .as_ptr()
-            .filter(|ptr| object_type_id(*ptr) == crate::TYPE_ID_TYPE)
-            .expect("type invalidation requires a live runtime type");
+            .filter(|&ptr| {
+                object_type_id(ptr) == crate::TYPE_ID_TYPE
+                    || crate::object::native_base::view(ptr).is_some()
+            })
+            .expect("type invalidation requires a live type");
         // Also advances the global MRO dependency epoch, invalidating inherited
         // observations and call/field/protocol caches through the same authority.
         crate::class_bump_layout_version(class);
@@ -5330,6 +5371,7 @@ unsafe extern "C" fn hook_register_c_function(
                 ),
                 self_bits: None,
                 cache: None,
+                doc: None,
                 text_signature: None,
                 fixed_convention: None,
                 identity: None,
@@ -5483,12 +5525,9 @@ impl CpythonRuntimeState {
         bits: u64,
         canonical_view: bool,
     ) {
+        let class = crate::obj_from_bits(bits).as_ptr().expect("bound class");
         let semantic_flags = unsafe {
-            crate::object::class_storage::ClassSemanticPolicy::of(
-                py,
-                crate::obj_from_bits(bits).as_ptr().expect("bound class"),
-            )
-            .cpython_flags()
+            crate::object::class_storage::ClassSemanticPolicy::of(py, class).cpython_flags()
         };
         unsafe {
             use molt_cpython_abi::abi_types::Py_TPFLAGS_HEAPTYPE;
@@ -5500,6 +5539,8 @@ impl CpythonRuntimeState {
             );
             (*ty).tp_flags = ((*ty).tp_flags & !molt_cpython_abi::hooks::TYPE_SEMANTIC_FLAGS_MASK)
                 | semantic_flags;
+            // Version-gated and unconditional static types share one publication boundary.
+            crate::object::class_storage::class_install_pattern_flags(class, (*ty).tp_flags);
         }
         unsafe { self.bind_static(py, pointer, bits, canonical_view) };
     }
@@ -6078,13 +6119,6 @@ pub(crate) fn prepare_cpython_hooks() -> bool {
         ] {
             unsafe {
                 runtime.bind_static_class(_py, type_object, class_bits, true);
-                // Import the canonical type's flags once at bootstrap.
-                if let Some(class) = crate::obj_from_bits(class_bits).as_ptr() {
-                    crate::object::class_storage::class_install_pattern_flags(
-                        class,
-                        (*type_object.cast::<molt_cpython_abi::abi_types::PyTypeObject>()).tp_flags,
-                    );
-                }
             }
         }
         if crate::object::ops_sys::runtime_target_at_least(_py, 3, 15) {
@@ -7939,8 +7973,22 @@ mod tests {
             .expect("TypeError singleton must be bound")
             .bits();
         with_gil(|_py| {
-            assert_eq!(crate::class_name_for_error(index_handle), "IndexError");
-            assert_eq!(crate::class_name_for_error(type_error_handle), "TypeError");
+            assert_eq!(
+                crate::builtins::type_names::class_type_name(
+                    _py,
+                    crate::TypeNameForm::TpName,
+                    index_handle
+                ),
+                "IndexError"
+            );
+            assert_eq!(
+                crate::builtins::type_names::class_type_name(
+                    _py,
+                    crate::TypeNameForm::TpName,
+                    type_error_handle
+                ),
+                "TypeError"
+            );
         });
         unsafe {
             molt_cpython_abi::api::errors::PyErr_Clear();
@@ -7968,9 +8016,11 @@ mod tests {
                         .map(|exc_ptr| {
                             format!(
                                 "{}: {}",
-                                crate::class_name_for_error(unsafe {
-                                    crate::object_class_bits(exc_ptr)
-                                }),
+                                crate::builtins::type_names::class_type_name(
+                                    _py,
+                                    crate::TypeNameForm::TpName,
+                                    unsafe { crate::object_class_bits(exc_ptr) }
+                                ),
                                 crate::format_exception_message(_py, exc_ptr)
                             )
                         })

@@ -1,5 +1,6 @@
 // === FILE: runtime/molt-runtime/src/builtins/sys_ext.rs ===
 use crate::BuiltinExc;
+use crate::builtins::type_names::object_type_name;
 //
 // Additional sys intrinsics for CPython 3.12+ parity.
 // These supplement the existing sys intrinsics in object/ops.rs, io.rs, and platform.rs.
@@ -448,9 +449,17 @@ pub(crate) fn molt_sys_intern_attached_body(_py: &crate::PyToken<'_>, s_bits: u6
             return raise_exception::<u64>(
                 _py,
                 BuiltinExc::TypeError,
-                "intern() argument 1 must be str, not other type",
+                &format!(
+                    "intern() argument must be str, not {}",
+                    object_type_name(_py, TypeNameForm::BadArgument, s_bits)
+                ),
             );
         };
+        if type_of_bits(_py, s_bits) != crate::builtin_classes(_py).str {
+            let name = object_type_name(_py, TypeNameForm::TpName400, s_bits);
+            let message = format!("can't intern {name}");
+            return raise_exception::<u64>(_py, BuiltinExc::TypeError, &message);
+        }
         let ptr = crate::object::builders::intern_string_owned(_py, source);
         if ptr.is_null() {
             return MoltObject::none().bits();
@@ -543,185 +552,187 @@ pub(crate) fn molt_sys_getsizeof_attached_body(
 // 5. Module name lists
 // ---------------------------------------------------------------------------
 
+pub(crate) const STDLIB_MODULE_NAMES: &[&str] = &[
+    "__future__",
+    "_abc",
+    "_asyncio",
+    "_bisect",
+    "_codecs",
+    "_collections",
+    "_collections_abc",
+    "_csv",
+    "_datetime",
+    "_decimal",
+    "_functools",
+    "_heapq",
+    "_io",
+    "_json",
+    "_operator",
+    "_pickle",
+    "_random",
+    "_signal",
+    "_socket",
+    "_sqlite3",
+    "_sre",
+    "_stat",
+    "_statistics",
+    "_string",
+    "_struct",
+    "_thread",
+    "_threading_local",
+    "_tracemalloc",
+    "_weakref",
+    "_weakrefset",
+    "abc",
+    "argparse",
+    "ast",
+    "asyncio",
+    "atexit",
+    "base64",
+    "binascii",
+    "bisect",
+    "builtins",
+    "calendar",
+    "codecs",
+    "collections",
+    "colorsys",
+    "compileall",
+    "concurrent",
+    "configparser",
+    "contextlib",
+    "contextvars",
+    "copy",
+    "copyreg",
+    "csv",
+    "ctypes",
+    "dataclasses",
+    "datetime",
+    "dbm",
+    "decimal",
+    "difflib",
+    "dis",
+    "email",
+    "enum",
+    "errno",
+    "faulthandler",
+    "fnmatch",
+    "fractions",
+    "ftplib",
+    "functools",
+    "gc",
+    "getopt",
+    "getpass",
+    "glob",
+    "graphlib",
+    "gzip",
+    "hashlib",
+    "heapq",
+    "hmac",
+    "html",
+    "http",
+    "idlelib",
+    "imaplib",
+    "importlib",
+    "inspect",
+    "io",
+    "ipaddress",
+    "itertools",
+    "json",
+    "keyword",
+    "linecache",
+    "locale",
+    "logging",
+    "lzma",
+    "mailbox",
+    "marshal",
+    "math",
+    "mimetypes",
+    "multiprocessing",
+    "netrc",
+    "numbers",
+    "operator",
+    "os",
+    "pathlib",
+    "pdb",
+    "pickle",
+    "pkgutil",
+    "platform",
+    "plistlib",
+    "poplib",
+    "posixpath",
+    "pprint",
+    "profile",
+    "pstats",
+    "py_compile",
+    "pydoc",
+    "queue",
+    "quopri",
+    "random",
+    "re",
+    "reprlib",
+    "resource",
+    "rlcompleter",
+    "runpy",
+    "sched",
+    "secrets",
+    "select",
+    "selectors",
+    "shelve",
+    "shlex",
+    "shutil",
+    "signal",
+    "site",
+    "smtplib",
+    "socket",
+    "socketserver",
+    "sqlite3",
+    "ssl",
+    "stat",
+    "statistics",
+    "string",
+    "stringprep",
+    "struct",
+    "subprocess",
+    "sys",
+    "sysconfig",
+    "tarfile",
+    "tempfile",
+    "test",
+    "textwrap",
+    "threading",
+    "time",
+    "timeit",
+    "token",
+    "tokenize",
+    "tomllib",
+    "trace",
+    "traceback",
+    "tracemalloc",
+    "types",
+    "typing",
+    "unicodedata",
+    "unittest",
+    "urllib",
+    "uuid",
+    "venv",
+    "warnings",
+    "wave",
+    "weakref",
+    "webbrowser",
+    "xml",
+    "xmlrpc",
+    "zipapp",
+    "zipfile",
+    "zipimport",
+    "zlib",
+    "zoneinfo",
+];
+
 /// `sys.stdlib_module_names` -> tuple of stdlib module names
 /// Python wrapper converts to frozenset.
 pub(crate) fn molt_sys_stdlib_module_names_attached_body(_py: &crate::PyToken<'_>) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let names: &[&str] = &[
-            "__future__",
-            "_abc",
-            "_asyncio",
-            "_bisect",
-            "_codecs",
-            "_collections",
-            "_collections_abc",
-            "_csv",
-            "_datetime",
-            "_decimal",
-            "_functools",
-            "_heapq",
-            "_io",
-            "_json",
-            "_operator",
-            "_pickle",
-            "_random",
-            "_signal",
-            "_socket",
-            "_sqlite3",
-            "_sre",
-            "_stat",
-            "_statistics",
-            "_string",
-            "_struct",
-            "_thread",
-            "_threading_local",
-            "_tracemalloc",
-            "_weakref",
-            "_weakrefset",
-            "abc",
-            "argparse",
-            "ast",
-            "asyncio",
-            "atexit",
-            "base64",
-            "binascii",
-            "bisect",
-            "builtins",
-            "calendar",
-            "codecs",
-            "collections",
-            "colorsys",
-            "compileall",
-            "concurrent",
-            "configparser",
-            "contextlib",
-            "contextvars",
-            "copy",
-            "copyreg",
-            "csv",
-            "ctypes",
-            "dataclasses",
-            "datetime",
-            "dbm",
-            "decimal",
-            "difflib",
-            "dis",
-            "email",
-            "enum",
-            "errno",
-            "faulthandler",
-            "fnmatch",
-            "fractions",
-            "ftplib",
-            "functools",
-            "gc",
-            "getopt",
-            "getpass",
-            "glob",
-            "graphlib",
-            "gzip",
-            "hashlib",
-            "heapq",
-            "hmac",
-            "html",
-            "http",
-            "idlelib",
-            "imaplib",
-            "importlib",
-            "inspect",
-            "io",
-            "ipaddress",
-            "itertools",
-            "json",
-            "keyword",
-            "linecache",
-            "locale",
-            "logging",
-            "lzma",
-            "mailbox",
-            "marshal",
-            "math",
-            "mimetypes",
-            "multiprocessing",
-            "netrc",
-            "numbers",
-            "operator",
-            "os",
-            "pathlib",
-            "pdb",
-            "pickle",
-            "pkgutil",
-            "platform",
-            "plistlib",
-            "poplib",
-            "posixpath",
-            "pprint",
-            "profile",
-            "pstats",
-            "py_compile",
-            "pydoc",
-            "queue",
-            "quopri",
-            "random",
-            "re",
-            "reprlib",
-            "resource",
-            "rlcompleter",
-            "runpy",
-            "sched",
-            "secrets",
-            "select",
-            "selectors",
-            "shelve",
-            "shlex",
-            "shutil",
-            "signal",
-            "site",
-            "smtplib",
-            "socket",
-            "socketserver",
-            "sqlite3",
-            "ssl",
-            "stat",
-            "statistics",
-            "string",
-            "stringprep",
-            "struct",
-            "subprocess",
-            "sys",
-            "sysconfig",
-            "tarfile",
-            "tempfile",
-            "test",
-            "textwrap",
-            "threading",
-            "time",
-            "timeit",
-            "token",
-            "tokenize",
-            "tomllib",
-            "trace",
-            "traceback",
-            "tracemalloc",
-            "types",
-            "typing",
-            "unicodedata",
-            "unittest",
-            "urllib",
-            "uuid",
-            "venv",
-            "warnings",
-            "wave",
-            "weakref",
-            "webbrowser",
-            "xml",
-            "xmlrpc",
-            "zipapp",
-            "zipfile",
-            "zipimport",
-            "zlib",
-            "zoneinfo",
-        ];
+        let names = STDLIB_MODULE_NAMES;
         let mut bits_vec: Vec<u64> = Vec::with_capacity(names.len());
         for &name in names {
             let ptr = alloc_string(_py, name.as_bytes());
@@ -1083,17 +1094,30 @@ pub(crate) fn molt_sys_audit_attached_body(
     args_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
+        let modern = crate::object::ops_sys::runtime_target_minor(py) >= 14;
+        let hooked = || {
+            !sys_state(py)
+                .audit_hooks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .is_empty()
+        };
+        // Before 3.14 no argument is read without a hook.
+        if !modern && !hooked() {
+            return MoltObject::none().bits();
+        }
         // String backing includes str subclasses; admission never invokes
         // __str__ or another user conversion. Hooks receive a plain str.
         let Some(event_ptr) = obj_from_bits(event_bits)
             .as_ptr()
             .filter(|&ptr| unsafe { object_type_id(ptr) == TYPE_ID_STRING })
         else {
-            let name = type_name(py, obj_from_bits(event_bits));
-            let message = if crate::object::ops_sys::runtime_target_minor(py) >= 14 {
-                format!("audit() argument 1 must be str, not {name}")
+            let message = if modern {
+                let given = object_type_name(py, TypeNameForm::BadArgument, event_bits);
+                format!("audit() argument 1 must be str, not {given}")
             } else {
-                format!("expected str for argument 'event', not {name}")
+                let given = object_type_name(py, TypeNameForm::TpName200, event_bits);
+                format!("expected str for argument 'event', not {given}")
             };
             return raise_exception::<u64>(py, BuiltinExc::TypeError, &message);
         };
@@ -1116,17 +1140,10 @@ pub(crate) fn molt_sys_audit_attached_body(
         };
         // Python 3.14 validates C-string admission even without installed hooks.
         // Earlier versions truncate at the first NUL when dispatching.
-        if normalized_length != event_length
-            && crate::object::ops_sys::runtime_target_minor(py) >= 14
-        {
+        if normalized_length != event_length && modern {
             return raise_exception::<u64>(py, BuiltinExc::ValueError, "embedded null character");
         }
-        if sys_state(py)
-            .audit_hooks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .is_empty()
-        {
+        if !hooked() {
             return MoltObject::none().bits();
         }
         crate::builtins::exceptions::with_saved_raised_exception(py, || {

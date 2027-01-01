@@ -23,6 +23,7 @@ from molt.cli.runtime_source_closure import (
 )
 from molt.cli.runtime_cargo_plan import RuntimeCargoPlan, resolve_runtime_cargo_plan
 from molt.cli.runtime_identity_schema import (
+    STDLIB_C_BUILD_SCRIPT_SCHEMA,
     RuntimeBuildIdentity,
     RuntimeBuildMemberPlan,
     RuntimePublicationAction,
@@ -1225,6 +1226,100 @@ def _resolve_runtime_build_family_identities(
     return tuple(identity(plan.kind) for plan in members)
 
 
+def _capture_declared_sources(
+    root: Path, source_paths: Sequence[Path]
+) -> Mapping[str, object]:
+    """Hash one crate's declared file closure under its names in the checkout."""
+    source_roots: list[tuple[str, Path]] = []
+    for path in source_paths:
+        resolved = path.resolve(strict=False)
+        try:
+            label = "source/" + resolved.relative_to(root).as_posix()
+        except ValueError as exc:
+            raise ValueError(f"build source escaped project root: {resolved}") from exc
+        source_roots.append((label, resolved))
+    return _capture_runtime_build_sources(root, source_roots)
+
+
+def resolve_stdlib_c_build_identity(
+    project_root: Path,
+    *,
+    cargo_plan: RuntimeCargoPlan,
+    cargo_profile: str,
+    target_triple: str | None,
+    source_paths: Sequence[Path],
+    inputs: Mapping[str, str],
+) -> RuntimeBuildIdentity:
+    """Resolve the identity of the standard library's own C archive.
+
+    `inputs` gives each name of `STDLIB_C_BUILD_INPUTS`.
+    """
+    root = project_root.resolve(strict=False)
+    logical_target = target_triple or "native"
+    target_is_wasm = logical_target.startswith("wasm32-")
+    projection = _RuntimeFlagProjection.capture(
+        (*cargo_plan.logical_paths, ("source", root)), cargo_plan=cargo_plan
+    )
+    if target_is_wasm:
+        manifest = provision_wasm_cpython_abi_toolchain_content_manifest(
+            project_root=root,
+            env=cargo_plan.environment,
+            cargo_plan=cargo_plan,
+            target_triple=logical_target,
+            wasi_sysroot=wasi_c_abi_projection(cargo_plan.environment).sysroot,
+        )
+        _verify_plan_toolchain_manifest(cargo_plan, manifest)
+    else:
+        manifest = provision_native_runtime_toolchain_content_manifest(
+            project_root=root,
+            env=cargo_plan.environment,
+            target_triple=target_triple,
+            cargo_command=cargo_plan.command,
+            cargo_plan=cargo_plan,
+        )
+    transform = (
+        RuntimePublicationTransform.WASM_STATICLIB
+        if target_is_wasm
+        else RuntimePublicationTransform.NATIVE_STATICLIB
+    )
+    member = RuntimeBuildMemberPlan(
+        kind="staticlib",
+        resolved_rustflags=tuple(projection.rustflags(cargo_plan.rustflags)),
+        link_args=(),
+        publication=RuntimePublicationAction(
+            transform,
+            cargo_plan.preserve_debug_for_profile(cargo_profile),
+            None
+            if target_is_wasm
+            else capture_runtime_publication_executor(root, transform),
+        ),
+    )
+    return _resolve_runtime_build_family_identities(
+        sources=_capture_declared_sources(root, source_paths),
+        toolchain_manifest=manifest,
+        target_triple=logical_target,
+        common_config={
+            "cargo_profile": cargo_profile,
+            "target_triple": logical_target,
+            "runtime_features": ["molt-stdlib-c"],
+            "producer_artifact_selection": "molt.stdlib-c-archive.v1",
+            "cargo_command": projection.rustflags(cargo_plan.partition_command()[0]),
+            "ambient_c_build_environment": _ambient_c_build_environment(cargo_plan),
+            "environment": _runtime_build_environment_identity(
+                cargo_plan, cargo_profile=cargo_profile
+            ),
+            "build_script_environment": {
+                "schema": STDLIB_C_BUILD_SCRIPT_SCHEMA,
+                WASI_C_ABI_PLAN_ENV: _wasi_c_abi_environment_identity(
+                    cargo_plan.environment, logical_target
+                ),
+                **inputs,
+            },
+        },
+        members=(member,),
+    )[0]
+
+
 def resolve_wasm_cpython_abi_build_identity(
     project_root: Path,
     *,
@@ -1248,18 +1343,7 @@ def resolve_wasm_cpython_abi_build_identity(
     )
     env = plan.environment
     cargo_command = plan.command
-    source_paths = wasm_cpython_abi_source_paths(root)
-    source_roots: list[tuple[str, Path]] = []
-    for path in source_paths:
-        resolved = path.resolve(strict=False)
-        try:
-            label = "source/" + resolved.relative_to(root).as_posix()
-        except ValueError as exc:
-            raise ValueError(
-                f"CPython ABI source escaped project root: {resolved}"
-            ) from exc
-        source_roots.append((label, resolved))
-    sources = _capture_runtime_build_sources(root, source_roots)
+    sources = _capture_declared_sources(root, wasm_cpython_abi_source_paths(root))
     toolchain_manifest = provision_wasm_cpython_abi_toolchain_content_manifest(
         project_root=root,
         env=env,

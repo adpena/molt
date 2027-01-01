@@ -5,6 +5,7 @@ use super::{
     ProviderCheck, ProviderLookups, ProviderPathKind, ProviderUse, SourceAdmission, SourceAnalysis,
     SourceBinding, SourceDemand, SourceInputError, SourceRevisions, SourceSearch, SourceView,
 };
+use crate::backend_process::owner_scans::image_program::SourceFile;
 use crate::backend_process::syntax_facts::bind_image_source;
 use molt_build_record::writer::{Found, Reads};
 use molt_discovery::NodeId;
@@ -87,6 +88,8 @@ pub(crate) enum ImageProvider<'a> {
         pinned_classes: &'a [(NodeId, PinnedClass)],
         /// Of the bytes of the source.
         sha256: &'a [u8; 32],
+        /// The file that the code of the module reports.
+        file: Option<SourceFile>,
     },
     Namespace(&'a [PathBuf]),
     RuntimeOnly,
@@ -194,14 +197,19 @@ where
         };
         if let Some((name, source)) = stage.sources.get_key_value(name) {
             let path = source.capture.path();
+            let logical = source.view.logical_filename.as_deref();
             return Some(ImageProvider::Source {
                 id: source_id(source.input.id).ok()?,
                 name,
-                filename: source.view.logical_filename.as_deref().unwrap_or(path),
+                filename: logical.unwrap_or(path),
                 is_package: source.input.package,
                 pinned_classes: &source.pinned_classes,
                 stdlib: is_stdlib(path),
                 sha256: source.capture.sha256(),
+                file: logical.is_none().then(|| SourceFile {
+                    sha256: *source.capture.sha256(),
+                    text_is_bytes: source.text_is_bytes,
+                }),
             });
         }
         let selection = stage.resolved.get(name)?;

@@ -1,3 +1,4 @@
+use super::diagnostic::{SyntaxLocation, SyntaxOverride};
 use super::*;
 use crate::backend_process::syntax_facts::text_key;
 use sha2::{Digest, Sha256};
@@ -45,7 +46,6 @@ fn unsealed(name: &str) -> SourceBinding {
             context: Some(name.into()),
             canonical_imports: true,
             native_class_preparation: false,
-            normal_none_intrinsics: molt_python_identity::Bits::EMPTY,
         },
     }
 }
@@ -1765,7 +1765,7 @@ fn selected_sdk_package_keeps_one_root_and_validates_only_that_scope() {
         (
             "process_bridge".into(),
             FixedProvider::NativeArtifact {
-                digest: Some([1; 32]),
+                body: NativeBody::Artifact([1; 32]),
                 runtime_imports: Arc::from([module_name("process_support").unwrap()]),
             },
         ),

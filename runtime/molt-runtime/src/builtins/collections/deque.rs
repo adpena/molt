@@ -4,10 +4,12 @@
 //! and mutation checks. The items sit in a ring buffer, so an index costs O(1)
 //! where CPython walks 64-item blocks. Every method holds no borrow of the ring
 //! while Python code can run.
+use crate::TypeNameForm;
+use crate::builtins::type_names::{class_type_name, object_type_name};
 use std::collections::VecDeque;
 
 use super::{boxed_or_default, fixed, heap_layout, none, object_bits, owned, shaped, variadic};
-use crate::builtins::classes::{class_name_for_error, class_short_name};
+use crate::builtins::classes::class_short_name;
 use crate::builtins::functions::native_callable::NativeCallableKind as Kind;
 use crate::builtins::methods::not_implemented_bits;
 use crate::builtins::native_arguments::NativeArguments;
@@ -297,8 +299,8 @@ fn copy(py: &PyToken<'_>, bits: u64) -> u64 {
             BuiltinExc::TypeError,
             &format!(
                 "{}() must return a deque, not {}",
-                class_name_for_error(kind),
-                class_name_for_error(type_of_bits(py, result.bits())),
+                class_type_name(py, TypeNameForm::TpName200, kind),
+                object_type_name(py, TypeNameForm::TpName200, result.bits()),
             ),
         );
     }
@@ -422,7 +424,7 @@ fn position(
     let error = crate::builtins::numbers::LazyMessage(|| {
         format!(
             "sequence index must be integer, not '{}'",
-            crate::type_name(py, obj_from_bits(key))
+            object_type_name(py, TypeNameForm::TpName200, key)
         )
     });
     let index = sequence_index_i64_with_type_error(py, key, error)?;
@@ -1031,16 +1033,11 @@ fn positional(
     }
     let count = call.values().len();
     if !allowed.contains(&count) {
-        let (bound, limit) = if count < *allowed.start() {
-            ("least", *allowed.start())
-        } else {
-            ("most", *allowed.end())
-        };
-        let plural = if limit == 1 { "" } else { "s" };
         return raise_exception(
             py,
             BuiltinExc::TypeError,
-            &format!("{name} expected at {bound} {limit} argument{plural}, got {count}"),
+            &molt_obj_model::argument_diagnostics::ArgumentDiagnostics::named(name)
+                .positional_range(*allowed.start(), *allowed.end(), count),
         );
     }
     Some((deque, call.values().to_vec()))
@@ -1293,7 +1290,7 @@ fn new_iterator(py: &PyToken<'_>, owner: u64, args: u64, kwargs: u64, direction:
             BuiltinExc::TypeError,
             &format!(
                 "argument 1 must be collections.deque, not {}",
-                class_name_for_error(type_of_bits(py, deque)),
+                object_type_name(py, TypeNameForm::BadArgument, deque),
             ),
         );
     }

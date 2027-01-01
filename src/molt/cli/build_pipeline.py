@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import subprocess
 from contextlib import ExitStack
+from dataclasses import replace
 
 from molt.compilation_target import Target
 from molt.backend_environment import compilation_diagnostics_requested
@@ -40,6 +42,7 @@ from molt.cli.models import (
     _ResolvedBuildEntry,
 )
 from molt.cli.build_output_layout import _BuildOutputLayout
+from molt.cli.stdlib_c_archive import ensure_stdlib_c_archive
 from molt.target_python import (
     _SUPPORTED_TARGET_PYTHON_BY_SHORT as _SUPPORTED_TARGET_PYTHON_BY_SHORT,
     _SUPPORTED_TARGET_PYTHON_VERSIONS as _SUPPORTED_TARGET_PYTHON_VERSIONS,
@@ -133,7 +136,7 @@ def _run_build_pipeline(
         and output_layout.emit_mode in {"bin", "wasm"}
         and output_layout.emit_ir_path is None
         and (not output_layout.is_wasm or output_layout.linked)
-        and not prepared_frontend_pipeline_bundle.native_artifact_plan.artifacts
+        and not prepared_frontend_pipeline_bundle.native_artifact_plan.links_native_code
     )
     with ExitStack() as link_scope:
         link_host = None
@@ -180,6 +183,36 @@ def _run_build_pipeline(
             )
             if summary is not None:
                 print(f"Frontend {summary['message']}")
+
+        if native_artifact_plan.pinned_c is not None:
+            try:
+                archive = ensure_stdlib_c_archive(
+                    native_artifact_plan.pinned_c,
+                    project_root=prepared_build_roots.molt_root,
+                    target=target,
+                    cargo_profile=prepared_build_config.runtime_cargo_profile,
+                    cargo_timeout=prepared_build_config.cargo_timeout,
+                    json_output=json_output,
+                )
+            except (
+                OSError,
+                RuntimeError,
+                ValueError,
+                subprocess.SubprocessError,
+            ) as exc:
+                return return_after_build_diagnostics(
+                    _fail(
+                        f"Standard library C archive: {exc}",
+                        json_output,
+                        command="build",
+                    )
+                )
+            prepared_frontend_pipeline_bundle = replace(
+                prepared_frontend_pipeline_bundle,
+                native_artifact_plan=replace(
+                    native_artifact_plan, pinned_c_archive=archive
+                ),
+            )
 
         _progress.phase("backend_pipeline")
 

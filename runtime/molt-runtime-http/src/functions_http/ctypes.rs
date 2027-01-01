@@ -87,11 +87,7 @@ pub(super) fn ctypes_wrap_integer(
             "ctypes integer width must be positive",
         ));
     }
-    let Some(value) = index_bigint_from_obj(
-        _py,
-        value_bits,
-        "ctypes scalar value must be int-compatible",
-    ) else {
+    let Some(value) = index_bigint_from_obj(_py, value_bits) else {
         return Err(MoltObject::none().bits());
     };
     let width = bits as usize;

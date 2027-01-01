@@ -1,0 +1,28 @@
+{
+ "schema": "molt.pinned-call-conventions.v1",
+ "module": "builtins.types.GenericAlias",
+ "releases": {
+  "3.12": {
+   "revision": "2c2462afc5d978d31f3d073001fc202d269917ff",
+   "blobs": {"Objects/genericaliasobject.c": "7f89e68340b66fbba4ad5233e5df813b96764d67"},
+   "functions": {
+    "__dir__": [{"convention": "no_arguments"}],
+    "__instancecheck__": [{"convention": "one_object"}],
+    "__mro_entries__": [{"convention": "one_object"}],
+    "__reduce__": [{"convention": "no_arguments"}],
+    "__subclasscheck__": [{"convention": "one_object"}]
+   }
+  },
+  "3.15": {
+   "revision": "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
+   "blobs": {"Objects/genericaliasobject.c": "2633b9af81c5b90f2403dabc82744ff9cd5299e7"},
+   "functions": {
+    "__dir__": [{"convention": "no_arguments"}],
+    "__instancecheck__": [{"convention": "one_object"}],
+    "__mro_entries__": [{"convention": "one_object"}],
+    "__reduce__": [{"convention": "no_arguments"}],
+    "__subclasscheck__": [{"convention": "one_object"}]
+   }
+  }
+ }
+}

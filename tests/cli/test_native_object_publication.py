@@ -39,6 +39,7 @@ from molt.cli.models import (
 from molt.cli.backend_ir import _PreparedBackendIR
 from molt.cli.build_output_layout import _BuildOutputLayout
 from molt.cli.output import fail
+from molt.cli.module_registry import build_module_registry
 from molt.cli.module_source import _ModuleSourceCatalog, _ModuleSourceLease
 from molt.cli.module_graph import _build_module_graph_metadata
 from molt.cli.installed_runtime_contract import InstalledNativeAdmission
@@ -395,7 +396,9 @@ def test_native_object_publication_is_one_admitted_transaction(
         prepared_build_config=config,
         resolved_build_entry=NS(entry_module="app", source_path=source),
         prepared_frontend_pipeline_bundle=bundle,
-        prepared_backend_ir=_PreparedBackendIR(ir={"functions": []}),
+        prepared_backend_ir=_PreparedBackendIR(
+            ir={"functions": []}, module_registry=build_module_registry(())
+        ),
         profile="dev",
         json_output=True,
         target=admit_target("native"),

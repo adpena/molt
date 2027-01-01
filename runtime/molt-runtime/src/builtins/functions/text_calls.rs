@@ -4,7 +4,9 @@
 //! docs/design/rust_compiler_pipeline.md, "Text that a call evaluates").
 
 use super::*;
+use crate::TypeNameForm;
 use crate::builtins::compatibility_error::CompatibilityError;
+use crate::builtins::type_names::{full_name_from, object_type_name};
 use crate::object::ops::dict_get_in_place;
 use crate::{BuiltinExc, TYPE_ID_DICT, runtime_state};
 use molt_codegen_abi::code_location::CodeLocation;
@@ -97,7 +99,11 @@ fn check_text_namespaces(
         match builtin {
             TextBuiltin::Exec => refuse(&format!(
                 "exec() globals must be a {kinds}, not {}",
-                type_name(py, obj_from_bits(globals_bits)),
+                object_type_name(
+                    py,
+                    full_name_from(py, 15, TypeNameForm::TpName100),
+                    globals_bits
+                ),
             )),
             TextBuiltin::Eval
                 if crate::object::ops::value_supports_mp_subscript(py, globals_bits)? =>
@@ -118,7 +124,7 @@ fn check_text_namespaces(
             TextBuiltin::Eval => refuse("locals must be a mapping"),
             TextBuiltin::Exec => refuse(&format!(
                 "locals must be a mapping or None, not {}",
-                type_name(py, obj_from_bits(locals_bits)),
+                object_type_name(py, TypeNameForm::TpName100, locals_bits),
             )),
         }
     };

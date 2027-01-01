@@ -53,6 +53,16 @@ impl ImporterEntry {
     }
 }
 
+/// The entry that reduces an object of the runtime, when the reduction imports
+/// a module (`reduction_of` in `runtime_abi.toml`).
+#[derive(Clone, Copy, Debug)]
+pub struct ReductionEntry {
+    /// The symbol of the entry that makes the object.
+    pub maker: &'static str,
+    pub symbol: &'static str,
+    pub entry: RuntimeCallable,
+}
+
 macro_rules! runtime_roots {
     ($($id:ident => $name:literal [$($caller:ident),*],)+) => {
         /// The module registry records this ordinal, never a process address.
@@ -84,14 +94,29 @@ macro_rules! runtime_roots {
 }
 
 macro_rules! runtime_imports {
-    ($($entry:ident => [$($root:ident),+] $(as $key:ident $member:ident)?,)+) => {
+    (
+        compiled { $($compiled:ident => [$($target:ident),+],)* }
+        $($entry:ident => [$($root:ident),+] $(as $key:ident $member:ident)?,)+
+    ) => {
+        impl RuntimeRoot {
+            /// The modules that the entry with this symbol imports, also when
+            /// only compiled code calls it and it has no callable identity.
+            pub fn imported_by(symbol: &str) -> &'static [Self] {
+                match symbol {
+                    $(stringify!($entry) => &[$(Self::$root),+],)+
+                    $(stringify!($compiled) => &[$(Self::$target),+],)*
+                    _ => &[],
+                }
+            }
+        }
+
         impl RuntimeCallable {
             $($(pub const $key: NameId = NameId::$member;)?)+
             pub const ROOTED_OBJECT_METHODS: &'static [(NameId, Self)] = &[
                 $($((Self::$key, Self::$entry),)?)+
             ];
 
-            /// Admit a symbol once, before demand for its loader effects.
+            /// The callable with this symbol, when a call of it imports a module.
             pub fn importing(symbol: &str) -> Option<Self> {
                 match symbol {
                     $(stringify!($entry) => Some(Self::$entry),)+
@@ -112,6 +137,23 @@ macro_rules! runtime_imports {
                     $(Self::$entry => &[$(RuntimeRoot::$root),+],)+
                     _ => &[],
                 }
+            }
+        }
+    };
+}
+
+macro_rules! runtime_reductions {
+    ($($maker:ident => $entry:ident,)+) => {
+        impl RuntimeCallable {
+            /// The reduction of the object that the entry `maker` makes. The
+            /// reduction of any object calls it for that object.
+            pub fn reduction_of(maker: &str) -> Option<&'static ReductionEntry> {
+                const ROWS: &[ReductionEntry] = &[$(ReductionEntry {
+                    maker: stringify!($maker),
+                    symbol: stringify!($entry),
+                    entry: RuntimeCallable::$entry,
+                }),+];
+                ROWS.iter().find(|row| row.maker == maker)
             }
         }
     };

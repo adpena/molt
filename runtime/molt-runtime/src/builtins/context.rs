@@ -3,7 +3,9 @@
 //! runtime state records active managers; the compiled exits are the one
 //! authority. This module keeps only the protocol's lookup failure.
 
-use crate::{BuiltinExc, obj_from_bits, raise_exception};
+use crate::TypeNameForm;
+use crate::builtins::type_names::{full_name_from, object_type_name};
+use crate::{BuiltinExc, raise_exception};
 
 /// The `with` statement's error when type-only lookup finds no `__enter__`
 /// or `__exit__`. The text names the missed method, except a missing
@@ -26,7 +28,11 @@ pub(crate) fn raise_missing_context_method(
     } else {
         format!(" (missed {} method)", method.name())
     };
-    let type_name = crate::object::ops::type_name(py, obj_from_bits(recv_bits));
+    let type_name = object_type_name(
+        py,
+        full_name_from(py, 14, TypeNameForm::TpName200),
+        recv_bits,
+    );
     let message = format!("'{type_name}' object does not support the {protocol} protocol{suffix}");
     raise_exception::<u64>(py, BuiltinExc::TypeError, &message);
 }

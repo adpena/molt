@@ -8,6 +8,7 @@
 //! `with_gil_entry!` macro. Each wrapper re-acquires a token via the
 //! runtime's `with_gil_entry!` (which is reentrant / a no-op if already held).
 
+use crate::builtins::type_names::object_type_name;
 use crate::*;
 
 type RuntimeExtensionStateInit = unsafe extern "C" fn() -> *mut u8;
@@ -69,14 +70,14 @@ pub(crate) fn molt_bridge_to_i64_attached_body(
 pub(crate) fn molt_bridge_index_i64_from_obj_attached_body(
     _py: &PyToken<'_>,
     obj_bits: u64,
-    err_ptr: *const u8,
-    err_len: usize,
 ) -> i64 {
     {
         let _py = unsafe { crate::PyToken::from_attached_context(_py.attached_context()) };
-        let err =
-            unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(err_ptr, err_len)) };
-        crate::builtins::numbers::index_i64_from_obj(_py, obj_bits, err)
+        crate::builtins::numbers::index_i64_from_obj(
+            _py,
+            obj_bits,
+            crate::builtins::numbers::not_an_integer(_py, obj_bits),
+        )
     }
 }
 
@@ -140,6 +141,7 @@ pub extern "C" fn molt_bridge_free_string(ptr: *mut u8, len: usize) {
 
 pub(crate) fn molt_bridge_type_name_attached_body(
     _py: &PyToken<'_>,
+    form: u32,
     obj_bits: u64,
     out_len: *mut usize,
 ) -> *const u8 {
@@ -149,8 +151,8 @@ pub(crate) fn molt_bridge_type_name_attached_body(
     }
     {
         let _py = unsafe { crate::PyToken::from_attached_context(_py.attached_context()) };
-        let obj = obj_from_bits(obj_bits);
-        let name = type_name(_py, obj);
+        let form = TypeNameForm::from_code(form).expect("a code that a runtime crate sent");
+        let name = object_type_name(_py, form, obj_bits);
         BUF.with(|buf| {
             let mut buf = buf.borrow_mut();
             buf.clear();

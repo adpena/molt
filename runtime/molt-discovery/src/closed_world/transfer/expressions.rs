@@ -661,7 +661,20 @@ impl<'a> Evaluator<'a> {
             | Node::Interpolation {
                 value, format_spec, ..
             } => {
-                let children: Vec<NodeId> = std::iter::once(*value).chain(*format_spec).collect();
+                let value = *value;
+                let children: Vec<NodeId> = std::iter::once(value).chain(*format_spec).collect();
+                if matches!(self.tree.node(node), Node::Interpolation { .. }) {
+                    // The template keeps the value, and any reader can take it.
+                    let kept = self.expression(results, value).result;
+                    let refs = crate::closed_world::deferred::operand_dispatch(
+                        results,
+                        NO_EFFECTS,
+                        &[kept],
+                        true,
+                        crate::facts::result::DemandPhase::Escape,
+                    );
+                    self.record_deferred(node, refs);
+                }
                 self.formatting(results, &children)
             }
             Node::UnaryOp {

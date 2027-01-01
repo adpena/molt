@@ -2156,6 +2156,14 @@ parents so a rollback cannot reuse a historical comparison class. On
 The former refusal left a second 17-gate run (37 seconds) to record v232.
 An unresolved authored conflict still leaves the merge pending.
 
+The generated-object ABI fingerprint is not a committed line (HF-712).
+`molt-codegen-abi` computes it from the layout facts and names both link
+witnesses. `runtime/molt-runtime/build.rs` passes the name to the runtime's
+export, because `export_name` takes a literal. Two lanes that change different
+layout facts therefore merge with no fingerprint conflict, and no merge can
+carry a stale value. A derived value that a build can compute belongs in the
+build, not in a tracked file.
+
 Any source conflict leaves the merge and its index unchanged. An excluded
 generator conflict names its producer and manifest reason. Generator errors
 leave the merge pending with the original error; workers may fix sources and

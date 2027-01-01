@@ -137,6 +137,7 @@ fn native_and_managed_chain_renderers_share_cause_suppression_and_cycle_policy()
         let diagnostic = crate::builtins::exceptions::format_exception_with_traceback(
             py,
             crate::obj_from_bits(native.bits()).as_ptr().unwrap(),
+            &mut crate::object::ops_sys::PrintedSources::default(),
         );
         for text in [&rendered, &diagnostic] {
             assert_eq!(text.matches("native-root").count(), 1);

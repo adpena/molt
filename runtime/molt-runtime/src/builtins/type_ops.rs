@@ -1,5 +1,7 @@
 use crate::BuiltinExc;
+use crate::TypeNameForm;
 use crate::builtins::attr::lookup_special_method;
+use crate::builtins::type_names::{class_type_name, object_type_name};
 use crate::object::HEADER_FLAG_COROUTINE;
 use crate::*;
 
@@ -14,7 +16,7 @@ pub(crate) fn native_subtype(
     receiver: Option<u64>,
 ) -> Option<(u64, *mut u8)> {
     let Some(class) = receiver else {
-        let label = crate::builtins::classes::class_tp_name_text(py, declaring);
+        let label = class_type_name(py, TypeNameForm::TpName, declaring);
         return raise_exception(
             py,
             BuiltinExc::TypeError,
@@ -23,34 +25,39 @@ pub(crate) fn native_subtype(
     };
     let Some(ptr) = obj_from_bits(class)
         .as_ptr()
-        .filter(|&ptr| unsafe { object_type_id(ptr) == TYPE_ID_TYPE })
+        .filter(|_| crate::object::native_base::is_class(class))
     else {
-        let label = crate::builtins::classes::class_tp_name_text(py, declaring);
+        let label = class_type_name(py, TypeNameForm::TpName, declaring);
         return raise_exception(
             py,
             BuiltinExc::TypeError,
             &format!(
                 "{label}.__new__(X): X is not a type object ({})",
-                type_name(py, obj_from_bits(class)),
+                object_type_name(py, TypeNameForm::TpName, class),
             ),
         );
     };
     if !unsafe { crate::object::class_layout::is_real_subtype(py, class, declaring) } {
-        let label = crate::builtins::classes::class_tp_name_text(py, declaring);
-        let name = crate::builtins::classes::class_tp_name_text(py, class);
+        let label = class_type_name(py, TypeNameForm::TpName, declaring);
+        let name = class_type_name(py, TypeNameForm::TpName, class);
         return raise_exception(
             py,
             BuiltinExc::TypeError,
             &format!("{label}.__new__({name}): {name} is not a subtype of {label}"),
         );
     }
+    if unsafe { object_type_id(ptr) } != TYPE_ID_TYPE {
+        crate::object::native_base::refuse_instance(py, class, declaring);
+        return None;
+    }
     Some((class, ptr))
 }
 
 /// The receiver of a Python-level `declaring.__new__`. CPython's
 /// `tp_new_wrapper` refuses a class that `declaring` cannot make, before the
-/// constructor reads its own arguments. Native code that makes an object never
-/// asks this; it uses `native_subtype`.
+/// constructor reads its own arguments. The admission of a native call asks it,
+/// and `object.__new__`, which compiled code enters without that admission.
+/// Native code that makes an object uses `native_subtype`.
 pub(crate) fn native_constructor_receiver(
     py: &PyToken<'_>,
     declaring: u64,
@@ -59,14 +66,6 @@ pub(crate) fn native_constructor_receiver(
     let (class, ptr) = native_subtype(py, declaring, receiver)?;
     if unsafe { crate::object::class_storage::refuse_inherited_new(py, declaring, ptr) } {
         return None;
-    }
-    let builtins = builtin_classes(py);
-    if declaring == builtins.int && class == builtins.bool {
-        return raise_exception(
-            py,
-            BuiltinExc::TypeError,
-            "int.__new__(bool) is not safe, use bool.__new__()",
-        );
     }
     Some((class, ptr))
 }
@@ -531,6 +530,10 @@ pub(crate) unsafe fn class_mro_pinned<'a, 'py>(
     class_ptr: *mut u8,
 ) -> Option<crate::object::seq_access::PinnedTuple<'a, 'py>> {
     unsafe {
+        // A C type keeps its MRO in `tp_mro`, not in a class word.
+        if object_type_id(class_ptr) != TYPE_ID_TYPE {
+            return None;
+        }
         let mro_bits = class_mro_bits(class_ptr);
         let mro_obj = obj_from_bits(mro_bits);
         let mro_ptr = mro_obj.as_ptr()?;
@@ -575,7 +578,7 @@ pub(crate) fn class_mro_vec(class_bits: u64) -> Vec<u64> {
     };
     unsafe {
         if object_type_id(ptr) != TYPE_ID_TYPE {
-            return vec![class_bits];
+            return crate::object::native_base::mro(ptr).unwrap_or_else(|| vec![class_bits]);
         }
         let mro_bits = class_mro_bits(ptr);
         if let Some(mro_ptr) = obj_from_bits(mro_bits).as_ptr()
@@ -618,6 +621,10 @@ pub(crate) fn class_bases_vec(bits: u64) -> Vec<u64> {
     Vec::new()
 }
 
+/// The type of any value, borrowed from the value: the class word, the builtin
+/// type of classless storage, or the live `ob_type` of a C object. It is the one
+/// authority; `class_layout::real_type_bits` is its owned form. A site that
+/// reads the class word itself must know that its object is no C object.
 pub(crate) fn type_of_bits(_py: &PyToken<'_>, val_bits: u64) -> u64 {
     let obj = obj_from_bits(val_bits);
     let Some(ptr) = obj.as_ptr() else {
@@ -665,6 +672,7 @@ pub(crate) fn type_of_bits(_py: &PyToken<'_>, val_bits: u64) -> u64 {
             TYPE_ID_NOT_IMPLEMENTED => builtins.not_implemented_type,
             TYPE_ID_ELLIPSIS => builtins.ellipsis_type,
             crate::object::heap_kinds_generated::TYPE_ID_ENCODING_MAP => builtins.encoding_map,
+            crate::TYPE_ID_FOREIGN => crate::object::foreign::class_of(_py, ptr),
             // Every exception owns an explicit common-header class edge.
             // A missing edge is corrupt state, not permission to synthesize
             // type identity from the display name.
@@ -718,6 +726,7 @@ pub(crate) fn type_of_bits(_py: &PyToken<'_>, val_bits: u64) -> u64 {
                         TYPE_ID_DICT_VALUES_VIEW => builtins.dict_valueiterator,
                         TYPE_ID_DICT_ITEMS_VIEW => builtins.dict_itemiterator,
                         TYPE_ID_SET | TYPE_ID_FROZENSET => builtins.set_iterator,
+                        TYPE_ID_GENERIC_ALIAS => builtins.generic_alias_iterator,
                         TYPE_ID_RANGE => {
                             let start_bits = range_start_bits(target_ptr);
                             let stop_bits = range_stop_bits(target_ptr);
@@ -903,13 +912,12 @@ mod tests {
             ),
             0
         );
-        let class = crate::builtins::types::molt_type_new_attached_body(
+        let class = crate::test_support::new_class(
             py,
             builtin_classes(py).type_obj,
             name.bits(),
-            MoltObject::none().bits(),
+            &[],
             namespace.bits(),
-            MoltObject::none().bits(),
         );
         assert!(!exception_pending(py));
         ExceptionValue::adopt(py, class)

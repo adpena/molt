@@ -111,19 +111,14 @@ fn release_converted(py: &PyToken<'_>, operands: &[(u64, bool)], values: &[u64])
     }
 }
 
-/// CPython's arity error for a cataloged class: `<name> expected at
-/// least <min> argument[s], got <n>` or `at most <max> ...`.
+/// CPython's arity error for a cataloged class: `range` and
+/// `slice` count with `PyArg_UnpackTuple`.
 fn class_signature_error(py: &PyToken<'_>, signature: ClassSignatureId, count: usize) -> u64 {
     let (name, min, max) = match signature {
         ClassSignatureId::Range => ("range", 1usize, 3usize),
         ClassSignatureId::Slice => ("slice", 1usize, 3usize),
     };
-    let (bound, limit) = if count < min {
-        ("least", min)
-    } else {
-        ("most", max)
-    };
-    let plural = if limit == 1 { "" } else { "s" };
-    let message = format!("{name} expected at {bound} {limit} argument{plural}, got {count}");
+    let message = molt_obj_model::argument_diagnostics::ArgumentDiagnostics::named(name)
+        .positional_range(min, max, count);
     raise_exception::<_>(py, BuiltinExc::TypeError, &message)
 }

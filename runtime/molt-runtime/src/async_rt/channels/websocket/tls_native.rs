@@ -860,7 +860,11 @@ mod resolver_tests {
             assert!(obj_from_bits(result).is_none());
             let error = crate::molt_exception_last_pending_attached_body(py);
             assert_eq!(
-                crate::type_name(py, obj_from_bits(error)),
+                crate::builtins::type_names::object_type_name(
+                    py,
+                    crate::TypeNameForm::TpName,
+                    error
+                ),
                 "PermissionError"
             );
             let message = crate::builtins::exceptions::format_exception_message(

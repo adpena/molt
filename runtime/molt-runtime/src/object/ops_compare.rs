@@ -2,6 +2,8 @@
 // Split from ops.rs for compilation-unit size reduction.
 
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::*;
 use molt_obj_model::MoltObject;
 use molt_scalar::comparison::RichCompareOp;
@@ -21,18 +23,17 @@ pub(crate) fn compare_type_error(
     let msg = format!(
         "'{}' not supported between instances of '{}' and '{}'",
         op,
-        type_name(_py, lhs),
-        type_name(_py, rhs),
+        object_type_name(_py, TypeNameForm::TpName100, lhs.bits()),
+        object_type_name(_py, TypeNameForm::TpName100, rhs.bits()),
     );
     raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum CompareOutcome {
+enum CompareOutcome {
     Ordered(Ordering),
     Unordered,
     NotComparable,
-    Error,
 }
 
 #[derive(Clone, Copy)]
@@ -99,35 +100,6 @@ unsafe fn compare_bytes_like(lhs: *mut u8, rhs: *mut u8) -> Ordering {
     }
 }
 
-unsafe fn compare_sequence(
-    _py: &PyToken<'_>,
-    lhs_ptr: *mut u8,
-    rhs_ptr: *mut u8,
-) -> CompareOutcome {
-    // Three-way ordering consumers use the same value-producing sequence
-    // contract as the six Python operators; only this boundary consumes truth.
-    unsafe {
-        match comparison_value_to_bool(
-            _py,
-            compare_sequence_value(_py, lhs_ptr, rhs_ptr, CompareOp::Lt),
-        ) {
-            CompareBoolOutcome::True => return CompareOutcome::Ordered(Ordering::Less),
-            CompareBoolOutcome::False => {}
-            CompareBoolOutcome::Error => return CompareOutcome::Error,
-            CompareBoolOutcome::NotComparable => return CompareOutcome::NotComparable,
-        }
-        match comparison_value_to_bool(
-            _py,
-            compare_sequence_value(_py, rhs_ptr, lhs_ptr, CompareOp::Lt),
-        ) {
-            CompareBoolOutcome::True => CompareOutcome::Ordered(Ordering::Greater),
-            CompareBoolOutcome::False => CompareOutcome::Ordered(Ordering::Equal),
-            CompareBoolOutcome::Error => CompareOutcome::Error,
-            CompareBoolOutcome::NotComparable => CompareOutcome::NotComparable,
-        }
-    }
-}
-
 fn compare_builtin_equality_value(
     py: &PyToken<'_>,
     lhs: MoltObject,
@@ -143,7 +115,6 @@ fn compare_builtin_equality_value(
         CompareOutcome::Unordered => {
             return CompareValueOutcome::Value(MoltObject::from_bool(op.test_partial(None)).bits());
         }
-        CompareOutcome::Error => return CompareValueOutcome::Error,
         CompareOutcome::NotComparable => {}
     }
     if lhs.is_none() && rhs.is_none() {
@@ -305,7 +276,7 @@ impl SequenceComparison {
                     "descriptor '{}' requires a '{}' object but received a '{}'",
                     rich_compare_name_id(op).as_str(),
                     expected,
-                    type_name(py, obj_from_bits(left)),
+                    object_type_name(py, TypeNameForm::TpName100, left),
                 ),
             );
         };
@@ -504,7 +475,7 @@ fn compare_cell_value(
 fn cell_compare_method(_py: &PyToken<'_>, lhs_bits: u64, rhs_bits: u64, op: RichCompareOp) -> u64 {
     let lhs = obj_from_bits(lhs_bits);
     if crate::object::cells::cell_ptr_from_bits(lhs_bits).is_none() {
-        let received = type_name(_py, lhs);
+        let received = object_type_name(_py, TypeNameForm::TpName100, lhs.bits());
         return raise_exception::<_>(
             _py,
             BuiltinExc::TypeError,
@@ -534,7 +505,7 @@ fn method_compare(py: &PyToken<'_>, left: u64, right: u64, op: RichCompareOp) ->
             &format!(
                 "descriptor '{}' requires a 'method' object but received a '{}'",
                 rich_compare_name_id(op).as_str(),
-                type_name(py, obj_from_bits(left)),
+                object_type_name(py, TypeNameForm::TpName100, left),
             ),
         );
     };
@@ -684,38 +655,6 @@ pub(crate) fn compare_object_eq_bool(
     comparison_value_to_bool(_py, compare_object_eq_value(_py, lhs, rhs))
 }
 
-fn compare_objects_builtin(_py: &PyToken<'_>, lhs: MoltObject, rhs: MoltObject) -> CompareOutcome {
-    if !builtin_comparison_operands(_py, lhs, rhs) {
-        return CompareOutcome::NotComparable;
-    }
-    match compare_numbers_outcome(lhs, rhs) {
-        CompareOutcome::NotComparable => {}
-        outcome => return outcome,
-    }
-    let (Some(lhs_ptr), Some(rhs_ptr)) = (lhs.as_ptr(), rhs.as_ptr()) else {
-        return CompareOutcome::NotComparable;
-    };
-    unsafe {
-        let ltype = object_type_id(lhs_ptr);
-        let rtype = object_type_id(rhs_ptr);
-        if ltype == TYPE_ID_STRING && rtype == TYPE_ID_STRING {
-            return CompareOutcome::Ordered(compare_string_bytes(lhs_ptr, rhs_ptr));
-        }
-        if (ltype == TYPE_ID_BYTES || ltype == TYPE_ID_BYTEARRAY)
-            && (rtype == TYPE_ID_BYTES || rtype == TYPE_ID_BYTEARRAY)
-        {
-            return CompareOutcome::Ordered(compare_bytes_like(lhs_ptr, rhs_ptr));
-        }
-        if ltype == TYPE_ID_LIST && rtype == TYPE_ID_LIST {
-            return compare_sequence(_py, lhs_ptr, rhs_ptr);
-        }
-        if ltype == TYPE_ID_TUPLE && rtype == TYPE_ID_TUPLE {
-            return compare_sequence(_py, lhs_ptr, rhs_ptr);
-        }
-    }
-    CompareOutcome::NotComparable
-}
-
 fn compare_op_symbol(op: CompareOp) -> &'static str {
     match op {
         CompareOp::Lt => "<",
@@ -771,15 +710,6 @@ pub(crate) fn rich_compare_op_bool(
     comparison_value_to_bool(_py, compare_object_value_for_op(_py, lhs, rhs, op))
 }
 
-unsafe fn compare_sequence_value(
-    py: &PyToken<'_>,
-    left: *mut u8,
-    right: *mut u8,
-    op: CompareOp,
-) -> CompareValueOutcome {
-    unsafe { sequence::compare(py, left, right, rich_order(op)) }
-}
-
 fn compare_builtin_value(
     _py: &PyToken<'_>,
     lhs: MoltObject,
@@ -797,7 +727,6 @@ fn compare_builtin_value(
         CompareOutcome::Unordered => CompareValueOutcome::Value(
             MoltObject::from_bool(rich_order(op).test_partial(None)).bits(),
         ),
-        CompareOutcome::Error => CompareValueOutcome::Error,
         CompareOutcome::NotComparable => compare_builtin_storage(_py, lhs, rhs, rich_order(op)),
     }
 }
@@ -925,33 +854,6 @@ pub(crate) fn rich_compare_value(
         return rich_compare_method_value(_py, rhs, lhs, reverse_name_bits);
     }
     CompareValueOutcome::NotComparable
-}
-
-fn rich_compare_order(_py: &PyToken<'_>, lhs: MoltObject, rhs: MoltObject) -> CompareOutcome {
-    match rich_compare_bool(_py, lhs, rhs, RichCompareOp::Lt) {
-        CompareBoolOutcome::True => return CompareOutcome::Ordered(Ordering::Less),
-        CompareBoolOutcome::False => {}
-        CompareBoolOutcome::NotComparable => return CompareOutcome::NotComparable,
-        CompareBoolOutcome::Error => return CompareOutcome::Error,
-    }
-    match rich_compare_bool(_py, rhs, lhs, RichCompareOp::Lt) {
-        CompareBoolOutcome::True => CompareOutcome::Ordered(Ordering::Greater),
-        CompareBoolOutcome::False => CompareOutcome::Ordered(Ordering::Equal),
-        CompareBoolOutcome::NotComparable => CompareOutcome::NotComparable,
-        CompareBoolOutcome::Error => CompareOutcome::Error,
-    }
-}
-
-pub(crate) fn compare_objects(
-    _py: &PyToken<'_>,
-    lhs: MoltObject,
-    rhs: MoltObject,
-) -> CompareOutcome {
-    match compare_objects_builtin(_py, lhs, rhs) {
-        CompareOutcome::NotComparable => {}
-        outcome => return outcome,
-    }
-    rich_compare_order(_py, lhs, rhs)
 }
 
 pub(crate) fn molt_lt_attached_body(_py: &crate::PyToken<'_>, a: u64, b: u64) -> u64 {
