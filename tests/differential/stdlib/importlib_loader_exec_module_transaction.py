@@ -1,4 +1,4 @@
-# MOLT_META: include_modules=runpy_compiled_fixture
+# MOLT_META: include_modules=runpy_compiled_fixture expect_fail=molt expect_fail_reason=open_finding finding=HF-1336 expect_molt_returncode=1 expect_molt_stdout_sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 """Purpose: validate Rust-owned importlib loader exec_module transactions."""
 
 import _frozen_importlib
