@@ -1321,7 +1321,7 @@ unsafe fn seal_rows<'guard>(
             span,
             size,
         } = placement;
-        let original_ptr = original.map(|bits| crate::ptr_from_bits(bits));
+        let original_ptr = original.map(crate::ptr_from_bits);
         i64::try_from(size).map_err(|_| overflow(py))?;
         // Physical ordering is stable for initialization, GC and assignment.
         // Save visible name choices before sorting: own slots override inherited.

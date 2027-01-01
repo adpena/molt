@@ -68,13 +68,14 @@ impl<'a> BodyModule<'a> {
     }
 
     /// This view's id of a function that the program declares.
-    pub(super) fn program_function(&mut self, id: FuncId) -> ModuleResult<FuncId> {
+    pub(super) fn program_function(&mut self, id: FuncId) -> Result<FuncId, Box<ModuleError>> {
         let declared = self.program.get_function_decl(id);
         let name = declared
             .name
             .as_deref()
             .expect("a program function has a symbol");
         self.declare_function(name, declared.linkage, &declared.signature)
+            .map_err(Box::new)
     }
 
     pub(super) fn finish(self, body: CompiledDefinition) -> CompiledBody {
@@ -228,14 +229,14 @@ pub(super) struct CompiledBody {
 /// Why the object does not take a body.
 #[derive(Debug)]
 pub enum JoinError {
-    Module(ModuleError),
+    Module(Box<ModuleError>),
     /// Two bodies define this name with different bytes.
     Differs(String),
 }
 
 impl From<ModuleError> for JoinError {
     fn from(error: ModuleError) -> Self {
-        Self::Module(error)
+        Self::Module(Box::new(error))
     }
 }
 
@@ -336,13 +337,14 @@ impl ObjectIds {
     }
 }
 
-fn define(module: &mut dyn Module, definition: &CompiledDefinition) -> ModuleResult<()> {
+fn define(module: &mut dyn Module, definition: &CompiledDefinition) -> Result<(), JoinError> {
     module.define_function_bytes(
         definition.func_id,
         definition.alignment,
         &definition.code,
         &definition.relocs,
-    )
+    )?;
+    Ok(())
 }
 
 impl CompiledDefinition {
@@ -398,21 +400,27 @@ impl CompiledBody {
         let functions = self
             .declarations
             .get_functions()
-            .map(|(_, declared)| match &declared.name {
-                Some(name) => module.declare_function(name, declared.linkage, &declared.signature),
-                None => module.declare_anonymous_function(&declared.signature),
+            .map(|(_, declared)| {
+                Ok(match &declared.name {
+                    Some(name) => {
+                        module.declare_function(name, declared.linkage, &declared.signature)
+                    }
+                    None => module.declare_anonymous_function(&declared.signature),
+                }?)
             })
-            .collect::<ModuleResult<_>>()?;
+            .collect::<Result<_, JoinError>>()?;
         let data = self
             .declarations
             .get_data_objects()
-            .map(|(_, declared)| match &declared.name {
-                Some(name) => {
-                    module.declare_data(name, declared.linkage, declared.writable, declared.tls)
-                }
-                None => module.declare_anonymous_data(declared.writable, declared.tls),
+            .map(|(_, declared)| {
+                Ok(match &declared.name {
+                    Some(name) => {
+                        module.declare_data(name, declared.linkage, declared.writable, declared.tls)
+                    }
+                    None => module.declare_anonymous_data(declared.writable, declared.tls),
+                }?)
             })
-            .collect::<ModuleResult<_>>()?;
+            .collect::<Result<_, JoinError>>()?;
         let ids = ObjectIds { functions, data };
         for (&id, description) in ids.data.iter().zip(self.data) {
             let Some(mut description) = description else {
@@ -447,6 +455,6 @@ impl CompiledBody {
                 return Err(JoinError::Differs(helper.name));
             }
         }
-        Ok(define(module, &ids.bound(self.body))?)
+        define(module, &ids.bound(self.body))
     }
 }

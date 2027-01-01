@@ -660,7 +660,7 @@ unsafe fn clinic_refusal(
     call: &super::arguments::CallArguments<'_, '_>,
 ) -> Option<u64> {
     use crate::builtins::functions::native_callable::constructor_parser_name;
-    use crate::builtins::native_arguments::{NativeKeywords, bind_named_slots};
+    use crate::builtins::native_arguments::{NativeKeywords, NativeParameters, bind_named_slots};
     unsafe {
         let label = constructor_parser_name(py, function)?;
         if positional_only >= parameters.len() || matches!(call.admission(), Admission::Move) {
@@ -686,7 +686,18 @@ unsafe fn clinic_refusal(
         let count = names.len();
         let slots = vec![None; count];
         let keywords = NativeKeywords::vector(&keywords, &values);
-        let bound = bind_named_slots(py, &label, given, keywords, &names, required, count, slots);
+        let bound = bind_named_slots(
+            py,
+            &label,
+            given,
+            keywords,
+            NativeParameters {
+                names: &names,
+                required,
+                max_positional: count,
+            },
+            slots,
+        );
         drop(bound);
         exception_pending(py).then(|| MoltObject::none().bits())
     }

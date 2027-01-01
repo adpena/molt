@@ -255,20 +255,6 @@ pub extern "C" fn __molt_path_to_i64(bits: u64, out: *mut i64) -> i32 {
     }
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn __molt_path_to_f64(bits: u64, out: *mut f64) -> i32 {
-    let obj = obj_from_bits(bits);
-    match to_f64(obj) {
-        Some(v) => {
-            unsafe {
-                *out = v;
-            }
-            1
-        }
-        None => 0,
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Container helpers
 // ---------------------------------------------------------------------------

@@ -233,11 +233,6 @@ pub fn to_i64(obj: MoltObject) -> Option<i64> {
     crate::to_i64(obj)
 }
 
-#[cfg(not(feature = "stdlib_path"))]
-pub fn to_f64(obj: MoltObject) -> Option<f64> {
-    crate::to_f64(obj)
-}
-
 // ---------------------------------------------------------------------------
 // Container helpers
 // ---------------------------------------------------------------------------

@@ -10,7 +10,7 @@ Usage::
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 import ast
 from pathlib import Path
@@ -2260,6 +2260,19 @@ def _render_public_constructors(objects) -> str:
     return "".join(lines)
 
 
+def _rust_minor_pattern(minors: Iterable[str]) -> str:
+    """The Rust pattern of these minors: each run of them is one range."""
+    runs: list[list[int]] = []
+    for minor in sorted(map(int, minors)):
+        if runs and runs[-1][-1] == minor - 1:
+            runs[-1].append(minor)
+        else:
+            runs.append([minor])
+    return " | ".join(
+        str(run[0]) if len(run) == 1 else f"{run[0]}..={run[-1]}" for run in runs
+    )
+
+
 def _render_call_conventions() -> list[str]:
     """The parser that pinned CPython runs for each public C function."""
     from tools.cpython_census.call_conventions import CallConvention, load_conventions
@@ -2281,7 +2294,7 @@ def _render_call_conventions() -> list[str]:
         "    pub(crate) const fn call_convention(self, python_minor: i64) -> Option<CallConvention> {\n",
         "        match (self, python_minor) {\n",
         *(
-            f"            (Self::{public_object_id(runtime)}, {' | '.join(releases)}) => "
+            f"            (Self::{public_object_id(runtime)}, {_rust_minor_pattern(releases)}) => "
             f"Some(CallConvention::{convention.name.title().replace('_', '')}),\n"
             for (runtime, convention), releases in sorted(minors.items())
         ),
@@ -2337,7 +2350,7 @@ def _render_method_arguments() -> str:
         lines.append(f"    if owner == classes.{field} {{\n")
         lines.append("        return Some(match (name, python_minor) {\n")
         lines.extend(
-            f"            (N::{name}, {' | '.join(minors)}) => {value},\n"
+            f"            (N::{name}, {_rust_minor_pattern(minors)}) => {value},\n"
             for (name, value), minors in sorted(arms.items())
         )
         lines.append("            _ => return None,\n        });\n    }\n")

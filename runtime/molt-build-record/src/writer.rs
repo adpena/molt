@@ -392,9 +392,10 @@ mod encoding {
     };
     use super::*;
 
-    const FILE_TYPE: u32 = libc::S_IFMT as u32;
-    const REGULAR: u32 = libc::S_IFREG as u32;
-    const DIRECTORY: u32 = libc::S_IFDIR as u32;
+    // `mode_t` has 16 bits on macOS and 32 on Linux.
+    const FILE_TYPE: u32 = libc::S_IFMT as _;
+    const REGULAR: u32 = libc::S_IFREG as _;
+    const DIRECTORY: u32 = libc::S_IFDIR as _;
 
     /// Paths as parent-linked components, each once.
     #[derive(Default)]
