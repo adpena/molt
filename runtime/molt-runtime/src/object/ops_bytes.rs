@@ -914,134 +914,128 @@ fn bytes_hex_sep_from_bits(_py: &PyToken<'_>, sep_bits: u64) -> Result<Option<St
     ))
 }
 
-fn bytes_hex_string(bytes: &[u8], sep: Option<&str>, bytes_per_sep: i64) -> String {
+/// The two hexadecimal digits of a byte.
+fn hex_digits(byte: u8) -> [u8; 2] {
     const HEX: &[u8; 16] = b"0123456789abcdef";
+    [HEX[(byte >> 4) as usize], HEX[(byte & 0xF) as usize]]
+}
+
+/// The hexadecimal digits of 16 bytes. Each kernel names its processor feature,
+/// and rustc then refuses an intrinsic above it.
+fn hex_block(block: &[u8; 16]) -> [u8; 32] {
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: the aarch64 baseline has NEON.
+    return unsafe { hex_block_neon(block) };
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: the x86-64 baseline has SSE2.
+    return unsafe { hex_block_sse2(block) };
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    return hex_block_simd128(block);
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    )))]
+    hex_block_scalar(block)
+}
+
+#[cfg(not(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+)))]
+fn hex_block_scalar(block: &[u8; 16]) -> [u8; 32] {
+    let digits = block.map(hex_digits);
+    std::array::from_fn(|index| digits[index / 2][index % 2])
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+fn hex_block_neon(block: &[u8; 16]) -> [u8; 32] {
+    use std::arch::aarch64::*;
+    let mut out = [0u8; 32];
+    // SAFETY: each load reads 16 bytes of its array.
+    let (bytes, digits) = unsafe {
+        (
+            vld1q_u8(block.as_ptr()),
+            vld1q_u8(b"0123456789abcdef".as_ptr()),
+        )
+    };
+    let high = vqtbl1q_u8(digits, vshrq_n_u8::<4>(bytes));
+    let low = vqtbl1q_u8(digits, vandq_u8(bytes, vdupq_n_u8(0x0F)));
+    // SAFETY: the two stores write the 32 bytes of `out`.
+    unsafe {
+        vst1q_u8(out.as_mut_ptr(), vzip1q_u8(high, low));
+        vst1q_u8(out.as_mut_ptr().add(16), vzip2q_u8(high, low));
+    }
+    out
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+fn hex_block_sse2(block: &[u8; 16]) -> [u8; 32] {
+    use std::arch::x86_64::*;
+    // A table lookup needs SSSE3, above the baseline. Arithmetic does not: `a`
+    // stands 39 above the character after `9`.
+    let digit = |nibble: __m128i| {
+        let letter = _mm_cmpgt_epi8(nibble, _mm_set1_epi8(9));
+        let base = _mm_add_epi8(nibble, _mm_set1_epi8(b'0' as i8));
+        _mm_add_epi8(base, _mm_and_si128(letter, _mm_set1_epi8(39)))
+    };
+    let mut out = [0u8; 32];
+    // SAFETY: `block` is 16 bytes.
+    let bytes = unsafe { _mm_loadu_si128(block.as_ptr().cast()) };
+    let mask = _mm_set1_epi8(0x0F);
+    let high = digit(_mm_and_si128(_mm_srli_epi16::<4>(bytes), mask));
+    let low = digit(_mm_and_si128(bytes, mask));
+    // SAFETY: the two stores write the 32 bytes of `out`.
+    unsafe {
+        _mm_storeu_si128(out.as_mut_ptr().cast(), _mm_unpacklo_epi8(high, low));
+        _mm_storeu_si128(
+            out.as_mut_ptr().add(16).cast(),
+            _mm_unpackhi_epi8(high, low),
+        );
+    }
+    out
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+fn hex_block_simd128(block: &[u8; 16]) -> [u8; 32] {
+    use std::arch::wasm32::*;
+    let mut out = [0u8; 32];
+    // SAFETY: each load reads 16 bytes of its array.
+    let (bytes, digits) = unsafe {
+        (
+            v128_load(block.as_ptr().cast()),
+            v128_load(b"0123456789abcdef".as_ptr().cast()),
+        )
+    };
+    let high = i8x16_swizzle(digits, u8x16_shr(bytes, 4));
+    let low = i8x16_swizzle(digits, v128_and(bytes, u8x16_splat(0x0F)));
+    let first = i8x16_shuffle::<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(high, low);
+    let second =
+        i8x16_shuffle::<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(high, low);
+    // SAFETY: the two stores write the 32 bytes of `out`.
+    unsafe {
+        v128_store(out.as_mut_ptr().cast(), first);
+        v128_store(out.as_mut_ptr().add(16).cast(), second);
+    }
+    out
+}
+
+fn bytes_hex_string(bytes: &[u8], sep: Option<&str>, bytes_per_sep: i64) -> String {
     if bytes.is_empty() {
         return String::new();
     }
     let hex_len = bytes.len() * 2;
     let Some(sep_str) = sep else {
-        // SIMD fast path for no-separator hex encoding
         let mut raw: Vec<u8> = Vec::with_capacity(hex_len);
-        let mut i = 0usize;
-        #[cfg(target_arch = "aarch64")]
-        {
-            if bytes.len() >= 16 && std::arch::is_aarch64_feature_detected!("neon") {
-                unsafe {
-                    use std::arch::aarch64::*;
-                    let hex_lut = vld1q_u8(b"0123456789abcdef".as_ptr());
-                    let mask_lo = vdupq_n_u8(0x0F);
-                    while i + 16 <= bytes.len() {
-                        let chunk = vld1q_u8(bytes.as_ptr().add(i));
-                        let hi_nibbles = vshrq_n_u8(chunk, 4);
-                        let lo_nibbles = vandq_u8(chunk, mask_lo);
-                        let hi_hex = vqtbl1q_u8(hex_lut, hi_nibbles);
-                        let lo_hex = vqtbl1q_u8(hex_lut, lo_nibbles);
-                        let zipped_lo = vzip1q_u8(hi_hex, lo_hex);
-                        let zipped_hi = vzip2q_u8(hi_hex, lo_hex);
-                        let len = raw.len();
-                        raw.set_len(len + 32);
-                        vst1q_u8(raw.as_mut_ptr().add(len), zipped_lo);
-                        vst1q_u8(raw.as_mut_ptr().add(len + 16), zipped_hi);
-                        i += 16;
-                    }
-                }
-            }
+        let (blocks, tail) = bytes.as_chunks::<16>();
+        for block in blocks {
+            raw.extend_from_slice(&hex_block(block));
         }
-        #[cfg(target_arch = "x86_64")]
-        {
-            if bytes.len() >= 16 && std::arch::is_x86_feature_detected!("ssse3") {
-                unsafe {
-                    use std::arch::x86_64::*;
-                    let mask_lo = _mm_set1_epi8(0x0F);
-                    let hex_lut = _mm_setr_epi8(
-                        b'0' as i8, b'1' as i8, b'2' as i8, b'3' as i8, b'4' as i8, b'5' as i8,
-                        b'6' as i8, b'7' as i8, b'8' as i8, b'9' as i8, b'a' as i8, b'b' as i8,
-                        b'c' as i8, b'd' as i8, b'e' as i8, b'f' as i8,
-                    );
-                    while i + 16 <= bytes.len() {
-                        let chunk = _mm_loadu_si128(bytes.as_ptr().add(i) as *const __m128i);
-                        let hi_nibbles = _mm_and_si128(_mm_srli_epi16(chunk, 4), mask_lo);
-                        let lo_nibbles = _mm_and_si128(chunk, mask_lo);
-                        let hi_hex = _mm_shuffle_epi8(hex_lut, hi_nibbles);
-                        let lo_hex = _mm_shuffle_epi8(hex_lut, lo_nibbles);
-                        let interleaved_lo = _mm_unpacklo_epi8(hi_hex, lo_hex);
-                        let interleaved_hi = _mm_unpackhi_epi8(hi_hex, lo_hex);
-                        let len = raw.len();
-                        raw.set_len(len + 32);
-                        _mm_storeu_si128(raw.as_mut_ptr().add(len) as *mut __m128i, interleaved_lo);
-                        _mm_storeu_si128(
-                            raw.as_mut_ptr().add(len + 16) as *mut __m128i,
-                            interleaved_hi,
-                        );
-                        i += 16;
-                    }
-                }
-            }
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            if cfg!(target_feature = "simd128") && bytes.len() >= 16 {
-                unsafe {
-                    use std::arch::wasm32::*;
-                    let mask_lo = u8x16_splat(0x0F);
-                    let hex_lut = v128_load(b"0123456789abcdef".as_ptr() as *const v128);
-                    while i + 16 <= bytes.len() {
-                        let chunk = v128_load(bytes.as_ptr().add(i) as *const v128);
-                        let hi_nibbles = v128_and(u16x8_shr(chunk, 4), mask_lo);
-                        let lo_nibbles = v128_and(chunk, mask_lo);
-                        let hi_hex = i8x16_swizzle(hex_lut, hi_nibbles);
-                        let lo_hex = i8x16_swizzle(hex_lut, lo_nibbles);
-                        // Interleave hi and lo hex chars
-                        let interleaved_lo = i8x16_shuffle::<
-                            0,
-                            16,
-                            1,
-                            17,
-                            2,
-                            18,
-                            3,
-                            19,
-                            4,
-                            20,
-                            5,
-                            21,
-                            6,
-                            22,
-                            7,
-                            23,
-                        >(hi_hex, lo_hex);
-                        let interleaved_hi = i8x16_shuffle::<
-                            8,
-                            24,
-                            9,
-                            25,
-                            10,
-                            26,
-                            11,
-                            27,
-                            12,
-                            28,
-                            13,
-                            29,
-                            14,
-                            30,
-                            15,
-                            31,
-                        >(hi_hex, lo_hex);
-                        let len = raw.len();
-                        raw.set_len(len + 32);
-                        v128_store(raw.as_mut_ptr().add(len) as *mut v128, interleaved_lo);
-                        v128_store(raw.as_mut_ptr().add(len + 16) as *mut v128, interleaved_hi);
-                        i += 16;
-                    }
-                }
-            }
-        }
-        // Scalar tail
-        for &b in &bytes[i..] {
-            raw.push(HEX[(b >> 4) as usize]);
-            raw.push(HEX[(b & 0xF) as usize]);
+        for &b in tail {
+            raw.extend_from_slice(&hex_digits(b));
         }
         // SAFETY: all bytes are valid ASCII hex characters
         return unsafe { String::from_utf8_unchecked(raw) };
@@ -1058,8 +1052,7 @@ fn bytes_hex_string(bytes: &[u8], sep: Option<&str>, bytes_per_sep: i64) -> Stri
             if idx > 0 && idx % group == 0 {
                 out.push_str(sep_str);
             }
-            out.push(char::from(HEX[(b >> 4) as usize]));
-            out.push(char::from(HEX[(b & 0xF) as usize]));
+            out.extend(hex_digits(b).map(char::from));
         }
     } else {
         let mut first_group = bytes.len() % group;
@@ -1072,8 +1065,7 @@ fn bytes_hex_string(bytes: &[u8], sep: Option<&str>, bytes_per_sep: i64) -> Stri
             {
                 out.push_str(sep_str);
             }
-            out.push(char::from(HEX[(b >> 4) as usize]));
-            out.push(char::from(HEX[(b & 0xF) as usize]));
+            out.extend(hex_digits(b).map(char::from));
         }
     }
     out

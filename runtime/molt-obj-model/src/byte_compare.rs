@@ -106,6 +106,7 @@ unsafe fn simd_find_first_byte_diff_sse2(a: *const u8, b: *const u8, len: usize)
 
 #[cfg(target_arch = "x86_64")]
 #[inline]
+#[target_feature(enable = "avx2")]
 unsafe fn simd_find_first_byte_diff_avx2(a: *const u8, b: *const u8, len: usize) -> usize {
     unsafe {
         use std::arch::x86_64::*;
