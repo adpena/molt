@@ -47,27 +47,6 @@ pub struct EntryCarriers<'a> {
     pub result: Option<&'a TirType>,
 }
 
-impl EntryCarriers<'static> {
-    /// The entry that `row` relocates. The registry calls it through this
-    /// contract, so an object that holds no body of it still declares it
-    /// exactly: a module body has no operand and no result, and an extension
-    /// takes its spec and its module and gives a module, all boxed.
-    pub fn of_initializer(row: &crate::ir::ModuleRegistryRowIR) -> Self {
-        static EXTENSION: [TirType; 2] = [TirType::DynBox, TirType::DynBox];
-        if row.extension {
-            Self {
-                params: &EXTENSION,
-                result: Some(&EXTENSION[0]),
-            }
-        } else {
-            Self {
-                params: &[],
-                result: None,
-            }
-        }
-    }
-}
-
 impl NativeFunctionLinkageAbi {
     pub fn carriers(&self) -> EntryCarriers<'_> {
         EntryCarriers {

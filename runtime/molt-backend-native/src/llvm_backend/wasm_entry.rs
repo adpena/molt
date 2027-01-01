@@ -45,7 +45,7 @@ impl<'ctx> LlvmBackend<'ctx> {
             let init = crate::llvm_backend::lowering::linked_compiled_function(
                 self,
                 symbol,
-                molt_ir::linkage_abi::EntryCarriers::of_initializer(row),
+                crate::initializer_carriers(row),
             );
             let block = ctx.append_basic_block(dispatcher, "init");
             builder.position_at_end(block);

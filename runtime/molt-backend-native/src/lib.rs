@@ -124,6 +124,28 @@ fn registry_initializer_at<'a>(
     row
 }
 
+/// The entry that `row` relocates, from the type that the runtime calls it
+/// through. An object that holds no body of it still declares it exactly.
+#[cfg(any(feature = "native-backend", feature = "llvm"))]
+fn initializer_carriers(
+    row: &molt_ir::ir::ModuleRegistryRowIR,
+) -> molt_ir::linkage_abi::EntryCarriers<'static> {
+    use molt_codegen_abi::module_registry::{ExtensionEntry, InitializerEntry, ModuleBodyEntry};
+    use molt_ir::{linkage_abi::EntryCarriers, tir::types::TirType};
+    fn of<E: InitializerEntry>() -> EntryCarriers<'static> {
+        static BOXED: [TirType; 2] = [TirType::DynBox, TirType::DynBox];
+        EntryCarriers {
+            params: &BOXED[..E::OPERANDS],
+            result: E::RESULT.then_some(&BOXED[0]),
+        }
+    }
+    if row.extension {
+        of::<ExtensionEntry>()
+    } else {
+        of::<ModuleBodyEntry>()
+    }
+}
+
 #[cfg(any(feature = "native-backend", feature = "llvm"))]
 pub(crate) fn env_setting(
     environment: &backend_environment::BackendEnvironment,

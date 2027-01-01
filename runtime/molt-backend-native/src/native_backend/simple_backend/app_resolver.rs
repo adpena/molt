@@ -54,15 +54,9 @@ impl SimpleBackend {
             .unwrap_or_else(|e| panic!("failed to declare {APP_RESOLVER_SYMBOL}: {e:?}"));
 
         // Pre-resolve a FuncId for every manifest callable, reusing any
-        // declaration created by a direct call (so we never re-declare with a
-        // conflicting signature). The signature only matters when the name was
-        // not already declared; the address is taken via a pointer relocation and
-        // is signature-independent. `manifest_names` is a `BTreeSet`, so the
-        // iteration order is already unsigned-byte lexicographic  exactly the
-        // order the binary search requires.
-        let mut canonical_sig = self.module.make_signature();
-        canonical_sig.params.push(AbiParam::new(types::I64));
-        canonical_sig.returns.push(AbiParam::new(types::I64));
+        // declaration of the body. A body of another object has the ABI that its
+        // provider gave (`NativeFinalFunctions::admit_providers`). The entries
+        // are in unsigned-byte order, as the binary search requires.
         let callables = manifest.entries();
         let mut entries: Vec<(&str, cranelift_module::FuncId)> =
             Vec::with_capacity(callables.len());
@@ -81,11 +75,18 @@ impl SimpleBackend {
                     {
                         id
                     } else {
+                        let abi = (self.module_context.as_ref())
+                            .and_then(|context| context.function_linkage_abi(name))
+                            .unwrap_or_else(|| panic!("app resolver: '{name}' has no provider"));
+                        let signature = super::super::codegen_builder::linkage_signature(
+                            &self.module,
+                            abi.carriers(),
+                        );
                         declare_compiled_execution_function(
                             &mut self.module,
                             name,
                             Linkage::Import,
-                            &canonical_sig,
+                            &signature,
                         )
                         .unwrap_or_else(|e| {
                             panic!("app resolver: failed to declare callable '{name}': {e:?}")

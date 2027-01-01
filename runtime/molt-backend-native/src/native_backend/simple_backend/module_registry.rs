@@ -44,26 +44,18 @@ impl SimpleBackend {
 
         for (offset, symbol) in &registry.relocs {
             let row = crate::registry_initializer_at(registry, *offset, symbol);
-            let physical_symbol = compiled_execution_symbol(symbol);
-            let func_id = if let Some(cranelift_module::FuncOrDataId::Func(id)) =
-                self.module.get_name(&physical_symbol)
-            {
-                id
-            } else {
-                // An address-only declaration still has the linked ABI.
-                let entry = molt_ir::linkage_abi::EntryCarriers::of_initializer(row);
-                let signature =
-                    super::super::codegen_builder::linkage_signature(&self.module, entry);
-                declare_compiled_execution_function(
-                    &mut self.module,
-                    symbol,
-                    Linkage::Import,
-                    &signature,
-                )
-                .unwrap_or_else(|e| {
-                    panic!("module registry: failed to declare init symbol '{symbol}': {e:?}")
-                })
-            };
+            // In this object or in another, it has the exact ABI of its row.
+            let entry = crate::initializer_carriers(row);
+            let signature = super::super::codegen_builder::linkage_signature(&self.module, entry);
+            let func_id = declare_compiled_execution_function(
+                &mut self.module,
+                symbol,
+                Linkage::Import,
+                &signature,
+            )
+            .unwrap_or_else(|e| {
+                panic!("module registry: failed to declare init symbol '{symbol}': {e:?}")
+            });
             let func_ref = self.module.declare_func_in_data(func_id, &mut desc);
             let slot = u32::try_from(*offset).unwrap_or_else(|_| {
                 panic!("module registry reloc offset {offset} exceeds u32 addressing")

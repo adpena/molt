@@ -13,6 +13,59 @@ pub use crate::{
 use core::fmt;
 use core::ops::Range;
 
+/// The entry of a module body: no operand and no result.
+pub type ModuleBodyEntry = unsafe extern "C" fn(context: u64);
+/// The entry of an extension: its boxed spec and module, and a boxed module back.
+pub type ExtensionEntry = unsafe extern "C" fn(context: u64, spec: u64, module: u64) -> u64;
+
+/// An entry that a registry row relocates. The runtime calls through the type,
+/// and a back end declares the entry from the two constants, which come from the
+/// same type.
+///
+/// # Safety
+/// `OPERANDS` and `RESULT` describe the type after its execution context.
+pub unsafe trait InitializerEntry: Copy {
+    /// The boxed operands.
+    const OPERANDS: usize;
+    /// Whether it gives a boxed result.
+    const RESULT: bool;
+
+    /// # Safety
+    /// `address` is the entry of a row whose initializer has this type.
+    unsafe fn from_address(address: *const ()) -> Self;
+}
+
+/// What an entry gives back.
+pub trait EntryResult {
+    const BOXED: bool;
+}
+
+impl EntryResult for () {
+    const BOXED: bool = false;
+}
+
+impl EntryResult for u64 {
+    const BOXED: bool = true;
+}
+
+unsafe impl<R: EntryResult> InitializerEntry for unsafe extern "C" fn(u64) -> R {
+    const OPERANDS: usize = 0;
+    const RESULT: bool = R::BOXED;
+
+    unsafe fn from_address(address: *const ()) -> Self {
+        unsafe { core::mem::transmute::<*const (), Self>(address) }
+    }
+}
+
+unsafe impl<R: EntryResult> InitializerEntry for unsafe extern "C" fn(u64, u64, u64) -> R {
+    const OPERANDS: usize = 2;
+    const RESULT: bool = R::BOXED;
+
+    unsafe fn from_address(address: *const ()) -> Self {
+        unsafe { core::mem::transmute::<*const (), Self>(address) }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegistryLayoutError {
     TruncatedHeader,
