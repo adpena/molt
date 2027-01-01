@@ -22,7 +22,7 @@ None  -  every dependency edge respects the declared layer ordering.
 | radius | crate | layer | downstream cone (first 6) |
 | ---: | --- | ---: | --- |
 | 29 | `molt-codegen-abi` | L0 | molt-backend, molt-backend-native, molt-cext-discovery, molt-discovery, molt-gpu-runtime, molt-jit... |
-| 28 | `molt-text-storage` | L0 | molt-backend, molt-cext-discovery, molt-discovery, molt-gpu-runtime, molt-jit, molt-lang-cpython-abi... |
+| 27 | `molt-text-storage` | L0 | molt-backend, molt-cext-discovery, molt-discovery, molt-gpu-runtime, molt-jit, molt-lang-cpython-abi... |
 | 26 | `molt-lang-obj-model` | L1 | molt-backend, molt-cext-discovery, molt-discovery, molt-gpu-runtime, molt-jit, molt-lang-cpython-abi... |
 | 22 | `molt-runtime-core` | L2 | molt-cext-discovery, molt-gpu-runtime, molt-jit, molt-runtime, molt-runtime-asyncio, molt-runtime-capi... |
 | 17 | `molt-scalar` | L0 | molt-backend, molt-backend-native, molt-cext-discovery, molt-ir, molt-ir-verify, molt-jit... |
@@ -45,6 +45,7 @@ None  -  every dependency edge respects the declared layer ordering.
 | 3 | `molt-source-capture` | L0 | molt-backend, molt-build-record, molt-launcher |
 | 3 | `molt-tir` | L2 | molt-backend, molt-backend-native, molt-jit |
 | 2 | `molt-backend-native` | L3 | molt-backend, molt-jit |
+| 2 | `molt-build-record` | L0 | molt-backend, molt-launcher |
 | 2 | `molt-gpu-runtime` | L3 | molt-cext-discovery, molt-runtime |
 | 2 | `molt-runtime-asyncio` | L3 | molt-cext-discovery, molt-runtime |
 | 2 | `molt-runtime-audit` | L3 | molt-cext-discovery, molt-runtime |
@@ -67,7 +68,6 @@ None  -  every dependency edge respects the declared layer ordering.
 | 2 | `molt-runtime-zoneinfo` | L3 | molt-cext-discovery, molt-runtime |
 | 2 | `molt-stdlib-graphlib` | L3 | molt-cext-discovery, molt-runtime |
 | 2 | `molt-stdlib-text` | L3 | molt-cext-discovery, molt-runtime |
-| 1 | `molt-build-record` | L0 | molt-launcher |
 | 1 | `molt-discovery` | L2 | molt-backend |
 | 1 | `molt-runtime` | L6 | molt-cext-discovery |
 | 1 | `molt-wasm-facts` | L1 | molt-wasm-host |
@@ -79,12 +79,13 @@ None  -  every dependency edge respects the declared layer ordering.
 | 0 | `molt-jit` | L4 |  |
 | 0 | `molt-launcher` | L1 |  |
 | 0 | `molt-runtime-protobuf` | L0 |  |
+| 0 | `molt-stdlib-c` | L0 |  |
 | 0 | `molt-wasm-host` | L7 |  |
 | 0 | `molt-worker` | L1 |  |
 
 ## Declared layer map (`runtime/crate_graph.toml`)
 
-- **Layer 0:** `cranelift-object`, `molt-artifact-publish`, `molt-build-record`, `molt-codegen-abi`, `molt-db`, `molt-gpu`, `molt-harness`, `molt-host-process`, `molt-ir`, `molt-llvm-link`, `molt-python-identity`, `molt-python-text`, `molt-runtime-platform`, `molt-runtime-protobuf`, `molt-scalar`, `molt-source-capture`, `molt-text-storage`, `zlib-rs`
+- **Layer 0:** `cranelift-object`, `molt-artifact-publish`, `molt-build-record`, `molt-codegen-abi`, `molt-db`, `molt-gpu`, `molt-harness`, `molt-host-process`, `molt-ir`, `molt-llvm-link`, `molt-python-identity`, `molt-python-text`, `molt-runtime-platform`, `molt-runtime-protobuf`, `molt-scalar`, `molt-source-capture`, `molt-stdlib-c`, `molt-text-storage`, `zlib-rs`
 - **Layer 1:** `molt-ir-verify`, `molt-lang-obj-model`, `molt-launcher`, `molt-passes`, `molt-python-codec`, `molt-wasm-facts`, `molt-worker`
 - **Layer 2:** `molt-discovery`, `molt-runtime-core`, `molt-tir`
 - **Layer 3:** `molt-backend-native`, `molt-gpu-runtime`, `molt-lang-cpython-abi`, `molt-runtime-asyncio`, `molt-runtime-audit`, `molt-runtime-constants`, `molt-runtime-diagnostics`, `molt-runtime-ipaddress`, `molt-runtime-itertools`, `molt-runtime-logging`, `molt-runtime-math`, `molt-runtime-regex`, `molt-runtime-resource`, `molt-runtime-stringprep`, `molt-runtime-tk`, `molt-runtime-vfs`, `molt-runtime-xml`, `molt-runtime-zoneinfo`, `molt-stdlib-graphlib`, `molt-stdlib-text`

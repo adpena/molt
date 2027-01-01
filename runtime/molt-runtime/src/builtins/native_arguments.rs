@@ -267,7 +267,7 @@ pub(crate) fn bind_named<'guard, const N: usize>(
         keywords,
         NativeParameters {
             names: &parameters,
-            required: required,
+            required,
             max_positional: N,
         },
         [None; N],
