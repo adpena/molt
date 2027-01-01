@@ -323,6 +323,7 @@ impl FunctionBindingField {
 
 /// Defaults are admitted separately; other typed binder fields must be absent.
 /// Public dictionary entries cannot alter the executable binding contract.
+#[cfg(any(feature = "molt_gpu_primitives", test))]
 pub(crate) unsafe fn function_has_default_only_binding_metadata(
     _py: &PyToken<'_>,
     func_ptr: *mut u8,

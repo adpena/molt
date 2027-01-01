@@ -194,6 +194,7 @@ pub(super) fn configure_call_convention(
 }
 
 /// Prove the exact generated binder facts without Python equality or callbacks.
+#[cfg(any(feature = "molt_gpu_primitives", test))]
 pub(super) unsafe fn signature_matches(
     py: &PyToken<'_>,
     function: *mut u8,
@@ -263,6 +264,7 @@ pub(super) unsafe fn signature_matches(
     }
 }
 
+#[cfg(any(feature = "molt_gpu_primitives", test))]
 unsafe fn tuple_names_are<T: AsRef<[u8]>>(
     bits: Option<u64>,
     names: &[T],
