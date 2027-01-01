@@ -3,6 +3,7 @@ from __future__ import annotations
 from tests.artifact_targets import artifact_target as _target
 
 import inspect
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
@@ -39,8 +40,8 @@ def _capture_pipeline(
     layout_changes=None,
     backend="cranelift",
     factgraph=None,
-    plan=_EMPTY_EXTERNAL_PACKAGE_NATIVE_ARTIFACT_PLAN,
-    held_choices=None,
+    plan: _ExternalPackageNativeArtifactPlan = _EMPTY_EXTERNAL_PACKAGE_NATIVE_ARTIFACT_PLAN,
+    held_choices: list[bool] | None = None,
 ):
     from dataclasses import replace
     from types import SimpleNamespace
@@ -149,9 +150,12 @@ def _capture_pipeline(
     ids=["pinned-c", "external-artifact"],
 )
 def test_only_an_external_artifact_leaves_the_held_compile(
-    monkeypatch, tmp_path, plan, held
-):
-    choices = []
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    plan: _ExternalPackageNativeArtifactPlan,
+    held: bool,
+) -> None:
+    choices: list[bool] = []
     result, calls = _capture_pipeline(
         monkeypatch, tmp_path, capture=False, plan=plan, held_choices=choices
     )
