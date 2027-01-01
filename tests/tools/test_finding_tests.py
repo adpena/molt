@@ -26,7 +26,10 @@ OPEN_ID, OTHER_OPEN_ID = sorted(
 FIXED_ID = min(
     key for key, state in findings.FINDING_STATES.items() if state == "fixed"
 )
-PIN = "expect_molt_error=none expect_molt_returncode=1 expect_molt_stdout_sha256=" + "0" * 64
+PIN = (
+    "expect_molt_error=none expect_molt_returncode=1 expect_molt_stdout_sha256="
+    + "0" * 64
+)
 
 LEDGER = """# Ledger
 

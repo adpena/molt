@@ -2734,12 +2734,17 @@ def test_twins_that_end_the_pinned_way_are_the_expected_failure(
     ],
 )
 def test_a_mark_accepts_no_other_ending_of_one_backend(
-    stdout, stderr, returncode, tag, fake_test_file, install_fake_registry
-):
+    stdout: str,
+    stderr: str,
+    returncode: int,
+    tag: str,
+    fake_test_file: Path,
+    install_fake_registry: _InstallOracle,
+) -> None:
     fake_test_file.write_text(_PINNED_SIGPIPE, encoding="utf-8")
     install_fake_registry(
         {"native": compat_backends.BackendResult(stdout, stderr, returncode)},
-        cpython=("BrokenPipeError\n", "", 0),
+        compat_backends.BackendResult("BrokenPipeError\n", "", 0),
     )
     record = _diff(fake_test_file)
     assert (record["resolved_status"], record["reason_tag"]) == ("fail", tag)

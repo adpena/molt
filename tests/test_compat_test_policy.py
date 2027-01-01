@@ -43,7 +43,9 @@ def test_metadata_is_one_frozen_typed_value(tmp_path: Path) -> None:
 
     assert metadata == test_policy.TestMetadata(
         verification_scope="capability_policy",
-        expected_failure=test_policy.ExpectedFailure("requires_ffi", test_policy.Ending(1, _EMPTY_SHA256, "ValueError: a,b=%")),
+        expected_failure=test_policy.ExpectedFailure(
+            "requires_ffi", test_policy.Ending(1, _EMPTY_SHA256, "ValueError: a,b=%")
+        ),
         min_python=(3, 15),
         max_python=(3, 100),
         platforms=frozenset({"posix"}),
