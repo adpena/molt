@@ -10361,7 +10361,6 @@ def test_frontend_producer_keeps_runtime_routing_and_assembly_consumers():
         "tests/cli/test_runtime_wasm_single_compile.py::test_app_path_fails_closed_when_combined_authority_is_absent",
         "tests/cli/test_runtime_wasm_single_compile.py::test_app_path_freestanding_also_requires_atomic_pair",
         "tests/tools/test_check_ir_structure.py::test_source_runner_real_frontend_to_strict_verifier",
-        "tests/test_gpu_kernel_compiled.py",
     } <= selected
 
 

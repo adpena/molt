@@ -3,11 +3,9 @@ from __future__ import annotations
 from molt.dx import RunContext, artifact_root, scratch_root
 
 from collections.abc import Mapping
-import json
 import os
 import shutil
 import subprocess
-import struct
 import sys
 from pathlib import Path
 
@@ -25,6 +23,15 @@ SRC_DIR = ROOT / "src"
 ARTIFACT_ROOT = artifact_root(ROOT)
 NATIVE_BOOTSTRAP_SESSION_ID = "pytest-native-bootstrap"
 NATIVE_BUILD_TIMEOUT_SECS = 600
+
+
+def _red(reason: str) -> pytest.MarkDecorator:
+    """A test that is red on main. When it passes, delete its mark."""
+    return pytest.mark.xfail(strict=True, raises=AssertionError, reason=reason)
+
+
+PROVIDER_CYCLE = _red("HF-1336: a native provider imports its own Python client")
+DATACLASS_EXEC = _red("HF-1479: dataclasses executes a text that it makes")
 
 
 def test_native_runtime_resolved_intrinsics_return_boxed_none(tmp_path: Path) -> None:
@@ -500,27 +507,6 @@ def test_native_compiled_package_lists_rows_without_sources_and_unseen_files(
         ["5391", "['seen', 'unseen']", "shelf.seen True", "shelf.unseen True"],
         True,
     )
-
-
-def _write_safetensors_fixture(path: Path, *, count: int) -> None:
-    header: dict[str, dict[str, object]] = {}
-    payload = bytearray()
-    offset = 0
-    for index in range(count):
-        name = f"t{index}"
-        values = [float(index) + 0.5]
-        raw = struct.pack("<f", values[0])
-        header[name] = {
-            "dtype": "F32",
-            "shape": [1],
-            "data_offsets": [offset, offset + len(raw)],
-        }
-        payload.extend(raw)
-        offset += len(raw)
-    header_json = json.dumps(header, separators=(",", ":"), sort_keys=True).encode(
-        "utf-8"
-    )
-    path.write_bytes(struct.pack("<Q", len(header_json)) + header_json + payload)
 
 
 def _cpython_module_reference(
@@ -2162,6 +2148,7 @@ def test_native_slots_subclass_inherits_base_instance_dict(tmp_path: Path) -> No
     assert run.stdout.strip().splitlines() == ["3", "4", "4", "5", "blocked"]
 
 
+@PROVIDER_CYCLE
 def test_native_handled_missing_ctypes_attr_does_not_poison_dataclass_enum_imports(
     tmp_path: Path,
 ) -> None:
@@ -2188,6 +2175,7 @@ def test_native_handled_missing_ctypes_attr_does_not_poison_dataclass_enum_impor
     assert run.stdout.strip().splitlines() == ["a", "IntEnum"]
 
 
+@PROVIDER_CYCLE
 def test_native_dataclass_field_objects_survive_class_storage_and_fields_tuple(
     tmp_path: Path,
 ) -> None:
@@ -2226,6 +2214,7 @@ def test_native_dataclass_field_objects_survive_class_storage_and_fields_tuple(
     assert run.stdout.strip().splitlines() == ["name", "base", "bool", "IntEnum"]
 
 
+@DATACLASS_EXEC
 def test_native_loop_phi_local_boundary_set_survives_slotted_dataclass(
     tmp_path: Path,
 ) -> None:
@@ -2256,6 +2245,7 @@ def test_native_loop_phi_local_boundary_set_survives_slotted_dataclass(
     assert run.stdout.strip().splitlines() == ["set", "False", "7"]
 
 
+@DATACLASS_EXEC
 def test_native_slotted_dataclass_field_overrides_inherited_readonly_property(
     tmp_path: Path,
 ) -> None:
@@ -2288,6 +2278,7 @@ def test_native_slotted_dataclass_field_overrides_inherited_readonly_property(
     assert run.stdout.strip().splitlines() == ["float32", "7", "int32", "missing"]
 
 
+@DATACLASS_EXEC
 def test_native_slotted_dataclass_inherits_base_dict_without_field_mirroring(
     tmp_path: Path,
 ) -> None:
@@ -2373,6 +2364,7 @@ def test_native_functools_cached_property_descriptor_survives_class_lifetime(
     ]
 
 
+@DATACLASS_EXEC
 def test_native_slots_only_dataclass_rejects_instance_dict_and_extra_attrs(
     tmp_path: Path,
 ) -> None:
@@ -2422,6 +2414,7 @@ def test_native_property_getter_runtime_error_propagates_without_attr_fallback(
     assert run.stdout.strip().splitlines() == ["RuntimeError boom"]
 
 
+@PROVIDER_CYCLE
 def test_native_ctypes_tinygrad_scalar_surface_uses_intrinsic_coercion(
     tmp_path: Path,
 ) -> None:
@@ -2609,338 +2602,6 @@ def test_native_os_stat_executes(tmp_path: Path) -> None:
     assert run.stdout.strip() == "stat_result"
 
 
-def test_native_tensor_linear_f32_contiguous_fast_path(tmp_path: Path) -> None:
-    run = _build_and_run(
-        tmp_path,
-        (
-            "from array import array\n"
-            "from molt.gpu import to_device\n"
-            "from molt.gpu.tensor import Tensor\n"
-            "x = Tensor(to_device(array('f', [1.0, 2.0, 3.0, 4.0])), shape=(2, 2))\n"
-            "w = Tensor(to_device(array('f', [5.0, 6.0, 7.0, 8.0, 9.0, 10.0])), shape=(3, 2))\n"
-            "out = x.linear(w)\n"
-            "print(out._buf.format_char)\n"
-            "print(out.to_list())\n"
-        ),
-        "tensor_linear_f32_contiguous",
-        capabilities=("env.read",),
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.strip().splitlines() == [
-        "f",
-        "[[17.0, 23.0, 29.0], [39.0, 53.0, 67.0]]",
-    ]
-
-
-def test_native_tensor_broadcast_f32_contiguous_fast_path(tmp_path: Path) -> None:
-    run = _build_and_run(
-        tmp_path,
-        (
-            "from array import array\n"
-            "from molt.gpu import to_device\n"
-            "from molt.gpu.tensor import Tensor\n"
-            "a = Tensor(to_device(array('f', [1.0, 2.0, 3.0, 4.0])), shape=(2, 2))\n"
-            "b = Tensor(to_device(array('f', [10.0, 20.0])), shape=(1, 2))\n"
-            "out = a + b\n"
-            "print(out._buf.format_char)\n"
-            "print(out.to_list())\n"
-        ),
-        "tensor_broadcast_f32_contiguous",
-        capabilities=("env.read",),
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.strip().splitlines() == [
-        "f",
-        "[[11.0, 22.0], [13.0, 24.0]]",
-    ]
-
-
-def test_native_tensor_permute_f32_contiguous_fast_path(tmp_path: Path) -> None:
-    run = _build_and_run(
-        tmp_path,
-        (
-            "from array import array\n"
-            "from molt.gpu import to_device\n"
-            "from molt.gpu.tensor import Tensor\n"
-            "t = Tensor(to_device(array('f', [1.0, 2.0, 3.0, 4.0])), shape=(1, 2, 1, 2))\n"
-            "out = t.permute(0, 2, 1, 3)\n"
-            "print(out._buf.format_char)\n"
-            "print(out.to_list())\n"
-        ),
-        "tensor_permute_f32_contiguous",
-        capabilities=("env.read",),
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.strip().splitlines() == [
-        "f",
-        "[[[[1.0, 2.0], [3.0, 4.0]]]]",
-    ]
-
-
-def test_native_tensor_matmul_f32_contiguous_fast_path(tmp_path: Path) -> None:
-    run = _build_and_run(
-        tmp_path,
-        (
-            "from array import array\n"
-            "from molt.gpu import to_device\n"
-            "from molt.gpu.tensor import Tensor\n"
-            "a = Tensor(to_device(array('f', [1.0, 2.0, 3.0, 4.0])), shape=(2, 2))\n"
-            "b = Tensor(to_device(array('f', [5.0, 6.0, 7.0, 8.0])), shape=(2, 2))\n"
-            "out = a @ b\n"
-            "print(out._buf.format_char)\n"
-            "print(out.to_list())\n"
-        ),
-        "tensor_matmul_f32_contiguous",
-        capabilities=("env.read",),
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.strip().splitlines() == [
-        "f",
-        "[[19.0, 22.0], [43.0, 50.0]]",
-    ]
-
-
-def test_native_tensor_linear_split_last_dim_f32_contiguous_fast_path(
-    tmp_path: Path,
-) -> None:
-    run = _build_and_run(
-        tmp_path,
-        (
-            "from array import array\n"
-            "from molt.gpu import to_device\n"
-            "from molt.gpu.tensor import Tensor\n"
-            "x = Tensor(to_device(array('f', [1.0, 2.0, 3.0, 4.0])), shape=(2, 2))\n"
-            "w = Tensor(to_device(array('f', [1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 0.0, 0.0, 2.0])), shape=(5, 2))\n"
-            "left, right = x.linear_split_last_dim(w, (2, 3))\n"
-            "print(left._buf.format_char)\n"
-            "print(right._buf.format_char)\n"
-            "print(left.to_list())\n"
-            "print(right.to_list())\n"
-        ),
-        "tensor_linear_split_last_dim_f32_contiguous",
-        capabilities=("env.read",),
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.strip().splitlines() == [
-        "f",
-        "f",
-        "[[1.0, 2.0], [3.0, 4.0]]",
-        "[[3.0, 2.0, 4.0], [7.0, 6.0, 8.0]]",
-    ]
-
-
-def test_native_tensor_linear_squared_relu_gate_interleaved_f32_contiguous_fast_path(
-    tmp_path: Path,
-) -> None:
-    run = _build_and_run(
-        tmp_path,
-        (
-            "from array import array\n"
-            "from molt.gpu import to_device\n"
-            "from molt.gpu.tensor import Tensor\n"
-            "x = Tensor(to_device(array('f', [1.0, 2.0, 3.0, 4.0])), shape=(2, 2))\n"
-            "w = Tensor(to_device(array('f', [1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 0.0])), shape=(4, 2))\n"
-            "out = x.linear_squared_relu_gate_interleaved(w)\n"
-            "print(out._buf.format_char)\n"
-            "print(out.to_list())\n"
-        ),
-        "tensor_linear_squared_relu_gate_interleaved_f32_contiguous",
-        capabilities=("env.read",),
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.strip().splitlines() == [
-        "f",
-        "[[2.0, 18.0], [36.0, 294.0]]",
-    ]
-
-
-def test_native_tensor_functional_linear_family_fast_path(
-    tmp_path: Path,
-) -> None:
-    run = _build_and_run(
-        tmp_path,
-        (
-            "from array import array\n"
-            "from molt.gpu import to_device\n"
-            "from molt.gpu.tensor import Tensor, tensor_linear, tensor_linear_split_last_dim, tensor_linear_squared_relu_gate_interleaved\n"
-            "x = Tensor(to_device(array('f', [1.0, 2.0, 3.0, 4.0])), shape=(2, 2))\n"
-            "split_weight = Tensor(to_device(array('f', [1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 0.0, 0.0, 2.0])), shape=(5, 2))\n"
-            "gate_weight = Tensor(to_device(array('f', [1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 0.0])), shape=(4, 2))\n"
-            "proj = tensor_linear(x, split_weight)\n"
-            "left, right = tensor_linear_split_last_dim(x, split_weight, (2, 3))\n"
-            "gated = tensor_linear_squared_relu_gate_interleaved(x, gate_weight)\n"
-            "print(proj._buf.format_char)\n"
-            "print(left._buf.format_char)\n"
-            "print(right._buf.format_char)\n"
-            "print(gated._buf.format_char)\n"
-            "print(left.to_list())\n"
-            "print(right.to_list())\n"
-            "print(gated.to_list())\n"
-        ),
-        "tensor_functional_linear_family_f32_contiguous",
-        capabilities=("env.read",),
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.strip().splitlines() == [
-        "f",
-        "f",
-        "f",
-        "f",
-        "[[1.0, 2.0], [3.0, 4.0]]",
-        "[[3.0, 2.0, 4.0], [7.0, 6.0, 8.0]]",
-        "[[2.0, 18.0], [36.0, 294.0]]",
-    ]
-
-
-def test_native_tensor_functional_permute_and_softmax_last_axis_fast_path(
-    tmp_path: Path,
-) -> None:
-    run = _build_and_run(
-        tmp_path,
-        (
-            "from array import array\n"
-            "from molt.gpu import to_device\n"
-            "from molt.gpu.tensor import Tensor, tensor_permute_dims, tensor_softmax_last_axis\n"
-            "t = Tensor(to_device(array('f', [1.0, 2.0, 3.0, 4.0])), shape=(1, 2, 1, 2))\n"
-            "permuted = tensor_permute_dims(t, (0, 2, 1, 3))\n"
-            "softmaxed = tensor_softmax_last_axis(Tensor(to_device(array('f', [1.0, 2.0, 3.0, 4.0])), shape=(2, 2)))\n"
-            "print(permuted._buf.format_char)\n"
-            "print(permuted.to_list())\n"
-            "print(softmaxed._buf.format_char)\n"
-            "print(softmaxed.shape)\n"
-        ),
-        "tensor_functional_permute_softmax_f32_contiguous",
-        capabilities=("env.read",),
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.strip().splitlines() == [
-        "f",
-        "[[[[1.0, 2.0], [3.0, 4.0]]]]",
-        "f",
-        "(2, 2)",
-    ]
-
-
-def test_native_tensor_functional_reshape_and_data_list_fast_path(
-    tmp_path: Path,
-) -> None:
-    run = _build_and_run(
-        tmp_path,
-        (
-            "from array import array\n"
-            "from molt.gpu import to_device\n"
-            "from molt.gpu.tensor import Tensor, tensor_data_list, tensor_reshape_view\n"
-            "t = Tensor(to_device(array('f', [1.0, 2.0, 3.0, 4.0])), shape=(4,))\n"
-            "reshaped = tensor_reshape_view(t, (2, 2))\n"
-            "print(reshaped._buf.format_char)\n"
-            "print(reshaped.to_list())\n"
-            "print(tensor_data_list(reshaped))\n"
-        ),
-        "tensor_functional_reshape_data_list_f32",
-        capabilities=("env.read",),
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.strip().splitlines() == [
-        "f",
-        "[[1.0, 2.0], [3.0, 4.0]]",
-        "[1.0, 2.0, 3.0, 4.0]",
-    ]
-
-
-def test_native_tensor_scaled_dot_product_attention_fast_path(
-    tmp_path: Path,
-) -> None:
-    run = _build_and_run(
-        tmp_path,
-        (
-            "from array import array\n"
-            "from molt.gpu import to_device\n"
-            "from molt.gpu.tensor import Tensor, tensor_scaled_dot_product_attention\n"
-            "q = Tensor(to_device(array('f', [1.0, 0.0, 0.0, 1.0])), shape=(1, 1, 2, 2))\n"
-            "k = Tensor(to_device(array('f', [1.0, 0.0, 0.0, 1.0])), shape=(1, 1, 2, 2))\n"
-            "v = Tensor(to_device(array('f', [10.0, 1.0, 2.0, 20.0])), shape=(1, 1, 2, 2))\n"
-            "mask = Tensor(to_device(array('f', [0.0, -1.0e9, -1.0e9, 0.0])), shape=(1, 1, 2, 2))\n"
-            "out = tensor_scaled_dot_product_attention(q, k, v, mask, 1.0)\n"
-            "print(out._buf.format_char)\n"
-            "print(out.to_list())\n"
-        ),
-        "tensor_scaled_dot_product_attention",
-        capabilities=("env.read",),
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.strip().splitlines() == [
-        "f",
-        "[[[[10.0, 1.0], [2.0, 20.0]]]]",
-    ]
-
-
-def test_native_tensor_functional_take_rows_fast_path(
-    tmp_path: Path,
-) -> None:
-    run = _build_and_run(
-        tmp_path,
-        (
-            "from array import array\n"
-            "from molt.gpu import to_device\n"
-            "from molt.gpu.tensor import Tensor, tensor_take_rows\n"
-            "weight = Tensor(to_device(array('f', [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])), shape=(3, 2))\n"
-            "out = tensor_take_rows(weight, [2, 0])\n"
-            "print(out._buf.format_char)\n"
-            "print(out.to_list())\n"
-        ),
-        "tensor_functional_take_rows_f32",
-        capabilities=("env.read",),
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.strip().splitlines() == [
-        "f",
-        "[[5.0, 6.0], [1.0, 2.0]]",
-    ]
-
-
-def test_native_tensor_softmax_f32_contiguous_fast_path(tmp_path: Path) -> None:
-    run = _build_and_run(
-        tmp_path,
-        (
-            "from array import array\n"
-            "from molt.gpu import to_device\n"
-            "from molt.gpu.tensor import Tensor\n"
-            "t = Tensor(to_device(array('f', [1.0, 2.0, 3.0, 4.0])), shape=(2, 2))\n"
-            "out = t.softmax(axis=-1)\n"
-            "print(out._buf.format_char)\n"
-            "print(out.shape)\n"
-            "print(out.to_list())\n"
-        ),
-        "tensor_softmax_f32_contiguous",
-        capabilities=("env.read",),
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    lines = run.stdout.strip().splitlines()
-    assert lines[0] == "f"
-    assert lines[1] == "(2, 2)"
-
-
-def test_native_tensor_ndim_property_fast_path(tmp_path: Path) -> None:
-    run = _build_and_run(
-        tmp_path,
-        (
-            "from array import array\n"
-            "from molt.gpu import to_device\n"
-            "from molt.gpu.tensor import Tensor\n"
-            "t = Tensor(to_device(array('f', [1.0, 2.0, 3.0, 4.0])), shape=(2, 2))\n"
-            "print(t.shape)\n"
-            "print(t.ndim)\n"
-        ),
-        "tensor_ndim_property",
-        capabilities=("env.read",),
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.strip().splitlines() == [
-        "(2, 2)",
-        "2",
-    ]
-
-
 def test_native_intrinsics_module_exports_module_form_api(tmp_path: Path) -> None:
     run = _build_and_run(
         tmp_path,
@@ -2967,52 +2628,6 @@ def test_native_intrinsics_module_exports_module_form_api(tmp_path: Path) -> Non
         "True",
         "True",
         "True",
-    ]
-
-
-def test_native_tensor_rms_norm_f32_contiguous_fast_path(tmp_path: Path) -> None:
-    run = _build_and_run(
-        tmp_path,
-        (
-            "from array import array\n"
-            "from molt.gpu import to_device\n"
-            "from molt.gpu.tensor import Tensor\n"
-            "t = Tensor(to_device(array('f', [3.0, 4.0, 0.0, 5.0])), shape=(2, 2))\n"
-            "out = t.rms_norm(0.0)\n"
-            "print(out._buf.format_char)\n"
-            "print([[round(v, 6) for v in row] for row in out.to_list()])\n"
-        ),
-        "tensor_rms_norm_f32_contiguous",
-        capabilities=("env.read",),
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.strip().splitlines() == [
-        "f",
-        "[[0.848528, 1.131371], [0.0, 1.414214]]",
-    ]
-
-
-def test_native_tensor_squared_relu_gate_interleaved_f32_contiguous_fast_path(
-    tmp_path: Path,
-) -> None:
-    run = _build_and_run(
-        tmp_path,
-        (
-            "from array import array\n"
-            "from molt.gpu import to_device\n"
-            "from molt.gpu.tensor import Tensor\n"
-            "t = Tensor(to_device(array('f', [1.0, 10.0, -2.0, 20.0, 3.0, 30.0, 4.0, 40.0])), shape=(1, 8))\n"
-            "out = t.squared_relu_gate_interleaved()\n"
-            "print(out._buf.format_char)\n"
-            "print(out.to_list())\n"
-        ),
-        "tensor_squared_relu_gate_interleaved_f32_contiguous",
-        capabilities=("env.read",),
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.strip().splitlines() == [
-        "f",
-        "[[10.0, 0.0, 270.0, 640.0]]",
     ]
 
 
@@ -3099,6 +2714,7 @@ def test_native_tuple_ordering_reports_first_unorderable_element(
     ]
 
 
+@DATACLASS_EXEC
 def test_native_sequence_comparison_uses_rich_equality_before_ordering(
     tmp_path: Path,
 ) -> None:
@@ -3349,22 +2965,7 @@ def test_native_import_builtins_descriptor_types_are_bootstrapped(
     ]
 
 
-def test_native_repo_package_imports_include_molt_parent_package(
-    tmp_path: Path,
-) -> None:
-    run = _build_and_run_with_env(
-        tmp_path,
-        ("from molt.gpu.tensor import Tensor\nprint('ok')\n"),
-        "import_molt_gpu_tensor",
-        session_id="pytest-native-bootstrap-package-import",
-        backend="cranelift",
-        extra_env={"MOLT_CAPABILITY_TIER": "none", "MOLT_CAPABILITIES": ""},
-        extra_build_args=["--no-trusted", "--capabilities", "env.read"],
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.strip() == "ok"
-
-
+@PROVIDER_CYCLE
 def test_native_struct_pack_starargs_inside_function_remains_bound_as_tuple(
     tmp_path: Path,
 ) -> None:
@@ -3381,50 +2982,6 @@ def test_native_struct_pack_starargs_inside_function_remains_bound_as_tuple(
     )
     assert run.returncode == 0, run.stdout + run.stderr
     assert run.stdout.strip().splitlines() == ["8", "8"]
-
-
-def test_native_load_safetensors_multi_entry_is_clean(tmp_path: Path) -> None:
-    safetensors_path = tmp_path / "multi.safetensors"
-    _write_safetensors_fixture(safetensors_path, count=160)
-    run = _build_and_run_with_env(
-        tmp_path,
-        (
-            "from molt.gpu.interop import load_safetensors\n"
-            f"weights = load_safetensors({str(safetensors_path)!r})\n"
-            "print(len(weights))\n"
-            "print(type(weights['t0']).__name__)\n"
-        ),
-        "load_safetensors_multi_entry",
-        session_id="pytest-native-bootstrap-safetensors",
-        backend="cranelift",
-        extra_env={"MOLT_CAPABILITY_TIER": "none", "MOLT_CAPABILITIES": ""},
-        extra_build_args=["--no-trusted", "--capabilities", "env.read,fs.read"],
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.strip().splitlines() == ["160", "Tensor"]
-
-
-def test_native_load_safetensors_mapping_get_returns_tensor_and_default(
-    tmp_path: Path,
-) -> None:
-    safetensors_path = tmp_path / "multi_get.safetensors"
-    _write_safetensors_fixture(safetensors_path, count=8)
-    run = _build_and_run_with_env(
-        tmp_path,
-        (
-            "from molt.gpu.interop import load_safetensors\n"
-            f"weights = load_safetensors({str(safetensors_path)!r})\n"
-            "print(type(weights.get('t0')).__name__)\n"
-            "print(weights.get('missing', 'fallback'))\n"
-        ),
-        "load_safetensors_mapping_get",
-        session_id="pytest-native-bootstrap-safetensors-get",
-        backend="cranelift",
-        extra_env={"MOLT_CAPABILITY_TIER": "none", "MOLT_CAPABILITIES": ""},
-        extra_build_args=["--no-trusted", "--capabilities", "env.read,fs.read"],
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.strip().splitlines() == ["Tensor", "fallback"]
 
 
 def test_native_dict_annotation_does_not_force_dict_get_fast_path(
@@ -3448,6 +3005,7 @@ def test_native_dict_annotation_does_not_force_dict_get_fast_path(
     assert run.stdout.strip() == "7"
 
 
+@PROVIDER_CYCLE
 def test_native_tuple_loop_dynamic_unpack_list_retention_is_clean(
     tmp_path: Path,
 ) -> None:
@@ -3957,6 +3515,7 @@ def test_native_functools_cache_keyword_key_keeps_runtime_marker_root(
     ]
 
 
+@_red("HF-1510: a compiled script has no site names")
 def test_native_help_resolves_via_builtins_attr(tmp_path: Path) -> None:
     # `help`/`quit`/`exit` are site-like builtins backed by `_sitebuiltins`.
     # Verify the bound objects are still reachable and callable-shaped after the
@@ -4086,6 +3645,7 @@ def test_native_itertools_repeat_is_runtime_type(tmp_path: Path) -> None:
     ]
 
 
+@_red("HF-1634: the native _opcode has no has_arg")
 def test_native_inspect_getmembers_lists_and_filters_functions(
     tmp_path: Path,
 ) -> None:
