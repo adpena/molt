@@ -707,7 +707,7 @@ A presubmit test file runs whole when the lane changes it or a source it
 imports or runs; a file reached only through its harness or data reads runs
 with `--skip-slow`, so its `slow` cases (long toolchain paths, the provisioning
 cases that publish real Python images) wait for postsubmit, which keeps every
-owner's selector. The typed `flaky(OpenFindingId)` marker is the only
+owner's selector. The `flaky(FINDING_ID)` marker is the only
 expected-failure form; `git grep -n "flaky(" -- tests` audits it
 ([design](../design/landing_queue.md), section 9, part 10). Harness- and
 data-only readers still run their fast cases, so whole-presubmit p90
@@ -716,8 +716,8 @@ are retained in the existing receipts; one run is not p90 proof.
 
 Immediately before it writes the request (after the repair and the precheck,
 and also with `--no-precheck`), `land` classifies the lane from Git. A ledger
-lane changes only the paths in `LEDGER_PATHS` (`tools/molt_dev_policy.py`):
-the findings ledger and `tests/findings/finding_ids.py`. Any other change,
+lane changes only the findings ledger (`LEDGER_PATHS` in
+`tools/molt_dev_policy.py`). Any other change,
 including a mixed one, is a code lane, and this check never refuses it. Only
 the integrator submits ledger lanes, one at a time, so `ledger_edit.py
 next-key` cannot hand out a key twice. `land` refuses a ledger lane with

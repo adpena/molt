@@ -247,7 +247,7 @@ emitted program changes; no runtime cost.
 `tools/ledger_edit.py`, `tools/known_issues.py` (new), `tools/release_exit_gate.py`,
 `tools/release/release_model.py`, `tools/release/release_evidence.py`,
 `tools/release/release_authority.py`, `.github/workflows/release.yml`, `tools/proof_plan.py`,
-`tools/proof_plan.toml`, `.github/proof-plan.generated.json` and `docs/agent/PROOF_PLAN.generated.md`
+`tools/proof_plan.toml`
 (generated), `docs/spec/PUBLIC_CONTRACT_V1.md`, `docs/spec/PUBLIC_CLAIM_V0_1.md` (new),
 `packaging/PACKAGING.md`, `README.md`, `docs/getting-started.md`, and their direct tests. Every edit of
 `config/release_targets.toml` re-keys E3 receipts (`tools/verified_subset.py:118`); that is correct for

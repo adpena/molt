@@ -1570,5 +1570,5 @@ slices; operators do not pin independent auto-worker overrides. The retained
 receipt names each gate's explicit worker count, wall time and child CPU time.
 Timeout incidents retain child output and Python stack dumps when available
 beside that run's durable gate evidence, rather than inside reclaimable scratch.
-`flaky(OpenFindingId)` tests skip presubmit with their finding reason;
+`flaky(FINDING_ID)` tests skip presubmit with their finding reason;
 postsubmit uses `--run-flaky` and treats them as ordinary tests.
