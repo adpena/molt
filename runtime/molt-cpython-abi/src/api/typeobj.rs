@@ -4336,10 +4336,14 @@ unsafe fn managed_type_name(bits: u64, field: crate::hooks::TypeMetadataField) -
 /// runtime, the one authority for Molt classes; a static C type shows its
 /// `tp_name`; a C heap type shows `__module__.ht_qualname`, without the module
 /// when it is `builtins`, `__main__` or not a str.
+/// The lookup of `__module__` can run the `__eq__` of a key, which can free the
+/// type and its dictionary, so this holds both.
 pub unsafe fn type_fully_qualified_name(tp: *mut PyTypeObject) -> String {
+    use crate::api::refcount::OwnedPyObject;
     if tp.is_null() {
         return "object".to_string();
     }
+    let _type = unsafe { OwnedPyObject::from_borrowed(tp.cast()) };
     let text = |object: *mut PyObject| -> Option<String> {
         if object.is_null() {
             return None;
@@ -4374,13 +4378,13 @@ pub unsafe fn type_fully_qualified_name(tp: *mut PyTypeObject) -> String {
     let Some(qualname) = text(unsafe { (*heap).ht_qualname }) else {
         return unsafe { type_name(tp, TypeNameForm::TpName) };
     };
-    let dict = unsafe { (*tp).tp_dict };
-    let module = if dict.is_null() {
+    let dict = unsafe { OwnedPyObject::from_borrowed((*tp).tp_dict) };
+    let module = if dict.as_ptr().is_null() {
         None
     } else {
         text(unsafe {
             crate::api::mapping::PyDict_GetItemString(
-                dict,
+                dict.as_ptr(),
                 NameId::DunderModule.as_c_str().as_ptr(),
             )
         })

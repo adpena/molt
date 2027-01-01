@@ -94,9 +94,9 @@ from molt.native_target import NativeArtifactKind, NativeTargetSpec
 from molt.source_root import compiler_source_root
 from molt.stdlib_sources import upstream_lib
 from molt.target_python import (
+    TargetPythonVersion,
     _DEFAULT_TARGET_PYTHON_VERSION,
     _SUPPORTED_TARGET_PYTHON_VERSIONS,
-    extension_suffixes,
 )
 from molt.temporary_artifacts import OwnedTemporaryDirectory
 from molt.toolchain_identity import executable_content_identity
@@ -140,6 +140,33 @@ def _sdk(stdlib: Path) -> dict[str, object]:
             if entry["path"].startswith(prefix)
         ]
     return {"stdlib": str(stdlib), "alias": "molt.stdlib", "members": members}
+
+
+def extension_suffixes(
+    python: TargetPythonVersion, target: NativeTargetSpec
+) -> tuple[str, ...]:
+    """``importlib.machinery.EXTENSION_SUFFIXES`` of the target interpreter.
+
+    The compiler's own interpreter is another release, so it cannot answer.
+    """
+    version = f"{python.major}{python.minor}"
+    match target.os, target.arch:
+        case "windows", "x86_64" | "aarch64" as arch:
+            platform = "win_amd64" if arch == "x86_64" else "win_arm64"
+            return (f".cp{version}-{platform}.pyd", ".pyd")
+        case "macos", _:
+            platform = "darwin"
+        case "linux", arch:
+            libc = "musl" if target.triple.endswith("musl") else "gnu"
+            platform = f"{arch}-linux-{libc}"
+        case other, _:
+            raise ValueError(f"no CPython extension suffixes are known for {other}")
+    stable = (
+        (f".abi3-{platform}.so", ".abi3.so", f".abi3t-{platform}.so", ".abi3t.so")
+        if python.feature_version >= (3, 15)
+        else (".abi3.so",)
+    )
+    return (f".cpython-{version}-{platform}.so", *stable, ".so")
 
 
 def _pythons(

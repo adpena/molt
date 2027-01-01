@@ -2398,6 +2398,45 @@ mod tests {
         }
     }
 
+    /// The run time resolves a computed name, so the image exists and its report
+    /// has the place of the import. In a build the search of the run time comes
+    /// from the pinned Lib. This search has no import system, so it needs none.
+    #[test]
+    fn a_computed_import_is_listed_at_its_place() {
+        struct Computed;
+        impl Sources for Computed {
+            fn load(&mut self, name: &str, _: Use) -> Load {
+                let (id, text) = match name {
+                    MAIN => (0, "x = 1\n__import__(__file__)\n"),
+                    "builtins" => (1, ""),
+                    _ => return Load::Absent,
+                };
+                Load::Source(Loaded {
+                    runtime_imports: &[],
+                    source: Arc::new(ProgramSource::parse(text, TargetMinor::Py315).unwrap()),
+                    is_package: false,
+                    id: SourceId(id),
+                })
+            }
+        }
+        for sites in [ImportSites::Required, ImportSites::All] {
+            let mut sources = Computed;
+            let importer = [NativeMember::callable("__import__")];
+            let mut solver = Solver::new(&mut sources, &importer, SolveOptions::default());
+            solver.solve(&[MAIN.to_owned()]);
+            let mut report = Report::default();
+            report.record_imports(&solver.seal_providers(sites).expect("an image"));
+            let place = |row: &Unlistable| {
+                let site = row.site.as_ref()?;
+                Some((site.module.clone(), site.source.line))
+            };
+            let mut targets = report.unlistable.iter();
+            assert!(targets.any(|row| {
+                row.cause == ImportCause::Target && place(row) == Some((MAIN.to_owned(), 2))
+            }));
+        }
+    }
+
     /// Only a file with the pinned digest can bind a runtime class, so the
     /// search of this test gives the binding. The runtime class supplies
     /// `native`.

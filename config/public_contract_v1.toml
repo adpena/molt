@@ -213,6 +213,11 @@ tier = "internal"
 since = "1.0.0"
 
 [[command]]
+name = "internal-build-toolchain"
+tier = "internal"
+since = "1.0.0"
+
+[[command]]
 name = "internal-backend-build"
 tier = "internal"
 since = "1.0.0"
